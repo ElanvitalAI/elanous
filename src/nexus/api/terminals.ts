@@ -1350,7 +1350,7 @@ export function parseTerminalStreamPath(pathname: string): string | null {
 }
 
 export interface TerminalStreamDeps {
-  getPty?: (id: string) => Pick<PtyHandle, 'renderScreen'> | undefined;
+  getPty?: (id: string) => (Pick<PtyHandle, 'renderScreen'> & Partial<Pick<PtyHandle, 'cols' | 'rows'>>) | undefined;
   onPtyEvent?: (cb: (ev: PtyEvent) => void) => () => void;
   requestRemotePtyControl?: TerminalControlDeps['requestRemotePtyControl'];
   isAllowedSourceRoot?: (dbPath: string) => boolean;
@@ -1386,6 +1386,10 @@ export function handleTerminalStream(req: Request, opts: MetaApiOpts, id: string
       const heartbeat = setInterval(() => { if (!closed) { try { controller.enqueue(encoder.encode(': hb\n\n')); } catch { closed = true; } } }, 15_000);
       if (local) {
         send('mode', { mode: 'bytes' });
+        if (typeof local.cols === 'number' && typeof local.rows === 'number'
+          && Number.isInteger(local.cols) && Number.isInteger(local.rows) && local.cols >= 2 && local.rows >= 2) {
+          send('resize', { cols: local.cols, rows: local.rows });
+        }
         let pending = '';
         let timer: ReturnType<typeof setTimeout> | null = null;
         const flush = () => { timer = null; if (pending) { send('data', pending); pending = ''; } };
@@ -1393,6 +1397,7 @@ export function handleTerminalStream(req: Request, opts: MetaApiOpts, id: string
         const off = (deps.onPtyEvent ?? onPtyEvent)((ev) => {
           if (ev.id !== id) return;
           if (ev.type === 'output') { pending += ev.chunk; if (!timer) timer = setTimeout(flush, flushMs); }
+          else if (ev.type === 'resize') { flush(); send('resize', { cols: ev.cols, rows: ev.rows }); }
           else if (ev.type === 'exit' || ev.type === 'unregistered') { flush(); send('end', { reason: ev.type }); cleanup(); }
         });
         const cleanup = () => { off(); if (timer) clearTimeout(timer); clearInterval(heartbeat); close(); };

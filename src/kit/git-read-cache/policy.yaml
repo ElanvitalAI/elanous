@@ -1,0 +1,23 @@
+# kit/git-read-cache — WORK-NEXT-GIT-SINGLE-FLIGHT (대표 12-02 11:1x «부하가 너무 크네요»).
+# One cross-process cache of git reads under <state root>/cache/git-read: the first caller computes under a lock, the
+# others wait for its result (single-flight) and later callers reuse it for ttl_ms.<kind>.
+
+# A second caller waits this long for the running computation, then computes itself (fail-open · the pre-fix read).
+# 출처: the merge log (31k commits · ~0.6 s) and the churn read take seconds under load; 20 s stays inside a hand's 30 s tool limit.
+wait_ms: 20000
+# A lock older than this is reclaimed even when its holder is alive (a wedged holder).
+stale_lock_ms: 60000
+poll_ms: 50
+
+ttl_ms:
+  # origin/main first-parent merge log — keyed by the tip read from the ref files; the TTL only bounds an unreadable tip.
+  # 출처: the land line moves main every few minutes; 60 s is one hand-poll interval (work-pull-knock 60 s).
+  merge_log: 60000
+  # synced PR refs (for-each-ref refs/remotes/origin/pr) — the latest-refresh loop rewrites them on minute scales.
+  pr_refs: 60000
+  # a PR author's worktree facts (dirty · unpushed) for the PR-DONE todo line.
+  author_tree: 60000
+  # registry-merge 7-day churn top (hot files) — a week window; 10 minutes changes nothing that matters.
+  churn_top: 600000
+  # the flight of one missing-sha batch (the commit times themselves are immutable and kept in commit-time.tsv).
+  commit_time_flight: 60000

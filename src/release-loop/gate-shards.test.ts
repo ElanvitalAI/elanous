@@ -11,9 +11,9 @@ const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 
 test('stale running shard closes from either its result marker or terminal Job status, but not before watchdog age', () => {
   const source: GateShardsFile = { v: 1, version: '0.2.39', updatedAt: ago(4), shards: [
-    { id: 'pod-0', state: 'running', job: 'job-0', attemptId: 'attempt-0', startedAt: ago(4), host: 'node-b' },
-    { id: 'pod-1', state: 'running', job: 'job-1', startedAt: ago(4), host: 'node-b' },
-    { id: 'pod-2', state: 'running', job: 'job-2', startedAt: ago(0.5), host: 'node-b' },
+    { id: 'pod-0', state: 'running', job: 'job-0', attemptId: 'attempt-0', startedAt: ago(4), host: 'msb1' },
+    { id: 'pod-1', state: 'running', job: 'job-1', startedAt: ago(4), host: 'msb1' },
+    { id: 'pod-2', state: 'running', job: 'job-2', startedAt: ago(0.5), host: 'msb1' },
   ] };
   const reconciled = finalizeTerminalGateShards(source,
     new Map([['job-1', 'failed']]),
@@ -27,7 +27,7 @@ test('stale running shard closes from either its result marker or terminal Job s
 });
 
 test('beginGateShardAttempt forgets old Job/result pointers and endedAt before retry placement', () => {
-  const prior = { id: 'pod-0', state: 'running' as const, job: 'old-job', attemptId: 'old-attempt', host: 'node-b',
+  const prior = { id: 'pod-0', state: 'running' as const, job: 'old-job', attemptId: 'old-attempt', host: 'msb1',
     resultFile: 'pod-0-retry.json', startedAt: ago(10), endedAt: ago(1) };
   const retry = beginGateShardAttempt(prior, new Date(NOW));
   expect(retry).toMatchObject({ id: 'pod-0', state: 'retry', startedAt: new Date(NOW).toISOString() });

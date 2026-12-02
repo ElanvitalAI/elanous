@@ -26,12 +26,22 @@ export interface CapsuleDoneKnockDeps {
   readonly enqueueMidTurn?: (event: { kind: string; id: string; text: string }, onDrained?: () => void) => boolean;
   /** OP #106762 ⓐ — 배수된 사건의 대기 큐 노티스를 지운다(fail-open · 지운 건수를 돌려준다). */
   readonly removeQueuedNotice?: (match: { source: string; msgId?: number; text?: string; capsuleId?: string }) => number;
+  /** INBOX-1D — true when the shared session gate has already claimed this completion (no surface again). */
+  readonly seen?: (sessionId: string, capsuleId: string) => boolean;
 }
 
 /** Returns the unsubscribe. */
 export function wireCapsuleDoneKnock(deps: CapsuleDoneKnockDeps): () => void {
   return deps.subscribe(deps.sessionId, (event) => {
     if (event.type !== 'capsule-done') return;
+    // INBOX-1D — the same capsule twice (replay · reconnect · the bus lane's own event) shares one session judge:
+    // an already-claimed completion enqueues nothing, boxes nothing and knocks nothing.
+    if (deps.seen?.(event.sessionId, event.capsuleId)) {
+      emitTurnLife('turn-life:capsule-done-knock', {
+        sessionId: deps.sessionId, capsuleId: event.capsuleId, kind: event.kind, status: event.status, queued: false, duplicate: true,
+      });
+      return;
+    }
     // RUNSHELL-BG-ENDS-TURN — an A2 shell detach told the model «will wake on completion»: that promise is kept here.
     const promised = isPromisedWakeCapsule(event);
     const queued = promised ? deps.enqueue(event, true) : deps.enqueue(event);

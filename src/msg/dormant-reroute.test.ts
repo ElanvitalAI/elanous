@@ -15,14 +15,14 @@ test('REVIEW-2 / JUD-2 → JUDGE-BUTLER (판정국 탭 0 · JUDGE-BUTLER-RIGHTS)
 
 test('RES · RES-INFRA → GUARDIAN (the guardian\'s postoffice reads and answers it) as a direct row', () => {
   for (const to of ['RES', 'RES-INFRA']) {
-    const r = dormantReroute({ from: 'TC', to, body: 'host node-b slow' });
-    expect(r).toEqual({ to: 'GUARDIAN', refs: [`rerouted-from:${to}`], body: `[rerouted from ${to} · no live tab] host node-b slow`, digest: false, note: `${to} has no live tab — rerouted to GUARDIAN` });
+    const r = dormantReroute({ from: 'TC', to, body: 'host msb1 slow' });
+    expect(r).toEqual({ to: 'GUARDIAN', refs: [`rerouted-from:${to}`], body: `[rerouted from ${to} · no live tab] host msb1 slow`, digest: false, note: `${to} has no live tab — rerouted to GUARDIAN` });
   }
 });
 
 test('REL · ORCHESTRATOR → OP digest; 🚨 → OP inbox at once', () => {
   for (const to of ['REL', 'ORCHESTRATOR']) {
-    const r = dormantReroute({ from: 'TC', to, body: 'host node-b slow' });
+    const r = dormantReroute({ from: 'TC', to, body: 'host msb1 slow' });
     expect(r?.to).toBe('OP');
     expect(r?.digest).toBe(true);
     expect(r?.note).toBe(`${to} has no live tab — rerouted to OP (30-min digest «잠든 수신처»)`);
@@ -32,7 +32,7 @@ test('REL · ORCHESTRATOR → OP digest; 🚨 → OP inbox at once', () => {
 });
 
 test('never back to the sender (live bug #191271: OP → dormant RES came back to OP)', () => {
-  expect(dormantReroute({ from: 'OP', to: 'RES', body: 'node-b disk 95%' })?.to).toBe('GUARDIAN');
+  expect(dormantReroute({ from: 'OP', to: 'RES', body: 'msb1 disk 95%' })?.to).toBe('GUARDIAN');
   expect(dormantReroute({ from: 'op', to: 'RES-INFRA', body: 'x' })?.to).toBe('GUARDIAN');
   const g = dormantReroute({ from: 'GUARDIAN', to: 'RES', body: 'need RES approval: start aws1' });
   expect(g).toEqual({ to: 'OP', refs: ['rerouted-from:RES'], body: '[rerouted from RES · no live tab] need RES approval: start aws1', digest: true,
@@ -65,7 +65,7 @@ test('end to end: rerouted mail lands in the OP digest «잠든 수신처» sect
     const r = dormantReroute(env);
     return store.post(r ? { ...env, to: r.to, refs: r.refs, body: r.body } : env, { dedupe: true });
   };
-  const toGuardian = post('TC', 'RES', 'node-b load 60 — move pregate?');
+  const toGuardian = post('TC', 'RES', 'msb1 load 60 — move pregate?');
   expect(toGuardian.to).toBe('GUARDIAN');
   expect(post('UX', 'REL', 'cut note ready').digested).toBe(1);
   expect(post('TC', 'ORCHESTRATOR', 'assign TC next').digested).toBe(2); // OP's own post would stay at ORCHESTRATOR (never back to the sender)

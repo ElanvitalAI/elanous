@@ -44,7 +44,7 @@ describe('Pod credential refresh', () => {
     let issued = 0;
     try {
       const result = await podSelfImplementSpawn({ kubectl: sim.kubectl, credentials, env: {}, now: () => now,
-        githubInstallation: () => app(++issued), githubRepositories: async () => ['ElanvitalAI/elanous'],
+        githubInstallation: () => app(++issued), githubRepositories: async () => ['joosung80/elanous-agent'],
       })({ feature: 'same goal', spaceId: 'app-five-minutes' }).done;
       expect(result.exitCode).toBe(0);
       expect(sim.applied.find((manifest) => manifest.kind === 'Secret')?.stringData?.['gh-token']).toBe('installation-1');
@@ -61,7 +61,7 @@ describe('Pod credential refresh', () => {
     } });
     try {
       await podSelfImplementSpawn({ kubectl: sim.kubectl, credentials, env: {}, now: () => now,
-        githubInstallation: () => app(2), githubRepositories: async () => ['ElanvitalAI/elanous'],
+        githubInstallation: () => app(2), githubRepositories: async () => ['joosung80/elanous-agent'],
       })({ feature: 'same goal', spaceId: 'app-fresh' }).done;
       expect(events).toEqual([]);
     } finally { off(); }
@@ -94,7 +94,7 @@ describe('Pod credential refresh', () => {
     const result = await podSelfImplementSpawn({ kubectl, credentials, env: {}, now: () => now, sleep: async () => {},
       deadlineSeconds: 1200, groundingUrl: 'https://host:31415',
       githubInstallation: () => ({ token: `installation-${++issued}`, expires_at: new Date(now + 5 * 60_000).toISOString() }),
-      githubRepositories: async () => ['ElanvitalAI/elanous'],
+      githubRepositories: async () => ['joosung80/elanous-agent'],
       mintGrounding: async () => ({ token: 'relay', exp: now + 1200_000 }), revokeGrounding: () => {},
     })({ feature: 'same goal', spaceId: 'app-relay-renewal' }).done;
     expect(result.exitCode).toBe(0);
@@ -127,7 +127,7 @@ describe('Pod credential refresh', () => {
       try {
         const result = await podSelfImplementSpawn({ kubectl: sim.kubectl, credentials, env: {}, now: () => now, sleep: async (ms) => { slept.push(ms); },
           deadlineSeconds: 1200, githubInstallation: () => app(++issued),
-          githubRepositories: async () => ['ElanvitalAI/elanous'],
+          githubRepositories: async () => ['joosung80/elanous-agent'],
           groundingUrl: 'https://host:31415', mintGrounding: async () => ({ token: 'relay', exp: now + 1200_000 }), revokeGrounding: () => {},
         })({ feature: 'same goal', spaceId: `login-${exits.join('-')}` }).done;
         const secrets = sim.applied.filter((manifest) => manifest.kind === 'Secret');
@@ -298,7 +298,7 @@ describe('Pod credential refresh', () => {
       const result = await podSelfImplementSpawn({ kubectl: sim.kubectl, credentials, env: {}, sleep: async () => {},
         githubInstallation: (repo, o) => coalescedInstallationCredential({ repository: repo.split('/')[1]! }, { cacheDir: dir, fresh: o?.fresh,
           mint: () => ({ token: `coalesced-${++mints}`, expires_at: new Date(Date.now() + 60 * 60_000).toISOString() }) }),
-        githubRepositories: async () => ['ElanvitalAI/elanous'],
+        githubRepositories: async () => ['joosung80/elanous-agent'],
       })({ feature: 'same goal', spaceId: 'login-coalesced' }).done;
       const shipped = sim.applied.filter((manifest) => manifest.kind === 'Secret').map((manifest) => manifest.stringData?.['gh-token']);
       expect(result.exitCode).toBe(0);
@@ -313,7 +313,7 @@ describe('Pod credential refresh', () => {
     let issued = 0;
     const result = await podSelfImplementSpawn({ kubectl: sim.kubectl, credentials, env: {}, now: () => now,
       sleep: async (ms) => { if (ms >= POD_GH_LOGIN_RETRY_BACKOFF_MS) controller.abort(); },
-      githubInstallation: () => app(++issued + 1), githubRepositories: async () => ['ElanvitalAI/elanous'],
+      githubInstallation: () => app(++issued + 1), githubRepositories: async () => ['joosung80/elanous-agent'],
     })({ feature: 'same goal', spaceId: 'login-abort', signal: controller.signal }).done;
     expect(result.error?.code).toBe('aborted');
     expect(sim.applied.filter((manifest) => manifest.kind === 'Job')).toHaveLength(1);

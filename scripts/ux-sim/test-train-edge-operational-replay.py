@@ -268,7 +268,7 @@ with tempfile.TemporaryDirectory(prefix='train-edge-operational-replay-') as raw
         'def exact_rows(*args, **kwargs): return []\n'
         'def append(*args, **kwargs): return None\n', encoding='utf-8')
     (live_home / 'elanous-hq/seat-state/OP/train-hosts.tsv').write_text(
-        'node-c\tssh\t1\t1\tarm64\t0\t0\tyes\n', encoding='utf-8')
+        'minih\tssh\t1\t1\tarm64\t0\t0\tyes\n', encoding='utf-8')
     live_source = root / 'train-batch-live.py'
     live_source.write_bytes(batch_source)
     (root / 'train-gate-remeasure.py').write_text('# fake transfer input\n', encoding='utf-8')
@@ -304,13 +304,13 @@ with tempfile.TemporaryDirectory(prefix='train-edge-operational-replay-') as raw
     live_files = {'35964': ['src/ledger/resource-ledger-tailnet-cli.ts']}
     gate_calls = []
     integration = 'c' * 40
-    artifact = {'host': 'node-c', 'head': integration, 'bundle': '/fake/integration.bundle',
+    artifact = {'host': 'minih', 'head': integration, 'bundle': '/fake/integration.bundle',
                 'worktree': '/fake/integration-worktree'}
     original_gate_failed = live.gate_failed_introduced
 
     live.log = lambda message: None
-    live.live_gate_hosts = lambda: ('node-c',)
-    live.resolve_retry_host = lambda host, retry_host: 'node-c'
+    live.live_gate_hosts = lambda: ('minih',)
+    live.resolve_retry_host = lambda host, retry_host: 'minih'
     live.wait_queue_lock_clear = lambda *args, **kwargs: None
     live.acquire = lambda *args, **kwargs: (root / 'fake-lock', {})
     live.acquire_claim_selection_lock = lambda *args, **kwargs: root / 'fake-selection-lock'
@@ -366,7 +366,7 @@ with tempfile.TemporaryDirectory(prefix='train-edge-operational-replay-') as raw
     original_build_gate = live.build_remote_gate_command
     live.build_remote_gate_command = lambda *args, **kwargs: 'fake-gate-command'
     args = SimpleNamespace(
-        op_watching=True, authorize='35964', host='node-c', retry_host='node-c',
+        op_watching=True, authorize='35964', host='minih', retry_host='minih',
         land_single=land_single, run_id='99090', side_main='a' * 40, base='a' * 40,
         queue=live_queue, repo=live_repo, artifacts=live_artifacts, exclude='', limit=1,
         allow_preflight_overlap=False, preflight_only=False, lock='', gate_timeout=10,

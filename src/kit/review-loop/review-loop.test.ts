@@ -65,4 +65,17 @@ describe('review-loop kit', () => {
     expect(p.waiting).toBe(2);
     expect(planReviewTick({ ...base, free: null }).steps.length).toBe(0);
   });
+
+  // REVIEW-LOOP-CLEAR-STALE: a same-head result with no settle record (no run of this loop owns it) is settled · settled once only ·
+  // a result of an older head is never applied to the new head
+  test('plan: same-head result without a settle record → adopted settle · already settled → nothing · old head result → review the new head', () => {
+    const OLD = 'b'.repeat(40); const NEW = 'c'.repeat(40);
+    const waits = [{ pr: 21, head: H, since: '2027-01-01T00:00:00Z' }, { pr: 22, head: H, since: '2027-01-01T00:01:00Z' }, { pr: 23, head: NEW, since: '2027-01-01T00:02:00Z' }];
+    const state = { ...emptyReviewLoopState(), settled: { [`22@${H.slice(0, 12)}`]: { at: '2027-01-01T00:05:00Z', pr: 22, head: H, reviewer: 'terra', verdict: 'FAIL', disposition: 'clear' as const, must: [], edge: [], rejected: [] } } };
+    const saved = new Set([`21@${H}`, `22@${H}`, `23@${OLD}`]); // #23 has a result only for its OLD head
+    const p = planReviewTick({ waits, state, runStates: new Map(), hasResult: (pr, head) => saved.has(`${pr}@${head}`), free: 2,
+      decide: (pr: number) => pickReviewer(dec(pr, 'terra'), new Set()), policy });
+    expect(p.steps.map(s => `${s.action}:${s.target}:${'adopted' in s ? 'adopted' : ''}`)).toEqual([`settle:21@${H.slice(0, 12)}:adopted`, `review:23@${NEW.slice(0, 12)}:`]);
+    expect(p.waiting).toBe(0);
+  });
 });

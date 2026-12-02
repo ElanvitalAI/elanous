@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "targetPath": "src/graph-runner/runner.ts",
+  "baselineLines": 5883,
+  "goalLines": 2000
+}

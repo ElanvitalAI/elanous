@@ -76,3 +76,57 @@ test('archiveRehearsal moves only the rehearsal run aside; the release run stays
   expect(archiveRehearsal(root, '0.3.36')).toBe(null);
   mkdirSync(reh); expect(archiveRehearsal(root, '0.3.36')).toBe(join(root, 'release-graph', '0.3.36-rehearsal#2'));
 });
+
+test('STAGE-SLOTS-BY-PRESSURE (release stage): partitionReleaseRuns enforces cap and recordReleaseStageSignal emits release rows', () => {
+  const { createRun, ledger, partitionReleaseRuns } = require('../release-loop/release-graph-exec.js') as typeof import('../release-loop/release-graph-exec.js');
+  const { recordReleaseStageSignal } = require('./release-graph-cli.js') as typeof import('./release-graph-cli.js');
+  const { readStageSignals, stageSignalsPath } = require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js');
+  const { stageSignals } = require('../kit/stage-slots/index.js') as typeof import('../kit/stage-slots/index.js');
+
+  const t0 = new Date('2026-12-02T01:00:00.000Z');
+  const r1 = createRun(root, { version: '0.4.5', quick: true, clock: { rehearsalAt: '2026-12-02T00:00:00.000Z', cutAt: '2026-12-02T04:00:00.000Z', publishAt: '2026-12-02T06:00:00.000Z' } }, t0);
+  const r2 = createRun(root, { version: '0.4.6', quick: true, clock: { rehearsalAt: '2026-12-02T00:30:00.000Z', cutAt: '2026-12-02T05:00:00.000Z', publishAt: '2026-12-02T07:00:00.000Z' } }, new Date(t0.getTime() + 60_000));
+  const r3 = createRun(root, { version: '0.4.7', quick: true, clock: { rehearsalAt: '2026-12-02T10:00:00.000Z', cutAt: '2026-12-02T12:00:00.000Z', publishAt: '2026-12-02T14:00:00.000Z' } }, new Date(t0.getTime() + 120_000));
+
+  // At t0 (01:00Z), 0.4.5 and 0.4.6 have runnable L-0 steps; 0.4.7 is not due yet. At cap 1, 0.4.5 admits, 0.4.6 waits, 0.4.7 alwaysTicks.
+  const relCap = 1; // 출처: graphs/policies/stage-slots.yaml stages.release.start
+  const part = partitionReleaseRuns([{ version: '0.4.5', state: r1 }, { version: '0.4.6', state: r2 }, { version: '0.4.7', state: r3 }], relCap, t0.getTime());
+  expect(part.admitted).toEqual(['0.4.5']);
+  expect(part.waiting).toEqual(['0.4.6']);
+  expect(part.alwaysTick).toEqual(['0.4.7']);
+
+  // Record finished and rehearsal-red / rollback events, then emit release signal.
+  ledger(root, '0.4.5', { kind: 'finished', hardStop: null }, new Date(t0.getTime() + 180_000));
+  ledger(root, '0.4.6', { kind: 'hard-stop', step: 'cut', reason: 'test' }, new Date(t0.getTime() + 200_000));
+  const ok = recordReleaseStageSignal(root, [{ version: '0.4.5', state: r1 }, { version: '0.4.6', state: r2 }], part.waiting.length, relCap, t0.getTime() + 240_000);
+  expect(ok).toBe(true);
+  const sigs = stageSignals(readStageSignals(stageSignalsPath(root)), 'release');
+  expect(sigs.length).toBe(1);
+  expect(sigs[0]).toEqual({ at: t0.getTime() + 240_000, stage: 'release', waiting: part.waiting.length, cap: relCap, done: 1, refused: { rollback: 1 } });
+
+  // Live rehearsal hard-stop + rehearsal-receipt(ok: false) counts rehearsal-red once (not twice), and rail closeRequest(path='rollback') counts as rollback.
+  // Also verify splitLiveReleaseRuns keeps `<v>-rehearsal` in liveEntries based on `state.version`.
+  const { loadRailPolicy, openRequest, closeRequest } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const { splitLiveReleaseRuns } = require('./release-graph-cli.js') as typeof import('./release-graph-cli.js');
+  const reh = { ...createRun(root, { version: '0.4.8', quick: true, clock: { rehearsalAt: '2026-12-02T00:00:00.000Z', cutAt: '2026-12-02T04:00:00.000Z', publishAt: '2026-12-02T06:00:00.000Z' } }, t0), kind: 'rehearsal' as const };
+  const split = splitLiveReleaseRuns(
+    [{ version: '0.4.8-rehearsal', state: reh }, { version: '0.4.9', state: r3 }],
+    (v) => (v === '0.4.8' ? 'live' : 'shadow'),
+  );
+  expect(split.liveEntries.map((e) => e.version)).toEqual(['0.4.8-rehearsal']);
+  expect(split.shadowVersions).toEqual(['0.4.9']);
+  ledger(root, '0.4.8-rehearsal', { kind: 'hard-stop', step: 'cut', reason: 'rehearsal fail' }, new Date(t0.getTime() + 260_000));
+  ledger(root, '0.4.8-rehearsal', { kind: 'rehearsal-receipt', path: '/tmp/receipt.json', ok: false }, new Date(t0.getTime() + 270_000));
+  const railPol = loadRailPolicy().policy!;
+  const io = { stateRoot: root, policy: railPol, host: 'hq0' };
+  const opened = openRequest(io, { kind: 'rollback', door: 'rail-cli', actor: { actor: 'REL', basis: 'env:ELANOUS_TRACK' }, why: 'revert' }, new Date(t0.getTime() + 250_000));
+  expect(opened.ok).toBe(true);
+  if (opened.ok) {
+    closeRequest(io, { id: opened.id, kind: 'rollback', door: 'rail-cli', actor: 'REL' }, { rc: 0, outcome: 'ok' }, new Date(t0.getTime() + 280_000));
+  }
+  const ok2 = recordReleaseStageSignal(root, split.liveEntries, 0, relCap, t0.getTime() + 300_000);
+  expect(ok2).toBe(true);
+  const sigs2 = stageSignals(readStageSignals(stageSignalsPath(root)), 'release');
+  expect(sigs2).toHaveLength(2);
+  expect(sigs2[1]).toEqual({ at: t0.getTime() + 300_000, stage: 'release', waiting: 0, cap: relCap, done: 0, refused: { 'rehearsal-red': 1, rollback: 1 } });
+});

@@ -38,8 +38,12 @@ arg:
     retry-edge:   { level: 1, disposition: apply }     # 같은 노드로 되돌아가는 재시도 간선 — 감독자가 실행 중 적용
     bypass-edge:  { level: 2, disposition: apply }     # 실패를 다른 기존 노드로 우회
     param:        { level: 1, disposition: apply }     # 노드 파라미터(timeout_ms 등 허용 키만) 조정
-    add-node:     { level: 3, disposition: propose }   # 노드 추가 = 제안 후 승인(주인 카드)
+    # 대표 12-03 00:xx (ELAN-V5 S7.c): 어휘 안 노드 추가(그래프가 이미 쓰는 recipe 의 노드) = L2 스스로 — 매 변경 영수(무엇·왜·근거 신호·
+    # 전후 그래프 해시) ⊕ 되돌리기(직전 판 1명령 · 효과 나쁘면 감독 틱 자동 롤백) 필수. 적용기 = 엘란 그래프(src/loop-agent/v5/elan-graph.ts) ·
+    # ops 그래프 감독(supervise.ts)에는 노드 적용기가 없다 → 거기서는 주인 카드로 넘긴다(적용 0).
+    add-node:     { level: 2, disposition: apply }
     remove-node:  { level: 3, disposition: propose }
+    replan:       { level: 3, disposition: propose }   # 어휘 밖 노드(그래프에 없는 recipe) · 재계획 = 그래프 diff 제안 봉투(주인 승인)
   param_keys: [timeout_ms]
   effect_window_runs: 3          # Bloom 5 — 적용한 변경 뒤 이만큼의 런에서 효과가 없으면 되돌림 제안
   ledger: '{stateRoot}/ops-graphs/arg-changes.jsonl'

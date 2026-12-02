@@ -6,6 +6,7 @@ import type { LLMMessage } from '../llm.js';
 import { debug } from '../debug/log.js';
 import { buildSeatMemoryIndexSystemMessages, resolveSessionMemoryStore, seatMemoryIndexSnapshot, seatMemoryIndexStaleness, type SeatBootDeps } from '../seat/seat-boot-preamble.js';
 import { listSeatMemories, readSeatMemoryIndex, recallSeatMemoriesForTurn, seatMemoryUpdatedAtMs } from './seat-memory.js';
+import { observeSeatRepeatCorrection } from './writeback.js';
 import { traceMemoryRecall } from './memory-trace.js';
 import { seatRole } from '../seat/seat-role.js';
 
@@ -154,6 +155,17 @@ export function seatMemoryRecallText(ctx: SeatMemoryTurnCtx, deps: SeatBootDeps 
       ...(sessionKey !== undefined ? { sessionKey } : {}),
       trace: { session: ctx.sessionId ?? null, ...(staleness ?? {}) },
     })?.block ?? null;
+    // MEMORY-WRITEBACK-WIRE (MEMORY-CONTRACT E-3): observe repeated human corrections (×2 → 1 feedback card, fail-soft).
+    try {
+      observeSeatRepeatCorrection({
+        seat: target.seat,
+        dir: target.dir,
+        text: ctx.userText,
+        ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+      });
+    } catch (wbErr) {
+      debug.log('memory', 'repeat-correction-writeback-failed', { seat: target.seat, error: wbErr instanceof Error ? wbErr.message : String(wbErr) });
+    }
     const tail = liveCrownTail(target.seat, target.dir, ctx.cwd, staleness?.staleIndex === true);
     let shared: string | null = null;
     try { if (target.commonDir) shared = sharedRoleTail(target.seat, target.commonDir, Date.now()); }

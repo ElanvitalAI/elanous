@@ -89,6 +89,23 @@ retarget_text: "[RUN-DOCTOR] 지금 칸은 다른 자리를 기다리는 중입�
 # 기한을 넘긴 카드는 이 자리로 한 번 올린다.
 escalate_to: OP
 
+# ── 원장 사실 바인딩 (HAND-WAIT-LEDGER-BOUND · 0.4.3 P0 · quick-surgery-2355.md 원인 #2) ──
+# 이미 끝난 pregate(PREGATE-GREEN/RED) · 이미 도착한 답 우편 · 주인 없는/완료된/담당 바뀐 칸(work who)을 기다리는 손은
+# retarget_min 을 기다리지 않고 즉시 원장 사실을 넣어 풀어 준다. 원격 손이 빈 로컬로 NO_WORK 를 내도 본부 원장에 WIP 가
+# 있으면 즉시 칸 이름을 알려 재개한다. 숫자·문구는 여기서만 바꾼다.
+ledger_bound:
+  unblock_min: 0
+  pregate_lookback_min: 360
+  reply_lookback_min: 360
+  remote_idle_retarget_min: 0
+  unblock_receipt_green_text: "[RUN-DOCTOR · 원장 해제] PR #{pr} PREGATE-GREEN 영수({id})가 이미 발행됐다 — 대기를 끝내고 영수 반영·착지 또는 eln work next 로 진행하라"
+  unblock_receipt_red_text: "[RUN-DOCTOR · 원장 해제] PR #{pr} PREGATE-RED({id})로 이미 종료됐다 — 대기를 끝내고 RED 원인을 고치거나 eln work next 로 진행하라"
+  unblock_reply_text: "[RUN-DOCTOR · 원장 해제] #{answerId} 답 도착({by} · {closedBy}) — 막힘이 풀렸다 · 이 답대로 이어 간다: {excerpt}"
+  unblock_cell_unowned_text: "[RUN-DOCTOR · 원장 해제] 기다리는 칸 {cell} 은 원장(work who)상 주인이 비어 있다(기대 {awaited} · 현재 owner={owner} writer={writer}) — 대기를 끝내고 직접 맡거나 eln work next 로 진행하라"
+  unblock_cell_green_text: "[RUN-DOCTOR · 원장 해제] 기다리는 칸 {cell} 은 원장(work who)상 이미 {status} 다 — 대기를 끝내고 바로 이어 가라"
+  unblock_cell_owner_changed_text: "[RUN-DOCTOR · 원장 해제] 기다리는 칸 {cell} 의 실제 담당이 {awaited} → {actual} 로 바뀌었다(work who) — 대기를 끝내고 {actual} 와 조율하거나 eln work next 로 진행하라"
+  remote_wip_text: "[RUN-DOCTOR · 원장 동기화] 본부 원장에 네 WIP 칸이 있다({cells}) — 로컬 빈 원장 NO_WORK 를 무시하고 해당 칸을 바로 이어 가라(막혔으면 eln work block 뒤 eln work next)"
+
 # ── 안전 승인(자리 TUI 의 «[승인 요청 · <SEAT>]» 우편에 OP 대신 accepted 영수 · 키 입력 없음) ──
 # 왜 영수 문인가: els 서버는 승인 창에 기계 키 입력을 거부한다(core machineInputRefusal «HITL approval pending») — 승인은 자리
 # TUI 의 ELN-SEAT-APPROVAL-POLICY 가 OP 영수를 callId 에 묶어 읽는 문 하나. 이미 닫힌 창의 영수는 아무 데도 닿지 않는다

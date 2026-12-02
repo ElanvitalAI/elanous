@@ -16,6 +16,9 @@ import { holderMetaPath, holderSocketPath, loadHolderMeta } from './holder.js';
 import { processIdentity } from './peer-seat.js';
 import { requestEls } from './client.js';
 import type { ElsResult } from './core.js';
+import { guardElsProcesses, reapElsProcesses } from './test-support/els-process-guard.js';
+
+guardElsProcesses();
 
 // 이 자리는 실 els pane 안이다 — 앰비언트 자격/상태 환경이 격리 우주를 오염시켜 «malformed answer» 오진을
 // 낳는다(attach 16/16 교훈·malformed 재구성 §3: 환경 토큰 → paneAuth 핸드셰이크 → invalid credential → malformed
@@ -31,7 +34,7 @@ for (const key of AMBIENT_ELS_ENV_KEYS) delete process.env[key];
 // 토큰이 paneAuth 핸드셰이크를 발동 → invalid credential → «malformed» 오기록으로 좌초).
 beforeEach(() => {
   for (const key of AMBIENT_ELS_ENV_KEYS) delete process.env[key];
-  // node-b 게이트 호스트의 로그인 셸 캡처는 3s SIGKILL 상한을 넘겨 실패한다(옵트아웃 아님 → fail-closed 정상
+  // msb1 게이트 호스트의 로그인 셸 캡처는 3s SIGKILL 상한을 넘겨 실패한다(옵트아웃 아님 → fail-closed 정상
   // 거부 — fc5 focused 원문: input op exitCode 1). 이 파일의 계약(토큰 생존)은 캡처와 무관하므로 설계된
   // 옵트아웃 경로로 결정론화한다. 옵트아웃 누출은 holder.ts startPty unsetEnv 가 막는다(JUD-2 필수 1 · #131893).
   process.env.ELANOUS_SKIP_LOGIN_ENV = '1';
@@ -43,12 +46,16 @@ const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
 const cleanups: (() => Promise<void> | void)[] = [];
 // 인-프로세스 서버는 이 프로세스 env 에 owner 토큰을 얹는다(startElsServer) — 시험은 시작 env 로 끝난다(출처: restart-survive.test.ts L23-31).
 const envAtStart = { owner: process.env[AUTH_OWNER_TOKEN_ENV], pane: process.env[AUTH_PANE_TOKEN_ENV] };
-// node-b 게이트 호스트 대비 결정론화(아래 beforeEach 주석) — 이 파일 전체에서 로그인 셸 캡처를 설계 옵트아웃으로 건너뛴다.
+// msb1 게이트 호스트 대비 결정론화(아래 beforeEach 주석) — 이 파일 전체에서 로그인 셸 캡처를 설계 옵트아웃으로 건너뛴다.
 const skipLoginAtStart = process.env.ELANOUS_SKIP_LOGIN_ENV;
 afterEach(async () => {
   const pending = [...cleanups];
   cleanups.length = 0;
-  for (const cleanup of pending.reverse()) await cleanup();
+  try {
+    for (const cleanup of pending.reverse()) await cleanup();
+  } finally {
+    await reapElsProcesses();
+  }
   if (envAtStart.owner === undefined) delete process.env[AUTH_OWNER_TOKEN_ENV]; else process.env[AUTH_OWNER_TOKEN_ENV] = envAtStart.owner;
   if (envAtStart.pane === undefined) delete process.env[AUTH_PANE_TOKEN_ENV]; else process.env[AUTH_PANE_TOKEN_ENV] = envAtStart.pane;
   for (const key of AMBIENT_ELS_ENV_KEYS) {
@@ -255,7 +262,7 @@ test('restart survive: a surviving pane keeps its server-minted credential acros
 // 결함(수리 전): 홀더의 serverConfirmsAdoption 은 els.sock 답을 exitCode:0 만으로 신뢰한다 —
 // 답하는 주체를 전혀 인증하지 않는다. 같은 UID 공격자가 서버 재기동 창(진짜 서버 다운)에
 // els.sock 경로를 잡고 exitCode:0 만 답하면 살아남은 진짜 홀더가 진짜 pane 토큰을 반환한다.
-// 출처: JUD HOLD(node-b 격리 프로브 CONFIRMED 4/0 ×2) · OP 처방(challenge-HMAC + peer pid/start).
+// 출처: JUD HOLD(msb1 격리 프로브 CONFIRMED 4/0 ×2) · OP 처방(challenge-HMAC + peer pid/start).
 test('attack regression: a fake els.sock listener answering exitCode:0 never receives the pane token', async () => {
   const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-adopt-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));

@@ -3,7 +3,7 @@
 // query. Writes only ~/.elanous/loop-dumps/<at>/ (index.md · index.json · <id>.md · <id>.json · seat-<ADDR>.md). The judgement and
 // rendering are loop-dump.ts (pure); this file gathers the facts (each source fail-open into «모름») and runs remote hosts in parallel.
 import type { Command } from 'commander';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cardsRoot } from '../card.js';
@@ -12,13 +12,14 @@ import { liveStateRoot } from '../live.js';
 import { collectLoopView, loadLoopViewPolicy, storeMailPort } from './loop-view.js';
 import { lintAgentDir } from './agent-yaml.js';
 import {
-  buildAgentDump, buildSeatDump, dumpFileStem, indexRows, journalFilesFor, lastTickOf, loadLoopDumpPolicy, maskText, parseSinceMin, readJsonFile, readJsonlTail,
+  buildAgentDump, buildSeatDump, childRunFactFromJob, dumpFileStem, indexRows, journalFilesFor, lastTickOf, loadLoopDumpPolicy, maskText, parseSinceMin, readJsonFile, readJsonlTail,
   maskDeep, renderAgentMd, renderIndexMd, renderSeatMd,
   type AgentDump, type AgentFacts, type CaseRow, type ExecRow, type FireFact, type IncidentFact, type JournalRow, type LogRow, type LoopDumpPolicy, type MailFact,
   type SeatDump, type SpeakRow, type TriggerFact,
 } from './loop-dump.js';
 import type { MsgStore } from '../../msg/msg-store.js';
 import type { AgentDecl } from '../../kit/supervisor-index/owners.js';
+import type { Job } from '../../kit/gate-desk/index.js';
 
 export interface DumpRun { readonly at: string; readonly dir: string | null; readonly sinceMin: number; readonly hosts: readonly string[]; readonly hostErrors: readonly string[]; readonly loops: readonly AgentDump[]; readonly seats: readonly SeatDump[] }
 
@@ -50,11 +51,36 @@ function mailFacts(store: MsgStore | null, addresses: readonly string[], rows: n
 
 const normSup = (s: unknown): string => (typeof s === 'string' ? s.trim().toLowerCase().replace(/^loop:/u, '').replace(/@.*$/u, '') : '');
 
+/** Read-only scan of `<stateRoot>/gate-desk/jobs/*.json`: absent → [], corrupt/unreadable → null (never creates dirs/locks). */
+export function readDeskJobsReadOnly(stateRoot: string, deskRootFn: (s: string) => string): readonly Job[] | null {
+  try {
+    const root = deskRootFn(stateRoot);
+    if (!existsSync(root)) return [];
+    if (!statSync(root).isDirectory()) return null;
+    const jobsDir = join(root, 'jobs');
+    if (!existsSync(jobsDir)) return [];
+    if (!statSync(jobsDir).isDirectory()) return null;
+    const out: Job[] = [];
+    for (const f of readdirSync(jobsDir)) {
+      if (!f.endsWith('.json')) continue;
+      const raw = JSON.parse(readFileSync(join(jobsDir, f), 'utf8')) as unknown;
+      if (!raw || typeof raw !== 'object') return null;
+      const j = raw as Record<string, unknown>;
+      if (typeof j.key !== 'string' || typeof j.kind !== 'string' || typeof j.by !== 'string' || typeof j.status !== 'string'
+        || typeof j.queuedAt !== 'string' || typeof j.updatedAt !== 'string' || typeof j.attempt !== 'number'
+        || !j.params || typeof j.params !== 'object') return null;
+      out.push(raw as Job);
+    }
+    return out.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key));
+  } catch { return null; }
+}
+
 interface TrigRow { graphId: string; stage: string; lastStatus: string | null; lastAt: string | null; lastWindow: string | null; cron?: string; condition?: { cooldownMin?: number }; supervisor?: string; ops?: { owner: string } }
 interface Shared {
   readonly stateRoot: string; readonly cards: string; readonly repoRoot: string; readonly now: Date; readonly fromMs: number; readonly policy: LoopDumpPolicy;
   readonly triggers: { rows: TrigRow[]; fires: (g: string) => FireFact[] } | null;
   readonly exec: ExecRow[] | null; readonly incidents: IncidentFact[] | null; readonly store: MsgStore | null; readonly logs: Map<string, LogRow[]> | null;
+  readonly deskJobs: readonly Job[] | null;
   readonly org: import('../../org/org-map.js').OrgMap; readonly host: string;
   readonly owed: ((store: MsgStore, address: string) => Array<{ id: number; createdAt: string; from: string; kind?: string | null; body: string }>) | null;
 }
@@ -84,6 +110,9 @@ function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
   const voiceTurns = Array.isArray(state?.voiceTurns) ? (state!.voiceTurns as unknown[]).filter((t): t is number => typeof t === 'number') : null;
   const mail = mailFacts(sh.store, addresses, sh.policy.mailRows, sh.owed ?? undefined);
   if (!mail) unreadable.push('우편 원장');
+  const deskIds = new Set([...addresses, decl.id.toUpperCase()]);
+  const childRuns = sh.deskJobs ? sh.deskJobs.filter(j => deskIds.has(j.by.toUpperCase())).map(childRunFactFromJob) : null;
+  if (sh.deskJobs === null) unreadable.push('게이트 접수처 원장');
   return {
     id: decl.id, address: decl.address, name: view.name, host: sh.host, space: view.space, l0: view.l0, rank: compiled?.rank ?? null,
     level: view.level, levelBy: view.levelBy, liveness: view.liveness, lastTickAt: view.lastTickAt, cadenceMin: view.cadenceMin, staleAfterMin: view.staleAfterMin,
@@ -94,6 +123,7 @@ function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
     journal, cases: tail<CaseRow>('cases', join(home, 'cases.jsonl')),
     exec: sh.exec ? sh.exec.filter(e => addresses.includes(String(e.agent).toUpperCase()) || String(e.agent).toLowerCase() === decl.id) : null,
     lastTick: lastTickOf(readJsonFile(join(home, 'last-tick.json'))),
+    childRuns,
     scale: (() => { const j = readJsonFile(join(home, 'last-scale.json')); return j ? (require('./scale-dispatch.js') as typeof import('./scale-dispatch.js')).scaleLine(j as never) : null; })(),
     voiceTurnsMs: voiceTurns, speak: tail<SpeakRow>('speak', join(home, 'speak.jsonl')),
     mail, incidents: sh.incidents ? sh.incidents.filter(i => addresses.includes(i.owner.toUpperCase()) || addresses.includes(i.holder.toUpperCase())) : null,
@@ -204,7 +234,12 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
     const { pendingOwnMail } = await import('../own-inbox.js');
     owed = (s, a) => pendingOwnMail(s, a, now.getTime(), Number.MAX_SAFE_INTEGER).map(m => ({ id: m.id, createdAt: m.createdAt, from: m.from, kind: m.kind ?? null, body: m.body }));
   } catch { owed = null; }
-  const sh: Shared = { stateRoot, cards, repoRoot, now, fromMs: now.getTime() - sinceMin * 60_000, policy, triggers, exec, incidents, store, logs, org, host, owed };
+  let deskJobs: readonly Job[] | null = null;
+  try {
+    const { deskRoot } = await import('../../kit/gate-desk/live.js');
+    deskJobs = readDeskJobsReadOnly(stateRoot, deskRoot);
+  } catch { deskJobs = null; }
+  const sh: Shared = { stateRoot, cards, repoRoot, now, fromMs: now.getTime() - sinceMin * 60_000, policy, triggers, exec, incidents, store, logs, deskJobs, org, host, owed };
   const loops: AgentDump[] = [];
   const hostErrors = [...remote.errors];
   for (const a of agents) {

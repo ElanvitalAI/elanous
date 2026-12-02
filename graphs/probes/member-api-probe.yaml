@@ -1,0 +1,18 @@
+graph_id: member-api-probe-one
+version: 1
+loop:
+  title: Unified Member API Probe
+  root: 조율자
+  description: Consolidates member-api-watch, handle-obs, webchat-smoke, and demo-smoke into one probe graph and verdict kit with zero false REDs.
+entry_node: collect-probes
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: collect-probes, kind: agent, recipe: 'cmd:collect-probes', max_visits: 1 }
+  - { node_id: classify-verdict, kind: agent, recipe: 'cmd:classify-verdict', max_visits: 1 }
+  - { node_id: emit-report, kind: agent, recipe: 'cmd:emit-report', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: collect-probes, on: outcome, map: { ok: classify-verdict, fail: failed } }
+  - { from: classify-verdict, on: outcome, map: { ok: emit-report, fail: failed } }
+  - { from: emit-report, on: outcome, map: { ok: done, fail: failed } }

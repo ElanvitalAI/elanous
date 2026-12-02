@@ -49,7 +49,7 @@ export function tscExecEnv(callerEnv: NodeJS.ProcessEnv | undefined): NodeJS.Pro
 /** git 조회용 — 명령 실패는 호출자가 빈 출력과 구분할 수 있게 전파한다. */
 function sh(cmd: string, cwd = process.cwd()): string {
   // maxBuffer 64MB 명시 — 기본 1MB는 게이트 병합 상태(merge-main 뒤)의 3점 --name-only diff를 못 담는다.
-  // 출처: #39891 r9 PREGATE-RED/39891-d90aa144e8b1-node-b-181719 — «git diff --name-only <base>...HEAD»가
+  // 출처: #39891 r9 PREGATE-RED/39891-d90aa144e8b1-msb1-181719 — «git diff --name-only <base>...HEAD»가
   // spawnSync /bin/sh ENOBUFS로 죽어 «변경 파일 수집 실패» fail-closed(병합 상태 diff 실측 1,090,027바이트 계열).
   // 선례: runGitDiffQuery 64MB(#39985)·아래 tsc 실행부 64MB(2026-08-28).
   return execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd, env: gitEnv(), maxBuffer: 64 * 1024 * 1024 });
@@ -892,12 +892,12 @@ export type BaselineCacheIo = BaselineCacheOptions & { log?: (message: string) =
 
 /**
  * 기준 worktree 임시 공간의 루트 — 운영자가 TMPDIR 을 못 박지 않았으면 «호스트 디스크»(/var/tmp)를 먼저 고른다.
- * 🩸 WSL-GATE-ENV(2026-10-17 · host-e-wsl): WSL 의 /tmp 는 20GiB tmpfs 인데 기준 checkout 하나로 끝날 수 있다
+ * 🩸 WSL-GATE-ENV(2026-10-17 · elanainuc-wsl): WSL 의 /tmp 는 20GiB tmpfs 인데 기준 checkout 하나로 끝날 수 있다
  *   (`src/self-implement/gate-remote.ts` remoteScript 가 같은 이유로 원격 자식에게 TMPDIR=/var/tmp 를 준다).
  *   이 게이트가 호스트에서 직접 돌 때(self gate --changed · pod) TMPDIR 이 비어 있으면 기준 측정이 같은 tmpfs 에
  *   걸리고, 공간이 차면 mkdtemp 가 ENOSPC 으로 죽는다 — 그 throw 는 readMergeBaseDiagnostics 의 try «밖»이라
- *   게이트가 판정 한 줄 없이 통째로 죽는다. node-c 의 /tmp 는 디스크라 같은 head·base 도 0으로 지나간다
- *   (「wsl 환경 실패(node-c 는 0)」 · introduced/preexisting 판정 불일치의 몸통).
+ *   게이트가 판정 한 줄 없이 통째로 죽는다. minih 의 /tmp 는 디스크라 같은 head·base 도 0으로 지나간다
+ *   (「wsl 환경 실패(minih 는 0)」 · introduced/preexisting 판정 불일치의 몸통).
  * ⛔ TMPDIR 이 이미 정해져 있으면 «그 값»을 그대로 쓴다(원격 러너·운영자 지정이 최우선 · 받은 env 기준). /var/tmp 가 없는 호스트는
  *   오늘 길(tmpdir())로 물러난다 — 이 선택은 진단 내용에 닿지 않는다(rebaseWorktreePaths 가 worktree 경로를
  *   실제 트리로 되돌리고, 캐시는 ROOT_PLACEHOLDER 로 저장한다).
@@ -1361,7 +1361,7 @@ export function isHeadquartersTypecheckShell(host: string, cwd: string): boolean
   // in `.internal`; treating the checkout path as the machine identity made them recursively dispatch TSC
   // back to another host, which then tried to push from a read-only runner checkout.
   if (/(?:^|\.)internal$/i.test(name)) return false;
-  if (/macmini|host-e|node-c|(?:^|[-.])node-b(?:[-.]|$)/.test(name)) return false;
+  if (/macmini|elanainuc|minih|(?:^|[-.])msb1(?:[-.]|$)/.test(name)) return false;
   if (/macstudio/.test(name)) return inHqWorkspace;
   return /macbook|(?:^|[-.])mbp(?:[-.]|$)/.test(name) || inHqWorkspace;
 }
@@ -1376,12 +1376,12 @@ export const defaultTypecheckRemote = forbidFullTypecheckOnLocal;
 
 export function typecheckDispatchFlags(flags: GateRemoteFlags, env: NodeJS.ProcessEnv, host: string, cwd: string): GateRemoteFlags {
   if (!defaultTypecheckRemote(env, host, cwd)) return flags;
-  if (flags.local) return { ...flags, error: 'HQ heavy typecheck cannot run with --local; omit it to route to ELANOUS_TYPECHECK_REMOTE (default node-b).' };
-  return flags.remote === undefined ? { ...flags, remote: env.ELANOUS_TYPECHECK_REMOTE?.trim() || 'node-b' } : flags;
+  if (flags.local) return { ...flags, error: 'HQ heavy typecheck cannot run with --local; omit it to route to ELANOUS_TYPECHECK_REMOTE (default msb1).' };
+  return flags.remote === undefined ? { ...flags, remote: env.ELANOUS_TYPECHECK_REMOTE?.trim() || 'msb1' } : flags;
 }
 
 // ── WSL-GATE-ENV (0.2.36) — base 환경 해석 · 원격 push 실패 «원인» 보고 ─────────────────────────
-//   🩸 wsl·node-c 가 «같은 head·base» 를 쟀는데 introduced·preexisting 이 갈렸고, 남는 출력은
+//   🩸 wsl·minih 가 «같은 head·base» 를 쟀는데 introduced·preexisting 이 갈렸고, 남는 출력은
 //      `push-failed rc=128: …` 한 줄이었다. 그 한 줄로는 «미러 쓰기 권한» 인지 «base 가 달랐다» 인지
 //      읽을 수 없었고, base env 가 원격에 무엇으로 전달됐는지도 어디에도 찍히지 않았다.
 //   ⇒ (1) 원격 디스패치마다 base env 를 `ref@sha` 로 «풀어서» 한 줄 찍는다 — 두 호스트가 같은 줄을

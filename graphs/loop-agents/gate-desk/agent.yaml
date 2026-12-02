@@ -17,7 +17,7 @@ manifest:
     facts: []
   provides:
     agent: gate-desk
-    kpis: [lanes_over_target, pending_requests]
+    kpis: [lanes_over_target, pending_requests, pregate_waiting]
     nodes: []   # tier ② is the shared kind gate-desk.scale — nothing agent-specific
 identity:
   id: gate-desk
@@ -27,24 +27,46 @@ identity:
 supervisor:
   duty: escalation-parent
 space: SUP
+# PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): this agent is a stage A of the ONE pipeline contract — A · hand-off ledgers · SLA · KPI · capacity
+# knob · exception ladder live there (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`) · eln federation lint checks both sides.
+contract: { file: graphs/contracts/pipeline.yaml, stage: pregate }
 goal: "kind 별 의뢰 줄이 목표 대기(job-kinds.yaml capacity.target_wait_min) 안에서 빠진다 — 모자라면 수호자에게 증설, 비면 축소를 요청한다(깜빡임 0)"
 policies:
   lanes_over_target_max: 0     # KPI: lanes whose expected wait is over target right now (need > 0)
   pending_requests_max: 2      # KPI: requests the guardian has not answered yet (each expires by itself after request_ttl_min)
+  # PIPELINE-RNR-ONE-STREAM: pregate stage A (was GUARDIAN) — ready PRs without a same-head receipt (the throughput verdict's awaitingPregate)
+  pregate_waiting_max: 3
   tick_budget_sec: 30          # v4: the main tick ends inside this (it reads files and appends rows — no run, no lease, no wait)
   # RES-PLANNER plans this knob per phase and GUARDIAN signs it — the guardian never grants more leased slots than the newest SIGNED
   # plan's value for the phase in force (no signed plan = no lease · room only)
   scale_slots_max: 8
+  # OP-PHASE (구독 확장 · kind 우선순위): the desk pass orders kinds by job-kinds.yaml priority + this shift (lower = earlier ·
+  # kit/gate-desk liveDeskPhase) — the yaml numbers stay the base; a phase moves them
+  prio_shift_e4_evidence: 0
+  prio_shift_sim_scene: 0
+  prio_shift_phase_dryrun: 0
 # OP-PHASE-LEDGER: the desk follows the OP phase — scale_slots_max is a resource knob (graphs/policies/op-phase.yaml resource.actors)
 phase:
   knobs:
     scale_slots_max: { NORMAL: 8, ACCEL: 12, SURGE: 16, MAINT: 0, BUDGET-TIGHT: 4, RECOVERY: 4 }
+    # kind 우선순위 — ACCEL·SURGE: the judge's evidence first (greens) · MAINT: the calibration dry-run first · RECOVERY: the
+    # dry-run yields (and the cause's kinds / cells / PRs are held outright — recovery payload)
+    prio_shift_e4_evidence:  { NORMAL: 0, ACCEL: -1, SURGE: -2, MAINT: 0,  BUDGET-TIGHT: 0, RECOVERY: 0 }
+    prio_shift_sim_scene:    { NORMAL: 0, ACCEL: 0,  SURGE: 1,  MAINT: 0,  BUDGET-TIGHT: 1, RECOVERY: 0 }
+    prio_shift_phase_dryrun: { NORMAL: 0, ACCEL: 0,  SURGE: 2,  MAINT: -2, BUDGET-TIGHT: 0, RECOVERY: 2 }
   capacity:
     queue:   { file: '{stateRoot}/gate-desk/last-scale.json', path: [lanes], sum: queued }
     room:    { file: '{stateRoot}/gate-desk/last-scale.json', path: [lanes], sum: room }
+    # COS-CALIBRATE-AUTO-ADOPT ⑤: jobs done in the last hour (events.jsonl `ev: done` rows) — RES-PLANNER rate_per_h was null
+    rate_per_h: { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: done }, window_min: 60 } }
+    # PIPELINE-RNR-ONE-STREAM: saturation vs failure on the board (graphs/contracts/pipeline.yaml balance)
+    running:    { file: '{stateRoot}/gate-desk/last-scale.json', path: [lanes], sum: running }
+    executed:   { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: launched }, window_min: 60 } }
+    failed:     { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: failed }, window_min: 60 } }
 kpis:
   - { name: lanes_over_target, at_most: $policies.lanes_over_target_max, unit: "줄", from: kpi.lanesOverTarget }
   - { name: pending_requests, at_most: $policies.pending_requests_max, unit: "건", from: kpi.pendingRequests }
+  - { name: pregate_waiting, at_most: $policies.pregate_waiting_max, unit: "PR" }   # 측정 = 상황판 awaitingPregate(liaison-map kpi_tree pregate)
 never_auto: &never
   - "임대·VM 기동·반납을 직접 집행 (→ 수호자 응답)"
   - "예산·서명 계획 상한 바꾸기 (사람 · RES-PLANNER → 수호자 서명)"
@@ -62,7 +84,7 @@ soul:
     - "수호자 — 근거 있는 증설·축소 요청"
 wake:
   registered_as: gate-desk-agent
-  owner: OP
+  owner: TC   # PIPELINE-RNR-ONE-STREAM: contract exceptions.agent_down loop-exception → TC
   trigger:
     condition:
       predicate:
@@ -86,7 +108,7 @@ body:
 authority:
   executes: [scale-request]
   undo: { scale-request: observe-only }
-  limits: [tick_budget_sec, scale_slots_max]
+  limits: [tick_budget_sec, scale_slots_max, prio_shift_e4_evidence, prio_shift_sim_scene, prio_shift_phase_dryrun]   # prio_shift_* = the desk pass kind order (liveDeskPhase)
   respect_hold: true
 voice:
   channel: loop:gate-desk

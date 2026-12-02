@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HQ-MOVE-SERVICES-ON-STANDBY, module: src/ux-sim/sim-world/supervisors/hq-move-services-on-standby.ts }

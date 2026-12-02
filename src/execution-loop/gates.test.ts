@@ -45,12 +45,12 @@ describe('execution-loop gates', () => {
         calls++;
         return flag?.substrate === 'local'
           ? { substrate: 'local' as const, pool: null, source: 'flag' as const }
-          : { substrate: 'pod' as const, pool: 'node-b', source: 'flag' as const };
+          : { substrate: 'pod' as const, pool: 'msb1', source: 'flag' as const };
       },
       memoryLimit: () => ({ limit: '8Gi', tier: 'large', source: 'goal' }),
     };
     const pod = placementGate({ goal: 'implement', needsBrowser: false, needsVideo: false, needsAppSigning: false, localFiles: [], flag: { substrate: 'pod' } }, deps);
-    expect(pod.decision).toMatchObject({ substrate: 'pod', pool: 'node-b', poolReachability: 'unknown', memory: { limit: '8Gi', tier: 'large' }, unknownInputs: [] });
+    expect(pod.decision).toMatchObject({ substrate: 'pod', pool: 'msb1', poolReachability: 'unknown', memory: { limit: '8Gi', tier: 'large' }, unknownInputs: [] });
     expect(pod.explanation).toContain('reachability=unknown (not checked)');
     const local = placementGate({ goal: 'test', needsBrowser: true, localFiles: ['~/temp/input.txt'], flag: { substrate: 'pod' } }, deps);
     expect(local.decision).toMatchObject({ substrate: 'local', poolReachability: 'not-applicable', localReasons: ['browser', 'local files: ~/temp/input.txt'], unknownInputs: ['needsVideo', 'needsAppSigning'] });
@@ -63,14 +63,14 @@ describe('execution-loop gates', () => {
     let resolved = 0;
     try {
       const result = placementGate({ goal: 'implement' }, {
-        resolveSubstrate: () => { resolved++; return { substrate: 'pod', pool: 'node-b', source: 'flag' }; },
+        resolveSubstrate: () => { resolved++; return { substrate: 'pod', pool: 'msb1', source: 'flag' }; },
         memoryLimit: () => { throw new Error('unmeasured placement must not estimate pod memory'); },
       });
       expect(result.decision).toEqual({ substrate: 'unknown', pool: null, source: 'unknown', poolReachability: 'unknown', localReasons: [], unknownInputs: ['needsBrowser', 'needsVideo', 'needsAppSigning', 'localFiles', 'substrate'] });
       expect(result.explanation).toContain('placement=unknown; unmeasured=needsBrowser, needsVideo, needsAppSigning, localFiles, substrate');
       expect(result.explanation).not.toContain('pod:');
       const requestedPod = placementGate({ goal: 'implement', flag: { substrate: 'pod' } }, {
-        resolveSubstrate: () => { resolved++; return { substrate: 'pod', pool: 'node-b', source: 'flag' }; },
+        resolveSubstrate: () => { resolved++; return { substrate: 'pod', pool: 'msb1', source: 'flag' }; },
         memoryLimit: () => { throw new Error('unmeasured local needs must not estimate pod memory'); },
       });
       expect(requestedPod.decision).toMatchObject({ substrate: 'unknown', unknownInputs: ['needsBrowser', 'needsVideo', 'needsAppSigning', 'localFiles'] });

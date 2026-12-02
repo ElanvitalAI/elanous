@@ -89,6 +89,14 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — supervisorTick 공용 훅이 국면별 값으로 수렴(런타임 카드 max_per_tick 포함 · phaseCard) · observed ⊕ capacity 행 · RECOVERY payload: 원인의 칸 배정 중지(DspDeps.readRecovery)
+  knobs:
+    max_per_tick:         { NORMAL: 7,  ACCEL: 10, SURGE: 12, MAINT: 3,  BUDGET-TIGHT: 4,  RECOVERY: 2 }    # 손잡이=짝짓기 상한(sim_knobs max 12)
+    claim_after_hint_min: { NORMAL: 10, ACCEL: 5,  SURGE: 3,  MAINT: 20, BUDGET-TIGHT: 10, RECOVERY: 10 }   # 배정 속도 — an untaken hint is claimed for the hand after this
+    idle_floor_hands:     { NORMAL: 3,  ACCEL: 2,  SURGE: 1,  MAINT: 5,  BUDGET-TIGHT: 4,  RECOVERY: 5 }    # 손 증원 요청 임계 — idle panes next to ready cells …
+    idle_floor_min:       { NORMAL: 30, ACCEL: 15, SURGE: 10, MAINT: 60, BUDGET-TIGHT: 30, RECOVERY: 60 }   # … this long → the guardian incident
+  capacity:
+    queue: { file: '{stateRoot}/loop-agents/dsp/blocked-hands.json', path: [kpi, blocked_hands] }   # 대기=주인에게 막힌 손 (bodies/hand-steward.ts writeStuck)
 kpis:
   - { name: idle_hands_with_ready_cells, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
   - { name: blocked_hands, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
@@ -123,7 +131,7 @@ supervises:
   - { graph: steward-space, file: steward/space.yaml, kpis: [idle_hands_with_ready_cells] }  # 행정관 steward:<scope> ⊕ steward:hq (R1 짝짓기 = 같은 claim-for 문)
   # HAND-TAB-NORMALIZE (대표 11-30 05:2x «손탭 정상화 … 책임소재 명확하게 어싸인 · 액션이 없지 않도록»): 손탭 건강 = 이 행정관 몫
   # (손 풀 크기·호스트는 수호자 hand-pool) — 옛 build · 우편 감시 · 입력 대기열 · 턴 없음 · 탭 종료 → 같은 세션 재기동 → work next 깨움 → 2회 실패 사건
-  - { graph: hand-tab-health, kpis: [hand_tab_healthy] }   # 손탭 건강 (kind tab-health.observe · graphs/triggers/hand-tab-health.yaml)
+  # hand-tab-health → loop:run-doctor (HAND-LLM-ERROR-AUTO-RESUME · 대표 12-02 «손들 정상화 책임» — the assigner is not the healer)
 wake:
   registered_as: dsp-agent
   trigger:

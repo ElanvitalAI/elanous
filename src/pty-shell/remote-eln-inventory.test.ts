@@ -3,7 +3,7 @@ import { collectRemoteElnInventory, filterRemoteElnInventory, type RemoteElnInve
 
 describe('remote eln inventory is read-only and keeps host failures distinct', () => {
   test('aggregates all sessions but never confuses unreachable with an empty host', async () => {
-    const result = await collectRemoteElnInventory(['node-b', 'aws1'], async (host) => {
+    const result = await collectRemoteElnInventory(['msb1', 'aws1'], async (host) => {
       if (host === 'aws1') throw new Error('ssh timeout');
       return [
         { ptyId: 'tui:51', kind: 'tui', name: 'review', alive: true, registered: true, registeredBy: 'OP', registeredAt: 100, lastActivityAt: 150 },
@@ -12,7 +12,7 @@ describe('remote eln inventory is read-only and keeps host failures distinct', (
     });
 
     expect(result).toEqual([
-      { host: 'node-b', status: 'measured', sessions: [
+      { host: 'msb1', status: 'measured', sessions: [
         { ptyId: 'tui:51', kind: 'tui', name: 'review', alive: true, registered: true, registeredBy: 'OP', registeredAt: 100, lastActivityAt: 150 },
         { ptyId: 'shell:52', kind: 'shell', name: 'build', alive: true, registered: false, lastActivityAt: 160 },
       ] },
@@ -21,20 +21,20 @@ describe('remote eln inventory is read-only and keeps host failures distinct', (
   });
 
   test('host, kind, and registered filters are independent and preserve unmeasured rows', async () => {
-    const hosts: RemoteElnInventoryHost[] = await collectRemoteElnInventory(['node-b', 'aws1'], async (host) => {
+    const hosts: RemoteElnInventoryHost[] = await collectRemoteElnInventory(['msb1', 'aws1'], async (host) => {
       if (host === 'aws1') throw new Error('ssh timeout');
       return [
         { ptyId: 'tui:51', kind: 'tui', name: 'review', alive: true, registered: true },
         { ptyId: 'shell:52', kind: 'shell', name: 'build', alive: true, registered: false },
       ];
     });
-    const filtered = filterRemoteElnInventory(hosts, { host: ['node-b'], kind: ['tui'], registered: true });
+    const filtered = filterRemoteElnInventory(hosts, { host: ['msb1'], kind: ['tui'], registered: true });
 
-    expect(filtered).toEqual([{ host: 'node-b', status: 'measured', sessions: [
+    expect(filtered).toEqual([{ host: 'msb1', status: 'measured', sessions: [
       { ptyId: 'tui:51', kind: 'tui', name: 'review', alive: true, registered: true },
     ] }]);
     expect(filterRemoteElnInventory(hosts, { registered: false })).toEqual([
-      { host: 'node-b', status: 'measured', sessions: [
+      { host: 'msb1', status: 'measured', sessions: [
         { ptyId: 'shell:52', kind: 'shell', name: 'build', alive: true, registered: false },
       ] },
       { host: 'aws1', status: 'unmeasured', reason: 'ssh timeout', sessions: [] },
@@ -42,9 +42,9 @@ describe('remote eln inventory is read-only and keeps host failures distinct', (
   });
 
   test('duplicate host aliases are rejected and malformed responses become unmeasured', async () => {
-    await expect(collectRemoteElnInventory(['node-b', 'node-b'], async () => [])).rejects.toThrow('duplicate host');
-    await expect(collectRemoteElnInventory(['node-b'], async () => [
+    await expect(collectRemoteElnInventory(['msb1', 'msb1'], async () => [])).rejects.toThrow('duplicate host');
+    await expect(collectRemoteElnInventory(['msb1'], async () => [
       { ptyId: '', kind: 'tui', name: 'bad', alive: true, registered: false },
-    ])).resolves.toMatchObject([{ host: 'node-b', status: 'unmeasured', sessions: [] }]);
+    ])).resolves.toMatchObject([{ host: 'msb1', status: 'unmeasured', sessions: [] }]);
   });
 });

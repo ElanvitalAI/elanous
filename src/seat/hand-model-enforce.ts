@@ -15,10 +15,12 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { llmUsageCachePath, parseLlmUsageSnapshot } from '../statusline/sources/llm-usage.js';
 import {
   pickHandModel,
   readSeatModelDirective,
   seatModelPath,
+  usedShareFromSnapshot,
   writeSeatModelDirective,
   type DifficultyTier,
   type HandPick,
@@ -108,7 +110,7 @@ export interface HandModelEnforceReceipt {
 
 export type HandModelVerdict =
   | { readonly kind: 'ok'; readonly seat: string; readonly model: string; readonly expected: string }
-  | { readonly kind: 'exempt'; readonly seat: string; readonly model: string; readonly why: 'op-seat' }
+  | { readonly kind: 'exempt'; readonly seat: string; readonly model: string; readonly why: 'op-seat' | 'agy-subscription' }
   | {
       readonly kind: 'switch';
       readonly seat: string;
@@ -164,8 +166,46 @@ export function sameHandModel(observed: string, pick: { readonly provider?: stri
   return o === bare || o === withProvider || o.endsWith(`/${bare}`);
 }
 
+export const isHandSeat = (seat: string): boolean => /^HAND[-_]/i.test(String(seat ?? '').trim());
 const isClaudeRuntime = (runtime: string | undefined): boolean => /^claude/i.test(String(runtime ?? ''));
+const isAgyRuntime = (runtime: string | undefined): boolean => /^agy$/i.test(String(runtime ?? '').trim());
 const isElnRuntime = (runtime: string | undefined): boolean => String(runtime ?? 'eln').trim().toLowerCase() === 'eln';
+
+/** 안전 점유 스냅샷 로더 — 캐시 파일이 아직 없거나 깨졌어도 throw 대신 미관측(null)으로 fallback. */
+export function readUsedShareLive(usagePath = llmUsageCachePath()): (provider: string) => number | null {
+  try {
+    if (!existsSync(usagePath)) return () => null;
+    const snap = parseLlmUsageSnapshot(readFileSync(usagePath, 'utf8'));
+    return (provider: string) => usedShareFromSnapshot(snap, provider);
+  } catch {
+    return () => null;
+  }
+}
+
+/**
+ * 새 탭 기동(els seat · update-seat · seat boot)의 공급 계획 모델 계산.
+ * HAND-* 좌석에 대해 현재 지시문의 티어(없으면 medium)로 라이브 walk(pickHandModel)를 실행한다 —
+ * 낡은 지시문(예: 옛 정책 모델)이어도 지금 공급 계획의 pick을 반환한다.
+ */
+export function resolveHandSupplyModel(
+  seat: string,
+  opts: {
+    readonly root?: string;
+    readonly usedShare?: (provider: string) => number | null;
+    readonly pick?: typeof pickHandModel;
+    readonly defaultTier?: DifficultyTier;
+  } = {},
+): { readonly provider: string; readonly model: string } | null {
+  const normalized = String(seat ?? '').trim().toUpperCase();
+  if (!isHandSeat(normalized)) return null;
+  const prior = opts.root ? readSeatModelDirective(opts.root, normalized) : null;
+  const tier: DifficultyTier = prior?.tier ?? opts.defaultTier ?? 'medium';
+  const pick = opts.pick ?? pickHandModel;
+  const share = opts.usedShare ?? readUsedShareLive();
+  const picked = pick(tier, share, { use: 'implementation' });
+  if (picked.none) return null;
+  return { provider: picked.provider, model: picked.model };
+}
 
 /**
  * 준수 스윕. 각 행을 지금 정책 pick(라이브 점유 위 같은 walk)과 대조해 판정하고, 어긋난 eln 탭의
@@ -184,6 +224,11 @@ export function enforceHandModelPolicy(rows: readonly HandModelTabRow[], env: Ha
     if (seat === opSeat) {
       verdicts.push({ kind: 'exempt', seat, model: row.model, why: 'op-seat' });
       lines.push(`${seat} ${row.model || '(?)'} — exempt(OP 좌석 — terra = OP 전용, 자동 전환 금지)`);
+      continue;
+    }
+    if (isAgyRuntime(row.runtime) && !String(row.model ?? '').trim()) {
+      verdicts.push({ kind: 'exempt', seat, model: 'agy', why: 'agy-subscription' });
+      lines.push(`${seat} agy — exempt(agy 구독 손 — 자체 연료 페이스)`);
       continue;
     }
     if (isClaudeRuntime(row.runtime)) {
@@ -293,17 +338,44 @@ export function enforceHandModelPolicy(rows: readonly HandModelTabRow[], env: Ha
   return { verdicts, outOfPolicy: outSeats.length, receipts, lines: [head, ...lines.map(l => `  ${l}`)] };
 }
 
-/** els 등록부 panes ls 행(row)에서 관측 행 만들기 — 모델은 지시문(다음 턴 적용 값) ⊕ 기동 커맨드라인 순서. */
+const isAgyCommand = (argv: unknown): boolean => {
+  if (!Array.isArray(argv) || argv.length === 0) return false;
+  const bin = String(argv[0] ?? '').trim().toLowerCase();
+  return bin === 'agy' || bin.endsWith('/agy') || bin.endsWith('/antigravity');
+};
+
+const busyMsFromStatus = (status: unknown, nowMs: number): number | undefined => {
+  if (!status || typeof status !== 'object') return undefined;
+  const s = status as { state?: unknown; since?: unknown };
+  if (String(s.state ?? '').trim().toUpperCase() !== 'WORKING') return undefined;
+  if (typeof s.since !== 'number' || !Number.isFinite(s.since)) return undefined;
+  return Math.max(0, nowMs - s.since);
+};
+
+/** els 등록부 panes ls 행(row)에서 관측 행 만들기 — 라이브 보고 모델(pane.model) → 지시문 → 기동 커맨드라인 순서. */
 export function handModelTabRowFromPane(
   pane: Record<string, unknown>,
   root: string,
-  readDirective: (root: string, seat: string) => SeatModelDirective | null = readSeatModelDirective,
+  readDirectiveOrOpts:
+    | ((root: string, seat: string) => SeatModelDirective | null)
+    | {
+        readonly readDirective?: (root: string, seat: string) => SeatModelDirective | null;
+        readonly nowMs?: number;
+      } = readSeatModelDirective,
 ): HandModelTabRow | null {
+  const readDirective = typeof readDirectiveOrOpts === 'function' ? readDirectiveOrOpts : readDirectiveOrOpts.readDirective ?? readSeatModelDirective;
+  const nowMs = typeof readDirectiveOrOpts === 'function' ? Date.now() : readDirectiveOrOpts.nowMs ?? Date.now();
+  if (String(pane?.state ?? '').trim().toLowerCase() === 'exited') return null;
   const seat = String(pane?.seat ?? pane?.title ?? '').trim();
-  if (!seat || !/^HAND[-_]/i.test(seat)) return null;
-  const runtime = typeof pane?.kind === 'string' ? pane.kind : undefined;
-  const model = readDirective(root, seat)?.model ?? modelFromArgv(pane?.command) ?? modelFromArgv(pane?.fgCommand) ?? '';
-  return { seat, ...(runtime ? { runtime } : {}), model };
+  if (!seat || !isHandSeat(seat)) return null;
+  const reportedModel = typeof pane?.model === 'string' && pane.model.trim() ? pane.model.trim() : null;
+  const model = reportedModel ?? readDirective(root, seat)?.model ?? modelFromArgv(pane?.command) ?? modelFromArgv(pane?.fgCommand) ?? '';
+  let runtime = typeof pane?.kind === 'string' ? pane.kind : undefined;
+  if ((!runtime || runtime === 'other') && !model && (isAgyCommand(pane?.command) || isAgyCommand(pane?.fgCommand))) {
+    runtime = 'agy';
+  }
+  const busyMs = busyMsFromStatus(pane?.status, nowMs);
+  return { seat, ...(runtime ? { runtime } : {}), model, ...(busyMs !== undefined ? { busyMs } : {}) };
 }
 
 /** 기동 커맨드라인(argv)에서 --model/-m 값 — 없으면 null. */

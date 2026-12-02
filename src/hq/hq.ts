@@ -86,6 +86,52 @@ export function registerHqMovePlanCommand(hqCmd: Command): void {
         if (!result.ok) process.exitCode = 1;
       } catch (error) { console.error(`hq move: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
     });
+  hqCmd.command('maint-event').description('hq.unhealthy 이벤트 기반 HQ 이사→정비→복귀 그래프 실행 (기본 --dry-run · 사람 명령 0 · 점검표 영수)')
+    .option('--from-trigger', 'trigger-events.jsonl 의 최신 hq.unhealthy 이벤트를 읽어 실행')
+    .option('--state-root <dir>', '상태 루트 경로 (기본 ELANOUS_GRAPH_CONTEXT 또는 인스턴스 루트)')
+    .option('--host <host>', '대상 본부 호스트')
+    .option('--marker <marker>', '이벤트 표식 (예: maint-drill)')
+    .option('--primary-probe-failed', '주 본부 프로브 실패 표시')
+    .option('--peer-detected', '대기 호스트 이중 감지 표시')
+    .option('--arbiter-confirms <n>', '중재자 연속 확인 횟수')
+    .option('--reason <text>', '이벤트 사유')
+    .option('--dry-run', '변경 없이 전 노드 점검 및 영수 기록 (기본)')
+    .option('--apply', '실제 A3 승격·정비·복귀 실행')
+    .option('--json', 'JSON 출력')
+    .action(async (opts: {
+      fromTrigger?: boolean; stateRoot?: string; host?: string; marker?: string;
+      primaryProbeFailed?: boolean; peerDetected?: boolean; arbiterConfirms?: string; reason?: string;
+      dryRun?: boolean; apply?: boolean; json?: boolean;
+    }) => {
+      try {
+        if (opts.dryRun && opts.apply) throw new Error('--dry-run cannot be combined with --apply');
+        const arbiterConfirmedCount = opts.arbiterConfirms !== undefined ? Number(opts.arbiterConfirms) : undefined;
+        if (arbiterConfirmedCount !== undefined && (!Number.isFinite(arbiterConfirmedCount) || arbiterConfirmedCount < 0)) {
+          throw new Error('--arbiter-confirms must be a non-negative integer');
+        }
+        const { runHqMaintEventFromTriggerContext, formatHqMaintEventResult } = await import('./maint-event-trigger.js');
+        const hasOverride = Boolean(opts.host || opts.marker || opts.primaryProbeFailed || opts.peerDetected || arbiterConfirmedCount !== undefined || opts.reason);
+        const result = await runHqMaintEventFromTriggerContext({
+          ...(opts.fromTrigger ? { fromTrigger: true } : {}),
+          ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}),
+          ...(opts.dryRun ? { dryRun: true } : {}),
+          ...(opts.apply ? { apply: true } : {}),
+          ...(hasOverride ? {
+            eventOverride: {
+              ...(opts.host ? { host: opts.host } : {}),
+              ...(opts.marker ? { marker: opts.marker } : {}),
+              ...(opts.primaryProbeFailed ? { primaryProbeFailed: true } : {}),
+              ...(opts.peerDetected ? { peerDetected: true } : {}),
+              ...(arbiterConfirmedCount !== undefined ? { arbiterConfirmedCount } : {}),
+              ...(opts.reason ? { reason: opts.reason } : {}),
+            },
+          } : {}),
+        });
+        if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+        else console.log(formatHqMaintEventResult(result));
+        if (!result.ok && !result.ignored) process.exitCode = 1;
+      } catch (error) { console.error(`hq maint-event: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
 }
 
 export interface HqDeps {
@@ -159,7 +205,7 @@ export function hqHostSet(name: string, path = defaultHostPath()): string {
 function resolve(deps: HqDeps = {}): Resolved {
   const config = deps.config ?? getUserConfig().hq ?? {};
   const ssh = deps.ssh ?? defaultSshRunner;
-  const arbiter = config.arbiter ?? 'cloud-vm';
+  const arbiter = config.arbiter ?? 'gcp-dream';
   const local = readHost(deps.hostPath ?? defaultHostPath());
   const me = hqLocalHostName({ ...deps, config });
   const log = deps.log ?? debug.log.bind(debug);
@@ -169,7 +215,7 @@ function resolve(deps: HqDeps = {}): Resolved {
   return {
     me,
     arbiter,
-    standby: config.standby ?? 'node-b',
+    standby: config.standby ?? 'msb1',
     ttl: config.ttlSeconds ?? DEFAULT_TTL_SECONDS,
     failOpen: new Set(config.failOpenRoles ?? []),
     store: deps.store ?? sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : ssh),
@@ -352,7 +398,7 @@ export function hqLease(action: LeaseAction, deps: HqDeps = {}, opts: { host?: s
 }
 
 /**
- * Heartbeat (every 10 min on mbp and node-b). Holder → renew at the arbiter, or (arbiter down) confirm quorum through the standby.
+ * Heartbeat (every 10 min on mbp and msb1). Holder → renew at the arbiter, or (arbiter down) confirm quorum through the standby.
  * Non-holder → report its view of the holder to the arbiter (rule ②) and adopt a generation the arbiter granted it.
  */
 export function hqHeartbeat(deps: HqDeps = {}) {
@@ -419,7 +465,7 @@ export function hqHeartbeat(deps: HqDeps = {}) {
 }
 
 /**
- * Arbiter check (cron on cloud-vm every 10 min, next to the file): probe the holder over the tailnet
+ * Arbiter check (cron on gcp-dream every 10 min, next to the file): probe the holder over the tailnet
  * (`tailscale ping` ⊕ nexus health · no ssh into home machines); propose to OP by default.
  */
 export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
@@ -468,7 +514,7 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
   });
   const moved = leaseMoved as { from: string; to: string; generation: number } | undefined; // assigned inside the mutate callback
   if (result.ok && moved) {
-    // The arbiter only moves the lease: it cannot ssh into home hosts (cloud-vm → node-b host key refused · 12-01 실측).
+    // The arbiter only moves the lease: it cannot ssh into home hosts (gcp-dream → msb1 host key refused · 12-01 실측).
     // The new holder's next heartbeat runs the partial promotion on itself (emergencyPartialPromotion).
     outcome = { ...outcome, promoted: true };
     try { r.log('hq.arbiter', 'lease-moved', { ...moved, next: 'holder heartbeat runs partial promotion' }); } catch { /* observation is fail-soft */ }

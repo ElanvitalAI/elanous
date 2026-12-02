@@ -33,7 +33,7 @@ test('the collector report folds into the compact snapshot (no notes, no credent
   ] } as unknown as UnifiedUsageReport;
   expect(llmUsageSnapshotFromReport(report, NOW)).toEqual({ ts: NOW, accounts: [
     { provider: 'codex', account: 'default', usedPercent: null, status: 'error' },
-    { provider: 'codex', account: 'team', usedPercent: 76, resetsIn: '3d 8h', status: 'ok' },
+    { provider: 'codex', account: 'team', usedPercent: 76, resetsIn: '3d 8h', resetsAt: NOW + (3 * 24 + 8) * 3_600_000 + 60_000, status: 'ok' },
     { provider: 'grok', account: 'default', usedPercent: null, status: 'unknown' },
     { provider: 'openrouter', account: 'default', usedPercent: 92.5, left: '$977.5', leftUsd: 977.5, status: 'ok' },
     { provider: 'claude', account: 'default', usedPercent: null, status: 'error' },

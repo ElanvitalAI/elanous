@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // ── SEAT-WORK-PULL 배선층 (OP #139787) — RED 먼저: 모듈이 없으면 이 시험은 실패한다. ──
 // 계약: 자리가 IDLE(≠busy)이고 맡은 일이 없으면 eln work next(workNext) 로 다음 칸을 당겨
 //       칸 본문(turnOpensWith)을 큐 노티스(source 'work-pull')로 넣고 queueWake 를 inject
 //       해 턴을 연다. 큐가 비었으면 노티스·inject 없이 «일감 0» 근거 줄만 돌려준다.
 
-import { createSeatWorkPull, mountSeatWorkPull } from './seat-work-pull.js';
+import { createSeatWorkPull, liveIsCoordinatorSeat, mountSeatWorkPull } from './seat-work-pull.js';
+import { legacySeatRoles, loadSeatRoles as saLoadSeatRoles } from '../kit/seat-area/index.js';
 import type { KnockPullResult as WorkPullResult } from './seat-work-pull.js';
 
 function fakeDeps(pull: WorkPullResult, opts: { busy?: boolean } = {}) {
@@ -123,5 +127,202 @@ describe('mountSeatWorkPull — entry 탑재 조립(OP #139787 part 4)', () => {
     expect(h.mount).not.toBe(null);
     expect(typeof h.mount === 'function' && h.mount());
     expect(h.cancelled()).toBe(true);
+  });
+
+  test('SEAT-WORK-PULL-SKIP-COORDINATOR — seat-roles.yaml kind=coordinator(pool=false) 자리는 null + work-pull.skipped(reason=coordinator-seat) 반환, 읽기 실패 주입 시 work-pull.coordinator-check-failed 관측, 재기동 동일 입력 시 동일 skip receipt', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'seat-roles-coord-'));
+    try {
+      const validRolesPath = join(tmpDir, 'valid-seat-roles.yaml');
+      writeFileSync(validRolesPath, [
+        'version: 1',
+        'fallback: { kind: hand, pool: true }',
+        'seats:',
+        '  TC: { kind: coordinator, pool: false }',
+        '  OP: { kind: coordinator, pool: false }',
+        '  MK: { kind: coordinator, pool: true }',
+        '  SEAT-A: { kind: hand, pool: true }',
+        '',
+      ].join('\n'));
+      const loadFromPath = (path: string) => () => {
+        try { return { policy: saLoadSeatRoles(path), source: 'yaml' as const }; }
+        catch (error) { return { policy: legacySeatRoles(), source: 'legacy' as const, error: String(error).slice(0, 200) }; }
+      };
+      const loadValid = loadFromPath(validRolesPath);
+
+      expect(liveIsCoordinatorSeat('TC', { loadSeatRoles: loadValid })).toBe(true);
+      expect(liveIsCoordinatorSeat('OP', { loadSeatRoles: loadValid })).toBe(true);
+      expect(liveIsCoordinatorSeat('MK', { loadSeatRoles: loadValid })).toBe(false);
+      expect(liveIsCoordinatorSeat('SEAT-A', { loadSeatRoles: loadValid })).toBe(false);
+
+      for (const coordSeat of ['TC', 'OP']) {
+        const logs: Array<{ event: string; data?: Record<string, unknown> }> = [];
+        let scheduled = 0;
+        const mounted = mountSeatWorkPull({
+          seat: coordSeat,
+          loadSeatRoles: loadValid,
+          busy: () => false,
+          personTurnStarted: () => true,
+          enqueueNotice: () => {},
+          injectKey: () => {},
+          queueWake: SENTINEL,
+          pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+          schedule: () => { scheduled += 1; return () => {}; },
+          log: (event, data) => { logs.push({ event, data }); },
+        });
+        expect(mounted).toBeNull();
+        expect(scheduled).toBe(0);
+        expect(logs).toEqual([{ event: 'work-pull.skipped', data: { seat: coordSeat, reason: 'coordinator-seat' } }]);
+      }
+
+      // kind=hand seat still mounts and schedules normally.
+      const handLogs: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      let handScheduled = 0;
+      const handMounted = mountSeatWorkPull({
+        seat: 'SEAT-A',
+        loadSeatRoles: loadValid,
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => { handScheduled += 1; return () => {}; },
+        log: (event, data) => { handLogs.push({ event, data }); },
+      });
+      expect(handMounted).not.toBeNull();
+      expect(handScheduled).toBe(1);
+      expect(handLogs).toEqual([]);
+
+      // Real missing seat-roles.yaml hits legacy fallback with error -> liveIsCoordinatorSeat emits onReadError and mount logs work-pull.coordinator-check-failed.
+      const missingRolesPath = join(tmpDir, 'missing-seat-roles.yaml');
+      const loadMissing = loadFromPath(missingRolesPath);
+      let observedMissingError: unknown;
+      expect(liveIsCoordinatorSeat('TC', {
+        loadSeatRoles: loadMissing,
+        onReadError: (error) => { observedMissingError = error; },
+      })).toBe(false);
+      expect(String(observedMissingError)).toContain('seat-roles policy missing:');
+
+      const missingLogs: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      let missingScheduled = 0;
+      const mountedOnMissing = mountSeatWorkPull({
+        seat: 'TC',
+        loadSeatRoles: loadMissing,
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => { missingScheduled += 1; return () => {}; },
+        log: (event, data) => { missingLogs.push({ event, data }); },
+      });
+      expect(mountedOnMissing).not.toBeNull();
+      expect(missingScheduled).toBe(1);
+      expect(missingLogs).toHaveLength(1);
+      expect(missingLogs[0]?.event).toBe('work-pull.coordinator-check-failed');
+      expect(missingLogs[0]?.data?.seat).toBe('TC');
+      expect(String(missingLogs[0]?.data?.error)).toContain('seat-roles policy missing:');
+
+      // Real malformed YAML seat-roles.yaml also emits work-pull.coordinator-check-failed through legacy fallback error.
+      const brokenRolesPath = join(tmpDir, 'broken-seat-roles.yaml');
+      writeFileSync(brokenRolesPath, 'version: [unclosed\n');
+      const brokenLogs: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      const mountedOnBroken = mountSeatWorkPull({
+        seat: 'OP',
+        loadSeatRoles: loadFromPath(brokenRolesPath),
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => () => {},
+        log: (event, data) => { brokenLogs.push({ event, data }); },
+      });
+      expect(mountedOnBroken).not.toBeNull();
+      expect(brokenLogs).toHaveLength(1);
+      expect(brokenLogs[0]?.event).toBe('work-pull.coordinator-check-failed');
+      expect(brokenLogs[0]?.data?.seat).toBe('OP');
+      expect(String(brokenLogs[0]?.data?.error ?? '').trim()).not.toBe('');
+
+      // Direct loader throw is also caught and logged as work-pull.coordinator-check-failed.
+      const throwLogs: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      let observedThrowError: unknown;
+      expect(liveIsCoordinatorSeat('TC', {
+        loadSeatRoles: () => { throw new Error('boom-roles-io'); },
+        onReadError: (error) => { observedThrowError = error; },
+      })).toBe(false);
+      expect((observedThrowError as Error).message).toBe('boom-roles-io');
+      const mountedOnThrow = mountSeatWorkPull({
+        seat: 'TC',
+        loadSeatRoles: () => { throw new Error('boom-roles-io'); },
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => () => {},
+        log: (event, data) => { throwLogs.push({ event, data }); },
+      });
+      expect(mountedOnThrow).not.toBeNull();
+      expect(throwLogs).toEqual([{ event: 'work-pull.coordinator-check-failed', data: { seat: 'TC', error: 'boom-roles-io' } }]);
+
+      // Default un-injected path uses liveSeatRoles() against shipped seat-roles.yaml and emits identical skip receipts across mounts.
+      expect(liveIsCoordinatorSeat('TC')).toBe(true);
+      expect(liveIsCoordinatorSeat('OP')).toBe(true);
+      expect(liveIsCoordinatorSeat('MK')).toBe(false);
+
+      const defaultLogsFirst: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      const mountedDefaultFirst = mountSeatWorkPull({
+        seat: 'TC',
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => () => {},
+        log: (event, data) => { defaultLogsFirst.push({ event, data }); },
+      });
+      expect(mountedDefaultFirst).toBeNull();
+      expect(defaultLogsFirst).toEqual([{ event: 'work-pull.skipped', data: { seat: 'TC', reason: 'coordinator-seat' } }]);
+
+      const defaultLogsAfterRestart: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      const mountedDefaultRestart = mountSeatWorkPull({
+        seat: 'TC',
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => () => {},
+        log: (event, data) => { defaultLogsAfterRestart.push({ event, data }); },
+      });
+      expect(mountedDefaultRestart).toBeNull();
+      expect(defaultLogsAfterRestart).toEqual(defaultLogsFirst);
+
+      // Default-path MK (coordinator with pool=true) is NOT skipped as coordinator-seat.
+      const mkLogs: Array<{ event: string; data?: Record<string, unknown> }> = [];
+      let mkScheduled = 0;
+      const mountedMk = mountSeatWorkPull({
+        seat: 'MK',
+        busy: () => false,
+        personTurnStarted: () => true,
+        enqueueNotice: () => {},
+        injectKey: () => {},
+        queueWake: SENTINEL,
+        pullDeps: { pull: () => ({ kind: 'no-work', evidence: 'none' }) },
+        schedule: () => { mkScheduled += 1; return () => {}; },
+        log: (event, data) => { mkLogs.push({ event, data }); },
+      });
+      expect(mountedMk).not.toBeNull();
+      expect(mkScheduled).toBe(1);
+      expect(mkLogs).toEqual([]);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

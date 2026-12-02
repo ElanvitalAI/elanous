@@ -21,7 +21,7 @@ test('hosts util preserves stopped and unmeasured values and identifies snapshot
   const output = renderUtilSnapshot({ text, path: '/util.tsv', modifiedAt: NOW - 60_000 }, NOW);
   expect(output).toContain('age=1m (snapshot, not live)');
   expect(output).toContain('aws1\tstopped\t16\tunmeasured\tunmeasured');
-  expect(output).toContain('node-b\t3.2\t32\tunmeasured\t1/8');
+  expect(output).toContain('msb1\t3.2\t32\tunmeasured\t1/8');
   expect(output).not.toContain('provider_usage');
   expect(renderUtilSnapshot(undefined, NOW)).toContain('unmeasured');
   expect(renderUtilSnapshot({ text: 'host\tload1\na\t1', path: '/bad', modifiedAt: NOW }, NOW)).toContain('invalid UTIL columns');

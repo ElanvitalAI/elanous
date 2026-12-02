@@ -444,9 +444,38 @@ function hasTlsTcpMapping(status: string, port: number): boolean {
   }
 }
 
-/** Read the live Serve status for one TLS-terminated TCP port without changing it.
- * A mount is valid only when Tailscale declares TLS termination and forwards
- * exactly to that port's localhost TCP upstream. */
+function isLoopbackTargetForPort(rawTarget: string, port: number): boolean {
+  const normalized = rawTarget.trim().replace(/\/+$/, '').toLowerCase();
+  const stripped = normalized.replace(/^(?:tcp|http|https):\/\//, '');
+  return (
+    stripped === `localhost:${port}` ||
+    stripped === `127.0.0.1:${port}` ||
+    stripped === `[::1]:${port}`
+  );
+}
+
+function hasExistingWebProxyForPort(parsed: { Web?: unknown }, port: number): boolean {
+  if (!parsed.Web || typeof parsed.Web !== 'object' || Array.isArray(parsed.Web)) return false;
+  const suffix = `:${port}`;
+  for (const [hostPort, config] of Object.entries(parsed.Web as Record<string, unknown>)) {
+    if (!hostPort.endsWith(suffix)) continue;
+    if (!config || typeof config !== 'object' || Array.isArray(config)) continue;
+    const handlers = (config as { Handlers?: unknown }).Handlers;
+    if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) continue;
+    for (const handler of Object.values(handlers as Record<string, unknown>)) {
+      if (!handler || typeof handler !== 'object' || Array.isArray(handler)) continue;
+      const proxy = (handler as { Proxy?: unknown }).Proxy;
+      if (typeof proxy === 'string' && isLoopbackTargetForPort(proxy, port)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Read the live Serve status for one TLS-terminated TCP or HTTPS Web proxy port without changing it.
+ * A mount is valid when Tailscale already forwards that port to the matching loopback upstream
+ * (`localhost`, `127.0.0.1`, or `[::1]` on `opts.port`), without overwriting existing rules. */
 export async function inspectTailscaleServeMount(
   opts: InspectTailscaleServeMountOpts,
 ): Promise<TailscaleServeMountStatus> {
@@ -455,21 +484,21 @@ export async function inspectTailscaleServeMount(
   if (status.exitCode !== 0) return 'unknown';
 
   try {
-    const parsed = JSON.parse(status.stdout) as { TCP?: unknown };
+    const parsed = JSON.parse(status.stdout) as { TCP?: unknown; Web?: unknown };
+    if (hasExistingWebProxyForPort(parsed, opts.port)) return 'mounted';
     if (!parsed.TCP || typeof parsed.TCP !== 'object' || Array.isArray(parsed.TCP)) return 'unknown';
     const mapping = (parsed.TCP as Record<string, unknown>)[String(opts.port)];
     if (mapping === undefined) return 'unmounted';
     if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) return 'unknown';
 
     const { TCPForward, TerminateTLS } = mapping as Record<string, unknown>;
-    if (typeof TerminateTLS !== 'string' || typeof TCPForward !== 'string') return 'unmounted';
-    // ⛔ 2026-08-14 실측 — 이 자리는 `tcp://localhost:<port>` «만» 받다가 거짓 unmounted 를 냈다.
-    //   실제 `tailscale serve status --json` 은 스킴 «없이» 준다:
-    //     "31415": { "TCPForward": "localhost:31415", "TerminateTLS": "mbp.tailnet-example.ts.net" }
-    //   ⇒ 되는 마운트를 unmounted 로 읽어 «동작하는» tailnet 주소를 감췄다.
-    //   두 형태를 다 받는다(옛 문면은 리뷰 추정이었고 실물로 확인된 적이 없었다).
-    const upstream = TCPForward.replace(/^tcp:\/\//, '');
-    return upstream === `localhost:${opts.port}` ? 'mounted' : 'unmounted';
+    if (typeof TerminateTLS !== 'string' || !TerminateTLS.trim() || typeof TCPForward !== 'string') {
+      return 'unmounted';
+    }
+    // ⛔ 2026-08-14 / 11-17 실측 — `tailscale serve status --json` 은 스킴 없이
+    //   `localhost:<port>` 또는 `127.0.0.1:<port>` (또는 `[::1]:<port>`) 로 온다.
+    //   기존 loopback 포워딩이 이미 살아 있으면 mounted 로 인식해 재사용한다(규칙 덮어쓰기 금지).
+    return isLoopbackTargetForPort(TCPForward, opts.port) ? 'mounted' : 'unmounted';
   } catch {
     return 'unknown';
   }

@@ -195,7 +195,7 @@ test('COUNTDOWN-NODE: the T-30 image must be on the run\'s own pool', async () =
   const root = mkdtempSync(join(tmpdir(), 'countdown-pool-'));
   const version = '0.3.31';
   const context = graphContext(version);
-  context.input.gatePodPool = 'pool-gcp@cloud-vm';
+  context.input.gatePodPool = 'pool-gcp@gcp-dream';
   try {
     writeImageSignal(root, version);
     setSchedule(version, { cutAt: '2026-11-20T20:30:00.000Z' }, 'OP', root);

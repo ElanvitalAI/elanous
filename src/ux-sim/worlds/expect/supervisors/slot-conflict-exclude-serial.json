@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SLOT-CONFLICT-EXCLUDE-SERIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SLOT-CONFLICT-EXCLUDE-SERIAL",
+      "reason": "Land slot conflict rate excludes intentional hot-file serialization waits (main-moved-overlap): 10 serial waits + 0 real conflicts keeps slot cap at 12, while 40% genuine conflicts (merge-conflict + stale-base-revert) steps down cap across seeds 1-5 on both engines"
+    }
+  }
+}

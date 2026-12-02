@@ -145,9 +145,9 @@ describe('MAIL-TRIAGE ledger', () => {
     });
     expect(ledger.takeDigest()).toBe(null);
     clock = 11 * 60_000;
-    ledger.ingest(mail(72, { from: 'RES', kind: 'info', body: 'node-b up' }));
+    ledger.ingest(mail(72, { from: 'RES', kind: 'info', body: 'msb1 up' }));
     expect(ledger.takeDigest()).toBe(null);
-    expect(ledger.takeDigest(true)?.text).toBe('[mail digest] 1 info item (batched every 10 min)\n#72 · RES · info · node-b up');
+    expect(ledger.takeDigest(true)?.text).toBe('[mail digest] 1 info item (batched every 10 min)\n#72 · RES · info · msb1 up');
   });
 
   test('no structured signal → passive C (no turn) before any model; the cheap model may only promote it (onPromote)', async () => {

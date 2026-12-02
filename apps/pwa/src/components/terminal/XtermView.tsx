@@ -1,11 +1,14 @@
 'use client';
 
-// WT-S-1 — read-only xterm.js view wired to a daemon-side
+// WT-S-1 — terminal view wired to a daemon-side
 // PreviewTerminal via the ACP `agent_thought_chunk` channel + the
 // `elanous/term/*` envelope. Input writeback / mouse / spawn arrive in
 // later slices (WT-A).
 //
-// The component owns the xterm.js Terminal lifecycle and one ACP
+// DESKTOP-SHELL-1 scene 7 — the screen is the libghostty-vt WASM core drawn on a Canvas
+// (./ghostty/terminal · the same core the desktop shell uses); xterm.js is gone.
+//
+// The component owns the terminal lifecycle and one ACP
 // connection per (sessionId, terminalId) pair. The ACP connection
 // auto-handshakes on open via DaemonClient.connectAcp() — see
 // daemon-client.ts AcpConnectionImpl.
@@ -21,22 +24,12 @@ import { useEffect, useRef, useState } from 'react';
 // auto-handshake socket isn't torn down when the daemon-issued
 // sessionId propagates back into DaemonProvider — that propagation is
 // the *result* of this connection, not a trigger to reconnect.
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { SerializeAddon } from '@xterm/addon-serialize';
-import '@xterm/xterm/css/xterm.css';
+import { GhosttyTerminal } from '@/components/terminal/ghostty/terminal';
 
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
 import { parseElanousTermEnvelope } from '@/lib/elanous-term-envelope';
 import { getPeerId } from '@/lib/peer-id';
-import {
-  loadSnapshot,
-  saveSnapshot,
-  snapshotKey,
-} from '@/lib/snapshot';
 import { ACP_AUTH_HOWTO, ACP_AUTH_MESSAGE, classifyAcpFailure, reconnectDelayMs } from './acp-failure';
 import { dispatchTouchWheel, touchScrollAction, touchScrollLines, touchWheelLines } from './touch-scroll';
 import { createPaneTouches, createPinchZoom } from './pinch-zoom';
@@ -70,7 +63,7 @@ export const SHELL_READY_CAP_MS = 2_000;
 
 export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const termRef = useRef<Terminal | null>(null);
+  const termRef = useRef<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
   const applySharedFontSizeRef = useRef<(size: number) => void>(() => {});
   const cancelPinchForFontChangeRef = useRef<(size: number) => void>(() => {});
@@ -149,7 +142,7 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
   useEffect(() => {
     if (!ref.current) return;
     preloadTerminalFont();
-    const term = new Terminal({
+    const term = new GhosttyTerminal({
       // Bundled via apps/pwa/public/fonts/ + @font-face in globals.css.
       // Falls back to system JetBrains Mono / monospace if bundle is
       // mid-loading — `font-display: swap` makes the swap-in seamless.
@@ -165,56 +158,18 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
         foreground: '#e9e3d4',
         cursor: '#e9e3d4',
       },
-      allowProposedApi: true,
       scrollback: 5000,
       cursorBlink: !readOnly,
       disableStdin: readOnly,
     });
     debugLog('webterm.xterm.boot', { sessionId, terminalId, readOnly });
 
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.loadAddon(
-      new WebLinksAddon((_evt, uri) => debugLog('webterm.link.click', { uri })),
-    );
-    term.loadAddon(new Unicode11Addon());
-    const serialize = new SerializeAddon();
-    term.loadAddon(serialize);
-
-    // WebGL renderer is best-effort — Safari/iOS Safari may decline.
-    // The default canvas renderer is always available as fallback.
-    void (async () => {
-      try {
-        const mod = await import('@xterm/addon-webgl');
-        term.loadAddon(new mod.WebglAddon());
-      } catch (e) {
-        debugLog('webterm.webgl.fallback', { reason: String(e) });
-      }
-    })();
-
-    // Inline image rendering — sixel + iTerm2 inline image protocol.
-    // Lets the user run `imgcat`, `chafa -f sixel`, `viu -1`, etc. and
-    // see the image directly in the web terminal. Note that ghostty's
-    // native image display uses the kitty graphics protocol (KGP) which
-    // xterm.js doesn't implement — so a literal `kitten icat` won't
-    // render. Users coming from ghostty: substitute imgcat / chafa.
-    void (async () => {
-      try {
-        const mod = await import('@xterm/addon-image');
-        term.loadAddon(new mod.ImageAddon());
-        debugLog('webterm.image-addon.loaded');
-      } catch (e) {
-        debugLog('webterm.image-addon.fallback', { reason: String(e) });
-      }
-    })();
-
-    term.unicode.activeVersion = '11';
     term.open(ref.current);
     termRef.current = term;
     // Read-only CDP scenario hook: inspect the rendered xterm buffer, not daemon replay or DOM canvas text.
-    const screenHost = hostRef.current as (HTMLDivElement & { __elanousTerm?: Terminal }) | null;
+    const screenHost = hostRef.current as (HTMLDivElement & { __elanousTerm?: GhosttyTerminal }) | null;
     if (screenHost) screenHost.__elanousTerm = term;
-    fit.fit();
+    term.fit();
     const applyFontSize = (size: number) => {
       const next = clampFontSize(size);
       lastFontSizeRef.current = next;
@@ -222,7 +177,7 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
       cancelPinchForFontChangeRef.current(next);
       term.options.fontSize = next;
       try { writeTermFontSize(window.localStorage, next); } catch { /* storage may be blocked */ }
-      try { fit.fit(); } catch { /* dimensions not ready yet */ }
+      try { term.fit(); } catch { /* dimensions not ready yet */ }
       debugLog('webterm.focus-mode', { event: 'font', size: next });
     };
     applySharedFontSizeRef.current = applyFontSize;
@@ -242,18 +197,8 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
     };
     setFontSizeRef.current = requestFontSize;
 
-    // BACKLOG #3 — restore prior scrollback before the daemon streams
-    // fresh frames. SerializeAddon emits a single string of ANSI bytes
-    // (cursor pos · attributes · cells) that `term.write` replays
-    // verbatim. We restore *before* attaching the live PTY so any new
-    // frame appends naturally. If the daemon performs a screen clear on
-    // attach (`\x1b[2J` etc.) the snapshot is overwritten, which is
-    // exactly what users want.
-    const scrollbackKey = snapshotKey('xtermScrollback', terminalId);
-    const restored = loadSnapshot<string>(scrollbackKey);
-    if (typeof restored === 'string' && restored.length > 0) {
-      term.write(restored);
-    }
+    // The screen on (re)attach comes from the daemon's `replay: true` viewport below — the old
+    // browser-side scrollback copy (xterm SerializeAddon → localStorage) is gone with xterm.
 
     // WT-S-1.5 — connectAcp() now auto-handshakes (initialize +
     // session/new). The daemon-issued sessionId comes back via the
@@ -337,7 +282,7 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
       // 셸이 80칸에서 접어 넓은 xterm 위 프롬프트·긴 명령이 깨진다(2026-09-28 실측 stty 24 80 ↔ 139칸).
       // ⇒ 붙은 직후 지금 격자를 명시로 한 번 보낸다(읽기 전용은 크기 주인이 아니다).
       if (!readOnly && sessionIdRef.current) {
-        try { fit.fit(); } catch { /* dimensions not ready yet */ }
+        try { term.fit(); } catch { /* dimensions not ready yet */ }
         debugLog('webterm.xterm.size-sync', { terminalId, cols: term.cols, rows: term.rows, status: r.status });
         void acp
           .send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols: term.cols, rows: term.rows })
@@ -517,7 +462,7 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
         touchStart = { y: touches[0].clientY, viewportY: term.buffer.active.viewportY, wheelSent: 0, bufferType };
         return;
       }
-      const screen = term.element?.querySelector('.xterm-screen');
+      const screen = term.screenElement;
       const cellHeight = term.rows > 0 ? (screen?.getBoundingClientRect().height ?? 0) / term.rows : 0;
       if (!(cellHeight > 0)) return;
       const lines = bufferType === 'alternate'
@@ -588,26 +533,14 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
     const resizeController = createXtermResizeController({
       target: ref.current,
       onImmediate: () => {
-        try { fit.fit(); } catch { /* dimensions not ready yet */ }
+        try { term.fit(); } catch { /* dimensions not ready yet */ }
       },
       onTrailing: () => {
-        try { fit.fit(); } catch { /* dimensions not ready yet */ }
+        try { term.fit(); } catch { /* dimensions not ready yet */ }
       },
     });
 
     return () => {
-      // BACKLOG #3 — capture scrollback before tearing down the term.
-      // serialize.serialize() returns ANSI bytes ready for term.write
-      // on next mount. Wrapped because SerializeAddon throws if the
-      // term was already disposed (defensive — shouldn't happen here).
-      try {
-        const ansi = serialize.serialize();
-        if (typeof ansi === 'string') {
-          saveSnapshot(snapshotKey('xtermScrollback', terminalId), ansi);
-        }
-      } catch (e) {
-        debugLog('webterm.xterm.snapshot.error', { reason: String(e) });
-      }
       try { resizeController.dispose(); } catch { /* swallow */ }
       touchDocument?.removeEventListener('touchstart', onDocumentTouchStart, true);
       touchHost.removeEventListener?.('touchstart', onTouchStart);

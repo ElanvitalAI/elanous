@@ -896,6 +896,48 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
     });
   }
 
+  for (const seed of [1, 2, 3]) {
+    test(`seed ${seed}: single turn with 42 completed restore pairs over 400k — compact middle pairs, preserve instructions and user`, async () => {
+      const systemInstruction = `mandatory system instructions ${'sys '.repeat(30_000)}`;
+      const currentUserInstruction = `current user instruction ${seed}: ${'keep this request '.repeat(1_100)}`;
+      const messages: import('../llm.js').LLMMessage[] = [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: currentUserInstruction },
+      ];
+      for (let i = 0; i < 42; i++) {
+        const id = `restore-${seed}-${i}`;
+        messages.push({ role: 'assistant', content: [
+          { type: 'text', text: `reading archived chunk ${i}: ${'context '.repeat(800)}` },
+          { type: 'tool_use', id, name: 'restore_tool_output_chunk', input: { tool_use_id: `archived-${i}`, sha256: 'a'.repeat(64), offset: i * 5000, limit: 5000 } },
+        ] });
+        messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: `[archived output stub ${i} · saved to: archive.jsonl] ${'x'.repeat(420)}` }] });
+      }
+      const beforeCurrent = String(messages[1]!.content);
+      const archiveDir = join(root, 'archive');
+      const log = spyOn(debug, 'log');
+      const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: `single-turn-${seed}`, archiveEnabled: true, archiveDir }) });
+      try {
+        const beforeWireSize = JSON.stringify(messages).length;
+        expect(beforeWireSize).toBeGreaterThan(400_000);
+        for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ }
+        expect(captures).toHaveLength(1);
+        expect(captures[0]!.wireJson.length).toBeLessThanOrEqual(400_000);
+        expect(String(captures[0]!.body.instructions)).toContain(systemInstruction);
+        expect(captures[0]!.wireJson).toContain(beforeCurrent);
+        assertPairsWhole(captures[0]!.body.input as Array<{ type?: string; call_id?: string }>);
+        const compact = log.mock.calls.find(call => call[0] === 'llm.request' && call[1] === 'request-size-compact');
+        expect(compact?.[2]).toMatchObject({ compacted: true });
+        expect((compact?.[2] as Record<string, number>).middlePairCount).toBeGreaterThan(0);
+        expect((compact?.[2] as Record<string, number>).archivedStubCount).toBeGreaterThan(0);
+        const archived = readFileSync(join(archiveDir, `single-turn-${seed}.jsonl`), 'utf8');
+        expect(archived).toContain(`restore-${seed}-0`);
+        expect(archived).toContain('reading archived chunk');
+      } finally {
+        log.mockRestore();
+      }
+    });
+  }
+
   for (const seed of [1, 2, 3, 4, 5]) {
     test(`seed ${seed}: root — a TUI seat session of many small rows is windowed to the CHAR budget, not just tokens`, async () => {
       // 11-27: the token window kept ~190k tokens of mostly-ASCII rows = 401–406k chars on the wire. Now the window

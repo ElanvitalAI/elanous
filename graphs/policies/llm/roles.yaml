@@ -13,12 +13,15 @@
 #    · uses.yaml review mix ⊕ fallback · uses.yaml loop-voice agents (a loop tier names its voice grade) · uses.yaml op-seat.
 #    ONE reader: src/kit/resource-facts/llm-roles.ts (`modelFor(actor, phase)` · `eln llm policy show` role table).
 # 세 얼굴: 관측 = `eln llm policy show` (role → tier → model now) ⊕ debug log llm-phase/phase-changed ⊕ one bus status line on
-#          a phase change · 판단 근거 = this file ⊕ the guardian's llm-state levels · 수복과 인계 = no / stale sample = the
-#          no-subscription column (never a silent subscription spend) · lint names the file and key.
+#          a phase change · 판단 근거 = this file ⊕ the guardian's llm-state levels · 수복과 인계 = no sample = the
+#          no-subscription column · a STALE sample = unknown → the subscription column (credits only on a confirmed
+#          exhaustion · GUARDIAN-STATE-STALE-CREDITS 대표 12-02) · lint names the file and key.
 version: 1
 
 # The phase (대표 12-01 «구독 다시 생기면 조합 비율도 달라야»). subscription = at least one codex account under `full_at` on a guardian
-# llm-state sample no older than `sample_max_age_min` · else no-subscription (no sample · stale · every account full/erroring).
+# llm-state sample no older than `sample_max_age_min` · no-subscription = a fresh sample with every account full/erroring, or
+# no sample at all · a sample older than `sample_max_age_min` is UNKNOWN → subscription first (대표 12-02 P0: a frozen guardian
+# state must never keep the paid column on — credits only on a confirmed exhaustion).
 # A new phase is entered only after the old one was held `min_hold_min` (no flapping at the window edge).
 phase:
   provider: openai-codex
@@ -65,18 +68,21 @@ tiers:
   # LLM-COST-DOWN (대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash» ⊕ 23:1x «glm 구독과 grok 구독 그리고 luna
   # openrouter 로 분산»): the hands run the zai GLM plan (glm · glm-flash) ⊕ grok subscription first · OpenRouter (or-*) is the
   # fallback only · or-neon only on the coordinator seats (seat tier) and the last hard step.
+  # LLM-SUBSCRIPTION-PACING (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기 · 난이도 낮은 건 luna»): with codex, hard ·
+  # medium run terra (luna after it) and easy runs luna · without, easy may run luna on OpenRouter (or-luna). The first pick per
+  # cell is drawn by mix.yaml hand-<tier> (base × pace × eln phase) — this order is the walk after it.
   hand-hard:           # 상 — Claude Code ⊕ terra with codex · zai GLM first without
     grade: 상
-    subscription:    { order: [claude-hand, terra], fallback: [glm, grok, or-neon] }
+    subscription:    { order: [claude-hand, terra], fallback: [luna, glm, grok, or-neon] }
     no-subscription: { order: [glm], fallback: [grok, or-glm, or-neon] }
   hand-medium:         # 중 — agy ⊕ terra with codex · zai GLM ⊕ GLM flash mixed without
     grade: 중
-    subscription:    { order: [agy, terra], fallback: [glm, glm-flash, grok, or-glm] }
+    subscription:    { order: [agy, terra], fallback: [luna, glm, glm-flash, grok, or-glm] }
     no-subscription: { order: [glm, glm-flash], mix: { glm: 50, glm-flash: 50 }, fallback: [grok, or-glm] }
   hand-easy:           # 하 — agy with codex · zai GLM flash first without
     grade: 하
-    subscription:    { order: [agy], fallback: [glm-flash, grok, or-glm-flash] }
-    no-subscription: { order: [glm-flash], fallback: [glm, grok, or-glm-flash] }
+    subscription:    { order: [agy], fallback: [luna, glm-flash, grok, or-glm-flash] }
+    no-subscription: { order: [glm-flash], fallback: [or-luna, glm, grok, or-glm-flash] }
   review:              # 리뷰 — never GLM (대표 11-01) · terra 50 : Claude ACP 50 with codex · Claude ACP 50 : Gemini ACP 50 without
     grade: 리뷰
     subscription:    { order: [terra, claude-acp], mix: { terra: 50, claude-acp: 50 }, fallback: [grok] }
@@ -96,12 +102,16 @@ exempt: { kinds: [person, coach] }
 roles:
   - { match: { address: OP }, tier: top }
   # TC-SUPER-AGENT = TC's shadow (agreement ≥ 90% measured · shadow) — the same model as TC keeps the comparison fair (대표 18:3x).
-  - { match: { address: [TC, UX, MK, JUD, TC-ADV, TC-SUPER-AGENT] }, tier: seat }
+  # MK-SUPER-AGENT · UX-SUPER-AGENT = the same coordinator template as TC-SUPER-AGENT (COORD-TEMPLATE-MK-UX · shadows of MK · UX)
+  # → the same tier as their sibling and their coordinator (the shadow comparison stays fair).
+  - { match: { address: [TC, UX, MK, JUD, TC-ADV, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT] }, tier: seat }
   # COS sits in both 대표 rows (coordinator · super loop); it is a loop agent (graphs/loop-agents/steward-mail) → the super loop row.
   # RUN-DOCTOR (대표 18:5x «런닥터 상으로 올려주세요» · 손 정지 진단·해소 승인 판단 의무 — RUN-DOCTOR-HAND-STALL-OWNER) → super.
   - { match: { address: [GUARDIAN, JUDGE-BUTLER, REVIEW-LOOP, BRD, COS, DSP, RUN-DOCTOR] }, tier: loop-super }
   - { match: { address: [TRAIN-MANAGER, RELEASE-ROCKET] }, tier: loop-high }
-  - { match: { address: [RAIL-CANARY, ADMIN, MEMORY-STEWARD] }, tier: loop-base }
+  # GATE-DESK (LOOP-AGENT-V4-FANOUT · the guardian room's intake desk) — demand arithmetic ⊕ hysteresis ⊕ request rows, no judgement
+  # (the guardian executes) → base loop.
+  - { match: { address: [RAIL-CANARY, ADMIN, MEMORY-STEWARD, GATE-DESK] }, tier: loop-base }
   - { match: { use: hand-hard }, tier: hand-hard }
   - { match: { use: hand-medium }, tier: hand-medium }
   - { match: { use: hand-easy }, tier: hand-easy }

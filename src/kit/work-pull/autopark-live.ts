@@ -55,8 +55,17 @@ export function localParkHeads(stateRoot: string, target: { readonly cwd?: strin
       const repo = st?.repo ?? DEFAULT_LATEST_CHECKOUT;
       const prefix = st?.prRefPrefix ?? DEFAULT_PR_REF_PREFIX;
       if (!existsSync(repo)) return heads;
-      const r = spawnSync('git', ['-C', repo, 'for-each-ref', '--format=%(objectname) %(refname)', prefix], { encoding: 'utf8', timeout: 5_000 });
-      if (r.status === 0) heads = parsePrRefs(String(r.stdout), prefix);
+      // WORK-NEXT-GIT-SINGLE-FLIGHT — one for-each-ref shared by every hand's poll (kit/git-read-cache · TTL pr_refs).
+      const read = (): string | null => {
+        const r = spawnSync('git', ['-C', repo, 'for-each-ref', '--format=%(objectname) %(refname)', prefix], { encoding: 'utf8', timeout: 5_000 });
+        return r.status === 0 ? String(r.stdout) : null;
+      };
+      let out: string | null;
+      try {
+        const kit = require('../git-read-cache/index.js') as typeof import('../git-read-cache/index.js');
+        out = kit.sharedRead(`pr-refs:${repo}:${prefix}`, { ttlMs: kit.gitReadTtlMs('pr_refs') }, read);
+      } catch { out = read(); }
+      if (out !== null) heads = parsePrRefs(out, prefix);
     } catch { /* no local refs → the snapshot head decides */ }
     return heads;
   };

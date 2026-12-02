@@ -12,7 +12,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 test('the scene list is literal', () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['SUP-CANARY-REGRESS', 'SUP-CANARY-HEALTHY', 'SUP-CANARY-FLAP', 'SUP-CANARY-HOLD', 'SUP-CANARY-FALSE']);
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['SUP-CANARY-REGRESS', 'SUP-CANARY-HEALTHY', 'SUP-CANARY-FLAP', 'SUP-CANARY-HOLD', 'SUP-CANARY-TIMEOUT', 'SUP-CANARY-TIMEOUT-RETRY', 'SUP-CANARY-DROP', 'SUP-CANARY-FALSE', 'SUP-CANARY-PREINSTALL-STALL', 'SUP-CANARY-RESTART-HEALS', 'SUP-CANARY-BAD-TARGET']);
 });
 
 for (const scene of simWorldScenarios) {

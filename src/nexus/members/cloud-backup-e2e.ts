@@ -374,3 +374,18 @@ export function createMemberCloudBackupApi(options: {
     close() { db.close(); },
   };
 }
+
+export {
+  loadMemoryCloudRestorePolicy,
+  packMemoryStoreBundle,
+  encryptMemoryStoreBackup,
+  restoreMemoryStoreBackup,
+  verifyMemoryRecallParity,
+  type MemoryCloudRestorePolicy,
+  type MemoryBackupFileEntry,
+  type MemoryBackupBundle,
+  type EncryptedMemoryStoreBackup,
+  type MemoryRestoreResult,
+  type MemoryRecallQueryParity,
+  type MemoryRecallParityReceipt,
+} from './memory-cloud-restore-parity.js';

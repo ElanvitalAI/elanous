@@ -5,6 +5,7 @@ import { expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
 import { createPluginRouteAdapter } from '../plugins/core/route-adapter.js';
 import { APP_BUILD_DECLINED_CODE, createAppBuildDeclineTurnGuard, matchBypassDeploy } from '../plugins/core/app-build-decline-guard.js';
+import { bashApprovalFinding } from '../tool-runtime/bash-approval.js';
 import { buildReplTools } from './index.js';
 
 const pluginRoot = fileURLToPath(new URL('../../plugins/', import.meta.url));
@@ -104,4 +105,42 @@ test('bypass pattern list is explicit and leaves local work alone', () => {
   guard.observe({ ok: false, code: APP_BUILD_DECLINED_CODE });
   expect(guard.refuse('RunShell', { command: ['tailscale', 'serve', '--bg', '31507'] })).toMatchObject({ refused: true });
   expect(guard.refuse('Read', { command: 'tailscale serve' })).toBeNull();
+});
+
+test('classic hostTools app_build handler also returns structured APP_BUILD_DECLINED on decline or unanswered failure', async () => {
+  for (const [confirm, expectedReason] of [
+    [async () => false, 'declined'],
+    [async () => { throw new Error('approval timeout'); }, 'confirmation-failed'],
+  ] as const) {
+    const graphCalls: string[] = [];
+    const route = createPluginRouteAdapter({
+      pluginRoot,
+      dispatchCore: async () => null,
+      requestConfirmation: confirm,
+      getDispatchContext: () => ownerContext,
+      dispatchGraph: async (_pluginId, graphId) => { graphCalls.push(graphId); return { graphId, status: 'done' }; },
+    });
+    const appBuildTool = route.hostTools([]).find((tool) => tool.name === 'app_build');
+    expect(appBuildTool).toBeDefined();
+    const res = await appBuildTool!.handler(buildArgs, {} as never) as Record<string, unknown>;
+    expect(res).toMatchObject({
+      code: APP_BUILD_DECLINED_CODE,
+      declined: true,
+      reason: expectedReason,
+    });
+    expect(String(res.instruction)).toContain('Do not build or deploy by other means in this turn');
+    expect(graphCalls).toEqual([]);
+  }
+});
+
+test('even without a prior app_build decline, tailscale serve/funnel exposure hits the Bash approval gate while status stays allowed', () => {
+  expect(bashApprovalFinding('tailscale serve --bg --tls-terminated-tcp 31507 tcp://127.0.0.1:31507', 'dangerous')).toMatchObject({
+    severity: 'escalated',
+    reason: 'tailscale serve (host exposure)',
+  });
+  expect(bashApprovalFinding('tailscale funnel 443 on', 'dangerous')).toMatchObject({
+    severity: 'escalated',
+    reason: 'tailscale funnel (public host exposure)',
+  });
+  expect(bashApprovalFinding('tailscale serve status --json', 'dangerous')).toBeNull();
 });

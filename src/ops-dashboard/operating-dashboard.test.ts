@@ -47,12 +47,12 @@ describe('OP-CEO-ALLOCATION-LOOP operating dashboard', () => {
   test('hosts: load per core, an unreachable host is unmeasured', async () => {
     const run = async (command: string, args: readonly string[]) => {
       if (command === 'sh') return '10\n 10:08  up 3 days, load averages: 5.00 4.00 3.00\n';
-      if (args.includes('node-b')) return '20\n 10:08  up 1 day, load averages: 6.00 5.00 4.00\n';
+      if (args.includes('msb1')) return '20\n 10:08  up 1 day, load averages: 6.00 5.00 4.00\n';
       throw new Error('Connection timed out');
     };
     const r = await hostsProbe({ ...ctx({ run }), metrics: {} } as ProbeContext);
-    // the probe list is the registry's pregate hosts (code defaults when no ledger: minim5 · mbp · node-b · node-c)
-    expect(r.value).toBe('local 0.50/core · minim5 unmeasured(Connection timed out) · mbp unmeasured(Connection timed out) · node-b 0.30/core · node-c unmeasured(Connection timed out)');
+    // the probe list is the registry's pregate hosts (code defaults when no ledger: minim5 · mbp · msb1 · minih)
+    expect(r.value).toBe('local 0.50/core · minim5 unmeasured(Connection timed out) · mbp unmeasured(Connection timed out) · msb1 0.30/core · minih unmeasured(Connection timed out)');
   });
 
   test('last decisions: decisions appended since the previous snapshot with before→after numbers', async () => {
@@ -61,7 +61,7 @@ describe('OP-CEO-ALLOCATION-LOOP operating dashboard', () => {
       ctx: ctx(),
       probes: [{ axis: 'throughput', probe: async () => ({ value: 'x', metrics: { landed1h: 3, seatsIdle: 9 } }) }],
       previous,
-      ledgerLines: ['OLD\tline', 'JUD-PARALLEL\tassign idle judges', 'HOST-MOVE\tpregate to node-b'],
+      ledgerLines: ['OLD\tline', 'JUD-PARALLEL\tassign idle judges', 'HOST-MOVE\tpregate to msb1'],
     });
     expect(s.rows.at(-1)).toEqual({ axis: 'last decisions', value: '2 since 09:08 (JUD-PARALLEL, HOST-MOVE) · before→after: landed 1h 0→3 · idle seats 16→9' });
     expect(s.decisionLines).toBe(3);

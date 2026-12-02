@@ -45,12 +45,12 @@ test('--json lists vault metadata and external stats, emits secret/inventory wit
   const vaultDir = join(root, 'vault');
   mkdirSync(vaultDir, { recursive: true });
   writeFileSync(join(vaultDir, 'index.json'), JSON.stringify({ version: 1, items: [
-    { id: 'cred:demo.api_key', kind: 'static', provider: 'demo', ownerHost: 'mshq', allowedHosts: ['node-b'], createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', generation: 0 },
+    { id: 'cred:demo.api_key', kind: 'static', provider: 'demo', ownerHost: 'mshq', allowedHosts: ['msb1'], createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', generation: 0 },
   ] }));
   const result = await run(['--json'], vaultDir, fs);
   expect(result.code).toBe(0);
   const parsed = JSON.parse(result.lines.join('\n'));
-  expect(parsed.items[0]).toMatchObject({ id: 'cred:demo.api_key', presence: 'empty', allowedHosts: ['node-b'] });
+  expect(parsed.items[0]).toMatchObject({ id: 'cred:demo.api_key', presence: 'empty', allowedHosts: ['msb1'] });
   expect(parsed.external[0]).toMatchObject({ path: '~/.cache/demo_api_key', mode: '0644', flags: ['plaintext-file', 'world-readable', 'group-readable'] });
   expect(result.events).toEqual([{ ts: '2026-11-17T00:00:00.000Z', category: 'secret', event: 'inventory', level: 'warn',
     data: { items: 1, external: 1, risky: 1, flags: { 'plaintext-file': 1, 'world-readable': 1, 'group-readable': 1 } } }]);

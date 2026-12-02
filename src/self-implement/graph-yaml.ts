@@ -7,6 +7,7 @@ import { parse as parseYaml } from 'yaml';
 import { HARNESS_CORE_KINDS, getNodeKind, hasNodeKind } from '../graph-kinds/registry.js';
 import { parseOverlayCondition } from './graph-overlay-condition.js';
 import { parseGraphMemoryDeclaration, type GraphMemoryDeclaration } from '../graph-runner/graph-memory.js';
+import { parseGraphDecisionNodeSpec, type GraphDecisionNodeSpec } from '../graph-runner/decision-node.js';
 
 /** ⭐ RFC-graph-templates-as-yaml §5 «0단계» — YAML 저작본을 읽어 실행·해시·원장용 정규형으로.
  *
@@ -26,6 +27,7 @@ export interface GraphV2Declaration {
   readonly purpose: string;
   readonly cap?: string;
   readonly allow?: Readonly<Record<string, unknown>>;
+  readonly forbid?: Readonly<Record<string, unknown>>;
   readonly packs?: readonly string[];
   readonly observe?: Readonly<Record<string, unknown>>;
   readonly sims?: readonly string[];
@@ -92,6 +94,8 @@ export interface GraphNodeSpec {
   /** Declarative human choice keys mapped to graph outcome exits. */
   readonly hitl?: { readonly options: readonly GraphHitlOption[] };
   readonly memory?: GraphMemoryDeclaration;
+  /** First-class rule/LLM decision node declaration (GRAPH-DECISION-NODE). */
+  readonly decision?: GraphDecisionNodeSpec;
   /** Optional node-scoped payload, used by persisted run-local graph additions. */
   readonly input?: unknown;
   /** Structured event kinds this node is allowed to publish. */
@@ -143,9 +147,17 @@ export interface GraphSupervisorSpec {
   readonly requires: readonly string[];
 }
 
+export interface GraphLoopRelationsSpec {
+  readonly owner: string;
+  readonly spawnedBy: string;
+  readonly leaseFrom: string;
+  readonly reportsTo: string;
+}
+
 export interface GraphTemplateSpec {
   readonly loop?: { readonly title?: string; readonly description?: string; readonly root?: string; readonly parent?: string; readonly stage?: string;
-    readonly trigger?: { readonly cron?: string; readonly events?: readonly string[] }; readonly stopWhen?: string; readonly scope?: Readonly<Record<string, unknown>>;
+    readonly relations?: GraphLoopRelationsSpec;
+    readonly trigger?: { readonly cron?: string; readonly events?: readonly string[]; readonly from?: string }; readonly stopWhen?: string; readonly scope?: Readonly<Record<string, unknown>>;
     readonly authority?: Readonly<Record<string, unknown>>; readonly budget?: Readonly<Record<string, unknown>>; readonly ext?: GraphExtensionMap };
   readonly graphId: string;
   /** Named loop agents allowed to supervise this graph; execution binds their cards separately. */
@@ -595,6 +607,15 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
     if (contract === undefined) warnings.push({ path: `${at}/contract`, message: '계약(inputs·tools·outputs)이 없다 — 권한을 코드에서만 알 수 있다' });
     else if (contract.tools === '') warnings.push({ path: `${at}/contract/tools`, message: 'tools 가 비었다' });
 
+    let decision: GraphDecisionNodeSpec | undefined;
+    if (n.decision !== undefined) {
+      if (kind !== 'decision') {
+        errors.push({ path: `${at}/decision`, message: 'decision 선언은 kind: decision 노드 전용이다' });
+      } else {
+        decision = parseGraphDecisionNodeSpec(n.decision, `${at}/decision`, errors);
+      }
+    }
+
     nodes.push({
       nodeId, kind, recipe, maxVisits,
       ...(typeof n.requires === 'string' ? { requires: n.requires as `${string}.${string}@${number}` } : {}),
@@ -609,6 +630,7 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
       ...(contract ? { contract } : {}),
       ...(hitl ? { hitl } : {}),
       ...(memory ? { memory } : {}),
+      ...(decision ? { decision } : {}),
       ...(Object.hasOwn(n, 'input') ? { input: n.input } : {}),
       ...(emits === undefined ? {} : { emits }),
       ...(subscribes === undefined ? {} : { subscribes }),
@@ -874,15 +896,57 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
       const t = obj.trigger;
       if (obj.title !== undefined && typeof obj.title !== 'string') errors.push({ path: `${label}/loop/title`, message: 'title 은 문자열이어야 한다' });
       if (obj.description !== undefined && typeof obj.description !== 'string') errors.push({ path: `${label}/loop/description`, message: 'description 은 문자열이어야 한다' });
+      for (const field of ['root', 'parent', 'stage'] as const) {
+        if (obj[field] !== undefined && (typeof obj[field] !== 'string' || !(obj[field] as string).trim())) {
+          errors.push({ path: `${label}/loop/${field}`, message: `${field} 는 비어 있지 않은 문자열이어야 한다` });
+        }
+      }
       if (t !== undefined && (!t || typeof t !== 'object' || Array.isArray(t))) errors.push({ path: `${label}/loop/trigger`, message: 'trigger 는 맵이어야 한다' });
       const trigger = t && typeof t === 'object' && !Array.isArray(t) ? t as Record<string, unknown> : null;
       if (trigger?.cron !== undefined && typeof trigger.cron !== 'string') errors.push({ path: `${label}/loop/trigger/cron`, message: 'cron 은 문자열이어야 한다' });
       if (trigger?.events !== undefined && (!Array.isArray(trigger.events) || !trigger.events.every(e => typeof e === 'string'))) errors.push({ path: `${label}/loop/trigger/events`, message: 'events 는 문자열 배열이어야 한다' });
+      if (trigger?.from !== undefined && (typeof trigger.from !== 'string' || !trigger.from.trim())) errors.push({ path: `${label}/loop/trigger/from`, message: 'trigger.from 은 비어 있지 않은 문자열이어야 한다' });
+
+      let relations: GraphLoopRelationsSpec | undefined;
+      if (obj.relations !== undefined) {
+        const rel = obj.relations;
+        const allowedRelKeys = ['owner', 'spawnedBy', 'leaseFrom', 'reportsTo'] as const;
+        if (!rel || typeof rel !== 'object' || Array.isArray(rel)) {
+          errors.push({ path: `${label}/loop/relations`, message: 'loop.relations 는 {owner, spawnedBy, leaseFrom, reportsTo} 맵이어야 한다' });
+        } else {
+          const relObj = rel as Record<string, unknown>;
+          const unknownKeys = Object.keys(relObj).filter(k => !(allowedRelKeys as readonly string[]).includes(k));
+          if (unknownKeys.length) {
+            errors.push({ path: `${label}/loop/relations`, message: `loop.relations 에 미지원 키가 있다: ${unknownKeys.join(', ')}` });
+          }
+          let valid = unknownKeys.length === 0;
+          for (const key of allowedRelKeys) {
+            if (typeof relObj[key] !== 'string' || !(relObj[key] as string).trim()) {
+              errors.push({ path: `${label}/loop/relations/${key}`, message: `loop.relations.${key} 는 비어 있지 않은 문자열이어야 한다` });
+              valid = false;
+            }
+          }
+          if (valid) {
+            relations = {
+              owner: (relObj.owner as string).trim(),
+              spawnedBy: (relObj.spawnedBy as string).trim(),
+              leaseFrom: (relObj.leaseFrom as string).trim(),
+              reportsTo: (relObj.reportsTo as string).trim(),
+            };
+          }
+        }
+      }
+
       loop = {
         ...(typeof obj.title === 'string' ? { title: obj.title } : {}),
         ...(typeof obj.description === 'string' ? { description: obj.description } : {}),
+        ...(typeof obj.root === 'string' && obj.root.trim() ? { root: obj.root.trim() } : {}),
+        ...(typeof obj.parent === 'string' && obj.parent.trim() ? { parent: obj.parent.trim() } : {}),
+        ...(typeof obj.stage === 'string' && obj.stage.trim() ? { stage: obj.stage.trim() } : {}),
+        ...(relations ? { relations } : {}),
         ...(trigger ? { trigger: { ...(typeof trigger.cron === 'string' ? { cron: trigger.cron } : {}),
-          ...(Array.isArray(trigger.events) ? { events: trigger.events as string[] } : {}) } } : {}),
+          ...(Array.isArray(trigger.events) ? { events: trigger.events as string[] } : {}),
+          ...(typeof trigger.from === 'string' && trigger.from.trim() ? { from: trigger.from.trim() } : {}) } } : {}),
       };
     }
   }

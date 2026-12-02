@@ -15,7 +15,7 @@ ELN = str(Path.home() / ".local/share/elanous/bin/eln")
 BASE = ROOT / "seat-state/K-EAST"
 STATE = BASE / "SILENT-FALLBACK-STATE-1112.json"
 REPORT = BASE / "SILENT-FALLBACK-1112.md"
-HOSTS = ("mshq", "node-b", "minim5", "node-c", "mbp", "aws1", "aws2", "gcp1", "gcp2")
+HOSTS = ("mshq", "msb1", "minim5", "minih", "mbp", "aws1", "aws2", "gcp1", "gcp2")
 STOPPED_BY_OP = frozenset(("aws1", "aws2", "gcp1", "gcp2"))  # OP79713/79804/79972; re-enable on explicit fleet resume
 
 def run(args, *, timeout=20, cwd=None):
@@ -25,8 +25,8 @@ def host_probe(host):
     if host in STOPPED_BY_OP:
         return {"state": "stopped"}
     sockets = {
-        "node-c": str(Path.home() / ".ssh/agent/s.D5iaNmQfrU.sshd.mPIkwRLeaC"),
-        "node-b": str(Path.home() / ".ssh/agent/s.D6aP1etj2s.sshd.RlIfeL18VA"),
+        "minih": str(Path.home() / ".ssh/agent/s.D5iaNmQfrU.sshd.mPIkwRLeaC"),
+        "msb1": str(Path.home() / ".ssh/agent/s.D6aP1etj2s.sshd.RlIfeL18VA"),
     }
     agent_check = (f'test -S {sockets[host]} && echo live || echo dead') if host in sockets else "echo not-applicable"
     command = ("eln config get llm.codexAccountRotation; printf '\\nA88_AGENT='; " + agent_check
@@ -75,7 +75,7 @@ def closure(number):
 def compare(number, old, new):
     if not isinstance(old, str) or not isinstance(new, str) or not re.fullmatch(r"[0-9a-f]{40}", old) or not re.fullmatch(r"[0-9a-f]{40}", new):
         return None
-    result = gh_json(["api", f"repos/ElanvitalAI/elanous/compare/{old}...{new}"])
+    result = gh_json(["api", f"repos/joosung80/elanous-agent/compare/{old}...{new}"])
     return result.get("status") if isinstance(result, dict) else None
 
 
@@ -117,7 +117,7 @@ def main():
                 anomalies.append(f'{host} Codex 자동 계정 회전={data["rotation"]}')
             elif data.get('rotation') in ('unknown', None):
                 unknown.append(f'{host} 회전 설정 미측정')
-            if host in ('node-c', 'node-b') and data.get('agent_socket') == 'dead' and old.get('agent_socket') != 'dead':
+            if host in ('minih', 'msb1') and data.get('agent_socket') == 'dead' and old.get('agent_socket') != 'dead':
                 anomalies.append(f'{host} 고정 SSH 소켓 dead')
         if old and data.get('cron_sha256') and old.get('cron_sha256') and old['cron_sha256'] != data['cron_sha256']:
             unknown.append(f'{host} 크론 해시 변화; 검토 필요')

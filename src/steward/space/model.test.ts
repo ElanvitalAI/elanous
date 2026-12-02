@@ -51,14 +51,14 @@ function snap(over: Partial<Snapshot> = {}): Snapshot {
     ],
     receipts: [
       { pr: 102, head12: 'bbbbbbbbbbbb', host: 'minim5', status: 'GATES_PASS_REVIEW_REQUIRED', atMs: agoMs(45) },
-      { pr: 105, head12: 'ffffffffffff', host: 'node-b', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(300) },
+      { pr: 105, head12: 'ffffffffffff', host: 'msb1', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(300) },
     ],
     verdicts: [],
     hosts: [
       { host: 'mshq', load1: 1, ncpu: 18, stopped: false },
       { host: 'minim5', load1: 6.5, ncpu: 18, stopped: false },
-      { host: 'node-b', load1: 25, ncpu: 32, stopped: false },
-      { host: 'node-c', load1: 4.4, ncpu: 14, stopped: false },
+      { host: 'msb1', load1: 25, ncpu: 32, stopped: false },
+      { host: 'minih', load1: 4.4, ncpu: 14, stopped: false },
       { host: 'aws1', load1: null, ncpu: 16, stopped: true },
     ],
     utilAgeMs: 5 * 60_000,
@@ -260,18 +260,18 @@ describe('R1 wake (idle owner)', () => {
 
 describe('R2 receipt', () => {
   // 출처: 내부 문서 `LOOP-AGENTS` §2 규칙 8 — fixture caps (load ≤ 0.7/core · 1 slot per host)
-  const base = { hosts: ['mshq', 'minim5', 'node-b', 'node-c'], hostSlots: 1, maxLoadPerCore: 0.7, dispatchedAnywhere: new Set<string>(), inflightByHost: new Map<string, number>() };
+  const base = { hosts: ['mshq', 'minim5', 'msb1', 'minih'], hostSlots: 1, maxLoadPerCore: 0.7, dispatchedAnywhere: new Set<string>(), inflightByHost: new Map<string, number>() };
   test('receipt-less non-draft PRs of the scope go to the least-loaded open host; mshq never; over-load host closed', () => {
     const rows = planReceipts(snap(), { ...base, scope: live('TC'), state: emptyScopeState() });
     expect(rows.map((r) => [r.action, r.target, r.host ?? null, r.seat ?? null, r.head12])).toEqual([
-      ['dispatch', '#101', 'node-c', 'TC-H-CX-1', 'aaaaaaaaaaaa'],
+      ['dispatch', '#101', 'minih', 'TC-H-CX-1', 'aaaaaaaaaaaa'],
       ['dispatch', '#105', 'minim5', 'TC', 'eeeeeeeeeeee'],
     ]);
   });
   test('cap, host slots full, stale UTIL and a global marker all hold back', () => {
     expect(planReceipts(snap(), { ...base, scope: live('TC', { pregate: 1 }), state: emptyScopeState() }).map((r) => [r.action, r.target, r.reason]))
       .toEqual([['dispatch', '#101', 'no-same-head-receipt'], ['defer', '#105', 'tick-cap']]);
-    expect(planReceipts(snap(), { ...base, inflightByHost: new Map([['node-c', 1], ['minim5', 1]]), scope: live('TC'), state: emptyScopeState() }).map((r) => r.reason))
+    expect(planReceipts(snap(), { ...base, inflightByHost: new Map([['minih', 1], ['minim5', 1]]), scope: live('TC'), state: emptyScopeState() }).map((r) => r.reason))
       .toEqual(['no-host-slot', 'no-host-slot']);
     expect(planReceipts(snap({ utilAgeMs: 40 * 60_000 }), { ...base, scope: live('TC'), state: emptyScopeState() }).map((r) => r.reason))
       .toEqual(['no-host-slot', 'no-host-slot']);
@@ -293,7 +293,7 @@ describe('R3 judge · R4 hand-off', () => {
         { pr: 102, head12: 'bbbbbbbbbbbb', host: 'minim5', status: 'GATES_PASS_REVIEW_REQUIRED', atMs: agoMs(45) },
         { pr: 106, head12: '666666666666', host: 'minim5', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(10) },
         { pr: 107, head12: '777777777777', host: 'minim5', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(50) },
-        { pr: 108, head12: '888888888888', host: 'node-b', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(60) },
+        { pr: 108, head12: '888888888888', host: 'msb1', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(60) },
       ],
       verdicts: [{ pr: 107, head12: '777777777777', kind: 'judb', verdict: 'pass', atMs: agoMs(40) }],
     });
@@ -328,7 +328,7 @@ describe('R5 watch · R6 digest · X card', () => {
   test('assignment not picked after 20m, receipt arrival, stuck pregate; REL cut readiness; RES VM pressure', () => {
     const state = emptyScopeState();
     state.assigned['CELL-C'] = { seat: 'TC-H-CX-1', at: ago(25) };
-    state.dispatched['101'] = { head12: 'aaaaaaaaaaaa', host: 'node-c', at: ago(70) };
+    state.dispatched['101'] = { head12: 'aaaaaaaaaaaa', host: 'minih', at: ago(70) };
     state.dispatched['102'] = { head12: 'bbbbbbbbbbbb', host: 'minim5', at: ago(50) };
     const w = planWatch(snap(), { scope: live('TC'), state, cutTimes: ['04:00', '16:00'], cutWindowMinutes: 120, timeZoneOffsetMinutes: 540 });
     expect(w.rows.map((r) => [r.action, r.target, r.reason])).toEqual([
@@ -363,6 +363,16 @@ describe('R5 watch · R6 digest · X card', () => {
     const seen = emptyScopeState();
     for (const key of tc.keys) seen.cards[key] = ago(10);
     expect(exceptionCard('TC', 'OP', rows, seen, NOW)).toBeNull();
+  });
+  // DECISION-TIERS-COORDINATOR-OWN: an HQ card addressed to the decision's owner (tick.ts splits HQ rows with kit/decision-routing
+  // groupByRoute) — the title names HQ → owner and «담당» is the owner.
+  test('card addressed to a decision owner: title «OP → DSP» · 담당 DSP · same keys', () => {
+    const rows = [{ node: 'r1', scope: 'OP', action: 'reject' as const, target: 'CELL-A', seat: 'HAND-CC-1', reason: 'claim-for-failed:work next: CliUserError' }];
+    const card = exceptionCard('OP', 'OP', rows, emptyScopeState(), NOW, 'DSP')!;
+    expect([card.to, card.title]).toEqual(['DSP', '[행정관 · OP → DSP] 예외 카드 1건']);
+    expect(card.body.split('\n')[1]).toBe('- reject CELL-A · HAND-CC-1 — claim-for-failed:work next: CliUserError');
+    expect(card.body).toContain('담당: DSP · 기한:');
+    expect(card.keys).toEqual(exceptionCard('OP', 'OP', rows, emptyScopeState(), NOW)!.keys);
   });
   test('card: one per scope, duplicates counted once, at most 10 lines then the count', () => {
     const rows = Array.from({ length: 14 }, (_, i) => ({ node: 'r4', scope: 'JUD', action: 'ambiguous' as const, target: `#${500 + i}`, reason: 'pass-not-landed' }));

@@ -54,7 +54,7 @@ test('open-guard CLI planned files reject aliases and require a current-head OP 
   let patchFails = false;
   let forecastFails = false;
   let baseFails = false;
-  let sourceAuthor = 'ElanvitalAI';
+  let sourceAuthor = 'joosung80';
   let actualDiff = '';
   const invoke = async (args: string[]) => {
     const lines: string[] = [];
@@ -71,7 +71,7 @@ test('open-guard CLI planned files reject aliases and require a current-head OP 
         if (argv[0] === 'pr' && argv[1] === 'list') return { ok: true, out: JSON.stringify(rows.map(row => ({
           number: row.number, changedFiles: 1, files: [{ path: row.number === 3 ? 'src/actual.ts' : 'src/shared.ts' }],
         }))) };
-        if (argv[0] === 'api' && argv[1] === 'repos/ElanvitalAI/elanous/issues/comments/42')
+        if (argv[0] === 'api' && argv[1] === 'repos/joosung80/elanous-agent/issues/comments/42')
           return { ok: true, out: JSON.stringify({ id: 42, user: { login: sourceAuthor }, body: JSON.stringify({
             kind: 'HOTSPOT-FILE-LEASE-APPROVAL', files: ['src/shared.ts'],
             prs: heads.map((headSha, index) => ({ number: index + 1, headSha })),
@@ -97,14 +97,14 @@ test('open-guard CLI planned files reject aliases and require a current-head OP 
     ]);
     expect((await invoke(['--planned-file', './src/shared.ts'])).verdict.hotspot)
       .toMatchObject({ status: 'unknown', reason: 'planned-files-unknown' });
-    writeFileSync(approvalFile, JSON.stringify({ commentUrl: 'https://github.com/ElanvitalAI/elanous/issues/42#issuecomment-42',
+    writeFileSync(approvalFile, JSON.stringify({ commentUrl: 'https://github.com/joosung80/elanous-agent/issues/42#issuecomment-42',
       files: ['src/shared.ts'], prs: heads.map((headSha, index) => ({ number: index + 1, headSha })) }));
     expect(await invoke(['--planned-file', 'src/shared.ts', '--op-approval-file', approvalFile]))
       .toMatchObject({ verdict: { status: 'allow', hotspot: { status: 'allow' } }, exits: [] });
     sourceAuthor = 'forger';
     expect((await invoke(['--planned-file', 'src/shared.ts', '--op-approval-file', approvalFile])).verdict.hotspot.status).toBe('refuse');
-    sourceAuthor = 'ElanvitalAI';
-    writeFileSync(approvalFile, JSON.stringify({ commentUrl: 'https://github.com/ElanvitalAI/elanous/issues/42#issuecomment-42',
+    sourceAuthor = 'joosung80';
+    writeFileSync(approvalFile, JSON.stringify({ commentUrl: 'https://github.com/joosung80/elanous-agent/issues/42#issuecomment-42',
       files: ['src/shared.ts'], prs: heads.map((headSha, index) => ({ number: index + 1, headSha: index === 1 ? 'c'.repeat(40) : headSha })) }));
     expect((await invoke(['--planned-file', 'src/shared.ts', '--op-approval-file', approvalFile])).verdict.hotspot.status).toBe('refuse');
     inventoryFails = true;

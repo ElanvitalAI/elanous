@@ -15,7 +15,7 @@ export function landedPrsFromSubjects(subjects: string): Set<number> {
 }
 
 /** A pane's seat: its own `seat` field, else the `/seats/<SEAT>` folder of its cwd (a remote els host lists its panes
- *  without a seat — REMOTE-HAND-TABS 11-29: the node-b hand HAND-17 read as «no pane»). */
+ *  without a seat — REMOTE-HAND-TABS 11-29: the msb1 hand HAND-17 read as «no pane»). */
 export function paneSeatOf(pane: { seat?: unknown; cwd?: unknown }): string | undefined {
   if (typeof pane.seat === 'string' && pane.seat) return pane.seat.toUpperCase();
   if (typeof pane.cwd !== 'string') return undefined;
@@ -57,13 +57,21 @@ function idleCloseHours(): number | undefined {
   } catch { return undefined; }
 }
 
-export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[]; now?: number; cwd?: string } = {}): Promise<HandPoolEntry[]> {
+export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[]; now?: number; cwd?: string; home?: string; stateRoot?: string;
+  /** FED-SNAPSHOT-SINGLE-FLIGHT light path: the landed PRs from a local source — given, no `git log` runs. */
+  landedPrs?: ReadonlySet<number> } = {}): Promise<HandPoolEntry[]> {
   const now = input.now ?? Date.now();
-  const { declaredFederationSeats } = require('../msg/seat-mail-trust.js') as typeof import('../msg/seat-mail-trust.js');
+  const { declaredFederationSeats, isDeclaredDynamicHandSeat } = require('../msg/seat-mail-trust.js') as typeof import('../msg/seat-mail-trust.js');
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   const { resolveSeatStateRoot } = require('../loops/msg-wake.js') as typeof import('../loops/msg-wake.js');
-  const seats = (() => { try { return declaredFederationSeats({ stateRoot: resolveSeatStateRoot() }); } catch { return new Set<string>(); } })();
-  const ladder = loadFederationLadder(input.cwd ? { cwd: input.cwd } : {});
+  const stateRoot = input.stateRoot ?? resolveSeatStateRoot();
+  const lookupDeps = {
+    stateRoot,
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.home ? { home: input.home } : {}),
+  };
+  const seats = new Set<string>((() => { try { return declaredFederationSeats(lookupDeps); } catch { return new Set<string>(); } })());
+  const ladder = loadFederationLadder({ ...(input.cwd ? { cwd: input.cwd } : {}), ...(input.home ? { home: input.home } : {}) });
   let cells: Parameters<typeof buildHandPool>[0]['cells'] = [];
   let history: Parameters<typeof buildHandPool>[0]['history'] = [];
   try {
@@ -74,17 +82,26 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; c
     cells = list.items;
     history = list.history;
   } catch { /* no checklist → no cells */ }
-  let landedPrs = new Set<number>();
-  const git = spawnSync('git', ['log', 'origin/main', `--since=${LANDED_WINDOW}`, '--format=%s'], { cwd: input.cwd ?? process.cwd(), encoding: 'utf8', timeout: 10_000 });
-  if (git.status === 0) landedPrs = landedPrsFromSubjects(git.stdout);
+  let landedPrs = new Set<number>(input.landedPrs ?? []);
+  if (!input.landedPrs) {
+    const git = spawnSync('git', ['log', 'origin/main', `--since=${LANDED_WINDOW}`, '--format=%s'], { cwd: input.cwd ?? process.cwd(), encoding: 'utf8', timeout: 10_000 });
+    if (git.status === 0) landedPrs = landedPrsFromSubjects(git.stdout);
+  }
   // OWNER-IDLE-WAKE: an unreadable pane list (null) is «unknown», not «no panes» — the ledgers alone decide then.
   let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[] | null | undefined = input.panes;
   if (!panes) {
     try { panes = await (require('../cli/els-cli.js') as typeof import('../cli/els-cli.js')).federationPanesForPool(); } catch { panes = null; }
   }
   const hours = idleCloseHours();
-  const aliases = liveAliases(resolveSeatStateRoot());
-  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, aliases, ...(panes ? { panes: paneStatesOf(panes, aliases) } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
+  const aliases = liveAliases(stateRoot);
+  const paneStates = panes ? paneStatesOf(panes, aliases) : undefined;
+  // FED-DYNAMIC-HANDS-SEAT-LOOKUP: live panes matching `dynamic.hands.match` join the pool even before the next export.
+  if (paneStates) {
+    for (const seat of paneStates.keys()) {
+      if (!seats.has(seat) && isDeclaredDynamicHandSeat(seat, lookupDeps)) seats.add(seat);
+    }
+  }
+  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, aliases, ...(paneStates ? { panes: paneStates } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
   // SEAT-AREA-GUARD — a seat whose role says pool: false (graphs/policies/seat-roles.yaml) is not a hand, whatever its depth.
   // Pool seats with areas (MK · UX) stay; which cells fit them is the area rule at every pairing site (kit/seat-area).
   try {

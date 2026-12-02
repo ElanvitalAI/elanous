@@ -16,6 +16,7 @@ import { landOrder } from '../../land-graph/land-graph.js';
 import type { RuntimePin } from '../../kit/lane-pins/index.js';
 import { levelCounts, type OverlapMap, type OverlapPolicy } from '../../kit/feature-overlap/index.js';
 import { overlapPlan, runOverlapItem, OVERLAP_ACTIONS, type OverlapActPorts, type OverlapItem } from '../../kit/feature-overlap/act.js';
+import { earlyIntegrationPlan, loadOverlapOpsPolicy, semanticConflictCardKpi, type OverlapOpsPolicy } from '../../kit/feature-overlap/claim-ops.js';
 import type { AgentCard } from '../card.js';
 import { livePostResult } from '../live.js';
 import type { BodyEnv } from '../registry.js';
@@ -102,6 +103,17 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
       const items = lastOverlap ? overlapPlan(lastOverlap.map, { cases: lastOverlap.ports.cases, runtimePins: () => lastRuntime }) : [];
       overlapItems = new Map(items.map(i => [i.target, i]));
       const lc = lastOverlap ? levelCounts(lastOverlap.map) : null;
+      let opsPol: OverlapOpsPolicy | null = null;
+      try { opsPol = loadOverlapOpsPolicy(); } catch { opsPol = null; }
+      const earlyTriggers = lastOverlap && opsPol ? earlyIntegrationPlan(lastOverlap.map, opsPol) : [];
+      const semanticKpi = lastOverlap && opsPol
+        ? semanticConflictCardKpi({
+            cases: lastOverlap.ports.cases().map(c => ({ id: c.id, state: c.open ? 'open' : 'resolved' })),
+            landRows: rows,
+            nowMs,
+            ops: opsPol,
+          })
+        : null;
       return {
         kpi: churn.length,
         subjects: [
@@ -110,7 +122,8 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
           ...items.map(i => ({ id: i.target, kind: i.action, summary: i.why.slice(0, 160) })),
         ],
         facts: [`lands ${recent.filter(r => r.event === 'landed' && !r.synthetic).length} in ${pn('churn_window_min')} min`, `lanes ${lastLanes.length} · pinned ${pinned.size}${deps.putPin ? ` (runtime ${lastRuntime.length}/${pn('pins_active_max')})` : ''}`, 'body = land-steward train manager ⊕ policies.yaml ⊕ runtime pins',
-          ...(lastOverlap && lc ? [`feature overlap · nodes ${lastOverlap.map.nodes.length} · strong ${lc.strong} · medium ${lc.medium} · weak ${lc.weak} · abandon-suspect ${lastOverlap.map.suspects.length}${lastOverlap.unmeasured.length ? ` · unmeasured ${lastOverlap.unmeasured.join(',')}` : ''}`] : deps.overlap ? ['feature overlap map unreadable'] : [])],
+          ...(lastOverlap && lc ? [`feature overlap · nodes ${lastOverlap.map.nodes.length} · strong ${lc.strong} · medium ${lc.medium} · weak ${lc.weak} · abandon-suspect ${lastOverlap.map.suspects.length}${earlyTriggers.length ? ` · early-integrate ${earlyTriggers.length}` : ''}${lastOverlap.unmeasured.length ? ` · unmeasured ${lastOverlap.unmeasured.join(',')}` : ''}`] : deps.overlap ? ['feature overlap map unreadable'] : []),
+          ...(semanticKpi ? [semanticKpi.line] : [])],
       };
     },
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: a churning unpinned lane → apply-pin (within the free pin slots) · a closed lane → release-pin

@@ -1,0 +1,8 @@
+# RUNCODE-TYPED-SDK (0.4.12 · P1 · Code mode step 3)
+# Declarative execution and capsule budgets for read-only RunCode typed eln SDK.
+version: 1
+default_timeout_ms: 10000
+max_timeout_ms: 60000
+max_output_bytes: 65536
+max_sdk_calls: 64
+background_capsule_threshold_ms: 10000

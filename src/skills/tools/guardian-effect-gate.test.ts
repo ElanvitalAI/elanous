@@ -23,7 +23,7 @@ const forbidden = [
 
 // 스폰 게이트는 argv[0]을 Bun.which로 절대경로 해상한 뒤 승인을 요청한다(#39630/#39782/#39813 스폰 승인 계약).
 // relax-hold 대군(data-store destruction 등)은 서명 그랜트 경로로만 승인되므로 그랜트 키가 없는 시험 호스트에서는
-// 승인 질의 없이 fail-closed 거부된다(node-b 프로브 실측: asked=[] · approvalKey 'runner:denied' · outcome 'denied').
+// 승인 질의 없이 fail-closed 거부된다(msb1 프로브 실측: asked=[] · approvalKey 'runner:denied' · outcome 'denied').
 const spawnArgv = (row: { argv: string[] }): string[] => {
   const bin = Bun.which(row.argv[0] ?? '');
   return bin ? [bin, ...row.argv.slice(1)] : row.argv;

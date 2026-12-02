@@ -15,3 +15,4 @@ scenarios:
   - { id: E-TILE-FPS-SOAK, module: src/ux-sim/sim-world/els/tile-fps-soak.ts }
   - { id: ELS-POD-TAB-S4-SH, module: src/ux-sim/sim-world/els/pod-tab.ts }
   - { id: E-SEAT-MIGRATE-ONE-COMMAND, module: src/ux-sim/sim-world/els/seat-migrate.ts }
+  - { id: E-EXITED-PANE-REAP, module: src/ux-sim/sim-world/els/exited-pane-reap.ts }

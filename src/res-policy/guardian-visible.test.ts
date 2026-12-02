@@ -48,7 +48,7 @@ describe('① auto-record at decision points', () => {
   });
   test('two slots already busy (own lock excluded) → guardian deny while pregate.py allowed = a false-critical disagreement', () => {
     const rows: Parameters<typeof recordResDecision>[0][] = [];
-    const action = contextAction('pregate', 'node-b', ctx({ inflight: { 'node-b': 2, minim5: 0, 'node-c': 0 } }));
+    const action = contextAction('pregate', 'msb1', ctx({ inflight: { 'msb1': 2, minim5: 0, 'minih': 0 } }));
     const pair = writeShadowPair({ action, actual: 'allow', actor: 'pregate.py' }, policy, { now: T0, record: (row) => { rows.push(row); } });
     expect(pair.agree).toBe(false);
     expect(pair.guardian.verdict).toBe('deny');
@@ -59,7 +59,7 @@ describe('① auto-record at decision points', () => {
     expect(contextAction('vm-stop', 'aws3', ctx())).toEqual({ kind: 'vm-stop', host: 'aws3', idleMinutes: 0 });
   });
   test('vm-start pressure: every test host at load1 ≥ 40 → pressure true', () => {
-    const hosts = ['minim5', 'node-b', 'node-c'].map((host) => ({ host, at: '2026-11-25T09:58:00.000Z', load1: 41 }));
+    const hosts = ['minim5', 'msb1', 'minih'].map((host) => ({ host, at: '2026-11-25T09:58:00.000Z', load1: 41 }));
     expect(contextAction('vm-start', 'aws1', ctx({ hosts }))).toEqual({ kind: 'vm-start', host: 'aws1', pressure: true, spentTodayUsd: 0 });
     expect(contextAction('vm-start', 'aws1', ctx())).toEqual({ kind: 'vm-start', host: 'aws1', pressure: false, spentTodayUsd: 0 });
   });
@@ -200,7 +200,7 @@ describe('② patrol run --shadow-cards (fake world: unknown VM gcp3 · no signa
     const root = mkdtempSync(join(tmpdir(), 'res-forced-'));
     try {
       mkdirSync(join(root, 'inflight'));
-      for (const [name, host] of [['a1', 'minim5'], ['a2', 'minim5'], ['b1', 'node-b'], ['b2', 'node-b'], ['c1', 'node-c'], ['c2', 'node-c']] as const)
+      for (const [name, host] of [['a1', 'minim5'], ['a2', 'minim5'], ['b1', 'msb1'], ['b2', 'msb1'], ['c1', 'minih'], ['c2', 'minih']] as const)
         writeFileSync(join(root, 'inflight', `${name}-full.lock`), `7${name.charCodeAt(0)}${name.at(1)} ${host} tok\n`);
       const w = world(root, { now: () => new Date('2026-11-25T20:00:00.000Z'), // 05:00 KST
         config: () => ({ mode: 'live', vmStartCommand: 'echo start {host}' }), inflightDir: () => join(root, 'inflight'),

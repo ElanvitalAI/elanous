@@ -46,7 +46,8 @@ class FakeGitHub implements MsgMirrorTransport {
 }
 
 function event(id: number, kind: string, createdAt: string): Message {
-  return { id, from: 'TC', to: 'OP', kind, body: `event ${id}`, createdAt };
+  return { id, from: 'TC', to: 'OP', kind, body: `event ${id}`, createdAt,
+    provenance: { universe: 'prod', source: 'real' } };
 }
 
 describe('seat-message mirror runner', () => {
@@ -124,5 +125,28 @@ describe('seat-message mirror runner', () => {
     expect(github.comments.size).toBe(0);
     expect(state.writes).toBe(0);
     expect(state.read()).toBeNull();
+  });
+
+  test('the real mirror tick excludes simulated, unknown, and test-universe messages from comments and summaries', async () => {
+    const state = new MemoryState({ version: 1, target: { repo: 'owner/repo', issueNumber: 41 },
+      messageCursor: 0, summaryWindowEnd: '2026-10-28T00:00:00.000Z' });
+    const github = new FakeGitHub();
+    const messages: Message[] = [
+      event(1, 'incident', '2026-10-28T00:10:00.000Z'),
+      { ...event(2, 'incident', '2026-10-28T00:20:00.000Z'), provenance: {
+        universe: 'sim', source: 'sim', device: 'fake-msg', scenario: 'mirror-leak',
+      } },
+      { ...event(3, 'decision', '2026-10-28T00:30:00.000Z'), provenance: undefined },
+      { ...event(4, 'correction', '2026-10-28T00:40:00.000Z'), provenance: { universe: 'test', source: 'real' } },
+    ];
+    const result = await runMsgMirrorTick({ nowMs: Date.parse('2026-10-28T02:00:00.000Z'), state, transport: github,
+      source: { latestId: () => 4, listAfter: after => messages.filter(message => message.id > after),
+        listWindow: (start, end) => messages.filter(message => message.createdAt >= start && message.createdAt < end) } });
+    expect(result).toMatchObject({ status: 'synced', scanned: 4, posted: 2, summaries: 1, sourceCursor: 4 });
+    const comments = github.comments.get('owner/repo#41') ?? [];
+    expect(comments).toHaveLength(2);
+    expect(comments.join('\n')).toContain('event 1');
+    for (const id of [2, 3, 4]) expect(comments.join('\n')).not.toContain(`event ${id}`);
+    expect(state.read()?.messageCursor).toBe(4);
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CTL-SENDER-SPOOF-SAME-UID": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "CTL-SENDER-SPOOF-SAME-UID: verifies same-uid spoofed seat-stop audit and target/OP notices, per-seat per-minute cap, and force allowlist + human confirmation gate across 5 seeds."
+    }
+  }
+}

@@ -12,7 +12,7 @@ test('a mistyped command is refused with suggestions instead of going to the mod
 });
 
 test('paths, double slash and prose are not commands and still reach the model', () => {
-  for (const text of ['/Users/user/a.ts 읽어줘', '//help', '/', '/ foo', 'see /foo', '/1abc', '/a/b']) {
+  for (const text of ['/Users/joosung/a.ts 읽어줘', '//help', '/', '/ foo', 'see /foo', '/1abc', '/a/b']) {
     expect(unknownSlashNotice(text, known)).toBeNull();
   }
 });

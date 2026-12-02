@@ -14,33 +14,33 @@ afterEach(() => { for (const path of roots.splice(0)) rmSync(path, { recursive: 
 
 test('release gate publishes run and host, then releases exactly its own claim', () => {
   const state = root();
-  const release = reserveReleaseGateHosts(state, 'run-gate-1', ['node-b']);
-  expect(inspectReleaseGateHost(state, 'node-b')).toMatchObject({ status: 'reserved', runId: 'run-gate-1' });
-  expect(inspectReleaseGateHost(state, 'node-c')).toEqual({ status: 'free' });
+  const release = reserveReleaseGateHosts(state, 'run-gate-1', ['msb1']);
+  expect(inspectReleaseGateHost(state, 'msb1')).toMatchObject({ status: 'reserved', runId: 'run-gate-1' });
+  expect(inspectReleaseGateHost(state, 'minih')).toEqual({ status: 'free' });
   release();
-  expect(inspectReleaseGateHost(state, 'node-b')).toEqual({ status: 'free' });
+  expect(inspectReleaseGateHost(state, 'msb1')).toEqual({ status: 'free' });
 });
 
 test('release gate admission uses the Nexus Guardian lease and records completion', () => {
   const state = root();
-  const release = reserveReleaseGateHosts(state, 'guardian-cut-run', ['node-b'], { releaseVersion: '0.3.7' });
+  const release = reserveReleaseGateHosts(state, 'guardian-cut-run', ['msb1'], { releaseVersion: '0.3.7' });
   const ledgerPath = resourceLedgerPath(state);
   expect(guardianHostLeaseRecords(readResourceLedger(ledgerPath))).toMatchObject([
-    { state: 'active', request: { host: 'node-b', runId: 'guardian-cut-run', purpose: 'release-cut-gate' } },
+    { state: 'active', request: { host: 'msb1', runId: 'guardian-cut-run', purpose: 'release-cut-gate' } },
   ]);
   release();
   expect(guardianHostLeaseRecords(readResourceLedger(ledgerPath))).toMatchObject([
-    { state: 'released', reason: 'release-gate-finished', request: { host: 'node-b' } },
+    { state: 'released', reason: 'release-gate-finished', request: { host: 'msb1' } },
   ]);
 });
 
-test('release gate fails closed for dedicated non-gate hosts and non-cut work on node-b', () => {
+test('release gate fails closed for dedicated non-gate hosts and non-cut work on msb1', () => {
   const state = root();
-  expect(() => reserveReleaseGateHosts(state, 'wrong-purpose', ['node-b'], { purpose: 'rolling-main-gate' }))
-    .toThrow('Guardian denied release gate host node-b: host-purpose-restricted');
+  expect(() => reserveReleaseGateHosts(state, 'wrong-purpose', ['msb1'], { purpose: 'rolling-main-gate' }))
+    .toThrow('Guardian denied release gate host msb1: host-purpose-restricted');
   expect(() => reserveReleaseGateHosts(state, 'restricted-host', ['gcp1']))
     .toThrow('Guardian denied release gate host gcp1: exclusive-lease-conflict');
-  expect(inspectReleaseGateHost(state, 'node-b')).toEqual({ status: 'free' });
+  expect(inspectReleaseGateHost(state, 'msb1')).toEqual({ status: 'free' });
   expect(guardianHostLeaseRecords(readResourceLedger(resourceLedgerPath(state))))
     .toMatchObject([{ state: 'denied', reason: 'host-purpose-restricted' }, { state: 'denied', reason: 'exclusive-lease-conflict' }]);
 });
@@ -51,7 +51,7 @@ test('a long-running release gate renews its durable Guardian lease until releas
   let now = new Date('2026-11-08T00:00:00.000Z');
   const initialExpiry = new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString();
   const lease = requestGuardianHostLease({ requestId: 'long-cut-gate', runId: 'long-run', requestedBy: 'release-loop.gate',
-    consumer: 'release-gate', purpose: 'release-cut-gate', host: 'node-b', priority: 'P0', expiresAt: initialExpiry }, now, ledgerPath);
+    consumer: 'release-gate', purpose: 'release-cut-gate', host: 'msb1', priority: 'P0', expiresAt: initialExpiry }, now, ledgerPath);
   expect(lease.state).toBe('active');
   let tick: (() => void) | undefined;
   let cancelled = false;
@@ -63,7 +63,7 @@ test('a long-running release gate renews its durable Guardian lease until releas
   now = new Date(now.getTime() + 60 * 60 * 1000);
   tick!();
   now = new Date(now.getTime() + 60 * 60 * 1000);
-  expect(admitGuardianHostLease({ leaseId: lease.leaseId, host: 'node-b', runId: 'long-run', consumer: 'release-gate' }, now, ledgerPath)).toBe(true);
+  expect(admitGuardianHostLease({ leaseId: lease.leaseId, host: 'msb1', runId: 'long-run', consumer: 'release-gate' }, now, ledgerPath)).toBe(true);
   expect(guardianHostLeaseRecords(readResourceLedger(ledgerPath)).find(row => row.leaseId === lease.leaseId)?.request.expiresAt)
     .toBe(new Date(now.getTime() + 60 * 60 * 1000).toISOString());
   stop();
@@ -75,14 +75,14 @@ test('Guardian lease heartbeat continues while a synchronous gate blocks the mai
   const ledgerPath = resourceLedgerPath(state);
   const startedAt = new Date();
   const lease = requestGuardianHostLease({ requestId: 'sync-cut-gate', runId: 'sync-run', requestedBy: 'release-loop.gate',
-    consumer: 'release-gate', purpose: 'release-cut-gate', host: 'node-b', priority: 'P0',
+    consumer: 'release-gate', purpose: 'release-cut-gate', host: 'msb1', priority: 'P0',
     expiresAt: new Date(startedAt.getTime() + 1_500).toISOString() }, startedAt, ledgerPath);
   const stop = startGuardianHostLeaseHeartbeat([lease.leaseId], state, { intervalMs: 100, ttlMs: 1_500 });
   try {
     await new Promise(resolve => setTimeout(resolve, 250));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_200);
     expect(Date.now() - startedAt.getTime()).toBeGreaterThan(1_500);
-    expect(admitGuardianHostLease({ leaseId: lease.leaseId, host: 'node-b', runId: 'sync-run', consumer: 'release-gate' }, new Date(), ledgerPath)).toBe(true);
+    expect(admitGuardianHostLease({ leaseId: lease.leaseId, host: 'msb1', runId: 'sync-run', consumer: 'release-gate' }, new Date(), ledgerPath)).toBe(true);
   } finally {
     stop();
   }
@@ -90,32 +90,32 @@ test('Guardian lease heartbeat continues while a synchronous gate blocks the mai
 
 test('a dead owner is automatically released; corrupt evidence fails closed', () => {
   const state = root();
-  reserveReleaseGateHosts(state, 'run-gate-2', ['node-b']);
+  reserveReleaseGateHosts(state, 'run-gate-2', ['msb1']);
   const dir = join(state, 'release', 'gate-host-reservations');
   const file = join(dir, readdirSync(dir).find(name => name.endsWith('.json'))!);
   const claim = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   writeFileSync(file, JSON.stringify({ ...claim, pid: 99999999, pidStartedAt: null }));
-  expect(inspectReleaseGateHost(state, 'node-b')).toEqual({ status: 'free' });
+  expect(inspectReleaseGateHost(state, 'msb1')).toEqual({ status: 'free' });
   expect(readdirSync(dir).filter(name => name.endsWith('.json'))).toEqual([]);
   writeFileSync(file, '{not-json');
-  expect(inspectReleaseGateHost(state, 'node-b').status).toBe('unknown');
-  expect(inspectReleaseGateHost(state, 'node-c').status).toBe('unknown');
+  expect(inspectReleaseGateHost(state, 'msb1').status).toBe('unknown');
+  expect(inspectReleaseGateHost(state, 'minih').status).toBe('unknown');
 });
 
 test('read-only reservation inspection ignores dead claims without deleting them', () => {
   const state = root();
-  reserveReleaseGateHosts(state, 'run-gate-read-only', ['node-b']);
+  reserveReleaseGateHosts(state, 'run-gate-read-only', ['msb1']);
   const dir = join(state, 'release', 'gate-host-reservations');
   const file = join(dir, readdirSync(dir).find(name => name.endsWith('.json'))!);
   const claim = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   writeFileSync(file, JSON.stringify({ ...claim, pid: 99999999, pidStartedAt: null }));
-  expect(inspectReleaseGateHost(state, 'node-b', { reclaimDead: false })).toEqual({ status: 'free' });
+  expect(inspectReleaseGateHost(state, 'msb1', { reclaimDead: false })).toEqual({ status: 'free' });
   expect(readdirSync(dir).filter(name => name.endsWith('.json'))).toEqual([basename(file)]);
 });
 
 test('a dead gate owner held for two hours emits a queryable orphan alert before reclamation', () => {
   const state = root();
-  reserveReleaseGateHosts(state, 'orphaned-gate-run', ['node-b']);
+  reserveReleaseGateHosts(state, 'orphaned-gate-run', ['msb1']);
   const dir = join(state, 'release', 'gate-host-reservations');
   const file = join(dir, readdirSync(dir).find(name => name.endsWith('.json'))!);
   const claim = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
@@ -123,9 +123,9 @@ test('a dead gate owner held for two hours emits a queryable orphan alert before
     reservedAt: Date.now() - 2 * 60 * 60 * 1000 - 1 }));
   const log = spyOn(debug, 'log').mockImplementation(() => {});
   try {
-    expect(inspectReleaseGateHost(state, 'node-b')).toEqual({ status: 'free' });
+    expect(inspectReleaseGateHost(state, 'msb1')).toEqual({ status: 'free' });
     expect(log).toHaveBeenCalledWith('release-loop.gate', 'orphan-host-claim-alert', expect.objectContaining({
-      runId: 'orphaned-gate-run', hosts: ['node-b'], pid: 99999999, ageMs: expect.any(Number),
+      runId: 'orphaned-gate-run', hosts: ['msb1'], pid: 99999999, ageMs: expect.any(Number),
     }), { level: 'error' });
     expect(readdirSync(dir).filter(name => name.endsWith('.json'))).toEqual([]);
   } finally { log.mockRestore(); }
@@ -133,26 +133,26 @@ test('a dead gate owner held for two hours emits a queryable orphan alert before
 
 test('a missing reservation directory is unmeasured, not a free host', () => {
   const state = root();
-  expect(inspectReleaseGateHost(state, 'node-b').status).toBe('unknown');
-  const release = reserveReleaseGateHosts(state, 'run-gate-3', ['node-c']);
+  expect(inspectReleaseGateHost(state, 'msb1').status).toBe('unknown');
+  const release = reserveReleaseGateHosts(state, 'run-gate-3', ['minih']);
   release();
-  expect(inspectReleaseGateHost(state, 'node-b')).toEqual({ status: 'free' });
+  expect(inspectReleaseGateHost(state, 'msb1')).toEqual({ status: 'free' });
 });
 
 test('an impossible owner start time cannot make a live claim look stale', () => {
   const state = root();
-  const release = reserveReleaseGateHosts(state, 'run-gate-4', ['node-b']);
+  const release = reserveReleaseGateHosts(state, 'run-gate-4', ['msb1']);
   const dir = join(state, 'release', 'gate-host-reservations');
   const file = join(dir, readdirSync(dir).find(name => name.endsWith('.json'))!);
   const claim = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   writeFileSync(file, JSON.stringify({ ...claim, pidStartedAt: -1 }));
-  expect(inspectReleaseGateHost(state, 'node-b').status).toBe('unknown');
+  expect(inspectReleaseGateHost(state, 'msb1').status).toBe('unknown');
   expect(readdirSync(dir).some(name => name.endsWith('.json'))).toBe(true);
   writeFileSync(file, JSON.stringify({ ...claim, pidStartedAt: Date.now() + 4_000 }));
-  expect(inspectReleaseGateHost(state, 'node-b').status).toBe('unknown');
+  expect(inspectReleaseGateHost(state, 'msb1').status).toBe('unknown');
   expect(readdirSync(dir).some(name => name.endsWith('.json'))).toBe(true);
   writeFileSync(file, JSON.stringify({ ...claim, hosts: [] }));
-  expect(inspectReleaseGateHost(state, 'node-b').status).toBe('unknown');
+  expect(inspectReleaseGateHost(state, 'msb1').status).toBe('unknown');
   expect(readdirSync(dir).some(name => name.endsWith('.json'))).toBe(true);
   writeFileSync(file, JSON.stringify(claim));
   release();
@@ -161,8 +161,8 @@ test('an impossible owner start time cannot make a live claim look stale', () =>
 test('a claim publishes when it was reserved, and pre-existing claims stay readable', () => {
   const state = root();
   const before = Date.now();
-  const release = reserveReleaseGateHosts(state, 'run-gate-5', ['node-b']);
-  const reserved = inspectReleaseGateHost(state, 'node-b');
+  const release = reserveReleaseGateHosts(state, 'run-gate-5', ['msb1']);
+  const reserved = inspectReleaseGateHost(state, 'msb1');
   expect(reserved.status).toBe('reserved');
   if (reserved.status === 'free') throw new Error('unreachable');
   expect(reserved.reservedAt).toBeGreaterThanOrEqual(before);
@@ -172,10 +172,10 @@ test('a claim publishes when it was reserved, and pre-existing claims stay reada
   const claim = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   const { reservedAt: _dropped, ...legacy } = claim;
   writeFileSync(file, JSON.stringify(legacy));
-  expect(inspectReleaseGateHost(state, 'node-b')).toMatchObject({ status: 'reserved', runId: 'run-gate-5' });
-  expect((inspectReleaseGateHost(state, 'node-b') as { reservedAt?: number }).reservedAt).toBeUndefined();
+  expect(inspectReleaseGateHost(state, 'msb1')).toMatchObject({ status: 'reserved', runId: 'run-gate-5' });
+  expect((inspectReleaseGateHost(state, 'msb1') as { reservedAt?: number }).reservedAt).toBeUndefined();
   writeFileSync(file, JSON.stringify({ ...claim, reservedAt: Date.now() + 60_000 }));
-  expect(inspectReleaseGateHost(state, 'node-b').status).toBe('unknown');
+  expect(inspectReleaseGateHost(state, 'msb1').status).toBe('unknown');
   writeFileSync(file, JSON.stringify(claim));
   release();
 });
@@ -203,8 +203,8 @@ test('mock E3-E5 host probe emits raw measured-empty evidence while ignoring unr
     const rows = [];
     const calls = [];
     debug.log = (category, event, data) => rows.push({ category, event, data });
-    const reading = readGateHostResourcesForHost('node-b', {}, {
-      members: [{ context: 'e3-e5-sim-host', sshHost: 'node-b', capacity: 1, k3dCluster: 'sim' }],
+    const reading = readGateHostResourcesForHost('msb1', {}, {
+      members: [{ context: 'e3-e5-sim-host', sshHost: 'msb1', capacity: 1, k3dCluster: 'sim' }],
       processStart: () => null,
       kubectl: (args) => { calls.push(args); return { status: 0, stdout: JSON.stringify({ items: [] }) }; },
     });
@@ -236,7 +236,7 @@ test('mock E3-E5 host probe emits raw measured-empty evidence while ignoring unr
   const measuredEmpty = { status: 'measured', empty: true, reservations: 0, authoringLeases: 0, waitingJobs: 0, activeJobs: 0 };
   expect(report.reading).toEqual(measuredEmpty);
   expect(report.probe).toMatchObject({ category: 'release-loop.gate', event: 'host-resource-probe',
-    data: { host: 'node-b', poolContexts: ['e3-e5-sim-host'], ...measuredEmpty } });
+    data: { host: 'msb1', poolContexts: ['e3-e5-sim-host'], ...measuredEmpty } });
 });
 
 test('an unavailable Pod inventory names whether the pool, host membership, or HQ kubectl access is missing', () => {
@@ -254,7 +254,7 @@ test('an unavailable Pod inventory names whether the pool, host membership, or H
 });
 
 test('live pool probe reads matching Pending Job and lease once and never prunes stale lease files', () => {
-  const member: PodPoolMember = { context: `probe-${Date.now()}`, sshHost: 'node-b', capacity: 1, k3dCluster: 'probe' };
+  const member: PodPoolMember = { context: `probe-${Date.now()}`, sshHost: 'msb1', capacity: 1, k3dCluster: 'probe' };
   const leaseRoot = root();
   const previousLeaseDir = process.env.ELANOUS_POD_LEASE_DIR;
   process.env.ELANOUS_POD_LEASE_DIR = leaseRoot;
@@ -268,7 +268,7 @@ test('live pool probe reads matching Pending Job and lease once and never prunes
     const pending = { context: member.context, namespace: 'elanous-test', job: 'gate-shard-1' };
     writeFileSync(join(leasePool.dir, liveName), JSON.stringify({ pid: 98765431, startedAt: 'start-live', at: 'now', stage: 'job', ...pending }));
     writeFileSync(join(leasePool.dir, deadName), JSON.stringify({ pid: 98765432, startedAt: 'start-dead', at: 'now', stage: 'authoring' }));
-    const reading = readGateHostResourcesForHost('node-b', {}, {
+    const reading = readGateHostResourcesForHost('msb1', {}, {
       members: [member],
       processStart: pid => pid === 98765431 ? 'start-live' : null,
       kubectl: args => {

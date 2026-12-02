@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-STOCK-SCREEN-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-STOCK-SCREEN-GRAPH",
+      "reason": "4-predicate stock screen graph produces identical candidate lists across 2 replay runs, persists ledger:screen-result@1 with sourceId provenance, and invokes panel on candidates only"
+    }
+  }
+}

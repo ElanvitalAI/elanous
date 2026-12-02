@@ -28,7 +28,9 @@ export interface ElanousInvocation {
 export function elanousInvocation(args: readonly string[], opts: SpawnElanousOptions = {}): ElanousInvocation {
   const root = opts.stateDir?.trim() || effectiveInstanceRoot();
   const base = opts.env ?? process.env;
-  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: base });
+  // WORKSPACE-BY-NEED: only a hand (seat-roles `workspace: worktree`) gets work roots — made here, so the TMPDIR it passes exists
+  // (12-02 13:2x: land-run children got TMPDIR=<hq>/tmp/LAND-GRAPH nobody made). A loop / job / CLI identity passes nothing.
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: base, ensureDirs: true, kind: 'job' });
   return {
     command: opts.executable?.trim() || process.execPath,
     args: opts.executable?.trim() ? [...args] : [opts.bin ?? DEFAULT_BIN, ...args],
@@ -44,7 +46,7 @@ export function elanousInvocation(args: readonly string[], opts: SpawnElanousOpt
 export function spawnElanous(args: readonly string[], opts: SpawnElanousOptions & Omit<SpawnOptions, 'env' | 'cwd'> = {}): ChildProcess {
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...rest } = opts;
   const inv = elanousInvocation(args, opts);
-  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env });
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env, ensureDirs: true, kind: 'job' }); // HAND-WORKSPACE: the cwd it picks exists
   return spawn(inv.command, inv.args, { ...rest, cwd: workRoots ? workRoots.effectiveCwd : opts.cwd, env: inv.env });
 }
 
@@ -55,13 +57,13 @@ export function spawnElanousBun(
 ): Bun.Subprocess<'pipe', 'pipe', 'pipe'> {
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...spawnOptions } = opts;
   const inv = elanousInvocation(args, opts);
-  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env });
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env, ensureDirs: true, kind: 'job' }); // HAND-WORKSPACE: the cwd it picks exists
   return Bun.spawn({ ...spawnOptions, ...(workRoots && !opts.cwd ? { cwd: workRoots.effectiveCwd } : {}), cmd: [inv.command, ...inv.args], env: inv.env });
 }
 
 export function spawnElanousSync(args: readonly string[], opts: SpawnElanousOptions & Omit<SpawnSyncOptions, 'env' | 'cwd'> = {}): SpawnSyncReturns<string | Buffer> {
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...rest } = opts;
   const inv = elanousInvocation(args, opts);
-  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env });
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env, ensureDirs: true, kind: 'job' }); // HAND-WORKSPACE: the cwd it picks exists
   return spawnSync(inv.command, inv.args, { ...rest, cwd: workRoots ? workRoots.effectiveCwd : opts.cwd, env: inv.env });
 }

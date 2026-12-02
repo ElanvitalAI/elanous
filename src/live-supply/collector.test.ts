@@ -18,9 +18,9 @@ function fixture() {
     codex: () => ({ accounts: [{ name: 'third', usedPercent: 30, signalAt: '2026-10-26T12:00:00Z', available: true }] }),
     grok: () => ({ quota, observedAt: '2026-10-26T12:00:00Z' }),
     cost: () => ({ used: 12, limit: 100, currency: 'USD' }),
-    pool: () => { if (poolFails) throw new Error('secret-token=do-not-persist'); return { members: [{ context: 'node-b', occupied: 1, capacity: 4 }] }; },
-    hostCredentials: () => ({ hosts: [{ host: 'node-b', grokExpiry: 'expiring', grokExpiresAt: '2026-10-26T13:00:00Z', claude5hUsed: null, claude7dUsed: null, claude5hResetAt: null, claude7dResetAt: null }] }),
-    parentHosts: () => ({ hosts: [{ host: 'node-b', approvalCapacity: 4, active: 2, headroom: 2 }] }),
+    pool: () => { if (poolFails) throw new Error('secret-token=do-not-persist'); return { members: [{ context: 'msb1', occupied: 1, capacity: 4 }] }; },
+    hostCredentials: () => ({ hosts: [{ host: 'msb1', grokExpiry: 'expiring', grokExpiresAt: '2026-10-26T13:00:00Z', claude5hUsed: null, claude7dUsed: null, claude5hResetAt: null, claude7dResetAt: null }] }),
+    parentHosts: () => ({ hosts: [{ host: 'msb1', approvalCapacity: 4, active: 2, headroom: 2 }] }),
   };
   const collector = new LiveSupplyCollector(probes, { directory: root, now: () => now });
   const events = () => { try { return readFileSync(join(root, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };

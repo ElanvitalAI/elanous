@@ -123,7 +123,9 @@ export function noteResize(core: object, pane: string, to: PaneSize, by: string,
 /**
  * The focused viewer re-asserts its pane rect when the frames say the PTY is another size (a second local view, a
  * remote viewer, a create with a stale size, anything). Only on mismatch, debounced, and rate-limited so two views
- * fighting over one pane cannot make a SIGWINCH storm.
+ * fighting over one pane cannot make a SIGWINCH storm. #40199 must-fix: a pane whose size no frame has reported yet
+ * (an attach to an untracked — possibly stale — PTY) asserts on its FIRST size report; the debounce only governs
+ * later flapping.
  */
 export interface SizeReassertOptions {
   readonly send: (size: PaneSize) => void;
@@ -144,22 +146,29 @@ export function createSizeReassert(options: SizeReassertOptions) {
   let pending: { cancel(): void } | undefined;
   let latest: { pane: string; seen: PaneSize; want: PaneSize } | undefined;
   const sent = new Map<string, number[]>();
+  // #40199: a pane is tracked once any frame reported its size. Until then the PTY size is untrusted (a create with
+  // a stale size, an attach before the first frame), so the FIRST report asserts immediately instead of waiting out
+  // the debounce; only later flapping is debounced and rate-limited.
+  const tracked = new Set<string>();
+  const fire = (): void => {
+    const last = latest;
+    if (!last || (last.seen.cols === last.want.cols && last.seen.rows === last.want.rows)) return;
+    const t = now();
+    const times = (sent.get(last.pane) ?? []).filter((at) => t - at < windowMs);
+    if (times.length >= burst) { sent.set(last.pane, times); return; }
+    times.push(t); sent.set(last.pane, times);
+    options.send(last.want);
+  };
   return {
     /** Every frame: the PTY size it carries and the viewer's pane rect. */
     frame(pane: string, seen: PaneSize, want: PaneSize): void {
       latest = { pane, seen, want };
-      if (seen.cols === want.cols && seen.rows === want.rows) { pending?.cancel(); pending = undefined; return; }
+      if (seen.cols === want.cols && seen.rows === want.rows) { pending?.cancel(); pending = undefined; tracked.add(pane); return; }
+      const untracked = !tracked.has(pane);
+      tracked.add(pane);
+      if (untracked) { pending?.cancel(); pending = undefined; fire(); return; }
       if (pending) return;
-      pending = schedule(() => {
-        pending = undefined;
-        const last = latest;
-        if (!last || (last.seen.cols === last.want.cols && last.seen.rows === last.want.rows)) return;
-        const t = now();
-        const times = (sent.get(last.pane) ?? []).filter((at) => t - at < windowMs);
-        if (times.length >= burst) { sent.set(last.pane, times); return; }
-        times.push(t); sent.set(last.pane, times);
-        options.send(last.want);
-      }, debounceMs);
+      pending = schedule(() => { pending = undefined; fire(); }, debounceMs);
     },
     /** The selection moved or the view ended. */
     reset(): void { pending?.cancel(); pending = undefined; latest = undefined; },

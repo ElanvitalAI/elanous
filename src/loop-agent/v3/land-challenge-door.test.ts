@@ -83,3 +83,139 @@ test('no instance paths → inert on this host (no board write · no ledger) · 
   expect(existsSync(w.ledger)).toBe(false);
   expect(typeof liveObligationDeps({ stateRoot: '/nonexistent', card: w.card }).land).toBe('function');
 });
+
+test('declared 10:00 midterm & 18:00 final checkpoints with 157/100 달성 · 유지 미달 preserve exact UTF-8 byte parity on SITUATION-NOW.md', async () => {
+  const w = world({ land: true });
+  // 157 unique landings across 08:00..17:54 with a quiet gap around 14:00..15:10 so cumulative=157 (>=100 달성) while longest hold < 540m (미달)
+  const synthetic157 = [
+    ...Array.from({ length: 100 }, (_, i) => ({ pr: 90000 + i, at: kst('08:00').getTime() + i * 3 * MIN })), // 출처: #255174 — 08:00..12:57 (3-min cadence = 20/h)
+    ...Array.from({ length: 57 }, (_, i) => ({ pr: 91000 + i, at: kst('15:15').getTime() + i * 2 * MIN })), // 출처: #255174 — 15:15..17:07 (gap breaks 9h hold)
+  ];
+  const git157: LandDoors['git'] = (_args, nowMs) => {
+    const seen = synthetic157.filter(l => l.at <= nowMs).sort((a, b) => b.at - a.at);
+    return { ok: true, repo: '/sim/repo.git', sha: '5c17c1ca06d2'.padEnd(40, '0'), lines: seen.map(l => `${'a'.repeat(40)}\t${Math.floor(l.at / 1000)}\tfeat: pr (#${l.pr})`) }; // 출처: #255174 — 40-hex sha · %ct seconds
+  };
+  const stateRoot = join(w.board, '..', '..', 'state');
+  const home = agentHome(stateRoot, 'admin');
+  const live = liveObligationDeps({ stateRoot, card: w.card });
+  const body = createObligationBody({ stateRoot, card: w.card }, {
+    ...live,
+    post: (k, to) => { w.mails.push(`${k}>${to}`); return w.mails.length; },
+    land: now => runLandChallenge('admin', key => live.instance(home, 'instance.yaml', key), now, { doors: () => fileLandDoors(git157) }),
+  });
+
+  await supervisorTick(w.card, body, w.ports, kst('10:00'));
+  await supervisorTick(w.card, body, w.ports, kst('18:00'));
+
+  const allRows = rows(w.ledger);
+  const reviewRows = allRows.filter((r): r is Extract<typeof r, { kind: 'review' }> => r.kind === 'review');
+  const lastUpdate = allRows.filter((r): r is Extract<typeof r, { kind: 'update' }> => r.kind === 'update').at(-1)!;
+  const boardFirstLine = readFileSync(w.board, 'utf8').split('\n')[0]!;
+  const byteParity = Buffer.compare(Buffer.from(lastUpdate.board.line, 'utf8'), Buffer.from(boardFirstLine, 'utf8')) === 0;
+
+  say('declared-157-parity', {
+    reviews: reviewRows.map(r => ({ cp: r.checkpoint, at: r.at, cumulative: r.cumulative, target100: r.target100, hold: r.hold.verdict })),
+    boardFirstLine,
+    byteParity,
+  });
+  expect(reviewRows.map(r => [r.checkpoint, r.at])).toEqual([
+    ['midterm', '2026-12-01T01:00:00.000Z'],
+    ['final', '2026-12-01T09:00:00.000Z'],
+  ]);
+  expect(reviewRows[1]!.cumulative).toBe(157); // 출처: #255174 — synthetic 157 landings
+  expect(reviewRows[1]!.target100).toBe('달성');
+  expect(reviewRows[1]!.hold.verdict).toBe('미달');
+  expect(byteParity).toBe(true);
+  expect(boardFirstLine).toContain('오늘 누적 착지 157/100');
+  expect(boardFirstLine).toContain('최종 기록: 누적 달성 · 유지 미달');
+});
+
+test('ADMIN door failure & mid-tick restart injections: ledger-read fail · board-write fail (first line unchanged) · crash mid-tick recovery', async () => {
+  const w = world({ land: true });
+  const stateRoot = join(w.board, '..', '..', 'state');
+  const home = agentHome(stateRoot, 'admin');
+  const makeBody = (doorsFactory: () => LandDoors) => {
+    const live = liveObligationDeps({ stateRoot, card: w.card });
+    return createObligationBody({ stateRoot, card: w.card }, {
+      ...live,
+      post: (k, to) => { w.mails.push(`${k}>${to}`); return w.mails.length; },
+      land: now => runLandChallenge('admin', key => live.instance(home, 'instance.yaml', key), now, { doors: doorsFactory }),
+    });
+  };
+
+  // Baseline valid tick at 09:00
+  const baseDoors = fileLandDoors(fakeGit);
+  await supervisorTick(w.card, makeBody(() => baseDoors), w.ports, kst('09:00'));
+  const goodFirstLine = readFileSync(w.board, 'utf8').split('\n')[0]!;
+  expect(goodFirstLine).toContain('오늘 누적 착지 11/100');
+
+  // 1. Ledger read failure injection through real ADMIN supervisorTick -> update-failed(ledger-read) recorded & board marked 관측 실패
+  const rReadFail = await supervisorTick(
+    w.card,
+    makeBody(() => ({ ...baseDoors, readLedger: () => ({ ok: false, why: 'EACCES: injected ledger read failure' }) })),
+    w.ports,
+    kst('09:10'),
+  );
+  expect(rReadFail.report.error).toBeUndefined();
+  const readFailRow = rows(w.ledger).at(-1)!;
+  expect(readFailRow.kind).toBe('update-failed');
+  expect((readFailRow as { stage?: string }).stage).toBe('ledger-read');
+  expect(readFileSync(w.board, 'utf8').split('\n')[0]).toContain('관측 실패/100');
+  say('admin-fail-ledger-read', { row: readFailRow, board: readFileSync(w.board, 'utf8').split('\n')[0] });
+
+  // Restore clean goodFirstLine before board-write failure test
+  writeFileSync(w.board, `${goodFirstLine}\n# 나머지\n`, 'utf8');
+
+  // 2. Board write failure injection through real ADMIN supervisorTick -> update-failed(board-write) recorded & first line UNCHANGED
+  const rWriteFail = await supervisorTick(
+    w.card,
+    makeBody(() => ({ ...baseDoors, writeBoardFirstLine: () => 'EROFS: injected board write failure' })),
+    w.ports,
+    kst('10:00'),
+  );
+  expect(rWriteFail.report.error).toBeUndefined();
+  const writeFailRow = rows(w.ledger).at(-1)!;
+  expect(writeFailRow.kind).toBe('update-failed');
+  expect((writeFailRow as { stage?: string }).stage).toBe('board-write');
+  expect((writeFailRow as { board?: { marked: boolean } }).board?.marked).toBe(false);
+  expect(readFileSync(w.board, 'utf8').split('\n')[0]).toBe(goodFirstLine);
+  expect(rows(w.ledger).some(r => r.kind === 'review')).toBe(false);
+  say('admin-fail-board-write', { row: writeFailRow, boardUnchanged: readFileSync(w.board, 'utf8').split('\n')[0] === goodFirstLine });
+
+  // 3. Mid-tick restart injection: crash after update row appended (before midterm review row) + torn trailing line -> restarted ADMIN process recovers cleanly
+  let appends = 0;
+  await supervisorTick(
+    w.card,
+    makeBody(() => ({
+      ...baseDoors,
+      appendLedger(path, row) {
+        appends += 1;
+        if (appends === 2) {
+          // Simulate mid-tick crash while appending review row (leaves a torn JSON line behind)
+          writeFileSync(path, `${readFileSync(path, 'utf8')}{"kind":"review","truncated":`, 'utf8');
+          throw new Error('SIGTERM: injected mid-tick restart');
+        }
+        return baseDoors.appendLedger(path, row);
+      },
+    })),
+    w.ports,
+    kst('10:01'),
+  );
+  // Confirm crash left torn line and NO complete midterm review row yet
+  const afterCrash = parseLandRows(readFileSync(w.ledger, 'utf8'));
+  expect(afterCrash.bad).toBe(1);
+  expect(afterCrash.rows.some(r => r.kind === 'review')).toBe(false);
+
+  // Restarted fresh ADMIN process runs next tick -> binds midterm review once, board matches latest update byte-for-byte
+  const rRecovered = await supervisorTick(w.card, makeBody(() => fileLandDoors(fakeGit)), w.ports, kst('10:02'));
+  expect(rRecovered.report.error).toBeUndefined();
+  const finalRows = rows(w.ledger);
+  const midtermReviews = finalRows.filter((r): r is Extract<typeof r, { kind: 'review' }> => r.kind === 'review' && r.checkpoint === 'midterm');
+  const latestUpdate = finalRows.filter((r): r is Extract<typeof r, { kind: 'update' }> => r.kind === 'update').at(-1)!;
+  const recoveredFirstLine = readFileSync(w.board, 'utf8').split('\n')[0]!;
+  expect(midtermReviews).toHaveLength(1);
+  expect(midtermReviews[0]!.receipt.id).toBe(latestUpdate.id);
+  expect(Buffer.compare(Buffer.from(latestUpdate.board.line, 'utf8'), Buffer.from(recoveredFirstLine, 'utf8'))).toBe(0);
+  expect(readFileSync(w.board, 'utf8').split('\n').slice(1)).toEqual(['# 나머지', '']);
+  say('admin-mid-tick-restart-recovered', { midtermCount: midtermReviews.length, receiptId: latestUpdate.id, boardParity: true });
+});

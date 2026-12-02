@@ -36,8 +36,16 @@ export function fileLandDoors(git: LandDoors['git']): LandDoors {
       catch (e) { return { ok: false, why: e instanceof Error ? e.message : String(e) }; }
     },
     appendLedger(path: string, row: LandRow) {
-      try { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, `${JSON.stringify(row)}\n`); return null; }
-      catch (e) { return e instanceof Error ? e.message : String(e); }
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        let prefix = '';
+        if (existsSync(path)) {
+          const prev = readFileSync(path, 'utf8');
+          if (prev.length > 0 && !prev.endsWith('\n')) prefix = '\n';
+        }
+        appendFileSync(path, `${prefix}${JSON.stringify(row)}\n`);
+        return null;
+      } catch (e) { return e instanceof Error ? e.message : String(e); }
     },
     writeBoardFirstLine(path, line) {
       // only an existing board — a missing file means a wrong path, not a board to create

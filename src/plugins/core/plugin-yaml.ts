@@ -70,7 +70,7 @@ export function compilePluginYaml(pluginDir: string): string {
   const raw = record(parseYaml(source), 'plugin.yaml');
   if (raw.apiVersion !== 'elanous.dev/plugin/v2') throw new Error('plugin.yaml apiVersion must be elanous.dev/plugin/v2');
   const allowedKeys = new Set(['apiVersion', 'id', 'name', 'version', 'description', 'loopAgent', 'graphs', 'graphProviders', 'capabilities', 'ext',
-    'trust', 'contributes', 'skills', 'packs', 'sims', 'handlers', 'dependencies', 'httpGet', 'ui',
+    'trust', 'contributes', 'skills', 'packs', 'sims', 'scenes', 'handlers', 'dependencies', 'httpGet', 'ui',
     'whenToUse', 'inputs', 'outputs', 'examples', 'requires']);
   const unknownKeys = Object.keys(raw).filter(key => !allowedKeys.has(key));
   if (unknownKeys.length) throw new Error(`plugin.yaml has unsupported keys: ${unknownKeys.join(', ')}`);
@@ -139,6 +139,8 @@ export function compilePluginYaml(pluginDir: string): string {
   }
   const sims = strings(raw.sims, 'plugin.yaml sims');
   for (const sim of sims) graphPath(root, sim);
+  const scenes = strings(raw.scenes, 'plugin.yaml scenes');
+  for (const scene of scenes) graphPath(root, scene);
   const handlers = raw.handlers === undefined ? {} : record(raw.handlers, 'plugin.yaml handlers');
   for (const [id, value] of Object.entries(handlers)) {
     const handler = record(value, `plugin.yaml handlers.${id}`);
@@ -201,6 +203,7 @@ export function compilePluginYaml(pluginDir: string): string {
       ...(raw.trust === undefined ? {} : { authoredTrust: raw.trust }),
       ...(packs.length ? { packs } : {}),
       ...(sims.length ? { sims } : {}),
+      ...(scenes.length ? { scenes } : {}),
       ...(Object.keys(handlers).length ? { handlers } : {}),
       ...(httpGet ? { httpGet } : {}),
       ...(uiManifest ? { ui: uiManifest } : {}),

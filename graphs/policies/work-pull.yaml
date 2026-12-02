@@ -14,6 +14,15 @@ version: 1
 # 3 = hand). A yellow cell such a seat holds is the board: a hand claims it as WRITER and the coordinator stays owner.
 coordinator_depths: [1, 2]
 
+# WORK-NEXT-ALL-ACTIVE-VERSIONS ② (0.4.3 P0 · OP quick-surgery 12-01 policy a «조율자 몫 칸은 손이 붙지 않은 채 N분이면 풀로 ·
+# 설계·정책 칸만 조율자가 쥔다») — a coordinator-held yellow cell the coordinator ITSELF changed last stays with it this many
+# minutes (its window to write it or hint a hand); after that — or at once when a hand / anyone else made the last change —
+# a pool hand takes it as WRITER (the coordinator stays owner · pool.lend row). Design / policy cells (dispatchKind
+# decision · umbrella) never reach the pool (never_dispatch_kinds). 0 = lent at once — the shipped value: «N minutes»
+# is met by lending at once (SIM WORK-PULL-REACHES-ROSTER S1: an OP-held cell goes to an idle hand in ONE work next), and a
+# window > 0 would make idle-with-work hands for its length. Raise it only when coordinators need time to shape a cell.
+coordinator_hold_min: 0
+
 # The one claim order: roster cells first (OP's roster rank · `eln work roster`), then these priorities in this order,
 # then cells without one. Consumer tie-breaks (deadline version · oldest change · id) come after.
 order:
@@ -83,7 +92,7 @@ door:
 # 11-29 09:4x: the 0.3.40 board had claimable 0 (board 177 · yellow 63 · blocked 50 · needs-spec 9) while the roster held
 # hundreds of cells on 0.4.1~0.4.11 → 19 hands sat on «일감 0». A pull walks the working board first; only when it has 0
 # claimable does it try the next SCHEDULED board (release schedule rows, version order), and so on up to next_boards
-# later boards. A board with no schedule row (the old 0.4.12 archive board) is never walked. An explicit
+# later boards. A board with no schedule row (an archive board such as archive-0412) is never walked. An explicit
 # `--version` is that one board only. `eln fed snapshot` kpi.idleWithWork asks the same walk (src/fed-state/kpi.ts).
 fallthrough:
   next_boards: 5

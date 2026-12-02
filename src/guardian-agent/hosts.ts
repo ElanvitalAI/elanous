@@ -1,8 +1,8 @@
 // 수호자 (guardian) — host probe ⊕ PREGATE-HOST-BALANCE (LLM 0).
 //
-// S: 11-27 07:3x — node-b (32 cpu) load 135 while minim5 1.9/18, node-c 3.8/14, mbp 4.7/18 sat idle; the pregate launcher
-//    allowed node-b/minim5/gcp2 only and `eln self gate --remote` always took gateRemote.host (node-b).
-// C: placement never looked at load per core, and node-c/mbp were not candidates.
+// S: 11-27 07:3x — msb1 (32 cpu) load 135 while minim5 1.9/18, minih 3.8/14, mbp 4.7/18 sat idle; the pregate launcher
+//    allowed msb1/minim5/gcp2 only and `eln self gate --remote` always took gateRemote.host (msb1).
+// C: placement never looked at load per core, and minih/mbp were not candidates.
 // A: `probeHost` reads 1-min load and ncpu (local or one ssh, 10 s bound); `pickHost` takes the reachable, unreserved
 //    candidate with the lowest load/ncpu, local hosts before paid VMs (a paid VM is chosen only when no local host has
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
@@ -15,7 +15,7 @@ import { foldWorld } from '../resource-ledger/world-registry.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
 
 /** Local hosts first (free); paid VMs only as a last resort and never auto-started here. */
-export const LOCAL_HOSTS = ['minim5', 'node-c', 'mbp', 'node-b'] as const;
+export const LOCAL_HOSTS = ['minim5', 'minih', 'mbp', 'msb1'] as const;
 export const PAID_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
 /** The HQ canonical host never runs heavy work (HQ_HEAVY_FORBIDDEN). */
 export const NEVER_ROUTE = new Set(['mshq']);

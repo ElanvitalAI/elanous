@@ -2,7 +2,7 @@
 //
 // S: 12-01 06:3x — hands sat on ✋ DEPENDENCY_WAIT waiting for an «OP 결정» and nobody saw it: the DSP KPI
 //    (idle_hands_with_ready_cells) read «met» because ready cells were 0; a codex/claude hand's pane read `idle` (its screen
-//    said ✋ / «a person is needed»); the HQ could not read the remote panes (minim5 · node-b «unknown pane»); the remote hands'
+//    said ✋ / «a person is needed»); the HQ could not read the remote panes (minim5 · msb1 «unknown pane»); the remote hands'
 //    fuel line («codex … ✗») was on screen only, never an event.
 // C: no new source of truth — the open ✋ mails (msg ledger · hand-raise-ladder openHands), the open work blocks
 //    (steward/cell-blocks.jsonl), the pane status codes (els ls) and the hand's screen (els read · local or remote host).

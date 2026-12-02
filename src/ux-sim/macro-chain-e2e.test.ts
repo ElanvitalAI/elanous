@@ -119,7 +119,7 @@ test('MACRO-CHAIN-E2E: production shard failure collection feeds bisect findings
         const prNumber = nextRepairPr++;
         const head = 'd'.repeat(40 - String(prNumber).length) + prNumber;
         repairPrs.set(prNumber, { file, head });
-        return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+        return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
       },
       inspectRepairPr: async (prNumber) => {
         const pr = repairPrs.get(prNumber);

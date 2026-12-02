@@ -73,4 +73,19 @@ describe('Codex usage to window account signal', () => {
       expect(reads).toBe(1);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+
+  test('GUARDIAN-STATE-STALE-CREDITS: a signal whose window reset already passed is unknown — never «100 %» or «reached»', async () => {
+    // 12-02: an owner home's 11-30 «used 100 %» outlived the codex reset and kept the team account out of the seat picker
+    const root = mkdtempSync(join(tmpdir(), 'codex-window-passed-'));
+    const soon = Math.ceil((Date.now() + 60_000) / 1000) * 1000;
+    try {
+      await createCodexFetcher({
+        codexHome: '/synthetic/account-a', quotaSignalStorage: { root },
+        fetchImpl: async () => ({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: soon / 1000 } } }),
+      }).fetch();
+      expect(readQuotaSignalSnapshot(Date.now(), '/synthetic/account-a', { root })).toMatchObject({ fresh: true, usedPercent: 100, resetsAtMs: soon });
+      const after = readQuotaSignalSnapshot(soon + 60_000, '/synthetic/account-a', { root });
+      expect([after.fresh, after.usedPercent, after.reached, after.resetsAtMs]).toEqual([true, undefined, undefined, undefined]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });

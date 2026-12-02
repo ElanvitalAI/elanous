@@ -1,0 +1,63 @@
+# VERBS-COMPOSE-CHAIN (0.4.12 P1 · T3):
+# End-to-end composition of the 5 verb units in a single production graph run:
+#   research (verb-research@1) -> decide (verb-decide@1) -> make-code (make-code@1)
+#   -> verify (verb-verify@1) -> remember (verb-remember@1) -> done
+graph_id: compose-research-to-remember
+version: 1
+entry_node: research
+terminal_nodes: [done, needs-human, failed]
+nodes:
+  - node_id: research
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-research@1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask], tools: none, outputs: [result, evidence] }
+  - node_id: decide
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-decide@1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: make-code
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: make-code@1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: verify
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-verify@1
+    budget: { inner_steps: 8 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: remember
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-remember@1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - from: research
+    on: outcome
+    map: { done: decide, failed: failed }
+  - from: decide
+    on: outcome
+    map: { done: make-code, rework: failed, needs-human: needs-human, failed: failed }
+  - from: make-code
+    on: outcome
+    map: { launched: verify, needs-human: needs-human, failed: failed }
+  - from: verify
+    on: outcome
+    map: { done: remember, rework: failed, needs-human: needs-human, failed: failed }
+  - from: remember
+    on: outcome
+    map: { done: done, rework: failed, needs-human: needs-human, failed: failed }

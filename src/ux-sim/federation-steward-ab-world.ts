@@ -363,7 +363,7 @@ export async function runArm(arm: Arm, world: World, deps: { storePath: string; 
     at(s);
     return buildMatchingTable({ now: T0 + s * SEC, version: VERSION, hqSeat: 'OP', panes: panesAt(s), cells: cellsAt().filter((c) => !skip.has(c.id)), ...(refused ? { refused } : {}),
       prs: world.prs.map((p) => ({ number: p.number, headSha: p.head, branch: p.branch, isDraft: p.draft })),
-      greenLanes: world.prs.filter((p) => { const a = receiptAt.get(p.number); return a !== null && a !== undefined && a <= s; }).map((p) => `${p.number}-${p.head.slice(0, 12)}-node-b`),
+      greenLanes: world.prs.filter((p) => { const a = receiptAt.get(p.number); return a !== null && a !== undefined && a <= s; }).map((p) => `${p.number}-${p.head.slice(0, 12)}-msb1`),
       judgeQueue: world.judge.map((j) => ({ id: j.id, sinceMs: T0 + j.sinceS * SEC, pr: j.pr })) });
   };
   const assignDeps = (actor: string, s: number): SimSeatAssignDeps => ({
@@ -376,7 +376,7 @@ export async function runArm(arm: Arm, world: World, deps: { storePath: string; 
     assign: (_v, cellId, seat) => { const from = cellOwner.get(cellId) ?? null; return { from, outcome: from === seat ? 'same' : 'assigned' }; },
     post: (mail) => { at(s); return { id: store.append({ ...mail, intent: 'request' }).id }; },
     wake: async () => ({ result: 'woken' }),
-    pool: () => ({ hosts: ['minim5', 'node-b', 'node-c'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' }),
+    pool: () => ({ hosts: ['minim5', 'msb1', 'minih'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' }),
   });
   // seatAssign is async only for wake(); the sim awaits it synchronously via a settled flag
   const runAssign = async (actor: string, seat: string, cellId: string, s: number): Promise<{ ok: boolean; reason?: string; code?: string }> => {

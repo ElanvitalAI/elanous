@@ -35,6 +35,23 @@ function fakeChannel(
 }
 
 describe('requestConfirmation', () => {
+  test('shares one generated or supplied request ID across racing channels', async () => {
+    for (const supplied of [undefined, 'external-card-123']) {
+      const ids: Array<string | undefined> = [];
+      const channels: ConfirmChannel[] = ['terminal', 'pushcut', 'telegram'].map((name, index) => ({
+        name,
+        async request(req) { ids.push(req.requestId); return index === 0 ? true : null; },
+        cancel() {},
+      }));
+      const result = await requestConfirmation({ prompt: '?', requestId: supplied, channels });
+      expect(ids).toHaveLength(3);
+      expect(ids[0]).toBeTruthy();
+      expect(new Set(ids).size).toBe(1);
+      if (supplied) expect(ids[0]).toBe(supplied);
+      expect(result.answer).toBe(true);
+    }
+  });
+
   test('빠른 응답 우선 + timeout 타이머 finally clear (P1 leak 봉합 회귀·큰 timeoutMs 여도 즉시 반환)', async () => {
     // 답이 즉시(0ms) 도착하는데 timeoutMs 는 매우 큼(60s). 타이머를 finally 에서 clear 하지 않으면
     // ref 된 setTimeout 이 이벤트루프를 붙잡아(P1 ROOT 2 증상) 이 스위트의 프로세스 종료가 지연된다.
@@ -482,5 +499,62 @@ describe('discord channel', () => {
       }),
     });
     expect(await ch.request({ prompt: '?' })).toBe(true);
+  });
+});
+
+describe('APPROVAL-ONE-CARD-MANY-SURFACES — strict single-answer door', () => {
+  test('invalid-token answer arriving first never wins; the valid-token answer takes the card', async () => {
+    const chEarly: ConfirmChannel = {
+      name: 'terminal',
+      request: async () => await new Promise<boolean>((r) => setTimeout(() => r(true), 10)),
+      cancel: async () => {},
+      authToken: () => 'machine-forged',
+    };
+    const chLate: ConfirmChannel = {
+      name: 'pwa',
+      request: async () => await new Promise<boolean>((r) => setTimeout(() => r(true), 30)),
+      cancel: async () => {},
+      authToken: () => 'human-signed',
+    };
+    const res = await requestConfirmation({
+      prompt: 'approve?',
+      channels: [chEarly, chLate],
+      authVerify: (t) => t === 'human-signed',
+      timeoutMs: 5_000, // 출처: #41806 — race settles via early answer; headroom only
+    });
+    expect(res.answer).toBe(true);
+    expect(res.channel).toBe('pwa');
+  });
+
+  test('a channel that attests nothing is refused fail-closed — no answer wins', async () => {
+    const chPlain: ConfirmChannel = {
+      name: 'terminal',
+      request: async () => true,
+      cancel: async () => {},
+      // no authToken — cannot attest a human
+    };
+    const res = await requestConfirmation({
+      prompt: 'approve?',
+      channels: [chPlain],
+      authVerify: (t) => t === 'human-signed',
+      timeoutMs: 80, // 출처: #41806 — fail-closed refusal window; short bound is the case
+    });
+    expect(res.channel).not.toBe('terminal');
+    expect(res.answer).toBe(false);
+  });
+
+  test('without authVerify the race keeps first-answer-wins (backward compatible)', async () => {
+    const chPlain: ConfirmChannel = {
+      name: 'terminal',
+      request: async () => true,
+      cancel: async () => {},
+    };
+    const res = await requestConfirmation({
+      prompt: 'approve?',
+      channels: [chPlain],
+      timeoutMs: 5_000, // 출처: #41806 — backward-compat race; headroom only
+    });
+    expect(res.answer).toBe(true);
+    expect(res.channel).toBe('terminal');
   });
 });

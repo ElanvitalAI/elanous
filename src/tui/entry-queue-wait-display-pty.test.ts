@@ -142,7 +142,7 @@ test('narrow screen: waiting rows cap at two, the rest counted with an ↑ panel
   expect(frame('panel')).toContain('steer · QW-C 원문 셋');
 }, 90_000);
 
-// OP #128451 (JUD-B #128446 · node-b real-PTY repro): on a 60-column screen the full-text view wraps a
+// OP #128451 (JUD-B #128446 · msb1 real-PTY repro): on a 60-column screen the full-text view wraps a
 // wide-syllable line by TERMINAL CELLS — the end marker (-TAILEND) stays visible, wrapped or scrolled.
 // The old code-point wrap left one 97-cell line the render cut at the width (RED at 44919e10b3c → GREEN).
 test('r2 ② wrap: a 60-column full-text view wraps wide syllables — the end marker stays on screen', async () => {

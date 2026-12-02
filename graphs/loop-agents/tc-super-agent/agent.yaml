@@ -3,7 +3,7 @@
 #
 # A pure YAML plugin using ONLY shared executor node kinds (에이전트별 TS 0):
 #   - 0.3.40 / 0.4.2 scope: shadow mode (`levels.start: shadow`) — non-executing judgment mirror for
-#     TC's technical, landing, and repair decisions compared against >=30 historical TC decisions.
+#     TC's technical, landing, and repair decisions compared against >=30 canonical decision records (seat-mail, land, repair).
 #   - Assignment ownership belongs solely to DSP (OP #247606 / TC #247797); assignment rows are
 #     attributed to DSP and excluded from TC shadow agreement numerator/denominator.
 #   - Capsule scale-out runs through the shared `loop-scale-out.dispatch` kind (`kit/loop-scale-out`).
@@ -15,11 +15,11 @@ manifest:
   requires:
     executor: loop-agent@3.2
     kits: [kpi, loop-scale-out]
-    node_kinds: [loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    node_kinds: [shadow-agreement.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
     facts: []
   provides:
     agent: tc-super-agent
-    kpis: [shadow_agreement_pct, capsule_reassignments]
+    kpis: [shadow_agreement_pct, shadow_agreement_samples, capsule_reassignments]
     nodes: []
 identity:
   id: tc-super-agent
@@ -36,6 +36,9 @@ policies:
   capsule_reassignments_max: 5
   cost_act: 1
   max_per_tick: 5
+  shadow_window_h: 24
+  shadow_max_per_tick: 10
+  shadow_min_model_interval_min: 15
   cooldown_min: 5
   escalate_after_min: 60
   heartbeat_every_min: 10
@@ -62,7 +65,8 @@ scale:
   shard_by: cell+head
   lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
-  - { name: shadow_agreement_pct, at_least: $policies.shadow_agreement_min_pct, unit: "%" }
+  - { name: shadow_agreement_pct, at_least: $policies.shadow_agreement_min_pct, unit: "%", from: { file: shadow-agreement.json, path: report.agreementPct } }
+  - { name: shadow_agreement_samples, at_least: $policies.shadow_min_samples, unit: "건", from: { file: shadow-agreement.json, path: report.inScopeTotal } }
   - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
 never_auto: &never
   - "칸 배정·강제 회수(배정의 단일 주인은 DSP — OP #247606)"
@@ -93,10 +97,24 @@ wake:
       max_wait_min: 10
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
+shadow_agreement:
+  target_seat: TC
+  in_scope_categories: [tech, landing, repair]
+  out_of_scope_owners: { assign: DSP }
+  sources:
+    - { kind: seat-mail, category: tech }
+    - { kind: land-ledger, category: landing }
+    - { kind: repair-lane, category: repair }
+  min_samples: $policies.shadow_min_samples
+  agreement_min_pct: $policies.shadow_agreement_min_pct
+  window_h: $policies.shadow_window_h
+  max_per_tick: $policies.shadow_max_per_tick
+  min_model_interval_min: $policies.shadow_min_model_interval_min
 body:
-  entry_node: dispatch
+  entry_node: shadow
   terminal_nodes: [done]
   nodes:
+    - { node_id: shadow, kind: shadow-agreement.observe, max_visits: 1 }
     - { node_id: dispatch, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: act, kind: loop-agent.act, max_visits: 1 }
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
@@ -108,6 +126,7 @@ body:
     - { node_id: retro, kind: retro, optional: true }
     - { node_id: done, kind: gate }
   edges:
+    - { from: shadow, on: outcome, map: { ok: dispatch, breach: dispatch, unknown: dispatch, off: finish, error: finish } }
     - { from: dispatch, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }

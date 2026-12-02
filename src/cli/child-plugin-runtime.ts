@@ -15,6 +15,55 @@ import { pathToFileURL } from 'node:url';
 import { withS2SupervisorProvider } from '../graph-runner/plugin-graph-providers.js';
 import { APP_BUILD_OWNER_APPROVAL_WINDOW_MS, isSeatTurnCapAbort } from '../core-turn/seat-turn-cap.js';
 import { approvalHold, isApprovalHold, normalizeApproval, type ApprovalOutcome } from '../graph-runner/approval-outcome.js';
+import { loadGraphApprovalA3Policy, type GraphApprovalA3Policy } from '../graph-runner/graph-approval-card.js';
+
+/** GRAPH-APPROVAL-A3-RESUME (GAP rows 27-28): agent/LLM graph tools may only start or query runs;
+ *  approvals and rejections MUST arrive exclusively as human DecisionLedger events. */
+export function isStartOrQueryGraphToolAction(
+  action: string,
+  policy: GraphApprovalA3Policy = loadGraphApprovalA3Policy(),
+): boolean {
+  return policy.allowedToolVerbs.includes(action.trim().toLowerCase());
+}
+
+/** Fail-closed guard blocking approve/reject/decide/resume mutations through LLM tool dispatch. */
+export function assertGraphToolStartOrQueryOnly(
+  action: string,
+  policy: GraphApprovalA3Policy = loadGraphApprovalA3Policy(),
+): void {
+  if (!isStartOrQueryGraphToolAction(action, policy)) {
+    throw new Error(
+      `GRAPH_TOOL_APPROVAL_FORBIDDEN: graph tool action "${action}" is disallowed; tools are start/query only and approvals must be recorded via DecisionLedger`,
+    );
+  }
+}
+
+/**
+ * Guard non-ordinary graph routes against forging protected app-build capabilities
+ * or smuggling a caller-supplied appSlug that disagrees with the verified owner binding (#37943 SF6).
+ */
+export function assertSafeNonOrdinaryGraphDispatch(input: {
+  readonly graphFile: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly owner: { readonly id: string; readonly appSlug?: string };
+}): void {
+  const protectedCapabilities = [
+    'app-build.publish-approval@1',
+    'source-build.reserve@1',
+    'app-build.publish@1',
+  ] as const;
+  const source = readFileSync(input.graphFile, 'utf8');
+  if (protectedCapabilities.some(cap => source.includes(cap))) {
+    throw new Error('APP_BUILD_FORGED_GRAPH_REFUSED');
+  }
+  if (input.args.appSlug !== undefined) {
+    if (typeof input.args.appSlug !== 'string'
+      || typeof input.owner.appSlug !== 'string'
+      || input.args.appSlug !== input.owner.appSlug) {
+      throw new Error('APP_BUILD_GRAPH_APPSLUG_FORGERY_REFUSED');
+    }
+  }
+}
 
 /** Resolve only a declared graph route, using the graph CLI's trusted runner boundary. */
 async function graphRouteForFile(graphFile: string, injected?: GraphRunOptions['deps']): Promise<{
@@ -57,7 +106,7 @@ export interface ChildPluginRuntimeContract {
   runtimeTools: ReturnType<typeof listToolRuntimes>;
   getToolRuntime: typeof getToolRuntime;
   dispatchToolRuntime(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
-  dispatchPluginTool(name: string, args: Record<string, unknown>): Promise<
+  dispatchPluginTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<
     { ok: true; result: unknown } | { ok: false; error: string }
   >;
 }
@@ -86,6 +135,8 @@ export interface ChildPluginRuntimeOptions {
   localAppBuild?: (args: Record<string, unknown>) => Promise<unknown>;
   /** Safe run-scoped progress for the owning Next TUI; raw runner diagnostics stay private. */
   observeGraphProgress?: (event: GraphProgressObservation) => void;
+  /** Test seam for the owner publish-approval transport; production always builds the local bridge transport. */
+  publishApprovalTransport?: import('../graph-runner/capability-providers/app-build-publish-approval.js').ApprovalTransport;
 }
 
 /** APP-BUILD-TOOL-WALL-CAP — the pending approval expiry to retry through the trusted resume path, only when
@@ -144,8 +195,10 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
     });
   }
   const context: ToolRuntimeContext = { surface: 'tui', ...(options.verifiedOwner ? { verifiedOwner: options.verifiedOwner } : {}) };
-  const dispatchContext = async (): Promise<ToolRuntimeContext> => {
-    const signal = options.resolveSignal?.();
+  const combineSignals = (a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined =>
+    a && b ? AbortSignal.any([a, b]) : (a ?? b);
+  const dispatchContext = async (callSignal?: AbortSignal): Promise<ToolRuntimeContext> => {
+    const signal = combineSignals(options.resolveSignal?.(), callSignal);
     return { ...context,
       ...(options.resolveVerifiedOwner ? { verifiedOwner: await options.resolveVerifiedOwner() } : {}),
       ...(signal ? { signal } : {}),
@@ -176,7 +229,7 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
           && provider.provides.includes('app-build.publish-approval@1')).length !== 1)
           throw new Error('APP_BUILD_APPROVAL_REGISTRY_REQUIRED');
         const { createAppBuildPublishApprovalProvider, createAppBuildPublishApprovalTransport } = await import('../graph-runner/capability-providers/app-build-publish-approval.js');
-        const productTransport = createAppBuildPublishApprovalTransport();
+        const productTransport = options.publishApprovalTransport ?? createAppBuildPublishApprovalTransport();
         approvalRegistry = { ...base, providers: base.providers.map(provider =>
           provider.id === 'app-build-owner-publish-approval' ? { ...provider,
             invoke: async context => {
@@ -216,6 +269,8 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
               return expiry === undefined ? result
                 : { ...result, error: `APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE:${expiry}` };
             } } : provider) };
+      } else {
+        assertSafeNonOrdinaryGraphDispatch({ graphFile, args, owner });
       }
       // requestDecision tells «declined» from «nobody answered»; a plain requestConfirmation can only say yes/no.
       // A cancelled turn or a missing channel never approves and never records a refusal: the node is held.
@@ -295,6 +350,6 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
   const hostTools = routes.hostTools(host.hostLLMTools());
   return {
     hostTools,
-    dispatchPluginTool: async (name, args) => await routes.dispatch(name, args, false, await dispatchContext()) ?? host.dispatchTool(name, args),
+    dispatchPluginTool: async (name, args, signal) => await routes.dispatch(name, args, false, await dispatchContext(signal)) ?? host.dispatchTool(name, args),
   };
 }

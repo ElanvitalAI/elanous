@@ -1,0 +1,48 @@
+# RAIL-ON-CONDITION-TRIGGER: the update rail runs on a condition, not a clock — main is ahead of the installed commit AND
+# the last rail run is at least 60 min old. Landing already verified the commit (receipt ⊕ focused set), so the rail
+# asks no second gate before it (no duplicate pre-rail gate). Unknown side (no install.json / no main) keeps it closed.
+graph_id: rail-on-condition
+version: 1
+supervisors:
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: update rail on condition — main ahead of the installed commit and last rail run ≥ 60 min ago
+  root: 발행국
+  managed_by: trigger-registry
+  description: >-
+    Condition: fact rail.mainAhead is true AND time after rail.lastAt + 60m. Fires once per installed→main pair
+    (cooldown 60m). The node wakes the rail owner to run the update rail; verification happens at landing, not here.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: all
+        of:
+          - { kind: fact, fact: rail.mainAhead, equals: true }
+          - { kind: time, after: 'rail.lastAt + 60m' }
+      cooldown_min: 60
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/rail-on-condition.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-rail
+      to: OP
+      kind: request
+      receipt: '{stateRoot}/loops/rail-on-condition.jsonl'
+      body: '[레일 조건 충족] main 이 설치된 커밋보다 앞서고 마지막 레일 후 60분이 지났다 — 업데이트 레일을 돌린다(착지 때 검증 끝: 레일 직전 중복 관문 없음).'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

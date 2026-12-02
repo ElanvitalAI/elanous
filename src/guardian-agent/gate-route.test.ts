@@ -19,15 +19,15 @@ function runner(): GateRemoteRunner & { hosts: string[] } {
 }
 
 describe('PREGATE-HOST-BALANCE — self gate --remote follows the guardian route', () => {
-  const settings = resolveGateRemoteSettings({ hostCaps: { 'node-b': 6, 'node-c': 3 }, slotWaitSeconds: 0 }, {});
+  const settings = resolveGateRemoteSettings({ hostCaps: { 'msb1': 6, 'minih': 3 }, slotWaitSeconds: 0 }, {});
   const run = async (remote: true | string, routed: string | null) => {
     const r = runner();
     await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote }, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('local gate must not run'); } },
       { runner: r, settings, env: {}, load1: 1, write: { out: () => {}, err: () => {} }, routeHost: () => routed });
     return r.hosts;
   };
-  test('unnamed --remote → routed host', async () => { expect((await run(true, 'node-c'))[0]).toBe('node-c'); });
-  test('explicit host wins over the route', async () => { expect((await run('node-b', 'node-c'))[0]).toBe('node-b'); });
+  test('unnamed --remote → routed host', async () => { expect((await run(true, 'minih'))[0]).toBe('minih'); });
+  test('explicit host wins over the route', async () => { expect((await run('msb1', 'minih'))[0]).toBe('msb1'); });
   test('no fresh route → gateRemote.host', async () => { expect((await run(true, null))[0]).toBe(settings.host); });
   test('an invalid routed name is ignored', async () => { expect((await run(true, '-oProxyCommand=x'))[0]).toBe(settings.host); });
 });

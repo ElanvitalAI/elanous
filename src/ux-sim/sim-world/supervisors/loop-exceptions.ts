@@ -21,7 +21,7 @@ const MIN = 60_000; // 출처: #40574 — 1 minute in ms (the scenario clock uni
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 /** The simulated loop (a fixture name in the sim universe — the 11-27 22:21 case). */
 const LOOP = 'release-traffic';
-const WHY = '{"outcome":"fail","why":"fail: set node-b pregateSlots 2→0 failed · phase reserve"}';
+const WHY = '{"outcome":"fail","why":"fail: set msb1 pregateSlots 2→0 failed · phase reserve"}';
 
 function world(root: string, failing: boolean) {
   mkdirSync(root, { recursive: true });
@@ -74,7 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (b.retries.length !== 2) return fail('B-ladder', `seed ${seed}: ${b.retries.length} retries (want 2)`);
         if (JSON.stringify(b.posts.map(p => p.to)) !== '["OP"]') return fail('B-card', `seed ${seed}: posts to ${JSON.stringify(b.posts.map(p => p.to))} (want exactly one to OP)`);
         const body = b.posts[0]!.body;
-        for (const want of ['루프 release-traffic 예외', '런 rt-3 · 실패 노드 tick', 'set node-b pregateSlots 2→0 failed', '정상화 2번', 'eln loop trigger retry release-traffic --window 2026-11-27T13:20'])
+        for (const want of ['루프 release-traffic 예외', '런 rt-3 · 실패 노드 tick', 'set msb1 pregateSlots 2→0 failed', '정상화 2번', 'eln loop trigger retry release-traffic --window 2026-11-27T13:20'])
           if (!body.includes(want)) return fail('B-card-body', `seed ${seed}: card lacks «${want}»: ${body.slice(0, 300)}`);
         if (JSON.stringify(cb.map(c => c.history.map(h => h.state))) !== '[["detected","acting","acting","escalated"]]') return fail('B-case', `seed ${seed}: ${JSON.stringify(cb.map(c => c.history.map(h => h.state)))}`);
         // guardian KPI ⊕ OP world card: escalated is still «미정상화» until the loop is normal

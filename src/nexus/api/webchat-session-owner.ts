@@ -83,3 +83,15 @@ export function deleteMemberSession(
   if (!isMemberSessionId(id)) return false;
   return deleteOwnedSession(id, memberId, root, beforeDelete, afterDelete);
 }
+
+export {
+  backfillLegacyWebchatSessionOwners,
+  loadWebchatLegacySessionOwnerPolicy,
+  type BackfilledLegacySession,
+  type LegacyOwnershipProofKind,
+  type LegacySessionBackfillReport,
+  type LegacySessionOwnershipProof,
+  type SkippedLegacySession,
+  type UnprovableLegacySession,
+  type WebchatLegacySessionOwnerPolicy,
+} from './webchat-legacy-session-owner.js';

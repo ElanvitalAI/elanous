@@ -6,10 +6,11 @@
 // Ids are OP-C* (not C*): the capsule-events pack already owns C1/C2/C3 — the kernel's precheck 5 refuses the
 // collision before anything runs.
 import { Database } from 'bun:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCeoChannel, type CeoInbound } from '../../../els/ceo-channel.js';
 import type { MessageEnvelope } from '../../../msg/msg-store.js';
+import { buildUniversalPreamble, resetUniversalPreambleCache, setGlobalAnchorPathForTest } from '../../../prompt-library/universal-preamble.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
@@ -217,4 +218,44 @@ const opC3: SimWorldScenario = {
   },
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [opC1, opC2, opC3];
+// Independent literals: do not import the contract being checked as the expectation.
+const opFirstPrinciple: SimWorldScenario = {
+  id: 'OP-FIRST-PRINCIPLE',
+  title: 'seat prompts keep the first principle once and in order with normal and oversized anchors',
+  async run(ctx) {
+    const head = '## Seat operating contract (every elanous seat)\n\nelanous first principle (제1원칙): observe → recognize → self-heal\n';
+    const principle = 'elanous first principle (제1원칙): observe → recognize → self-heal';
+    const parts = ['- Observe (관측) with first-class CLIs', '- Recognize (인지) top-down: repeated pattern (반복 꼴, L4)', '- Self-heal (셀프 힐링): fix the root cause', '\nPersistence\n'];
+    try {
+      setGlobalAnchorPathForTest(null);
+      for (const size of ['normal', 'oversized'] as const) {
+        const cwd = join(ctx.universeRoot, 'first-principle', size);
+        mkdirSync(cwd, { recursive: true });
+        writeFileSync(join(cwd, 'AGENTS.local.md'), size === 'normal' ? 'normal anchor marker\n' : `oversized anchor marker\n${'anchor content\n'.repeat(10000)}`);
+        for (const seatRole of ['coordinator', 'hand'] as const) {
+          resetUniversalPreambleCache();
+          const out = buildUniversalPreamble({ cwd, modelFamily: 'gpt', enabledTools: ['Read'], seatRole })
+            .map((message) => String(message.content)).join('\n\n');
+          const start = out.indexOf(head);
+          const positions = parts.map((part) => out.indexOf(part, start < 0 ? 0 : start));
+          const count = out.split(principle).length - 1;
+          const profile = out.includes('## 조율자 프로필 (이 자리 = 조율 자리)');
+          const lifecycle = out.includes('# Coding Agent Pipelines');
+          const marker = out.includes(`${size} anchor marker`);
+          ctx.recorder.event('op-first-principle', { size, seatRole, count, start, positions, profile, lifecycle, marker });
+          if (start < 0 || count !== 1 || positions.some((pos, i) => pos < 0 || pos <= (i === 0 ? start : positions[i - 1]!)) ||
+              profile !== (seatRole === 'coordinator') || lifecycle !== (seatRole === 'hand') || !marker) {
+            return fail('seat first principle or role profile missing, duplicated or out of order',
+              JSON.stringify({ size, seatRole, count, start, positions, profile, lifecycle, marker }));
+          }
+        }
+      }
+      return { ok: true };
+    } finally {
+      setGlobalAnchorPathForTest(undefined);
+      resetUniversalPreambleCache();
+    }
+  },
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [opC1, opC2, opC3, opFirstPrinciple];

@@ -27,6 +27,7 @@ import { loadMarketPosture, publishMarketPosture, type PublishResult } from '../
 import { debug, redactSecretText } from '../src/debug/log.js';
 import { decideLeverage, type LeveragePlan } from '../src/domains/capstone-leverage.js';
 import type { CapstoneTarget } from '../src/domains/capstone-signals.js';
+import { evaluateInvestmentMarketWindow, isMarketHoursGateRequested } from '../src/domains/market-hours-schedule.js';
 
 const CAPSTONE_REGIME_PATH = join(homedir(), '.elanous/conatus/capstone_regime.json');
 const VALID_TARGETS: readonly CapstoneTarget[] = ['LONG_100', 'CASH_100', 'HEDGE_1D', 'HEDGE_HOLD'];
@@ -75,6 +76,8 @@ export interface MarketPostureCycleDeps {
   now?: () => number;
   publish?: (posture: ReturnType<typeof deriveMarketPosture>) => PublishResult;
   load?: () => MarketPosture | null;
+  /** INVEST-SCHED-MARKET-HOURS: true면 KR/US 장외 시간(주말·휴장)에 사이클을 스킵한다. */
+  marketHoursOnly?: boolean;
 }
 
 /** 입력 조립(순수·dep 주입) — regime+capstone+emergency 융합 → DeriveMarketPostureInput. */
@@ -104,7 +107,7 @@ export function assembleMarketPostureInput(regime: RegimeVector, deps: MarketPos
   };
 }
 
-export interface MarketPostureCycleResult { published: boolean; defcon?: number; note: string; }
+export interface MarketPostureCycleResult { published: boolean; defcon?: number; note: string; skippedMarketClosed?: boolean; }
 
 function postureLog(event: string, data: unknown, warn = false): void {
   try { debug.log('posture.defcon', event, data, warn ? { level: 'warn' } : undefined); }
@@ -113,6 +116,17 @@ function postureLog(event: string, data: unknown, warn = false): void {
 
 /** 생산자 사이클 — regime+capstone+emergency 융합 → derive → publish(단일 canonical sink). */
 export function runMarketPostureCycle(deps: MarketPostureCycleDeps = {}): MarketPostureCycleResult {
+  if (deps.marketHoursOnly) {
+    const window = evaluateInvestmentMarketWindow(new Date((deps.now ?? Date.now)()));
+    if (!window.open) {
+      postureLog('skipped', { reason: 'market-closed', kr: window.krSession, us: window.usSession });
+      return {
+        published: false,
+        skippedMarketClosed: true,
+        note: `장외 시간 스킵 (${window.reason})`,
+      };
+    }
+  }
   const regime = (deps.loadRegime ?? defaultLoadRegime)();
   if (!regime) {
     postureLog('skipped', { reason: 'regime-missing' });
@@ -200,7 +214,7 @@ if (import.meta.main) {
       scheduleIds: ['af5511a6a40e'],
     });
   } catch { /* fail-soft */ }
-  const r = runMarketPostureCycle();
+  const r = runMarketPostureCycle({ marketHoursOnly: isMarketHoursGateRequested() });
   console.log(`[market-posture-cycle] ${r.note}`);
-  process.exit(r.published ? 0 : 1);
+  process.exit(r.published || r.skippedMarketClosed ? 0 : 1);
 }

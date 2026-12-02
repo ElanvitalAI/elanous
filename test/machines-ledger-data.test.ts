@@ -18,12 +18,12 @@ describe('machine ledger migration', () => {
     expect(ledger.machines.map(({ id, name }) => [id, name])).toEqual([
       ['mbp', 'mbp'],
       ['mac-studio-m5-max', '(미정)'],
-      ['node-b', 'node-b'],
+      ['msb1', 'msb1'],
       ['mac-studio-m5-ultra', '(미정)'],
-      ['node-c', 'node-c'],
+      ['minih', 'minih'],
       ['minio', 'minio'],
-      ['host-e', 'host-e · host-e-wsl'],
-      ['cloud-vm', 'cloud-vm'],
+      ['elanainuc', 'elanainuc · elanainuc-wsl'],
+      ['gcp-dream', 'gcp-dream'],
     ]);
     expect(ledger.devices.map(({ id, name }) => [id, name])).toEqual([
       ['macbook-air-m5', 'MacBook Air M5'],
@@ -39,16 +39,16 @@ describe('machine ledger migration', () => {
       role: '**작업실(사무실 메인)**',
     });
     expect(ledger.machines.find(({ id }) => id === 'mac-studio-m5-max')?.duties).toContain('영상 파이프라인');
-    expect(ledger.machines.find(({ id }) => id === 'cloud-vm')?.duties).toContain('폰 릴레이 서비스 설치 예정');
+    expect(ledger.machines.find(({ id }) => id === 'gcp-dream')?.duties).toContain('폰 릴레이 서비스 설치 예정');
     expect(ledger.devices.find(({ id }) => id === 'iphone-duo')?.status).toBe('**구매 예정**(10-23 출시)');
   });
 
   test('preserves the original four placement rules and three dated change entries', () => {
     expect(ledger.rules.slice(0, 4)).toEqual([
-      '사람이 쓰는 메인 = 사무실 mbp · 재택 node-c.',
-      '무거운 병렬 = node-b(→ M5 Ultra 합류 뒤 둘) · 사람이 보는 화면·로그인·로컬 앱 = mbp · 늘 켜져야 하는 것 = 운영 본부(미니 도입 전엔 mbp).',
+      '사람이 쓰는 메인 = 사무실 mbp · 재택 minih.',
+      '무거운 병렬 = msb1(→ M5 Ultra 합류 뒤 둘) · 사람이 보는 화면·로그인·로컬 앱 = mbp · 늘 켜져야 하는 것 = 운영 본부(미니 도입 전엔 mbp).',
       '매니지드 좌석 = 두 Ultra 의 리눅스 컨테이너(macOS VM 은 라이선스상 한 대 2개) · 격리 k3d(OrbStack k8s 는 NetworkPolicy 미집행) · 손님 LLM 은 우리 구독 금지 — 자체/클라우드 경계는 TC 매니지드 RFC(10-05).',
-      '리눅스 점검 = 셋업 안정화 뒤 **새 베어 VM** 또는 듀얼부팅한 미니 PC(봇 운영 중인 `cloud-vm` 에 먼저 쏘지 않는다).',
+      '리눅스 점검 = 셋업 안정화 뒤 **새 베어 VM** 또는 듀얼부팅한 미니 PC(봇 운영 중인 `gcp-dream` 에 먼저 쏘지 않는다).',
     ]);
     expect(ledger.changes.length).toBeGreaterThanOrEqual(3);
     expect(ledger.changes.slice(0, 3).map((entry) => entry.slice(0, 17))).toEqual([

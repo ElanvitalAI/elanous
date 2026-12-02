@@ -59,6 +59,8 @@ import { isGateExecutor, type GateExecutor } from './gate-executor.js';
 import { runPodCommand, parsePodCpu, podCpuMillis, resolvePodCpu, podCommandImageFor, podCommandJobFailureInfo, type RunPodCommandOptions, type PodCommandResult, type PodCpu } from '../../src/task-orchestrator/surfaces/pod-command-job.js';
 import { POD_BUN_CACHE_HOST_PATH, parseInstallSeconds, podBunCacheVolume } from '../../src/task-orchestrator/surfaces/pod-bun-cache.js';
 import { NODE_REGISTRY, PodPoolScheduler, parsePodPool, checkPodPool, defaultRemoteRun, snapshotWarmPoolMembers, syncPoolImages, type PodPoolMember } from '../../src/task-orchestrator/surfaces/pod-pool.js';
+import { measurePoolLease } from '../../src/task-orchestrator/surfaces/pod-lease.js';
+import { resolveGatePoolCapacityTruth } from '../../src/release-loop/gate-pool-capacity.js';
 import { POD_INSTALL_SLOTS_DEFAULT, POD_INSTALL_SLOTS_HOST_PATH } from '../../src/task-orchestrator/surfaces/pod-install-slots.js';
 import { parseGateDeps } from '../../src/task-orchestrator/surfaces/pod-gate-deps.js';
 import { assessWarmWorkerShadow, parseWarmWorkerReply, type WarmWorkerCommand, type WarmWorkerFileResult, type WarmWorkerKey } from '../../src/task-orchestrator/surfaces/pod-warm-worker-protocol.js';
@@ -110,9 +112,9 @@ export { gateEnvBaselineLine, gateShardShell, gateBeatScript, gateShardAbortScri
 export function mismatchedGateRosterImagePools(
   poolImages: ReadonlyMap<string, readonly string[]>, pinnedDigest: string,
 ): string[] {
-  // The second-pool protocol is specifically the node-b + mshq roster. Other rosters retain
+  // The second-pool protocol is specifically the msb1 + mshq roster. Other rosters retain
   // the established behavior of excluding pools that cannot serve this run's pinned digest.
-  if (poolImages.size !== 2 || !poolImages.has('pool-node-b') || !poolImages.has('pool-mshq')) return [];
+  if (poolImages.size !== 2 || !poolImages.has('pool-msb1') || !poolImages.has('pool-mshq')) return [];
   const expected = normalizeGateImageDigest(pinnedDigest);
   if (!expected) return [...poolImages.keys()];
   return [...poolImages].flatMap(([pool, images]) => {
@@ -122,7 +124,7 @@ export function mismatchedGateRosterImagePools(
 }
 
 export const GATE_BISECT_ALTERNATE_POOLS = [
-  { host: 'node-c', pool: 'pool-node-c@node-c:1' },
+  { host: 'minih', pool: 'pool-minih@minih:1' },
   { host: 'mshq', pool: 'pool-mshq@mshq:1' },
   { host: 'gcp2', pool: 'pool-gcp2@gcp2:1' },
   { host: 'aws3', pool: 'pool-aws3@aws3:1' },
@@ -923,7 +925,7 @@ export const POD_HEAVY_FILE_MB = 4096;
 /** Per-file peak memory, read from the cut tree (absent → no heavy files; the halving path still catches OOM). */
 export const POD_MEMORY_SOURCE = 'docs/measurements/td1-whole-gate-mechanical-2026-10-01.tsv';
 /** Integration tests that the Pod sweep does not run — each is judged by a real run elsewhere at the cut.
- *  0.2.7 run 5 (10-01): `scripts/install.test.ts` (real `bun pm pack` → `bun add` installs, 301 s alone on node-b)
+ *  0.2.7 run 5 (10-01): `scripts/install.test.ts` (real `bun pm pack` → `bun add` installs, 301 s alone on msb1)
  *  sat in a shard of its own past the 1200 s deadline with no output and stopped the whole gate. Judged on the
  *  mbp at the cut instead (TD1 moves it to the integration line). Keep this list short and explained. */
 /** GT1 — files per retry chunk when a root shard fails (0.2.7: bundles of 54+ files OOMed at 16Gi, smaller passed). */
@@ -2125,7 +2127,37 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
     debug.log('release-loop.gate', 'isolation-batch-width', { batchWidth, cpuLimit: cpu.limit });
     const ready = activePoolOverride ? undefined : checkPodPool(parsePodPool(pod.pool), kubectl);
     if (ready && !ready.ok) throw new Error('pod command: 풀의 노드가 하나도 준비되지 않았다');
-    const poolScheduler = activePoolOverride ?? new PodPoolScheduler(ready!.ready);
+    let effectiveReady: readonly PodPoolMember[] | undefined = ready?.ready;
+    if (effectiveReady && !activePoolOverride) {
+      const podCpuReqMillis = podCpuMillis(cpu.request) ?? 1_000;
+      try {
+        const leaseMeasure = measurePoolLease(effectiveReady, { kubectl, skipDnsProbe: true });
+        const capacityPlan = resolveGatePoolCapacityTruth({
+          members: effectiveReady,
+          readings: leaseMeasure.members,
+          podCpuRequestMillicores: podCpuReqMillis,
+          plannedShards: shards.length,
+        });
+        if (capacityPlan.members.some((member) => member.capacity > 0)) {
+          effectiveReady = capacityPlan.members;
+        }
+        debug.log('release-loop.gate', 'pool-capacity-truth', {
+          podCpuRequestMillicores: podCpuReqMillis,
+          plannedShards: shards.length,
+          totalConfiguredCapacity: capacityPlan.totalConfiguredCapacity,
+          totalEffectiveCapacity: capacityPlan.totalEffectiveCapacity,
+          allocationByContext: capacityPlan.allocationByContext,
+          overflowShardsByContext: capacityPlan.overflowShardsByContext,
+          unplacedShards: capacityPlan.unplacedShards,
+          members: capacityPlan.memberTruths,
+        });
+      } catch (error) {
+        debug.log('release-loop.gate', 'pool-capacity-truth-unmeasured', {
+          reason: error instanceof Error ? error.message : String(error),
+        }, { level: 'warn' });
+      }
+    }
+    const poolScheduler = activePoolOverride ?? new PodPoolScheduler(effectiveReady!);
     // Remote gate evidence is part of the cut contract: a remote-only cut sweep cannot pass
     // if its HQ ledger is unavailable or was not configured. Only the cut sweep carries shardsFile;
     // baseline and attribution-recheck sweeps are not cut evidence and never write the HQ shard ledger.
@@ -5202,7 +5234,7 @@ export async function judgeGate(opts: GateOptions, runner?: GateRunner,
       const reproduced = new Set([...isolatedCut.failures, ...isolatedCut.errors]);
       let candidates = rcOnly ? [rcOnlyId] : diff.newFailures.filter((id) => fileOf(id) === file && reproduced.has(id));
       // GATE-INTRO-RECHECK — a new failure that is only bun's «timed out» shape gets one more isolated run with a generous
-      // per-test limit, on the same runner (node-b when the gate is remote). Passing there = flaky under load (warning);
+      // per-test limit, on the same runner (msb1 when the gate is remote). Passing there = flaky under load (warning);
       // an assertion failure, a failure again, or a run that cannot be read stays introduced.
       const timedOut = cutCheck === undefined ? new Set<string>() : new Set(parseTimedOutFailures(stripPodRepoRoot(cutCheck.output)));
       const samePodRetried = new Set(cutRun?.loadFlakyAttemptedFiles ?? []);

@@ -801,13 +801,27 @@ export function sudoFixCommands(manual: readonly ReadinessItem[]): string[] {
 
 export function applySudoFixes(
   manual: readonly ReadinessItem[],
-  deps: { run?: (command: string, args: readonly string[]) => { status: number | null; stderr: string } } = {},
+  deps: {
+    run?: (command: string, args: readonly string[]) => { status: number | null; stderr: string };
+    /** A terminal is attached: say what needs sudo and why, then ask for the password once instead of skipping. */
+    interactive?: boolean;
+    say?: (line: string) => void;
+    /** Interactive `sudo -v` (password prompt on the terminal). Test seam. */
+    authenticate?: () => number | null;
+  } = {},
 ): SudoFixResult {
   const run = deps.run ?? ((command, args) => {
     const r = spawnSync(command, [...args], { encoding: 'utf8', timeout: 1_800_000, stdio: ['ignore', 'pipe', 'pipe'] });
     return { status: r.status, stderr: r.stderr ?? '' };
   });
-  const probe = run('sudo', ['-n', 'true']);
+  let probe = run('sudo', ['-n', 'true']);
+  if (probe.status !== 0 && deps.interactive && sudoFixCommands(manual).length > 0) {
+    const say = deps.say ?? ((line: string) => { process.stderr.write(`${line}\n`); });
+    for (const item of manual.filter((entry) => sudoFixCommands([entry]).length > 0)) say(`Needs sudo — ${item.id}: ${item.evidence} → ${item.remedy}`);
+    say('Asking for your sudo password once to run the lines above.');
+    (deps.authenticate ?? (() => spawnSync('sudo', ['-v'], { stdio: 'inherit', timeout: 300_000 }).status))();
+    probe = run('sudo', ['-n', 'true']);
+  }
   if (probe.status !== 0) return { sudoAvailable: false, runs: [], exitCode: 1 };
   const runs = sudoFixCommands(manual).map((command) => {
     // 치기 «전»에 셸에게 «명령인가»를 묻는다 — 문자열 모양으로 거르는 위 가드는 설명문 하나를 놓쳤다

@@ -48,7 +48,7 @@ const rotation: SimWorldScenario = {
   id: 'MAINT-ROTATION', title: 'windows rotate over 4 hosts for 3 days without dropping the pool below 2 or touching the cut window',
   async run(ctx) {
     const start = new Date(2026, 10, 27, 7 + Math.floor(ctx.random() * 10), 0).getTime();
-    const o = rotate(fleet(['node-b', 'minim5', 'mbp', 'node-c']), start, 3 * 24 * 60, ctx.random);
+    const o = rotate(fleet(['msb1', 'minim5', 'mbp', 'minih']), start, 3 * 24 * 60, ctx.random);
     ctx.recorder.event('maint-rotation', { ...o, leastPool: o.leastPool });
     const counts = Object.values(o.windows);
     return o.mostOut === 1 && o.leastPool === 3 && o.cutHits === 0 && counts.length === 4 && counts.every(n => n >= 2) && o.forced === 0
@@ -60,7 +60,7 @@ const rotation: SimWorldScenario = {
 const tight: SimWorldScenario = {
   id: 'MAINT-TIGHT-FORCE', title: 'tight capacity defers a window at most twice, then forces it (one host at a time, cut window respected)',
   async run(ctx) {
-    const hosts = fleet(['node-b', 'minim5', 'mbp']);
+    const hosts = fleet(['msb1', 'minim5', 'mbp']);
     hosts[Math.floor(ctx.random() * 3)]!.healthy = false;
     const o = rotate(hosts, new Date(2026, 10, 27, 9, 0).getTime(), 2 * 24 * 60, ctx.random);
     ctx.recorder.event('maint-tight', o);
@@ -82,7 +82,7 @@ const cutWindow: SimWorldScenario = {
     ] as const;
     const c = cases[Math.floor(ctx.random() * cases.length) % cases.length]!;
     const start = new Date(2026, 10, 28, c.start[0], c.start[1]).getTime();
-    const o = rotate(fleet(['node-b', 'minim5', 'mbp', 'node-c']), start, 12 * 60, () => 0.9); // no new work → drains at once
+    const o = rotate(fleet(['msb1', 'minim5', 'mbp', 'minih']), start, 12 * 60, () => 0.9); // no new work → drains at once
     const want = new Date(2026, 10, 28, c.first[0], c.first[1]).getTime();
     ctx.recorder.event('maint-cut', { start: c.start, first: o.firstDrainAt === null ? null : new Date(o.firstDrainAt).toTimeString().slice(0, 5), cutHits: o.cutHits });
     return o.firstDrainAt === want && o.cutHits === 0 ? { ok: true } : fail('first window at the wrong time / overlapped the cut', { want: c.first, got: o.firstDrainAt && new Date(o.firstDrainAt).toTimeString().slice(0, 5), cutHits: o.cutHits });
@@ -129,9 +129,9 @@ const worldRow: SimWorldScenario = {
   async run(ctx) {
     const dir = join(ctx.universeRoot, 'resource-ledger'); mkdirSync(dir, { recursive: true });
     const path = join(dir, 'events.jsonl'); writeFileSync(path, '');
-    const host = (['node-b', 'minim5', 'mbp'] as const)[Math.floor(ctx.random() * 3) % 3]!;
+    const host = (['msb1', 'minim5', 'mbp'] as const)[Math.floor(ctx.random() * 3) % 3]!;
     const at = '2026-11-27T04:00:00.000Z';
-    const pool0 = ['minim5', 'mbp', 'node-b']; // resource-facts gate order (policy defaults)
+    const pool0 = ['minim5', 'mbp', 'msb1']; // resource-facts gate order (policy defaults)
     // the 임대관 already wrote every host's facts row (as each pulse does)
     writeHostFacts(pool0.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16 })), new Date(at), path);
     const seen: string[][] = [];

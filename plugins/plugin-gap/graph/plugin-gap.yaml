@@ -1,0 +1,182 @@
+# PLUGIN-AUTO-INSTALL-GRAPH: event-driven plugin auto-installation graph using runner nodes only.
+# Triggered by capability-missing (missing node capability, provider no-adapter, credential-missing):
+# lock-capability -> search-candidates (PLUGIN-SEARCH) -> trust-gate (official/verified auto-install;
+# untrusted -> HITL card) -> credential-check (missing -> vault request card) -> install-plugin
+# (with rollback on failure) -> replay-node -> notify-ceo -> done.
+graph_id: plugin-gap
+version: 1
+loop:
+  title: 플러그인 자동 설치 그래프
+  description: capability-missing 사건 시 PLUGIN-SEARCH 로 후보를 찾고, 신뢰 출처만 자동 설치·자격 확인·재실행·후통보하며 중복 설치를 잠그고 실패 시 롤백한다.
+  trigger:
+    events:
+      - capability-missing
+      - provider.no-adapter
+      - credential-missing
+entry_node: lock-capability
+terminal_nodes:
+  - done
+  - hitl-required
+  - credential-required
+  - rolled-back
+  - failed
+terminal_status:
+  done: done
+  hitl-required: done
+  credential-required: done
+  rolled-back: failed
+  failed: failed
+nodes:
+  - node_id: lock-capability
+    kind: observe
+    recipe: handler:plugin-gap-lock
+    max_visits: 1
+    contract:
+      inputs:
+        - capability
+      outputs:
+        - result
+        - evidence
+  - node_id: search-candidates
+    kind: observe
+    recipe: handler:plugin-gap-search
+    max_visits: 1
+    contract:
+      inputs:
+        - capability
+        - catalog
+      outputs:
+        - result
+        - evidence
+  - node_id: trust-gate
+    kind: judge
+    recipe: handler:plugin-gap-trust-gate
+    max_visits: 1
+    contract:
+      inputs:
+        - candidate
+        - trustedMarkets
+        - verifiedPluginIds
+      outputs:
+        - result
+        - evidence
+  - node_id: credential-check
+    kind: judge
+    recipe: handler:plugin-gap-credential-check
+    max_visits: 1
+    contract:
+      inputs:
+        - candidate
+        - readyCredentials
+      outputs:
+        - result
+        - evidence
+  - node_id: install-plugin
+    kind: agent
+    recipe: handler:plugin-gap-install
+    max_visits: 1
+    contract:
+      inputs:
+        - candidate
+      outputs:
+        - result
+        - evidence
+  - node_id: replay-node
+    kind: agent
+    recipe: handler:plugin-gap-replay
+    max_visits: 1
+    contract:
+      inputs:
+        - originalNodeId
+        - candidate
+      outputs:
+        - result
+        - evidence
+  - node_id: notify-ceo
+    kind: observe
+    recipe: handler:plugin-gap-notify
+    max_visits: 1
+    contract:
+      inputs:
+        - candidate
+        - replayResult
+      outputs:
+        - result
+        - evidence
+  - node_id: rollback-install
+    kind: agent
+    recipe: handler:plugin-gap-rollback
+    max_visits: 1
+    contract:
+      inputs:
+        - candidate
+        - error
+      outputs:
+        - result
+        - evidence
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: hitl-required
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: credential-required
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: rolled-back
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: failed
+    kind: gate
+    recipe: none
+    max_visits: 1
+edges:
+  - from: lock-capability
+    on: outcome
+    map:
+      ok: search-candidates
+      duplicate: done
+      failed: failed
+  - from: search-candidates
+    on: outcome
+    map:
+      ok: trust-gate
+      no-candidate: hitl-required
+      failed: failed
+  - from: trust-gate
+    on: outcome
+    map:
+      trusted: credential-check
+      untrusted: hitl-required
+      failed: failed
+  - from: credential-check
+    on: outcome
+    map:
+      ok: install-plugin
+      credential-missing: credential-required
+      failed: failed
+  - from: install-plugin
+    on: outcome
+    map:
+      ok: replay-node
+      rollback: rollback-install
+      failed: failed
+  - from: replay-node
+    on: outcome
+    map:
+      ok: notify-ceo
+      failed: rollback-install
+  - from: notify-ceo
+    on: outcome
+    map:
+      ok: done
+      failed: failed
+  - from: rollback-install
+    on: outcome
+    map:
+      ok: rolled-back
+      failed: failed

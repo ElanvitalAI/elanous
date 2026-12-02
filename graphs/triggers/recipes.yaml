@@ -266,3 +266,27 @@ op-phase-res-plan-tick:
 op-phase-cos-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" phase cos-tick --json | tail -1 | grep -q "\"outcome\":\"ok\"" && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 60000 # v4: never the sim — collect · watch · submit (the job is a detached process)
+# RISK-PHASE-PROTOCOL (0.4.4 P0 · graphs/triggers/risk-phase.yaml · owner steward-mail = COS) — LLM 0: open on the KPI-drop incident ·
+# one snapshot · one report fan-out · one dry-run job (fire & forget) · one diagnosis card · close on recovery.
+risk-phase-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" risk tick --json | tail -1 | grep -q "\"outcome\":\"ok\"" && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 900000 # the snapshot tick runs the sources in sequence (Σ timeout_sec of risk-phase.yaml snapshot.sources = 750 s worst case)
+# HQ-MAINT-EVENT-TRIGGER (0.4.3 P0 · GUARDIAN · graphs/triggers/hq-unhealthy.yaml):
+# Reads latest hq.unhealthy event from {stateRoot}/loops/trigger-events.jsonl, runs maint-drill/3x emergency A3 promote -> maint -> handback -> checklist,
+# and appends the checklist receipt line to {stateRoot}/loops/hq-maint-event.jsonl (goal verified by window match).
+hq-maint-event-run:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" hq maint-event --from-trigger --apply --json'
+  dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" hq maint-event --from-trigger --dry-run --json'
+  timeout_ms: 900000 # full A3 promote -> worktree/ref maint -> handback -> checklist receipt
+# HAND-MODEL-ENFORCE (graphs/triggers/hand-model-enforce.yaml · src/seat/hand-model-enforce-tick.ts): LLM 0 · prints its own outcome line.
+hand-model-enforce-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/seat/hand-model-enforce-tick.ts"'
+  timeout_ms: 60000 # federation listing + supply-plan sweep + atomic KPI snapshot write + deduped incident raise/resolve
+# HAND-SPAWN-CLI PR2 (graphs/triggers/hand-converge.yaml · src/kit/hand-spawn/converge-tick.ts): LLM 0 · prints its own outcome line.
+hand-converge-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/hand-spawn/converge-tick.ts"'
+  timeout_ms: 900000 # up to step_max spawns (probe · seat folder · els new · gate wait ≤ 120 s each) + turn-boundary stops + snapshot write
+# WORLD-GUIDE-VIA-NEXUS (graphs/triggers/world-guide-refresh.yaml · src/nexus/world/guide/refresh-tick.ts): LLM 0 · prints its own outcome line.
+world-guide-refresh-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/nexus/world/guide/refresh-tick.ts"'
+  timeout_ms: 120000 # 5 source reads + sign + one sqlite write + held repost + board tick + snapshot write

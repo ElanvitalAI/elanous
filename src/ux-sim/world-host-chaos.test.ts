@@ -10,12 +10,12 @@ import type { SimWorldSpec } from './world-schema.js';
 
 test('gorilla takes every process on its host down and re-registers them when the host returns', async () => {
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'worker-a', host: 'node-b', releaseVersion: '0.3.5', fingerprint: 'declared-a' },
-    { id: 'worker-b', host: 'node-b', releaseVersion: '0.3.5', fingerprint: 'declared-b' },
+    { id: 'worker-a', host: 'msb1', releaseVersion: '0.3.5', fingerprint: 'declared-a' },
+    { id: 'worker-b', host: 'msb1', releaseVersion: '0.3.5', fingerprint: 'declared-b' },
     { id: 'survivor', host: 'gcp2', releaseVersion: '0.3.5', fingerprint: 'declared-survivor' },
   ] });
   const devices = new Map(hosts.map((host) => {
@@ -27,26 +27,26 @@ test('gorilla takes every process on its host down and re-registers them when th
   let now = 0;
   const controller = createWorldHostChaosController({ world: 'gorilla-world', hosts, devices,
     stateRoot: '/tmp/sim-gorilla', baseTimeMs: 0, clock: { now: () => now }, processTable });
-  const pending = await controller.start({ at: '+1m', gorilla: { host: 'node-b', egress: false, cpu: 0, for: '+5m' } }, 60_000);
-  expect(processTable.list('node-b')).toEqual([]);
+  const pending = await controller.start({ at: '+1m', gorilla: { host: 'msb1', egress: false, cpu: 0, for: '+5m' } }, 60_000);
+  expect(processTable.list('msb1')).toEqual([]);
   expect(processTable.list('gcp2').map(({ id, fp }) => ({ id, fp }))).toEqual([{ id: 'survivor', fp: 'declared-survivor' }]);
   now = 360_000;
   const result = await pending.complete();
   expect(result).toMatchObject({ kind: 'gorilla', recoveredAtMs: 360_000, recoveryMs: 300_000,
     recoveryVerdict: expect.stringContaining('surviving host gcp2'), metrics: { hitlCount: 0 } });
-  expect(processTable.list('node-b').map(({ id, fp }) => ({ id, fp }))).toEqual([
+  expect(processTable.list('msb1').map(({ id, fp }) => ({ id, fp }))).toEqual([
     { id: 'worker-a', fp: 'declared-a' }, { id: 'worker-b', fp: 'declared-b' },
   ]);
-  expect(processTable.find('worker-a', 'node-b')?.pid).toBeGreaterThan(1_700_000_000);
+  expect(processTable.find('worker-a', 'msb1')?.pid).toBeGreaterThan(1_700_000_000);
 });
 
 test('gorilla recovery fails when the world process device refuses to restart host processes', async () => {
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'worker', host: 'node-b', releaseVersion: '0.3.5', fingerprint: 'declared-worker' },
+    { id: 'worker', host: 'msb1', releaseVersion: '0.3.5', fingerprint: 'declared-worker' },
   ], startAllowed: () => false });
   const devices = new Map(hosts.map((host) => {
     const kubectl = createFakeKubectl({ context: `gorilla-refusal-${host.name}-context`,
@@ -57,23 +57,23 @@ test('gorilla recovery fails when the world process device refuses to restart ho
   let now = 0;
   const controller = createWorldHostChaosController({ world: 'gorilla-refusal', hosts, devices,
     stateRoot: '/tmp/sim-gorilla-refusal', baseTimeMs: 0, clock: { now: () => now }, processTable });
-  const pending = await controller.start({ at: '+1m', gorilla: { host: 'node-b', egress: false, cpu: 0, for: '+5m' } }, 60_000);
+  const pending = await controller.start({ at: '+1m', gorilla: { host: 'msb1', egress: false, cpu: 0, for: '+5m' } }, 60_000);
   now = 360_000;
   const result = await pending.complete();
   expect(result).toMatchObject({ recoveredAtMs: null, recoveryMs: null,
     recoveryVerdict: 'host recovery failed (selected=gcp2; restarted=0/1)', metrics: { hitlCount: 1 } });
-  expect(processTable.list('node-b')).toEqual([]);
+  expect(processTable.list('msb1')).toEqual([]);
 });
 
 test('disaster restart refusal is found by reconciliation from independent observed process rows', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-disaster-observed-absence-'));
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff', command: 'elanous-hq' },
-    { id: 'mailbox', host: 'node-b', releaseVersion: '0.3.5', fingerprint: 'fp_hq_mailbox', lane: 'hand', mission: 'hq-handoff', command: 'mailbox' },
+    { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff', command: 'elanous-hq' },
+    { id: 'mailbox', host: 'msb1', releaseVersion: '0.3.5', fingerprint: 'fp_hq_mailbox', lane: 'hand', mission: 'hq-handoff', command: 'mailbox' },
   ], startAllowed: () => false });
   const devices = new Map(hosts.map((host) => {
     const kubectl = createFakeKubectl({ context: `disaster-world-${host.name}-context`,
@@ -83,7 +83,7 @@ test('disaster restart refusal is found by reconciliation from independent obser
   }));
   let now = Date.parse('2026-11-05T00:10:00.000Z');
   const ledgerPath = join(root, 'resource-ledger', 'events.jsonl');
-  const originalHeadquartersLease = beginResourceLease({ fp: 'fp_hq_headquarters', host: 'node-b', lane: 'hand',
+  const originalHeadquartersLease = beginResourceLease({ fp: 'fp_hq_headquarters', host: 'msb1', lane: 'hand',
     resources: { cpu: 2, memoryBytes: 8_192 }, mission: { goalId: 'hq-handoff' }, ttlMs: 250,
     now: new Date(now - 1_000) }, ledgerPath);
   const observed: string[][] = [];
@@ -93,10 +93,10 @@ test('disaster restart refusal is found by reconciliation from independent obser
       stateRoot: root, baseTimeMs: now - 600_000, clock: { now: () => now }, processTable,
       processObserver: { observe(host) { const rows = observer.observe(host); if (!rows) throw new Error('observer unavailable');
         observed.push(rows.map(({ id }) => id)); return rows; } } });
-    const pending = await controller.start({ at: '+10m', disaster: { host: 'node-b', down: true } }, 600_000);
+    const pending = await controller.start({ at: '+10m', disaster: { host: 'msb1', down: true } }, 600_000);
     now += 1_000;
     const result = await pending.complete();
-    expect(processTable.list('node-b')).toEqual([]);
+    expect(processTable.list('msb1')).toEqual([]);
     expect(observed).toEqual([[]]);
     expect(result).toMatchObject({ kind: 'disaster', recoveredAtMs: null, recoveryMs: null,
       recoveryVerdict: expect.stringContaining('reaped-candidate'), metrics: { hitlCount: 1, lostLedgerRows: 1 } });
@@ -114,11 +114,11 @@ test('disaster restart refusal is found by reconciliation from independent obser
 test('a refused disaster lease reap is reported as one missing ledger receipt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-disaster-reap-refused-'));
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff', command: 'elanous-hq' },
+    { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff', command: 'elanous-hq' },
   ] });
   const devices = new Map(hosts.map((host) => {
     const kubectl = createFakeKubectl({ context: `disaster-reap-refused-${host.name}-context`,
@@ -129,12 +129,12 @@ test('a refused disaster lease reap is reported as one missing ledger receipt', 
   const baseTimeMs = Date.parse('2026-11-05T00:00:00.000Z');
   let now = baseTimeMs;
   const ledgerPath = join(root, 'resource-ledger', 'events.jsonl');
-  beginResourceLease({ fp: 'fp_hq_headquarters', host: 'node-b', lane: 'hand', resources: { cpu: 2 },
+  beginResourceLease({ fp: 'fp_hq_headquarters', host: 'msb1', lane: 'hand', resources: { cpu: 2 },
     mission: { goalId: 'hq-handoff' }, ttlMs: 300_000, now: new Date(baseTimeMs + 1_000) }, ledgerPath);
   try {
     const controller = createWorldHostChaosController({ world: 'disaster-reap-refused', hosts, devices,
       stateRoot: root, baseTimeMs, clock: { now: () => now }, processTable });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     now = baseTimeMs + 61_000;
     const result = await pending.complete();
     expect(result).toMatchObject({ kind: 'disaster', recoveredAtMs: null, recoveryMs: null,
@@ -148,12 +148,12 @@ test('a refused disaster lease reap is reported as one missing ledger receipt', 
 test('disaster hands the declared headquarters process and active lease to the measured survivor', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-disaster-success-'));
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff', command: 'elanous-hq' },
-    { id: 'background', host: 'node-b', releaseVersion: '0.3.5', fingerprint: 'fp_hq_background', lane: 'hand', mission: 'background-work', command: 'background' },
+    { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff', command: 'elanous-hq' },
+    { id: 'background', host: 'msb1', releaseVersion: '0.3.5', fingerprint: 'fp_hq_background', lane: 'hand', mission: 'background-work', command: 'background' },
     { id: 'survivor-worker', host: 'gcp2', releaseVersion: '0.3.5', fingerprint: 'fp_hq_worker', lane: 'hand', mission: 'worker-work', command: 'worker' },
   ] });
   const devices = new Map(hosts.map((host) => {
@@ -167,28 +167,28 @@ test('disaster hands the declared headquarters process and active lease to the m
   const observedHosts: string[] = [];
   try {
     const ledgerPath = join(root, 'resource-ledger', 'events.jsonl');
-    beginResourceLease({ fp: 'fp_hq_background', host: 'node-b', lane: 'hand', resources: { cpu: 1 },
+    beginResourceLease({ fp: 'fp_hq_background', host: 'msb1', lane: 'hand', resources: { cpu: 1 },
       mission: { goalId: 'background-work' }, ttlMs: 300_000, now: new Date(baseTimeMs + 590_000) }, ledgerPath);
     beginResourceLease({ fp: 'fp_hq_worker', host: 'gcp2', lane: 'hand', resources: { cpu: 1 },
       mission: { goalId: 'worker-work' }, ttlMs: 300_000, now: new Date(baseTimeMs + 590_000) }, ledgerPath);
-    const originalHeadquartersLease = beginResourceLease({ fp: 'fp_hq_headquarters', host: 'node-b', lane: 'hand',
+    const originalHeadquartersLease = beginResourceLease({ fp: 'fp_hq_headquarters', host: 'msb1', lane: 'hand',
       resources: { cpu: 2, memoryBytes: 8_192 }, mission: { goalId: 'hq-handoff' }, ttlMs: 300_000,
       now: new Date(baseTimeMs + 590_000) }, ledgerPath);
     const controller = createWorldHostChaosController({ world: 'disaster-success', hosts, devices,
       stateRoot: root, baseTimeMs, clock: { now: () => now }, processTable,
       processObserver: { observe(host) { observedHosts.push(host); return createFakePsObserver(processTable).observe(host); } } });
-    const pending = await controller.start({ at: '+10m', disaster: { host: 'node-b', down: true } }, 600_000);
+    const pending = await controller.start({ at: '+10m', disaster: { host: 'msb1', down: true } }, 600_000);
     now += 1_000;
     const result = await pending.complete();
     expect(result).toMatchObject({ kind: 'disaster', recoveredAtMs: 601_000, recoveryMs: 1_000,
       recoveryVerdict: 'headquarters handoff to gcp2; handoff leases=1 findings=0', metrics: { hitlCount: 0, lostLedgerRows: 0 } });
     expect(observedHosts.sort()).toEqual(['gcp2']);
-    expect(processTable.list('node-b')).toEqual([]);
+    expect(processTable.list('msb1')).toEqual([]);
     expect(processTable.list('gcp2').map(({ id, fp }) => ({ id, fp }))).toEqual([
       { id: 'survivor-worker', fp: 'fp_hq_worker' }, { id: 'headquarters', fp: 'fp_hq_headquarters' },
     ]);
     expect(activeResourceLeases(readResourceLedger(ledgerPath))).toMatchObject([
-      { id: 'fp_hq_background', host: 'node-b' },
+      { id: 'fp_hq_background', host: 'msb1' },
       { id: 'fp_hq_worker', host: 'gcp2' },
       { id: originalHeadquartersLease.id, fp: originalHeadquartersLease.fp, host: 'gcp2', lane: originalHeadquartersLease.lane,
         resources: originalHeadquartersLease.resources, mission: originalHeadquartersLease.mission,
@@ -197,12 +197,12 @@ test('disaster hands the declared headquarters process and active lease to the m
     expect(readResourceLedger(ledgerPath)).toHaveLength(6);
     const ledgerAfterHandoff = readResourceLedger(ledgerPath);
     const replayTable = createFakePsDevice({ processes: [
-      { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters',
+      { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters',
         fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff' },
     ] });
     const replay = createWorldHostChaosController({ world: 'disaster-success', hosts, devices,
       stateRoot: root, baseTimeMs, clock: { now: () => now }, processTable: replayTable });
-    await expect(replay.start({ at: '+10m', disaster: { host: 'node-b', down: true } }, 600_000))
+    await expect(replay.start({ at: '+10m', disaster: { host: 'msb1', down: true } }, 600_000))
       .rejects.toThrow('matching active lease');
     expect(readResourceLedger(ledgerPath)).toEqual(ledgerAfterHandoff);
   } finally {
@@ -213,11 +213,11 @@ test('disaster hands the declared headquarters process and active lease to the m
 test('disaster remains unmeasured when the independent survivor process observer is unavailable', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-disaster-observer-unavailable-'));
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters',
+    { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters',
       fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff' },
   ] });
   const devices = new Map(hosts.map((host) => {
@@ -229,14 +229,14 @@ test('disaster remains unmeasured when the independent survivor process observer
   const baseTimeMs = Date.parse('2026-11-05T00:00:00.000Z');
   // Source: #35046 disaster fixture uses a five-minute HQ lease to distinguish missing measurement from expiry.
   const ttlMs = 300_000;
-  beginResourceLease({ fp: 'fp_hq_headquarters', host: 'node-b', lane: 'hand', resources: { cpu: 2 },
+  beginResourceLease({ fp: 'fp_hq_headquarters', host: 'msb1', lane: 'hand', resources: { cpu: 2 },
     mission: { goalId: 'hq-handoff' }, ttlMs, now: new Date(baseTimeMs) }, join(root, 'resource-ledger', 'events.jsonl'));
   let now = baseTimeMs + 60_000;
   try {
     const controller = createWorldHostChaosController({ world: 'observer-unavailable', hosts, devices,
       stateRoot: root, baseTimeMs, clock: { now: () => now }, processTable,
       processObserver: { observe: () => null } });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     now += 1_000;
     const result = await pending.complete();
     expect(result).toMatchObject({ kind: 'disaster', recoveredAtMs: null,
@@ -251,12 +251,12 @@ test('disaster remains unmeasured when the independent survivor process observer
 function handoffFixture(extraHost = false) {
   const root = mkdtempSync(join(tmpdir(), 'sim-disaster-handoff-boundary-'));
   const hosts: NonNullable<SimWorldSpec['hosts']> = [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate'], egress: true },
     { name: 'gcp2', arch: 'amd64', cpu: 8, pools: ['gate'], egress: true },
     ...(extraHost ? [{ name: 'gcp3', arch: 'amd64' as const, cpu: 4, pools: ['gate'], egress: true }] : []),
   ];
   const processTable = createFakePsDevice({ processes: [
-    { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters',
+    { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters',
       fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff' },
     ...(extraHost ? [{ id: 'background', host: 'gcp3', releaseVersion: '0.3.5',
       fingerprint: 'fp_hq_background', lane: 'hand', mission: 'background' }] : []),
@@ -269,7 +269,7 @@ function handoffFixture(extraHost = false) {
   }));
   const baseTimeMs = Date.parse('2026-11-05T00:00:00.000Z');
   const ledgerPath = join(root, 'resource-ledger', 'events.jsonl');
-  beginResourceLease({ fp: 'fp_hq_headquarters', host: 'node-b', lane: 'hand', resources: { cpu: 2, memoryBytes: 8_192 },
+  beginResourceLease({ fp: 'fp_hq_headquarters', host: 'msb1', lane: 'hand', resources: { cpu: 2, memoryBytes: 8_192 },
     mission: { goalId: 'hq-handoff' }, ttlMs: 300_000, now: new Date(baseTimeMs) }, ledgerPath);
   if (extraHost) beginResourceLease({ fp: 'fp_hq_background', host: 'gcp3', lane: 'hand', resources: { cpu: 1 },
     mission: { goalId: 'background' }, ttlMs: 300_000, now: new Date(baseTimeMs) }, ledgerPath);
@@ -284,14 +284,14 @@ test('no surviving placement keeps the original active HQ lease and produces a f
     let now = fixture.baseTimeMs + 60_000;
     const controller = createWorldHostChaosController({ world: 'handoff-boundary', ...fixture,
       stateRoot: fixture.root, clock: { now: () => now } });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     now += 1_000;
     const result = await pending.complete();
     expect(result).toMatchObject({ recoveredAtMs: null, recoveryVerdict: expect.stringContaining('unmeasured'),
       metrics: { hitlCount: 1, lostLedgerRows: null } });
     expect(readResourceLedger(fixture.ledgerPath)).toEqual(before);
     expect(activeResourceLeases(readResourceLedger(fixture.ledgerPath))[0]).toMatchObject({
-      host: 'node-b', resources: { cpu: 2, memoryBytes: 8_192 }, ttlMs: 300_000,
+      host: 'msb1', resources: { cpu: 2, memoryBytes: 8_192 }, ttlMs: 300_000,
     });
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 });
@@ -303,9 +303,9 @@ test('failed survivor lease creation restores the original lease and counts miss
     const controller = createWorldHostChaosController({ world: 'handoff-boundary', ...fixture,
       stateRoot: fixture.root, clock: { now: () => now },
       createSurvivorLease: () => { throw new Error('simulated survivor write failure'); } });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     expect(activeResourceLeases(readResourceLedger(fixture.ledgerPath))).toMatchObject([{
-      host: 'node-b', resources: { cpu: 2, memoryBytes: 8_192 }, ttlMs: 300_000,
+      host: 'msb1', resources: { cpu: 2, memoryBytes: 8_192 }, ttlMs: 300_000,
     }]);
     now += 1_000;
     const result = await pending.complete();
@@ -322,7 +322,7 @@ test('a missing observation on another surviving lease host makes the whole hand
     const controller = createWorldHostChaosController({ world: 'handoff-boundary', ...fixture,
       stateRoot: fixture.root, clock: { now: () => now },
       processObserver: { observe(host) { return host === 'gcp3' ? null : actualObserver.observe(host); } } });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     now += 1_000;
     const result = await pending.complete();
     expect(result).toMatchObject({ recoveredAtMs: null,
@@ -342,7 +342,7 @@ test('a measured drift on another surviving lease host rejects the disaster hand
         return host === 'gcp3' && processes
           ? processes.map((process) => ({ ...process, mission: 'different-mission' })) : processes;
       } } });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     now += 1_000;
     const result = await pending.complete();
     expect(result).toMatchObject({ recoveredAtMs: null, recoveryMs: null,
@@ -361,7 +361,7 @@ test('a new run recovers a source lease after interruption between reap and repl
     expect(activeResourceLeases(readResourceLedger(fixture.ledgerPath))).toEqual([]);
     const controller = createWorldHostChaosController({ world: 'handoff-boundary', ...fixture,
       stateRoot: fixture.root, clock: { now: () => now } });
-    const pending = await controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000);
+    const pending = await controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000);
     const result = await pending.complete();
     expect(result).toMatchObject({ kind: 'disaster', metrics: { lostLedgerRows: 0 } });
     expect(activeResourceLeases(readResourceLedger(fixture.ledgerPath))).toMatchObject([{
@@ -385,7 +385,7 @@ test('an intentionally ended survivor lease is never resurrected from an older s
     const before = readResourceLedger(fixture.ledgerPath);
     const controller = createWorldHostChaosController({ world: 'handoff-boundary', ...fixture,
       stateRoot: fixture.root, clock: { now: () => now + 2_000 } });
-    await expect(controller.start({ at: '+1m', disaster: { host: 'node-b', down: true } }, 60_000))
+    await expect(controller.start({ at: '+1m', disaster: { host: 'msb1', down: true } }, 60_000))
       .rejects.toThrow('matching active lease');
     expect(readResourceLedger(fixture.ledgerPath)).toEqual(before);
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }

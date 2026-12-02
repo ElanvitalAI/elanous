@@ -178,8 +178,10 @@ export function isOrderMail(item: { intent?: string | null; crownDirective?: str
 
 // KIT mail-route — the digest note, block and line format live in src/kit/mail-route/digest.ts (one builder).
 export { mailDigestBlock, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE };
-/** One digest entry — `- #id · from · intent · body` on one line (the kit's line, frame tags defused). 순수. */
-export function mailDigestEntry(item: { msgId: number; from: string; intent?: string | null; text: string }, maxBody = 400): string {
+/** One digest entry — `- #id · from · intent · body` on one line (the kit's line, frame tags defused).
+ *  Per-entry body cap 2000 (TRAIN-0626-FOLLOWUP #40206: 400 → 2000, same scale as the mail-stub cap — the entry is the
+ *  only copy of an info mail the turn sees, so it keeps a workable body). 순수. */
+export function mailDigestEntry(item: { msgId: number; from: string; intent?: string | null; text: string }, maxBody = 2000): string {
   return `- ${digestLine({ id: item.msgId, from: safeHeaderField(item.from), field: safeHeaderField(item.intent ?? 'info'), body: neutraliseFrameTags(item.text) }, maxBody)}`;
 }
 
@@ -352,10 +354,38 @@ const PASSIVE_RESULT_NOTE_PREFIX = '[passive-results:';
 // 출처: #126897 Each carried row is a summary, never an unbounded tool output.
 export const PASSIVE_RESULT_LINE_MAX = 300;
 
+/**
+ * SEAT-STEER-RESULT-TRUNC-FU (#39526 JUD-B #127551):
+ * Keep each carried sidetab/harness/capsule line bounded to PASSIVE_RESULT_LINE_MAX while preserving
+ * the trailing status and original source location (file path / result id) on a dedicated follow-up line
+ * whenever truncation would clip it off.
+ */
+export function formatPassiveResultLine(line: string, max: number = PASSIVE_RESULT_LINE_MAX): string {
+  if (line.length <= max) return line;
+  const truncatedHead = max <= 1 ? '…' : `${line.slice(0, max - 1)}…`;
+  const emDash = line.lastIndexOf(' — ');
+  const resultMarker = line.lastIndexOf(' · 결과 ');
+  const capsuleMarker = line.lastIndexOf(' · capsule:');
+  let tailStart = -1;
+  if (emDash >= 0) {
+    tailStart = emDash + 3;
+  } else if (resultMarker >= 0) {
+    tailStart = resultMarker + 3;
+  } else if (capsuleMarker >= 0) {
+    tailStart = capsuleMarker + 3;
+  }
+  if (tailStart < 0) return truncatedHead;
+  const tail = line.slice(tailStart).trim();
+  if (!tail) return truncatedHead;
+  // Only append the preserved location/status line when truncation clipped part of the tail.
+  if (tailStart + tail.length <= max - 1) return truncatedHead;
+  return `${truncatedHead}\n  원문 위치: ${tail}`;
+}
+
 /** The length header lets public history remove exactly the attached context, even if a result contains separators. */
 export function withPassiveResultContext(text: string, lines: readonly string[]): string {
   if (lines.length === 0) return text;
-  const body = lines.map((line) => line.slice(0, PASSIVE_RESULT_LINE_MAX)).join('\n');
+  const body = lines.map((line) => formatPassiveResultLine(line)).join('\n');
   return `${PASSIVE_RESULT_NOTE_PREFIX}${body.length}]\n${body}\n\n${text}`;
 }
 

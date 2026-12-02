@@ -157,7 +157,7 @@ describe('Phase α — handleAgentCliCreateSession HITL approver wire', () => {
       opts,
     );
     await handleAgentCliCreateSession(
-      postJson('http://localhost/v1/agent-cli/sessions', { backend: 'gemini' }),
+      postJson('http://localhost/v1/agent-cli/sessions', { backend: 'grok' }),
       opts,
     );
     expect(fake.captured).toHaveLength(3);
@@ -168,10 +168,10 @@ describe('Phase α — handleAgentCliCreateSession HITL approver wire', () => {
     expect(b!.questionApprover).toBe(c!.questionApprover);
   });
 
-  test('all three SUPPORTED_BACKENDS receive the wire (codex/claude/gemini)', async () => {
+  test('all three SUPPORTED_BACKENDS receive the wire (codex/claude/grok)', async () => {
     const fake = makeCapturingFakeManager();
     __setDualRoleManagerForTest(fake as never);
-    for (const backend of ['codex-app-server', 'claude', 'gemini']) {
+    for (const backend of ['codex-app-server', 'claude', 'grok']) {
       const res = await handleAgentCliCreateSession(
         postJson('http://localhost/v1/agent-cli/sessions', { backend }),
         opts,
@@ -179,7 +179,7 @@ describe('Phase α — handleAgentCliCreateSession HITL approver wire', () => {
       expect(res.status).toBe(200);
     }
     expect(fake.captured.map((c) => c.backendId)).toEqual([
-      'codex-app-server', 'claude', 'gemini',
+      'codex-app-server', 'claude', 'grok',
     ]);
     for (const c of fake.captured) {
       expect(typeof c.permissionApprover).toBe('function');

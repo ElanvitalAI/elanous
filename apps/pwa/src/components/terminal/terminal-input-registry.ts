@@ -1,8 +1,12 @@
 import { debugLog } from '@/lib/debug';
-import type { Terminal } from '@xterm/xterm';
 import type { ModifierState } from '@/lib/key-sequences';
 
-export type TerminalHistoryView = Pick<Terminal, 'buffer' | 'modes' | 'scrollPages'>;
+/** The scroll surface the modifier bar's history key drives (the ghostty terminal satisfies it). */
+export interface TerminalHistoryView {
+  readonly buffer: { readonly active: { readonly type: 'normal' | 'alternate' } };
+  readonly modes: { readonly mouseTrackingMode: string };
+  scrollPages(pages: number): void;
+}
 
 const views = new Map<string, { view: TerminalHistoryView }>();
 const viewListeners = new Set<() => void>();

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "sim-chaos-lib",
+  "version": "0.1.0",
+  "description": "Official Elanous Sim fault and chaos library (6 declarative kinds/inject YAML packs plus full provider outage profile).",
+  "extensions": {
+    "ai.elanous": {
+      "bundle": [
+        "faults/host-down.yaml",
+        "faults/quota-exhausted.yaml",
+        "faults/credential-expired.yaml",
+        "faults/merge-conflict.yaml",
+        "faults/mail-flood.yaml",
+        "faults/slow-llm.yaml"
+      ],
+      "capabilities": ["sim:inject"],
+      "pricing": { "model": "free" },
+      "trust": "official",
+      "category": "Simulation"
+    }
+  }
+}

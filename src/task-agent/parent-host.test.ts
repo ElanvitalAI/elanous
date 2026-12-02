@@ -15,7 +15,7 @@ import {
 import { handTask, shellQuote } from './task-hand.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 
-const TARGET: ParentHostConfig = { host: 'node-b', cwd: '/Users/me/source/elanous' };
+const TARGET: ParentHostConfig = { host: 'msb1', cwd: '/Users/me/source/elanous' };
 const GOOD_FACTS = 'version=0.2.20-dev.0\nconfig=1\npodPool=1\nrepo=1\nkubectl=1\ngrokCli=1\ncodexCli=1\n';
 const ACCESS_TOKEN = `header.${Buffer.from(JSON.stringify({ exp: 1_900_000_000 })).toString('base64url')}.signature`;
 const TEST_CODEX_MIRROR = {
@@ -52,17 +52,17 @@ describe('resolveParentHost — 기본 OFF', () => {
     expect(resolveParentHost(undefined, {})).toBeNull();
   });
   test('cwd 없이는 켜지지 않는다', () => {
-    expect(resolveParentHost({ host: 'node-b' }, {})).toBeNull();
+    expect(resolveParentHost({ host: 'msb1' }, {})).toBeNull();
   });
   test('env off 가 설정을 이긴다 · env 호스트는 설정 cwd 와 함께', () => {
     expect(resolveParentHost(TARGET, { ELANOUS_TA_PARENT_HOST: 'off' })).toBeNull();
-    expect(resolveParentHost({ cwd: TARGET.cwd }, { ELANOUS_TA_PARENT_HOST: 'node-b' })?.host).toBe('node-b');
+    expect(resolveParentHost({ cwd: TARGET.cwd }, { ELANOUS_TA_PARENT_HOST: 'msb1' })?.host).toBe('msb1');
     expect(resolveParentHost({ host: 'bad host; rm', cwd: '/x' }, {})).toBeNull();
   });
 });
 
 describe('multi-host parent routing', () => {
-  const hosts: ParentHostConfig[] = [TARGET, { host: 'node-c', cwd: '/srv/elanous', approvalCapacity: 8 }];
+  const hosts: ParentHostConfig[] = [TARGET, { host: 'minih', cwd: '/srv/elanous', approvalCapacity: 8 }];
   const minihHost = hosts[1]!;
   test('self orchestrate parent runs attached on selected host with auto-merge disabled', async () => {
     const scripts: string[] = [];
@@ -81,21 +81,21 @@ describe('multi-host parent routing', () => {
         spawn: (() => { throw new Error('parent dispatch must not spawn locally'); }) as unknown as DetachedSpawn,
       },
     );
-    expect(result).toEqual({ dispatched: true, exitCode: 7, host: 'node-b' });
+    expect(result).toEqual({ dispatched: true, exitCode: 7, host: 'msb1' });
     const attached = scripts.find((script) => script.includes('self orchestrate')) ?? '';
     expect(attached).toContain('--parent-host-worker');
     expect(attached).toContain('--no-auto-merge');
     expect(attached).not.toMatch(/(?:^| )--auto-merge(?: |$)/);
-    expect(scripts.every((script) => script.startsWith('node-b:'))).toBe(true);
+    expect(scripts.every((script) => script.startsWith('msb1:'))).toBe(true);
   });
-  test('gate traffic with podTarget=0 excludes node-b and launches the parent on gcp1', async () => {
+  test('gate traffic with podTarget=0 excludes msb1 and launches the parent on gcp1', async () => {
     const scripts: string[] = [];
     const result = await runRemoteTaskParent(
       ['self', 'orchestrate', 'goal text', '--substrate', 'pod', '--child-llm-provider', 'openrouter', '--parent-host-worker'],
       { runId: 'run-gate-parent-dispatch-test', launchId: 'gate-parent-dispatch-test', env: { ELANOUS_RUN_ID: 'run-gate-parent-dispatch-test' }, substrate: 'pod', effectiveChildProvider: 'openrouter' },
       {
         parentHost: [TARGET, { host: 'gcp1', cwd: '/srv/elanous', podPool: 'k3d-elanous-pool:12', approvalCapacity: 4 }],
-        releaseGatePolicy: { traffic: { global: 'gate', podTarget: 0 }, gatePool: 'pool-node-b@node-b:4,pool-node-c@node-c:3',
+        releaseGatePolicy: { traffic: { global: 'gate', podTarget: 0 }, gatePool: 'pool-msb1@msb1:4,pool-minih@minih:3',
           resolveHostIdentity: (host) => host.split('@').at(-1) ?? null },
         ssh: (host, script) => {
           scripts.push(`${host}:${script}`);
@@ -118,7 +118,7 @@ describe('multi-host parent routing', () => {
         env: { ELANOUS_RUN_ID: 'run-unknown-gate-parent-dispatch-test' }, substrate: 'pod', effectiveChildProvider: 'openrouter' },
       {
         parentHost: [TARGET, { host: 'gcp1', cwd: '/srv/elanous', podPool: 'k3d-elanous-pool:12', approvalCapacity: 4 }],
-        releaseGatePolicy: { traffic: null, gatePool: 'pool-node-b@node-b:4,pool-node-c@node-c:3',
+        releaseGatePolicy: { traffic: null, gatePool: 'pool-msb1@msb1:4,pool-minih@minih:3',
           resolveHostIdentity: (host) => host.split('@').at(-1) ?? null },
         ssh: (host, script) => {
           scripts.push(`${host}:${script}`);
@@ -197,7 +197,7 @@ describe('multi-host parent routing', () => {
               : script.includes('--version') ? GOOD_FACTS : 'pid=222\n', stderr: '' }; },
           codexAccessMirror: async () => TEST_CODEX_MIRROR, launchHoldActive: () => false,
           localVersion: '0.2.20-dev.0', spawn: () => { throw Error('unexpected local'); } });
-      expect(receipt).toMatchObject({ parentHost: { host: 'node-b' } });
+      expect(receipt).toMatchObject({ parentHost: { host: 'msb1' } });
       expect(scripts.find((script) => script.includes('nohup'))).toContain('ELANOUS_POD_MEMORY_TIER=high');
     } finally {
       if (priorTier === undefined) delete process.env.ELANOUS_POD_MEMORY_TIER;
@@ -207,7 +207,7 @@ describe('multi-host parent routing', () => {
   test('a measured fit is tried before an unreadable pool', async () => {
     const targets = [{ ...TARGET, podPool: 'k3d-elanous-pool:1' }, { ...minihHost, podPool: 'k3d-elanous-pool:8' }];
     const ssh: SshRunner = (host, script) => {
-      if (script.includes('kubectl --context')) return host === 'node-b'
+      if (script.includes('kubectl --context')) return host === 'msb1'
         ? { status: 1, stdout: '', stderr: 'timeout' }
         : { status: 0, stdout: JSON.stringify({ items: [{ status: { allocatable: { memory: '64Gi' } } }] }), stderr: '' };
       return { status: 0, stdout: script.includes('__ELANOUS_PARENT_CAPACITY__') ? capacitySample(0)
@@ -216,14 +216,14 @@ describe('multi-host parent routing', () => {
     const receipt = await launchWithTestMirror(['harness', 'say', '--substrate', 'pod', 'goal'], undefined,
       { runId: 'run-fit-order', launchId: 'tl-fit-order', substrate: 'pod', podGoal: 'goal', env: { ELANOUS_RUN_ID: 'run-fit-order', ELANOUS_POD_MEMORY_TIER: 'high' } },
       { parentHost: targets, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: () => { throw Error('unexpected local'); } });
-    expect(receipt).toMatchObject({ parentHost: { host: 'node-c' } });
+    expect(receipt).toMatchObject({ parentHost: { host: 'minih' } });
   });
   test('list is validated, env off wins and host-specific capacity is measured', () => {
     expect(resolveParentHosts([{ ...TARGET, approvalCapacity: 2 }, minihHost, { host: 'bad;host', cwd: '/x' }, { host: 'invalid', cwd: '/x', approvalCapacity: -1 }], {})).toEqual([{ ...TARGET, approvalCapacity: 2 }, minihHost]);
-    expect(resolveParentHosts([TARGET, { host: 'node-c', cwd: '/srv/elanous' }], {})).toHaveLength(2);
-    expect(resolveParentHost({ ...TARGET, approvalCapacity: 0 }, {})).toMatchObject({ host: 'node-b', approvalCapacity: 0 });
+    expect(resolveParentHosts([TARGET, { host: 'minih', cwd: '/srv/elanous' }], {})).toHaveLength(2);
+    expect(resolveParentHost({ ...TARGET, approvalCapacity: 0 }, {})).toMatchObject({ host: 'msb1', approvalCapacity: 0 });
     expect(resolveParentHosts(hosts, { ELANOUS_TA_PARENT_HOST: 'off' })).toEqual([]);
-    expect(resolveParentHosts(hosts, { ELANOUS_TA_PARENT_HOST: 'node-c' })).toEqual([minihHost]);
+    expect(resolveParentHosts(hosts, { ELANOUS_TA_PARENT_HOST: 'minih' })).toEqual([minihHost]);
     expect(readParentHostCapacity(minihHost, () => ({ status: 0, stdout: capacitySample(2), stderr: '' }))).toEqual({ active: 2, waiting: 0, limit: 8, headroom: 6, approvalHeadroom: 6, load: 0 });
     expect(readParentHostCapacity({ ...minihHost, approvalCapacity: 2 }, () => ({ status: 0, stdout: capacitySample(2), stderr: '' }))).toEqual({ active: 2, waiting: 0, limit: 2, headroom: 0, approvalHeadroom: 0, load: 0 });
     expect(readParentHostCapacity(TARGET, () => ({ status: 0, stdout: capacitySample(0), stderr: '' }))).toEqual({ active: 0, waiting: 0, limit: 1, headroom: 1, approvalHeadroom: 1, load: 0 });
@@ -256,7 +256,7 @@ describe('multi-host parent routing', () => {
         spawn: () => { throw Error('unexpected local'); },
       });
       expect(events).toEqual([expect.objectContaining({
-        host: 'node-b', runId: context(450).runId, active: null, waiting: null,
+        host: 'msb1', runId: context(450).runId, active: null, waiting: null,
         headroom: null, capacityState: 'unmeasured', load: null, weight: null, score: null, selected: true,
       })]);
     } finally { off(); }
@@ -323,16 +323,16 @@ describe('multi-host parent routing', () => {
         observedScripts.push(script);
         return { status: 0, stdout: host === congested ? capacitySample(0, 1, 300) : capacitySample(0, 0, 20), stderr: '' };
       }
-      return { status: 0, stdout: script.includes('--version') ? GOOD_FACTS : `pid=${host === 'node-b' ? 111 : 222}\n`, stderr: '' };
+      return { status: 0, stdout: script.includes('--version') ? GOOD_FACTS : `pid=${host === 'msb1' ? 111 : 222}\n`, stderr: '' };
     };
     const pair = [{ ...TARGET, approvalCapacity: 2 }, { ...minihHost, approvalCapacity: 2 }];
-    const sample = readParentHostCapacity(pair[0]!, read('node-b'))!;
+    const sample = readParentHostCapacity(pair[0]!, read('msb1'))!;
     expect(sample).toEqual({ active: 0, waiting: 1, limit: 2, headroom: 1, approvalHeadroom: 1, load: 0.75 });
-    expect(readParentHostCapacity(pair[1]!, read('node-b'))).toEqual({ active: 0, waiting: 0, limit: 2, headroom: 2, approvalHeadroom: 2, load: 0.05 });
+    expect(readParentHostCapacity(pair[1]!, read('msb1'))).toEqual({ active: 0, waiting: 0, limit: 2, headroom: 2, approvalHeadroom: 2, load: 0.05 });
     const recovered = capacitySample(0, 1, 0).replace('__ELANOUS_PARENT_CAPACITY__0\n', `__ELANOUS_PARENT_CAPACITY__0\n${JSON.stringify({ category: 'pod-lease', event: 'admit-by-usage', data: { runId: 'run-waiting', recommended: 3 } })}\n`);
     expect(readParentHostCapacity(pair[0]!, () => ({ status: 0, stdout: recovered, stderr: '' }))?.approvalHeadroom).toBe(2);
     const tally = async (congested: string) => {
-      const counts = { 'node-b': 0, 'node-c': 0 };
+      const counts = { 'msb1': 0, 'minih': 0 };
       for (let n = 0; n < 100; n++) {
         const receipt = await launchWithTestMirror(['harness', 'say', 'g'], undefined, context(n + 500), {
           parentHost: pair, ssh: read(congested), launchHoldActive: () => false, localVersion: '0.2.20-dev.0',
@@ -342,15 +342,15 @@ describe('multi-host parent routing', () => {
       }
       return counts;
     };
-    const first = await tally('node-b');
-    const second = await tally('node-c');
-    expect(first['node-c']).toBeGreaterThan(first['node-b']);
-    expect(second['node-b']).toBeGreaterThan(second['node-c']);
-    const lowLoad = { 'node-b': { approvalHeadroom: 2, load: 0.05 }, 'node-c': { approvalHeadroom: 2, load: 0.75 } };
-    const highLoad = { 'node-b': lowLoad['node-c'], 'node-c': lowLoad['node-b'] };
+    const first = await tally('msb1');
+    const second = await tally('minih');
+    expect(first['minih']).toBeGreaterThan(first['msb1']);
+    expect(second['msb1']).toBeGreaterThan(second['minih']);
+    const lowLoad = { 'msb1': { approvalHeadroom: 2, load: 0.05 }, 'minih': { approvalHeadroom: 2, load: 0.75 } };
+    const highLoad = { 'msb1': lowLoad['minih'], 'minih': lowLoad['msb1'] };
     const lowSelected = Array.from({ length: 100 }, (_, n) => orderParentHosts(pair, `run-load-${n}`, lowLoad)[0]!.host);
     const highSelected = Array.from({ length: 100 }, (_, n) => orderParentHosts(pair, `run-load-${n}`, highLoad)[0]!.host);
-    expect(lowSelected.filter((host) => host === 'node-b').length).toBeGreaterThan(highSelected.filter((host) => host === 'node-b').length + 10);
+    expect(lowSelected.filter((host) => host === 'msb1').length).toBeGreaterThan(highSelected.filter((host) => host === 'msb1').length + 10);
     expect(observedScripts[0]).toContain('!/^([^ ]+\\/)?[^ ]*sh -c/');
     expect(observedScripts[0]).toContain('bash -c');
     expect(observedScripts[0]).toContain('if [ -r /proc/self/cmdline ]');
@@ -363,23 +363,23 @@ describe('multi-host parent routing', () => {
     expect(readParentHostCapacity(pair[0]!, () => ({ status: 0, stdout: truncated, stderr: '' }))).toBeNull();
   });
   test('capacity-proportional selection across distinct run ids; zero-headroom is not selected', () => {
-    const capacity = { 'node-b': { approvalHeadroom: 2, load: 1 }, 'node-c': { approvalHeadroom: 6, load: 1 } };
-    const counts = { 'node-b': 0, 'node-c': 0 };
+    const capacity = { 'msb1': { approvalHeadroom: 2, load: 1 }, 'minih': { approvalHeadroom: 6, load: 1 } };
+    const counts = { 'msb1': 0, 'minih': 0 };
     for (let n = 0; n < 400; n++) counts[orderParentHosts(hosts, `run-distribution-${n}`, capacity)[0]!.host as keyof typeof counts]++;
-    expect(counts['node-c']).toBeGreaterThan(250);
-    expect(counts['node-c']).toBeLessThan(350);
-    expect(orderParentHosts(hosts, 'run-1', { ...capacity, 'node-b': { approvalHeadroom: 0, load: 1 } })[0]!.host).toBe('node-c');
+    expect(counts['minih']).toBeGreaterThan(250);
+    expect(counts['minih']).toBeLessThan(350);
+    expect(orderParentHosts(hosts, 'run-1', { ...capacity, 'msb1': { approvalHeadroom: 0, load: 1 } })[0]!.host).toBe('minih');
     const ratioHosts = [{ ...TARGET, approvalCapacity: 32 }, { ...minihHost, approvalCapacity: 14 }];
-    const ratio = { 'node-b': 0, 'node-c': 0 };
+    const ratio = { 'msb1': 0, 'minih': 0 };
     for (let n = 0; n < 30; n++) ratio[orderParentHosts(ratioHosts, `run-parent-${n}`, {
-      'node-b': { approvalHeadroom: 32, load: 0 }, 'node-c': { approvalHeadroom: 14, load: 0 },
+      'msb1': { approvalHeadroom: 32, load: 0 }, 'minih': { approvalHeadroom: 14, load: 0 },
     })[0]!.host as keyof typeof ratio]++;
-    expect(ratio['node-b']).toBeGreaterThan(0);
-    expect(ratio['node-c']).toBeGreaterThan(0);
-    expect(Math.abs(ratio['node-b'] / 30 - 32 / 46)).toBeLessThanOrEqual(0.2);
+    expect(ratio['msb1']).toBeGreaterThan(0);
+    expect(ratio['minih']).toBeGreaterThan(0);
+    expect(Math.abs(ratio['msb1'] / 30 - 32 / 46)).toBeLessThanOrEqual(0.2);
   });
   const context = (n: number) => ({ runId: `run-multi-${n}`, launchId: `tl-${n}`, env: { ELANOUS_RUN_ID: `run-multi-${n}` } });
-  const ssh: SshRunner = (host, script) => ({ status: 0, stderr: '', stdout: script.includes('__ELANOUS_PARENT_CAPACITY__') ? capacitySample(0) : script.includes('--version') ? GOOD_FACTS : `pid=${host === 'node-b' ? 111 : 222}\n` });
+  const ssh: SshRunner = (host, script) => ({ status: 0, stderr: '', stdout: script.includes('__ELANOUS_PARENT_CAPACITY__') ? capacitySample(0) : script.includes('--version') ? GOOD_FACTS : `pid=${host === 'msb1' ? 111 : 222}\n` });
   const targets = [{ ...TARGET, approvalCapacity: 2 }, minihHost];
   test('launcher distributes and persists host-specific parent-host-launched observations', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'parent-host-ledger-'));
@@ -412,8 +412,8 @@ describe('multi-host parent routing', () => {
       expect(recorded).toHaveLength(receipts.size);
       for (const entry of recorded) expect(entry.host).toBe(receipts.get(entry.runId!));
       const selected = [...receipts.values()];
-      expect(selected.filter((host) => host === 'node-c').length).toBeGreaterThan(20);
-      expect(selected).toContain('node-b');
+      expect(selected.filter((host) => host === 'minih').length).toBeGreaterThan(20);
+      expect(selected).toContain('msb1');
     } finally {
       off();
       sink.close();
@@ -423,7 +423,7 @@ describe('multi-host parent routing', () => {
   });
   test('actual launcher selects 30 parents in 32:14 capacity proportion', async () => {
     const weighted = [{ ...TARGET, approvalCapacity: 32 }, { ...minihHost, approvalCapacity: 14 }];
-    const counts = { 'node-b': 0, 'node-c': 0 };
+    const counts = { 'msb1': 0, 'minih': 0 };
     for (let n = 0; n < 30; n++) {
       const receipt = await launchWithTestMirror(['harness', 'say', 'g'], undefined, context(n + 200), {
         parentHost: weighted, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0',
@@ -431,17 +431,17 @@ describe('multi-host parent routing', () => {
       });
       counts[(receipt as { parentHost: { host: keyof typeof counts } }).parentHost.host]++;
     }
-    expect(counts['node-b']).toBeGreaterThan(0);
-    expect(counts['node-c']).toBeGreaterThan(0);
-    expect(Math.abs(counts['node-b'] / 30 - 32 / 46)).toBeLessThanOrEqual(0.2);
+    expect(counts['msb1']).toBeGreaterThan(0);
+    expect(counts['minih']).toBeGreaterThan(0);
+    expect(Math.abs(counts['msb1'] / 30 - 32 / 46)).toBeLessThanOrEqual(0.2);
   });
   test('a valid list without approvalCapacity launches instead of falling back locally', async () => {
     const receipt = await launchWithTestMirror(['harness', 'say', 'g'], undefined, context(101), {
-      parentHost: [TARGET, { host: 'node-c', cwd: '/srv/elanous' }], ssh,
+      parentHost: [TARGET, { host: 'minih', cwd: '/srv/elanous' }], ssh,
       launchHoldActive: () => false, localVersion: '0.2.20-dev.0',
       spawn: () => { throw Error('unexpected local'); },
     });
-    expect(['node-b', 'node-c']).toContain((receipt as { parentHost: { host: string } }).parentHost.host);
+    expect(['msb1', 'minih']).toContain((receipt as { parentHost: { host: string } }).parentHost.host);
   });
   test('missing local Codex credentials leave the host awaiting provision without a local launch', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'parent-no-codex-'));
@@ -461,7 +461,7 @@ describe('multi-host parent routing', () => {
     try {
       await expect(defaultTaskLauncher(['harness', 'say', 'g'], undefined,
         { runId: 'run-no-codex-0001', launchId: 'tl-no-codex', env: { ELANOUS_RUN_ID: 'run-no-codex-0001' } },
-      { parentHost: { host: 'node-c', cwd: '/srv/elanous' }, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', earlyExitWindowMs: 0,
+      { parentHost: { host: 'minih', cwd: '/srv/elanous' }, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', earlyExitWindowMs: 0,
         spawn: (() => { localLaunches++; return { pid: 4242, once(event: string, listener: () => void) { if (event === 'spawn') queueMicrotask(listener); return this; }, removeListener() { return this; }, unref() {} }; }) as unknown as DetachedSpawn })).rejects.toThrow('parent-host-provision-pending');
       expect(scripts.some((script) => script.includes('nohup'))).toBe(false);
       expect(localLaunches).toBe(0);
@@ -496,7 +496,7 @@ describe('multi-host parent routing', () => {
     const reached: string[] = [];
     const probe: SshRunner = (host, script, _timeout, stdin) => {
       if (stdin !== undefined) return { status: 0, stdout: '', stderr: '' };
-      if (script.includes('__ELANOUS_PARENT_CAPACITY__')) return host === 'node-b'
+      if (script.includes('__ELANOUS_PARENT_CAPACITY__')) return host === 'msb1'
         ? { status: 255, stdout: '', stderr: 'capacity timeout' }
         : { status: 0, stdout: capacitySample(0), stderr: '' };
       reached.push(host);
@@ -504,8 +504,8 @@ describe('multi-host parent routing', () => {
     };
     const spawn: DetachedSpawn = () => ({ pid: 1, once(event: string, listener: () => void) { if (event === 'spawn') queueMicrotask(listener); return this; }, removeListener() { return this; }, unref() {} } as unknown as ReturnType<DetachedSpawn>);
     const deps = { parentHost: targets, ssh: probe, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn, earlyExitWindowMs: 0, notice: () => {} };
-    expect((await launchWithTestMirror(['harness', 'say', 'g'], undefined, context(105), deps) as { parentHost: { host: string } }).parentHost.host).toBe('node-c');
-    expect(reached).toEqual(['node-c', 'node-c']);
+    expect((await launchWithTestMirror(['harness', 'say', 'g'], undefined, context(105), deps) as { parentHost: { host: string } }).parentHost.host).toBe('minih');
+    expect(reached).toEqual(['minih', 'minih']);
     reached.length = 0;
     const ranked: unknown[] = [];
     const off = debug.registerSink({ name: 'parent-host-saturated-rank-test', emit: (rec) => {
@@ -524,7 +524,7 @@ describe('multi-host parent routing', () => {
     expect(ranked.every((row) => (row as { capacityState?: string }).capacityState === 'saturated')).toBe(true);
   });
   test('preflight rejects the chosen host before trying the other; unavailable capacity never launches there', async () => {
-    const first = orderParentHosts(targets, context(99).runId, { 'node-b': { approvalHeadroom: 2, load: 0 }, 'node-c': { approvalHeadroom: 8, load: 0 } })[0]!.host;
+    const first = orderParentHosts(targets, context(99).runId, { 'msb1': { approvalHeadroom: 2, load: 0 }, 'minih': { approvalHeadroom: 8, load: 0 } })[0]!.host;
     const launched: string[] = [];
     const ssh: SshRunner = (host, script, _timeout, stdin) => {
       if (stdin !== undefined) return { status: 0, stdout: '', stderr: '' };
@@ -538,7 +538,7 @@ describe('multi-host parent routing', () => {
     expect((receipt as { parentHost: { host: string } }).parentHost.host).toBe(launched[0]);
   });
   test('definite failed first host tries next; both fail falls back locally; uncertain launch never retries', async () => {
-    const first = orderParentHosts(targets, context(99).runId, { 'node-b': { approvalHeadroom: 2, load: 0 }, 'node-c': { approvalHeadroom: 8, load: 0 } })[0]!.host;
+    const first = orderParentHosts(targets, context(99).runId, { 'msb1': { approvalHeadroom: 2, load: 0 }, 'minih': { approvalHeadroom: 8, load: 0 } })[0]!.host;
     const second = targets.find((target) => target.host !== first)!.host;
     const calls: string[] = [];
     const run = (failure: 'first' | 'both' | 'uncertain'): SshRunner => (host, script, _timeout, stdin) => {
@@ -696,7 +696,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
   test('점검 통과 → ssh 로 띄우고 영수증에 호스트 · 로컬 spawn 0', async () => {
     const ssh = stubSsh([{ match: /--version/, stdout: GOOD_FACTS }, { match: /nohup/, stdout: 'pid=4242\n' }]);
     const receipt = await launchWithTestMirror(['harness', 'say', '--substrate', 'pod', '--merge-by-host', 'g'], undefined, context, { parentHost: TARGET, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: noLocal });
-    expect(receipt).toMatchObject({ runId: context.runId, parentHost: { host: 'node-b', pid: 4242 } });
+    expect(receipt).toMatchObject({ runId: context.runId, parentHost: { host: 'msb1', pid: 4242 } });
     expect(ssh.calls.some((call) => call.includes('--no-auto-merge') && !call.includes('--merge-by-host'))).toBe(true);
     expect(ssh.calls.find((call) => call.includes('nohup'))).toContain('ELANOUS_STATE_DIR="$HOME"/.elanous');
   });
@@ -748,7 +748,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
       expect(calls[0]!.stdin).toBeUndefined();
       expect(calls[0]!.script).not.toContain('umask 077');
       expect(calls[0]!.script).toContain('--child-llm-provider grok');
-      expect(hostCredentialEvents).toEqual([expect.objectContaining({ host: 'node-b', runId: context.runId, source: 'host-device-auth' })]);
+      expect(hostCredentialEvents).toEqual([expect.objectContaining({ host: 'msb1', runId: context.runId, source: 'host-device-auth' })]);
     } finally { off(); }
   });
 
@@ -865,7 +865,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
         count: number; installs: number; mirrorWrite: boolean; fixtureOnWire: boolean; launchHasGrok: boolean;
       };
       expect(evidence.cardProvider).toBe('grok');
-      expect(evidence.receipt).toMatchObject({ host: 'node-b', pid: 4242 });
+      expect(evidence.receipt).toMatchObject({ host: 'msb1', pid: 4242 });
       expect(evidence.count).toBe(2); // preflight 사실 한 번 ⊕ 부모 발사 한 번 — 미러 설치 없음
       expect(evidence.installs).toBe(0);
       expect(evidence.mirrorWrite).toBe(false);
@@ -912,7 +912,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
       expect(evidence.launches).toBe(0);
       expect(evidence.preflights).toBe(1);
       expect(evidence.notices.filter((line) => line.includes('provision 요청')))
-        .toEqual(['[parent-host] node-b provision 요청 — grok-credential-missing; 준비 완료 전 배정 대기']);
+        .toEqual(['[parent-host] msb1 provision 요청 — grok-credential-missing; 준비 완료 전 배정 대기']);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -969,7 +969,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
         spawn: () => { throw Error('local fallback'); },
       });
     const launch = calls.find((call) => call.script.includes('nohup'))!;
-    expect(receipt).toMatchObject({ parentHost: { host: 'node-b', pid: 6161 } });
+    expect(receipt).toMatchObject({ parentHost: { host: 'msb1', pid: 6161 } });
     expect(mirrorReads).toBe(0);
     expect(calls.some((call) => call.stdin !== undefined)).toBe(false);
     expect(launch.script).not.toContain('ELANOUS_REMOTE_CODEX_ACCOUNT=');
@@ -996,10 +996,10 @@ describe('defaultTaskLauncher — 원격 부모', () => {
     let contextProvider: string | undefined;
     const result = await handTask({ text: 'docs 한 줄', seat: 'OP', live: true, statePath, launcher: async (_args, _cwd, ctx) => {
       contextProvider = ctx!.effectiveChildProvider;
-      return { runId: ctx!.runId, parentHost: { host: 'node-b', pid: 7 } };
+      return { runId: ctx!.runId, parentHost: { host: 'msb1', pid: 7 } };
     } });
-    expect(result.card.parentHost).toEqual({ host: 'node-b', pid: 7 });
-    expect(result.card.history[0]!.detail).toContain('[parent@node-b · PR 까지만]');
+    expect(result.card.parentHost).toEqual({ host: 'msb1', pid: 7 });
+    expect(result.card.history[0]!.detail).toContain('[parent@msb1 · PR 까지만]');
     expect(contextProvider).toBe('openai-codex');
   });
 
@@ -1017,15 +1017,15 @@ describe('원장 거울', () => {
     const root = mkdtempSync(join(tmpdir(), 'mirror-'));
     const host = [JSON.stringify({ event: 'pod-child-run', data: { childRunId: 'run-child0001' } }), JSON.stringify({ event: 'run-status', data: { runStatus: 'completed' } })].join('\n');
     const ssh = stubSsh([{ match: /run-parent01\.jsonl/, stdout: host }, { match: /run-child0001\.jsonl/, stdout: '__ELANOUS_ABSENT__\n' }]);
-    expect(mirrorRemoteRunLedgers({ host: 'node-b' }, 'run-parent01', root, ssh)).toEqual(['run-parent01']);
-    const dir = remoteLedgerMirrorDir(root, 'node-b');
+    expect(mirrorRemoteRunLedgers({ host: 'msb1' }, 'run-parent01', root, ssh)).toEqual(['run-parent01']);
+    const dir = remoteLedgerMirrorDir(root, 'msb1');
     expect(readFileSync(join(dir, 'run-parent01.jsonl'), 'utf8')).toBe(host);
     expect(existsSync(join(dir, 'run-child0001.jsonl'))).toBe(false);
     expect(remoteLedgerMirrorDirs(root)).toEqual([dir]);
   });
   test('원격을 못 읽으면 던진다(«없음» 아님)', () => {
     const ssh = stubSsh([{ match: /./, status: 255, stderr: 'refused' }]);
-    expect(() => mirrorRemoteRunLedgers({ host: 'node-b' }, 'run-parent01', mkdtempSync(join(tmpdir(), 'mirror-')), ssh)).toThrow('원격 원장 읽기 실패');
+    expect(() => mirrorRemoteRunLedgers({ host: 'msb1' }, 'run-parent01', mkdtempSync(join(tmpdir(), 'mirror-')), ssh)).toThrow('원격 원장 읽기 실패');
   });
 });
 
@@ -1509,8 +1509,8 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
     const notices: string[] = [];
     const receipt = await launchWithTestMirror(['harness', 'say', '--substrate', 'pod', '--merge-by-host', 'g'], undefined, { runId, launchId: 'tl-c', env: { ELANOUS_RUN_ID: runId } },
       { parentHost: TARGET, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: () => { throw new Error('로컬 발사가 불리면 안 된다'); }, notice: (line) => notices.push(line) });
-    expect(receipt).toMatchObject({ parentHost: { host: 'node-b', pid: 4545 } });
-    expect(notices).toEqual(['⚠ node-b 자격: codex-accounts-low · grok-credential-missing · openrouter-key-missing']);
+    expect(receipt).toMatchObject({ parentHost: { host: 'msb1', pid: 4545 } });
+    expect(notices).toEqual(['⚠ msb1 자격: codex-accounts-low · grok-credential-missing · openrouter-key-missing']);
   });
 
   test('each remote parent launch redeploys the access-only mirror through stdin before starting', async () => {
@@ -1528,8 +1528,8 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
     const first = await launchWithTestMirror(['harness', 'say', 'g'], undefined, context, deps);
     const second = await launchWithTestMirror(['harness', 'say', 'g'], undefined, context, deps);
     const installs = calls.filter((call) => call.stdin !== undefined);
-    expect(first).toMatchObject({ parentHost: { host: 'node-b', pid: 5151 } });
-    expect(second).toMatchObject({ parentHost: { host: 'node-b', pid: 5151 } });
+    expect(first).toMatchObject({ parentHost: { host: 'msb1', pid: 5151 } });
+    expect(second).toMatchObject({ parentHost: { host: 'msb1', pid: 5151 } });
     expect(mirrorReads).toBe(2);
     expect(installs).toHaveLength(2);
     for (const call of installs) {
@@ -1631,7 +1631,7 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
       const launched = await defaultTaskLauncher(['harness', 'say', 'g'], undefined,
         { runId: 'run-ownerselect01', launchId: 'tl-ownerselect', substrate: 'pod', podGoal: 'document this behavior',
           env: { ELANOUS_RUN_ID: 'run-ownerselect01', ELANOUS_POD_MEMORY_TIER: 'high', ELANOUS_POD_MEMORY: '16Gi' } }, baseDeps);
-      expect(launched && 'parentHost' in launched ? launched.parentHost?.host : undefined).toBe('node-b');
+      expect(launched && 'parentHost' in launched ? launched.parentHost?.host : undefined).toBe('msb1');
       const install = calls.find((call) => call.stdin !== undefined)!;
       const firstInstallScript = install.script;
       const installed = JSON.parse(install.stdin!);
@@ -1650,7 +1650,7 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
       expect(launchScript).toContain('ELANOUS_POD_MEMORY_TIER=high');
       expect(launchScript).toContain('ELANOUS_POD_MEMORY=16Gi');
 
-      // A broken owner credential skips team; the other owner credential still reaches node-b.
+      // A broken owner credential skips team; the other owner credential still reaches msb1.
       calls.length = 0;
       const teamAuthPath = join(root, 'codex-team', 'auth.json');
       const teamAuthBefore = readFileSync(teamAuthPath, 'utf8');
@@ -1658,7 +1658,7 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
       const withBrokenTeam = await defaultTaskLauncher(['harness', 'say', 'g'], undefined,
         { runId: 'run-ownerselect02', launchId: 'tl-ownerselect2', substrate: 'pod', podGoal: 'document this behavior', env: { ELANOUS_RUN_ID: 'run-ownerselect02' } },
         baseDeps);
-      expect(withBrokenTeam && 'parentHost' in withBrokenTeam ? withBrokenTeam.parentHost?.host : undefined).toBe('node-b');
+      expect(withBrokenTeam && 'parentHost' in withBrokenTeam ? withBrokenTeam.parentHost?.host : undefined).toBe('msb1');
       expect(JSON.parse(calls.find((call) => call.stdin !== undefined)!.stdin!).map((entry: { account: string }) => entry.account)).toEqual(['third']);
       expect(calls.find((call) => call.stdin !== undefined)!.script).not.toBe(firstInstallScript);
       writeFileSync(teamAuthPath, teamAuthBefore);
@@ -1693,7 +1693,7 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
           env: { ELANOUS_RUN_ID: 'run-ownercredit01' } },
         { ...baseDeps, ownerCodexRotation: () => ({ ...rotation, candidates: creditCandidates }) as unknown as ReturnType<typeof import('../oauth/codex-account-store.js').inspectCodexRotation>,
           ownerCodexRotationConfig: { ...baseDeps.ownerCodexRotationConfig, creditsAllowed: true, creditReserve: 2_000 } });
-      expect(creditLaunch && 'parentHost' in creditLaunch ? creditLaunch.parentHost?.host : undefined).toBe('node-b');
+      expect(creditLaunch && 'parentHost' in creditLaunch ? creditLaunch.parentHost?.host : undefined).toBe('msb1');
       expect(JSON.parse(calls.find((call) => call.stdin !== undefined)!.stdin!).map((entry: { account: string }) => entry.account)).toEqual(['team']);
       expect(calls.some((call) => call.script.includes('nohup'))).toBe(true);
 
@@ -1849,10 +1849,10 @@ describe('HOST-TOOL-SELF-PROVISION — provider-ready parent admission', () => {
       await expect(defaultTaskLauncher(['harness', 'say', 'g'], undefined, context, deps)).rejects.toThrow('parent-host-provision-pending');
       expect(calls.filter((script) => script.includes('nohup'))).toHaveLength(0);
       expect(notices.filter((line) => line.includes('provision 요청'))).toHaveLength(1);
-      expect(provisionEvents).toEqual([{ host: 'node-b', runId: context.runId, provider: 'grok', reason: 'grok-cli-missing' }]);
+      expect(provisionEvents).toEqual([{ host: 'msb1', runId: context.runId, provider: 'grok', reason: 'grok-cli-missing' }]);
       installed = true;
       const launched = await defaultTaskLauncher(['harness', 'say', 'g'], undefined, context, deps);
-      expect(launched).toMatchObject({ parentHost: { host: 'node-b', pid: 4242 } });
+      expect(launched).toMatchObject({ parentHost: { host: 'msb1', pid: 4242 } });
     } finally { logSpy.mockRestore(); }
   });
 
@@ -1914,7 +1914,7 @@ describe('TA-LAND-REMOTE-PARENT — a ta-land run may use a remote parent', () =
       expect(launch).toContain('--no-auto-merge');
       expect(launch).not.toContain('--merge-by-host');
       expect(counter.n).toBe(0);
-      expect(receipt).toMatchObject({ runId, parentHost: { host: 'node-b', pid: 4242 } });
+      expect(receipt).toMatchObject({ runId, parentHost: { host: 'msb1', pid: 4242 } });
       expect(logged).toEqual([]);
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain('자격:');
@@ -1926,7 +1926,7 @@ describe('TA-LAND-REMOTE-PARENT — a ta-land run may use a remote parent', () =
     const context = { runId, launchId: 'tl-z', env: { ELANOUS_RUN_ID: runId } };
     const receipt = await launchWithTestMirror(['harness', 'say', '--substrate', 'pod', '--merge-by-host', 'g'], undefined, context,
       { parentHost: TARGET, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: () => { throw new Error('로컬 발사가 불리면 안 된다'); } });
-    expect(receipt).toMatchObject({ runId, parentHost: { host: 'node-b', pid: 4343 } });
+    expect(receipt).toMatchObject({ runId, parentHost: { host: 'msb1', pid: 4343 } });
     expect(ssh.calls.some((call) => call.includes('nohup'))).toBe(true);
   });
 });

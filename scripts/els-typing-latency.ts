@@ -128,10 +128,11 @@ export function withTarget<T>(credential: string, connect: () => T): T {
  * the frame that first shows it. `serverCpuMicros` (optional) reads the server process's total CPU in µs.
  */
 export async function measureTyping(socketPath: string, pane: string, credential: string,
-  options: { keys?: number; intervalMs?: number; waitMs?: number; serverCpuMicros?: () => Promise<number> } = {}): Promise<TypingResult> {
+  options: { keys?: number; intervalMs?: number; waitMs?: number; serverCpuMicros?: () => Promise<number>; injectInputDelayMs?: number } = {}): Promise<TypingResult> {
   const keys = options.keys ?? 50;
   const intervalMs = options.intervalMs ?? 120;
   const waitMs = options.waitMs ?? 10_000;
+  const injectInputDelayMs = options.injectInputDelayMs ?? 0;
   const text = Array.from({ length: keys }, (_, i) => KEYSET[i % KEYSET.length]).join('');
   const dueAt: number[] = [];
   const sentAt: number[] = [];
@@ -174,6 +175,7 @@ export async function measureTyping(socketPath: string, pane: string, credential
       dueAt.push(due);
       const lag = due - performance.now();
       if (lag > 0) await sleep(lag);
+      if (injectInputDelayMs > 0) await sleep(injectInputDelayMs);
       sentAt.push(performance.now());
       attached.input(text[i]!);
     }
@@ -244,6 +246,32 @@ export interface FixtureOptions {
    * server thread did. A budget run against it must go RED.
    */
   readonly blockMs?: number; readonly blockEveryMs?: number;
+  /**
+   * Isolated CPU-only negative control (ELS-BUDGET-GATE-NEGATIVE-CONTROLS-FU, fixture only): burns CPU on a dedicated
+   * background worker thread inside the server child process without stalling the main event loop.
+   */
+  readonly cpuBurnWorker?: boolean;
+}
+
+/**
+ * Evaluate the canonical ELS lightweight typing budget (대표 11-22 · #39545):
+ * round-trip p50 < 10 ms, p99 < 30 ms, max < 100 ms, backlog < 100 ms, missing == 0,
+ * server CPU avg < 5 %, and (when pollers run) >= 4 ok ls/s with >= 80 % success rate.
+ */
+export function evaluateTypingBudgetViolations(result: TypingResult, ls?: PollerStats): string[] {
+  const violations: string[] = [];
+  if (ls) {
+    if (!(ls.okPerSec >= 4)) violations.push(`load: ${ls.okPerSec} successful ls/s in the window (need >= 4)`);
+    if (!(ls.ok >= ls.attempts * 0.8)) violations.push(`load: ${ls.ok}/${ls.attempts} completed ls succeeded in the window (need >= 80 %)`);
+  }
+  if (result.keys !== 50) violations.push(`keys ${result.keys} != 50`);
+  if (result.missing !== 0) violations.push(`missing ${result.missing} != 0`);
+  if (!(result.p50 < 10)) violations.push(`p50 ${result.p50} ms >= 10 ms`);
+  if (!(result.p99 < 30)) violations.push(`p99 ${result.p99} ms >= 30 ms`);
+  if (!(result.max < 100)) violations.push(`max ${result.max} ms >= 100 ms`);
+  if (!(result.backlogMsAfterLast < 100)) violations.push(`backlog ${result.backlogMsAfterLast} ms >= 100 ms`);
+  if (result.serverCpuPct === null || !(result.serverCpuPct < 5)) violations.push(`server CPU ${result.serverCpuPct} % >= 5 %`);
+  return violations;
 }
 
 /**
@@ -260,8 +288,17 @@ async function serveFixture(root: string, options: FixtureOptions): Promise<numb
     setInterval(() => { const end = performance.now() + blockMs; while (performance.now() < end) { /* injected main-thread stall */ } },
       options.blockEveryMs ?? 300).unref();
   }
+  let cpuWorker: Worker | undefined;
+  let cpuWorkerUrl: string | undefined;
+  if (options.cpuBurnWorker) {
+    cpuWorkerUrl = URL.createObjectURL(new Blob(
+      ['let x = 0; while (true) { x = (x + 1) | 0; }'],
+      { type: 'application/javascript' },
+    ));
+    cpuWorker = new Worker(cpuWorkerUrl);
+  }
   const started = await startElsServer({ stateRoot: root, stall: false });
-  if ('exitCode' in started) { console.error(started.message); return 1; }
+  if ('exitCode' in started) { cpuWorker?.terminate(); if (cpuWorkerUrl) URL.revokeObjectURL(cpuWorkerUrl); console.error(started.message); return 1; }
   const socketPath = elsSocketPath(root);
   const panes: string[] = [];
   const openPane = async (cwd: string, command: string[]): Promise<string> => {
@@ -276,6 +313,8 @@ async function serveFixture(root: string, options: FixtureOptions): Promise<numb
   const stop = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
+    cpuWorker?.terminate();
+    if (cpuWorkerUrl) URL.revokeObjectURL(cpuWorkerUrl);
     for (const id of panes) await requestEls(socketPath, { op: 'close', pane: id, confirmed: true }).catch(() => undefined);
     await started.close();
     await reapElsProcesses();   // close() detaches holders (they outlive a server by design): this fixture's own ones die here
@@ -318,6 +357,7 @@ export interface IsolatedEls {
 export async function spawnIsolatedEls(options: FixtureOptions = {}): Promise<IsolatedEls> {
   const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-lat-'));
   const args = [process.execPath, import.meta.path, '--serve-fixture', root, ...(options.load ? ['--load'] : []),
+    ...(options.cpuBurnWorker ? ['--cpu-burn-worker'] : []),
     '--rows', String(options.rows ?? 100_000), '--seats', String(options.seats ?? SEATS.length),
     '--block-ms', String(options.blockMs ?? 0), '--block-every-ms', String(options.blockEveryMs ?? 300)];
   // The child gets its state root by env and none of this process's els credentials; this process's env is not touched.
@@ -433,8 +473,9 @@ async function main(argv: readonly string[]): Promise<number> {
   const flag = (name: string): string | undefined => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const num = (name: string, fallback: number): number => { const v = flag(name); return v === undefined ? fallback : Number(v); };
   const load = argv.includes('--load');
+  const cpuBurnWorker = argv.includes('--cpu-burn-worker');
   const block = { blockMs: num('--block-ms', 0), blockEveryMs: num('--block-every-ms', 300) };
-  if (argv.includes('--serve-fixture')) return serveFixture(argv[argv.indexOf('--serve-fixture') + 1]!, { load, rows: num('--rows', 100_000), seats: num('--seats', SEATS.length), ...block });
+  if (argv.includes('--serve-fixture')) return serveFixture(argv[argv.indexOf('--serve-fixture') + 1]!, { load, cpuBurnWorker, rows: num('--rows', 100_000), seats: num('--seats', SEATS.length), ...block });
   const keys = num('--keys', 50);
   const intervalMs = num('--interval', 120);
   const socket = flag('--socket');

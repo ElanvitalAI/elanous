@@ -7,7 +7,7 @@
 // 3 baseline scenarios:
 //   - clean machine (no OAuth · no env)         → backend='none'
 //   - codex OAuth present                        → backend='codex'
-//   - GEMINI_API_KEY env (no OAuth · no openai)  → backend='gemini'
+//   - GEMINI_API_KEY env alone                   → backend='none' (HAND-GEMINI-RETIRE)
 //
 // Plus shape invariants: env / token values are NEVER echoed (g.1 jsdoc
 // policy preserved end-to-end · only `detected: boolean` per path).
@@ -31,11 +31,10 @@ describe('chat-backend-detection — body shape', () => {
     });
     expect(body.detection.backend).toBe('none');
     expect(body.detection.source).toBe('');
-    expect(body.entries).toHaveLength(3);
+    expect(body.entries).toHaveLength(2);
     expect(body.entries.map((e) => e.provider)).toEqual([
       'codex',
       'claude-code',
-      'gemini',
     ]);
     // every path detected=false on a clean machine
     for (const e of body.entries) {
@@ -57,16 +56,13 @@ describe('chat-backend-detection — body shape', () => {
     expect(oauth.detected).toBe(true);
   });
 
-  test('GEMINI_API_KEY env (no OAuth · no openai) → backend=gemini', () => {
+  test('GEMINI_API_KEY env alone → backend=none (HAND-GEMINI-RETIRE)', () => {
     const body = callBody({
       envSource: { GEMINI_API_KEY: 'AI...' },
       tokenLookup: () => null,
     });
-    expect(body.detection.backend).toBe('gemini');
-    expect(body.detection.source).toBe('GEMINI_API_KEY env');
-    const gemini = body.entries.find((e) => e.provider === 'gemini')!;
-    const apiKey = gemini.paths.find((p) => p.tag === 'GEMINI_API_KEY')!;
-    expect(apiKey.detected).toBe(true);
+    expect(body.detection.backend).toBe('none');
+    expect(body.entries.some((e) => (e.provider as string) === 'gemini')).toBe(false);
   });
 
   test('OPENAI_API_KEY env wins over ANTHROPIC + GEMINI (priority 2)', () => {
@@ -80,14 +76,12 @@ describe('chat-backend-detection — body shape', () => {
     });
     expect(body.detection.backend).toBe('codex');
     expect(body.detection.source).toBe('OPENAI_API_KEY env');
-    // All three should still be marked detected (the card renders ✓
+    // Both should still be marked detected (the card renders ✓
     // for every credential path, not only the wired one).
     const codex = body.entries.find((e) => e.provider === 'codex')!;
     expect(codex.paths.find((p) => p.tag === 'OPENAI_API_KEY')!.detected).toBe(true);
     const claude = body.entries.find((e) => e.provider === 'claude-code')!;
     expect(claude.paths.find((p) => p.tag === 'ANTHROPIC_API_KEY')!.detected).toBe(true);
-    const gemini = body.entries.find((e) => e.provider === 'gemini')!;
-    expect(gemini.paths.find((p) => p.tag === 'GEMINI_API_KEY')!.detected).toBe(true);
   });
 
   test('shape invariant — paths carry only {tag, hint, detected} (no env values)', () => {
@@ -121,7 +115,7 @@ describe('chat-backend-detection — handler', () => {
     const json = await res.json() as { detection: { backend: string }; entries: unknown[] };
     expect(json.detection.backend).toBe('none');
     expect(Array.isArray(json.entries)).toBe(true);
-    expect(json.entries).toHaveLength(3);
+    expect(json.entries).toHaveLength(2);
   });
 
   test('no DI deps → still produces a body (production default path)', async () => {
@@ -130,7 +124,7 @@ describe('chat-backend-detection — handler', () => {
     const res = handleChatBackendDetection();
     expect(res.status).toBe(200);
     const json = await res.json() as { detection: { backend: string }; entries: unknown[] };
-    expect(['none', 'codex', 'claude-code', 'gemini']).toContain(json.detection.backend);
-    expect(json.entries).toHaveLength(3);
+    expect(['none', 'codex', 'claude-code']).toContain(json.detection.backend);
+    expect(json.entries).toHaveLength(2);
   });
 });

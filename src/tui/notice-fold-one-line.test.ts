@@ -16,7 +16,7 @@ import { seatMailBundleText } from './seat-mail-digest.js';
 
 const ANSWER = 'REVIEW-2 handoff is done but the tab is not closed yet.';
 const FIRST = [
-  'Mail 1: please re-run the focused tests on node-b.',
+  'Mail 1: please re-run the focused tests on msb1.',
   'Mail 2: the review for PR #39912 is ready.',
   'Mail 3: the release branch needs a rebase on main before the cut and the pregate receipt must be posted with the head sha too.',
   'Mail 4: close the idle JUD tabs.',
@@ -42,7 +42,7 @@ const noticeTurn = (lastSize: number) => {
 const probe = noticeTurn(3000);
 const { text: DIGEST, content: NOTICE_CONTENT } = noticeTurn(3000 + 13_544 - probe.text.length);
 const LINES = [
-  '📩 #140981 JUD-1 · Mail 1: please re-run the focused tests on node-b.',
+  '📩 #140981 JUD-1 · Mail 1: please re-run the focused tests on msb1.',
   '📩 #140982 JUD-2 · Mail 2: the review for PR #39912 is ready.',
   '📩 #140983 JUD-3 · Mail 3: the release branch needs a rebase on main before the cut and the pregate…',
   '📩 #140984 JUD-4 · Mail 4: close the idle JUD tabs.',

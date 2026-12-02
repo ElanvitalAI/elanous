@@ -43,11 +43,13 @@ const leafImportsOf = (rel: string): { readonly names: readonly string[]; readon
  *  🔑 「공허하게 통과하는 것을 막는다」고 적은 검사가 «공허하게 통과할 수 있었다».
  *  ⇒ 이제 파일마다 «기대 상수»를 적고, 그 이름이 ⓐ잎에서 import 되고 ⓑ import 줄 «밖»에서 쓰이는지 문다. */
 const CONSUMERS: ReadonlyArray<{ readonly file: string; readonly uses: readonly string[] }> = [
-  { file: 'src/nexus/api/http-server.ts', uses: ['MANIFEST_PATH', 'IPA_PATH_PREFIX'] },
+  { file: 'src/nexus/api/http-server.ts', uses: ['MANIFEST_PATH', 'IPA_PATH_PREFIX', 'SPACE_GOALS_PATH'] },
+  { file: 'apps/pwa/src/components/agents/agents-api.ts', uses: ['ELS_AGENTS_ANSWER_PATH', 'ELS_AGENTS_PATH', 'ELS_AGENTS_STOP_PATH'] },
   { file: 'apps/pwa/src/lib/devices-api.ts', uses: ['DEVICES_PATH', 'TEMPLATE_CAPABILITY_PREVIEW_PATH'] },
   { file: 'apps/pwa/src/lib/idle-nudge-api.ts', uses: ['IDLE_NUDGE_PATH'] },
   { file: 'apps/pwa/src/lib/morning-showroom-api.ts', uses: ['MORNING_SHOWROOM_PATH'] },
   { file: 'apps/pwa/src/lib/fluent-chain-api.ts', uses: ['NEXT_FLUENT_DISPATCH_PATH'] },
+  { file: 'apps/pwa/src/lib/space-goal.ts', uses: ['SPACE_GOALS_PATH'] },
 ];
 
 /** 옛 이름을 계속 내보내는 «데몬 쪽» 모듈 — 기존 참조를 안 깨려고 re-export 로 남겼다.
@@ -61,6 +63,8 @@ const DECLARERS: ReadonlyArray<{ readonly file: string; readonly reexports: read
   { file: 'src/nexus/api/idle-nudge.ts', reexports: ['IDLE_NUDGE_PATH'] },
   { file: 'src/nexus/api/morning-showroom.ts', reexports: ['MORNING_SHOWROOM_PATH'] },
   { file: 'src/nexus/api/next-fluent.ts', reexports: ['NEXT_FLUENT_DISPATCH_PATH'] },
+  { file: 'src/nexus/api/els-agents-route.ts', reexports: ['ELS_AGENTS_ANSWER_PATH', 'ELS_AGENTS_PATH', 'ELS_AGENTS_STOP_PATH'] },
+  { file: 'src/nexus/api/space-goals.ts', reexports: ['SPACE_GOALS_PATH'] },
 ];
 
 describe('shared REST route paths live in one home', () => {

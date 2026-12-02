@@ -4,6 +4,7 @@ import { parse as parseYaml } from 'yaml';
 import { loadPluginManifestFromDir, type PluginManifest } from '../plugins/core/manifest.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { lowerGraphV2 } from '../graph-v2/lower.js';
+import type { GraphManifestForbidDeclaration } from '../graph-v2/policy-manifest.js';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { getUserConfig } from '../user-config.js';
@@ -17,10 +18,19 @@ import {
 export interface GraphManifestDeclaration {
   graphId: string;
   purpose: string;
-  allow: { recipes: string[]; skills: string[]; domainPacks: string[]; capabilities?: string[]; maxSideEffects?: 'none' | 'write' | 'spawn' };
+  allow: {
+    recipes: string[];
+    skills: string[];
+    domainPacks: string[];
+    capabilities?: string[];
+    mcp?: string[];
+    maxSideEffects?: 'none' | 'write' | 'spawn';
+  };
+  forbid?: GraphManifestForbidDeclaration;
   policy?: Record<string, unknown>;
   hitl: string[];
   observe?: { categories: string[] };
+  disclaimers?: string[];
   /** Reviewed capability vocabulary pinned to one edition; gates `requires` when declared. */
   capabilityVocabulary?: { entries: readonly GraphCapabilityVocabularyEntry[]; digest: string };
   [key: string]: unknown;
@@ -97,10 +107,41 @@ function validateEdgeVocabulary(rawGraph: unknown, graphId: string): void {
   }
 }
 
+function skillPatternMatches(pattern: string, skill: string): boolean {
+  if (pattern === skill || pattern === '*') return true;
+  if (pattern.endsWith('/*')) {
+    const prefix = pattern.slice(0, -1);
+    return skill.startsWith(prefix);
+  }
+  return false;
+}
+
+/** Enforce manifest allow/forbid skill boundaries (deny overrides allow). */
+export function assertGraphManifestSkillAllowed(manifest: GraphManifestDeclaration, skill: string): void {
+  const forbiddenSkills = manifest.forbid?.skills ?? [];
+  if (forbiddenSkills.some(pattern => skillPatternMatches(pattern, skill))) {
+    throw new Error(`graph.manifest-denied: skill ${skill} is forbidden`);
+  }
+  if (manifest.allow.skills.length > 0 && !manifest.allow.skills.some(pattern => skillPatternMatches(pattern, skill))) {
+    throw new Error(`graph.manifest-denied: skill ${skill}`);
+  }
+}
+
 /** Use the same check for initial nodes and nodes appended while a run is active. */
 export function assertGraphManifestRecipeAllowed(manifest: GraphManifestDeclaration, recipe: string,
   recipeIds: ReadonlySet<string> = new Set(), requires?: string,
   node?: Pick<GraphTemplateSpec['nodes'][number], 'nodeId' | 'kind'>): void {
+  const forbiddenCapabilities = manifest.forbid?.capabilities ?? [];
+  const forbiddenRecipes = manifest.forbid?.recipes ?? [];
+  if (requires && (forbiddenCapabilities.includes(requires) || forbiddenCapabilities.includes(requires.split('.')[0]!))) {
+    throw new Error(`graph.manifest-denied: capability ${requires} is forbidden`);
+  }
+  if (recipe.startsWith('cap:') && forbiddenCapabilities.includes(recipe.slice(4))) {
+    throw new Error(`graph.manifest-denied: capability ${recipe.slice(4)} is forbidden`);
+  }
+  if (forbiddenRecipes.includes(recipe) || (recipe.startsWith('cmd:') && forbiddenRecipes.includes(recipe.slice(4)))) {
+    throw new Error(`graph.manifest-denied: recipe ${recipe} is forbidden`);
+  }
   if (requires && manifest.capabilityVocabulary) {
     // GRAPH-VOCAB-DYNAMIC: a pinned, reviewed vocabulary replaces the plain name list
     // for contract nodes — the exact contract id must be approved in the pinned edition.
@@ -131,6 +172,14 @@ export function assertGraphManifestTemplate(manifest: GraphManifestDeclaration, 
   const hitlNodes = template.nodes.filter(node => node.kind === 'hitl').map(node => node.nodeId);
   if (hitlNodes.length !== manifest.hitl.length || hitlNodes.some(node => !manifest.hitl.includes(node))) {
     throw new Error(`graphManifests.${manifest.graphId}.hitl differs from executable graph hitl nodes`);
+  }
+  for (const node of template.nodes) {
+    const inputObj = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
+      ? (node.input as Record<string, unknown>)
+      : undefined;
+    if (typeof inputObj?.skill === 'string' && inputObj.skill.trim().length > 0) {
+      assertGraphManifestSkillAllowed(manifest, inputObj.skill);
+    }
   }
 }
 
@@ -231,7 +280,9 @@ export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
       throw new Error('extensions["ai.elanous"].capabilityVocabulary.digest must be a sha256 hex digest');
     return loadPinnedCapabilityVocabulary(root, declaration.digest);
   })();
-  const declarations = record(extension.graphManifests, 'extensions["ai.elanous"].graphManifests');
+  const declarations = extension.graphManifests === undefined || extension.graphManifests === null
+    ? {}
+    : record(extension.graphManifests, 'extensions["ai.elanous"].graphManifests');
   const assets = plugin.contributes.graphs ?? [];
   if (assets.length === 0) throw new Error(`graph plugin declares no graphs: ${manifestPath}`);
   const graphs: LoadedGraphPlugin['graphs'] = Object.create(null) as LoadedGraphPlugin['graphs'];
@@ -241,40 +292,98 @@ export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
     const rawGraph = parseYaml(source) as unknown;
     const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
       && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';
-    const executable = v2 ? lowerGraphV2(source, { label: file }) : parseGraphTemplateYaml(source, file);
+    const v2Lowered = v2 ? lowerGraphV2(source, { label: file }) : undefined;
+    const executable = v2Lowered ?? parseGraphTemplateYaml(source, file);
     if (!executable.template || executable.errors.length > 0) {
       throw new Error(`invalid graph ${file}: ${executable.errors.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
     }
     const template = executable.template;
     const id = template.graphId;
     if (graphs[id]) throw new Error(`duplicate graph_id '${id}' in ${manifestPath}`);
-    const declaration = record(declarations[id], `graphManifests.${id}`);
-    if (typeof declaration.purpose !== 'string' || !declaration.purpose.trim()) {
-      throw new Error(`graphManifests.${id}.purpose must be a nonempty string`);
+    const loweredManifest = v2Lowered?.manifest;
+    let graphManifest: GraphManifestDeclaration;
+    if (declarations[id] === undefined && loweredManifest) {
+      const effectiveCapabilities = loweredManifest.allow.capabilities
+        ? (capabilities.length > 0
+            ? loweredManifest.allow.capabilities.filter(cap => capabilities.includes(cap))
+            : loweredManifest.allow.capabilities)
+        : capabilities;
+      const policy = validatePolicy(loweredManifest.policy, id);
+      graphManifest = {
+        graphId: id,
+        purpose: loweredManifest.purpose,
+        allow: {
+          recipes: loweredManifest.allow.recipes,
+          skills: loweredManifest.allow.skills,
+          domainPacks: loweredManifest.allow.domainPacks,
+          capabilities: effectiveCapabilities,
+          ...(loweredManifest.allow.mcp ? { mcp: loweredManifest.allow.mcp } : {}),
+          ...(loweredManifest.allow.maxSideEffects ? { maxSideEffects: loweredManifest.allow.maxSideEffects } : {}),
+        },
+        ...(loweredManifest.forbid ? { forbid: loweredManifest.forbid } : {}),
+        policy,
+        hitl: loweredManifest.hitl,
+        ...(loweredManifest.observe ? { observe: loweredManifest.observe } : {}),
+        ...(loweredManifest.disclaimers ? { disclaimers: loweredManifest.disclaimers } : {}),
+        ...(capabilityVocabulary ? { capabilityVocabulary } : {}),
+      };
+    } else {
+      const declaration = record(declarations[id], `graphManifests.${id}`);
+      if (typeof declaration.purpose !== 'string' || !declaration.purpose.trim()) {
+        throw new Error(`graphManifests.${id}.purpose must be a nonempty string`);
+      }
+      const allow = record(declaration.allow, `graphManifests.${id}.allow`);
+      const recipes = stringList(allow.recipes, `graphManifests.${id}.allow.recipes`);
+      const skills = stringList(allow.skills ?? [], `graphManifests.${id}.allow.skills`);
+      const domainPacks = stringList(allow.domainPacks ?? [], `graphManifests.${id}.allow.domainPacks`);
+      const maxSideEffects = allow.maxSideEffects;
+      if (maxSideEffects !== undefined && !['none', 'write', 'spawn'].includes(String(maxSideEffects))) {
+        throw new Error(`graphManifests.${id}.allow.maxSideEffects is unsupported`);
+      }
+      const hitl = stringList(declaration.hitl, `graphManifests.${id}.hitl`);
+      const mergedRawPolicy = loweredManifest
+        ? { ...loweredManifest.policy, ...(declaration.policy ? record(declaration.policy, `graphManifests.${id}.policy`) : {}) }
+        : declaration.policy;
+      const policy = validatePolicy(mergedRawPolicy, id);
+      const observe = declaration.observe === undefined ? undefined : record(declaration.observe, `graphManifests.${id}.observe`);
+      const categories = observe === undefined ? undefined : stringList(observe.categories, `graphManifests.${id}.observe.categories`);
+      const declForbid = declaration.forbid === undefined ? undefined : record(declaration.forbid, `graphManifests.${id}.forbid`);
+      const forbidRecipes = [...new Set([
+        ...(declForbid?.recipes ? stringList(declForbid.recipes, `graphManifests.${id}.forbid.recipes`) : []),
+        ...(loweredManifest?.forbid?.recipes ?? []),
+      ])];
+      const forbidSkills = [...new Set([
+        ...(declForbid?.skills ? stringList(declForbid.skills, `graphManifests.${id}.forbid.skills`) : []),
+        ...(loweredManifest?.forbid?.skills ?? []),
+      ])];
+      const forbidCapabilities = [...new Set([
+        ...(declForbid?.capabilities ? stringList(declForbid.capabilities, `graphManifests.${id}.forbid.capabilities`) : []),
+        ...(loweredManifest?.forbid?.capabilities ?? []),
+      ])];
+      const mergedForbid: GraphManifestForbidDeclaration | undefined =
+        forbidRecipes.length > 0 || forbidSkills.length > 0 || forbidCapabilities.length > 0
+          ? {
+              ...(forbidRecipes.length > 0 ? { recipes: forbidRecipes } : {}),
+              ...(forbidSkills.length > 0 ? { skills: forbidSkills } : {}),
+              ...(forbidCapabilities.length > 0 ? { capabilities: forbidCapabilities } : {}),
+            }
+          : undefined;
+      graphManifest = {
+        ...declaration,
+        graphId: id,
+        purpose: declaration.purpose,
+        allow: { recipes, skills, domainPacks, capabilities, ...(maxSideEffects ? { maxSideEffects: maxSideEffects as 'none' | 'write' | 'spawn' } : {}) },
+        ...(mergedForbid ? { forbid: mergedForbid } : {}),
+        policy,
+        hitl,
+        ...(categories ? { observe: { categories } } : {}),
+        ...(capabilityVocabulary ? { capabilityVocabulary } : {}),
+      };
     }
-    const allow = record(declaration.allow, `graphManifests.${id}.allow`);
-    const recipes = stringList(allow.recipes, `graphManifests.${id}.allow.recipes`);
-    const skills = stringList(allow.skills ?? [], `graphManifests.${id}.allow.skills`);
-    const domainPacks = stringList(allow.domainPacks ?? [], `graphManifests.${id}.allow.domainPacks`);
-    const maxSideEffects = allow.maxSideEffects;
-    if (maxSideEffects !== undefined && !['none', 'write', 'spawn'].includes(String(maxSideEffects))) {
-      throw new Error(`graphManifests.${id}.allow.maxSideEffects is unsupported`);
-    }
-    const hitl = stringList(declaration.hitl, `graphManifests.${id}.hitl`);
-    const policy = validatePolicy(declaration.policy, id);
-    const observe = declaration.observe === undefined ? undefined : record(declaration.observe, `graphManifests.${id}.observe`);
-    const categories = observe === undefined ? undefined : stringList(observe.categories, `graphManifests.${id}.observe.categories`);
-    const graphManifest: GraphManifestDeclaration = {
-      ...declaration,
-      graphId: id,
-      purpose: declaration.purpose,
-      allow: { recipes, skills, domainPacks, capabilities, ...(maxSideEffects ? { maxSideEffects: maxSideEffects as 'none' | 'write' | 'spawn' } : {}) },
-      policy,
-      hitl,
-      ...(categories ? { observe: { categories } } : {}),
-      ...(capabilityVocabulary ? { capabilityVocabulary } : {}),
-    };
     if (!v2) validateEdgeVocabulary(rawGraph, id);
+    const policy = graphManifest.policy ?? {};
+    const hitl = graphManifest.hitl;
+    const recipes = graphManifest.allow.recipes;
     const policyRefs = new Set<string>();
     collectPolicyReferences(rawGraph, policyRefs);
     for (const reference of policyRefs) {
@@ -285,6 +394,7 @@ export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
       hitlNodes.length !== hitl.length || hitlNodes.some(node => !hitl.includes(node))) {
       throw new Error(`graphManifests.${id}.hitl differs from graph hitl nodes`);
     }
+    assertGraphManifestTemplate(graphManifest, template);
     const recipeIds = recipes.includes('cmd:*@./recipes.yaml') ? graphRecipeIds(root, file) : new Set<string>();
     for (const node of template.nodes) assertGraphManifestRecipeAllowed(graphManifest, node.recipe, recipeIds, node.requires, node);
     graphs[id] = { file, template, manifest: graphManifest };
@@ -312,7 +422,7 @@ export function loadGraphManifestForFile(graphPath: string, graphId: string): Gr
       if (extensionValue === undefined || extensionValue === null) return undefined;
       const extension = record(extensionValue, 'extensions["ai.elanous"]');
       const declarations = extension.graphManifests;
-      if (declarations === undefined || declarations === null) return undefined;
+      if (declarations === undefined || declarations === null) break;
       const loaded = loadGraphPluginFromDir(root);
       const declared = Object.values(loaded.graphs).find(graph => graph.file === file);
       if (!declared) throw new Error(`graph.manifest-denied: undeclared graph asset ${file}`);
@@ -322,6 +432,20 @@ export function loadGraphManifestForFile(graphPath: string, graphId: string): Gr
     const parent = dirname(root);
     if (parent === root) break;
     root = parent;
+  }
+  const source = readFileSync(file, 'utf8');
+  const rawGraph = parseYaml(source) as unknown;
+  const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
+    && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';
+  if (v2) {
+    const lowered = lowerGraphV2(source, { label: file });
+    if (lowered.errors.length > 0 || !lowered.template) {
+      throw new Error(`invalid graph ${file}: ${lowered.errors.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
+    }
+    if (lowered.manifest) {
+      if (lowered.template.graphId !== graphId) throw new Error(`graph.manifest-denied: graph_id ${graphId}`);
+      return lowered.manifest;
+    }
   }
   return undefined;
 }

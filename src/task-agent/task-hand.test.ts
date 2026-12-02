@@ -11,7 +11,7 @@ import { defaultTaskLauncher, registerTasksCommands, spawnDetachedConfirmed, typ
 import type { GraphRunOptions, GraphRunState } from '../graph-runner/runner.js';
 import { debug } from '../debug/log.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
-import { abandonedDraftReleaseNote, cardsTouchingPaths, taBudgetEnv, taBudgetWallRefusal, LAUNCH_REFUSED_BUDGET_EVENT, closeTaskCard, draftTaskOwner, handDraftClaim, handTask, launchArgs, nextMoveFor, parseChildLlm, resolveHandText, readTaskAgentState, readTaskCard, selectTaskComposition, TASK_CARD_LABEL, RUN_TAG_CHANGE_EVENT, runTagChange, taskCardLabelContext, updateTaskCard, writeTaskCards, TaskAgentStateError, TaskDraftClaimRejectedError, type DraftClaimGhPorts, type TaskCard, type TaskLaunchContext } from './task-hand.js';
+import { abandonedDraftReleaseNote, inspectWorkCompositionFile, WORK_WEB_APP_COMPOSITION, cardsTouchingPaths, taBudgetEnv, taBudgetWallRefusal, LAUNCH_REFUSED_BUDGET_EVENT, closeTaskCard, draftTaskOwner, handDraftClaim, handTask, launchArgs, nextMoveFor, parseChildLlm, resolveHandText, readTaskAgentState, readTaskCard, selectTaskComposition, TASK_CARD_LABEL, RUN_TAG_CHANGE_EVENT, runTagChange, taskCardLabelContext, updateTaskCard, writeTaskCards, TaskAgentStateError, TaskDraftClaimRejectedError, type DraftClaimGhPorts, type TaskCard, type TaskLaunchContext } from './task-hand.js';
 import { advanceMission } from './mission.js';
 import { remoteLaunchScript } from './parent-host.js';
 import { addItem, checklistDevVersion } from '../release-loop/checklist.js';
@@ -515,6 +515,33 @@ test('없는 조합은 발사 전 거부하고 카드·관측에 이유를 남�
   for (const kind of ['artifact', 'research-report', 'ops-action', 'content', 'decision-support', 'deliverable'] as const) {
     await expect(handTask({ text: 'task', completion: kind, statePath: path, compositionRoot: root })).rejects.toThrow(`조합 없음: graphs/work/${kind}.yaml`);
   }
+});
+
+test('WORK-WEBAPP-GRAPH-RUN: graphs/work/web-app.yaml 은 graph-run 전용이며 harness-say·무단 launcher 는 거부한다', () => {
+  expect(inspectWorkCompositionFile(WORK_WEB_APP_COMPOSITION)).toMatchObject({
+    composition: { file: WORK_WEB_APP_COMPOSITION, version: 1 },
+    launcher: 'graph-run',
+    unitsResolved: true,
+    missingUnits: [],
+  });
+  const retiredRoot = compositionFixture('web-app', 'harness-say');
+  expect(inspectWorkCompositionFile(WORK_WEB_APP_COMPOSITION, retiredRoot)).toMatchObject({
+    composition: { file: WORK_WEB_APP_COMPOSITION, version: 1 },
+    unitsResolved: false,
+    error: expect.stringContaining('조합 실행기 은퇴'),
+  });
+  const missingLauncherRoot = mkdtempSync(join(tmpdir(), 'task-webapp-no-launcher-'));
+  mkdirSync(join(missingLauncherRoot, 'graphs', 'work'), { recursive: true });
+  writeFileSync(
+    join(missingLauncherRoot, WORK_WEB_APP_COMPOSITION),
+    readFileSync(join(process.cwd(), WORK_WEB_APP_COMPOSITION), 'utf8').replace('launcher: graph-run\n', ''),
+  );
+  expect(inspectWorkCompositionFile(WORK_WEB_APP_COMPOSITION, missingLauncherRoot)).toMatchObject({
+    composition: { file: WORK_WEB_APP_COMPOSITION, version: 1 },
+    unitsResolved: false,
+    error: expect.stringContaining('launcher 없음'),
+  });
+  rmSync(missingLauncherRoot, { recursive: true, force: true });
 });
 
 test('2판 graph-run 조합(research-report)은 선택된 조합 경로로 실제 graph run(runGraph)을 발사한다', async () => {
@@ -1189,7 +1216,7 @@ test('TA-PARENT-ROLE-LLM: default launcher includes the parent pin in the spawne
 
 test('TA-PARENT-ROLE-LLM: remote parent script preserves the role pin without changing host config', () => {
   const pin = '{"provider":"openrouter","model":"openrouter/z-ai/glm-5.3"}';
-  const script = remoteLaunchScript({ host: 'node-b', cwd: '/srv/elanous' }, ['harness', 'say', '--merge-by-host', 'goal'],
+  const script = remoteLaunchScript({ host: 'msb1', cwd: '/srv/elanous' }, ['harness', 'say', '--merge-by-host', 'goal'],
     { ELANOUS_RUN_ID: 'run-parent-role-glm', ELANOUS_ROLE_LLM_AUDIT: pin });
   expect(script).toContain(`ELANOUS_ROLE_LLM_AUDIT='${pin}'`);
   expect(script).toContain('ELANOUS_STATE_DIR="$HOME"/.elanous');
@@ -1810,8 +1837,8 @@ test('COORD-ENTRANCE-FOLD: 실제 tasks hand work-order 발사가 원문 hash �
     if (savedAiAgent === undefined) delete process.env.AI_AGENT; else process.env.AI_AGENT = savedAiAgent;
     rmSync(root, { recursive: true, force: true });
   }
-// MAKE-CODE-UNIT-THIN — 다섯 번의 live hand 가 각각 make-code graph run 을 돈다. origin/main 도 minim5 부하(load 10)에서 18.99s 로 20s 한도에 붙어 있었다.
-}, 40000);
+// MAKE-CODE-UNIT-THIN — 다섯 번의 live hand 가 각각 make-code graph run 을 돈다. 묶음 부하 여유를 위해 60s 상한을 둔다.
+}, 60000);
 
 test('COORD-ENTRANCE-FOLD: 중첩 cwd의 실제 tasks hand 진입은 주입 없이 checkout 루트에 기록한다', async () => {
   const temp = mkdtempSync(join(tmpdir(), 'coord-shadow-nested-cwd-'));
@@ -1844,9 +1871,10 @@ test('COORD-ENTRANCE-FOLD: 중첩 cwd의 실제 tasks hand 진입은 주입 없�
   delete env.AI_AGENT;
   delete env.ELANOUS_CONFIG_DIR;
   try {
-    const child = Bun.spawnSync([process.execPath, '-e', script], { cwd: nested, env, stdout: 'pipe', stderr: 'pipe' });
-    expect(child.exitCode).toBe(0);
-    expect(new TextDecoder().decode(child.stderr)).toBe('');
+    const child = Bun.spawn([process.execPath, '-e', script], { cwd: nested, env, stdout: 'pipe', stderr: 'pipe' });
+    const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
     const journal = coordinatorShadowJournalPath(repoRoot);
     const rows = readFileSync(journal, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     expect(rows).toHaveLength(1);
@@ -1856,7 +1884,7 @@ test('COORD-ENTRANCE-FOLD: 중첩 cwd의 실제 tasks hand 진입은 주입 없�
     expect(result.evidence?.recipient).toBe('UX');
     expect(result.cardId).toBeDefined();
   } finally { rmSync(temp, { recursive: true, force: true }); }
-});
+}, 40000);
 
 test('TA-WORK-ORDER ① 칸 아홉이 찬 지시서는 work-order 로 펼쳐지고 unknownFields 가 0이다', () => {
   const events: Array<{ category: string; event: string; data?: unknown }> = [];

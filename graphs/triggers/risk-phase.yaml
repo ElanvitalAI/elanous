@@ -1,0 +1,37 @@
+# 위험 국면 프로토콜 (risk-phase) — RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «특정 속도 이하로 줄어들면 전체 현재 셋팅대로 드라이런 ·
+# 현재 상황 보고 요청을 통해 전체 취합 · 연방 전체 스냅샷 더 정교하게 · 진단을 한 번에 · 서브 조율자들에게 보고를 한 번에»). Owner =
+# loop:steward-mail (COS · A) · decision = OP · dry-run = GUARDIAN's room (GATE-DESK job risk-dryrun) · answers = the sub-coordinators.
+# The tick (LLM 0 · `eln risk tick`): no KPI-drop incident → nothing. Open phase → ① one snapshot (graphs/policies/risk-phase.yaml
+# snapshot.sources → {stateRoot}/risk-phase/<id>/snapshot.{json,md}) ② one report request fan-out (deadline report.deadline_min · never
+# re-asked in the same phase) ③ one dry-run job (skipped in the release window) ④ the diagnosis ⊕ one OP decision card once every
+# coordinator answered or the deadline passed (silent = 무응답) ⑤ close on recovery (close.recover_consecutive samples at target) or when the
+# incident resolves. A second drop while open merges (no second pass). Numbers = graphs/policies/risk-phase.yaml.
+graph_id: risk-phase
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: COS · 위험 국면 프로토콜 (스냅샷 · 일괄 보고 · 드라이런 · 진단 카드)
+  managed_by: trigger-registry
+  description: "10분마다 LLM 0: KPI 하락 사건이 열리면 위험 국면 1개 — 연방 스냅샷 1장 · 서브 조율자 일괄 보고 요청 1회(마감 10분 · 무응답 표기) · 현재 설정 observe-only 드라이런 1회(GATE-DESK · 발행 창 생략) · 묶는 병목 1·주인·손잡이·근거 → OP 결정 카드 · 목표 2회 연속 회복이면 자동 종료"
+  owner: OP
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/risk-phase/tick.json'
+  failure:
+    goal_deadline_min: 15
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:risk-phase-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

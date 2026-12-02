@@ -1,0 +1,185 @@
+# QUESTION-TO-POLICY-GATE (0.4.3 · P0 · accelerator · CROWN 11-28 «질문 안 생기는 구조»)
+# Before a hand, subagent, supervisor, or coordinator asks OP / CROWN a question or raises ✋,
+# evaluate this policy YAML first.
+#   - Rule hit  → suppress the mail (0건 발신) and convert to «정책 집행» (enforce_door · owner).
+#   - Rule miss → allow the question through AND emit a «정책 구멍» (policy-gap) event
+#                 so an upstream policy cell can be opened to close the gap.
+#
+# Five canonical shapes (#263051):
+#   auto_rule (3):           coordinator-cell-pool-release · closed-hand-wip-release · stale-broken-hand-retire
+#   delegated_authority (1): subcell-open-delegated
+#   human_only (1):          human-only-crown-card-direct
+
+version: 1
+schema: question-routing/1
+
+# Guarded recipients: questions / ✋ aimed here are checked before sending.
+targets: [OP, CROWN, CEO, HUMAN]  # the crown mark is not an address; CROWN is
+
+# Senders that bypass the gate (human / crown).
+pass_senders: [CROWN, CEO, HUMAN]
+
+# Rule owners meaning «the asker runs the door itself» (TC #264886 ① 주인=조회자 · ③ 주인=손): the receipt's
+# executor resolves to the asking seat.
+asker_owners: [ASKER, HAND]
+
+# Message kinds and intents treated as a question / ask when targeting `targets`.
+question_kinds: [question, decision, request, consult, hand-raise, hand_raise]
+question_intents: [request, decision]
+
+# Explicit ✋ hand-raise markers (counted for ✋/착지 KPI and always evaluated even on replies).
+hand_raise_markers:
+  - "✋"
+  - "NEED HUMAN"
+  - "need-human"
+  - "hand-raise:"
+
+# Body / ref markers that signal a question or ask even when kind/intent is omitted.
+question_markers:
+  - "?"
+  - "？"
+  - "질문"
+  - "할까요"
+  - "될까요"
+  - "어떻게"
+  - "해 주세요"
+  - "해주세요"
+  - "열어주세요"
+  - "풀어주세요"
+  - "올릴까요"
+  - "미룰까요"
+  - "승계"
+  - "은퇴"
+  - "should we"
+  - "can you"
+  - "please open"
+  - "please release"
+
+# «정책 구멍» (policy-gap) event emitted when a question to `targets` matches NO rule.
+policy_gap:
+  event_kind: policy-gap
+  ref_prefix: "policy-gap:"
+  ledger: question-policy-gaps.jsonl
+  upstream_queue: policy-gap-upstream
+
+# KPI ledger & audit config (all ledgers live under <state>/msg/).
+kpi:
+  ledger: question-policy-kpi.jsonl
+  events_ledger: question-policy-events.jsonl
+  window_hours: 24
+  enforcement_ref_prefix: "policy-enforce:"
+
+# Ordered rules (first match wins).
+# Each rule defines:
+#   id, category (auto_rule | delegated_authority | human_only), title,
+#   rule, enforce_door, owner, optional secondary_owner, optional bypass_targets,
+#   match:
+#     refs_any: structured refs that match immediately
+#     any_groups: list of groups; a group matches when ALL regexes in `all` match (case-insensitive)
+rules:
+  - id: coordinator-cell-pool-release
+    category: auto_rule
+    title: 조율자 칸 풀 공개
+    rule: "질문 «누가 어떤 칸?» → `eln work who <칸>` · `eln release checklist status --owner <자리>` 로 조회자가 직접 집행 · 주인=조회자."
+    enforce_door: "eln work who <칸> · eln release checklist status --owner <자리>"
+    # TC #264886 ① 주인=조회자 — ASKER resolves to the asking seat in the receipt (executor).
+    owner: ASKER
+    match:
+      refs_any:
+        - "policy-shape:coordinator-cell-pool-release"
+        - "cause:coordinator-owned-pool-empty"
+      any_groups:
+        - all:
+            - "(조율자|OP|TC).*(소유|묶|잡고|점유)"
+            - "(풀|POOL|READY\\s*0|공개|풀어|풀지|풀까)"
+        - all:
+            - "(노랑|yellow|code|코드)\\s*(칸|cell)"
+            - "(풀|POOL).*(공개|풀지|풀어|풀까|READY\\s*0)"
+        - all:
+            - "(coordinator|OP|TC)[ -]*(owned|held)"
+            - "(pool|READY\\s*0|release)"
+
+  - id: closed-hand-wip-release
+    category: auto_rule
+    title: 닫힌 손 WIP 반납·승계
+    rule: "WIP-1 원칙 — 주인에게 1회 통보 → 30분 무응답 보존 사본(가지 push/diff+SHA) 후 인수 · `eln work answer <칸> --release` 로 반환 · 주인=칸 owner."
+    enforce_door: "주인에게 1회 통보 → 30분 무응답 보존 사본(가지 push/diff+SHA) 후 인수 · eln work answer <칸> --release 로 반환"
+    # TC #264886 ② 주인=칸 owner (the cell's current owner executes the return) · DSP re-assigns after.
+    owner: CELL-OWNER
+    secondary_owner: DSP
+    match:
+      refs_any:
+        - "policy-shape:closed-hand-wip-release"
+        - "cause:closed-hand-wip"
+        - "cause:writer-handover"
+      any_groups:
+        - all:
+            - "(닫힌|죽은|종료된|stopped|closed|dead|dormant).*(손|hand|세션|탭)"
+            - "(WIP|반납|승계|배정|release|reassign|handover)"
+        - all:
+            - "(WIP\\s*반납|반납\\s*승계|칸\\s*승계)"
+        - all:
+            - "(원격\\s*손|remote\\s*hand).*(배정|승계|반납)"
+        - all:
+            - "(별칭|alias).*(owner|소유|정정|불일치)"
+
+  - id: stale-broken-hand-retire
+    category: auto_rule
+    title: 옛 빌드·고장 손 은퇴
+    rule: "빌드 설치 age·미사용 임계 → pool 은퇴 표시+칸 반환 · 정확 CLI 바인딩은 구현이 question-routing.yaml 규칙 표에 확정(빌드 age 원천: `eln self health` installed SHA·판 나이)."
+    enforce_door: "빌드 age 원천: eln self health installed SHA·판 나이 · 빌드 설치 age·미사용 임계 → pool 은퇴 표시+칸 반환"
+    owner: RUN-DOCTOR
+    secondary_owner: HAND-STEWARD
+    match:
+      refs_any:
+        - "policy-shape:stale-broken-hand-retire"
+        - "cause:stale-build-hand"
+        - "cause:pane-identity-mismatch"
+      any_groups:
+        - all:
+            - "(옛\\s*빌드|옛\\s*build|구\\s*빌드|stale\\s*build|old\\s*build|pane\\s*신원|신원\\s*불일치|읽기\\s*전용|read[- ]?only|고장\\s*손|갇힌\\s*손|갇힘)"
+            - "(은퇴|재기동|retire|restart|교체|정리|손)"
+        - all:
+            - "(pane\\s*identity|identity\\s*mismatch|read[- ]?only\\s*stuck)"
+            - "(retire|restart|hand|seat)"
+
+  - id: subcell-open-delegated
+    category: delegated_authority
+    title: 하위 칸 개설 (손 위임 권한)
+    rule: "선행·하위 칸이 없어 막힌 경우 OP에 개설을 묻지 않고 손 스스로 위임 권한(`eln release checklist add`)으로 하위 칸을 개설한다 (OP 경유 금지 · 주인=손)."
+    enforce_door: "eln release checklist add <id> <title>"
+    # TC #264886 ③ 주인=손 — HAND resolves to the asking seat in the receipt (executor).
+    owner: HAND
+    match:
+      refs_any:
+        - "policy-shape:subcell-open-delegated"
+        - "cause:missing-subcell"
+        - "cause:missing-prereq-cell"
+      any_groups:
+        - all:
+            - "(하위\\s*칸|선행\\s*칸|서브\\s*칸|자식\\s*칸|sub[- ]?cell|prereq(uisite)?\\s*cell|child\\s*cell)"
+            - "(개설|열어|추가|만들|없어서|막힘|open|create|add|missing|blocked)"
+        - all:
+            - "(칸|cell).*(개설|만들어|열어\\s*달|추가해\\s*달)"
+            - "(요청|부탁|할까요|될까요|주세요|please|can you|should)"
+
+  - id: human-only-crown-card-direct
+    category: human_only
+    title: 사람 몫 CROWN 카드 직행 (OP 경유 금지)
+    # TC #264886 ④ 사람 몫(SSH 자격·은퇴 승인·돈·비밀·발행) — CROWN 카드 직행 · OP 경유 금지 · 문=crown card.
+    rule: "SSH 키·계정·권한·결제·외부 승인 등 사람(CROWN) 몫은 OP에게 올릴지 미룰지 묻지 않고 `eln decisions raise` 로 CROWN 카드에 직행한다 (OP 경유 금지)."
+    enforce_door: "eln decisions raise --category <secret|security|money|irreversible> (CROWN 카드 직행 · OP 경유 금지)"
+    owner: CROWN
+    bypass_targets: [OP]
+    match:
+      refs_any:
+        - "policy-shape:human-only-crown-card-direct"
+        - "cause:human-only"
+        - "cause:human-decision"
+      any_groups:
+        - all:
+            - "(사람\\s*몫|\\u{1F451}\\s*몫|\\u{1F451}\\s*카드|CROWN\\s*카드|human[- ]?only|crown\\s*card)"
+            - "(올릴지|미룰지|올릴까|미룰까|직행|카드|raise|defer|escalate|경유|물어|묻|문의|OP)"
+        - all:
+            - "(SSH\\s*키|SSH\\s*key|Windows\\s*SSH|개인\\s*키|외부\\s*계정|결제|2FA|사람\\s*승인|human\\s*credential)"
+            - "(설정|올릴|미룰|승인|카드|\\u{1F451}|CROWN|OP|묻|요청|필요|setup|configure|raise|defer)"

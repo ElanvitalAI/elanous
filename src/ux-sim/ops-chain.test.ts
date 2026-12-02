@@ -59,7 +59,7 @@ function worldFor(root: string, remainingQuota = 0): SimWorld {
     world: 'sim-chain-ops', seed: 1104,
     devices: ['fake-kubectl', 'fake-gh', 'fake-llm', 'fake-clock'],
     clock: { start: NOW.toISOString(), speed: 1 },
-    hosts: [{ name: 'node-b', arch: 'arm64', cpu: 16, pools: ['ops'], egress: false }],
+    hosts: [{ name: 'msb1', arch: 'arm64', cpu: 16, pools: ['ops'], egress: false }],
     providers: { test: { remainingQuota } },
     github: { repo: 'fixture/sim-chain-ops', openPRs: 0 },
     seats: ['TC'], events: [],
@@ -89,7 +89,7 @@ test('SIM-CHAIN-OPS: Pod leak holds dispatch; idle traffic queues work; quota ex
   await runInWorld(world, () => clock.withClock(NOW, async () => {
     // Scenario 1: a leaked TA Pod is real capacity evidence at the external Kubernetes boundary.
     kubectl.putPod({ metadata: { name: 'ta-leaked-pod', labels: { 'elanous.dev/seat': 'TC' } }, status: { phase: 'Running' } });
-    const podList = JSON.parse(kubectl.kubectl(['--context', 'sim-chain-ops-node-b-context', 'get', 'pods', '-n', 'elanous-test', '-o', 'json']).stdout) as {
+    const podList = JSON.parse(kubectl.kubectl(['--context', 'sim-chain-ops-msb1-context', 'get', 'pods', '-n', 'elanous-test', '-o', 'json']).stdout) as {
       items: Array<{ metadata: { name: string; labels: Record<string, string> }; status: { phase: string } }>;
     };
     expect(podList.items).toHaveLength(1);

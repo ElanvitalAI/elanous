@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/V5-CORE-LIFE": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-WARM-LESSON": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-SELF-DESTRUCT": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-FLEET-SIX": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-WORLDS": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-WEIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-GROW": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-SKILL": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-PACK": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-STEER": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    },
+    "worker/V5-CORE-ARG": {
+      "expect": "green",
+      "greenSince": "2026-12-03",
+      "reason": "LOOP-AGENT-V5-TASK-MODE (Elan core): the real land-repair template on the real Elan life, fleet, registry file and 3-layer memory store with scripted fake organs — see src/ux-sim/sim-world/worker/elan-core.ts header (seeds 1-5, legacy + graph)."
+    }
+  }
+}

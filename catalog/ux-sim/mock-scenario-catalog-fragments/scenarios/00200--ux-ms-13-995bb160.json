@@ -14,7 +14,7 @@
     "src/ux-sim/gate-roster-second-pool.test.ts",
     "src/task-orchestrator/surfaces/gate-pod-pool-policy.test.ts"
   ],
-  "trigger": "Run the gate with node-b and mshq image fingerprints, then inject one host loss or both host losses.",
+  "trigger": "Run the gate with msb1 and mshq image fingerprints, then inject one host loss or both host losses.",
   "observe": [
     "same pinned digest eligibility across both pools",
     "surviving pool receives retried shards after one host loss",

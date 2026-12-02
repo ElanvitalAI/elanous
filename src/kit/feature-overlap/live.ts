@@ -12,7 +12,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadLivenessPolicy, type Evidence, type LivenessPolicy } from '../pin-liveness/index.js';
 import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, type OverlapMap, type OverlapPolicy } from './index.js';
-import { commitTimeMs, fetchPrHead, hasCommit, headSymbols, localPrDiffFiles, localPrRefHead, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
+import { commitTimeMs, commitTimesBatch, fetchPrHead, hasCommit, headSymbols, localPrDiffFiles, localPrRefHead, localPrRefHeads, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
 import { assessLocalGitLatest, type LocalGitFreshness, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 import { pregateLaneDir } from '../receipt/index.js';
@@ -29,6 +29,9 @@ export interface LiveOverlapOpts {
   readonly slug?: string | null;
   readonly governorPolicy?: GhGovernorPolicy | null;
   readonly openPrs?: readonly OpenPrRecord[];
+  /** WORK-NEXT-GIT-SINGLE-FLIGHT — never spawn git (claim-time doors): commit facts from the shared commit-time cache only
+   *  (kit/git-read-cache cacheOnlyGitRunner) · PR files from the snapshot · no worktree diffs. */
+  readonly gitFree?: boolean;
 }
 export interface LiveOverlap { readonly map: OverlapMap; readonly unmeasured: readonly string[]; readonly version: string | null }
 
@@ -51,7 +54,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   const nowMs = o.nowMs ?? Date.now();
   const policy = o.policy ?? loadOverlapPolicy();
   const liveness = o.liveness ?? loadLivenessPolicy();
-  const git = o.git ?? spawnGit;
+  const git: GitRunner = o.gitFree ? req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').cacheOnlyGitRunner() : o.git ?? spawnGit;
   const t = policy.gitTimeoutMs;
   const unmeasured: string[] = [];
   const miss = (what: string, e: unknown): void => { unmeasured.push(`${what} (${(e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 120)})`); };
@@ -115,7 +118,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
     const evidence: Evidence[] = [{ source: 'claim', atMs: c.at }, { source: 'cell-lease', atMs: cell.updatedAt }, { source: 'tab', atMs: tabAt }];
     let stage: FeatureNode['stage'] = 'claimed';
     let files = predictedPaths(cell.text);
-    if (handRelease && !ended) {
+    if (handRelease && !ended && !o.gitFree) {
       try {
         const hr = req<typeof import('../hand-release/live.js')>('../hand-release/live.js');
         const seatDir = join(handRelease.seatsRoot, c.seat);
@@ -142,7 +145,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   let localLatest: LocalGitFreshness | null = null;
   try {
     const govPolicy = o.governorPolicy !== undefined ? o.governorPolicy : liveGhGovernorPolicy();
-    if (govPolicy) {
+    if (govPolicy && !o.gitFree) { // gitFree: no `git remote get-url` · the snapshot heads ⊕ files stand
       const slug = o.slug !== undefined ? o.slug : (() => {
         try {
           const url = req<typeof import('../../git-fs/origin-url.js')>('../../git-fs/origin-url.js').readRemoteUrl(repo);
@@ -170,9 +173,18 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   const wip = (() => { try { return req<typeof import('../work-pull/seat-wip.js')>('../work-pull/seat-wip.js'); } catch { return null; } })();
   try { writerPolicy = wip?.liveWriterPolicy() ?? null; } catch { writerPolicy = null; }
   let symbolBudget = policy.symbolHeadsMax; let fetchBudget = policy.fetchHeadsMax;
-  for (const p of prs) {
-    if (p.state && p.state !== 'OPEN') continue;
-    const syncedHead = localPrefix ? localPrRefHead(git, repo, p.number, t, localPrefix) : null;
+  // FED-SNAPSHOT-SINGLE-FLIGHT ④ — the synced PR refs in one for-each-ref and every head's presence ⊕ commit time in one batch
+  // (two git calls), not a rev-parse ⊕ cat-file -e ⊕ log -1 per PR (12-02 mshq: 21 snapshots × every PR ≈ 800% git CPU).
+  const open = prs.filter(p => !p.state || p.state === 'OPEN');
+  const syncedHeads = localPrefix ? localPrRefHeads(git, repo, t, localPrefix) : null;
+  const syncedOf = (n: number): string | null => (!localPrefix ? null : syncedHeads ? syncedHeads.get(n) ?? null : localPrRefHead(git, repo, n, t, localPrefix));
+  // WORK-NEXT-GIT-SINGLE-FLIGHT — live git: the immutable sha → time file shared by every process (kit/git-read-cache
+  // commitTimes over this batch reader) · an injected / git-free runner answers itself.
+  const commitAt = o.git || o.gitFree ? commitTimesBatch(git, repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), t)
+    : req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').commitPresenceMs(repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), (r, s) => commitTimesBatch(git, r, s, t));
+  const present = (sha: string): boolean => commitAt.has(sha.toLowerCase());
+  for (const p of open) {
+    const syncedHead = syncedOf(p.number);
     const head = syncedHead ?? p.headRefOid; const body = p.body ?? '';
     const receipt = greens.find(n => n.startsWith(`${p.number}-${head.slice(0, 12)}-`));
     const dec = lastDecision.get(p.number);
@@ -185,10 +197,13 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
     if (queuedNow) evidence.push({ source: 'land-queue', atMs: ms(dec!.at) });
     let symbols: string[] | undefined;
     if (stage === 'ready' || stage === 'landing-queue') {
-      let have = hasCommit(git, repo, head, t);
-      if (!have && o.fetch !== false && fetchBudget > 0) { fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t); }
+      let have = present(head);
+      if (!have && o.fetch !== false && fetchBudget > 0) {
+        fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t);
+        if (have) commitAt.set(head.toLowerCase(), commitTimeMs(git, repo, head, t));
+      }
       if (have) {
-        evidence.push({ source: 'commit', atMs: commitTimeMs(git, repo, head, t) });
+        evidence.push({ source: 'commit', atMs: commitAt.get(head.toLowerCase()) ?? null });
         if (symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, localBase, head, t) ?? undefined; }
       }
     }
@@ -200,9 +215,23 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
       concepts: c && cell ? cellConcepts(cell, c.text, c.refs) : cell ? [`cell:${cell}`] : [], doneWhen: c?.doneWhen ?? null, evidence,
       ended: c?.status === 'green' ? 'cell-green' : null });
   }
-  const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && hasCommit(git, repo, a.head, t) && hasCommit(git, repo, b.head, t) ? mergeTreeConflicts(git, repo, a.head, b.head, t) : null);
+  const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? mergeTreeConflicts(git, repo, a.head, b.head, t) : null);
   return { map: buildOverlapMap(nodes, policy, liveness, nowMs, conflicts), unmeasured, version };
 }
+
+// FED-SNAPSHOT-SINGLE-FLIGHT ③ — one live map per process and state root inside `ttlMs` (policy share_ttl_ms), not one per
+// (seat × board): `fed kpi` / `fed snapshot --advanced` peek every seat on every walked board, and each work-next deps object
+// built its own map — 12-02 mshq load ~100 with 21 snapshot processes each rebuilding it ~90 times.
+const overlapShare = new Map<string, { at: number; value: LiveOverlap }>();
+export function sharedLiveOverlapMap(stateRoot: string, nowMs: number, ttlMs: number, build: () => LiveOverlap): LiveOverlap {
+  const hit = overlapShare.get(stateRoot);
+  if (hit && ttlMs > 0 && Math.abs(nowMs - hit.at) < ttlMs) return hit.value;
+  const value = build();
+  overlapShare.set(stateRoot, { at: nowMs, value });
+  return value;
+}
+/** Test seam: forget the shared maps. */
+export function resetSharedLiveOverlapMap(): void { overlapShare.clear(); }
 
 /** kit/feature-map's `overlapPeers(pr)` seam: the PRs this PR overlaps on the live map, strongest first ([] on any fault). */
 export function liveOverlapPeers(pr: number, o: LiveOverlapOpts = {}): number[] {

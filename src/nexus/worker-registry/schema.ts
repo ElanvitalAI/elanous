@@ -6,7 +6,7 @@
 
 import { Database } from 'bun:sqlite';
 
-export const WORKER_REGISTRY_SCHEMA_VERSION = 3;
+export const WORKER_REGISTRY_SCHEMA_VERSION = 5;
 
 export function workerRegistryDbPath(stateRoot: string): string {
   return `${stateRoot}/nexus/worker-registry.db`;
@@ -32,7 +32,7 @@ export function migrateWorkerRegistry(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS workers (
       id               TEXT PRIMARY KEY,
-      kind             TEXT NOT NULL CHECK (kind IN ('shell','inline-agent','pane-agent','cli')),
+      kind             TEXT NOT NULL CHECK (kind IN ('shell','script','inline-agent','pane-agent','cli','browser','elan')),
       goal             TEXT,
       command          TEXT,
       host             TEXT,
@@ -111,5 +111,56 @@ export function migrateWorkerRegistry(db: Database): void {
     ['generation', 'INTEGER NOT NULL DEFAULT 1'],
     ['revoked_at', 'TEXT'],
   ]);
+  // v3 → v4: BROWSER-WORKER-KIND — allow kind='browser' · v4 → v5: LOOP-AGENT-V5 — allow kind='elan' (an Elan's own row) — the same
+  // rebuild: an existing workers table whose CHECK lacks the newest kind is copied into one that has it.
+  const workersMeta = db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workers'").get() as { sql?: string } | undefined;
+  if (workersMeta?.sql && !workersMeta.sql.includes("'elan'")) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE workers_v4 (
+          id               TEXT PRIMARY KEY,
+          kind             TEXT NOT NULL CHECK (kind IN ('shell','script','inline-agent','pane-agent','cli','browser','elan')),
+          goal             TEXT,
+          command          TEXT,
+          host             TEXT,
+          parent           TEXT,
+          fanout           TEXT,
+          owner            TEXT,
+          budget           TEXT,
+          isolation        TEXT,
+          generation       INTEGER NOT NULL DEFAULT 1,
+          role             TEXT CHECK (role IS NULL OR role IN ('king','op','coord','peer','child')),
+          siblings_json    TEXT,
+          children_json    TEXT,
+          cost_ms          INTEGER,
+          latency_ms      INTEGER,
+          risk             TEXT,
+          capabilities_json TEXT,
+          desired_state     TEXT CHECK (desired_state IS NULL OR desired_state IN ('working','idle','needs-approval','done','failed','stalled')),
+          actual_state      TEXT NOT NULL DEFAULT 'working' CHECK (actual_state IN ('working','idle','needs-approval','done','failed','stalled')),
+          pane_id           TEXT,
+          event_id          TEXT,
+          created_at       TEXT NOT NULL,
+          updated_at       TEXT NOT NULL
+        );
+        INSERT INTO workers_v4 (
+          id, kind, goal, command, host, parent, fanout, owner, budget, isolation,
+          generation, role, siblings_json, children_json, cost_ms, latency_ms, risk,
+          capabilities_json, desired_state, actual_state, pane_id, event_id, created_at, updated_at
+        )
+        SELECT
+          id, kind, goal, command, host, parent, fanout, owner, budget, isolation,
+          generation, role, siblings_json, children_json, cost_ms, latency_ms, risk,
+          capabilities_json, desired_state, actual_state, pane_id, event_id, created_at, updated_at
+        FROM workers;
+        DROP TABLE workers;
+        ALTER TABLE workers_v4 RENAME TO workers;
+        CREATE INDEX IF NOT EXISTS workers_host_idx ON workers(host);
+        CREATE INDEX IF NOT EXISTS workers_parent_idx ON workers(parent);
+        CREATE INDEX IF NOT EXISTS workers_fanout_idx ON workers(fanout);
+        CREATE INDEX IF NOT EXISTS workers_actual_state_idx ON workers(actual_state);
+      `);
+    })();
+  }
   db.exec(`PRAGMA user_version = ${WORKER_REGISTRY_SCHEMA_VERSION};`);
 }

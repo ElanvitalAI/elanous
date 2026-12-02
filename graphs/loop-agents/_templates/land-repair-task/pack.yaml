@@ -1,0 +1,44 @@
+# Elan pack — land repair (the domain this Elan carries · the existing pack form: a `version: 1` vocabulary YAML next to the agent).
+# Growth: verified lessons across areas append versions beside the Elan state (src/loop-agent/v5/elan-pack.ts) — this base is never
+# rewritten by an instance. Places come from the world: repo · train (where ready PRs go) · gate (where pregate runs).
+version: 1
+domain: land-repair
+workflow: workflow.yaml
+needs: [repo, train, gate]
+knowledge:
+  - "착지(merge)는 열차가 한다 — 엘란은 같은 head pregate 영수 ⊕ ready 까지"
+  - "영수는 main 병합으로 head 가 바뀌어도 자기 diff 가 같으면 유효하다"
+  - "리뷰 지적은 보안 네 경로의 실결함만 구속한다 · 나머지는 근거를 적고 넘긴다"
+recipes:
+  - id: stale-base
+    when: [stale-base, stale base, stale-head, stale head, behind main]
+    steps: ["fetch the default branch", "merge it into the PR head (never force)", "re-run pregate light at the gate", "mark the PR ready"]
+    rung: hand
+  - id: ratchet
+    when: [ratchet, 래칫]
+    steps: ["read the ratchet's new violations only", "fix those lines", "re-run pregate light at the gate", "mark the PR ready"]
+    rung: child-harness
+  - id: merge-race
+    when: [merge race, merge-race, conflict, main-moved-overlap, 충돌]
+    steps: ["wait for the other PR on the same hot files to land", "merge the default branch", "resolve the conflict", "pregate light", "ready"]
+    rung: child-harness
+  - id: pregate-red
+    when: [pregate-red, pregate red]
+    steps: ["read the red receipt: the failing tests only (not a full suite)", "check each against main — a red that main shares is not this PR's", "fix this PR's reds", "pregate light at the gate", "ready"]
+    rung: child-harness
+  - id: review-must-fix
+    when: [must-fix, review, 리뷰]
+    steps: ["keep only security-path real defects", "fix them", "pregate light", "ready"]
+    rung: child-harness
+verbs:
+  make: make-code
+  verify: pregate-light
+  execute: pr-ready
+capabilities: []
+tools: [git, gh]
+judges:
+  pr-ready:
+    describe: "same-head pregate receipt ⊕ the PR is ready (not draft)"
+    result_contains: "ready"
+examples:
+  - { goal: "PR 1234 refused: stale-base — repair to ready", done_when: ["probe:pr-ready"] }

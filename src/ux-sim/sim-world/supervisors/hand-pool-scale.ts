@@ -163,6 +163,18 @@ async function handPoolScale(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   a.tick(5); a.demand(1); await a.apply(a.plan());
   a.tick(5); a.demand(1); await a.apply(a.plan());
   if (a.mail.length !== 1 || !a.mail[0]!.startsWith('TC: [수호자 · 손 풀] cell-multi-writer: GRAPH-EDGE 에 손 2(HAND-01,HAND-02)')) return fail('E3-incident', a.mail);
+  // S — HAND-POOL-STALE-SESSION-MULTI-WRITER: the work events never saw the switch (no claim row for the next cell) but
+  //     the pool row is the live truth — the moved-on hand's open session on STALE-CELL settles switched, so the hand
+  //     genuinely working STALE-CELL reads 0 cell-multi-writer (before: a false pair with the hand that moved on).
+  const sw = new HandPoolWorld(0);
+  sw.hands.set('HAND-01', { seat: 'HAND-01', home: 'TC', state: 'working', cell: 'NEXT-CELL', since: sw.now + MIN, pane: 'WORKING' });
+  sw.facts.push({ ...workEventFact({ seat: 'HAND-01', cell: 'STALE-CELL', event: 'claimed', coordinator: 'TC' }), ts: iso(sw.now) } as Fact);
+  sw.hands.set('HAND-02', { seat: 'HAND-02', home: 'TC', state: 'working', cell: 'STALE-CELL', since: sw.now + MIN, pane: 'WORKING' });
+  sw.facts.push({ ...workEventFact({ seat: 'HAND-02', cell: 'STALE-CELL', event: 'claimed', coordinator: 'UX' }), ts: iso(sw.now) } as Fact);
+  sw.tick(20);
+  const swTick = tickFrom({ now: sw.now, policy, costPerHandHourUsd: COST, facts: sw.facts, events: handUsageEvents(sw.facts), pool: [...sw.hands.values()] });
+  if (swTick.usage.anomalies.filter((x) => x.rule === 'cell-multi-writer').length !== 0) return fail('S-stale-switched', swTick.usage.anomalies);
+  if (swTick.usage.hands.find((r) => r.hand === 'HAND-01')?.lastResult !== 'switched') return fail('S-last-result', swTick.usage.hands);
   // E4 — the day budget near its end: 26 hands open since 09:00 reserve the rest of the day ($585 at 09:15) → no 27th hand.
   const n = new HandPoolWorld(26);
   for (const seat of n.hands.keys()) n.facts.push({ ts: iso(n.now), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
@@ -235,6 +247,6 @@ async function runDoorReuse(ctx: SimWorldScenarioContext): Promise<SimWorldScena
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'HAND-POOL-SCALE', title: 'shipped hand_pool policy ⊕ hand-pool graph: ready ÷ idle > 2 for 12 min → +4 per window · cells gone → close after the ritual (floor min_hands) · day budget → blocked · no first turn → quarantined · guardian primary', run: handPoolScale },
+  { id: 'HAND-POOL-SCALE', title: 'shipped hand_pool policy ⊕ hand-pool graph: ready ÷ idle > 2 for 12 min → +4 per window · cells gone → close after the ritual (floor min_hands) · day budget → blocked · no first turn → quarantined · a ledger-missed switch settles switched (no false cell-multi-writer) · guardian primary', run: handPoolScale },
   { id: 'HAND-POOL-DOOR-REUSE', title: 'the 11-30 «늘림 0/4» shape: dead remote rows are free names for the next remote place (quarantined · live · unknown liveness held) · a remote hand knocks HQ through its wrapper', run: runDoorReuse },
 ];

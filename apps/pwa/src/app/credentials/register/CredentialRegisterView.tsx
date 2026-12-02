@@ -7,7 +7,7 @@ import type { CredentialSlotWire } from '@/nexus/client';
 
 type Inventory = { credentials: CredentialSlotWire[] };
 type RegistrationLink = { slot: string; url: string; expiresAt: number };
-type ViewState = 'loading' | 'ready' | 'creating' | 'linked' | 'invalid' | 'error';
+type ViewState = 'loading' | 'ready' | 'creating' | 'linked' | 'invalid' | 'error' | 'load-error';
 const createQrSvg = (url: string): Promise<string> => QRCode.toString(url, { type: 'svg', margin: 2, width: 240 });
 const registrationToken = (url: string): string => new URLSearchParams(new URL(url).hash.slice(1)).get('t') ?? '';
 
@@ -22,6 +22,7 @@ export function CredentialRegisterView({ slotId, load, createLink, revokeLink, c
 }): React.ReactNode {
   const [slot, setSlot] = useState<CredentialSlotWire | null>(null);
   const [state, setState] = useState<ViewState>('loading');
+  const [slotRefreshError, setSlotRefreshError] = useState(false);
   const [link, setLink] = useState<RegistrationLink | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [qrError, setQrError] = useState(false);
@@ -35,9 +36,14 @@ export function CredentialRegisterView({ slotId, load, createLink, revokeLink, c
     void load().then((inventory) => {
       if (!active) return;
       const selected = inventory.credentials.find((row) => row.id === slotId && row.registerable);
+      setSlotRefreshError(false);
       setSlot(selected ?? null);
       setState((current) => selected ? (current === 'linked' || current === 'creating' ? current : 'ready') : 'invalid');
-    }).catch(() => { if (active) setState('error'); });
+    }).catch(() => {
+      if (!active) return;
+      setSlotRefreshError(true);
+      setState((current) => (current === 'linked' || current === 'creating' || current === 'ready' ? current : 'load-error'));
+    });
     return () => { active = false; };
   }, [clientAvailable, load, slotId]);
 
@@ -101,6 +107,7 @@ export function CredentialRegisterView({ slotId, load, createLink, revokeLink, c
     </header>
     {state === 'loading' && <p role="status">등록할 슬롯을 확인하고 있습니다.</p>}
     {state === 'invalid' && <p role="alert">등록할 수 없는 슬롯입니다.</p>}
+    {slotRefreshError && <p role="alert" data-testid="slot-refresh-error">슬롯 갱신 실패: 연결과 소유자 권한을 확인해 주세요.</p>}
     {state === 'error' && <p role="alert">등록 링크를 만들지 못했습니다. 연결과 소유자 권한을 확인해 주세요.</p>}
     {slot && <section className="rounded-xl border p-4" aria-label="등록 대상 슬롯">
       <div className="font-medium">{slot.label}</div><div className="text-xs text-muted-foreground">{slot.id}</div>

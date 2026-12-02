@@ -3,7 +3,7 @@
  *
  * 정본 = nexus 루트의 remote-hosts.json: 원격 머신 각각의 ssh(별칭/주소)·금고·relay·tailnet.
  * 읽기 규칙(완료선): 파일 부재·스키마 위반 → 명시적 throw(조용한 빈표 아님 · 러드(loud) 실패).
- * 별칭 조회: 실제 머신명(예: MacStudioB1) → 레지스트리 키(예: node-b). 미등록 원격지 → 명시적 오류.
+ * 별칭 조회: 실제 머신명(예: MacStudioB1) → 레지스트리 키(예: msb1). 미등록 원격지 → 명시적 오류.
  * 금고 정의(값의 뜻): 본부 넥서스(mshq) 안 eln secret 백엔드 — 출처 OP ASK-HQ-CREDENTIAL-VAULT-1117.
  * 출처: ROSTER-0334 P2-1 · OP #134157 착수 점검.
  */
@@ -13,7 +13,7 @@ import { nexusRootDir } from '../paths.js';
 
 export type RemoteRelay = 'tailscale' | 'ssh' | 'wss';
 
-/** Ssh 접속 정의. alias = ssh config 별칭(예: node-b), hostName = 실제 주소(tailnet IP or MagicDNS). */
+/** Ssh 접속 정의. alias = ssh config 별칭(예: msb1), hostName = 실제 주소(tailnet IP or MagicDNS). */
 export interface RemoteSshSpec {
   alias: string;
   hostName: string;
@@ -24,7 +24,7 @@ export interface RemoteSshSpec {
 export interface RemoteHostRecord {
   /** Registry key (filled from the map key on read — the file need not repeat it). */
   host: string;
-  /** Other names this machine goes by (e.g. «MacStudioB1» for the key «node-b»). */
+  /** Other names this machine goes by (e.g. «MacStudioB1» for the key «msb1»). */
   aliases?: string[];
   ssh: RemoteSshSpec;
   /** Vault item this host consumes credentials from (정본 금고 = mshq eln secret). */

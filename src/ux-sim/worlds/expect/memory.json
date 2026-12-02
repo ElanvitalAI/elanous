@@ -213,9 +213,9 @@
       "greenSince": "MEMORY-FAILURE-TRUTH (seatMemoryRecallText error trace)"
     },
     "memory/MW1-REPEAT-CORRECTION": {
-      "expect": "red",
-      "reason": "MEMORY-WRITEBACK-WIRE — createSeatMemoryWriteback has no caller; a repeated correction writes nothing",
-      "redReason": "expectation-mismatch: feedbackCards"
+      "expect": "green",
+      "reason": "MEMORY-WRITEBACK-WIRE — observeSeatRepeatCorrection wired into seatMemoryRecallText; a repeated correction (×2) writes one feedback card (folded on 3rd+)",
+      "greenSince": "2026-12-01 MEMORY-WRITEBACK-WIRE (this PR)"
     },
     "memory/ME1-DECISION-TO-CARD": {
       "expect": "green",
@@ -423,9 +423,9 @@
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
     "memory/MV8-DELETED-NOT-FROM-CACHE": {
-      "expect": "red",
-      "reason": "MEMORY-COHERENCE-DIRECTORY — the session-start index is a per-conversation cache; a common-layer delete stays in it until the next process",
-      "redReason": "expectation-mismatch: cachedIndexHasDeleted"
+      "expect": "green",
+      "reason": "MEMORY-COHERENCE-DIRECTORY — CXL 3.0 back-invalidate directory tracks held cards per session and invalidates only holding sessions on delete/supersede/update",
+      "greenSince": "2026-12-02 MEMORY-COHERENCE-DIRECTORY (wired into seat-boot-preamble & seat-memory)"
     },
     "memory/MV8-SHARE-FAIL-REPORTED": {
       "expect": "green",

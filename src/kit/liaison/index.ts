@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { accountableOf, derivedSubscribers, parseRnr, type Rnr } from './rnr.js';
+import { aExecutionSituationLine, type AExecutionKpiSummary } from './a-execution-kpi.js';
 
 export const LIAISON_MAP_PATH = join(import.meta.dir, '../../../graphs/policies/liaison-map.yaml');
 export const REPO_ROOT = join(import.meta.dir, '../../..');
@@ -125,6 +126,12 @@ export function loadLiaisonMap(path: string = LIAISON_MAP_PATH, nowMs = Date.now
   return map;
 }
 export { accountableOf, decisionRoute, derivedSubscribers, EMPTY_ACTION_RIGHTS, formatActionRights, lintRnr, rnrCard, type Rnr, type RnrActionRights, type RnrDomain, type RnrFinding } from './rnr.js';
+export {
+  aExecutionSituationLine, computeAExecutionKpi, computeAExecutionKpiSafe, crossCheckExistingMeter, formatAExecutionRetroSection,
+  type AccountableExecutionBreakdown, type ExistingMeterCounts, type MeterCrossCheck, type UnobservedReason, type ActionEventKind, type ActorActionEvent, type AExecutionCounts,
+  type AExecutionKpiSummary, type ClassifiedDirective, type ComputeAExecutionKpiInput, type DirectiveOutcomeStatus,
+  type DirectiveRecord, type NonExecutionReasonRow,
+} from './a-execution-kpi.js';
 export function resetLiaisonCacheForTest(): void { cache = null; }
 
 // ── addresses ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -220,10 +227,17 @@ export interface Situation {
   readonly handSwitch?: { readonly p50Min: number | null; readonly closed: number; readonly wantMin: number; readonly slowMin: number;
     readonly slow: readonly { readonly seat: string; readonly minutes: number; readonly reason?: string; readonly ref: string; readonly why?: string }[];
     readonly unread?: readonly string[] } | null;
+  /** RNR-A-EXECUTION-KPI — 1-hour accountable-actor directive execution rate & non-execution reasons · absent = unread. */
+  readonly aExecutionKpi?: AExecutionKpiSummary | null;
   /** GUARDIAN-CAPACITY-DOOR — the guardian's resource KPI numbers (liaison-map kpi_tree measure) · null = not read. */
   readonly resLoadPerCpuMax?: number | null; readonly resSubsBreached?: number | null; readonly resBurstReady?: number | null;
   /** REPAIR-LANE (landing-heal · R of the train manager) — <stateRoot>/land-graph/repair-lane.json · absent = not read. */
   readonly repairLane?: { readonly at: string; readonly waiting: number; readonly repairedToday: number; readonly unrepairable: number; readonly rework: number } | null;
+  /** PIPELINE-RNR-ONE-STREAM (kit/pipeline · graphs/contracts/pipeline.yaml) — the review stage's wait the slots cannot take in one round
+   *  (review stage ledger waiting − review slots · ≥ 0) · the COS balance breaches · the guardian supply lag · the board in one line ·
+   *  absent / null = not read. */
+  readonly reviewWaitingOverSlots?: number | null;
+  readonly pipelineBalanceBreaches?: number | null; readonly pipelineSupplyLagMaxMin?: number | null; readonly pipeline?: string | null;
   /** RES-MAINT-WINDOW-ON-BOARD — hosts out of the pool (guardian maintenance window · world row meta.maintenance), soonest
    *  return first · absent/null = not read · empty hosts = every host in the pool. */
   readonly maintenance?: { readonly hosts: ReadonlyArray<{ readonly host: string; readonly phase: 'draining' | 'maintenance'; readonly until: string | null }> } | null;
@@ -287,12 +301,13 @@ export function weakestStage(map: LiaisonMap, s: Situation): { stage: KpiStage; 
 /** The weakest stage's name ⊕ owner (the review override included) · null = none. */
 export function weakestOwner(map: LiaisonMap, s: Situation): { stage: string; owner: string } | null {
   const w = weakestStage(map, s);
-  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return { stage: '리뷰', owner: 'REVIEW-LOOP' };
+  // PIPELINE-RNR-ONE-STREAM: the 리뷰 KPI row is measured now (reviewWaitingOverSlots) — when it is the weakest, the review line keeps its words
+  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || w.stage.stage === '리뷰' || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return { stage: '리뷰', owner: 'REVIEW-LOOP' };
   return w ? { stage: w.stage.stage, owner: w.stage.owner } : null;
 }
 export function gapLine(map: LiaisonMap, s: Situation, o: { stable?: boolean } = {}): string {
   const w = weakestStage(map, s);
-  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return `가장 모자란 단계 = 리뷰 → 리뷰 루프 · 대기 ${o.stable ? band(s.reviewWaiting) : s.reviewWaiting}`;
+  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || w.stage.stage === '리뷰' || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return `가장 모자란 단계 = 리뷰 → 리뷰 루프 · 대기 ${o.stable ? band(s.reviewWaiting) : s.reviewWaiting}`;
   return w ? `가장 모자란 단계 = ${w.stage.stage} → 주인 ${w.stage.owner} · ${w.stage.kpi} ${o.stable ? band(w.value) : w.value} (기준 ${w.want})` : '가장 모자란 단계 = 없음(전 단계 기준 충족)';
 }
 
@@ -328,7 +343,8 @@ export function situationBlock(dir: string, map: LiaisonMap | null = loadLiaison
     if (o.recipe !== false) try { recipe = (require('../recipe-book/live.js') as typeof import('../recipe-book/live.js')).liveRecipeReachLine({ dir }); } catch { recipe = ''; }
     const { repairLaneLine } = require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js');
     const repair = repairLaneLine(s.repairLane);
-    return [situationLine(s), ...(map ? [gapLine(map, s)] : []), ...(install ? [install] : []), ...(review ? [review] : []), ...(repair ? [repair] : []), ...(recipe ? [recipe] : [])].join('\n');
+    const aExec = aExecutionSituationLine(s.aExecutionKpi);
+    return [situationLine(s), ...(map ? [gapLine(map, s)] : []), ...(install ? [install] : []), ...(review ? [review] : []), ...(repair ? [repair] : []), ...(aExec ? [aExec] : []), ...(recipe ? [recipe] : [])].join('\n');
   } catch { return ''; }
 }
 
@@ -373,7 +389,8 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
     if (a.kind !== 'loop') err('liaison-loop-kind', `actors.${a.address}: is loop agent ${l.id} — kind must be loop`);
     const want: Answerable | null = l.voicePerHour === null ? null : l.voicePerHour > 0 ? 'budget' : false;
     if (want !== null && a.answerable !== want) err('liaison-answerable', `actors.${a.address}: answerable ${String(a.answerable)} but agent.yaml voice.per_hour_max ${l.voicePerHour} → ${String(want)}`);
-    if (l.l0 && a.up && up(l.l0) !== a.address && up(l.l0) !== a.up) warn('liaison-up-drift', `actors.${a.address}: up ${a.up} but its L0 by org is ${l.l0}`);
+    // PIPELINE-RNR-ONE-STREAM: one intermediate step whose own up is the L0 is the ladder, not a drift (stage loops → COS → OP)
+    if (l.l0 && a.up && up(l.l0) !== a.address && up(l.l0) !== a.up && map.actors.get(a.up)?.up !== up(l.l0)) warn('liaison-up-drift', `actors.${a.address}: up ${a.up} but its L0 by org is ${l.l0}`);
     for (const v of l.voices) if (map.actors.has(up(v))) err('liaison-alias-as-actor', `actors.${up(v)}: an old voice of ${l.address} — not a main address`);
   }
   for (const a of map.actors.values()) if (a.kind === 'loop' && !loopAddr.has(a.address)) err('liaison-loop-unknown', `actors.${a.address}: kind loop but no graphs/loop-agents address ${a.address}`);

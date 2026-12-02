@@ -54,6 +54,12 @@ export interface ConfirmChannel {
    *  channel can render a status-aware follow-up. The winning channel
    *  itself is NOT called — it already resolved its own request. */
   cancel(resolution?: CancelResolution): Promise<void> | void;
+  /** APPROVAL-ONE-CARD-MANY-SURFACES — human authentication token this
+   * channel can attest for its answer (Telegram owner allowlist, PWA
+   * owner credential, terminal human-typed path already machine-gated).
+   * Channels that cannot attest return null/undefined; in strict mode
+   * (opts.authVerify) their answers are refused fail-closed. */
+  authToken?(req: ConfirmRequest): string | null;
 }
 
 export interface ConfirmOpts {
@@ -100,6 +106,16 @@ export interface ConfirmOpts {
    *  workflow approval node. Lets readers join audit entries against
    *  workflow run records. Optional. */
   runId?: string;
+  /** APPROVAL-ONE-CARD-MANY-SURFACES — strict single-answer door.
+   *  When provided, every channel answer must carry a human
+   *  authentication token (ConfirmChannel.authToken) that this verifier
+   *  accepts; the first accepted answer wins and every later answer on
+   *  the same approval id is refused. Fail-closed: a token the verifier
+   *  rejects never wins, and a channel that attests nothing is refused
+   *  too. Without it the race keeps today's first-answer-wins behaviour
+   *  (each channel's own human gate applies) — callers adopt strict mode
+   *  surface-by-surface. */
+  authVerify?: (token: string) => boolean;
 }
 
 export interface ConfirmResult {
@@ -156,13 +172,22 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
   const channels = opts.delivery && opts.delivery !== 'all'
     ? allChannels.filter(c => matchesDelivery(c.name, opts.delivery!))
     : allChannels;
+  // ⭐ APPROVAL-ONE-CARD-MANY-SURFACES — 하나의 승인 = 하나의 카드 id.
+  //   `requestConfirmation` 호출 시점에 아이디를 **한 번** 발급해 레이스에 참가한
+  //   모든 채널(터미널·푸시컷·텔레그램·디스코드)이 같은 requestId 를 쓰게 한다.
+  //   Why: 이전에는 confirm.ts 는 `hitl-${startedAt}` 를, 각 채널은 각자
+  //   `hitl-${Date.now()}` 를 따로 발급했다 — **한 승인이 표면마다 다른 카드로
+  //   보인다**. 감사 원장에서도 승인 하나가 여러 id 로 갈라져 대조(채널별
+  //   응답·중복 응답·늦은 응답)가 불가능했다. 호출자가 명시한 requestId 는
+  //   그대로 존중한다(외부 상관 id).
+  const requestId = opts.requestId ?? `hitl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const req: ConfirmRequest = {
     prompt: opts.prompt,
     header: opts.header,
     detail: opts.detail,
     yesLabel: opts.yesLabel ?? 'Yes',
     noLabel: opts.noLabel ?? 'No',
-    requestId: opts.requestId,
+    requestId,
   };
 
   const timeoutMs = opts.timeoutMs
@@ -171,7 +196,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
 
   if (channels.length === 0) {
     const answer = fallbackAnswer(opts);
-    observeFailOpen(opts, 'all-failed', answer, req.requestId ?? `hitl-${startedAt}`);
+    observeFailOpen(opts, 'all-failed', answer, requestId);
     const result: ConfirmResult = {
       answer,
       channel: 'all-failed',
@@ -179,7 +204,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     };
     emitAudit({
       ts: Date.now(),
-      requestId: req.requestId ?? `hitl-${startedAt}`,
+      requestId: requestId,
       prompt: req.prompt,
       detail: req.detail,
       channel: result.channel,
@@ -191,6 +216,15 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     return result;
   }
 
+  // APPROVAL-ONE-CARD-MANY-SURFACES — strict single-answer door. Only
+  // wired when the caller injects a human verifier (opts.authVerify).
+  // Fail-closed: an answer whose token the verifier rejects never wins
+  // even when it arrives first, and once one answer on this approval id
+  // is accepted every later answer is refused (first answer wins,
+  // second is rejected). Machine-key refusal stays upstream (core.ts
+  // hitlApprovalPending) — this door guards the human-answer race only.
+  const door = opts.authVerify ? new HitlApprovalStore(opts.authVerify) : null;
+
   // Wrap each channel's request so we can associate the winning
   // name and ignore channels that return null / throw.
   const tasks = channels.map((ch) =>
@@ -198,6 +232,22 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
       try {
         const got = await ch.request(req);
         if (got === null) return null;                  // channel opted out
+        if (door) {
+          const outcome = door.answerRequest({
+            approvalId: requestId,
+            answer: got,
+            surface: ch.name,
+            token: ch.authToken?.(req) ?? '',
+          });
+          if (!outcome.accepted) {
+            debug.log('hitl.door', 'refused', {
+              requestId,
+              channel: ch.name,
+              reason: outcome.reason ?? 'refused',
+            });
+            return null;                                // unverified or duplicate — fail-closed
+          }
+        }
         return { channel: ch.name as HitlChannelName, answer: got };
       } catch {
         return null;
@@ -278,7 +328,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
       opts,
       firstAnswer ? 'timeout' : 'all-failed',
       firstAnswer ? firstAnswer.answer : fallbackAnswer(opts),
-      req.requestId ?? `hitl-${startedAt}`,
+      requestId,
     );
   }
   const result: ConfirmResult = !firstAnswer
@@ -295,7 +345,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
   // nexus boot; tests inject their own.
   emitAudit({
     ts: Date.now(),
-    requestId: req.requestId ?? `hitl-${startedAt}`,
+    requestId: requestId,
     prompt: req.prompt,
     detail: req.detail,
     channel: result.channel,
@@ -317,6 +367,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
 import type { HitlAuditEntry } from './audit-log.js';
 import { getHitlAuditHook } from './audit-log.js';
 import { debug } from '../debug/log.js';
+import { HitlApprovalStore } from './store.js';
 
 /** §제1원칙 — fail-open 은 셀프힐-성 결정이므로 관측을 반드시 남긴다.
  *  timeout / all-failed 로 race 가 끝났을 때만 호출되며, `failOpen` 이

@@ -24,7 +24,7 @@ function fixture(remoteResult: RemoteRunOutcome, worktreeExists = false) {
   const worktree = join(root, 'tsc-safety-net', 'worktree');
   const deps: SafetyNetDeps = {
     instanceRoot: () => root,
-    settings: () => ({ enabled: true, host: 'configured-node-b', loadThreshold: 20, hostCap: 2, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 0 }),
+    settings: () => ({ enabled: true, host: 'configured-msb1', loadThreshold: 20, hostCap: 2, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 0 }),
     exists: (path) => path === worktree ? worktreeExists : path === join(worktree, 'node_modules'),
     now: () => 1_700_000_000_000,
     observed: (data) => { observations.push(data); },
@@ -47,18 +47,18 @@ function fixture(remoteResult: RemoteRunOutcome, worktreeExists = false) {
   };
 }
 
-const ran = (lines: string, rc = 2): RemoteRunOutcome => ({ kind: 'ran', rc, stdout: Buffer.from(lines), stderr: Buffer.alloc(0), commit: sha, host: 'configured-node-b', ms: 10 });
+const ran = (lines: string, rc = 2): RemoteRunOutcome => ({ kind: 'ran', rc, stdout: Buffer.from(lines), stderr: Buffer.alloc(0), commit: sha, host: 'configured-msb1', ms: 10 });
 
-test('first complete run records a baseline rather than declaring all inherited diagnostics new; full gate config is sent to node-b', async () => {
+test('first complete run records a baseline rather than declaring all inherited diagnostics new; full gate config is sent to msb1', async () => {
   const f = fixture(ran(lineA));
   const result = await runSafetyNet('/repo', ['--ledger', f.ledger, '--json'], f.deps);
   expect(result.exitCode).toBe(0);
-  expect(result.entry).toMatchObject({ outcome: 'baseline', total: 1, added: [], diagnostics: [a], host: 'configured-node-b' });
-  expect(f.remoteCalls).toEqual([expect.objectContaining({ repo: f.worktree, host: 'configured-node-b', argv: ['bunx', 'tsc', '--noEmit', '-p', 'tsconfig.gate.json', '--incremental', 'false'] })]);
+  expect(result.entry).toMatchObject({ outcome: 'baseline', total: 1, added: [], diagnostics: [a], host: 'configured-msb1' });
+  expect(f.remoteCalls).toEqual([expect.objectContaining({ repo: f.worktree, host: 'configured-msb1', argv: ['bunx', 'tsc', '--noEmit', '-p', 'tsconfig.gate.json', '--incremental', 'false'] })]);
   expect(f.gitCalls).toContain('fetch origin +refs/heads/main:refs/remotes/origin/main @ /repo');
   expect(f.gitCalls).toContain(`worktree add --detach ${f.worktree} ${sha} @ /repo`);
   expect(f.gitCalls).toContain(`checkout --detach origin/main @ ${f.worktree}`);
-  expect(f.observations).toEqual([{ commit: sha, outcome: 'baseline', total: 1, added: 0, removed: 0, ms: 0, host: 'configured-node-b' }]);
+  expect(f.observations).toEqual([{ commit: sha, outcome: 'baseline', total: 1, added: 0, removed: 0, ms: 0, host: 'configured-msb1' }]);
   expect(f.rows()).toEqual([result.entry]);
 });
 
@@ -255,6 +255,6 @@ test('--local runs the same non-incremental gate with tscEnv, never invokes remo
   expect(f.gitCalls).toContain(`checkout --detach origin/main @ ${f.worktree}`);
   expect(f.remoteCalls).toEqual([]);
   expect(result.entry.host).toBe('local');
-  await expect(runSafetyNet('/repo', ['--local', '--remote', 'node-b'], f.deps)).rejects.toThrow('cannot be combined');
+  await expect(runSafetyNet('/repo', ['--local', '--remote', 'msb1'], f.deps)).rejects.toThrow('cannot be combined');
   await expect(runSafetyNet('/repo', ['--remote', 'bad host'], f.deps)).rejects.toThrow('invalid --remote host');
 });

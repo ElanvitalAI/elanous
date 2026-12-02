@@ -14,6 +14,7 @@ import { decidePriceGuard, type PriceGuardDecision } from '../src/domains/price-
 import type { RegimeVector } from '../src/domains/regime-synth.js';
 import { priceObservationToSignal, priceMomentumToSignal } from '../src/domains/price-guard-signal.js';
 import type { Signal } from '../src/domains/signal-pool.js';
+import { evaluateInvestmentMarketWindow, isMarketHoursGateRequested } from '../src/domains/market-hours-schedule.js';
 
 /** 항상 감시하는 고정 대상(삼성전자·KODEX 국고채·KORU·삼성 콜/풋 워런트). */
 export const FIXED_WATCH_TARGETS: readonly string[] = ['005930', '122630', 'KORU', '0193W0', '0193L0'];
@@ -85,6 +86,8 @@ export interface PriceGuardCycleResult {
   errors: SnapshotError[];
   /** 심볼별 시세 공급자 호출 횟수(단위테스트 검증용). */
   quoteCallCount: Record<string, number>;
+  /** INVEST-SCHED-MARKET-HOURS: 장외 시간 게이트로 스킵된 경우 true. */
+  skippedMarketClosed?: boolean;
 }
 
 /** 주입 의존성(라이브/mock 스위치). */
@@ -93,6 +96,8 @@ export interface PriceGuardCycleDeps {
   latestRegime: () => RegimeVector | null;
   previousRegime?: () => RegimeVector | null;
   now?: () => string;
+  /** INVEST-SCHED-MARKET-HOURS: true면 KR/US 장외 시간(주말·휴장)에 시세 호출 없이 스킵한다. */
+  marketHoursOnly?: boolean;
 }
 
 /** 심볼 정규화: 공백 제거 + 대문자화. 빈 문자열은 무효. */
@@ -155,8 +160,14 @@ export function runPriceGuardCycle(
   holdings: readonly HoldingMeta[] = [],
   fixed: readonly string[] = FIXED_WATCH_TARGETS,
 ): PriceGuardCycleResult {
-  const targets = buildTargetSet(fixed, holdings);
   const now = deps.now?.() ?? new Date().toISOString();
+  if (deps.marketHoursOnly) {
+    const window = evaluateInvestmentMarketWindow(new Date(now));
+    if (!window.open) {
+      return { snapshots: [], decisions: [], errors: [], quoteCallCount: {}, skippedMarketClosed: true };
+    }
+  }
+  const targets = buildTargetSet(fixed, holdings);
 
   let regime: RegimeVector | null = null;
   let previousRegime: RegimeVector | null = null;
@@ -239,6 +250,7 @@ export function ingestPriceGuardSignals(
 }
 
 if (import.meta.main) {
+  const marketHoursOnly = isMarketHoursGateRequested();
   const db = openRegimeDb();
   const recent = recentRegimeVectors(db, 2);
   const deps: PriceGuardCycleDeps = {
@@ -246,28 +258,31 @@ if (import.meta.main) {
     latestRegime: () => latestRegimeVector(db),
     previousRegime: () => recent[1] ?? null,
     now: () => new Date().toISOString(),
+    marketHoursOnly,
   };
   const result = runPriceGuardCycle(deps);
   db.close();
-  // ★ 1h 모멘텀 보강(대표 2026-07-15) — 시세 이력 적재 후 "1시간 대비" 급락/급등 계산해 스냅샷에
-  //   부착. 무포지션 종목도 대상(움직임 알림은 보유 무관). 다이나믹 1h 기준(전일종가 아님).
-  try {
-    const { openPriceHistoryDb, recordPrice, computeMomentum, pruneOldPrices } = await import('../src/domains/price-history.js');
-    const phDb = openPriceHistoryDb();
-    const nowMs = Date.now();
-    try {
-      for (const snap of result.snapshots) {
-        recordPrice(phDb, snap.symbol, snap.price, snap.timestamp);
-        snap.momentum1h = computeMomentum(phDb, snap.symbol, Date.parse(snap.timestamp), snap.price);
-      }
-      pruneOldPrices(phDb, nowMs);
-    } finally { phDb.close(); }
-  } catch { /* fail-soft — 모멘텀 없으면 보호 신호만 */ }
-  // ★ 실 SignalPool 인입 — 어댑터→ingest 배선(위 dead-code 수습). 기존 gate1/gate2/router 가 이어받음.
-  const { SignalPool } = await import('../src/domains/signal-pool.js');
-  const pool = new SignalPool();
   let wired = { signals: 0, ingested: 0 };
-  try { wired = ingestPriceGuardSignals(result, pool); } finally { pool.close(); }
+  if (!result.skippedMarketClosed) {
+    // ★ 1h 모멘텀 보강(대표 2026-07-15) — 시세 이력 적재 후 "1시간 대비" 급락/급등 계산해 스냅샷에
+    //   부착. 무포지션 종목도 대상(움직임 알림은 보유 무관). 다이나믹 1h 기준(전일종가 아님).
+    try {
+      const { openPriceHistoryDb, recordPrice, computeMomentum, pruneOldPrices } = await import('../src/domains/price-history.js');
+      const phDb = openPriceHistoryDb();
+      const nowMs = Date.now();
+      try {
+        for (const snap of result.snapshots) {
+          recordPrice(phDb, snap.symbol, snap.price, snap.timestamp);
+          snap.momentum1h = computeMomentum(phDb, snap.symbol, Date.parse(snap.timestamp), snap.price);
+        }
+        pruneOldPrices(phDb, nowMs);
+      } finally { phDb.close(); }
+    } catch { /* fail-soft — 모멘텀 없으면 보호 신호만 */ }
+    // ★ 실 SignalPool 인입 — 어댑터→ingest 배선(위 dead-code 수습). 기존 gate1/gate2/router 가 이어받음.
+    const { SignalPool } = await import('../src/domains/signal-pool.js');
+    const pool = new SignalPool();
+    try { wired = ingestPriceGuardSignals(result, pool); } finally { pool.close(); }
+  }
   console.log(JSON.stringify({
     snapshots: result.snapshots.length,
     decisions: result.decisions.length,
@@ -275,5 +290,6 @@ if (import.meta.main) {
     ingested: wired.ingested,
     errors: result.errors,
     quoteCallCount: result.quoteCallCount,
+    ...(result.skippedMarketClosed ? { skippedMarketClosed: true } : {}),
   }, null, 2));
 }

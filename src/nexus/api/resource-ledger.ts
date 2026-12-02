@@ -1,9 +1,10 @@
 import { buildResourceLedgerSnapshot, defaultResourceHosts, defaultResourceRun } from '../../cli/resource-ledger-cli.js';
-import { activeResourcePools, declareResourcePool, latestWarmPoolPodReceipts, readResourceLedger, readResourceLedgerWithObservations, recordHostReadinessHeartbeat, replaceResourcePool, resourcePoolsForMachine, type HostReadinessHeartbeat } from '../../resource-ledger/resource-ledger.js';
+import { activeResourcePools, declareResourcePool, latestWarmPoolPodReceipts, readResourceLedger, readResourceLedgerWithObservations, recordHostReadinessHeartbeat, recordResourceObservations, replaceResourcePool, resourcePoolsForMachine, type HostReadinessHeartbeat } from '../../resource-ledger/resource-ledger.js';
 import { redactSecretText } from '../../debug/log.js';
 import { jsonResponse } from './json-response.js';
 import { foldWorld } from '../../resource-ledger/world-registry.js';
 import { worldApiBody } from '../../resource-ledger/world-summary.js';
+import { isResourceObservationEventType, type ResourceObservationEvent } from '../../resource-ledger/resource-observation.js';
 
 export type ResourceLedgerSnapshot = ReturnType<typeof buildResourceLedgerSnapshot>;
 let snapshotOverride: (() => ResourceLedgerSnapshot) | null = null;
@@ -105,4 +106,32 @@ export function handleWorldApi(url: URL, now: Date = new Date(), events: () => R
       meta: JSON.parse(redactSecretText(JSON.stringify(a.meta))) as Record<string, unknown> })) } : body;
     const response = jsonResponse(safe); response.headers.set('cache-control', 'no-store'); return response;
   } catch { return jsonResponse({ error: 'resource-ledger-unavailable' }, 503); }
+}
+
+let observationRecorderOverride: typeof recordResourceObservations | null = null;
+/** Test seam; production appends to the shared resource ledger. */
+export function setResourceObservationRecorderForTest(record: typeof recordResourceObservations | null): void {
+  observationRecorderOverride = record;
+}
+
+/** RES-LEDGER-ONE-READ — owner-authenticated producer path (the caller, ops-api, has already checked the owner credential).
+ *  Body `{ observations: [...] }` (or one observation object). Every row is validated before any is appended; the receive
+ *  time is stamped here so a future-dated `at` cannot stay fresh. The product never reads the operator files these come
+ *  from — RES's scripts POST what they measured. */
+export async function handleResourceObservationsPost(req: Request, now: Date = new Date()): Promise<Response> {
+  let body: unknown;
+  try { body = await req.json(); } catch { return jsonResponse({ error: 'invalid-json' }, 400); }
+  const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(body)) return jsonResponse({ error: 'observations-required' }, 400);
+  const rows: unknown[] = Array.isArray(body.observations) ? body.observations : body.observations === undefined && 'event' in body ? [body] : [];
+  if (rows.length === 0) return jsonResponse({ error: 'observations-required' }, 400);
+  if (!rows.every(row => isObject(row) && isResourceObservationEventType(row.event)))
+    return jsonResponse({ error: 'invalid-observation-kind' }, 400);
+  const receivedAt = now.toISOString();
+  const events = rows.map(row => ({ ...(row as Record<string, unknown>), receivedAt }) as unknown as ResourceObservationEvent);
+  try { (observationRecorderOverride ?? recordResourceObservations)(events); }
+  catch { return jsonResponse({ error: 'invalid-observation' }, 400); }
+  const response = jsonResponse({ ok: true, recorded: events.length, receivedAt }, 201);
+  response.headers.set('cache-control', 'no-store');
+  return response;
 }

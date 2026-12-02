@@ -12,7 +12,7 @@ describe('workspace declaration', () => {
     expect(parseWorkspaceConfig(JSON.stringify({version:1,seats:{OP:{capabilities:['coordinate']}},spaces:{shop:{coordinator:'OP'}}}), '/tmp/shop/.elanous/workspace.json').errors).toEqual([]);
   });
   test('refuses unknown keys, secrets, disallowed remote', () => {
-    const bad = parseWorkspaceConfig('version: 1\nhosts: { node-b: { ssh: node-b } }\nseats: { OP: { host: node-b, password: hi, runtme: eln } }\n', '/tmp/workspace.yaml');
+    const bad = parseWorkspaceConfig('version: 1\nhosts: { msb1: { ssh: msb1 } }\nseats: { OP: { host: msb1, password: hi, runtme: eln } }\n', '/tmp/workspace.yaml');
     expect(bad.config).toBeUndefined();
     expect(bad.errors.join('\n')).toContain('unknown key "runtme"');
     expect(bad.errors.join('\n')).toContain('looks like a secret');

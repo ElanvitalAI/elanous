@@ -10,6 +10,8 @@ import type { ConfirmChannel } from '../../hitl/confirm.js';
 import { debug } from '../../debug/log.js';
 import { createChildPluginRoutes, type ChildPluginRuntimeOptions } from '../../cli/child-plugin-runtime.js';
 import { APP_BUILD_DECLINED_CODE } from '../../plugins/core/app-build-decline-guard.js';
+import { resolveTurnRoutePin } from '../../plugins/core/turn-route-pin.js';
+import { buildReplTools } from '../../repl/index.js';
 import { toolSurface } from './index.js';
 import {
   APP_BUILD_DECLINE_GUARD_TTL_MS, appBuildDeclineGuardCount, refuseBypassAfterAppBuildDecline, resetDaemonPluginRoutesForTest,
@@ -286,5 +288,67 @@ describe('daemon chat turn — route registry failures', () => {
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
+  });
+});
+
+describe('APP-BUILD-TOOLS-IN-DAEMON-TURN — TUI and web-chat resolve the exact same route for the same sentence', () => {
+  test('same sentence selects the exact same route pin on TUI REPL and daemon web-chat (chat and webterm)', () => {
+    const tuiSpecs = buildReplTools().specs;
+    const chatSpecs = toolSurface('chat', financeOff).specs;
+    const webtermSpecs = toolSurface('webterm', financeOff).specs;
+
+    for (const specs of [tuiSpecs, chatSpecs, webtermSpecs]) {
+      expect(specs.map((spec) => spec.name)).toContain('app_build');
+      expect(specs.map((spec) => spec.name)).toContain('app_build_plan');
+      expect(specs.map((spec) => spec.name)).toContain('app_deploy');
+    }
+
+    const tuiAppBuild = tuiSpecs.find((spec) => spec.name === 'app_build')!;
+    const chatAppBuild = chatSpecs.find((spec) => spec.name === 'app_build')!;
+    const webtermAppBuild = webtermSpecs.find((spec) => spec.name === 'app_build')!;
+    for (const webSpec of [chatAppBuild, webtermAppBuild]) {
+      expect(webSpec.pluginId).toBe(tuiAppBuild.pluginId);
+      expect(webSpec.route?.requiresConfirm).toBe(true);
+      expect(webSpec.route?.triggers).toEqual(tuiAppBuild.route?.triggers);
+    }
+
+    const summary = (line: string, specs: typeof tuiSpecs) => {
+      const decision = resolveTurnRoutePin(line, specs);
+      return decision ? { tool: decision.tool.name, pluginId: decision.pluginId, mode: decision.mode, reason: decision.reason } : null;
+    };
+
+    for (const line of [
+      LINE,
+      '용평 리조트 콘서트 티케팅 앱 만들어줘',
+      '결제 서비스에 단위 테스트 만들어줘',
+      '앱 만들지 말고 배포 방법만 알려줘',
+      'README 파일 읽어줘',
+    ]) {
+      const tuiDecision = summary(line, tuiSpecs);
+      expect(summary(line, chatSpecs)).toEqual(tuiDecision);
+      expect(summary(line, webtermSpecs)).toEqual(tuiDecision);
+    }
+
+    expect(summary(LINE, chatSpecs)).toEqual({
+      tool: 'app_build', pluginId: 'elanous-app-build', mode: 'force', reason: 'app-build-intent',
+    });
+  });
+
+  test('app_build_plan runs on daemon web-chat without confirmation while app_build still requires confirmation', async () => {
+    const calls: GraphCall[] = [];
+    const surface = daemonChat(calls);
+    const planned = await surface.dispatch('app_build_plan', { ask: LINE, seedRequested: false }, ctx());
+    expect(planned).toMatchObject({
+      kind: 'app-build', tool: 'app_build_plan', status: 'planned', buildComplete: false, graphId: 'app-build-plan',
+    });
+    expect((planned as { publicUrl?: string }).publicUrl).toBeUndefined();
+    expect(calls).toEqual([{ graphId: 'app-build-plan', ownerId: 'm1', appSlug: undefined }]);
+
+    // app_build with no confirm channel still refuses closed (never auto-executes).
+    const refused = await surface.dispatch('app_build', { ask: LINE }, ctx());
+    expect(refused).toMatchObject({
+      kind: 'app-build', tool: 'app_build', status: 'rejected', code: APP_BUILD_DECLINED_CODE, buildComplete: false,
+    });
+    expect(calls).toHaveLength(1);
   });
 });

@@ -449,6 +449,9 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   // ELS-CHANNEL §3-3: every pane role reaches the channel hub; the hub judges the channel scope with the caller identity
   // the server built from this connection (own workspace · own pair · run meta — OP: every channel).
   if (request.op === 'channel') return { allow: true };
+  // ELS-SIDE-SHELL-PTY-LOOP: every pane role reaches the side-shell op; the server then lets only an eln tab (its pane runs
+  // eln now) or the OP seat drive it, and every typed line walks the control door (danger → one approval card).
+  if (request.op === 'side-shell' || request.op === 'eln-input') return { allow: true };   // ELN-INPUT-API: judged in dispatch
   // (11-23 완화) outsider/owner are allowed above — the old outsider/owner new·attach·typing branches are gone.
   // `reorder` changes tab/workspace order in the owner UI: a workspace-less mutation any pane role may do.
   if (request.op === 'reorder') return { allow: true };

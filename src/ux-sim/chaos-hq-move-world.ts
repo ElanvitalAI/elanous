@@ -68,7 +68,7 @@ function proveArbiterEntry(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3, clock: 
     };
     const promoted: string[] = [];
     const deps = {
-      config: { hostName: 'cloud-vm', arbiter: 'local', standby: 'node-b', autoPromote: { enabled: true, streak: 2 } },
+      config: { hostName: 'gcp-dream', arbiter: 'local', standby: 'msb1', autoPromote: { enabled: true, streak: 2 } },
       store,
       probe: { ping: (host: string) => online[host] === true, health: () => false },
       hostPath: join(root, 'host'), localPath: join(root, 'local.json'), seenPath: join(root, 'seen'),
@@ -84,7 +84,7 @@ function proveArbiterEntry(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3, clock: 
         oldWriterAllowed: true, writerAllowed: decideFence({ me: 'mshq', now, local: { holder: 'mshq', generation: 7, confirmedAt: now }, record: current(), seenGeneration: 7 }).run,
         events: ['arbiter-entry:holder-mshq'] };
     }
-    const target = kind === 'gorilla' ? 'node-b' : 'aws1';
+    const target = kind === 'gorilla' ? 'msb1' : 'aws1';
     const events: string[] = [];
     let staleHeld = false;
     const checks = repetition === 2 ? 3 : 2;
@@ -96,7 +96,7 @@ function proveArbiterEntry(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3, clock: 
         events.push('candidate-view:stale');
       } else {
         const heartbeat = hqHeartbeat({ ...deps,
-          config: { hostName: target, arbiter: 'local', standby: 'node-b' },
+          config: { hostName: target, arbiter: 'local', standby: 'msb1' },
           hostPath: join(root, `host-${target}`), localPath: join(root, `local-${target}.json`),
           seenPath: join(root, `seen-${target}`),
         });
@@ -169,12 +169,12 @@ export function runChaosHqMoveWorld(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3
     const failedPids = tasks.filter(task => kind !== 'monkey' || task.loop === failedLoop)
       .map(task => processes.find(task.loop, 'mshq')!.pid);
     const faultAt = clock.now();
-    const online: Record<string, boolean> = { 'mshq': true, 'node-b': true, 'aws1': true };
+    const online: Record<string, boolean> = { 'mshq': true, 'msb1': true, 'aws1': true };
     if (kind === 'monkey') processes.kill(failedLoop, 'mshq');
     else {
       online['mshq'] = false;
       processes.killHost('mshq');
-      if (kind === 'kong') { online['node-b'] = false; processes.killHost('node-b'); }
+      if (kind === 'kong') { online['msb1'] = false; processes.killHost('msb1'); }
     }
     events.push(`fault-observed:${faultAt}:dead-pids=${failedPids.filter(pid => !processes.pidAlive(pid)).join(',')}`);
     // A dead worker cannot acknowledge its in-flight TASK even with a still-valid lease.
@@ -275,7 +275,7 @@ export function runChaosHqMoveWorld(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3
       oldHolderFenced: entry.oldFenced && entry.returnHeld,
       runbookDelta: kind === 'monkey' ? 'Monkey: observe dead PID, replacement PID and durable TASK acknowledgement'
         : kind === 'kong' ? 'Kong: aws1 standby proof, one approval tap, durable TASK resume and return fence'
-          : 'Gorilla: two fresh dual-negative probes, node-b promotion, durable TASK resume and return fence',
+          : 'Gorilla: two fresh dual-negative probes, msb1 promotion, durable TASK resume and return fence',
       events, tasks: observedTasks, faultAt, recoveredAt, failedPids, returnedWorkerFenceProof,
       resumedPids: completed.filter(task => task.completedAt! > faultAt).map(task => task.worker!.pid),
     };

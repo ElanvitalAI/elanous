@@ -2,13 +2,25 @@ import { debug } from '../debug/log.js';
 
 export type GraphKind = 'harness' | 'workflow';
 
-/** Declarative body a workflow or harness plugin kind reuses. */
+export type CodeRunLang = 'javascript' | 'typescript' | 'python';
+
+export interface CodeNodeRunSpec {
+  readonly lang: CodeRunLang;
+  /** Relative file path inside the workspace or signed bundle (inline code is forbidden · D6). */
+  readonly file: string;
+  readonly timeoutMs?: number;
+  /** Explicit domain allowlist; omitted/empty means network OFF by default (D6a). */
+  readonly egress?: readonly string[];
+}
+
+/** Declarative body a workflow or harness plugin kind reuses (tool node `run:` · no new kind added for code). */
 export type NodeKindRun =
   | { bash: string }
   | { http: { method: string; url: string; headers?: Record<string, string>; body?: string; timeout_ms?: number } }
   | { skill: { name: string; prompt?: string } }
   | { mcp: { server: string; tool: string; args?: Record<string, unknown> } }
   | { cft: { method: string; config?: Record<string, unknown> } }
+  | { code: CodeNodeRunSpec }
   | { kit: { name: string; action?: string } };
 
 export interface NodeKindEgressPolicy {
@@ -30,13 +42,13 @@ export interface NodeKindEntry {
   secrets?: readonly string[];
 }
 
-export const HARNESS_CORE_KINDS = ['agent', 'gate', 'git', 'judge', 'observe', 'hitl', 'subgraph', 'prompt', 'classify', 'capability', 'memory'] as const;
+export const HARNESS_CORE_KINDS = ['agent', 'gate', 'git', 'judge', 'observe', 'hitl', 'subgraph', 'prompt', 'classify', 'capability', 'memory', 'decision'] as const;
 
 // Workflow validation, the palette, and executor variant labels read the same keys.
 export const WORKFLOW_CORE_KINDS = ['prompt', 'bash', 'skill', 'cft', 'approval', 'if', 'switch', 'iteration', 'classify', 'extract', 'set', 'filter', 'template', 'http', 'showroom', 'task', 'scheduleTrigger', 'webhookTrigger', 'discordTrigger', 'telegramTrigger', 'manualTrigger', 'chatTrigger', 'subworkflow', 'knowledge'] as const;
 
 const descriptions: Record<GraphKind, readonly string[]> = {
-  harness: ['Run an agent', 'Check an execution gate', 'Perform git operations', 'Judge an outcome', 'Observe a result', 'Request human input', 'Run a child graph', 'Run an LLM prompt', 'Classify input', 'Invoke a registered generic capability', 'Read, write, or promote scoped graph memory'],
+  harness: ['Run an agent', 'Check an execution gate', 'Perform git operations', 'Judge an outcome', 'Observe a result', 'Request human input', 'Run a child graph', 'Run an LLM prompt', 'Classify input', 'Invoke a registered generic capability', 'Read, write, or promote scoped graph memory', 'Evaluate a rule or LLM decision node'],
   workflow: ['Run an LLM prompt', 'Run a shell command', 'Invoke a skill', 'Invoke a CFT method', 'Request approval', 'Branch on a condition', 'Select a case', 'Iterate items', 'Classify input', 'Extract structured data', 'Assign variables', 'Filter items', 'Render a template', 'Make an HTTP request', 'Run a showroom', 'Create a task', 'Start on a schedule', 'Start on a webhook', 'Start on Discord', 'Start on Telegram', 'Start manually', 'Start on chat', 'Call another workflow', 'Search the vault for context'],
 };
 
@@ -130,6 +142,14 @@ export function getNodeKind(graph: GraphKind, kind: string): NodeKindEntry | und
   return entry ? { ...entry } : undefined;
 }
 
+function isSafeRelativeCodeFile(file: unknown): file is string {
+  if (typeof file !== 'string') return false;
+  const trimmed = file.trim();
+  if (!trimmed || trimmed.includes('\0') || trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/u.test(trimmed)) return false;
+  const parts = trimmed.replaceAll('\\', '/').split('/');
+  return parts.length > 0 && parts.every((seg) => seg !== '..');
+}
+
 const NODE_SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CFT_METHOD_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EGRESS_HOST_PATTERN = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[1-9]\d{0,4})?$/;
@@ -182,6 +202,21 @@ function isNodeKindRun(run: NodeKindRun): boolean {
     return isPlainRecord(spec)
       && typeof spec.method === 'string' && CFT_METHOD_NAME.test(spec.method)
       && (spec.config === undefined || isPlainRecord(spec.config));
+  }
+  if ('code' in run) {
+    const spec = run.code as unknown;
+    if ('prompt' in run || !spec || typeof spec !== 'object' || Array.isArray(spec)) return false;
+    const rec = spec as Record<string, unknown>;
+    const allowed = new Set(['lang', 'file', 'timeoutMs', 'egress']);
+    if (Object.keys(rec).some((k) => !allowed.has(k))) return false;
+    if (rec.lang !== 'javascript' && rec.lang !== 'typescript' && rec.lang !== 'python') return false;
+    if (!isSafeRelativeCodeFile(rec.file)) return false;
+    if (rec.timeoutMs !== undefined && (typeof rec.timeoutMs !== 'number' || !Number.isSafeInteger(rec.timeoutMs) || rec.timeoutMs <= 0)) return false;
+    if (rec.egress !== undefined) {
+      const hostRe = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+      if (!Array.isArray(rec.egress) || !rec.egress.every((h) => typeof h === 'string' && hostRe.test(h))) return false;
+    }
+    return true;
   }
   if ('kit' in run) {
     const spec = run.kit;

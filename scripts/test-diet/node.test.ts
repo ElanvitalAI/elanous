@@ -63,7 +63,7 @@ function repoTestFiles(): string[] {
 /** A measure output for the files the pick step actually selected (a shadow run, rc 0 everywhere). */
 function measureFor(files: readonly string[]): Record<string, unknown> {
   return { measurements: files.map((file) => ({ file, secs: 20, rssMb: 300, rc: 0, pass: 3, fail: 0 })),
-    commit: 'deadbeef', host: 'node-b' };
+    commit: 'deadbeef', host: 'msb1' };
 }
 
 function ledgerLines(stateDir: string): Array<Record<string, unknown>> {

@@ -12,7 +12,7 @@ import type { UserConfig } from '../user-config/types.js';
  * L2 가짜 kubectl 장치 — si-task Job 실패 사건(Job BackoffLimitExceeded · child container OOMKilled ·
  * Job DeadlineExceeded · result marker 조기 종료(아직 running) · GC 뒤 조회 실패)을 주입해, 생산 함수
  * `readPodTermination`(pod-failure-reason.ts)이 GC «전»에 읽을 원문을 스크립트대로 답한다
- * (10-22 05:07·12:56~13:55 node-b «unknown · 판정 불가» 관측 공백 메우기 · JOB-FAILURE-TERMINATION-CAPTURE).
+ * (10-22 05:07·12:56~13:55 msb1 «unknown · 판정 불가» 관측 공백 메우기 · JOB-FAILURE-TERMINATION-CAPTURE).
  * 장치는 운영 코드가 아니다 — 생산 함수의 jsonpath 상수를 그대로 받아 그 질의에만 답한다.
  */
 export type PodDeviceEventKind =

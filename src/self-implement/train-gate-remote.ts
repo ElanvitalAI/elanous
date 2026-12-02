@@ -1,5 +1,5 @@
 /** LAND-QUEUE-P3 — the merge train's integration gate (changed-file tsc · changed tests · PWA reach/build) for ONE
- *  integration commit, run only on the gate host (node-b) through the GATE-REMOTE path (`runOnRemote`).
+ *  integration commit, run only on the gate host (msb1) through the GATE-REMOTE path (`runOnRemote`).
  *  Unlike `dispatchHeavyCheck` it never falls back to a local run: a busy host or an infra failure is «unmeasured».
  *  The only local commands are git (cat-file · rev-parse · push · diff). */
 import { debug } from '../debug/log.js';
@@ -105,7 +105,7 @@ function defaultObserve(entry: TrainGateObservation): void {
 }
 
 /** The integration gate runs only on the gate host (LAND-QUEUE-P3 · review must-fix): another configured host is «unmeasured». */
-export const TRAIN_GATE_HOST = 'node-b';
+export const TRAIN_GATE_HOST = 'msb1';
 
 export async function runTrainGateOnHost(input: TrainGateInput, runner: GateRemoteRunner = realGateRemoteRunner, deps: TrainGateDeps = {}): Promise<TrainGateResult> {
   const settings = input.settings ?? await loadSettings();

@@ -52,7 +52,7 @@ test('revoke removes lease; clock past TTL empties list', () => {
 
 test('remote host heartbeat reports drift between desired and observed sha', () => {
   const clock = stubClock();
-  const h = createRemoteHost(clock, 'node-b');
+  const h = createRemoteHost(clock, 'msb1');
   h.setDesiredSha('aaa111');
   h.setObservedSha('bbb222');
   expect(h.heartbeat()).toEqual({ at: '2026-11-19T15:00:00.000Z', desiredSha: 'aaa111', observedSha: 'bbb222', alive: true });
@@ -62,5 +62,5 @@ test('remote host heartbeat reports drift between desired and observed sha', () 
   h.setAlive(false);
   expect(h.heartbeat()).toEqual({ at: '2026-11-19T15:01:00.000Z', desiredSha: 'aaa111', observedSha: 'aaa111', alive: false });
   expect(h.drifted()).toBe(false);
-  expect(h.name).toBe('node-b');
+  expect(h.name).toBe('msb1');
 });

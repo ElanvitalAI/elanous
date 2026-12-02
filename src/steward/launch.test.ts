@@ -28,7 +28,7 @@ test('shadow records the exact command once without calling budget, decisions or
     expect(entry.status).toBe('shadow');
     expect(entry.command).toContain('--substrate');
     expect(entry.command).toContain('/bin/elanous.mjs');
-    expect(entry.command).toContain('pool-node-b@node-b:8');
+    expect(entry.command).toContain('pool-msb1@msb1:8');
     expect(entry.command).toContain('"Build 1\\nBody 1');
     expect(readLaunchLedger(dir).launches['ELA-1']).toEqual(entry);
     expect(planLaunches(rows, issues, ledger, settings).launches.map(item => item.issue.identifier)).toEqual(['ELA-2', 'ELA-3', 'ELA-4']);
@@ -298,7 +298,7 @@ test('live launch requires the shared gate, budget and a safe pod location befor
   const dir = root();
   try {
     const ledger = readLaunchLedger(dir);
-    const settings = { mode: 'live' as const, launch: 'live' as const, podPool: 'pool-node-b@node-b:8' };
+    const settings = { mode: 'live' as const, launch: 'live' as const, podPool: 'pool-msb1@msb1:8' };
     const item = planLaunches(rows.slice(0, 1), issues, ledger, settings).launches[0]!;
     let spawned = 0;
     let checked = 0;

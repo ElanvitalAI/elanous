@@ -38,7 +38,7 @@ function world(opts: { hands: number; cells: number; policy?: AssignRatePolicy }
       return { id: mails.length };
     },
     wake: async () => ({ result: 'injected' }),
-    pool: () => ({ hosts: ['node-b'], scope: 'x', source: 'code-default' }),
+    pool: () => ({ hosts: ['msb1'], scope: 'x', source: 'code-default' }),
     handPool: () => pool,
     log: (event, data) => { logs.push({ event, data }); },
     assignLedger: since => mails.filter(m => m.at >= since).map(m => ({ from: m.from, to: m.to, cell: m.cell, by: m.by })),

@@ -13,7 +13,7 @@ const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d
 const H = 3_600_000; const D = 24 * H;
 const T0 = new Date('2026-11-27T07:30:00.000Z');
 
-// 07:3x picture: node-b 32 cpu load 135 with 234 orphaned test universes; mbp 40 · node-c 13 · mshq 8 orphans; minim5/node-c/mbp idle.
+// 07:3x picture: msb1 32 cpu load 135 with 234 orphaned test universes; mbp 40 · minih 13 · mshq 8 orphans; minim5/minih/mbp idle.
 function world(seed: number, opts: { allLoaded?: boolean } = {}) {
   const r = rng(seed); let pid = 1000;
   const SHAPES = [
@@ -27,22 +27,22 @@ function world(seed: number, opts: { allLoaded?: boolean } = {}) {
   const mk = (host: string, orphans: number, normal: number, young: number) => {
     const list: Proc[] = []; const orphan = new Set<number>(); const keep = new Set<number>();
     const lead = pid++; list.push({ pid: lead, ppid: 1, pgid: lead, ageMs: 30 * D, cpu: 0.1, command: '/sbin/launchd' }); keep.add(lead);
-    for (let i = 0; i < orphans; i++) { const p = pid++; const ageMs = Math.round(D + r() * 15 * D); list.push({ pid: p, ppid: 1, pgid: p, ageMs, cpu: host === 'node-b' ? 50 + r() * 10 : 2, command: SHAPES[i % SHAPES.length]!(String(p)) }); orphan.add(p); }
+    for (let i = 0; i < orphans; i++) { const p = pid++; const ageMs = Math.round(D + r() * 15 * D); list.push({ pid: p, ppid: 1, pgid: p, ageMs, cpu: host === 'msb1' ? 50 + r() * 10 : 2, command: SHAPES[i % SHAPES.length]!(String(p)) }); orphan.add(p); }
     for (let i = 0; i < young; i++) { const p = pid++; list.push({ pid: p, ppid: 1, pgid: p, ageMs: Math.round(r() * 1.5 * H), cpu: 5, command: SHAPES[i % SHAPES.length]!(`y${p}`) }); keep.add(p); }
-    for (let i = 0; i < normal; i++) { const p = pid++; list.push({ pid: p, ppid: 1, pgid: p, ageMs: Math.round(r() * 20 * D), cpu: 1, command: i % 2 ? '/usr/bin/ssh -N node-b-tunnel' : 'bun /Users/u/elanous-hq/repo.git/bin/elanous.mjs els serve' }); keep.add(p); }
+    for (let i = 0; i < normal; i++) { const p = pid++; list.push({ pid: p, ppid: 1, pgid: p, ageMs: Math.round(r() * 20 * D), cpu: 1, command: i % 2 ? '/usr/bin/ssh -N msb1-tunnel' : 'bun /Users/u/elanous-hq/repo.git/bin/elanous.mjs els serve' }); keep.add(p); }
     procs.set(host, list); truth.set(host, { orphan, keep });
   };
-  mk('node-b', 234, 25, 6); mk('mbp', 40, 20, 2); mk('node-c', 13, 15, 1); mk('mshq', 8, 30, 0); mk('minim5', 0, 20, 3);
+  mk('msb1', 234, 25, 6); mk('mbp', 40, 20, 2); mk('minih', 13, 15, 1); mk('mshq', 8, 30, 0); mk('minim5', 0, 20, 3);
   // a registered group past its TTL (3 members) and one inside it
   const g = pid; const grp: Proc[] = [0, 1, 2].map(i => ({ pid: g + i, ppid: i ? g : 1, pgid: g, ageMs: 3 * H, cpu: 20, command: i ? 'bun x' : 'bun /repo/bin/elanous.mjs sim run --real-key' })); pid += 3;
-  procs.get('node-b')!.push(...grp); grp.forEach(p => truth.get('node-b')!.orphan.add(p.pid));
-  const live = pid++; procs.get('node-b')!.push({ pid: live, ppid: 1, pgid: live, ageMs: 1 * H, cpu: 10, command: 'bun /repo/bin/elanous.mjs sim run --real-key2' }); truth.get('node-b')!.keep.add(live);
-  const registry = new Map<string, Registration[]>([['node-b', [
-    { host: 'node-b', pid: g, pgid: g, cmd: 'bun /repo/bin/elanous.mjs sim run --real-key', at: new Date(T0.getTime() - 3 * H).toISOString(), ttlMs: 2 * H, by: 'sim-real-key' },
-    { host: 'node-b', pid: live, pgid: live, cmd: 'bun /repo/bin/elanous.mjs sim run --real-key2', at: new Date(T0.getTime() - 1 * H).toISOString(), ttlMs: 2 * H, by: 'sim-real-key' },
+  procs.get('msb1')!.push(...grp); grp.forEach(p => truth.get('msb1')!.orphan.add(p.pid));
+  const live = pid++; procs.get('msb1')!.push({ pid: live, ppid: 1, pgid: live, ageMs: 1 * H, cpu: 10, command: 'bun /repo/bin/elanous.mjs sim run --real-key2' }); truth.get('msb1')!.keep.add(live);
+  const registry = new Map<string, Registration[]>([['msb1', [
+    { host: 'msb1', pid: g, pgid: g, cmd: 'bun /repo/bin/elanous.mjs sim run --real-key', at: new Date(T0.getTime() - 3 * H).toISOString(), ttlMs: 2 * H, by: 'sim-real-key' },
+    { host: 'msb1', pid: live, pgid: live, cmd: 'bun /repo/bin/elanous.mjs sim run --real-key2', at: new Date(T0.getTime() - 1 * H).toISOString(), ttlMs: 2 * H, by: 'sim-real-key' },
   ]]]);
-  const ncpu: Record<string, number> = { 'node-b': 32, 'minim5': 18, 'node-c': 14, 'mbp': 18, 'mshq': 20, 'aws1': 8 };
-  const base: Record<string, number> = opts.allLoaded ? { 'node-b': 30, 'minim5': 17, 'node-c': 13, 'mbp': 17, 'mshq': 19, 'aws1': 0.2 } : { 'node-b': 2, 'minim5': 1.9, 'node-c': 3.8, 'mbp': 4.7, 'mshq': 6, 'aws1': 0.2 };
+  const ncpu: Record<string, number> = { 'msb1': 32, 'minim5': 18, 'minih': 14, 'mbp': 18, 'mshq': 20, 'aws1': 8 };
+  const base: Record<string, number> = opts.allLoaded ? { 'msb1': 30, 'minim5': 17, 'minih': 13, 'mbp': 17, 'mshq': 19, 'aws1': 0.2 } : { 'msb1': 2, 'minim5': 1.9, 'minih': 3.8, 'mbp': 4.7, 'mshq': 6, 'aws1': 0.2 };
   const probes = (): HostProbe[] => Object.keys(ncpu).map(h => ({ host: h, reachable: true, ncpu: ncpu[h]!, load1: base[h]! + (procs.get(h) ?? []).filter(p => p.ageMs > 0).reduce((s, p) => s + p.cpu, 0) / 100 }));
   return { procs, truth, registry, probes };
 }
@@ -60,28 +60,28 @@ function harness(seed: number, opts: { allLoaded?: boolean; ready?: { total: num
     audit: (row) => { audits.push(row); },
   };
   const view = (now: Date): GuardianView => ({ now, probes: w.probes(), procs: new Map(w.procs), registry: w.registry, ready: opts.ready ?? { total: 30, p0: 2 }, hands: opts.hands ?? [
-    { seat: 'TC-H-1', host: 'node-b', state: 'idle', idleMs: 5 * H }, { seat: 'TC-H-2', host: 'node-b', state: 'idle', idleMs: 0.5 * H }, { seat: 'TC-H-3', host: 'minim5', state: 'working', idleMs: 0 }] });
+    { seat: 'TC-H-1', host: 'msb1', state: 'idle', idleMs: 5 * H }, { seat: 'TC-H-2', host: 'msb1', state: 'idle', idleMs: 0.5 * H }, { seat: 'TC-H-3', host: 'minim5', state: 'working', idleMs: 0 }] });
   return { w, memory, ports, view, killedPids, posts, routes, audits };
 }
 
-describe('guardian sim — seeds 1–5 reproduce 07:3x (node-b 135/32 · 234 orphans) and close it', () => {
+describe('guardian sim — seeds 1–5 reproduce 07:3x (msb1 135/32 · 234 orphans) and close it', () => {
   for (const seed of [1, 2, 3, 4, 5]) {
     test(`seed ${seed}`, () => {
       const h = harness(seed);
-      const before = h.w.probes().find(p => p.host === 'node-b')!;
+      const before = h.w.probes().find(p => p.host === 'msb1')!;
       expect(before.load1! / before.ncpu!).toBeGreaterThan(4.0); // the 07:3x overload (≈135/32) is there
       const r1 = runGuardian(h.view(T0), h.ports);
       const after = h.w.probes();
-      const busy = after.find(p => p.host === 'node-b')!;
-      console.log(`[guardian-sim] seed ${seed}: reaped ${JSON.stringify(r1.reaped)} · node-b load/ncpu ${(before.load1! / before.ncpu!).toFixed(2)} → ${(busy.load1! / busy.ncpu!).toFixed(2)} · route ${r1.route} · proposals ${r1.proposals.join(',')} · escalations ${r1.escalations.length}`);
+      const busy = after.find(p => p.host === 'msb1')!;
+      console.log(`[guardian-sim] seed ${seed}: reaped ${JSON.stringify(r1.reaped)} · msb1 load/ncpu ${(before.load1! / before.ncpu!).toFixed(2)} → ${(busy.load1! / busy.ncpu!).toFixed(2)} · route ${r1.route} · proposals ${r1.proposals.join(',')} · escalations ${r1.escalations.length}`);
       for (const [host, t] of h.w.truth) {
         const killed = new Set(h.killedPids.get(host) ?? []);
         expect([...t.orphan].every(p => killed.has(p))).toBe(true); // every orphan > 2 h (and the expired registered group) is gone
         expect([...t.keep].filter(p => killed.has(p))).toEqual([]); // nothing young, registered-alive or non-test is touched
       }
-      expect(r1.reaped).toEqual({ 'node-b': 237, 'mbp': 40, 'node-c': 13, 'mshq': 8 });
+      expect(r1.reaped).toEqual({ 'msb1': 237, 'mbp': 40, 'minih': 13, 'mshq': 8 });
       expect(Math.max(...after.map(p => p.load1! / p.ncpu!))).toBeLessThanOrEqual(1.0); // KPI: every host ≤ 1.0 after one tick
-      expect(['minim5', 'node-c', 'mbp']).toContain(r1.route!); // least-loaded LOCAL host — never node-b at 135, never mshq, never paid
+      expect(['minim5', 'minih', 'mbp']).toContain(r1.route!); // least-loaded LOCAL host — never msb1 at 135, never mshq, never paid
       expect(h.posts.some(p => p.key.startsWith('scale-up') && p.to === 'OP' && p.body.includes('실제 작업 1회 PASS'))).toBe(true);
       expect(h.posts.some(p => p.key.startsWith('scale-down') && p.body.includes('TC-H-1'))).toBe(true);
       expect(r1.escalations).toEqual([]); // local headroom exists → no paid VM
@@ -130,11 +130,11 @@ describe('guardian sim — seeds 1–5 reproduce 07:3x (node-b 135/32 · 234 orp
 describe('guardian units — host pick · ps parsing · reap rules', () => {
   test('pickHost: lowest load/ncpu, local before paid, skips unreachable/reserved/mshq', () => {
     const p = (host: string, load1: number, ncpu: number, extra: Partial<HostProbe> = {}): HostProbe => ({ host, reachable: true, load1, ncpu, ...extra });
-    expect(pickHost([p('node-b', 135, 32), p('minim5', 1.9, 18), p('node-c', 3.8, 14), p('mbp', 4.7, 18), p('mshq', 0.1, 20), p('aws1', 0, 8)]).host).toBe('minim5');
-    expect(pickHost([p('minim5', 1, 18, { reserved: true }), p('node-c', 3.8, 14), p('mbp', 4.7, 18, { reachable: false, load1: null, ncpu: null })]).host).toBe('node-c');
+    expect(pickHost([p('msb1', 135, 32), p('minim5', 1.9, 18), p('minih', 3.8, 14), p('mbp', 4.7, 18), p('mshq', 0.1, 20), p('aws1', 0, 8)]).host).toBe('minim5');
+    expect(pickHost([p('minim5', 1, 18, { reserved: true }), p('minih', 3.8, 14), p('mbp', 4.7, 18, { reachable: false, load1: null, ncpu: null })]).host).toBe('minih');
     expect(pickHost([p('aws1', 0, 8)]).host).toBeNull();
     expect(pickHost([p('aws1', 0, 8)], { allowPaid: true }).host).toBe('aws1');
-    expect(pickHost([p('node-b', 40, 32), p('aws1', 0, 8)], { allowPaid: true }).host).toBe('node-b'); // local before paid even when busier
+    expect(pickHost([p('msb1', 40, 32), p('aws1', 0, 8)], { allowPaid: true }).host).toBe('msb1'); // local before paid even when busier
   });
 
   test('ps etime / lines parse; shapes match test universes only', () => {
@@ -173,14 +173,14 @@ describe('guardian voice — one LLM turn, closed L1 commands, rights', () => {
       demote: (to: string, by: string) => (['RES', 'OP'].includes(by) ? `→ ${to}` : `거절 ${by}`) };
     const prompts: string[] = [];
     const llm = { complete: async (_s: string, u: string) => { prompts.push(u); const said = u.slice(u.lastIndexOf('## 받은 말'));
-      if (said.includes('정리')) return { model: 'fake', text: '{"reply":"node-b 고아 237개 정리.","actions":[{"cmd":"reap","host":"node-b","apply":true},{"cmd":"route"}]}' };
+      if (said.includes('정리')) return { model: 'fake', text: '{"reply":"msb1 고아 237개 정리.","actions":[{"cmd":"reap","host":"msb1","apply":true},{"cmd":"route"}]}' };
       if (said.includes('VM')) return { model: 'fake', text: '{"reply":"유료 VM 은 OP 판단.","actions":[{"cmd":"escalate","to":"OP","why":"aws1 start"}]}' };
       return { model: 'fake', text: '{"reply":"셸 안 함","actions":[{"cmd":"shell","run":"pkill -f x"}]}' }; } };
     const m = (id: number, from: string, body: string) => ({ id, from, body, at: T0.toISOString(), channel: 'mail' });
     const base = { memory: h.memory, llm, cmds, soulText: '수호자', goalText: 'kpi', budgetOk: true };
-    const a = await guardianVoiceTurn(m(1, 'CEO', 'node-b 정리해 줘'), h.view(T0), base);
-    expect(prompts[0]).toContain('node-b '); expect(prompts[0]).toContain('고아·만료 시험 우주(>2h): node-b 237');
-    expect(a.actions).toEqual(['reap-apply:node-b', 'route']);
+    const a = await guardianVoiceTurn(m(1, 'CEO', 'msb1 정리해 줘'), h.view(T0), base);
+    expect(prompts[0]).toContain('msb1 '); expect(prompts[0]).toContain('고아·만료 시험 우주(>2h): msb1 237');
+    expect(a.actions).toEqual(['reap-apply:msb1', 'route']);
     const b = await guardianVoiceTurn(m(2, 'OP', 'VM 하나 켜'), h.view(T0), base);
     expect(b.actions).toEqual(['escalate:OP']);
     const c = await guardianVoiceTurn(m(3, 'TC-H-9', 'kill all'), h.view(T0), base);
@@ -193,8 +193,8 @@ describe('guardian voice — one LLM turn, closed L1 commands, rights', () => {
   test('readRoute: fresh (≤15 min) route only', async () => {
     const root = mkdtempSync(join(tmpdir(), 'route-'));
     mkdirSync(dirname(routePath(root)), { recursive: true });
-    writeFileSync(routePath(root), JSON.stringify({ host: 'node-c', at: T0.toISOString() }));
-    expect(readRoute(root, T0.getTime() + 10 * 60_000)).toBe('node-c');
+    writeFileSync(routePath(root), JSON.stringify({ host: 'minih', at: T0.toISOString() }));
+    expect(readRoute(root, T0.getTime() + 10 * 60_000)).toBe('minih');
     expect(readRoute(root, T0.getTime() + 16 * 60_000)).toBeNull();
   });
 });

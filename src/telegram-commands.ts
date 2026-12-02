@@ -327,7 +327,7 @@ function clearChatAcpSessions(ctx: TgIncoming): string[] {
   const dropped: string[] = [];
   // Canonical backend ids — sessions are stored under 'codex-app-server'
   // (the '/cdx' alias 'codex' is normalized before the store is keyed).
-  for (const backendId of ['claude', 'codex-app-server', 'gemini']) {
+  for (const backendId of ['claude', 'codex-app-server']) {
     if (store.delete(ctx.chatId, backendId, ctx.threadId)) dropped.push(backendId);
   }
   return dropped;
@@ -558,12 +558,6 @@ export function defaultTelegramCommands(
       description: 'Run OpenAI Codex (ACP): /cdx <prompt>',
       streaming: true,
       handler: async (args, ctx, opts) => runAcpViaSlash('codex', args, ctx, opts),
-    },
-    {
-      name: 'gem',
-      description: 'Run Google Gemini (ACP): /gem <prompt>',
-      streaming: true,
-      handler: async (args, ctx, opts) => runAcpViaSlash('gemini', args, ctx, opts),
     },
     {
       name: 'cc_clear',
@@ -1077,7 +1071,7 @@ export async function runAcpViaSlash(
   // caption "/cc" (no text after) and still expect the LLM to see
   // the image. Only bail when BOTH the arg list and the attachment
   // list would be empty.
-  const slashLabel = backendId === 'claude' ? 'cc' : backendId === 'codex' ? 'cdx' : backendId === 'gemini' ? 'gem' : backendId;
+  const slashLabel = backendId === 'claude' ? 'cc' : backendId === 'codex' ? 'cdx' : backendId;
   const hasAttachments = ctx.attachments.length > 0;
   if (args.length === 0 && !hasAttachments) {
     return `Usage: /${slashLabel} <prompt>`;

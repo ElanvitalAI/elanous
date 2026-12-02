@@ -15,7 +15,7 @@ const noTokens = (): null => null;
 describe('buildQuickSetupSnapshot · entries', () => {
   test('always emits 3 entries in priority order', () => {
     const snap = buildQuickSetupSnapshot({ envSource: {}, tokenLookup: noTokens });
-    expect(snap.entries.map((e) => e.provider)).toEqual(['codex', 'claude-code', 'gemini']);
+    expect(snap.entries.map((e) => e.provider)).toEqual(['codex', 'claude-code']);
   });
 
   test('codex entry has both OAuth + OPENAI_API_KEY rows', () => {
@@ -31,10 +31,9 @@ describe('buildQuickSetupSnapshot · entries', () => {
     expect(claude.paths.map((p) => p.tag)).toEqual(['ANTHROPIC_API_KEY']);
   });
 
-  test('gemini entry has GEMINI_API_KEY row (covers GOOGLE_API_KEY alias)', () => {
+  test('HAND-GEMINI-RETIRE: no gemini entry (the gemini-cli ACP wrap is retired)', () => {
     const snap = buildQuickSetupSnapshot({ envSource: {}, tokenLookup: noTokens });
-    const gem = snap.entries.find((e) => e.provider === 'gemini')!;
-    expect(gem.paths.map((p) => p.tag)).toEqual(['GEMINI_API_KEY']);
+    expect(snap.entries.some((e) => (e.provider as string) === 'gemini')).toBe(false);
   });
 });
 
@@ -59,15 +58,11 @@ describe('buildQuickSetupSnapshot · detection glyph', () => {
     expect(codex.paths.find((p) => p.tag === 'OPENAI_API_KEY')!.detected).toBe(true);
   });
 
-  test('GEMINI_API_KEY OR GOOGLE_API_KEY both flag the gemini row', () => {
-    const a = buildQuickSetupSnapshot({
-      envSource: { GEMINI_API_KEY: 'AI-z' }, tokenLookup: noTokens,
-    });
-    const b = buildQuickSetupSnapshot({
-      envSource: { GOOGLE_API_KEY: 'AI-z' }, tokenLookup: noTokens,
-    });
-    expect(a.entries.find((e) => e.provider === 'gemini')!.paths[0]!.detected).toBe(true);
-    expect(b.entries.find((e) => e.provider === 'gemini')!.paths[0]!.detected).toBe(true);
+  test('GEMINI_API_KEY / GOOGLE_API_KEY alone wire nothing (HAND-GEMINI-RETIRE)', () => {
+    for (const envSource of [{ GEMINI_API_KEY: 'AI-z' }, { GOOGLE_API_KEY: 'AI-z' }]) {
+      const snap = buildQuickSetupSnapshot({ envSource, tokenLookup: noTokens });
+      expect(snap.detection.backend).toBe('none');
+    }
   });
 
   test('clean machine → all rows detected=false, detection backend = none', () => {
@@ -126,6 +121,6 @@ describe('renderQuickSetupLines · setup commands', () => {
     const lines = renderQuickSetupLines(snap);
     expect(lines.some((l) => l.includes('OPENAI_API_KEY=sk'))).toBe(true);
     expect(lines.some((l) => l.includes('ANTHROPIC_API_KEY=sk'))).toBe(true);
-    expect(lines.some((l) => l.includes('GEMINI_API_KEY=AI'))).toBe(true);
+    expect(lines.some((l) => l.includes('GEMINI_API_KEY'))).toBe(false);
   });
 });

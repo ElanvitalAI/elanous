@@ -13,6 +13,8 @@ dump:
   timeline_rows: 80
   mail_rows: 5
   fire_rows: 5
+  # Child-run / GATE-DESK job rows kept per agent in the loop dump table.
+  child_job_rows: 20
   # Bytes read from the tail of a large JSONL ledger (cases.jsonl · rights exec.jsonl) — the window lives near the end.
   tail_bytes: 3000000
   # «멈춤 의심»: no action for this long while a KPI is breached, or the oldest unread mail older than this (minutes).

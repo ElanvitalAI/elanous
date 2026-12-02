@@ -32,7 +32,7 @@ export interface HqMoveRuntime {
 const SOURCE = 'MacBookProM5';
 const TARGET = 'MacStudioB1';
 const SOURCE_ALIAS = 'mbp';
-const TARGET_ALIAS = 'node-b';
+const TARGET_ALIAS = 'msb1';
 const GENERATION = 'sim-20261109T0600Z';
 
 function leaseDeps(store: LeaseStore, root: string, host: string, clock: SimClock) {
@@ -64,7 +64,7 @@ interface MirrorFixture {
   sourceState: { ledger: string[]; worktree: string[]; mail: string[] };
 }
 
-/** node-b's ~/.elanous-hqstate-mirror as hq-survival-backup.sh apply_mirror leaves it: real SQLite, a stamp, a federation.yaml. */
+/** msb1's ~/.elanous-hqstate-mirror as hq-survival-backup.sh apply_mirror leaves it: real SQLite, a stamp, a federation.yaml. */
 function createMirrorFixture(root: string, clock: SimClock): MirrorFixture {
   const targetHome = join(root, 'hosts', TARGET_ALIAS);
   const mirror = join(targetHome, '.elanous-hqstate-mirror');
@@ -190,7 +190,7 @@ export function runHqMoveSimulation(root: string, fault: HqMoveFault = 'none', r
   const fixture = createMirrorFixture(root, runtime.clock);
   const targetResourceLedger = join(fixture.targetHome, '.elanous-hqstate', 'resource-ledger', 'events.jsonl');
   const cron = '*/10 * * * * elanous hq heartbeat\n* * * * * elanous hq fence --role cron -- echo ok\n';
-  const plan = hqMovePlan('node-b', {
+  const plan = hqMovePlan('msb1', {
     hostFile: sourceDeps.hostPath, localHost: () => SOURCE,
     crontab: () => ({ status: 0, stdout: cron, stderr: '' }), loops: () => [],
     ssh: (host) => (fault !== 'target-unavailable' && runtime.ssh.ssh(host, 'hq move target preflight').rc === 0)

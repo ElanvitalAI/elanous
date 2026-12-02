@@ -1,0 +1,6 @@
+schemaVersion: 1
+policyId: codex-mirror-grok-policy
+grokMinMirrorLifetimeMs: 900000
+grokRefreshBelowMs: 7200000
+claudeMinMirrorLifetimeMs: 7200000
+neverCopyRefreshToken: true

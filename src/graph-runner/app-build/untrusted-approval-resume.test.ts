@@ -146,11 +146,15 @@ test('generic resume is refused only when it restarts at the approval node', () 
   expect(genericResumeApprovalRefusal(atMaterialize, 'materialize', read)).toBeUndefined();
   expect(genericResumeApprovalRefusal(atMaterialize, undefined, read)).toBeUndefined();
   expect(genericResumeApprovalRefusal(approved, 'materialize', read)).toBeUndefined();
-  // A run that failed at publish-approval is refused with the trusted-command hint.
+  // A run that failed at publish-approval is refused with the trusted-command hint (both explicit and default startNodeId).
   const atApproval = failedState({ error: 'APP_BUILD_APPROVAL_UNTRUSTED_RESUME: x' });
   expect(genericResumeApprovalRefusal(atApproval, 'publish-approval', read)).toContain(
     'APP_BUILD_APPROVAL_UNTRUSTED_RESUME: 신뢰 경로로 재개 필요: eln graph run');
   expect(genericResumeApprovalRefusal(atApproval, 'publish-approval', read)).toContain('--resume run-a --from publish-approval');
+  expect(genericResumeApprovalRefusal(atApproval, undefined, read)).toContain(
+    'APP_BUILD_APPROVAL_UNTRUSTED_RESUME: 신뢰 경로로 재개 필요: eln graph run');
+  expect(genericResumeApprovalRefusal(atApproval, undefined, read)).toContain('--resume run-a --from publish-approval');
+  expect(genericResumeApprovalRefusal(approved, undefined, read)).toBeUndefined();
   expect(genericResumeApprovalRefusal(failedState({ error: 'x' }, { graphSnapshot: undefined }), 'publish-approval', read)).toBeUndefined();
 });
 

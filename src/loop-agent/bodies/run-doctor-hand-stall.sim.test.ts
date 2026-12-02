@@ -191,5 +191,21 @@ describe('sim scene: 10 hands — approval 2 · decision 3 · silent 1 · workin
     expect(rep2.acted.some(a => a.startsWith('safe-approve:'))).toBe(false);
     expect(w2.ledger.find(l => l.action === 'safe-approve')).toMatchObject({ seat: 'HAND-13', ok: false, line: '#9001 영수 쓰기 실패 — EIO' });
     expect(Object.keys(mem2.readState().marks ?? {}).some(k => k.includes('HAND-13') && k.includes('safe-approve'))).toBe(false);
+
+    // Receipt ledger throw (ENOSPC) fails closed: no action succeeds, no mark persisted, 0 success receipts recorded
+    const root3 = mkdtempSync(join(tmpdir(), 'rd-stall-fail3-'));
+    const mem3 = fileAgentMemory(root3, card.id, card.supervisor);
+    const ports3: AgentPorts = { memory: mem3, post: () => 1, beat: () => {}, speak: () => {}, llm: null };
+    const w3 = scene();
+    w3.deps.handStall = {
+      ...w3.deps.handStall!,
+      record: () => {
+        throw new Error('ENOSPC: receipt ledger write failed');
+      },
+    };
+    const rep3 = await tickAgent(card, createBody({ stateRoot: root3, card }, w3.deps), ports3, new Date(T0));
+    expect(rep3.acted).toEqual([]);
+    expect(w3.ledger).toEqual([]);
+    expect(Object.keys(mem3.readState().marks ?? {})).toEqual([]);
   });
 });

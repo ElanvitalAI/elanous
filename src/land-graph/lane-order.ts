@@ -11,6 +11,8 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { byWait, churnVictims, isPriority, landOrder, readySinceMap, unblocksOf, type LedgerRow, type PrInfo } from './land-graph.js';
 import { loadIncidentPolicy as loadIncidentPolicyAt, type IncidentPolicy } from './refusal-incident.js';
+import type { OverlapMap } from '../kit/feature-overlap/index.js';
+import { topologicalLandOrder, type OverlapOpsPolicy } from '../kit/feature-overlap/claim-ops.js';
 
 export type OrderKey = 'churn' | 'priority' | 'ready' | 'wait' | 'unblocks' | 'age';
 const ORDER_KEYS: readonly OrderKey[] = ['churn', 'priority', 'ready', 'wait', 'unblocks', 'age'];
@@ -98,6 +100,12 @@ export function policyOrder(policy: LandPolicy): OrderFn {
  *  agent's live choice, never a global default. */
 export function pinOrder(policy: LandPolicy | null): OrderFn | null {
   return policy && policy.laneOrder.pins.length ? withPins(landOrder, policy.laneOrder.pins) : null;
+}
+
+/** FEATURE-OVERLAP-AT-CLAIM ④: layer overlap-graph topological landing order on top of a base order so the PR whose
+ *  landing reduces the most remaining overlap conflicts goes first (respecting strong serialize precedence). */
+export function overlapTopologicalOrder(base: OrderFn, map: Pick<OverlapMap, 'nodes' | 'edges'>, ops: OverlapOpsPolicy): OrderFn {
+  return (prs, rows, nowMs) => topologicalLandOrder(base(prs, rows, nowMs), map, ops).order;
 }
 
 export interface Lane { file: string; prs: number[] }

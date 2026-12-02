@@ -165,10 +165,10 @@ describe('loops · hosts', () => {
     expect(observeLoops([{ id: 'a', enabled: false, registered: true }, { id: 'b', enabled: true, registered: true, mode: 'shadow' }]).map(o => o.decl.declaredState)).toEqual(['off', 'shadow']);
   });
   test('machine names fold onto host-registry keys', () => {
-    const hosts = [{ host: 'mshq', aliases: ['Joosungui-MacStudio'], lastHeartbeatMs: 0 }, { host: 'node-b', aliases: ['MacStudioB1'], lastHeartbeatMs: 0 }];
+    const hosts = [{ host: 'mshq', aliases: ['Joosungui-MacStudio'], lastHeartbeatMs: 0 }, { host: 'msb1', aliases: ['MacStudioB1'], lastHeartbeatMs: 0 }];
     expect(localHostKey(hosts, 'Joosungui-MacStudio.local')).toBe('mshq');
     expect(localHostKey([], 'box.local')).toBe('box');
-    expect(normalizeHost('MacStudioB1', hosts)).toBe('node-b');
+    expect(normalizeHost('MacStudioB1', hosts)).toBe('msb1');
     expect(normalizeHost('elsewhere', hosts)).toBe('elsewhere');
   });
 });

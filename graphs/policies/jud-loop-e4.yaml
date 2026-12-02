@@ -1,0 +1,22 @@
+# JUD-LOOP-E4 — judge capsule E4 execution loop policy pack (SSOT, replaces JUD-B/JUD-C hand tabs).
+# Runs done-when synthetic/sim E4 commands inside isolated test universes with 0 hand tabs,
+# binds durable receipts to cell signing evidence on PASS, and sends 1 failure card to the cell owner on FAIL.
+schema: 1
+
+execution:
+  max_runs_per_tick: 5
+  retry_cooldown_min: 60
+  require_isolated_universe: true
+  require_build_sha: true
+  hand_tabs_allowed: 0
+
+receipt:
+  require_command_line: true
+  require_exit_code: true
+  require_head_sha: true
+  attach_to_cell_evidence: true
+
+failure:
+  notify_cell_owner_card: true
+  dedupe_owner_card_per_build: true
+  never_false_sign_on_fail: true

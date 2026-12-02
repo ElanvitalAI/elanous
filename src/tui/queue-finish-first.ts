@@ -41,6 +41,7 @@
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import type { NextTuiQueueItem } from './core/queue-contract.js';
 import { digestRowWaiting } from './core/queued-notice-match.js';
+import { firstClassRank, loadFirstClassPolicy } from '../kit/first-class-lane/index.js';
 
 export type QueueHoldClass = 'P0' | 'related' | 'P1' | 'P2';
 export type SeatMailClass = 'P0' | 'P1' | 'P2';
@@ -130,6 +131,8 @@ export interface QueueClassItem {
   readonly mailClass?: SeatMailClass;
   /** CLAUDE-OP-PROXY-LANE — 0 = crown / a person · 1 = the CEO's proxy · absent = the rest (order inside a class). */
   readonly mailRank?: 0 | 1 | 2;
+  /** OP-FIRST-CLASS-DECISION-LANE — the first-class reason the producer stamped (kit/first-class-lane). */
+  readonly firstClass?: 'crown' | 'incident' | 'card' | 'deadline';
   readonly mailIntent?: string;
   /** The ledger `kind` of a seat mail (structured; `release-stop` is P0 in the OP batch). */
   readonly mailKind?: string;
@@ -267,6 +270,8 @@ export function decideIdleQueue(input: IdleQueueInput): IdleQueueDecision {
   const held = classed.filter((c) => isHoldable(c.cls));
   if (held.length === 0) return { kind: 'pass' };
   const heldIds = held.map((c) => c.item.id);
+  // OP-FIRST-CLASS-DECISION-LANE — a first-class decision starts at this boundary in its own turn (never a digest's row).
+  if (classed.some((c) => c.cls === 'P0' && c.item.firstClass !== undefined)) return { kind: 'pass-unheld', heldIds };
   const dueP1 = held.filter((c) => c.cls === 'P1' && p1Ready(c.item, input.workInProgress, input.now)).map((c) => c.item.id);
   if (dueP1.length > 0) {
     return { kind: 'deliver-p1', ids: dueP1, paused: input.workInProgress, heldIds: heldIds.filter((id) => !dueP1.includes(id)) };
@@ -309,6 +314,10 @@ function decideOpBatch(input: IdleQueueInput): IdleQueueDecision {
   const held = classed.filter((c) => isHoldable(c.cls));
   if (held.length === 0) return { kind: 'pass' };
   const heldIds = held.map((c) => c.item.id);
+  // OP-FIRST-CLASS-DECISION-LANE (대표 12-02) — a first-class decision starts in its OWN turn at this boundary: before the pulse /
+  // starvation / overflow release, so it never rides the pulse digest or sits at row 40 of a 50-mail bundle. The held batch stays
+  // queued (pulseDue is kept) and goes at the next boundary.
+  if (classed.some((c) => c.cls === 'P0' && c.item.firstClass !== undefined)) return { kind: 'pass-unheld', heldIds };
   if (input.pulseDue) return { kind: 'release', reason: 'pulse' };
   const waited = (item: QueueClassItem): number => { const at = arrivedAt(item); return at === undefined ? 0 : input.now - at; };
   if (held.some(({ item }) => waited(item) >= OP_BATCH_MAX_HOLD_MS)) return { kind: 'release', reason: 'starvation' };
@@ -335,6 +344,19 @@ export function opBatchActionable(item: QueueClassItem, waits: WorkWaits = NO_WA
 }
 
 /**
+ * OP-FIRST-CLASS-DECISION-LANE — first-class items still queued past their handle-by time (arrival + handle_within, or the item's
+ * own deadline — the caller passes `handleBy`). Pure; the TUI logs `tui.queue first-class-overdue` once per item, the hook the COS
+ * escalation card path reads.
+ */
+export function firstClassOverdue<T extends QueueClassItem>(items: readonly T[], now: number, handleBy: (item: T, arrivedAtMs: number) => number): T[] {
+  return items.filter((item) => {
+    if (item.firstClass === undefined) return false;
+    const at = arrivedAt(item);
+    return at !== undefined && now >= handleBy(item, at);
+  });
+}
+
+/**
  * IDLE-WITH-QUEUE (대표 11-25 16:0x «Queue 20 · 📩 14 held» with the pane idle) — the «typeahead» the internal-turn gate
  * yields to is a PERSON's queued line only. Counting every queued item (seat-mail notices held by this leaf included)
  * refused every self wake / goal continuation as HumanTyping while the held mail waited for that continuation: a deadlock
@@ -349,8 +371,10 @@ export function orderReleased<T extends QueueClassItem>(items: readonly T[], wai
   const classOf = opBatch ? classifyOpBatchItem : classifyQueueItem;
   const rank = (c: QueueHoldClass): number => (c === 'P0' ? 0 : c === 'related' ? 1 : c === 'P1' ? 2 : 3);
   const sub = (item: T): number => (item.kind === 'user' || item.source === 'ceo-ingress' ? 0 : item.mailRank ?? 3);
-  return items.map((item, index) => ({ item, index, r: rank(classOf(item, waits)), s: sub(item) }))
-    .sort((a, b) => a.r - b.r || a.s - b.s || a.index - b.index)
+  // OP-TURN-KPI-FIRST ① — inside one class: crown → incident (KPI drop) → card → deadline (first-class-decision-lane.yaml reason_order)
+  const fc = (item: T): number => (item.firstClass === undefined ? 99 : firstClassRank(item.firstClass));
+  return items.map((item, index) => ({ item, index, r: rank(classOf(item, waits)), s: sub(item), f: fc(item) }))
+    .sort((a, b) => a.r - b.r || a.s - b.s || a.f - b.f || a.index - b.index)
     .map((x) => x.item);
 }
 
@@ -435,7 +459,7 @@ export interface QueueFinishFirstLog {
  * The per-TUI state around {@link decideIdleQueue}: work-in-progress from the last turn end, continuation accounting,
  * the waits of the current work, and once-per-item `held` logs.
  */
-export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFinishFirstLog; holdOnlyWhileBusy?: boolean; opBatch?: boolean; opBatchActionMaxMs?: number } = {}) {
+export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFinishFirstLog; holdOnlyWhileBusy?: boolean; opBatch?: boolean; opBatchActionMaxMs?: number; firstClassHandleWithinMs?: number } = {}) {
   const opBatch = deps.opBatch === true;
   const classOf = (item: QueueClassItem, w: WorkWaits): QueueHoldClass => (opBatch ? classifyOpBatchItem(item, w) : classifyQueueItem(item, w));
   let pulseDue = false;
@@ -447,6 +471,9 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
   let continuationTried = false;
   let waits: WorkWaits = NO_WAITS;
   const loggedHeld = new Set<string>();
+  /** OP-FIRST-CLASS-DECISION-LANE — first-class items already logged overdue (once each). */
+  const loggedOverdue = new Set<string>();
+  const handleWithinMs = deps.firstClassHandleWithinMs ?? loadFirstClassPolicy().handleWithinMs;
   let heldNow = 0;
   /** Held items that would open a turn by themselves (not passive info) — the stall watchdog does not count them. */
   let heldActionable = 0;
@@ -500,6 +527,13 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
     /** A person's own turn: the work is theirs now; accounting restarts. */
     noteHumanTurn(): void { continuationsWhileHolding = 0; },
     decide(items: readonly QueueClassItem[]): IdleQueueDecision {
+      for (const item of firstClassOverdue(items, now(), (_item, at) => at + handleWithinMs)) {
+        if (loggedOverdue.has(item.id)) continue;
+        loggedOverdue.add(item.id);
+        const at = arrivedAt(item);
+        log('tui.queue', 'first-class-overdue', { reason: item.firstClass, waitedMs: at === undefined ? null : Math.max(0, now() - at),
+          itemId: item.id, ...(item.msgId === undefined ? {} : { msgId: item.msgId }) });
+      }
       const forced = forcedRelease && items.some((item) => isHoldable(classOf(item, waits)));
       forcedRelease = false;
       const decision: IdleQueueDecision = forced ? { kind: 'release', reason: 'idle-stall' } : decideIdleQueue(input(items));

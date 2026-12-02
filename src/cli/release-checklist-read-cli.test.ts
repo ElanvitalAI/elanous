@@ -32,7 +32,7 @@ const scan: StaleMergedChecklistScan = {
   complete: true,
   incompletePrNumbers: [],
   openPathMatches: [{ id: 'CELL-OPEN', currentStatus: 'yellow', targetPaths: ['src/open.ts'], prs: [{ number: 36715,
-    title: 'active work', author: 'ElanvitalAI', baseRefName: 'feat/stack', matchedPaths: ['src/open.ts'], changedPaths: ['src/open.ts'] }] }],
+    title: 'active work', author: 'joosung80', baseRefName: 'feat/stack', matchedPaths: ['src/open.ts'], changedPaths: ['src/open.ts'] }] }],
   proposals: [
     { id: 'CELL-A', status: 'proposed', proposalKind: 'target-path-repair', currentStatus: 'yellow',
       targetPaths: ['src/expected.ts'], prs: [{ number: 42, title: 'path moved', mergedAt: '2026-11-11T00:00:00Z',
@@ -70,15 +70,15 @@ test('open PR path sweep maps the expected duplicate-work examples without match
     { id: 'NEXT-TUI-BRANCH-HARNESS', title: '대상 경로: src/tui/entry.ts', status: 'yellow', updatedAt: '', updatedBy: 'OP' },
   ];
   const matches = findOpenChecklistPathMatches(cells, [
-    { number: 36715, state: 'OPEN', baseRefName: 'main', title: 'receipt', body: '', mergedAt: '', author: { login: 'ElanvitalAI' }, files: [{ path: 'docs/manual/MANUAL-ux-simulation-devices-2026-08-23.md' }] },
-    { number: 36720, state: 'OPEN', baseRefName: 'feat/absorb3-kaist-browser-receipt-1111', title: 'extension', body: '', mergedAt: '', author: { login: 'ElanvitalAI' }, files: [{ path: 'docs/manual/MANUAL-ux-simulation-devices-2026-08-23.md' }] },
-    { number: 36563, state: 'OPEN', baseRefName: 'main', title: 'graph view', body: '', mergedAt: '', author: { login: 'app/elanous-automation-ElanvitalAI' }, files: [{ path: 'src/tui/entry.ts' }] },
-    { number: 36511, state: 'OPEN', baseRefName: 'main', title: 'GCP plugin', body: '', mergedAt: '', author: { login: 'ElanvitalAI' }, files: [{ path: 'plugins/gcp-architect-expand/plugin.json' }] },
+    { number: 36715, state: 'OPEN', baseRefName: 'main', title: 'receipt', body: '', mergedAt: '', author: { login: 'joosung80' }, files: [{ path: 'docs/manual/MANUAL-ux-simulation-devices-2026-08-23.md' }] },
+    { number: 36720, state: 'OPEN', baseRefName: 'feat/absorb3-kaist-browser-receipt-1111', title: 'extension', body: '', mergedAt: '', author: { login: 'joosung80' }, files: [{ path: 'docs/manual/MANUAL-ux-simulation-devices-2026-08-23.md' }] },
+    { number: 36563, state: 'OPEN', baseRefName: 'main', title: 'graph view', body: '', mergedAt: '', author: { login: 'app/elanous-automation-joosung80' }, files: [{ path: 'src/tui/entry.ts' }] },
+    { number: 36511, state: 'OPEN', baseRefName: 'main', title: 'GCP plugin', body: '', mergedAt: '', author: { login: 'joosung80' }, files: [{ path: 'plugins/gcp-architect-expand/plugin.json' }] },
   ]);
   expect(matches.map(({ id, prs }) => [id, prs.map(({ number }) => number)])).toEqual([
     ['UX-SIM-LEDGER-SYNC', [36715, 36720]], ['NEXT-TUI-BRANCH-HARNESS', [36563]],
   ]);
-  expect(matches[0]!.prs[1]).toMatchObject({ author: 'ElanvitalAI', baseRefName: 'feat/absorb3-kaist-browser-receipt-1111' });
+  expect(matches[0]!.prs[1]).toMatchObject({ author: 'joosung80', baseRefName: 'feat/absorb3-kaist-browser-receipt-1111' });
 });
 
 test('release checklist stale-sweep text prints target and changed paths plus incomplete scan warning', async () => {
@@ -93,7 +93,7 @@ test('release checklist stale-sweep text prints target and changed paths plus in
     expect(lines.join('\n')).toContain('대상 경로: src/expected.ts');
     expect(lines.join('\n')).toContain('변경 경로: src/actual.ts');
     expect(lines.join('\n')).toContain('경로 일치만 · 셀 ID 미언급');
-    expect(lines.join('\n')).toContain('CELL-OPEN · 현재 yellow · 열린 PR 경로 일치(중복 작업 확인): #36715@ElanvitalAI');
+    expect(lines.join('\n')).toContain('CELL-OPEN · 현재 yellow · 열린 PR 경로 일치(중복 작업 확인): #36715@joosung80');
   } finally { log.mockRestore(); }
 });
 
@@ -226,7 +226,7 @@ function multiPrRunner(opts: { prs?: Partial<Record<string, { state: string; oid
     }
     if (command === 'eln' && args[0] === '--version') return { status: 0, stdout: `0.3.31-dev.0 ${pinSha}`, stderr: '' };
     if (command === 'git' && args[0] === 'rev-parse') return { status: 0, stdout: '/repo/elanous\n', stderr: '' };
-    if (command === 'git' && args[0] === 'remote') return { status: 0, stdout: 'git@github.com:ElanvitalAI/elanous.git\n', stderr: '' };
+    if (command === 'git' && args[0] === 'remote') return { status: 0, stdout: 'git@github.com:joosung80/elanous-agent.git\n', stderr: '' };
     if (command === 'git' && args[0] === 'cat-file') return { status: 0, stdout: '', stderr: '' };
     if (command === 'git' && args[0] === 'merge-base') return { status: args[2] === opts.notAncestor ? 1 : 0, stdout: '', stderr: '' };
     return { status: 1, stdout: '', stderr: '' };
@@ -390,7 +390,7 @@ function evidenceRunFake(input: { status: number | null; host?: string; cell?: C
   const deps: ChecklistEvidenceRunDeps = {
     hqWriteAllowed: () => input.hq ?? true,
     readItem: (_version, id) => { reads.push(id); return (input.cell ?? runCell).id === id ? (input.cell ?? runCell) : undefined; },
-    localHost: () => input.host ?? 'node-b',
+    localHost: () => input.host ?? 'msb1',
     execute: (argv) => { executed.push(argv); return { status: input.status }; },
     log: (data) => { logged.push(data); },
     appendEvidence: (_version, item, line) => { appended.push({ id: item.id, line }); },
@@ -406,8 +406,8 @@ function evidenceRunFake(input: { status: number | null; host?: string; cell?: C
   return { deps, logged, dispatchLogged, appended, executed, dispatched, reads };
 }
 
-// 넥서스 호스트 원장(#39165) 가짜 — 등록 호스트는 OP #112499 가 명시한 시험 실행 호스트(node-b)와 좌석 호스트(mshq).
-const fakeRegisteredHosts = new Set(['node-b', 'mshq']);
+// 넥서스 호스트 원장(#39165) 가짜 — 등록 호스트는 OP #112499 가 명시한 시험 실행 호스트(msb1)와 좌석 호스트(mshq).
+const fakeRegisteredHosts = new Set(['msb1', 'mshq']);
 function evidenceHosts(local: string) {
   return { localHost: () => local, isRegisteredHost: (host: string) => fakeRegisteredHosts.has(host) };
 }
@@ -436,13 +436,13 @@ test('evidence run success: rc 0 → one checklist.evidence.run event + one evid
   const { deps, logged, appended, executed } = evidenceRunFake({ status: SUCCESS_RC });
   const result = runChecklistEvidence('0.3.31', runCell.id, deps);
   expect(executed).toEqual([['bun', 'test', 'src/els/']]);
-  expect(logged).toEqual([{ runId: runUuid, cellId: runCell.id, version: '0.3.31', command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, layer: 'test', synthetic: true, host: 'node-b' }]);
+  expect(logged).toEqual([{ runId: runUuid, cellId: runCell.id, version: '0.3.31', command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, layer: 'test', synthetic: true, host: 'msb1' }]);
   expect(appended).toHaveLength(1);
-  expect(appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host node-b · 칸 ${runCell.id} · 명령: bun test src/els/ · rc 0 (evidence run · synthetic/test)`);
+  expect(appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host msb1 · 칸 ${runCell.id} · 명령: bun test src/els/ · rc 0 (evidence run · synthetic/test)`);
   expect(result.evidenceLine).toBe(appended[0]!.line);
   const calls: { command: string; args: string[] }[] = [];
   const judged = { ...runCell, evidence: `${runCell.evidence}\n${appended[0]!.line}` };
-  const e4 = collectChecklistEvidenceStages(judged, loggedRowRunner(logged, calls), evidenceHosts('node-b')).find((stage) => stage.id === 'E4');
+  const e4 = collectChecklistEvidenceStages(judged, loggedRowRunner(logged, calls), evidenceHosts('msb1')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('observed');
   expect(calls.map((call) => call.command)).toEqual(['eln']);
 });
@@ -460,7 +460,7 @@ test('evidence run binding: the receipt line copied into another cell → E4 mis
   const { deps, logged, appended } = evidenceRunFake({ status: SUCCESS_RC });
   runChecklistEvidence('0.3.31', runCell.id, deps);
   const other = { ...runCell, id: 'OTHER-CELL', evidence: appended[0]!.line };
-  const e4 = collectChecklistEvidenceStages(other, loggedRowRunner(logged), evidenceHosts('node-b')).find((stage) => stage.id === 'E4');
+  const e4 = collectChecklistEvidenceStages(other, loggedRowRunner(logged), evidenceHosts('msb1')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('missing');
   expect(e4?.reason).toContain(`칸 ${runCell.id} 에 결속돼 있다`);
 });
@@ -473,9 +473,9 @@ test('evidence run refuses a cell whose title has no evidence command — nothin
 });
 
 // ── OP #112782: HQ(좌석 mshq)는 시험을 등록 시험 호스트로 보낸다 · 사건은 그 호스트 logs.db · 원장 쓰기는 HQ ─────────────
-// 리터럴 출처: OP #112782 가 명시한 등록 시험 호스트(node-b · mbp · node-c)와 HQ(mshq) · 별칭 MacStudioB1 은 EVIDENCE-RUN-0331 README 의 node-b 자기 이름.
+// 리터럴 출처: OP #112782 가 명시한 등록 시험 호스트(msb1 · mbp · minih)와 HQ(mshq) · 별칭 MacStudioB1 은 EVIDENCE-RUN-0331 README 의 msb1 자기 이름.
 const registryEntry = (key: string, aliases?: string[]): RegistryHostEntry => ({ key, host: key, ...(aliases ? { aliases } : {}) });
-const testRegistry = [registryEntry('mshq'), registryEntry('node-b', ['MacStudioB1']), registryEntry('mbp'), registryEntry('node-c')];
+const testRegistry = [registryEntry('mshq'), registryEntry('msb1', ['MacStudioB1']), registryEntry('mbp'), registryEntry('minih')];
 
 /** A fake test host: runs the real receipt half (runEvidenceReceipt) with a fake executor and its own logs.db rows. */
 function fakeTestHost(rc: number, hostLogs: Record<string, unknown>[], selfReported = 'MacStudioB1') {
@@ -495,29 +495,29 @@ test('evidence run on HQ seat host mshq dispatches to the first registered test 
   const result = runChecklistEvidence('0.3.31', runCell.id, fake.deps);
   expect(fake.executed).toEqual([]);
   expect(fake.logged).toEqual([]);
-  expect(fake.dispatched).toEqual([{ runId: runUuid, cellId: runCell.id, version: '0.3.31', host: 'node-b', ledgerHost: 'mshq', commit: hqHeadSha, argv: ['bun', 'test', 'src/els/'] }]);
+  expect(fake.dispatched).toEqual([{ runId: runUuid, cellId: runCell.id, version: '0.3.31', host: 'msb1', ledgerHost: 'mshq', commit: hqHeadSha, argv: ['bun', 'test', 'src/els/'] }]);
   expect(hostLogs).toHaveLength(1);
-  expect(hostLogs[0]).toMatchObject({ runId: runUuid, cellId: runCell.id, rc: SUCCESS_RC, host: 'node-b', executedOn: 'node-b', selfReportedHost: 'MacStudioB1', ledgerHost: 'mshq', commit: hqHeadSha, layer: 'test' });
-  expect(fake.dispatchLogged).toEqual([expect.objectContaining({ runId: runUuid, executedOn: 'node-b', ledgerHost: 'mshq', commit: hqHeadSha, rc: SUCCESS_RC, eventObserved: true, selfReportedRegistryName: 'node-b' })]);
+  expect(hostLogs[0]).toMatchObject({ runId: runUuid, cellId: runCell.id, rc: SUCCESS_RC, host: 'msb1', executedOn: 'msb1', selfReportedHost: 'MacStudioB1', ledgerHost: 'mshq', commit: hqHeadSha, layer: 'test' });
+  expect(fake.dispatchLogged).toEqual([expect.objectContaining({ runId: runUuid, executedOn: 'msb1', ledgerHost: 'mshq', commit: hqHeadSha, rc: SUCCESS_RC, eventObserved: true, selfReportedRegistryName: 'msb1' })]);
   expect(fake.appended).toHaveLength(1);
-  expect(fake.appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host node-b · 칸 ${runCell.id} · 명령: bun test src/els/ · rc 0 · 원장 mshq · 실행 node-b @${hqHeadSha.slice(0, 12)} (evidence run · synthetic/test)`);
-  expect(result.dispatch).toMatchObject({ executedOn: 'node-b', ledgerHost: 'mshq', commit: hqHeadSha, eventObserved: true, outputTail: ' 1 pass' });
+  expect(fake.appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host msb1 · 칸 ${runCell.id} · 명령: bun test src/els/ · rc 0 · 원장 mshq · 실행 msb1 @${hqHeadSha.slice(0, 12)} (evidence run · synthetic/test)`);
+  expect(result.dispatch).toMatchObject({ executedOn: 'msb1', ledgerHost: 'mshq', commit: hqHeadSha, eventObserved: true, outputTail: ' 1 pass' });
   // E4 on HQ reads the line's host over ssh — the registry host's logs.db holds the event.
   const calls: { command: string; args: string[] }[] = [];
   const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: fake.appended[0]!.line }, loggedRowRunner(hostLogs, calls), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('observed');
   expect(calls.map((call) => call.command)).toEqual(['ssh']);
-  expect(calls[0]!.args).toContain('node-b');
+  expect(calls[0]!.args).toContain('msb1');
 });
 
 test('evidence run dispatch skips an unreachable registered host and runs on the next', () => {
   const hostLogs: Record<string, unknown>[] = [];
   const ran = fakeTestHost(SUCCESS_RC, hostLogs, 'mbp');
   const fake = evidenceRunFake({ status: SUCCESS_RC, host: 'mshq', registry: testRegistry,
-    dispatch: (request) => request.host === 'node-b' ? { kind: 'unreachable', reason: 'push-failed rc=255' } : ran(request) });
+    dispatch: (request) => request.host === 'msb1' ? { kind: 'unreachable', reason: 'push-failed rc=255' } : ran(request) });
   const result = runChecklistEvidence('0.3.31', runCell.id, fake.deps);
-  expect(fake.dispatched.map((request) => request.host)).toEqual(['node-b', 'mbp']);
-  expect(result.dispatch?.skipped).toEqual([{ host: 'node-b', reason: 'push-failed rc=255' }]);
+  expect(fake.dispatched.map((request) => request.host)).toEqual(['msb1', 'mbp']);
+  expect(result.dispatch?.skipped).toEqual([{ host: 'msb1', reason: 'push-failed rc=255' }]);
   expect(fake.appended[0]!.line).toContain('host mbp ·');
 });
 
@@ -603,23 +603,23 @@ test('E4 never sshes to a host outside the nexus host registry — unmeasurable 
 });
 
 test('E4 reads a receipt naming another host over ssh on that host (cell binding kept) and is unmeasurable when unreachable', () => {
-  const { deps, logged, appended } = evidenceRunFake({ status: SUCCESS_RC, host: 'node-b' });
+  const { deps, logged, appended } = evidenceRunFake({ status: SUCCESS_RC, host: 'msb1' });
   runChecklistEvidence('0.3.31', runCell.id, deps);
   const judged = { ...runCell, evidence: appended[0]!.line };
   const calls: { command: string; args: string[] }[] = [];
   const remote = collectChecklistEvidenceStages(judged, loggedRowRunner(logged, calls), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(remote?.state).toBe('observed');
   expect(calls.map((call) => call.command)).toEqual(['ssh']);
-  expect(calls[0]!.args).toContain('node-b');
+  expect(calls[0]!.args).toContain('msb1');
   expect(calls[0]!.args.at(-1)).toStartWith('bash -lc ');
   expect(calls[0]!.args.at(-1)).toContain(CHECKLIST_EVIDENCE_RUN_EVENT);
-  expect(String(remote?.source)).toContain('ssh node-b ');
+  expect(String(remote?.source)).toContain('ssh msb1 ');
   const boundElsewhere = collectChecklistEvidenceStages({ ...judged, id: 'OTHER-CELL' }, loggedRowRunner(logged), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(boundElsewhere?.state).toBe('missing');
-  const unreachable: ChecklistEvidenceCommandRunner = () => ({ status: SSH_UNREACHABLE_RC, stdout: '', stderr: 'ssh: connect to host node-b: Operation timed out' });
+  const unreachable: ChecklistEvidenceCommandRunner = () => ({ status: SSH_UNREACHABLE_RC, stdout: '', stderr: 'ssh: connect to host msb1: Operation timed out' });
   const e4 = collectChecklistEvidenceStages(judged, unreachable, evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('unmeasurable');
-  expect(e4?.reason).toContain('원격 호스트 node-b');
+  expect(e4?.reason).toContain('원격 호스트 msb1');
 });
 
 test('evidence run with two «완료 경계 증거 명령:» lines runs only the last (appended correction)', () => {
@@ -651,7 +651,7 @@ test('evidence run of a package test runs from the package dir with the path rel
   expect(fake.executed).toEqual([['bun', 'test', 'src/app/intake/page.test.tsx']]);
   expect(cwds).toEqual([join(pkgRepo, 'apps/pwa')]);
   expect(fake.logged).toEqual([expect.objectContaining({ cwd: 'apps/pwa', argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], command: `bun test ${pwaCellTest}` })]);
-  expect(fake.appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host node-b · 칸 ${pwaCell.id} · 명령: bun test ${pwaCellTest} · cwd apps/pwa · rc 0 (evidence run · synthetic/test)`);
+  expect(fake.appended[0]!.line).toBe(`E4 test 층 — runId ${runUuid} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${runStartedAt} · host msb1 · 칸 ${pwaCell.id} · 명령: bun test ${pwaCellTest} · cwd apps/pwa · rc 0 (evidence run · synthetic/test)`);
   expect(result.cwd).toBe('apps/pwa');
 });
 
@@ -672,7 +672,7 @@ test('evidence run dispatch of a package test: the test host receipt names the s
   expect(hostRuns.at(-1)).toEqual({ argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], cwd: join(pkgRepo, 'apps/pwa') });
   expect(hostLogs[0]).toMatchObject({ cwd: 'apps/pwa', cellId: pwaCell.id });
   expect(fake.dispatchLogged[0]).toMatchObject({ cwd: 'apps/pwa', receipt: true });
-  expect(fake.appended[0]!.line).toContain(`명령: bun test ${pwaCellTest} · cwd apps/pwa · rc 0 · 원장 mshq · 실행 node-b`);
+  expect(fake.appended[0]!.line).toContain(`명령: bun test ${pwaCellTest} · cwd apps/pwa · rc 0 · 원장 mshq · 실행 msb1`);
   expect(result.cwd).toBe('apps/pwa');
   // The same receipt without the package cwd (a host that ran from the root) does not count.
   const rootHost = (request: EvidenceRunRequest): EvidenceDispatchOutcome => {
@@ -692,12 +692,12 @@ test('evidence run refuses a command mixing the root and a package — nothing e
 });
 
 test('nexusRegisteredHost trusts only hosts in the nexus host ledger (aliases included) and nobody when the ledger is unreadable', () => {
-  const record = { host: 'node-b', channel: 'dev' as const, installedSha: runUuid, lastHeartbeatMs: Date.parse(runStartedAt), state: 'current' as const };
+  const record = { host: 'msb1', channel: 'dev' as const, installedSha: runUuid, lastHeartbeatMs: Date.parse(runStartedAt), state: 'current' as const };
   const ledger = () => ({ version: 1 as const, hosts: { MacStudioB1: { ...record, host: 'MacStudioB1' } } });
-  expect(nexusRegisteredHost('node-b', ledger)).toBe(true);
+  expect(nexusRegisteredHost('msb1', ledger)).toBe(true);
   expect(nexusRegisteredHost('evil.example', ledger)).toBe(false);
-  expect(nexusRegisteredHost('node-b', () => undefined)).toBe(false);
-  expect(nexusRegisteredHost('node-b', () => { throw new Error('host ledger corrupt'); })).toBe(false);
+  expect(nexusRegisteredHost('msb1', () => undefined)).toBe(false);
+  expect(nexusRegisteredHost('msb1', () => { throw new Error('host ledger corrupt'); })).toBe(false);
 });
 
 test('nexusRegisteredHost also trusts a registry alias recorded on the entry (registry data, not a name table)', () => {
@@ -710,12 +710,12 @@ test('nexusRegisteredHost also trusts a registry alias recorded on the entry (re
 });
 
 // ── CHECKLIST-E4-RUN-RECEIPT — eln logs 부분 조회(종료 2 + _meta) ───────────────────────────────────────
-// 리터럴 출처(2026-11-20 20:10 KST node-b 실측): `eln logs --all --include-test --json` 종료 2 · «test:universe-b 조회 실패 — unable to open database file»
+// 리터럴 출처(2026-11-20 20:10 KST msb1 실측): `eln logs --all --include-test --json` 종료 2 · «test:universe-b 조회 실패 — unable to open database file»
 //   · stdout 머리 _meta.type 'log-query-unreadable-instances' (src/cli/logs-cli.ts runLogsCli). 못 읽은 스토어 이름은 그 실측의 test:* 넷.
 const unreadableStores = ['test:config', 'test:state', 'test:universe-a', 'test:universe-b'];
 const unreadableMetaLine = JSON.stringify({ _meta: { type: 'log-query-unreadable-instances', unreadableInstanceCount: unreadableStores.length, unreadableInstances: unreadableStores } });
 const receiptRow = (data: Record<string, unknown>) => JSON.stringify({ event: CHECKLIST_EVIDENCE_RUN_EVENT, data: JSON.stringify(data) });
-const boundReceipt = { runId: runUuid, cellId: runCell.id, rc: SUCCESS_RC, host: 'node-b' };
+const boundReceipt = { runId: runUuid, cellId: runCell.id, rc: SUCCESS_RC, host: 'msb1' };
 
 /** prod 인스턴스 조회와 --all 연합 조회에 각각 다른 (종료 코드·stdout) 을 돌려주는 가짜 eln/ssh. */
 function scopedLogsRunner(byScope: { prod: { status: number; stdout: string }; all: { status: number; stdout: string } }, calls: string[] = []): ChecklistEvidenceCommandRunner {
@@ -738,19 +738,19 @@ function receiptLineFor(host: string): string {
 test('E4: eln logs partial read (rc 2 + unreadable-instances meta) with the bound row → observed, remote and local', () => {
   const partialWithRow = { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow(boundReceipt)}\n` };
   const calls: string[] = [];
-  const remote = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('node-b') }, scopedLogsRunner({ prod: emptyProd, all: partialWithRow }, calls), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
+  const remote = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('msb1') }, scopedLogsRunner({ prod: emptyProd, all: partialWithRow }, calls), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(remote?.state).toBe('observed');
   expect(calls).toEqual(['ssh:prod', 'ssh:all']);
   expect(String(remote?.source)).toContain('--all --include-test');
   const localCalls: string[] = [];
-  const local = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('node-b') }, scopedLogsRunner({ prod: emptyProd, all: partialWithRow }, localCalls), evidenceHosts('node-b')).find((stage) => stage.id === 'E4');
+  const local = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('msb1') }, scopedLogsRunner({ prod: emptyProd, all: partialWithRow }, localCalls), evidenceHosts('msb1')).find((stage) => stage.id === 'E4');
   expect(local?.state).toBe('observed');
   expect(localCalls).toEqual(['eln:prod', 'eln:all']);
 });
 
 test('E4: the prod instance holding the bound row answers alone — no --all federation query', () => {
   const calls: string[] = [];
-  const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('node-b') },
+  const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('msb1') },
     scopedLogsRunner({ prod: { status: SUCCESS_RC, stdout: `${receiptRow(boundReceipt)}\n` }, all: { status: FAILURE_RC, stdout: '' } }, calls), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('observed');
   expect(calls).toEqual(['ssh:prod']);
@@ -758,7 +758,7 @@ test('E4: the prod instance holding the bound row answers alone — no --all fed
 });
 
 test('E4: partial read without the bound row → unmeasurable naming the unreadable stores (not missing)', () => {
-  const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('node-b') },
+  const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('msb1') },
     scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n` } }), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('unmeasurable');
   expect(e4?.reason).toContain('로그 부분 조회');
@@ -766,7 +766,7 @@ test('E4: partial read without the bound row → unmeasurable naming the unreada
 });
 
 test('E4: partial read whose row binds another cell stays missing (binding kept)', () => {
-  const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('node-b') },
+  const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('msb1') },
     scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow({ ...boundReceipt, cellId: 'OTHER-CELL' })}\n` } }), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
   expect(e4?.state).toBe('missing');
   expect(e4?.reason).toContain('칸 OTHER-CELL 에 결속돼 있다');
@@ -774,21 +774,21 @@ test('E4: partial read whose row binds another cell stays missing (binding kept)
 
 test('E4: rc 1, or rc 2 without the unreadable-instances meta, is still a failed query → unmeasurable as before', () => {
   for (const all of [{ status: FAILURE_RC, stdout: `${receiptRow(boundReceipt)}\n` }, { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${receiptRow(boundReceipt)}\n` }]) {
-    const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('node-b') }, scopedLogsRunner({ prod: emptyProd, all }), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
+    const e4 = collectChecklistEvidenceStages({ ...runCell, evidence: receiptLineFor('msb1') }, scopedLogsRunner({ prod: emptyProd, all }), evidenceHosts('mshq')).find((stage) => stage.id === 'E4');
     expect(e4?.state).toBe('unmeasurable');
-    expect(e4?.reason).toContain('원격 호스트 node-b 로그 조회 실패');
+    expect(e4?.reason).toContain('원격 호스트 msb1 로그 조회 실패');
   }
 });
 
 test('dispatch readback: partial read with the bound row → observed; without it, or rc 1 → not observed', () => {
-  const receipt = { runId: runUuid, cellId: runCell.id, version: '0.3.31', host: 'node-b', selfReportedHost: 'MacStudioB1', ledgerHost: 'mshq', commit: hqHeadSha, command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, at: runStartedAt };
+  const receipt = { runId: runUuid, cellId: runCell.id, version: '0.3.31', host: 'msb1', selfReportedHost: 'MacStudioB1', ledgerHost: 'mshq', commit: hqHeadSha, command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, at: runStartedAt };
   const calls: string[] = [];
-  expect(remoteEvidenceEventObserved('node-b', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow(boundReceipt)}\n` } }, calls))).toBe(true);
+  expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow(boundReceipt)}\n` } }, calls))).toBe(true);
   expect(calls).toEqual(['ssh:prod', 'ssh:all']);
   const prodCalls: string[] = [];
-  expect(remoteEvidenceEventObserved('node-b', receipt, scopedLogsRunner({ prod: { status: SUCCESS_RC, stdout: `${receiptRow(boundReceipt)}\n` }, all: { status: FAILURE_RC, stdout: '' } }, prodCalls))).toBe(true);
+  expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: { status: SUCCESS_RC, stdout: `${receiptRow(boundReceipt)}\n` }, all: { status: FAILURE_RC, stdout: '' } }, prodCalls))).toBe(true);
   expect(prodCalls).toEqual(['ssh:prod']);
-  expect(remoteEvidenceEventObserved('node-b', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n` } }))).toBe(false);
-  expect(remoteEvidenceEventObserved('node-b', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: FAILURE_RC, stdout: `${receiptRow(boundReceipt)}\n` } }))).toBe(false);
-  expect(remoteEvidenceEventObserved('node-b', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow({ ...boundReceipt, cellId: 'OTHER-CELL' })}\n` } }))).toBe(false);
+  expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n` } }))).toBe(false);
+  expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: FAILURE_RC, stdout: `${receiptRow(boundReceipt)}\n` } }))).toBe(false);
+  expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow({ ...boundReceipt, cellId: 'OTHER-CELL' })}\n` } }))).toBe(false);
 });

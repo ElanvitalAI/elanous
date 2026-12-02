@@ -166,10 +166,16 @@ export function accountability(repoRoot: string): Accountability {
     for (const k of [...a.kpis, ...a.supervises.flatMap(s => s.kpis)]) owners.set(k, (owners.get(k) ?? new Set()).add(a.id));
   }
   const kpis: KpiRow[] = [...declared.keys()].sort().map(k => ({ kpi: k, declaredBy: [...declared.get(k)!].sort(), owners: [...(owners.get(k) ?? [])].sort() }));
+  const hasOverlappingOwners = (ownerIds: readonly string[]): boolean => {
+    if (ownerIds.length <= 1) return false;
+    const spaces = ownerIds.map(id => byId.get(id)?.space ?? null);
+    // Pairwise-disjoint space-scoped coordinator instances (e.g. MK/TC/UX super-agents) each own their space exclusively.
+    return !(spaces.every(Boolean) && new Set(spaces).size === spaces.length);
+  };
   return {
     agents: agents.map(a => a.id), top, detectors, kpis,
     unownedKpis: kpis.filter(k => !k.owners.length).map(k => k.kpi),
-    duplicateOwnerKpis: kpis.filter(k => k.owners.length > 1).map(k => ({ kpi: k.kpi, owners: k.owners })),
+    duplicateOwnerKpis: kpis.filter(k => hasOverlappingOwners(k.owners)).map(k => ({ kpi: k.kpi, owners: k.owners })),
     unownedDetectors: detectors.filter(d => !d.ok).map(d => d.graph),
   };
 }

@@ -12,7 +12,7 @@ const commits = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40), '4'.repeat(40)]
 
 function samplePlan(ids = ['src/alpha.test.ts > failure', 'src/beta.test.ts > failure']) {
   return planGateBisect({ version: '0.3.6', baseCommit: 'a'.repeat(40), cutCommit: commits[3]!, firstParentCommits: commits,
-    introducedIds: ids, basePass: true, cutFail: true, host: 'node-c' });
+    introducedIds: ids, basePass: true, cutFail: true, host: 'minih' });
 }
 
 test('GATE-FAIL-BISECT-SIDECAR: plans only introduced files on a verified first-parent range and finds a midpoint', async () => {
@@ -37,11 +37,11 @@ test('GATE-FAIL-BISECT-SIDECAR: plans only introduced files on a verified first-
 
 test('GATE-FAIL-BISECT-SIDECAR: refuses incomplete endpoints, unsafe paths, invalid history, and gate host', () => {
   const input = { version: '0.3.6', baseCommit: 'a'.repeat(40), cutCommit: commits[3]!, firstParentCommits: commits,
-    introducedIds: ['src/alpha.test.ts > fails'], basePass: true, cutFail: true, host: 'node-b' };
+    introducedIds: ['src/alpha.test.ts > fails'], basePass: true, cutFail: true, host: 'msb1' };
   expect(planGateBisect(input)).toMatchObject({ ok: false, reason: 'bisect requires an eligible non-gate host' });
-  expect(planGateBisect({ ...input, host: 'node-c', basePass: false })).toMatchObject({ ok: false });
-  expect(planGateBisect({ ...input, host: 'node-c', introducedIds: ['../alpha.test.ts > fails'] })).toMatchObject({ ok: false });
-  expect(planGateBisect({ ...input, host: 'node-c', firstParentCommits: [commits[0]!, commits[1]!] })).toMatchObject({ ok: false });
+  expect(planGateBisect({ ...input, host: 'minih', basePass: false })).toMatchObject({ ok: false });
+  expect(planGateBisect({ ...input, host: 'minih', introducedIds: ['../alpha.test.ts > fails'] })).toMatchObject({ ok: false });
+  expect(planGateBisect({ ...input, host: 'minih', firstParentCommits: [commits[0]!, commits[1]!] })).toMatchObject({ ok: false });
   expect(firstParentCommitsBetween([commits[3]!, commits[2]!, commits[1]!], 'a'.repeat(40), commits[3]!))
     .toMatchObject({ ok: false, reason: 'baseline is not a first-parent ancestor of cut' });
   expect(firstParentCommitsBetween([commits[3]!, commits[2]!, commits[1]!, 'a'.repeat(40)], 'a'.repeat(40), commits[3]!))

@@ -69,11 +69,13 @@ export interface ImportancePost {
   readonly hand?: boolean;
   /** About an incident the receiver owns or subscribes to. */
   readonly incident?: boolean;
+  /** OP-FIRST-CLASS-DECISION-LANE — a first-class decision (kit/first-class-lane): never waits for the next-turn digest. */
+  readonly firstClass?: boolean;
 }
 
 /** Pure: does this post wait for the receiver's next turn (batched, body kept)? Everything else is immediate. */
 export function importanceBatches(post: ImportancePost, policy: MailImportancePolicy = loadMailImportance()): boolean {
-  if (post.answer === true || post.hand === true || post.incident === true) return false;
+  if (post.answer === true || post.hand === true || post.incident === true || post.firstClass === true) return false;
   if (typeof post.priority === 'number' && post.priority >= policy.immediatePriorityMin) return false;
   const kind = (post.kind ?? '').trim().toLowerCase();
   if (policy.immediateKinds.includes(kind)) return false;

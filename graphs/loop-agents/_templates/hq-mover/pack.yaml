@@ -1,0 +1,46 @@
+# Elan pack — HQ mover (the cloud HQ runbook §5 handback R0~R10 and §3 promote C0~C7 in step form). Places come from the world:
+# from · to (the two HQ hosts) · guardian (who signs the receipt bundle) — nothing here names a host. Each step line =
+# «unit: what · check · undo»; the organ of one unit does only that unit and answers «receipt: <check line> · undo: <undo line>».
+version: 1
+domain: hq-move
+workflow: workflow.yaml
+needs: [from, to, guardian]
+knowledge:
+  - "승인 카드 없이 --apply 하지 않는다 — 카드는 단계마다 하나(workflow handler:elan-approval)"
+  - "단계 결과 줄 = «receipt: <확인 줄> · undo: <되돌리기 줄>» — 영수 판정(step-receipt)이 이 줄을 본다"
+  - "임대 반납 뒤 취득 실패 = 주인 없음 → 반납한 쪽에서 즉시 재취득(원위치)"
+  - "레일·착지가 도는 동안은 이사하지 않는다(같은 sha 원칙)"
+recipes:
+  - id: handback
+    when: [handback, 복귀, office return, 사무실 복귀]
+    rung: hand
+    steps:
+      - "freeze: from 에서 lease status = holder from · 옛 본부 서비스 4개 로드 안 됨 확인 → from 에 WRITE-FREEZE · check 손 stderr «waiting for HQ» · undo rm -f WRITE-FREEZE"
+      - "lease-transfer: to 에서 eln hq handback(dry-run ①~⑤) → from 수동 유닛 정지 → echo TRANSFER | eln hq handback --apply · check lease holder = to · undo from 에서 eln hq lease acquire"
+      - "tg-single-poller: to 에서 텔레그램 OP 방 폴러·land-pulse 시작(from 폴러 정지 뒤) · check OP 방 한 줄 · 이중 폴링 0 · undo 폴러 정지"
+      - "codex-owner: (이전했을 때만) codex 주인 역이전 eln codex mirror transfer-owner <to> --expected-owner <from> · check 미러 push 1회 OK · undo 반대 방향 transfer-owner"
+      - "service-units: from 발행 호스트 설정 원복(cloud-release-config revert) · 상태 링크 원복(실폴더) · check ls -ld ~/.elanous 실폴더 · undo apply"
+      - "standby-backup: to 의 hq.standby = 웜 스탠바이로 · hq-survival-backup full --event rest · check mirror=applied · 지연 ≤ 15분 · undo 백업 config 복원"
+      - "receipt-sync: to 에서 우편 왕복 · 칸 수 = from 마지막 · 루프 틱 · 착지 1건 · eln logs --since 15m --level error · check 공백 동안 쌓인 우편·칸이 보임 · undo 없음(읽기)"
+      - "unfreeze: to 의 WRITE-FREEZE 해제 · 손 래퍼 HQ 주소 = to · check 손 우편 응답 · undo touch WRITE-FREEZE"
+      - "vm-stop: (비용 · 사람 승인) from 이 VM 이면 keep-on 떼고 정지 · 크론 이사 줄 제거 · check 미터 원장 confirmed · undo VM start"
+      - "guardian-sign: 단계 영수 묶음 digest 를 guardian 에게 보내 서명 줄을 받는다 · check 서명 줄 검증 · undo 없음"
+  - id: promote
+    when: [promote, 승격]
+    rung: hand
+    steps:
+      - "freeze: C0 dry-run ①~⑤ · 착지·레일 0 → WRITE-FREEZE · check 우편 마지막 id from = 거울 · undo rm -f WRITE-FREEZE"
+      - "lease-transfer: echo TRANSFER | eln hq promote --partial --planned --apply · check lease holder = to · 울타리 to allowed · undo from 에서 eln hq lease acquire"
+      - "receipt-sync: C7 확인 — nexus health · 우편 읽기/쓰기 · 트리거 틱 · 착지 그래프 틱 · 텔레그램 · undo handback"
+      - "guardian-sign: 단계 영수 묶음 digest 를 guardian 에게 보내 서명 줄을 받는다"
+verbs:
+  verify: step-receipt
+  execute: hq-step
+capabilities: []
+tools: [ssh, eln, git]
+judges:
+  step-receipt:
+    describe: "the step's organ answered «receipt: <check line> · undo: <undo line>» and its check passed"
+    result_contains: "receipt:"
+examples:
+  - { goal: "handback: cloud HQ → office HQ (사무실 복귀)", done_when: ["probe:step-receipt"] }

@@ -45,7 +45,7 @@ export function decidePrGateCache(input: PrGateCacheInput): PrGateCacheDecision 
   const passed = raw.verdict === 'passed' && raw.exitCode === 0;
   if (typeof raw.head40 !== 'string' || raw.head40.toLowerCase() !== head || (!passed && !noTests)
     || raw.introduced !== 0 || raw.unknown !== 0 || raw.preconditionUnmet !== 0 || raw.unrunImporters !== 0
-    || (raw.remoteHost !== 'node-b' && raw.remoteHost !== 'node-c'))
+    || (raw.remoteHost !== 'msb1' && raw.remoteHost !== 'minih'))
     return result('full', 'author-gate-unmeasured-or-incomplete');
   if (!noTests && (!Array.isArray(raw.cohort) || !raw.cohort.length || !raw.cohort.every((file) => safePath(file) && TEST.test(file))))
     return result('full', 'author-cohort-unmeasured');

@@ -169,7 +169,7 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
     const queue: Array<{ pr: number; head: string; reviewResult: string }> = [];
     const base = f.deps();
     const deps = { ...base, live: { ...base.live,
-      landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'node-c' },
+      landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'minih' },
       landWorktree: { localHead: () => A, localBranch: () => 'feature' },
       queueLanding: async (request: { pr: number; head: string; reviewResult: string }) => {
         queue.push(request); return { status: 0, stdout: 'OK #30 queued' };
@@ -380,7 +380,7 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
   test('remote child terminal + exact PR binding allow one HQ review, then normal rejudge', async () => {
     const f = fixture();
     const child = 'run-child-1234';
-    writeTaskCards(f.statePath, [{ ...f.card(), taLand: true, parentHost: { host: 'node-b', pid: 123 }, runChildId: child,
+    writeTaskCards(f.statePath, [{ ...f.card(), taLand: true, parentHost: { host: 'msb1', pid: 123 }, runChildId: child,
       reviewRequests: [], history: [] }]);
     const parentRows = [{ runId: 'run-rj', event: 'pod-child-run', data: { childRunId: child } }];
     const childRows = [{ runId: child, event: 'pr-opened', data: { number: 30, url: URL } },
@@ -403,7 +403,7 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
     const childRows = [{ runId: child, event: 'pr-opened', data: { number: 30, url: URL } },
       { runId: child, event: 'run-status', data: { runStatus: 'completed' } }];
     const load = (id: string) => id === 'run-rj' ? parentRows : id === child ? childRows : null;
-    const remote: TaskCard = { ...f.card(), taLand: true, parentHost: { host: 'node-b', pid: 123 }, runChildId: child, reviewRequests: [], history: [] };
+    const remote: TaskCard = { ...f.card(), taLand: true, parentHost: { host: 'msb1', pid: 123 }, runChildId: child, reviewRequests: [], history: [] };
     expect(remoteBoundRunTerminal(remote, (id) => id === child ? childRows.slice(0, 1) : parentRows)).toBe(false);
     expect(remoteBoundRunTerminal(remote, (id) => id === child ? childRows : [])).toBe(false);
     expect(remoteBoundRunTerminal(remote, (id) => id === child ? [{ ...childRows[0]!, data: { number: 31, url: URL } }, childRows[1]!] : parentRows)).toBe(false);
@@ -961,7 +961,7 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
     await rejudgeCardOnHead('ta-rj-1', f.deps());
     expect(f.lands).toHaveLength(2);
     expect(f.card().landAttempts?.map((attempt) => attempt.class ?? null)).toEqual(['recovery', null]);
-    const busy = '✗ heavy-remote: 원격 게이트 gate-host-busy node-b saturated';
+    const busy = '✗ heavy-remote: 원격 게이트 gate-host-busy msb1 saturated';
     expect(classifyLandFailure({ status: 1, stderr: busy })).toEqual({ class: 'recovery', reason: 'gate-host-busy' });
     const busyAt = new Date(Date.now() - 31_000).toISOString();
     const busyCard = { ...f.card(), landAttempts: [{ pr: 30, head, at: busyAt, ok: false, class: 'recovery' as const, reason: 'gate-host-busy' }] };
@@ -974,7 +974,7 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
     const f = fixture();
     const head = 'e8'.repeat(20);
     await readyB(f, head);
-    f.queueLand({ status: 1, stdout: '', stderr: '✗ heavy-remote: 원격 게이트 gate-host-busy node-b saturated' });
+    f.queueLand({ status: 1, stdout: '', stderr: '✗ heavy-remote: 원격 게이트 gate-host-busy msb1 saturated' });
     await rejudgeCardOnHead('ta-rj-1', f.deps());
     expect(f.lands).toHaveLength(1);
     expect(listGraphRuns(dirname(f.statePath)).runs.some((run) => run.graphId === 'task-agent-recover-wait'
@@ -1783,7 +1783,7 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
     expect(regateRunArgs('/e/bin/elanous.mjs', '/u', request)).toEqual(['/e/bin/elanous.mjs', '--config-dir', '/u', 'tasks', 'regate-run', '--card', 'ta-rj-1', '--pr', '30', '--head', B, '--repo', dir, '--out', request.resultPath]);
   });
 
-  test('defaultRequestRegate runs on node-b and streams its JSON into the HQ result path', async () => {
+  test('defaultRequestRegate runs on msb1 and streams its JSON into the HQ result path', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ta-remote-regate-'));
     const worker = join(dir, 'fake-eln');
     writeFileSync(worker, `#!/bin/sh\nout=\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = --out ]; then shift; out="$1"; fi\n  shift\ndone\nprintf '%s\\n' '{"pr":30,"head":"${B}","passed":true,"status":"passed","baseCommit":"${BASE}","failures":[]}' > "$out"\nprintf '%s\\n' 'worker progress must not reach result JSON'\n`);
@@ -1796,11 +1796,11 @@ describe('TA-REJUDGE-ON-HEAD — 런 멈춤 뒤 머리가 바뀌면 재게이트
       return { pid: 7, once: (event: string, listener: () => void) => { if (event === 'spawn') queueMicrotask(listener); return undefined; }, removeListener: () => undefined, unref: () => undefined };
     }) as unknown as import('../cli/tasks-cli.js').DetachedSpawn;
     const request = { card: 'ta-rj-1', pr: 30, head: B, repoRoot: '/hq/repo', resultPath: join(dir, 'regate-results', 'x.json') };
-    await defaultRequestRegate(request, { spawn: fakeSpawn, remote: { host: 'node-b', cwd: dir, elanous: worker, configDir: dir } });
+    await defaultRequestRegate(request, { spawn: fakeSpawn, remote: { host: 'msb1', cwd: dir, elanous: worker, configDir: dir } });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.command).toBe('ssh');
     expect(seen[0]!.args.slice(0, 5)).toEqual(['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']);
-    expect(seen[0]!.args[5]).toBe('node-b');
+    expect(seen[0]!.args[5]).toBe('msb1');
     expect(seen[0]!.args[6]).toContain(`--repo ${dir} --out /tmp/elanous-ta-regate-`);
     expect(seen[0]!.options.stdio).toEqual(['ignore', expect.any(Number), 'ignore']);
     expect(parseRegateResult(readFileSync(request.resultPath, 'utf8'), 30, B)).toMatchObject({ passed: true, baseCommit: BASE });

@@ -25,6 +25,8 @@
 //          and done-when. An unmeasured probe is «?». It is never read as zero and never counted as on target.
 import { filterInWindow, median, MINUTE_MS } from '../kit/kpi/index.js';
 import { recipeHintLine } from '../kit/recipe-book/index.js';
+import { branchCellIds, cellRefs } from '../land-graph/cell-link.js';
+import type { SweepRow } from '../land-graph/main-cell-link.js';
 import { isVerifiedSignable, type GreenTriageReadiness, type GreenTriageReadinessCounts } from '../release-loop/green-triage.js';
 import { readHandStuckPolicy, summarizeStuckHands, type StuckHandEventIn, type StuckHandsSummary } from '../kit/hand-stuck/index.js';
 
@@ -84,6 +86,74 @@ export interface JudgeVerdictSummary {
   readonly unverified: readonly JudgeCandidateVerdictEvaluation[];
 }
 
+export interface CellLinkChecklistRef {
+  readonly id: string;
+  readonly evidence?: string;
+  readonly source?: string;
+  readonly body?: string;
+}
+
+export interface CellLinkBoardInput {
+  readonly version: string;
+  readonly items: readonly CellLinkChecklistRef[] | null;
+  readonly readError?: string;
+}
+
+export interface CellLinkSweepRecord {
+  readonly pr: number;
+  readonly version?: string;
+  readonly action: SweepRow['action'] | string;
+  readonly cells: readonly string[];
+  readonly basis?: string;
+  readonly unknown?: readonly string[];
+}
+
+export interface CellLinkPrMeta {
+  readonly number: number;
+  readonly title: string;
+  readonly body?: string | null;
+  readonly headRef?: string | null;
+}
+
+export interface CellLinkSourceError {
+  readonly pr?: number;
+  readonly source: string;
+  readonly error: string;
+}
+
+export interface CellLinkOtherBoardEntry {
+  readonly pr: number;
+  readonly version: string;
+  readonly cell?: string;
+  readonly basis: 'checklist-cite' | 'sweep-ledger' | 'pr-ref';
+}
+
+export interface CellLinkBoardScopeInput {
+  readonly currentVersion: string | null;
+  readonly landedPrs: readonly number[] | null;
+  readonly landedReadError?: string;
+  readonly currentBoardItems: readonly CellLinkChecklistRef[] | null;
+  readonly currentBoardReadError?: string;
+  readonly otherBoards?: readonly CellLinkBoardInput[];
+  readonly sweepRows?: readonly CellLinkSweepRecord[];
+  readonly sweepReadError?: string;
+  readonly prMetaByNumber?: ReadonlyMap<number, CellLinkPrMeta>;
+  readonly prReadErrors?: readonly CellLinkSourceError[];
+}
+
+export interface CellLinkBoardScope {
+  readonly currentVersion: string | null;
+  readonly comparedBoards: readonly string[];
+  readonly missingBoards: readonly { readonly version: string; readonly error: string }[];
+  readonly currentBoardLinked: readonly number[];
+  readonly otherBoardLinked: readonly CellLinkOtherBoardEntry[];
+  readonly unattributed: readonly number[];
+  readonly sourceReadFailed: readonly CellLinkSourceError[];
+  readonly boardUnknown: readonly number[];
+  readonly currentBoardDenominator: number | null;
+  readonly currentBoardUnlinked: number | null;
+}
+
 export interface ThroughputSnapshot {
   readonly now: string;
   readonly version: string | null;
@@ -101,6 +171,8 @@ export interface ThroughputSnapshot {
   readonly judgeVerdicts?: JudgeVerdictLedgerState;
   /** PRs that landed in the last hour and no cell of the version cites. */
   readonly landsWithoutCell: number | null;
+  /** THROUGHPUT-CELL-LINK-BOARD-SCOPE: board-scoped breakdown of recent lands (current/other/unattributed/sourceReadFailed). */
+  readonly cellLinkScope?: CellLinkBoardScope | null;
   readonly land: { readonly readyToLand: number | null; readonly slots: number | null; readonly mode: string | null; readonly lastTickAgeMin: number | null; readonly avgTickMin: number | null;
     /** LAND-TICK-CEILING: the last tick's longest phase (decide · land · finisher · post) and its minutes. */
     readonly longestPhase?: { readonly name: string; readonly min: number } | null } | null;
@@ -113,7 +185,7 @@ export interface ThroughputSnapshot {
   readonly awaitingPregate: readonly { readonly pr: number; readonly sinceMin: number }[] | null;
   /** Pregate receipts written in the last 2 h. */
   readonly receipts: readonly TpReceipt[] | null;
-  /** Pregate hosts in routing order (local first: node-b → minim5 → mbp — OPS-RULES §착지 가속 · local-hosts-before-paid-vm). */
+  /** Pregate hosts in routing order (local first: msb1 → minim5 → mbp — OPS-RULES §착지 가속 · local-hosts-before-paid-vm). */
   readonly pregateHosts: readonly string[];
   readonly hands: { readonly free: readonly string[]; readonly holdingIdle: readonly string[]; readonly working: number } | null;
   /** IDLE-WITH-WORK-WAKE-ELS — judge seats whose els panes are all idle (null = unmeasured). The green batch then asks (request). */
@@ -173,6 +245,8 @@ export interface ThroughputVerdict {
   readonly stuckHands?: StuckHandsSummary;
   /** PULSE-LEVER-RESPECTS-VERDICT: verdict-aware breakdown of signable vs excluded NOT_SIGNED (with remaining+owner) vs unverified. */
   readonly judgeVerdictSummary?: JudgeVerdictSummary;
+  /** THROUGHPUT-CELL-LINK-BOARD-SCOPE: board-scoped breakdown of recent lands for L-CELL-LINK. */
+  readonly cellLinkScope?: CellLinkBoardScope;
 }
 
 // ── thresholds (each names its source) ──────────────────────────────────────────────────────────────────────────
@@ -200,19 +274,20 @@ export const MAX_CARDS = 8;
 export const TSC_OWN_EXITS = [0, 1, 2];
 export const CHURN_CLASSES = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
 
-/** The lever table — the doc's §1 table in code (constraint → lever → owner → mechanism). */
-export const LEVERS: Readonly<Record<ConstraintKind, { readonly id: string; readonly actor: LeverActor; readonly owner: string; readonly mechanism: string }>> = {
+/** The lever table — the doc's §1 table in code (constraint → lever → owner → mechanism).
+ *  OP-TURN-KPI-FIRST: `wake` = the liaison-map actor OP wakes when a machine lever does not move (the pulse's first-line suggestion). */
+export const LEVERS: Readonly<Record<ConstraintKind, { readonly id: string; readonly actor: LeverActor; readonly owner: string; readonly mechanism: string; readonly wake: string }>> = {
   // JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): the batch goes to the judge butler (its voice `sign` door), not a judge tab
-  'green-judge': { id: 'L-GREEN-BATCH', actor: 'machine', owner: 'JUDGE-BUTLER', mechanism: 'one card to the judge butler listing the green-triage (a) cells — same-head receipt ⊕ focused 0 ⊕ merged = sign green now' },
-  'green-linkage': { id: 'L-CELL-LINK', actor: 'op', owner: 'OP → authors', mechanism: 'landed PRs that cite no cell: add the PR to its cell (evidence add) · PR body «칸 닫음: <ID>»' },
-  'land-dead': { id: 'L-LAND-TICK', actor: 'machine', owner: 'next-action (d) · TRAIN-MANAGER', mechanism: 'one land-graph tick + outcome alarm (planner rule (d)); one refusal class on every PR = a tool fault, not the PRs' },
-  'hot-file-churn': { id: 'L-HOT-LANE', actor: 'machine', owner: 'authors · land graph', mechanism: 'merge-main request to every open PR in the hot lane now · land order = churn victims first (land-graph landOrder)' },
-  'land-slots': { id: 'L-SLOTS', actor: 'op', owner: 'OP', mechanism: 'consider increasing land.graph.slots (the overlap guard still serializes same-file PRs)' },
-  'pregate-blind': { id: 'L-TSC-BLIND', actor: 'machine', owner: 'author · GUARDIAN', mechanism: 'card: re-run pregate on another host — a tsc exit outside 0/1/2 or an empty tsc output is a failure, never «clean»' },
-  'pregate-wait': { id: 'L-PREGATE-ROUTE', actor: 'machine', owner: 'authors · GUARDIAN', mechanism: 'card each waiting author the least-used local host: pregate.py <PR> --light --host <h>' },
-  'hands-frozen': { id: 'L-UNFREEZE', actor: 'op', owner: 'OP · coordinator', mechanism: 'answer the ✋ / turn a blanket ban into named cells + expiry' },
-  'ready-drought': { id: 'L-SUPPLY', actor: 'op', owner: 'BRD', mechanism: 'harvest drafts with a PASS receipt to ready · split the top P0 into ≤45-min cells (planner (b)/(c) assigns)' },
-  'on-target': { id: 'L-NONE', actor: 'machine', owner: '-', mechanism: 'both targets met — heartbeat line only' },
+  'green-judge': { id: 'L-GREEN-BATCH', actor: 'machine', owner: 'JUDGE-BUTLER', mechanism: 'one card to the judge butler listing the green-triage (a) cells — same-head receipt ⊕ focused 0 ⊕ merged = sign green now', wake: 'JUDGE-BUTLER' },
+  'green-linkage': { id: 'L-CELL-LINK', actor: 'op', owner: 'OP → authors', mechanism: 'landed PRs that cite no cell: add the PR to its cell (evidence add) · PR body «칸 닫음: <ID>»', wake: 'BRD' },
+  'land-dead': { id: 'L-LAND-TICK', actor: 'machine', owner: 'next-action (d) · TRAIN-MANAGER', mechanism: 'one land-graph tick + outcome alarm (planner rule (d)); one refusal class on every PR = a tool fault, not the PRs', wake: 'TRAIN-MANAGER' },
+  'hot-file-churn': { id: 'L-HOT-LANE', actor: 'machine', owner: 'authors · land graph', mechanism: 'merge-main request to every open PR in the hot lane now · land order = churn victims first (land-graph landOrder)', wake: 'TRAIN-MANAGER' },
+  'land-slots': { id: 'L-SLOTS', actor: 'op', owner: 'OP', mechanism: 'consider increasing land.graph.slots (the overlap guard still serializes same-file PRs)', wake: 'GUARDIAN' },
+  'pregate-blind': { id: 'L-TSC-BLIND', actor: 'machine', owner: 'author · GUARDIAN', mechanism: 'card: re-run pregate on another host — a tsc exit outside 0/1/2 or an empty tsc output is a failure, never «clean»', wake: 'GUARDIAN' },
+  'pregate-wait': { id: 'L-PREGATE-ROUTE', actor: 'machine', owner: 'authors · GUARDIAN', mechanism: 'card each waiting author the least-used local host: pregate.py <PR> --light --host <h>', wake: 'GUARDIAN' },
+  'hands-frozen': { id: 'L-UNFREEZE', actor: 'op', owner: 'OP · coordinator', mechanism: 'answer the ✋ / turn a blanket ban into named cells + expiry', wake: 'COS' },
+  'ready-drought': { id: 'L-SUPPLY', actor: 'op', owner: 'BRD', mechanism: 'harvest drafts with a PASS receipt to ready · split the top P0 into ≤45-min cells (planner (b)/(c) assigns)', wake: 'BRD' },
+  'on-target': { id: 'L-NONE', actor: 'machine', owner: '-', mechanism: 'both targets met — heartbeat line only', wake: '-' },
 };
 
 const ids = (xs: readonly number[], n = 6) => `${xs.slice(0, n).map(x => `#${x}`).join(' ')}${xs.length > n ? ` (+${xs.length - n})` : ''}`;
@@ -407,6 +482,198 @@ function formatUnverifiedItem(e: JudgeCandidateVerdictEvaluation): string {
   return `${e.cell}(미확인: ${e.reason})`;
 }
 
+const SWEEP_LINKED_ACTIONS = new Set(['linked', 'attach', 'already-green', 'auto-cell']);
+
+function citedPrMap(items: readonly CellLinkChecklistRef[]): Map<number, string> {
+  const byPr = new Map<number, string>();
+  for (const item of items) {
+    const text = `${item.evidence ?? ''} ${item.source ?? ''} ${item.body ?? ''}`;
+    for (const m of text.matchAll(/(?:#|pr:|pull\/|PREGATE-GREEN\/)(\d{3,6})\b/giu)) {
+      const pr = Number(m[1]);
+      if (Number.isInteger(pr) && !byPr.has(pr)) byPr.set(pr, item.id);
+    }
+  }
+  return byPr;
+}
+
+function matchPrMetaAgainstBoard(meta: CellLinkPrMeta, items: readonly CellLinkChecklistRef[]): string | null {
+  if (!items.length) return null;
+  const refs = cellRefs({ title: meta.title, body: meta.body ?? '' }, items);
+  if (refs.found.length > 0) return refs.found[0]!.id;
+  const br = branchCellIds(meta.headRef, items.map(i => i.id));
+  return br.length > 0 ? br[0]! : null;
+}
+
+/**
+ * THROUGHPUT-CELL-LINK-BOARD-SCOPE: separate recent landed PRs into
+ * current-board linked · other-board linked · unattributed · source-read-failed / board-unknown,
+ * reusing #40437 (cell-link.jsonl sweep rows) and #40350 (cellRefs/branchCellIds).
+ * Other-board lands are excluded from the current-board L-CELL-LINK denominator.
+ * Source read failures (including gh refusals) are never converted to 0 or counted as linked.
+ */
+export function classifyCellLinkBoardScope(input: CellLinkBoardScopeInput): CellLinkBoardScope {
+  const curNorm = normalizeVersion(input.currentVersion);
+  const comparedBoards: string[] = [];
+  const missingBoards: Array<{ version: string; error: string }> = [];
+  const sourceReadFailed: CellLinkSourceError[] = [];
+
+  if (input.landedPrs === null) {
+    sourceReadFailed.push({ source: 'git-log', error: input.landedReadError ?? 'git log read failed' });
+  }
+  if (input.currentBoardItems === null) {
+    const err = input.currentBoardReadError ?? 'checklist read failed';
+    if (input.currentVersion) missingBoards.push({ version: input.currentVersion, error: err });
+    sourceReadFailed.push({ source: `checklist(${input.currentVersion ?? '?'})`, error: err });
+  } else if (input.currentVersion) {
+    comparedBoards.push(input.currentVersion);
+  }
+
+  const loadedOtherBoards: Array<{ version: string; norm: string; items: readonly CellLinkChecklistRef[]; cited: Map<number, string> }> = [];
+  for (const board of input.otherBoards ?? []) {
+    const norm = normalizeVersion(board.version);
+    if (curNorm && norm && norm === curNorm) continue;
+    if (board.items === null || board.readError) {
+      const err = board.readError ?? 'checklist read failed';
+      missingBoards.push({ version: board.version, error: err });
+      sourceReadFailed.push({ source: `checklist(${board.version})`, error: err });
+      continue;
+    }
+    comparedBoards.push(board.version);
+    loadedOtherBoards.push({ version: board.version, norm, items: board.items, cited: citedPrMap(board.items) });
+  }
+
+  if (input.sweepReadError) {
+    sourceReadFailed.push({ source: 'cell-link.jsonl', error: input.sweepReadError });
+  }
+
+  const sweepCurrent = new Map<number, string>();
+  const sweepOther = new Map<number, { version: string; cell?: string }>();
+  for (const row of input.sweepRows ?? []) {
+    if (!SWEEP_LINKED_ACTIONS.has(row.action) || row.cells.length === 0) continue;
+    const rowNorm = normalizeVersion(row.version);
+    if (curNorm && rowNorm === curNorm) {
+      if (!sweepCurrent.has(row.pr)) sweepCurrent.set(row.pr, row.cells[0]!);
+    } else if (row.version && (!curNorm || rowNorm !== curNorm)) {
+      if (!sweepOther.has(row.pr)) sweepOther.set(row.pr, { version: row.version, cell: row.cells[0] });
+    }
+  }
+
+  const perPrErrors = new Map<number, CellLinkSourceError[]>();
+  for (const err of input.prReadErrors ?? []) {
+    if (typeof err.pr === 'number') {
+      const list = perPrErrors.get(err.pr) ?? [];
+      list.push(err);
+      perPrErrors.set(err.pr, list);
+    } else {
+      sourceReadFailed.push(err);
+    }
+  }
+
+  if (input.landedPrs === null || input.currentBoardItems === null) {
+    for (const errs of perPrErrors.values()) sourceReadFailed.push(...errs);
+    return {
+      currentVersion: input.currentVersion,
+      comparedBoards,
+      missingBoards,
+      currentBoardLinked: [],
+      otherBoardLinked: [],
+      unattributed: [],
+      sourceReadFailed,
+      boardUnknown: input.landedPrs ? [...new Set(input.landedPrs)] : [],
+      currentBoardDenominator: null,
+      currentBoardUnlinked: null,
+    };
+  }
+
+  const currentCited = citedPrMap(input.currentBoardItems);
+  const uniquePrs = [...new Set(input.landedPrs)];
+  const currentBoardLinked: number[] = [];
+  const otherBoardLinked: CellLinkOtherBoardEntry[] = [];
+  const unattributed: number[] = [];
+  const boardUnknown: number[] = [];
+  const otherBoardIncomplete = missingBoards.length > 0 || Boolean(input.sweepReadError);
+
+  for (const pr of uniquePrs) {
+    const meta = input.prMetaByNumber?.get(pr);
+
+    // 1) Current board linkage: checklist citation -> #40437 sweep ledger -> #40350 PR refs/branch
+    if (currentCited.has(pr) || sweepCurrent.has(pr) || (meta && matchPrMetaAgainstBoard(meta, input.currentBoardItems) !== null)) {
+      currentBoardLinked.push(pr);
+      continue;
+    }
+
+    // 2) Other board linkage: checklist citation -> #40437 sweep ledger -> #40350 PR refs/branch
+    let matchedOther: CellLinkOtherBoardEntry | null = null;
+    for (const ob of loadedOtherBoards) {
+      const cell = ob.cited.get(pr);
+      if (cell) {
+        matchedOther = { pr, version: ob.version, cell, basis: 'checklist-cite' };
+        break;
+      }
+    }
+    if (!matchedOther) {
+      const sw = sweepOther.get(pr);
+      if (sw) {
+        matchedOther = { pr, version: sw.version, ...(sw.cell ? { cell: sw.cell } : {}), basis: 'sweep-ledger' };
+      }
+    }
+    if (!matchedOther && meta) {
+      for (const ob of loadedOtherBoards) {
+        const cell = matchPrMetaAgainstBoard(meta, ob.items);
+        if (cell) {
+          matchedOther = { pr, version: ob.version, cell, basis: 'pr-ref' };
+          break;
+        }
+      }
+    }
+    if (matchedOther) {
+      otherBoardLinked.push(matchedOther);
+      continue;
+    }
+
+    // 3) Source read failure for this PR (e.g. gh refusal) — never turn into 0 or linked
+    const prErrs = perPrErrors.get(pr);
+    if (prErrs && prErrs.length > 0) {
+      sourceReadFailed.push(...prErrs);
+      boardUnknown.push(pr);
+      continue;
+    }
+
+    // 4) Other-board or sweep ledger unreadable → board unknown rather than falsely blaming current board
+    if (otherBoardIncomplete) {
+      boardUnknown.push(pr);
+      continue;
+    }
+
+    // 5) Genuinely unattributed on current and all compared boards
+    unattributed.push(pr);
+  }
+
+  // Keep any remaining per-PR read errors for PRs outside uniquePrs surfaced
+  const seenPrs = new Set(uniquePrs);
+  for (const [pr, errs] of perPrErrors) {
+    if (!seenPrs.has(pr)) sourceReadFailed.push(...errs);
+  }
+
+  const measuredCurrentCount = currentBoardLinked.length + unattributed.length;
+  const allUnmeasuredByFailure = measuredCurrentCount === 0 && (sourceReadFailed.length > 0 || boardUnknown.length > 0);
+  const currentBoardDenominator = allUnmeasuredByFailure ? null : measuredCurrentCount;
+  const currentBoardUnlinked = allUnmeasuredByFailure ? null : unattributed.length;
+
+  return {
+    currentVersion: input.currentVersion,
+    comparedBoards,
+    missingBoards,
+    currentBoardLinked,
+    otherBoardLinked,
+    unattributed,
+    sourceReadFailed,
+    boardUnknown,
+    currentBoardDenominator,
+    currentBoardUnlinked,
+  };
+}
+
 /** Measure → active constraints → ONE binding constraint (back-to-front walk) → ONE lever. Pure. */
 export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   const nowMs = Date.parse(s.now);
@@ -472,9 +739,25 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
       : `${judgeReady.length} cells merged ⊕ same-head receipt, unsigned${verdictNote}`;
     add('green-judge', `greens ${s.greensLastHour}/${T.greensPerH} · ${breakdown} (${judgeReady.slice(0, 4).map(j => j.cell).join(' · ')}${judgeReady.length > 4 ? ' …' : ''})`);
   }
-  if (s.greensLastHour !== null && s.greensLastHour < T.greensPerH && s.landsLastHour !== null && s.landsWithoutCell !== null
-      && s.landsLastHour >= T.landsPerH / 2 && s.landsWithoutCell * 2 >= s.landsLastHour)
+  const scope = s.cellLinkScope ?? undefined;
+  if (scope) {
+    if (scope.sourceReadFailed.length > 0) unmeasured.push(`cell-link-source-read-failed(${scope.sourceReadFailed.length})`);
+    if (scope.missingBoards.length > 0) unmeasured.push(`cell-link-missing-boards(${scope.missingBoards.map(m => m.version).join(',')})`);
+    if (scope.boardUnknown.length > 0) unmeasured.push(`cell-link-board-unknown(${scope.boardUnknown.length})`);
+    const denom = scope.currentBoardDenominator;
+    const unlinked = scope.currentBoardUnlinked;
+    if (s.greensLastHour !== null && s.greensLastHour < T.greensPerH && denom !== null && unlinked !== null
+        && denom >= T.landsPerH / 2 && unlinked * 2 >= denom) {
+      const notes = [
+        scope.otherBoardLinked.length ? `타판연결 ${scope.otherBoardLinked.length} 분모 제외` : '',
+        scope.sourceReadFailed.length ? `소스읽기실패 ${scope.sourceReadFailed.length} 분리` : '',
+      ].filter(Boolean).join(' · ');
+      add('green-linkage', `${unlinked} of ${denom} ${s.version ?? ''} lands in the last hour cite no ${s.version ?? ''} cell${notes ? ` (${notes})` : ''} — they can never turn a cell green`);
+    }
+  } else if (s.greensLastHour !== null && s.greensLastHour < T.greensPerH && s.landsLastHour !== null && s.landsWithoutCell !== null
+      && s.landsLastHour >= T.landsPerH / 2 && s.landsWithoutCell * 2 >= s.landsLastHour) {
     add('green-linkage', `${s.landsWithoutCell} of ${s.landsLastHour} lands in the last hour cite no ${s.version ?? ''} cell — they can never turn a cell green`);
+  }
 
   // land chain (back to front)
   const land = s.land;
@@ -561,6 +844,7 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
     unmeasured: [...new Set(unmeasured)],
     ...(judgeReadiness ? { judgeReadiness } : {}),
     ...(judgeVerdictSummary ? { judgeVerdictSummary } : {}),
+    ...(scope ? { cellLinkScope: scope } : {}),
     ...(stuckHands ? { stuckHands } : {}),
   };
 }
@@ -719,6 +1003,12 @@ export function renderThroughputBlock(v: ThroughputVerdict, did: readonly Throug
   }
   if (v.judgeVerdictSummary?.unverified.length) {
     lines.push(`판정 미확인 (서명 추정 금지): ${v.judgeVerdictSummary.unverified.map(formatUnverifiedItem).join(' · ')}`);
+  }
+  if (v.cellLinkScope) {
+    const c = v.cellLinkScope;
+    const missing = c.missingBoards.length ? ` · 누락판 ${c.missingBoards.map(m => m.version).join(',')}` : '';
+    const unknown = c.boardUnknown.length ? ` · 판불명 ${c.boardUnknown.length}` : '';
+    lines.push(`연결 판 범위(${c.currentVersion ?? '?'} · 비교판 ${c.comparedBoards.join(',') || '없음'}${missing}): 현판연결 ${c.currentBoardLinked.length} · 타판연결 ${c.otherBoardLinked.length}(분모 제외) · 미귀속 ${c.unattributed.length} · 소스읽기실패 ${c.sourceReadFailed.length}${unknown} · 현판분모 ${c.currentBoardDenominator ?? '?'}`);
   }
   // RECIPE-BOOK — the lever id is the recipe id (graphs/recipes): the block names the recipe for the binding constraint.
   const recipe = recipeHintLine([{ source: 'pulse', value: v.binding.kind }, { source: 'pulse', value: v.lever.id }]);

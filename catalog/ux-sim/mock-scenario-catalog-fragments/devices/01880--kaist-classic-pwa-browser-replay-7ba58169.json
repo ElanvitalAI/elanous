@@ -33,8 +33,8 @@
     "bun test src/dashboard/plugin-route-adapter.test.ts -t \"classic dashboard PTY carries KAIST scenes 1–6\"",
     "CLASSIC_TICKET_SCENARIO=1 ELANOUS_TRACK=OP bun test src/dashboard/plugin-route-adapter.test.ts -t \"classic dashboard PTY carries KAIST scenes 1–6\"",
     "ELANOUS_TRACK=OP bun bin/elanous.mjs nexus build --cwd apps/pwa",
-    "ELANOUS_REMOTE_HOST=node-b CHROME_BIN=\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" bun test src/ux-sim/kaist-classic-pwa-replay-world.test.ts src/ux-sim/kaist-classic-pwa-browser-replay.test.ts",
-    "KAIST_CLASSIC_PTY_RECEIPT_PATH=src/ux-sim/fixtures/kcb-ticket-classic-pty-receipt.json ELANOUS_REMOTE_HOST=node-b CHROME_BIN=\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" bun test src/ux-sim/kaist-classic-pwa-replay-world.test.ts src/ux-sim/kaist-classic-pwa-browser-replay.test.ts"
+    "ELANOUS_REMOTE_HOST=msb1 CHROME_BIN=\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" bun test src/ux-sim/kaist-classic-pwa-replay-world.test.ts src/ux-sim/kaist-classic-pwa-browser-replay.test.ts",
+    "KAIST_CLASSIC_PTY_RECEIPT_PATH=src/ux-sim/fixtures/kcb-ticket-classic-pty-receipt.json ELANOUS_REMOTE_HOST=msb1 CHROME_BIN=\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" bun test src/ux-sim/kaist-classic-pwa-replay-world.test.ts src/ux-sim/kaist-classic-pwa-browser-replay.test.ts"
   ],
   "logsRecorded": "no",
   "eventNames": [],

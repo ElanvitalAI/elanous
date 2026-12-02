@@ -12,7 +12,7 @@
 
 import { readAccountWindowSnapshot } from './account-window-snapshot.js';
 import type { LogQuery, LogStoreRow } from '../mss/logging/log-store.js';
-import type { SubscriptionUsage, SubscriptionWindow } from './subscription-advisor.js';
+import type { SubscriptionPlanPricing, SubscriptionUsage, SubscriptionWindow } from './subscription-advisor.js';
 
 export interface SubscriptionAdvisorLedgerDeps {
   /** llm-usage 원장 읽기 심(usage-cli 의 readRunLogs 와 같은 형태). */
@@ -22,6 +22,17 @@ export interface SubscriptionAdvisorLedgerDeps {
   readonly now?: () => number;
   /** 집계 대상 provider(기본 openai-codex — 현재 창 데이터가 있는 유일한 provider). */
   readonly provider?: string;
+  /** SUBSCRIPTION-ADVISOR-SAVINGS-FU: 근거 있는 플랜 가격표(provider 키). 미제공 시 금액 비공개 유지. */
+  readonly planPricing?: Readonly<Record<string, SubscriptionPlanPricing>>;
+}
+
+export interface SubscriptionAdvisorCostLedgerSummary {
+  /** #39502 비용 원장에서 실측된 최근 30일 비용 합계(USD). */
+  readonly measuredMonthlyUsd: number;
+  /** cost.kind === 'known' | 'actual' 호출 수. */
+  readonly knownCostCalls: number;
+  /** cost.kind === 'unknown' 또는 비용 미기록 호출 수(#39502). */
+  readonly unknownCostCalls: number;
 }
 
 export interface SubscriptionAdvisorLedgerInput {
@@ -34,6 +45,8 @@ export interface SubscriptionAdvisorLedgerInput {
     /** 관측된 «provider 전체 선택 거절(all-exhausted)» 수 — 계정 창 소진 수가 아님(JUD-B #126547 mustFix2). */
     readonly weeklyAllExhaustedRefusals: number;
     readonly monthlyAllExhaustedRefusals: number;
+    /** #39502 비용 원장 연결 집계(실측 비용 + 미측정 호출 수). */
+    readonly costLedger?: SubscriptionAdvisorCostLedgerSummary;
   };
 }
 
@@ -43,14 +56,50 @@ export const MONTH_WINDOW_MS = 30 * 86_400_000;
 interface UsageRowShape {
   readonly billingProvider?: unknown;
   readonly billing?: unknown;
+  readonly cost?: { readonly kind?: unknown; readonly usd?: unknown } | null;
+}
+
+function parseUsageRow(row: LogStoreRow): UsageRowShape | null {
+  if (row.event !== 'llm-usage') return null;
+  try {
+    return row.data ? JSON.parse(row.data) as UsageRowShape : null;
+  } catch { return null; }
 }
 
 function isSubscriptionCall(row: LogStoreRow, provider: string): boolean {
-  if (row.event !== 'llm-usage') return false;
-  try {
-    const parsed = row.data ? JSON.parse(row.data) as UsageRowShape : null;
-    return parsed?.billingProvider === provider && parsed?.billing === 'subscription';
-  } catch { return false; }
+  const parsed = parseUsageRow(row);
+  return parsed?.billingProvider === provider && parsed?.billing === 'subscription';
+}
+
+/** #39502 비용 원장 연결 — 최근 30일 llm-usage 행에서 실측 비용과 unknown 비용 호출을 정직하게 분리 집계. */
+export function summarizeCostLedgerForProvider(
+  rows: readonly LogStoreRow[],
+  nowMs: number,
+  provider = 'openai-codex',
+): SubscriptionAdvisorCostLedgerSummary {
+  let measuredMonthlyUsd = 0;
+  let knownCostCalls = 0;
+  let unknownCostCalls = 0;
+  for (const row of rows) {
+    const parsed = parseUsageRow(row);
+    if (!parsed || parsed.billingProvider !== provider) continue;
+    const age = nowMs - row.ts_ms;
+    if (age < 0 || age > MONTH_WINDOW_MS) continue;
+    const cost = parsed.cost;
+    const kind = cost?.kind;
+    const usd = cost?.usd;
+    if ((kind === 'known' || kind === 'actual') && typeof usd === 'number' && Number.isFinite(usd) && usd >= 0) {
+      measuredMonthlyUsd += usd;
+      knownCostCalls += 1;
+    } else {
+      unknownCostCalls += 1;
+    }
+  }
+  return {
+    measuredMonthlyUsd: Math.round(measuredMonthlyUsd * 10_000) / 10_000,
+    knownCostCalls,
+    unknownCostCalls,
+  };
 }
 
 function isWindowExhaustion(row: LogStoreRow, provider: string): boolean {
@@ -111,7 +160,14 @@ export function subscriptionAdvisorLedgerInput(deps: SubscriptionAdvisorLedgerDe
     ...(c.window !== undefined ? { remaining: c.window.remaining } : {}),
     ...(c.window !== undefined && c.window.resetsAtMs !== undefined ? { resetsAtMs: c.window.resetsAtMs } : {}),
   }));
-  const base = subscriptionUsageFromLedgerRows(usageRows, nowMs, provider);
+  const costLedger = summarizeCostLedgerForProvider(usageRows, nowMs, provider);
+  const pricing = deps.planPricing?.[provider];
+  const base = subscriptionUsageFromLedgerRows(usageRows, nowMs, provider).map((row) => ({
+    ...row,
+    ...(costLedger.knownCostCalls > 0 ? { measuredMonthlyApiUsd: costLedger.measuredMonthlyUsd } : {}),
+    ...(costLedger.unknownCostCalls > 0 ? { unpricedMonthlyCalls: costLedger.unknownCostCalls } : {}),
+    ...(pricing ? { pricing, monthlyPriceUsd: pricing.currentMonthlyUsd } : {}),
+  }));
   let weeklyCalls = 0;
   for (const row of usageRows) {
     if (!isSubscriptionCall(row, provider)) continue;
@@ -127,6 +183,7 @@ export function subscriptionAdvisorLedgerInput(deps: SubscriptionAdvisorLedgerDe
       monthlyCalls: base[0]?.monthlyCalls ?? 0,
       weeklyAllExhaustedRefusals: refusals.weekly,
       monthlyAllExhaustedRefusals: refusals.monthly,
+      costLedger,
     },
   };
 }

@@ -12,7 +12,7 @@ export const LOCAL_OPERATOR_OPS: readonly string[] = ['read', 'status', 'send', 
  * class of the 대표 11-23 «파괴 명령만 확인» rule). Everything else (read · ls · new · loop open · baton take/return · queued
  * `send`) goes through. Pure data.
  */
-export const OPERATOR_FALLBACK_REFUSED: ReadonlySet<string> = new Set(['close', 'close-tab', 'close-workspace', 'interrupt', 'input', 'input-line', 'do', 'send-verified', 'attach', 'eln-attach']);
+export const OPERATOR_FALLBACK_REFUSED: ReadonlySet<string> = new Set(['close', 'close-tab', 'close-workspace', 'interrupt', 'input', 'input-line', 'do', 'send-verified', 'attach', 'eln-attach', 'side-shell', 'eln-input']);
 
 export function operatorFallbackRefusal(op: string): string | undefined {
   return OPERATOR_FALLBACK_REFUSED.has(op)

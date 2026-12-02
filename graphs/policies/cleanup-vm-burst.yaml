@@ -1,0 +1,12 @@
+# Host cleanup standby cloud VM burst policy pack.
+# Single reader: src/res-graphs/cleanup-vm-burst.ts (parseCleanupVmBurstPolicy / loadCleanupVmBurstPolicy).
+schema: 1
+window:
+  # Maximum burst window before forced stop (3 hours = 180 minutes, or earlier when cleanup completes).
+  max_duration_min: 180
+providers:
+  # Standby VMs required during host cleanup (1 gcp + 1 aws).
+  required: [gcp, aws]
+work:
+  # Minimum successful real-work (hand / check / pregate) passes required before sign-off.
+  min_passes: 1

@@ -8,9 +8,9 @@ test('signup request records an explicit newsletter decline with the contract re
 });
 
 test('newsletter choice preserves public member referral mapping without sending the link alias', () => {
-  expect(memberSignupBody({ ref: 'ElanvitalAI', eventCode: 'KCB1114' }, 'declined')).toEqual({
+  expect(memberSignupBody({ ref: 'joosung80', eventCode: 'KCB1114' }, 'declined')).toEqual({
     consents: { privacy: 'privacy-v1', terms: 'terms-v1' },
-    referrerMemberId: 'ElanvitalAI', eventCode: 'KCB1114',
+    referrerMemberId: 'joosung80', eventCode: 'KCB1114',
     newsletterPreference: { choice: 'declined', revision: 'newsletter-v1' },
   });
   expect(memberSignupBody({ ref: 'em_legacy123' }, 'opted_in')).toEqual({

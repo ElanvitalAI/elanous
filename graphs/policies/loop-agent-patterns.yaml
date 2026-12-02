@@ -1,0 +1,25 @@
+# LOOP-AGENT-PATTERNS-ADOPT (0.4.2 P1 · OP)
+# Policy bounds for loop-agent v3 evolution proposal cards:
+#   - 4 inbox verbs (approve · edit · reply · ignore)
+#   - maker/checker separation (distinct model or judge-butler)
+#   - falsifiable hypothesis + KPI window + auto-rollback overlay rm
+schema: loop-agent-patterns/1
+inbox:
+  verbs:
+    - approve
+    - edit
+    - reply
+    - ignore
+  max_open_proposals: 20
+maker_checker:
+  require_distinct_actor: true
+  require_distinct_model: true
+  independent_checker_roles:
+    - judge-butler
+    - human
+hypothesis:
+  default_window_min: 60
+  default_min_samples: 3
+  max_window_min: 1440
+  auto_rollback_on_regression: true
+  auto_rollback_on_unconfirmed: true

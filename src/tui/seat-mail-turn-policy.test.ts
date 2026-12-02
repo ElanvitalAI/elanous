@@ -18,7 +18,7 @@ describe('seatMailRoute — turn only for ✋ · crown · question · P0 alert �
     ['alert intent', { kind: 'notice', intent: 'alert', senderAbove: false }, 'turn', 'alert'],
     ['urgent kind', { kind: 'urgent', senderAbove: false }, 'turn', 'alert'],
     ['p0 priority', { kind: 'status', priority: 1, senderAbove: false }, 'turn', 'alert'],
-    ['urgent mark', { body: '🔴 node-b down', senderAbove: false }, 'turn', 'alert'],
+    ['urgent mark', { body: '🔴 msb1 down', senderAbove: false }, 'turn', 'alert'],
     ['kind-less from the coordinator above', { senderAbove: true }, 'turn', 'order'],
     ['request from above', { kind: 'request', senderAbove: true }, 'turn', 'order'],
     ['request, ladder unknown', { kind: 'request' }, 'turn', 'order-unknown-ladder'],

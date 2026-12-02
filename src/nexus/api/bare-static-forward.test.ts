@@ -13,8 +13,8 @@ writeFileSync(join(STATIC_DIR, "_next", "static", "chunks", "a-12345678.js"), "c
 writeFileSync(join(ROOT, "secret.txt"), "TOP-SECRET");
 symlinkSync(join(ROOT, "secret.txt"), join(STATIC_DIR, "_next", "static", "chunks", "escape-12345678.js"));
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
-const pinned = new Set(["user"]);
-const call = (path: string, host = "user.elanous.app", init?: RequestInit) =>
+const pinned = new Set(["joosung"]);
+const call = (path: string, host = "joosung.elanous.app", init?: RequestInit) =>
   routeBareWebChatHostRequest(new Request(`https://${host}${path}`, init), {
     pinnedHandles: pinned,
     staticDir: STATIC_DIR,

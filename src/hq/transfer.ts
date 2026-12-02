@@ -7,6 +7,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseRecord, type LeaseStore, type SshRunner } from './lease.js';
 import { checkPromotionMirror, hostNamesFor, promoteHq, type PromoteResult } from './promote.js';
 import { cronFenceVerdict } from './fence-audit.js';
+import { checkStandbyServicePlists, ensureStandbyServicePlists, handoffPromoteNexusToLaunchd } from './standby-services.js';
 
 /** HQ-LEASE-DRIVES-SERVICES (0.4.3 P0): launchd services driven strictly by HQ lease ownership (start order; bootout runs in reverse). */
 export const hqLeaseDrivenServices = [
@@ -49,20 +50,41 @@ export function defaultServicePlistPath(label: string): string {
 
 const VALID_LAUNCHD_LABEL = /^[A-Za-z0-9._-]+$/;
 
-/** Production launchctl controller over an injected SSH/local runner (bootout keeps plist intact per HQ-STANDBY-SWITCH §3 A3-1). */
+/**
+ * Wrap per-OS shell fragments into one remote command: `uname -s` picks Linux (systemd --user) or Darwin/other (launchctl).
+ * One round trip — the remote OS is never probed separately.
+ */
+function osSwitch(linux: string, darwin: string): string {
+  return `case "$(uname -s)" in Linux) export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; ${linux} ;; *) ${darwin} ;; esac`;
+}
+
+/**
+ * Production service controller over an injected SSH/local runner.
+ *  - Darwin: launchctl gui/<uid> + ~/Library/LaunchAgents/<label>.plist.
+ *  - Linux: systemd user unit ~/.config/systemd/user/<label>.service (start/stop; unit file kept).
+ * bootout keeps the plist / unit file intact per HQ-STANDBY-SWITCH §3 A3-1.
+ */
 export function sshServiceController(run: SshRunner = defaultSshRunner): HqServiceController {
   const assertLabel = (label: string) => {
     if (!VALID_LAUNCHD_LABEL.test(label)) throw new Error(`invalid launchd label: ${label}`);
   };
+  const unit = (label: string) => `"$HOME/.config/systemd/user/${label}.service"`;
+  const active = (label: string) => `systemctl --user is-active --quiet "${label}.service"`;
   return {
     isLoaded(host, label) {
       assertLabel(label);
-      const r = run(host, `launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1`);
+      const r = run(host, osSwitch(
+        active(label),
+        `launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1`,
+      ));
       return r.status === 0;
     },
     plistExists(host, label) {
       assertLabel(label);
-      const r = run(host, `test -f "$HOME/Library/LaunchAgents/${label}.plist"`);
+      const r = run(host, osSwitch(
+        `test -f ${unit(label)}`,
+        `test -f "$HOME/Library/LaunchAgents/${label}.plist"`,
+      ));
       return r.status === 0;
     },
     bootstrap(host, label, plistPath) {
@@ -70,12 +92,19 @@ export function sshServiceController(run: SshRunner = defaultSshRunner): HqServi
       const resolvedPlist = plistPath === defaultServicePlistPath(label)
         ? `"$HOME/Library/LaunchAgents/${label}.plist"`
         : shellQuote(plistPath);
-      const r = run(host, `plist=${resolvedPlist}; test -f "$plist" || { echo "plist missing: ${label}" >&2; exit 2; }; launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1 || launchctl bootstrap "gui/$(id -u)" "$plist"`);
+      // Linux ignores plistPath: the unit file location is fixed by systemd --user.
+      const r = run(host, osSwitch(
+        `test -f ${unit(label)} || { echo "unit missing: ${label}" >&2; exit 2; }; ${active(label)} || systemctl --user start "${label}.service"`,
+        `plist=${resolvedPlist}; test -f "$plist" || { echo "plist missing: ${label}" >&2; exit 2; }; launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1 || launchctl bootstrap "gui/$(id -u)" "$plist"`,
+      ));
       return { ok: r.status === 0, detail: (r.stderr || r.stdout).trim() || (r.status === 0 ? 'bootstrapped' : `exit=${r.status}`) };
     },
     bootout(host, label) {
       assertLabel(label);
-      const r = run(host, `if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then launchctl bootout "gui/$(id -u)/${label}"; else echo "already-stopped"; fi`);
+      const r = run(host, osSwitch(
+        `if ${active(label)}; then systemctl --user stop "${label}.service"; else echo "already-stopped"; fi`,
+        `if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then launchctl bootout "gui/$(id -u)/${label}"; else echo "already-stopped"; fi`,
+      ));
       return { ok: r.status === 0, detail: (r.stderr || r.stdout).trim() || (r.status === 0 ? 'booted-out' : `exit=${r.status}`) };
     },
   };
@@ -163,7 +192,7 @@ export interface TransferDeps {
   reallocatePools: (fromHost: string, toHost: string) => number | null;
   /** Home HQ ssh alias (default mshq since the 11-11 move · the mbp-era default is gone). */
   home?: string;
-  /** Standby ssh alias (default node-b). */
+  /** Standby ssh alias (default msb1). */
   standby?: string;
   /** Promote only: read-only mirror freshness on the target before the home HQ releases (default: promote runbook stage ②). */
   mirrorCheck?: (host: string) => { ok: boolean; measurement: string };
@@ -171,16 +200,22 @@ export interface TransferDeps {
   returnSync?: (fromHost: string, toHost: string) => { ok: boolean; measurement: string };
   /** HQ-LEASE-DRIVES-SERVICES: optional launchd service controller; bootouts source before lease release and bootstraps target after acquire. */
   services?: HqServiceController;
+  /** HQ-MOVE-SERVICES-ON-STANDBY: optional standby plist installer (inactive hqstate plists) called if any target plist is missing. */
+  ensureStandbyPlists?: (host: string) => { ok: boolean; measurement: string };
+  /** HQ-MOVE-SERVICES-ON-STANDBY: stop temporary promote-started nexus (exact PID) before launchd bootstraps com.elanous.nexus on port 31416. */
+  handoffPromoteNexus?: (host: string) => { ok: boolean; measurement: string };
 }
 
-/** The standby a planned transfer moves to (hq.standby · default node-b). */
-export const transferStandby = (): string => getUserConfig().hq?.standby ?? 'node-b';
+/** The standby a planned transfer moves to (hq.standby · default msb1). */
+export const transferStandby = (): string => getUserConfig().hq?.standby ?? 'msb1';
 
 const valid = (alias: string, holder: string) => hostNamesFor(alias).includes(holder);
 
 // 1등급 = hq-survival-backup.sh T1_SQLITE / T1_PATHS (seat-state/OP/tools · CEO 12-01 «로스터 최우선»).
 export const TIER1_DATABASES = ['release/features.sqlite', 'msg/messages.db', 'msg/wake-claims.db', 'msg/work-claims.db', 'claims/claims.sqlite'];
-export const TIER1_PATHS = ['federation.yaml', 'federation', 'stage-ledger', 'decisions', 'decision-bus', 'hold-ledger', 'crown-directives', 'hitl-log.jsonl', 'commitments', 'msg/inbox', 'msg/diverted'];
+export const TIER1_PATHS = ['federation.yaml', 'federation', 'stage-ledger', 'decisions', 'decision-bus', 'hold-ledger', 'crown-directives', 'hitl-log.jsonl', 'commitments', 'msg/inbox', 'msg/diverted',
+  // release pointer · verdict · trust root · preauth: without these the standby (and the handback) see a stale "current board".
+  'release/current-board.json', 'release/current-board.jsonl', 'release/gate-verdict.json', 'release/trust-root.json', 'release/preauth'];
 
 /** On the standby: stop the nexus the promotion started (exact pid · never pkill), then `.backup` tier 1 into a return folder. */
 export const returnSnapshotScript = `set -u
@@ -236,7 +271,7 @@ echo "return-sync=$ts dbs=$dbs paths=$paths"`;
 
 const returnStamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
-/** CEO 12-01 «복귀 = node-b→본부 1등급 역동기 후 lease 반납»: standby snapshot → home restore, both through the SSH runner. */
+/** CEO 12-01 «복귀 = msb1→본부 1등급 역동기 후 lease 반납»: standby snapshot → home restore, both through the SSH runner. */
 export function returnSyncThroughRunner(fromHost: string, toHost: string, run: SshRunner,
   source: (fromHost: string, ts: string) => string = (from, ts) => `${from}:.elanous-hqstate-return/${ts}/`, ts = returnStamp()): { ok: boolean; measurement: string } {
   if (!/^\d{8}-\d{6}$/.test(ts)) return { ok: false, measurement: `invalid return stamp: ${ts}` };
@@ -274,7 +309,7 @@ export function reallocatePoolsThroughRunner(fromHost: string, toHost: string, r
 }
 
 export function defaultTransferDeps(): TransferDeps {
-  const arbiter = getUserConfig().hq?.arbiter ?? 'cloud-vm';
+  const arbiter = getUserConfig().hq?.arbiter ?? 'gcp-dream';
   return {
     store: sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : defaultSshRunner),
     run: defaultSshRunner,
@@ -285,7 +320,7 @@ export function defaultTransferDeps(): TransferDeps {
       const count = requireRead(buffer);
       return buffer.toString('utf8', 0, count).trim() === 'TRANSFER';
     },
-    promote: (host) => promoteHq(host, true),
+    promote: (host) => promoteHq(host, true, undefined, { checkStandbyPlists: true }),
     journalDir: join(getElanousConfigDir(), 'hq', 'transfers'),
     reallocatePools: (fromHost, toHost) => reallocatePoolsThroughRunner(fromHost, toHost, defaultSshRunner),
     // Tier 1 is ~100 MB (features · mail): the 30 s lease runner is too short for a snapshot and pull.
@@ -294,6 +329,12 @@ export function defaultTransferDeps(): TransferDeps {
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
     }),
     services: sshServiceController(defaultSshRunner),
+    ensureStandbyPlists: (host) => {
+      const h = defaultSshRunner(host, 'printf "%s" "$HOME"');
+      if (h.status !== 0 || !h.stdout.trim()) return { ok: false, measurement: `home unreadable on ${host}` };
+      return ensureStandbyServicePlists({ host, home: h.stdout.trim(), run: defaultSshRunner });
+    },
+    handoffPromoteNexus: (host) => handoffPromoteNexusToLaunchd(host, defaultSshRunner),
   };
 }
 
@@ -448,6 +489,23 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       record('⑧ resource pool reallocation', 'done', `pools=${reassigned} ${from}→${to}`);
     }
     if (deps.services) {
+      // HQ-MOVE-SERVICES-ON-STANDBY: verify standby plists exist (installing inactive plists if wired) and stop any
+      // temporary promote nexus (exact PID) so launchd com.elanous.nexus acquires port 31416 with zero contention.
+      if (direction === 'promote') {
+        if (deps.services.plistExists) {
+          let plistStatus = checkStandbyServicePlists({ host: to, controller: deps.services });
+          if (!plistStatus.ok && deps.ensureStandbyPlists) {
+            const installed = deps.ensureStandbyPlists(to);
+            if (!record('⑧a install standby service plists', installed.ok ? 'done' : 'failed', installed.measurement)) return result(false);
+            plistStatus = checkStandbyServicePlists({ host: to, controller: deps.services });
+          }
+          if (!record('⑧a standby service plists', plistStatus.ok ? 'done' : 'failed', plistStatus.measurement)) return result(false);
+        }
+        if (deps.handoffPromoteNexus) {
+          const handed = deps.handoffPromoteNexus(to);
+          if (!record('⑧a handoff promote nexus', handed.ok ? 'done' : 'failed', handed.measurement)) return result(false);
+        }
+      }
       // HQ-LEASE-DRIVES-SERVICES (A3-5 · R-5): confirm zero running services on old holder before bootstrapping target services.
       const sourceStillRunning = hqLeaseDrivenServices.filter((label) => deps.services!.isLoaded(from, label));
       if (sourceStillRunning.length > 0) {

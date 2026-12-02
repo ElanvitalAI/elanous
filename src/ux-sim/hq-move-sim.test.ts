@@ -13,7 +13,7 @@ async function run(fault: HqMoveFault = 'none') {
     return await withSimClock(new Date('2026-11-09T06:00:00+09:00'), async (clock) => {
       const ssh = createFakeSsh({ hosts: {
         'mbp': { activeSessions: 0, maxStartups: 10 },
-        'node-b': { activeSessions: 0, maxStartups: 10 },
+        'msb1': { activeSessions: 0, maxStartups: 10 },
       }, clock });
       const runPython = (source: string, home: string, env: Record<string, string>) => {
         const result = spawnSync('python3', ['-'], { input: source, encoding: 'utf8', cwd: home,
@@ -35,7 +35,7 @@ test('the production transfer, lease, fence, promotion copy, and resource-ledger
     { event: 'lease', verdict: 'MacStudioB1@8' },
     { event: 'source-fence', verdict: 'retired' },
     { event: 'target-fence', verdict: 'allowed' },
-    { event: 'pool-reallocation', verdict: 'node-b' },
+    { event: 'pool-reallocation', verdict: 'msb1' },
   ]));
 });
 

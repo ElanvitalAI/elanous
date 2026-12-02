@@ -129,7 +129,7 @@ export interface ReleaseLoopConfig {
   gatePodCpu?: number | string | { request?: number | string; limit?: number | string };
   gateRemote?: string;
   gateRemoteMirror?: string;
-  /** RELEASE-PWA-NODE-RESILIENCE ① — SSH host the `pwa` node runs its scenario suite on (e.g. `node-b`); absent = this machine. No fallback. */
+  /** RELEASE-PWA-NODE-RESILIENCE ① — SSH host the `pwa` node runs its scenario suite on (e.g. `msb1`); absent = this machine. No fallback. */
   pwaRemote?: string;
   /** RELEASE-EXPORT-CHECK-REMOTE — non-gate SSH host for the public export + PWA build check (aws1/gcp2; default aws1). */
   exportCheckRemote?: 'aws1' | 'gcp2';
@@ -237,6 +237,21 @@ export function releaseLoopConfig(configPath = getElanousConfigDirOverride() ? j
 }
 
 /** Cloud VM control is configured separately from graph/gate settings: release.rehearsal.cloudVmCommand. */
+/** Built-in hard-rehearsal gate host when `release.rehearsal.remoteHost` is absent (the Mac HQ shape). */
+export const DEFAULT_REHEARSAL_REMOTE_HOST = 'msb1';
+
+/**
+ * RELEASE-GRAPH-TAIL-STEPS-FIX: the hard rehearsal's gate host = config `release.rehearsal.remoteHost` (a Linux cloud HQ names a
+ * cloud host · msb1 may be off) · absent, blank, or an unreadable config = {@link DEFAULT_REHEARSAL_REMOTE_HOST}. Never throws.
+ */
+export function releaseRehearsalRemoteHost(configPath = userConfigPath()): string {
+  try {
+    if (!existsSync(configPath)) return DEFAULT_REHEARSAL_REMOTE_HOST;
+    const value = (JSON.parse(readFileSync(configPath, 'utf8')) as { release?: { rehearsal?: { remoteHost?: unknown } } }).release?.rehearsal?.remoteHost;
+    return typeof value === 'string' && value.trim() ? value.trim() : DEFAULT_REHEARSAL_REMOTE_HOST;
+  } catch { return DEFAULT_REHEARSAL_REMOTE_HOST; }
+}
+
 export function releaseRehearsalConfig(configPath = userConfigPath()): ReleaseRehearsalConfig {
   if (!existsSync(configPath)) return {};
   const raw = JSON.parse(readFileSync(configPath, 'utf8')) as { release?: { rehearsal?: { cloudVmCommand?: unknown } } };

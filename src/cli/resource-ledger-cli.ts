@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resourceUtilizationView } from '../resource-ledger/resource-utilization.js';
+import { loadResourceObservationPolicy, renderResourceStatus, resourceStatusView } from '../resource-ledger/resource-observation.js';
 import { parse } from 'yaml';
 import { localNexusBaseUrl } from '../nexus/local-endpoint.js';
 import { ensureAuthToken } from '../auth/acp-token.js';
@@ -23,7 +24,7 @@ export interface ResourceLedgerCliDeps {
 export function defaultResourceHosts(): Array<{ host: string; context?: string; poolMapped?: boolean; stateDir?: string; capacity?: Partial<Record<ResourceLane, number>> }> {
   const config = getUserConfig();
   const gateRemote = config.gateRemote;
-  const gateHost = gateRemote?.host ?? 'node-b';
+  const gateHost = gateRemote?.host ?? 'msb1';
   const gateCapacity = (host: string) => gateRemote?.hostCaps?.[host] ?? gateRemote?.hostCap ?? 2;
   const rawParent = config.taskAgent?.parentHost;
   const parents = Array.isArray(rawParent) ? rawParent : rawParent ? [rawParent] : [];
@@ -327,6 +328,15 @@ export function registerResourceLedgerCommands(resources: Command, overrides: Re
           for (const finding of result.findings) console.log(`사건\t${finding.kind}\t${finding.host}\t${finding.id}\t${finding.detail}`);
         }
       } catch (error) { console.error(`resource ledger unavailable: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
+  // RES-LEDGER-ONE-READ — one sheet from the ledger's latest observations (RES posts them); stale ⇒ unknown, never free.
+  resources.command('status').description('자원 한 장: 국면 · 호스트별 VM·환경 계약·슬롯 used/cap·Pod·digest · 구독 % · 관측 나이 (읽기 전용)')
+    .action(() => {
+      try {
+        const view = resourceStatusView({ events: deps.events(), configuredHosts: deps.hosts().map(row => row.host),
+          now: deps.now(), policy: loadResourceObservationPolicy() });
+        for (const line of renderResourceStatus(view)) console.log(line);
+      } catch (error) { console.error(`resource status unavailable: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
     });
   resources.command('reconcile').description('원장과 kubectl/ps 실측 대조 (보고 전용 dry-run)')
     .requiredOption('--dry-run', '반드시 보고만 하고 아무것도 정리하지 않음')

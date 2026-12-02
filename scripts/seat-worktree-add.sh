@@ -15,14 +15,14 @@ base=${4:-origin/main}
   exit 64
 }
 repo=$(git rev-parse --show-toplevel)
-work_root=${ELANOUS_HQ_WORK_ROOT:-"$HOME/elanous-hq/work"}
-tree="$work_root/$seat-$cell"
+# HAND-WORKSPACE (대표 12-02): the folder comes from the one kit — <root>/<SEAT>/worktrees/<cell>-<yyyymmdd> (graphs/policies/hand-workspace.yaml).
+bun "$repo/bin/elanous.mjs" hand workspace ensure --seat "$seat" --kind harness >/dev/null || { echo "hand workspace refused for $seat" >&2; exit 75; }
+tree=$(bun "$repo/bin/elanous.mjs" hand workspace path --seat "$seat" --id "$cell") || exit 64
 
 if [[ -e "$tree" ]]; then
   echo "seat worktree path already exists: $tree" >&2
   exit 73
 fi
-mkdir -p "$work_root"
 git -C "$repo" worktree add -b "$branch" "$tree" "$base"
 ELANOUS_SEAT_WT_REPO="$repo" ELANOUS_SEAT_WT_TREE="$tree" bun -e '
   const { linkWorktreeDependencies } = await import(process.env.ELANOUS_SEAT_WT_REPO + "/src/git-fs/worktree.ts");

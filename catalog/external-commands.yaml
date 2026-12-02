@@ -183,7 +183,7 @@ commands:
     used_for: Node-runtime PTY spawn (Bun uses Bun.spawn terminal instead)
     breaks: >-
       `elanous pty list` answers "no PTYs found" (rc=0) without naming the
-      missing module — measured 2026-09-22 on host-e-wsl (WSL2 6.18), where
+      missing module — measured 2026-09-22 on elanainuc-wsl (WSL2 6.18), where
       node-pty was absent because there is no linux prebuild and the build
       toolchain (make, g++) was missing
     breaks_broken: >-

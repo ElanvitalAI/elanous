@@ -2,6 +2,7 @@
 // The land-graph trigger (graphs/triggers/land-graph.yaml → recipe land-steward-tick) runs `tick`; els channel
 // `loop:land-steward` runs `voice` (register: els channel voice land-steward -- eln land steward voice).
 import { spawnSync } from 'node:child_process';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
@@ -13,20 +14,69 @@ import { fileMemory, loadCards, STEWARD_CHANNEL, STEWARD_DEMOTERS, STEWARD_ID, S
 const out = (v: unknown, json: boolean, text: string) => console.log(json ? JSON.stringify(v) : text);
 const withRefs = (text: string, refs: readonly string[]) => (refs.length ? `${text}\n근거: ${refs.join(' ')}` : text);
 
-export interface CallerProbes { callerSeat: string | null; proxy: { ok: true } | { ok: false; line: string } }
+export type CeoSurfaceProbe =
+  | { ok: true; surface: 'telegram' | 'tui' | 'web' | 'owner-digest' }
+  | { ok: false; line?: string };
+
+export interface CallerProbes {
+  callerSeat: string | null;
+  proxy: { ok: true } | { ok: false; line: string };
+  /** Verified CEO surface / owner-digest grant (fail-closed when absent or unverified). */
+  ceoSurface?: CeoSurfaceProbe;
+  /** Optional env map evaluated by the built-in owner-digest CEO probe when ceoSurface is omitted. */
+  ceoEnv?: NodeJS.ProcessEnv;
+}
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const CEO_SEAT = 'CEO';
+
+/** Verify CEO caller using constant-time owner email sha256 pin (fail-closed when unset or mismatched). */
+function probeVerifiedCeoSurface(env: NodeJS.ProcessEnv = process.env): CeoSurfaceProbe {
+  const expected = env.ELANOUS_RESERVED_JOOSUNG_GOOGLE_EMAIL_SHA256?.trim();
+  const actorEmail = env.ELANOUS_CEO_ACTOR_EMAIL?.trim();
+  if (!expected || !SHA256_HEX_RE.test(expected) || !actorEmail) {
+    return {
+      ok: false,
+      line: 'land steward level: --by CEO requires verified CEO surface/owner digest (or relay through --by OP / --by CLAUDE-OP)',
+    };
+  }
+  const actual = createHash('sha256').update(actorEmail.toLowerCase()).digest('hex');
+  if (!timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))) {
+    return {
+      ok: false,
+      line: 'land steward level: --by CEO refused — caller digest does not match verified CEO owner pin',
+    };
+  }
+  const rawSurface = env.ELANOUS_CEO_SURFACE?.trim().toLowerCase();
+  const surface = rawSurface === 'telegram' || rawSurface === 'tui' || rawSurface === 'web' ? rawSurface : 'owner-digest';
+  return { ok: true, surface };
+}
+
 /** The caller's verified identity — the same probes as `eln bus post --as`: ELANOUS_TRACK / the seats/<SEAT> directory,
- *  and the process-bound CLAUDE-OP proxy grant. CEO never changes a level from this CLI (CEO surfaces relay through OP). */
+ *  the process-bound CLAUDE-OP proxy grant, and the verified CEO owner-digest/surface probe. */
 export function defaultCallerProbes(): CallerProbes {
   const track = (process.env.ELANOUS_TRACK ?? '').trim();
   const { resolveSeatId } = require('../tui/seat-mail-boot.js') as typeof import('../tui/seat-mail-boot.js');
   const { verifyProxyCaller, proxyStateRoot } = require('../proxy/proxy-identity.js') as typeof import('../proxy/proxy-identity.js');
   const v = verifyProxyCaller({ stateRoot: proxyStateRoot() });
-  return { callerSeat: track ? track.toUpperCase() : resolveSeatId(process.cwd()), proxy: v.ok ? { ok: true } : { ok: false, line: v.line } };
+  return {
+    callerSeat: track ? track.toUpperCase() : resolveSeatId(process.cwd()),
+    proxy: v.ok ? { ok: true } : { ok: false, line: v.line },
+    ceoSurface: probeVerifiedCeoSurface(process.env),
+  };
 }
-/** `--by` is a claim: it must be the verified caller AND a seat allowed to change the level (TC · OP · CLAUDE-OP). */
+/** `--by` is a claim: it must be the verified caller AND an authorized seat (TC · OP · CLAUDE-OP · verified CEO). */
 export function verifyLevelCaller(by: string | undefined, probes: CallerProbes): { ok: true; seat: string } | { ok: false; line: string } {
   const claim = (by ?? probes.callerSeat ?? '').trim();
-  if (!claim) return { ok: false, line: 'land steward level: who? --by <TC|OP|CLAUDE-OP> (must be your own seat)' };
+  if (!claim) return { ok: false, line: 'land steward level: who? --by <TC|OP|CLAUDE-OP|CEO> (must be your own verified seat or CEO surface)' };
+  if (claim.toUpperCase() === CEO_SEAT) {
+    const surface = probes.ceoSurface ?? (probes.ceoEnv ? probeVerifiedCeoSurface(probes.ceoEnv) : undefined);
+    if (surface?.ok) return { ok: true, seat: CEO_SEAT };
+    return {
+      ok: false,
+      line: surface?.line ?? 'land steward level: --by CEO requires verified CEO surface/owner digest (or relay through --by OP / --by CLAUDE-OP)',
+    };
+  }
   const c = checkBusClaim(claim, probes);
   if (!c.ok) return { ok: false, line: c.line.replace(/^bus:/u, 'land steward level:') };
   if (!STEWARD_DEMOTERS.has(c.seat)) return { ok: false, line: `land steward level: ${c.seat} may not change the level (TC · OP · CLAUDE-OP)` };

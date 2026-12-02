@@ -70,7 +70,7 @@ calibration:
   effect_window_min: 60     # before/after window around a phase change for «did the knob move the number»
   effect_min_pct: 10        # a change under this is «효과 없음» → the knob did not touch the binding stage
   history_n: 5              # the last N calibration effects feed the next phase's default (learned knob)
-  auto_adopt_after_min: 0   # 대표 21:3x — a recommended plan OP has not answered for this long is adopted by itself · 0 = off (default)
+  auto_adopt_after_min: 0   # 대표 21:3x — (legacy · any plan, no cap check) adopted when OP has not answered for this long · 0 = off · 12-02: `delegation` below replaces it
   measured_rows: 6          # newest throughput-controller verdict rows the calibrator reads (≈ 6 h)
   dryrun:
     engine: sim-world/fed-org   # the existing seeded pipeline world (src/ux-sim/sim-world/fed-org/model.ts simulate) — no new engine
@@ -87,6 +87,31 @@ calibration:
       land:    { field: landTickMin,    grid: [5, 10, 20, 40] }
       pregate: { field: errScale,       grid: [1, 1.5, 2, 3] }
       supply:  { field: visibleReady,   grid: [1, 0.6, 0.35, 0.2] }
+
+# COS-CALIBRATE-AUTO-ADOPT (0.4.4 P0 · 대표 12-02 14:1x «서명된 상한 안에서는 COS 가 바로 적용»). A recommended calibration whose every
+# changed knob is inside the newest GUARDIAN-signed resource plan's caps for the same phase (resource knobs = plans · the other sim
+# knobs = simCaps) · not RECOVERY · the newest plan not refused (budget) → COS adopts it by itself after reject_window_min unless OP
+# rejects (`eln phase calibrate --reject <id>`) — one desired row by COS (delegated · of · revert) and one info card. After
+# verify_after_min the KPI after the adoption (throughput-controller verdict rows) must hold the predicted floor (baseline ×
+# min(1, (best − floor_sd_k·sd) ÷ current) × (1 − kpi_tolerance_pct)) → else auto revert (the prior knobs) + incident + OP decision card.
+# Outside the caps · a phase change · a budget refusal → OP decides (first-class decision mail · op_card below).
+delegation:
+  enabled: true
+  reject_window_min: 20     # 대표 14:1x — OP's veto window before COS adopts
+  verify_after_min: 30      # the KPI check after an adoption
+  verify_wait_max_min: 90   # no verdict row after the adoption by then → verify «unknown» (kept · no revert on no data)
+  floor_sd_k: 1             # predicted lower bound = best mean − k × sd (sim-world seeds)
+  kpi_tolerance_pct: 10     # the measured noise allowed under the floor
+  reverted_cooldown_h: 24   # the same diff reverted within this → OP decides (no flapping)
+
+# 대표 12-02 14:2x «일급 결정» — what OP must decide (outside the caps · budget · phase · an auto revert) is one decision mail to OP
+# (intent decision: delivered past the digest, never folded into ordinary mail · needsAck · deadline) — not an incident (those
+# folded into flood:COS after 12 open: 0 calibration cards reached OP since 12-01 21:06Z). Unanswered past deadline_min → one 대표
+# card (`eln decisions raise` · telegram) · one per card. An adoption COS made by itself = one info card (intent info).
+op_card:
+  deadline_min: 30
+  escalate: true
+  crown_due_h: 2            # the 대표 card's own --due
 
 # The binding constraint of the hourly verdict (src/loops/throughput-controller.ts ConstraintKind) → the stage and the knob owner.
 bottleneck_owner:

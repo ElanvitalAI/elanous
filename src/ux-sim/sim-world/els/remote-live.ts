@@ -7,7 +7,7 @@ import type { SimWorldDeviceDef, SimWorldScenario } from '../types.js';
 const DESIRED = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 const CWD = '/sim-world/seats/TC';
-const ADDRESS = 'node-b:w1/t1/p1';
+const ADDRESS = 'msb1:w1/t1/p1';
 
 interface RemoteTurnDevice {
   readonly pane: UpdatePane;
@@ -30,7 +30,7 @@ const turnDevice: SimWorldDeviceDef<RemoteTurnDevice> = {
     const events: string[] = [];
     const mark = (kind: string) => { events.push(kind); ctx.recorder.event(kind, { now, pane: ADDRESS }); };
     return {
-      pane: { address: ADDRESS, host: 'node-b', reach: 'local', seat: 'TC', state: 'working',
+      pane: { address: ADDRESS, host: 'msb1', reach: 'local', seat: 'TC', state: 'working',
         cwd: CWD, pid: 401, kind: 'pty' }, events,
       rows: () => { if (now === 2_000 && current.length === 0) gapReads++; return current; },
       time: () => now,
@@ -70,14 +70,14 @@ const remoteLive: SimWorldScenario = {
     const child = () => updateAllElsTabs({
       sender: () => 'RES-INFRA', expectedDesired: DESIRED,
       target: () => ({ desired: DESIRED, installed: DESIRED }),
-      list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [device.pane] }),
+      list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [device.pane] }),
       seats: device.rows, migrate: device.migrate, sleep: device.tick, now: device.time, timeoutMs: 3_000,
       localOnly: true,
     });
     const parent = await updateAllElsTabs({
       sender: () => 'RES-INFRA', expectedDesired: DESIRED,
       target: () => ({ desired: DESIRED, installed: DESIRED }),
-      list: async () => ({ hosts: [{ name: 'mshq', reach: 'local' }, { name: 'node-b', reach: 'up' }], panes: [remotePane] }),
+      list: async () => ({ hosts: [{ name: 'mshq', reach: 'local' }, { name: 'msb1', reach: 'up' }], panes: [remotePane] }),
       seats: () => [], migrate: async () => { throw new Error('remote target must not use the parent ledger'); },
       remoteUpdate: async (_, panes, desired) => {
         if (panes.length !== 1 || panes[0]?.address !== ADDRESS || desired !== DESIRED) throw new Error('wrong remote selection');
@@ -95,7 +95,7 @@ const remoteLive: SimWorldScenario = {
     ctx.recorder.event('els-remote-live-result', { ok: parent.ok, rows: parent.rows,
       childRows: childReceipt?.rows ?? null, events: device.events });
     const childRow = childReceipt?.rows.find(row => row.tab === ADDRESS);
-    const correctRows = parent.rows.length === 2 && parent.rows[0]?.tab === 'node-b:*' && parent.rows[0]?.result === 'updated'
+    const correctRows = parent.rows.length === 2 && parent.rows[0]?.tab === 'msb1:*' && parent.rows[0]?.result === 'updated'
       && parent.rows[1]?.tab === ADDRESS && parent.rows[1]?.result === 'updated'
       && childReceipt?.ok === true && childReceipt.rows.length === 1 && childRow?.result === 'updated';
     const correctOrder = device.events.join(',') === 'migrate-waiting,busy-turn-still-running,shell-completed,owner-gap,owner-gap-observed,same-pane-owner-restarted';
@@ -114,14 +114,14 @@ const timeout: SimWorldScenario = {
     const result = await updateAllElsTabs({
       sender: () => 'RES-INFRA', expectedDesired: DESIRED,
       target: () => ({ desired: DESIRED, installed: DESIRED }),
-      list: async () => ({ hosts: [{ name: 'mshq', reach: 'local' }, { name: 'node-b', reach: 'up' }],
-        panes: [{ address: ADDRESS, host: 'node-b', reach: 'up', seat: 'TC', state: 'working', cwd: CWD, pid: 401 }] }),
+      list: async () => ({ hosts: [{ name: 'mshq', reach: 'local' }, { name: 'msb1', reach: 'up' }],
+        panes: [{ address: ADDRESS, host: 'msb1', reach: 'up', seat: 'TC', state: 'working', cwd: CWD, pid: 401 }] }),
       seats: () => [], migrate: async () => { localMigrations++; throw new Error('wrong local migration'); },
       remoteUpdate: async () => { throw new Error('injected SSH timeout'); },
       sleep: async () => {}, now: () => 0,
     });
     ctx.recorder.event('els-remote-timeout-result', { ok: result.ok, rows: result.rows, localMigrations });
-    const host = result.rows.find(row => row.tab === 'node-b:*');
+    const host = result.rows.find(row => row.tab === 'msb1:*');
     const pane = result.rows.find(row => row.tab === ADDRESS);
     return !result.ok && localMigrations === 0 && result.rows.length === 2
       && host?.result === 'failed' && pane?.result === 'failed' ? { ok: true } : {

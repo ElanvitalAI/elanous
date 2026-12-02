@@ -4,7 +4,7 @@
 //    knock use it (ELANOUS_HQ_ELN).
 // C: the in-process ledger tools (MsgList · MsgPost · MsgAck · HandRaise · Checklist* … — ALL_OPS_LEDGER_RUNTIMES) opened THIS
 //    host's stores, and RunShell steers `eln msg list` / `release checklist …` to those same tools. Live 11-30: remote hands read
-//    «0.3.40 board: 0 cells · mail 0» and stopped · HAND-93's alert ⊕ ✋ to OP (#13480 · #13481) sat in node-b's own mailbox.
+//    «0.3.40 board: 0 cells · mail 0» and stopped · HAND-93's alert ⊕ ✋ to OP (#13480 · #13481) sat in msb1's own mailbox.
 // A: every ledger runtime is wrapped here once. A remote hand (ELANOUS_HQ_ELN in the operating universe) sends the call to HQ
 //    through the wrapper — `<hq-bin>/eln work hq-tool <runtime> --args-b64 <json>` — where the SAME runtime runs under the seat
 //    the wrapper fixed (src/kit/remote-hand/hq-tool-door.ts). HQ unreachable → the call fails (a read never reports «0»; a write

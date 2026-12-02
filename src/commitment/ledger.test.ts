@@ -76,8 +76,8 @@ describe('commitment-ledger · 명시 전이만', () => {
     const { ledger, events } = harness();
     const { entry } = ledger.add(ADD);
     expect(() => ledger.markDone('TC', entry.id, ' ')).toThrow();
-    const done = ledger.markDone('TC', entry.id, 'pregate receipt node-b GATES_PASS');
-    expect(done).toMatchObject({ status: 'done', doneEvidence: 'pregate receipt node-b GATES_PASS' });
+    const done = ledger.markDone('TC', entry.id, 'pregate receipt msb1 GATES_PASS');
+    expect(done).toMatchObject({ status: 'done', doneEvidence: 'pregate receipt msb1 GATES_PASS' });
     expect(events.at(-1)).toMatchObject({ event: COMMITMENT_CLOSED_EVENT, data: { from: 'open', to: 'done' } });
     expect(ledger.listOpen('TC')).toEqual([]);
   });

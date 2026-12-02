@@ -751,7 +751,6 @@ describe('createNexusClient · getChatBackendDetection', () => {
           ],
         },
         { provider: 'claude-code', label: 'Anthropic · Claude', paths: [] },
-        { provider: 'gemini', label: 'Google · Gemini', paths: [] },
       ],
     };
     const { fetchImpl, calls } = makeMockFetch({
@@ -760,7 +759,7 @@ describe('createNexusClient · getChatBackendDetection', () => {
     const client = createNexusClient({ baseUrl: BASE, fetchImpl });
     const result = await client.getChatBackendDetection();
     expect(result.detection.backend).toBe('codex');
-    expect(result.entries).toHaveLength(3);
+    expect(result.entries).toHaveLength(2);
     expect(result.entries[0].paths[0].detected).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${BASE}/v1/nexus/chat-backend-detection`);

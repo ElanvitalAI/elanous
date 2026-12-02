@@ -28,6 +28,12 @@ import {
   lstatSync, realpathSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
+import {
+  deriveSessionTitleFromContent,
+  deriveSessionTitleFromJsonlFile,
+  deriveSessionTitleFromMessages,
+  isPlaceholderSessionTitle,
+} from './title-sentinel.js';
 import { join, dirname, isAbsolute, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { InputSourceKind } from '../input/input-source-kind.js';
@@ -840,9 +846,10 @@ export function appendMessage(
     const updated = updateSessionMeta(id, (m) => {
       m.updatedAt = msg.ts || new Date().toISOString();
       m.messageCount = m.messageCount + 1;
-      // Auto-title on first user message.
-      if (m.title === '(new session)' && msg.role === 'user' && msg.content) {
-        m.title = msg.content.replace(/\s+/g, ' ').slice(0, 60).trim() || '(empty)';
+      // Auto-title on first non-empty user message (SESSION-TITLE-NEW-SESSION-SENTINEL).
+      if (isPlaceholderSessionTitle(m.title) && msg.role === 'user') {
+        const derived = deriveSessionTitleFromContent(msg.content);
+        if (derived) m.title = derived;
       }
     }, root, { bubble: true });
     if (!updated) throw new Error(`session missing from index: ${id}`);
@@ -892,6 +899,10 @@ export function rewriteSessionMessages(
     const meta = updateSessionMeta(id, (m) => {
       m.messageCount = messages.length;
       m.updatedAt = new Date().toISOString();
+      if (isPlaceholderSessionTitle(m.title)) {
+        const derived = deriveSessionTitleFromMessages(messages);
+        if (derived) m.title = derived;
+      }
     }, root, { bubble: true });
     if (!meta) throw new Error(`session missing from index: ${id}`);
     return meta;
@@ -952,7 +963,14 @@ export function loadSession(id: string, root: string = sessionRoot()): LoadedSes
       if (parsed && typeof parsed === 'object') messages.push(parsed as SerializedMessage);
     } catch { /* skip malformed line, don't fail whole load */ }
   }
-  return { meta, messages };
+  const hydratedMeta =
+    isPlaceholderSessionTitle(meta.title) && messages.length > 0
+      ? (() => {
+          const derived = deriveSessionTitleFromMessages(messages);
+          return derived ? { ...meta, title: derived } : meta;
+        })()
+      : meta;
+  return { meta: hydratedMeta, messages };
 }
 
 /** 리스트 프리뷰용 — 마지막 대화(비-tool·본문 있음) 메시지 1건. 파일 끝에서 역스캔(전체 파싱 회피).
@@ -1046,7 +1064,13 @@ export function listSessions(opts: ListSessionsOpts = {}, root: string = session
       && (opts.tgThreadId == null || (m.tgThreadId ?? 0) === (opts.tgThreadId ?? 0)));
   }
   const limit = opts.limit ?? idx.length;
-  return idx.slice(0, limit);
+  return idx.slice(0, limit).map((m) => {
+    if (m.messageCount > 0 && isPlaceholderSessionTitle(m.title)) {
+      const derived = deriveSessionTitleFromJsonlFile(sessionFile(m.id, root));
+      if (derived) return { ...m, title: derived };
+    }
+    return m;
+  });
 }
 
 const RESIDENT_SESSION_LOCK_STALE_MS = 30_000;

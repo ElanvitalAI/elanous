@@ -65,9 +65,10 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    # The install adapter: the multi-host install shell (phase guard · DESIRED · local + remote self-update · nexus build) through the
-    # rail ledger door (`eln rail run` records actor ⊕ why ⊕ rc). Splitting it per host (map child runs) is the next cell RAIL-HOSTS-MAP.
-    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run -- zsh "$OPS_SEAT_STATE/OP/tools/rail-now.sh"', timeout_ms: 1800000 }
+    # The install adapter: hold .rail-now.lock across the pinned run, fail-closed DESIRED.prev.json backup + DESIRED.json pin
+    # from origin/main (or enforce existing DESIRED when RAIL_USE_DESIRED=1), forward RAIL_SHA/RAIL_EXPECTED_SHA, and auto-rollback
+    # DESIRED.json to DESIRED.prev.json on failure. Splitting per host (map child runs) is the next cell RAIL-HOSTS-MAP.
+    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --hosts "${RAIL_HOSTS:-all}" --rollback-on-fail -- zsh "${ELANOUS_RAIL_NOW_SCRIPT:-$OPS_SEAT_STATE/OP/tools/rail-now.sh}"', timeout_ms: 1800000 }
   - node_id: ledger-rc
     kind: agent
     recipe: 'cmd:ops-step'
@@ -123,8 +124,14 @@ nodes:
             continue
           fi
           if [ "$H" = local ]; then
-            if command -v launchctl >/dev/null 2>&1; then
-              if launchctl kickstart -k "gui/$(id -u)/dev.elanous.els"; then
+            # ELS-LINUX-RESTART-KEEPS-PANES: Linux HQ = systemd user unit — its pane holders live in their own scopes
+            # (src/els/holder-cgroup.ts), so a unit restart keeps the panes the same way kickstart -k does on macOS.
+            restart_local() {
+              if command -v launchctl >/dev/null 2>&1; then launchctl kickstart -k "gui/$(id -u)/dev.elanous.els"
+              else systemctl --user restart dev.elanous.els.service; fi
+            }
+            if command -v launchctl >/dev/null 2>&1 || systemctl --user cat dev.elanous.els.service >/dev/null 2>&1; then
+              if restart_local; then
                 [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"
                 echo "els-refresh $H · restarted=1 sha=${cur:0:12}"
                 restarted=$((restarted + 1))
@@ -138,7 +145,7 @@ nodes:
               skipped=$((skipped + 1))
             fi
           else
-            out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$H" 'if command -v launchctl >/dev/null 2>&1; then launchctl kickstart -k "gui/$(id -u)/dev.elanous.els" && echo restarted; else echo no-service; fi')
+            out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$H" 'if command -v launchctl >/dev/null 2>&1; then launchctl kickstart -k "gui/$(id -u)/dev.elanous.els" && echo restarted; elif systemctl --user cat dev.elanous.els.service >/dev/null 2>&1; then systemctl --user restart dev.elanous.els.service && echo restarted; else echo no-service; fi')
             rc=$?
             if [ "$rc" -eq 0 ]; then
               [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"

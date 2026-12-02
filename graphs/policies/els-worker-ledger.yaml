@@ -1,0 +1,15 @@
+# ELS-WORKER-LEDGER-LIVE (WORKER-UNIFY-V2 · §6-3 단계 1 마무리 · 대표 12-02 «TA 와 워커 통합 작업 시작»)
+# The production els server writes every pty pane into the ONE worker registry — the nexus file
+# <nexus root>/worker-registry.sqlite that nexus serves (/v1/workers · /v1/worker-registry/snapshot · /v1/worker-watch).
+# Read by src/els/worker-ledger-live.ts (loadElsWorkerLedgerPolicy). Supervisors (런 닥터 · 대식세포 · 행정관) and els tab badges read
+# their targets from that registry instead of ps · pane scrape · seat-panes.tsv.
+version: 1
+# A done/failed pane row stays this long after its pane left the els journal (supervisors still see «dead» / «orphan»),
+# then it leaves the registry with one `stopped` watch event. The sweep runs on pane events only (spawn · server start) — no timer.
+terminal_keep_minutes: 60
+# A pane reporting the same state again (repeated seat-state frames) is written again only after this long — enough of a
+# liveness mark for «N minutes with no event = stalled», without one registry write per frame.
+same_state_rewrite_minutes: 5
+# One registry write waits at most this long for the file lock (nexus · loop scale-out write the same file) — kept short so
+# a busy file never stalls the els event loop; a write that still cannot get the lock is skipped with one stderr line.
+busy_timeout_ms: 250

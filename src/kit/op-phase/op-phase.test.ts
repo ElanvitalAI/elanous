@@ -1,14 +1,14 @@
 // OP-PHASE-LEDGER — the test universe synthesis (literal expectations · OPS-RULES 11: numbers below are written out, never read
 // from the product's constants). One temp state root per test · the shipped graphs/policies/op-phase.yaml and the shipped
-// guardian / train-manager agent.yaml phase blocks · LLM 0 · no mail out (the incident kit writes into the temp root).
+// guardian / train-manager / gate-desk / dsp / judge-butler / brd agent.yaml phase blocks · LLM 0 · no mail out (the incident kit writes into the temp root).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTestStateRoot } from '../../nexus/paths.js';
-import { decideSet, divergingActors, parseLedger, proposalRow, proposalStats, type ObservedRow, type PhaseRow } from './index.js';
+import { decideSet, divergingActors, parseLedger, proposalRow, proposalStats, renderShow, showReport, type ObservedRow, type PhaseRow } from './index.js';
 import {
-  adoptCalibration, appendRow, requestRecovery, resolveRecovery, cosTick, liveActive, liveAgentDefs, liveCaps, liveFastFromPhase, livePhasePolicy, liveTargetsInForce, phaseLedgerPath, phaseTickBegin,
+  adoptCalibration, appendRow, measuredOf, requestRecovery, resolveRecovery, cosTick, liveActive, liveAgentDefs, liveCaps, liveFastFromPhase, livePhasePolicy, liveTargetsInForce, liveVerdicts, phaseLedgerPath, phaseTickBegin,
   readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
 } from './live.js';
 import { calibrate } from './calibrate.js';
@@ -38,15 +38,18 @@ const stageSlots = (landCap: number, waitP50: number): void => { // 출처: 내�
 };
 
 describe('shipped policy and phase blocks', () => {
-  test('six phases · calibrator COS · decider OP · two subscribers', () => {
+  test('six phases · calibrator COS · decider OP · seven subscribers', () => {
     const p = livePhasePolicy();
     expect(Object.keys(p.phases)).toEqual(['NORMAL', 'ACCEL', 'SURGE', 'MAINT', 'BUDGET-TIGHT', 'RECOVERY']);
     expect(p.recovery).toEqual({ autoEnter: true, windowMin: 30, requester: 'RUN-DOCTOR', notify: 'OP' }); // 출처: 내부 문서 `OP-PHASE` §6
     expect([p.calibrator, p.decider, p.resource.planner, p.resource.signer]).toEqual(['COS', 'OP', 'RES-PLANNER', 'GUARDIAN']);
     const defs = liveAgentDefs(p);
     expect(defs.errors).toEqual([]);
-    expect(defs.subs.map(s => s.actor).sort()).toEqual(['GATE-DESK', 'GUARDIAN', 'TRAIN-MANAGER']);
+    expect(defs.subs.map(s => s.actor).sort()).toEqual(['BRD', 'DSP', 'GATE-DESK', 'GUARDIAN', 'JUDGE-BUTLER', 'REVIEW-LOOP', 'TRAIN-MANAGER']);
     expect(defs.subs.find(s => s.actor === 'TRAIN-MANAGER')!.knobs.pins_active_max).toEqual({ NORMAL: 4, ACCEL: 6, SURGE: 8, MAINT: 2, 'BUDGET-TIGHT': 4, RECOVERY: 2 }); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(defs.subs.find(s => s.actor === 'DSP')!.knobs.max_per_tick).toEqual({ NORMAL: 7, ACCEL: 10, SURGE: 12, MAINT: 3, 'BUDGET-TIGHT': 4, RECOVERY: 2 }); // 출처: graphs/loop-agents/dsp/agent.yaml (OP-PHASE.md §6 ACCEL 산출 손잡이 한 단계 · sim_knobs max 12)
+    expect(defs.subs.find(s => s.actor === 'JUDGE-BUTLER')!.knobs.desk_submit_per_tick).toEqual({ NORMAL: 40, ACCEL: 60, SURGE: 80, MAINT: 10, 'BUDGET-TIGHT': 20, RECOVERY: 20 }); // 출처: graphs/loop-agents/judge-butler/agent.yaml (구독 확장 — v4 뒤 e4_runs_per_tick 는 손잡이 아님)
+    expect(defs.subs.find(s => s.actor === 'BRD')!.knobs.ready_cells_min).toEqual({ NORMAL: 20, ACCEL: 25, SURGE: 30, MAINT: 10, 'BUDGET-TIGHT': 15, RECOVERY: 10 }); // 출처: graphs/loop-agents/brd/agent.yaml (기본 20 = 상시 lands/h · sim_knobs step 5 · SURGE 목표 착지 30)
   });
   test('budget caps come from the human files', () => {
     const caps = liveCaps(livePhasePolicy());
@@ -90,6 +93,9 @@ describe('NORMAL → ACCEL → budget refusal → until passes → NORMAL', () =
 describe('subscribers converge and publish capacity (observed within 10 minutes)', () => { // 출처: 내부 문서 `OP-PHASE` §6
   test('TRAIN-MANAGER ticks with the ACCEL knobs · one observed ⊕ capacity row · no duplicate inside every_min', () => {
     stageSlots(8, 5);
+    // LAND-CAPACITY-AUTOSCALE ①: the land stage's demand = the land graph's own row (last-tick.json demand), not the guardian's waitP50
+    mkdirSync(join(root, 'land-graph'), { recursive: true });
+    writeFileSync(join(root, 'land-graph', 'last-tick.json'), JSON.stringify({ demand: { queue: 22, queueAgeMin: 94, running: 16, executed: 3, failed: 1 } })); // 출처: 12-02 07:18Z tick (22 «tick budget spent») · 이 PR 합성
     verdicts([[T0 - 30 * MIN, 'land-slots', 9, 4]]); // 출처: 내부 문서 `OP-PHASE` §6
     set('ACCEL', { untilMs: T0 + 120 * MIN }); // 출처: 내부 문서 `OP-PHASE` §6
     const base = { pins_active_max: 4, pin_ttl_min: 120, cooldown_min: 30, max_per_tick: 3 }; // 출처: 내부 문서 `OP-PHASE` §6
@@ -102,7 +108,7 @@ describe('subscribers converge and publish capacity (observed within 10 minutes)
     expect(obs[0]!.knobs.pins_active_max).toEqual({ want: 6, actual: 6, base: 4 }); // 출처: 내부 문서 `OP-PHASE` §6
     expect(Date.parse(obs[0]!.at) - Date.parse(rows().find(r => r.type === 'desired')!.at)).toBeLessThanOrEqual(10 * MIN); // 출처: 내부 문서 `OP-PHASE` §6
     const cap = rows().find(r => r.type === 'capacity');
-    expect(cap && cap.type === 'capacity' && cap.fields).toEqual({ rate_per_h: 9, room: 8, queue: 5 }); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(cap && cap.type === 'capacity' && cap.fields).toEqual({ rate_per_h: 9, room: 8, queue: 22, queue_age_min: 94 }); // 출처: 내부 문서 `OP-PHASE` §6 ⊕ LAND-CAPACITY-AUTOSCALE ①
     phaseTickBegin('TRAIN-MANAGER', base, { stateRoot: root, now: new Date(T0 + 6 * MIN) }).finish(); // 출처: 내부 문서 `OP-PHASE` §6
     expect(rows().filter(r => r.type === 'observed').length).toBe(1);
     phaseTickBegin('TRAIN-MANAGER', base, { stateRoot: root, now: new Date(T0 + 15 * MIN) }).finish(); // 출처: 내부 문서 `OP-PHASE` §6
@@ -112,10 +118,10 @@ describe('subscribers converge and publish capacity (observed within 10 minutes)
     stageSlots(8, 5);
     phaseTickBegin('GUARDIAN', { scale_headroom: 0.6, scale_ratio: 2, proposal_every_min: 60 }, { stateRoot: root, now: new Date(T0) }).finish(); // 출처: 내부 문서 `OP-PHASE` §6
     const cap = rows().find(r => r.type === 'capacity');
-    expect(cap && cap.type === 'capacity' && cap.fields).toEqual({ room: 5, ceiling: 8, queue: 7 }); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(cap && cap.type === 'capacity' && cap.fields).toEqual({ room: 5, ceiling: 8, rate_per_h: null }); // 출처: 내부 문서 `OP-PHASE` §6 · rate_per_h = verdict 없음(이 합성) → null · PIPELINE-RNR: no queue (demand has one writer — the stage A)
     const before = rows().length;
-    const h = phaseTickBegin('JUDGE-BUTLER', { e4_runs_per_tick: 3 }, { stateRoot: root, now: new Date(T0) });
-    expect([h.sub, h.policies]).toEqual([null, { e4_runs_per_tick: 3 }]);
+    const h = phaseTickBegin('RAIL-CANARY', { confirm_reads: 2, watch_window_min: 30 }, { stateRoot: root, now: new Date(T0) }); // 출처: graphs/loop-agents/rail-canary/agent.yaml policies — phase: 블록 없는 비구독자 (구독 6은 GUARDIAN·GATE-DESK·TRAIN-MANAGER·DSP·JUDGE-BUTLER·BRD)
+    expect([h.sub, h.policies]).toEqual([null, { confirm_reads: 2, watch_window_min: 30 }]);
     h.finish();
     expect(rows().length).toBe(before);
   });
@@ -144,7 +150,7 @@ describe('calibration — FAST opened, lands unchanged, judge waits → COS name
     expect(out.row.effect!.verdict).toBe('no-effect');
     expect(out.row.effect!.deltaPct).toBe(0);
     expect(out.row.bottleneck).toEqual({ stage: 'judge', owner: 'JUDGE-BUTLER', from: 'verdict green-judge' });
-    expect(out.row.diff!['JUDGE-BUTLER']!.e4_runs_per_tick!.from).toBe(3);
+    expect(out.row.diff!['JUDGE-BUTLER']!.e4_runs_per_tick!.from).toBe(3); // 출처: graphs/loop-agents/judge-butler/agent.yaml policies e4_runs_per_tick 3 — 국면 손잡이 아님(구독 확장) · sim_knobs 교체는 OP-PHASE-CALIBRATE-V4-KNOBS
     expect(out.row.diff!['JUDGE-BUTLER']!.e4_runs_per_tick!.to).toBeGreaterThan(3); // 출처: 내부 문서 `OP-PHASE` §6
     const best = out.row.plans!.find(p => p.name === out.row.best)!;
     const now = out.row.plans!.find(p => p.name === '결정값(지금)')!;
@@ -191,7 +197,7 @@ describe('C안 — RES-PLANNER plan · GUARDIAN signature · COS bound', () => {
     phaseTickBegin('GUARDIAN', { scale_headroom: 0.6, scale_ratio: 2, proposal_every_min: 60 }, { stateRoot: root, now: new Date(T0 + 1 * MIN) }).finish(); // 출처: 내부 문서 `OP-PHASE` §6
     const plan = resourcePlanRow(root, new Date(T0 + 2 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
     expect(plan.by).toBe('RES-PLANNER');
-    expect(plan.plans.ACCEL).toEqual({ GUARDIAN: { scale_headroom: 0.75, scale_ratio: 1.5, proposal_every_min: 30 }, 'GATE-DESK': { scale_slots_max: 12 } }); // 출처: 내부 문서 `OP-PHASE` §6 · GATE-INTAKE §6 (2b)
+    expect(plan.plans.ACCEL).toEqual({ GUARDIAN: { scale_headroom: 0.75, scale_ratio: 1.5, proposal_every_min: 30 }, 'GATE-DESK': { scale_slots_max: 12, prio_shift_e4_evidence: -1, prio_shift_sim_scene: 0, prio_shift_phase_dryrun: 0 } }); // 출처: 내부 문서 `OP-PHASE` §6 · GATE-INTAKE §6 (2b) · kind 우선순위(구독 확장)
     expect(plan.capacity['GUARDIAN.room']).toBe(5); // 출처: 내부 문서 `OP-PHASE` §6
     appendRow(root, plan);
     const sig = signResourcePlans(root, new Date(T0 + 3 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
@@ -232,5 +238,65 @@ describe('RECOVERY — the emergency path (pre-approved · skips COS)', () => {
     expect(liveActive(root, T0 + 31 * MIN).active.phase).toBe('NORMAL'); // 출처: 내부 문서 `OP-PHASE` §6
     const e = rows().find(x => x.type === 'expired')!;
     expect(e.why).toContain('회고: 원인 gh-rate 4건');
+  });
+});
+
+describe('판정식 — 시험 우주 합성 (칸 OP-PHASE-LEDGER · 0.4.3): 가속 → 감독자 6 observed(10분 안) → 매시 격차 표 → 예산 초과 거부 → 평시', () => {
+  test('사람 한 줄 → 원장 1행 → 여섯 주체 수렴 observed ⊕ capacity · show 격차 표 · 상한 초과 거부 · 행 보존', () => {
+    stageSlots(8, 5); // 출처: 내부 문서 `OP-PHASE` §6 (GUARDIAN/TRAIN-MANAGER capacity 원천)
+    verdicts([[T0 - 30 * MIN, 'accelerate', 9, 4]]); // 측정선 — throughput-controller 판정 행
+    // 가속 — 대표 한 줄 → phase 원장 1행
+    const a = set('ACCEL', { land: 20, green: 10, budgets: { or_usd_day: 300 }, untilMs: T0 + 120 * MIN }); // 출처: 칸 OP-PHASE-LEDGER 판정식 · 내부 문서 `OP-PHASE` §6
+    expect(a.ok).toBe(true);
+    const desired = rows().find(r => r.type === 'desired')!;
+    const desiredAt = Date.parse(desired.at);
+    // 감독자 6 틱 — 수호자·GATE-DESK·DSP·열차 매니저·판정/리뷰·BRD (base = supervisorTick 공용 훅이 넘기는 agent.yaml policies 기본값)
+    const bases: Record<string, Record<string, number>> = { // 출처: 각 agent.yaml policies: 블록
+      GUARDIAN: { scale_headroom: 0.6, scale_ratio: 2, proposal_every_min: 60 },
+      'GATE-DESK': { scale_slots_max: 8 },
+      'TRAIN-MANAGER': { pins_active_max: 4, pin_ttl_min: 120, cooldown_min: 30 },
+      DSP: { max_per_tick: 7 },
+      'JUDGE-BUTLER': { desk_submit_per_tick: 40, sign_every_min: 0 },
+      BRD: { ready_cells_min: 20 },
+      'REVIEW-LOOP': { max_per_tick: 8, scale_max_parallel: 8 },
+    };
+    const tick = (min: number): void => { for (const [actor, base] of Object.entries(bases)) phaseTickBegin(actor, base, { stateRoot: root, now: new Date(T0 + min * MIN) }).finish(); };
+    tick(4); // 결정 4분 뒤 — 10분 안
+    const obs = rows().filter(r => r.type === 'observed') as ObservedRow[];
+    expect(obs.map(o => o.actor).sort()).toEqual(['BRD', 'DSP', 'GATE-DESK', 'GUARDIAN', 'JUDGE-BUTLER', 'REVIEW-LOOP', 'TRAIN-MANAGER']); // 감독자 7 observed (구독 확장)
+    for (const o of obs) {
+      expect(o.ok).toBe(true); // 수렴 — 결정값=실측
+      expect(o.phase).toBe('ACCEL');
+      expect(Date.parse(o.at) - desiredAt).toBeLessThanOrEqual(10 * MIN); // 10분 안 observed
+    }
+    // 매시 격차 표 — eln phase show (src/cli/op-phase-cli.ts): 목표 vs 실측 · 손잡이별 격차 · 가장 큰 격차 주인
+    const policy = livePhasePolicy();
+    const la = liveActive(root, T0 + 5 * MIN);
+    const table = renderShow(showReport(la.rows, liveAgentDefs(policy).subs, bases, la.active, measuredOf(liveVerdicts(root)), policy, T0 + 5 * MIN), T0 + 5 * MIN);
+    expect(table).toContain('국면 ACCEL'); // 원장 행이 국면을 말한다
+    expect(table).toContain('DSP');        // 격차 표에 감독자 6 전원
+    expect(table).toContain('JUDGE-BUTLER');
+    expect(table).toContain('BRD');
+    expect(table).toContain('가장 큰 격차 →'); // 실측 9/20 → 격차 처방
+    // 예산 초과 → 거부 — 상한(300)을 넘는 요청은 refusal 행만 남기고 국면은 그대로
+    const refused = set('SURGE', { budgets: { or_usd_day: 500 } }, T0 + 6 * MIN); // 출처: 내부 문서 `OP-PHASE` §6 (caps or_usd_day 300)
+    expect(refused.ok).toBe(false);
+    expect(rows().at(-1)!.type).toBe('refusal');
+    expect(liveActive(root, T0 + 7 * MIN).active.phase).toBe('ACCEL'); // 거부된 국면은 미적용
+    // 필수: 원장 행 보존 — 이후 행을 더해도 앞선 행은 한 글자도 바뀌지 않는다(append-only)
+    const before = rows().map(r => JSON.stringify(r));
+    // 평시 복귀 — 대표 한 줄 → 원장 1행 · 감독자 6 재수렴(기본 손잡이)
+    const n = set('NORMAL', {}, T0 + 16 * MIN); // 12분 뒤 — observed 중복 아님
+    expect(n.ok).toBe(true);
+    tick(18);
+    const obs2 = rows().filter(r => r.type === 'observed') as ObservedRow[];
+    expect(obs2.length).toBe(14); // 7 + 7
+    for (const o of obs2.slice(7)) {
+      expect(o.phase).toBe('NORMAL');
+      expect(o.ok).toBe(true); // 기본 손잡이로 수렴
+    }
+    expect(rows().slice(0, before.length).map(r => JSON.stringify(r))).toEqual(before); // 보존 실측
+    expect(rows().filter(r => r.type === 'desired').length).toBe(2); // 원장 행 보존 — 가속·평시
+    expect(rows().filter(r => r.type === 'refusal').length).toBe(1); // 거부 행 보존
   });
 });

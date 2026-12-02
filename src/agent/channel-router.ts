@@ -238,52 +238,5 @@ export function claudeChannelHook(): AdapterHook {
   };
 }
 
-// ─── Gemini CLI-specific adapter hook ────────────────────────────
-//
-// Gemini CLI has two output surfaces: the plain interactive REPL
-// (free-text output with occasional `Thinking...` / `Running:` prefixes)
-// and `--output-format json` / `--experimental-acp` streams. This hook
-// handles the common cases conservatively; uncertain lines return null
-// so the default patterns can take over.
-
-export function geminiChannelHook(): AdapterHook {
-  return (chunk, _ctx) => {
-    const trimmed = chunk.trimStart();
-    // JSON-stream envelopes (`--output-format json` / ACP mode)
-    if (trimmed.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(trimmed) as {
-          type?: string;
-          kind?: string;
-          role?: string;
-        };
-        const type = parsed.type ?? parsed.kind;
-        if (type === 'thinking' || type === 'thought' || type === 'reasoning') {
-          return { channel: 'reasoning', confidence: 0.95, matchedBy: 'gemini-json-thinking' };
-        }
-        if (type === 'tool_call' || type === 'function_call' || type === 'tool_use' || type === 'tool_result') {
-          return { channel: 'tool-call', confidence: 0.95, matchedBy: 'gemini-json-tool' };
-        }
-        if (type === 'plan' || type === 'task_list') {
-          return { channel: 'plan', confidence: 0.9, matchedBy: 'gemini-json-plan' };
-        }
-        if (type === 'response' || type === 'content' || parsed.role === 'model' || parsed.role === 'assistant') {
-          return { channel: 'message', confidence: 0.85, matchedBy: 'gemini-json-response' };
-        }
-      } catch {
-        /* fall through */
-      }
-    }
-    // Prefixes seen in Gemini CLI plain output.
-    if (/^(Thinking|Thought)[\s.:]/i.test(trimmed)) {
-      return { channel: 'reasoning', confidence: 0.8, matchedBy: 'gemini-prefix-thinking' };
-    }
-    if (/^(Running|Executing|Calling\s+tool)[\s:.]/i.test(trimmed)) {
-      return { channel: 'tool-call', confidence: 0.8, matchedBy: 'gemini-prefix-tool' };
-    }
-    return null;
-  };
-}
-
 /** Process-wide default router · convenient for non-test callers. */
 export const defaultChannelRouter = new ChannelRouter();

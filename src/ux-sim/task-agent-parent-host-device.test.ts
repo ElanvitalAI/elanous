@@ -22,8 +22,8 @@ describe('parent-host production functions over the fake ssh device (HARNESS-PAR
   test('E1 resolveParentHosts: 고정 호스트 목록이 설정 그대로 · env off 는 []', () => {
     const fixture = event('resolve-parent-hosts');
     expect(resolveParentHosts(fixture.config, fixture.env ?? {})).toEqual([
-      { host: 'node-b', cwd: '/Users/me/source/elanous', approvalCapacity: 2 },
-      { host: 'node-c', cwd: '/srv/elanous' },
+      { host: 'msb1', cwd: '/Users/me/source/elanous', approvalCapacity: 2 },
+      { host: 'minih', cwd: '/srv/elanous' },
     ]);
     expect(resolveParentHosts(fixture.config, { ELANOUS_TA_PARENT_HOST: 'off' })).toEqual([]);
   });
@@ -35,7 +35,7 @@ describe('parent-host production functions over the fake ssh device (HARNESS-PAR
       localVersion: fixture.localVersion!, launchHoldActive: false, ssh: device.ssh });
     expect(result).toMatchObject({ ok: true, gaps: [], warnings: [] });
     expect(device.calls).toHaveLength(1);
-    expect(device.calls[0]!.host).toBe('node-b');
+    expect(device.calls[0]!.host).toBe('msb1');
     expect(device.calls[0]!.script).toContain('--version');
     expect(device.calls.every((call) => !call.script.includes('nohup') && !call.script.includes('rm '))).toBe(true);
   });
@@ -56,7 +56,7 @@ describe('parent-host production functions over the fake ssh device (HARNESS-PAR
     const contractFacts = 'ledgerSchema=run-ledger-line/v1\nparentProtocol=parent-host-facts/v1\n';
     const baseFacts = 'config=1\npodPool=1\nrepo=1\nkubectl=1\n';
     const run = (remoteVersion: string, extraFacts: string) => {
-      const fixture = { kind: 'preflight-gap-clear' as const, host: 'node-c', cwd: '/srv/elanous', localVersion: '0.2.20-dev.0',
+      const fixture = { kind: 'preflight-gap-clear' as const, host: 'minih', cwd: '/srv/elanous', localVersion: '0.2.20-dev.0',
         facts: `version=${remoteVersion}\n${baseFacts}${extraFacts}` };
       return preflightParentHost({ target: { host: fixture.host, cwd: fixture.cwd }, localVersion: fixture.localVersion,
         launchHoldActive: false, ssh: makeScriptedSshDevice([fixture]).ssh });
@@ -100,7 +100,7 @@ describe('parent-host production functions over the fake ssh device (HARNESS-PAR
       expect(line.parentHost).toMatchObject({ kind: e.kind, host: observed.host, ...observed.observed });
       rows[e.kind] = line.parentHost!;
     }
-    expect(rows['resolve-parent-hosts']).toMatchObject({ hosts: ['node-b', 'node-c'] });
+    expect(rows['resolve-parent-hosts']).toMatchObject({ hosts: ['msb1', 'minih'] });
     expect(rows['preflight-gap-clear']).toMatchObject({ ok: true, gaps: [] });
     const blocked = rows['preflight-gap-blocked']!;
     expect(blocked.ok).toBe(false);

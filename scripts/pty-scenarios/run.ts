@@ -87,7 +87,7 @@ const s2: Scenario = {
 };
 
 // Rung 2: the tool already knows the answer — no install, the domain CLI is the whole job.
-const REPO = process.env.ELANOUS_SCENARIO_REPO ?? 'ElanvitalAI/elanous';
+const REPO = process.env.ELANOUS_SCENARIO_REPO ?? 'joosung80/elanous-agent';
 const draftCountLine = (cutoff: string) => `gh pr list --repo ${REPO} --state open --draft --limit 500 --json number,createdAt --jq '[.[] | select(.createdAt < "${cutoff}")] | length'`;
 const s3: Scenario = {
   id: 'S3',

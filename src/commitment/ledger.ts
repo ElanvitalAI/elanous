@@ -78,6 +78,15 @@ export interface CommitmentEntry {
   checkAt?: string;
   /** OP-CLOSE-ON-OUTCOME — who the work was delegated to (the mail recipient) · the seat pane is peeked at check-at. */
   assignee?: string;
+  /** COS-LOOP-V4 PR-2 (commitment-hygiene): the outcome that closes it, when it is not a doneWhen predicate (informational — no gating). */
+  closeWhen?: string;
+  /** COS-LOOP-V4 PR-2: when the hygiene sweep nudged the owner (first due passed) · the next due after it closes the row. */
+  nudgedAt?: string;
+}
+
+/** COS-LOOP-V4 PR-2: a new commitment without its contract (owner · deadline · close condition) — nothing is written. */
+export class CommitmentContractError extends Error {
+  constructor(readonly missing: readonly string[]) { super(`commitment contract: missing ${missing.join(' · ')} (owner = assignee · deadline = checkAt · close = doneWhen | closeWhen) — graphs/policies/commitment-hygiene.yaml`); this.name = 'CommitmentContractError'; }
 }
 
 export interface CommitmentAddInput {
@@ -92,6 +101,7 @@ export interface CommitmentAddInput {
   doneWhen?: string;
   checkAt?: string;
   assignee?: string;
+  closeWhen?: string;
 }
 
 /** 종단 항목 조작·없는 항목 조작 — 아무것도 바꾸지 않고 던진다(opencode LifecycleConflict 꼴 · §6 불변식 2). */
@@ -109,6 +119,9 @@ export interface CommitmentLedgerDeps {
   emit?: CommitmentEmit;
   /** 잠금 대기 상한 — 기본 COMMITMENT_LOCK_WAIT_MS. 시험이 줄인다. */
   lockWaitMs?: number;
+  /** COS-LOOP-V4 PR-2: the creation contract (commitment-hygiene.yaml require) — 'live' = the shipped policy · null = off. Default:
+   *  'live' for the default ledger root (production), off for a test root (fixtures keep their shape · the contract has its own tests). */
+  contract?: { readonly require: readonly ('owner' | 'deadline' | 'close_when')[] } | 'live' | null;
 }
 
 export const COMMITMENT_LOG_CATEGORY = 'commitment';
@@ -163,7 +176,9 @@ export class CommitmentLedger {
     this.newId = deps.newId ?? (() => `c-${randomUUID().slice(0, 8)}`);
     this.emit = deps.emit ?? ((category, event, data) => debug.log(category, event, data));
     this.lockWaitMs = deps.lockWaitMs ?? COMMITMENT_LOCK_WAIT_MS;
+    this.contract = deps.contract !== undefined ? deps.contract : (deps.root === undefined ? 'live' : null);
   }
+  private readonly contract: CommitmentLedgerDeps['contract'];
 
   pathFor(seat: string): string { return join(this.root, seatFileName(seat)); }
 
@@ -228,6 +243,17 @@ export class CommitmentLedger {
     if (!text) throw new Error('commitment text must be nonempty');
     if (!evidence) throw new Error('commitment evidence must be nonempty');
     const seat = input.seat.trim().toUpperCase();
+    // COS-LOOP-V4 PR-2: owner · deadline · close condition or no row (the extractor's shadow rows are never written here)
+    if (this.contract && input.source !== 'extractor') {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const h = require('./hygiene.js') as typeof import('./hygiene.js');
+      const policy = this.contract === 'live' ? h.loadHygienePolicy() : this.contract;
+      const missing = policy ? h.contractErrors(input, policy) : [];
+      if (missing.length) {
+        this.emit(COMMITMENT_LOG_CATEGORY, 'commitment.refused', { seat, sessionId: input.sessionId, missing, text });
+        throw new CommitmentContractError(missing);
+      }
+    }
     return this.locked(seat, () => this.addLocked(seat, text, evidence, input));
   }
 
@@ -246,6 +272,7 @@ export class CommitmentLedger {
       ...(input.doneWhen ? { doneWhen: input.doneWhen } : {}),
       ...(input.checkAt ? { checkAt: input.checkAt } : {}),
       ...(input.assignee ? { assignee: input.assignee } : {}),
+      ...(input.closeWhen ? { closeWhen: input.closeWhen } : {}),
       wakers: [], createdAt: at, updatedAt: at,
     };
     this.write(seat, [...entries, entry]);
@@ -321,6 +348,32 @@ export class CommitmentLedger {
     const entry = this.get(seat, id);
     if (entry && entry.status !== 'blocked') throw new CommitmentLifecycleConflict(`commitment ${id} is ${entry.status} — only blocked can reopen`);
     return this.transition(seat, id, 'open', {});
+  }
+
+  /** COS-LOOP-V4 PR-2 (hygiene): a live row's owner moves to another address (an address with no tab → its live owner) · reason logged. */
+  setOwner(seat: string, id: string, owner: string, reason: string): CommitmentEntry {
+    return this.patchLive(seat, id, { assignee: owner.trim().toUpperCase() }, 'commitment.owner', { owner, reason });
+  }
+
+  /** COS-LOOP-V4 PR-2 (hygiene): the owner was nudged (first due passed) — the next due after `at` closes the row. */
+  markNudged(seat: string, id: string, at: string): CommitmentEntry {
+    return this.patchLive(seat, id, { nudgedAt: at }, 'commitment.nudged', { at });
+  }
+
+  private patchLive(seat: string, id: string, patch: Partial<Pick<CommitmentEntry, 'assignee' | 'nudgedAt'>>, event: string, data: Record<string, unknown>): CommitmentEntry {
+    return this.locked(seat, () => {
+      const entries = this.read(seat);
+      const index = entries.findIndex(e => e.id === id);
+      if (index < 0) throw new CommitmentLifecycleConflict(`commitment not found: ${seat}/${id}`);
+      const before = entries[index]!;
+      if (COMMITMENT_TERMINAL.has(before.status)) throw new CommitmentLifecycleConflict(`commitment ${id} is ${before.status} — closed`);
+      // hygiene bookkeeping (nudge · owner move) is not activity — updatedAt stays (S8 recent-activity protection reads it)
+      const after: CommitmentEntry = { ...before, ...patch };
+      entries[index] = after;
+      this.write(seat, entries);
+      this.emit(COMMITMENT_LOG_CATEGORY, event, { id, seat: after.seat, ...data });
+      return after;
+    });
   }
 
   /** 깨우개 묶기 — 종단 항목엔 못 묶는다 · 같은 wakerId 는 한 번만(멱등). */

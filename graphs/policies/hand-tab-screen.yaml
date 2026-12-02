@@ -1,0 +1,37 @@
+# HAND-LLM-ERROR-AUTO-RESUME (대표 12-02 14:0x «전체 새너타이징은 누구 책임? 손들 정상화를 왜 책임 안 지고 있었고 디텍이 제대로 안 됐나»).
+#
+# S: 12-02 오후 손 32 중 일하는 손은 4 — 9개는 «✘ Could not process the request» 뒤 사람 Enter 를 기다렸고, 14개는 게이트·배정
+#    대기, 3개는 일감 0, Claude 손 4는 유료 크레딧 상태였다. hand-tab-health 는 틱마다 «아픈 손탭 22~25» 를 셌지만 행동은 0~1 —
+#    판정 사유(옛 build · 우편 감시 · 턴 없음)에 «화면이 말하는 상태» 가 없었다.
+# A: 손탭 화면 꼬리(마지막 tail_lines 줄)에 아래 글자가 그대로 있으면 그 분류다(위에서부터 먼저 맞는 것 · 대소문자 그대로).
+#    분류 = credits-mode(행동 금지 · OP 카드) · llm-error-stopped(이어가기 입력) · stale-build(재기동 사다리) · waiting-hq(게이트·
+#    관문 대기 — 아픈 탭 아님) · no-work(일감 0 — 아픈 탭 아님). 숫자는 graphs/triggers/hand-tab-health.yaml body.policies.
+#    Read by src/kit/tab-health (readScreenSignatures). 글자는 여기서 바꾼다, TypeScript 가 아니라.
+version: 1
+
+# 화면 아래에서 이만큼 줄만 본다(입력 칸·상태 줄 6줄 정도 + 마지막 출력).
+tail_lines: 14
+
+# 위에서부터 먼저 맞는 분류 하나.
+classes:
+  credits-mode:
+    - "Now using usage credits"
+  llm-error-stopped:
+    - "Could not process the request"
+    - "recall input → Enter resend"
+  stale-build:
+    - "⟳ 재기동 필요"
+  waiting-hq:
+    - "완료 통지 대기"
+    - "착지 대기"
+    - "판정 대기"
+    - "회신 대기"
+    - "게이트 대기"
+    - "관문 대기"
+    - "pregate 대기"
+    - "claim 결과를 기다립니다"
+  no-work:
+    - "일감 0"
+
+# llm-error-stopped 손탭에 치는 이어가기 한 줄.
+resume_text: "직전 요청이 Could not process 로 멈췄습니다. 하던 칸을 이어서 진행하세요."

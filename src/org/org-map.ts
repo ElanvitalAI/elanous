@@ -61,7 +61,7 @@ export interface OrgMap {
 // duties (the REL · RES seats have no reader · kit/mail-door addresses.yaml). A federation.yaml that maps a duty elsewhere still wins.
 // DSP-DISPATCHER (대표 11-30 10:0x · 10:1x): DSP (배정자 · loop agent dsp) is the ONE assigner for every worker kind —
 // OP's direct loop agent (space `dispatch` → its ladder parent is OP · its els space is OP, like COS). TC keeps its space on the
-// ladder (TC-ADV still answers TC's precedents) but its tab sits in the OP space (workspace OP) — HQ = OP · BRD · TC · (JUD) ·
+// ladder (TC-ADV 은퇴 — 11-30 federation.yaml org.seats TC-ADV: null · 같은 일 = ✋ 답 기억 #41000) but its tab sits in the OP space (workspace OP) — HQ = OP · BRD · TC · (JUD) ·
 // COS · DSP · MK · UX; HND = workers only; SUP = infra loop agents (내부 문서 `FEDERATION-ORG` 공간 원칙).
 // BRD (대표 11-30 · 판·피처 서브 조율자 · eln tab in the OP space · was BOARD) leads the board space: a conversational coordinator, so it reads
 // the HQ context bus (op-context-bus/spaces.ts isBusCoordinator). It holds no duty here — `board` stays OP's.
@@ -71,12 +71,12 @@ export interface OrgMap {
 export const DEFAULT_ORG: OrgMap = {
   seats: {
     OP: { role: 'coo' }, TC: { role: 'cto' }, MK: { role: 'cmo' }, UX: { role: 'cxo' },
-    JUD: { role: 'judge' }, 'RELEASE-ROCKET': { role: 'steward' }, GUARDIAN: { role: 'steward' }, 'TC-ADV': { role: 'advisor' },
+    JUD: { role: 'judge' }, 'RELEASE-ROCKET': { role: 'steward' }, GUARDIAN: { role: 'steward' },
     'CLAUDE-OP': { role: 'proxy' }, BRD: { role: 'leader' }, DSP: { role: 'steward' }, AUD: { role: 'steward' },
     'TRAIN-MANAGER': { role: 'steward' },
   },
   spaces: {
-    hq: { leader: 'OP' }, tc: { leader: 'TC', advisor: 'TC-ADV', workspace: 'OP' }, mk: { leader: 'MK' }, ux: { leader: 'UX' },
+    hq: { leader: 'OP' }, tc: { leader: 'TC', workspace: 'OP' }, mk: { leader: 'MK' }, ux: { leader: 'UX' },
     judge: { leader: 'JUD' }, release: { leader: 'RELEASE-ROCKET' }, resource: { leader: 'GUARDIAN' }, board: { leader: 'BRD' },
     dispatch: { leader: 'DSP' }, sup: { leader: 'AUD' }, landing: { leader: 'TRAIN-MANAGER' },
   },
@@ -215,7 +215,7 @@ export function dutyStatePath(stateRoot: string, duty: string): string { return 
 export type OrgChange =
   | { readonly op: 'move'; readonly duty: string; readonly to: string }
   | { readonly op: 'set-role'; readonly seat: string; readonly role: string }
-  | { readonly op: 'add-space'; readonly space: string; readonly leader: string; readonly advisor?: string; readonly steward?: string }
+  | { readonly op: 'add-space'; readonly space: string; readonly leader: string; readonly advisor?: string; readonly steward?: string; readonly workspace?: string }
   | { readonly op: 'remove-space'; readonly space: string };
 
 /** Pure: apply a change → next map ⊕ the refusal list (validateOrg of the result ⊕ change-local checks). */
@@ -236,7 +236,7 @@ export function applyOrgChange(org: OrgMap, change: OrgChange): { next: OrgMap; 
     if (Object.hasOwn(spaces, change.space)) errors.push(`space ${change.space} exists`);
     const ids = [change.leader, change.advisor, change.steward].filter(Boolean).map(s => up(s!));
     for (const id of ids) if (!Object.hasOwn(seats, id)) seats[id] = { role: id === up(change.leader) ? 'leader' : id === up(change.advisor ?? '') ? 'advisor' : 'steward' };
-    spaces[change.space] = { leader: up(change.leader), ...(change.advisor ? { advisor: up(change.advisor) } : {}), ...(change.steward ? { steward: up(change.steward) } : {}) };
+    spaces[change.space] = { leader: up(change.leader), ...(change.advisor ? { advisor: up(change.advisor) } : {}), ...(change.steward ? { steward: up(change.steward) } : {}), ...(change.workspace ? { workspace: up(change.workspace) } : {}) };
   } else {
     if (!Object.hasOwn(spaces, change.space)) errors.push(`no space ${change.space}`);
     delete spaces[change.space];
@@ -253,7 +253,7 @@ export function writeOrgChange(path: string, change: OrgChange, next?: OrgMap): 
   else if (change.op === 'add-space') {
     for (const id of [change.leader, change.advisor, change.steward].filter((x): x is string => Boolean(x)).map(up))
       if (next?.seats[id] && !DEFAULT_ORG.seats[id] && !doc.hasIn(['org', 'seats', id])) doc.setIn(['org', 'seats', id, 'role'], next.seats[id]!.role);
-    doc.setIn(['org', 'spaces', change.space], { leader: up(change.leader), ...(change.advisor ? { advisor: up(change.advisor) } : {}), ...(change.steward ? { steward: up(change.steward) } : {}) });
+    doc.setIn(['org', 'spaces', change.space], { leader: up(change.leader), ...(change.advisor ? { advisor: up(change.advisor) } : {}), ...(change.steward ? { steward: up(change.steward) } : {}), ...(change.workspace ? { workspace: up(change.workspace) } : {}) });
   }
   else doc.setIn(['org', 'spaces', change.space], null);
   mkdirSync(dirname(path), { recursive: true });

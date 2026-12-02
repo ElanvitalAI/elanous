@@ -181,7 +181,7 @@ function pick(ctx: Context, sweep = false): number {
 function measure(ctx: Context, audit = false, effectiveness = false): number {
   const picked = audit ? [...GATE_NIGHTLY_AUDITS] : ctx.outputs.pick?.files;
   if (!Array.isArray(picked) || picked.length === 0) return emit({ outcome: 'fail', summary: 'nothing picked' });
-  const host = typeof ctx.input.remote === 'string' ? ctx.input.remote : 'node-b';
+  const host = typeof ctx.input.remote === 'string' ? ctx.input.remote : 'msb1';
   const mirror = typeof ctx.input.mirror === 'string' ? ctx.input.mirror : '~/mirror/elanous-agent.git';
   const script = [
     'set -u', 'export PATH="$HOME/.bun/bin:$PATH"',

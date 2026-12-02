@@ -1,4 +1,5 @@
 import type { Message } from './msg-store.js';
+import { countsAsReal } from '../provenance/provenance.js';
 
 /** Public GitHub mirror policy for the seat-message ledger. */
 export const MIRROR_EVENT_KINDS = ['incident', 'decision', 'correction'] as const;
@@ -7,7 +8,7 @@ export const MIRROR_ROTATE_AT = 2_300;
 
 const mirrorKinds: ReadonlySet<string> = new Set(MIRROR_EVENT_KINDS);
 
-export type MirrorEvent = Pick<Message, 'id' | 'from' | 'to' | 'body' | 'kind' | 'createdAt'>;
+export type MirrorEvent = Pick<Message, 'id' | 'from' | 'to' | 'body' | 'kind' | 'createdAt' | 'provenance'>;
 
 /** Routine reports and loop traffic never become public mirror comments. */
 export function isMirrorEvent(message: Pick<Message, 'kind'>): boolean {
@@ -15,10 +16,15 @@ export function isMirrorEvent(message: Pick<Message, 'kind'>): boolean {
 }
 
 /** Returns only new eligible messages, in ledger order, without changing the input. */
-export function selectMirrorEvents(messages: readonly MirrorEvent[], afterId: number): MirrorEvent[] {
+export function selectMirrorEvents(messages: readonly MirrorEvent[], afterId: number, onBlocked?: (message: MirrorEvent) => void): MirrorEvent[] {
   if (!Number.isSafeInteger(afterId) || afterId < 0) throw new Error('afterId must be a nonnegative safe integer');
   return messages
-    .filter(message => Number.isSafeInteger(message.id) && message.id > afterId && isMirrorEvent(message))
+    .filter(message => {
+      if (!Number.isSafeInteger(message.id) || message.id <= afterId || !isMirrorEvent(message)) return false;
+      if (countsAsReal(message.provenance)) return true;
+      onBlocked?.(message);
+      return false;
+    })
     .slice()
     .sort((a, b) => a.id - b.id);
 }
@@ -28,6 +34,7 @@ export function buildMirrorSummary(
   messages: readonly MirrorEvent[],
   windowStart: string,
   windowEnd: string,
+  onBlocked?: (message: MirrorEvent) => void,
 ): string | null {
   const start = Date.parse(windowStart);
   const end = Date.parse(windowEnd);
@@ -37,6 +44,11 @@ export function buildMirrorSummary(
     .filter(message => {
       const at = Date.parse(message.createdAt);
       return at >= start && at < end;
+    })
+    .filter(message => {
+      if (countsAsReal(message.provenance)) return true;
+      onBlocked?.(message);
+      return false;
     })
     .sort((a, b) => a.id - b.id);
   if (events.length === 0) return null;

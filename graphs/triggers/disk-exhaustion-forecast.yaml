@@ -1,0 +1,50 @@
+# TRIGGER-PRED-EXHAUSTION (C · unit 13 · disk usage):
+# Alerts 30 minutes before host disk usage reaches 95% based on observed fill slope.
+# Owned by loop:guardian@1 (fuel/연료).
+graph_id: disk-exhaustion-forecast
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: host disk exhaustion forecast — alert 30m before 95% disk utilization
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `forecast` (predicate C): watches `{stateRoot}/loop-agents/guardian/fuel-usage.json`
+    field `diskUsedPct` against 95% cap with a 30-minute horizon. Fires once per exhaustion episode
+    so guardian can reap caches/worktrees before disk full.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: forecast
+        name: host-disk
+        series: { json: '{stateRoot}/loop-agents/guardian/fuel-usage.json', field: diskUsedPct }
+        cap: 95
+        horizon_min: 30
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/forecast-exhaustion.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-forecast
+      to: GUARDIAN
+      kind: alert
+      receipt: '{stateRoot}/loops/forecast-exhaustion.jsonl'
+      body: '🚨 [예측 고갈 · 디스크 30분 내 95% 도달] 디스크 사용량 기울기가 30분 내 임계(95%)에 도달한다 — 수호자 대식세포 정리 및 worktree/캐시 점검.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

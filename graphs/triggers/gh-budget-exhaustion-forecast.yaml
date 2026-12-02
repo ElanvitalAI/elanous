@@ -1,0 +1,51 @@
+# TRIGGER-PRED-EXHAUSTION (C · unit 13 · gh budget):
+# Alerts 15 minutes before the rolling hourly GitHub GraphQL budget hits the global cap (4000/h)
+# based on observed consumption slope. Owned by loop:guardian@1 (fuel/연료).
+graph_id: gh-budget-exhaustion-forecast
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: gh GraphQL budget exhaustion forecast — alert 15m before global cap (4000/h)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `forecast` (predicate C): watches `{stateRoot}/gh-governor/budget-snapshot.json`
+    field `globalUsed` against the global hourly cap (4000) with a 15-minute horizon. Fires once
+    per exhaustion episode when slope projects crossing the cap within 15 minutes; re-baselines
+    automatically on hourly quota reset or missing snapshot.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: forecast
+        name: gh-budget
+        series: { json: '{stateRoot}/gh-governor/budget-snapshot.json', field: globalUsed }
+        cap: 4000
+        horizon_min: 15
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/forecast-exhaustion.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-forecast
+      to: GUARDIAN
+      kind: alert
+      receipt: '{stateRoot}/loops/forecast-exhaustion.jsonl'
+      body: '🚨 [예측 고갈 · gh 예산 15분 내 소진] GraphQL 시간당 사용량 기울기가 15분 안에 상한(4000)에 도달한다 — 펌프/반복 조회 감속 및 gh-governor 원장 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

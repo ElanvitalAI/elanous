@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-WRITER-LEASE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-02 CELL-WRITER-LEASE-LEDGER (sim-world E4)",
+      "reason": "CELL-WRITER-LEASE-LEDGER: nexus cell writer lease ledger (seat/worktree/head/start/end/receipt) across work-next, writer-resolver (10/10 writer-unknown hands auto-answered -> 0 unknown-writer/day audit KPI), judge-butler leaseOf read path, two-seat contention refusal (1), 45-min silence sweep return (1), worker registry shared key, and absorbed policy table across 5 seeds on legacy+graph engines"
+    }
+  }
+}

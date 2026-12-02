@@ -1,0 +1,100 @@
+# WORKER-SELECTOR-TA-VS-HAND (0.4.4 P1 · 대표 12-02 TA·손 공존: 작업자 선택기 kind:auto · 내부 문서 `WORKER-UNIFY`).
+#
+# One YAML policy read by src/worker/selector.ts:
+# - Evaluates structured cell nature fields (`칸 성격 필드`: nature map + ChecklistItem structural fields).
+# - Resolves `kind: auto` deterministically between `ta` (harness/graph worker) and `hand` (`손 탭`).
+# - Maps both targets into the single shared WorkerRegistryStore / UnifiedWorkerRegistry so both sit under
+#   one supervisor (`둘 다 워커 레지스트리에서 같은 감독`).
+# - Formats and records the selection outcome and reason onto the cell's evidence (`선택 결과·사유를 칸 근거에`).
+version: 1
+
+targets:
+  ta:
+    id: ta
+    label: TA (graph/test worker)
+    contract_kind: cli
+    source_kind: mission
+    dispatch_kind: ta-run
+    role: child
+    bindings: [msg-store, acp, cli]
+  hand:
+    id: hand
+    label: Hand tab (interactive pane worker)
+    contract_kind: pane-agent
+    source_kind: eln
+    dispatch_kind: hand-tab
+    role: peer
+    bindings: [msg-store, els-control, pty]
+
+defaults:
+  requested_kind: auto
+  tie_breaker: hand
+  hard_route_traits: [human_in_loop]
+  fallback_reason: no explicit cell traits matched; routed by tie_breaker
+
+thresholds:
+  min_batch_size: 2
+  min_prior_attempts_for_debugging: 1
+  min_refs_for_long_context: 3
+  min_margin_for_ta: 1
+
+evidence:
+  line_prefix: '[worker-selector kind:auto]'
+  max_reason_length: 240
+
+fields:
+  isolated_values: [inline-isolated, isolated-session]
+  ta_proof_universes: [test, sim, ops-synthetic]
+  reproducible_universes: [sim, test]
+  design_dispatch_kinds: [decision, umbrella]
+  ops_dispatch_kinds: [ops, measure]
+  human_cell_kinds: [postpub]
+  live_proof_universes: [live]
+
+traits:
+  ta:
+    - id: clear_done
+      label: 완료조건 분명
+      weight: 2
+      nature_key: clearDone
+    - id: test_verification
+      label: 시험 검증
+      weight: 2
+      nature_key: testVerification
+    - id: parallel_batch
+      label: 병렬 묶음
+      weight: 2
+      nature_key: parallelBatch
+    - id: isolation_needed
+      label: 격리 필요
+      weight: 2
+      nature_key: isolationNeeded
+    - id: reproducible
+      label: 재현 중요
+      weight: 2
+      nature_key: reproducible
+  hand:
+    - id: exploration
+      label: 탐색
+      weight: 2
+      nature_key: exploration
+    - id: design
+      label: 설계
+      weight: 2
+      nature_key: design
+    - id: debugging
+      label: 디버깅
+      weight: 2
+      nature_key: debugging
+    - id: long_context
+      label: 긴 맥락
+      weight: 2
+      nature_key: longContext
+    - id: ops_infra
+      label: 운영/인프라
+      weight: 2
+      nature_key: opsInfra
+    - id: human_in_loop
+      label: 사람 끼어들기
+      weight: 3
+      nature_key: humanInLoop

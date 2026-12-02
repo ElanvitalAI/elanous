@@ -1,0 +1,26 @@
+# 우편 노화 (INBOX-1C-II · 0.4.2) — a waiting seat-inbox notice drifts up by its age, so a long-waiting low mail is not
+# starved behind a stream of newer high mail. Read by src/tui/core/queue-aging.ts (the queue's notice lane). Change a value
+# here, not in TS.
+#
+# S: S8 baseline (seat-state TC/evidence/20261201/inbox-1c-2-s8-baseline-1507z.md · 24h prod ledger) seat-mail waitMs
+#    p50 5015 ms · p95 106846 · p99 517619 · max 2003671 (≈33 min) — the median already flows, the tail starves.
+# A: the queue's ordinary notice lane (no mailRank) orders by TOX priorityScore (src/task-orchestrator/priority.ts) over a
+#    mail→Task adapter: score = priority_rank·grade + age_minutes·minutes waited (ties → older first). person input ·
+#    mailRank 0/1/2 lanes · steer stay fixed ahead (rules first). Missing / unreadable file → aging off (the old order).
+schema: inbox-aging/1
+
+# TC decision (S8 receipt §2): priorityScore rank weight kept at its default; age weighs 2 points a minute.
+# 출처: TC/evidence/20261201/inbox-1c-2-s8-baseline-1507z.md — low (10·1) + 2·10 min = 30 = high (10·3) → a low mail
+# overtakes a NEW high mail after 10 min (tie → older first); medium over low after 5 min. A 5 s (p50) wait moves 0.17 pt.
+weights:
+  priority_rank: 10
+  age_minutes: 2.0
+
+# Mail grade → TOX TaskPriority (high=3 · medium=2 · low=1). `urgent` (the 🔴/⚡ seat mail flag) and P0 lead; a request or
+# decision (P1) is medium; info / report / every other notice is low. Classes: src/tui/queue-finish-first.ts classifySeatMail.
+grade:
+  urgent: high
+  P0: high
+  P1: medium
+  P2: low
+  default: low

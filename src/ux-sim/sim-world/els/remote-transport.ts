@@ -150,7 +150,7 @@ const catchUpActor: SimWorldScenario = {
     const pick = cases[Math.floor(ctx.random() * cases.length)]!;
     const dir = join(ctx.universeRoot, 'remote-actor'); mkdirSync(dir, { recursive: true });
     const known = join(dir, 'known_hosts'); writeFileSync(known, '100.64.0.7 ssh-ed25519 AAAA\n', { mode: 0o600 });
-    const host: FederatedHost = { name: REMOTE, baseUrl: 'http://100.64.0.7:8790', update: { sshTarget: 'user@100.64.0.7', knownHostsFile: known, catchUpSeat: 'TC' } };
+    const host: FederatedHost = { name: REMOTE, baseUrl: 'http://100.64.0.7:8790', update: { sshTarget: 'joosung@100.64.0.7', knownHostsFile: known, catchUpSeat: 'TC' } };
     const actor = remoteUpdateActor(pick.env, pick.sender);
     const line = remoteUpdateCommand(host, DESIRED, actor).script.split('\n').find(row => row.includes(' self-update --catch-up ')) ?? '';
     // the remote child's env = exactly the env words on its catch-up line (no inherited ELANOUS_* — the SSH child has none)

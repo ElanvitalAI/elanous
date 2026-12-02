@@ -260,7 +260,7 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     fixture();
     delete process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
     expect(shouldUseCodexOwnerMirror({ llm: {} } as never, 'standalone')).toBe(false);
-    expect(shouldUseCodexOwnerMirror({ llm: { codexTokenOwnerHost: 'mshq' } } as never, 'node-c')).toBe(true);
+    expect(shouldUseCodexOwnerMirror({ llm: { codexTokenOwnerHost: 'mshq' } } as never, 'minih')).toBe(true);
     expect(shouldUseCodexOwnerMirror({ llm: { codexTokenOwnerHost: 'mshq' } } as never, 'mshq')).toBe(false);
     process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
     expect(shouldUseCodexOwnerMirror({ llm: {} } as never, 'standalone')).toBe(true);
@@ -323,7 +323,7 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     fixture();
     expect(isCodexTokenOwnerHost({ llm: {}, hq: { hostName: 'mbp' } } as never, 'unknown')).toBe(false);
     expect(isCodexTokenOwnerHost({ llm: { codexTokenOwnerHost: 'mshq' }, hq: { hostName: 'MSHQ.local' } } as never, 'unknown')).toBe(true);
-    expect(isCodexTokenOwnerHost({ llm: { codexTokenOwnerHost: 'mshq' }, hq: { hostName: 'node-b' } } as never, 'MacStudioB1')).toBe(false);
+    expect(isCodexTokenOwnerHost({ llm: { codexTokenOwnerHost: 'mshq' }, hq: { hostName: 'msb1' } } as never, 'MacStudioB1')).toBe(false);
   });
 
   test('fresh access-only snapshot is returned without invoking refresh', async () => {

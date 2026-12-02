@@ -264,7 +264,7 @@ describe('si-task Job result marker and mirror seed', () => {
   });
 
   test('⑥ a seed that throws synchronously still applies the Job', async () => {
-    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'node-b', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
+    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'msb1', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
     const run = fakeLaunch('{"stage":"pr-opened","ok":true}\n');
     const job = await run.launch({ pool: pool as never, source: { kind: 'commit', sha: SHA }, hostMirror: '/srv/mirror.git',
       seedMirror: (() => { throw new Error('sync boom'); }) as never }, 'mirror-seed-sync-throw');
@@ -272,7 +272,7 @@ describe('si-task Job result marker and mirror seed', () => {
   });
 
   test('④ the mirror seed runs once before the Job for a commit-pinned source; a failed seed still applies the Job', async () => {
-    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'node-b', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
+    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'msb1', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
     for (const outcome of ['ok', 'failed', 'threw'] as const) {
       const run = fakeLaunch('{"stage":"pr-opened","ok":true}\n');
       const seeds: Array<{ host: string; commit: string; callsBefore: number }> = [];
@@ -287,12 +287,12 @@ describe('si-task Job result marker and mirror seed', () => {
             return { host, ok: outcome === 'ok', ms: 5, ...(outcome === 'failed' ? { detail: 'push rejected' } : {}) };
           } }, spaceId);
         expect(job.kind).toBe('Job');
-        expect(seeds).toEqual([{ host: 'node-b', commit: SHA, callsBefore: expect.any(Number) }]);
+        expect(seeds).toEqual([{ host: 'msb1', commit: SHA, callsBefore: expect.any(Number) }]);
         const applies = run.calls.map((call, index) => call.endsWith('apply -f -') ? index : -1).filter((index) => index >= 0);
         expect(applies).toHaveLength(2);   // Secret, then Job
         expect(applies[0]!).toBeLessThan(seeds[0]!.callsBefore);
         expect(applies[1]!).toBeGreaterThanOrEqual(seeds[0]!.callsBefore);
-        expect(seen.seen).toEqual([{ event: 'mirror-seed', data: expect.objectContaining({ host: 'node-b', commit: SHA, ok: outcome === 'ok' }) }]);
+        expect(seen.seen).toEqual([{ event: 'mirror-seed', data: expect.objectContaining({ host: 'msb1', commit: SHA, ok: outcome === 'ok' }) }]);
       } finally { seen.off(); }
     }
     // No mirror, a PR source, or (with an injected kubectl) no head resolver for a default source: no seed — one skipped line naming why.
@@ -308,7 +308,7 @@ describe('si-task Job result marker and mirror seed', () => {
       await fakeLaunch('{"stage":"pr-opened","ok":true}\n').launch({ pool: pool as never, hostMirror: '/srv/mirror.git' }, 'mirror-seed-no-seeder');
       expect(called).toBe(0);
       expect(skipped.seen).toEqual([
-        { event: 'mirror-seed-skipped', data: expect.objectContaining({ reason: 'no-head-resolver', sourceKind: 'default', host: 'node-b' }) },
+        { event: 'mirror-seed-skipped', data: expect.objectContaining({ reason: 'no-head-resolver', sourceKind: 'default', host: 'msb1' }) },
         { event: 'mirror-seed-skipped', data: expect.objectContaining({ reason: 'no-host-mirror', sourceKind: 'commit' }) },
         { event: 'mirror-seed-skipped', data: expect.objectContaining({ reason: 'source-pr', sourceKind: 'pr' }) },
         { event: 'mirror-seed-skipped', data: expect.objectContaining({ reason: 'no-ssh-host', sourceKind: 'default' }) },
@@ -318,7 +318,7 @@ describe('si-task Job result marker and mirror seed', () => {
   });
 
   test('⑦ SI-SEED-DEFAULT: a default source resolves the branch tip once and seeds that sha before the Job; a miss skips with its reason and the Job still applies', async () => {
-    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'node-b', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
+    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'msb1', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
     const HEAD = 'c'.repeat(40);
     for (const outcome of ['resolved', 'unresolved', 'threw', 'not-a-sha'] as const) {
       const run = fakeLaunch('{"stage":"pr-opened","ok":true}\n');
@@ -337,18 +337,18 @@ describe('si-task Job result marker and mirror seed', () => {
         expect(job.kind).toBe('Job');
         expect(resolves).toEqual([{ repoUrl: 'https://example.invalid/r', cwd: '/tmp/tree' }]);
         if (outcome === 'resolved') {
-          expect(seeds).toEqual([{ host: 'node-b', commit: HEAD, cwd: '/tmp/tree', callsBefore: expect.any(Number) }]);
+          expect(seeds).toEqual([{ host: 'msb1', commit: HEAD, cwd: '/tmp/tree', callsBefore: expect.any(Number) }]);
           const script = job.spec.template.spec.containers[0].args[0] as string;
           expect(script).toContain(`ELANOUS_POD_SOURCE_BASE_SHA_UNAVAILABLE %s\\n' '${HEAD}`);
           const resolvedSha = /pod_source_base_sha='([0-9a-f]{40})'/.exec(script)?.[1];
           expect(resolvedSha).toBe(HEAD);
           const applies = run.calls.map((call, index) => call.endsWith('apply -f -') ? index : -1).filter((index) => index >= 0);
           expect(applies[1]!).toBeGreaterThanOrEqual(seeds[0]!.callsBefore);   // seeded before the Job is applied
-          expect(seen.seen).toEqual([{ event: 'mirror-seed', data: expect.objectContaining({ host: 'node-b', commit: HEAD, sourceKind: 'default', sourceBaseSha: HEAD, ok: true }) }]);
+          expect(seen.seen).toEqual([{ event: 'mirror-seed', data: expect.objectContaining({ host: 'msb1', commit: HEAD, sourceKind: 'default', sourceBaseSha: HEAD, ok: true }) }]);
         } else {
           expect(seeds).toEqual([]);
           const reason = outcome === 'threw' ? 'default-head-resolve-threw' : outcome === 'not-a-sha' ? 'default-head-unresolved' : 'default-head-ls-remote-failed';
-          expect(seen.seen).toEqual([{ event: 'mirror-seed-skipped', data: expect.objectContaining({ reason, sourceKind: 'default', host: 'node-b' }) }]);
+          expect(seen.seen).toEqual([{ event: 'mirror-seed-skipped', data: expect.objectContaining({ reason, sourceKind: 'default', host: 'msb1' }) }]);
         }
       } finally { seen.off(); }
     }
@@ -364,7 +364,7 @@ describe('si-task Job result marker and mirror seed', () => {
 
   test('host default-source resolver origin calls are joined to the Pod source IO summary', async () => {
     const run = fakeLaunch('ELANOUS_POD_SOURCE_IO {"originCalls":0,"checkoutFiles":0,"sourceVia":"mirror","sourceSeconds":1,"sourceStatus":"complete","pushCalls":null,"installRan":null,"installSeconds":null}\n{"stage":"pr-opened","ok":true}\n');
-    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'node-b', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
+    const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'msb1', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
     const ioRows: Array<Record<string, unknown>> = [];
     const job = podJobName('source-io-host-origin-count');
     const off = debug.registerSink({ name: 'si-source-io-host-origin-count-test', emit: (record) => {

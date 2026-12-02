@@ -1,0 +1,15 @@
+version: 1
+description: Declarative policy for W4 4a self-implement entry stage (SI-STAGE-ENTRY).
+allowed_substrates:
+  - local
+  - pod
+pod_cluster_env_vars:
+  - KUBECONFIG
+  - ELANOUS_POD_TOKEN
+pod_provider_env_vars:
+  - OPENAI_API_KEY
+  - ANTHROPIC_API_KEY
+  - XAI_API_KEY
+  - GEMINI_API_KEY
+missing_pod_credentials_exit: needs-human
+unsupported_pod_provider_exit: needs-human

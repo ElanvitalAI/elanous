@@ -41,6 +41,7 @@ export interface RegisterWorkerInput {
   readonly latencyMs?: number;
   readonly risk?: string;
   readonly bindings?: readonly BindingKind[];
+  readonly capabilities?: Readonly<Record<string, unknown>>;
   readonly desiredState?: WorkerState;
   readonly paneId?: string;
   readonly eventId?: string;
@@ -203,7 +204,12 @@ export class WorkerRegistryStore {
         input.siblings ? JSON.stringify(input.siblings) : null,
         input.children ? JSON.stringify(input.children) : null,
         input.costMs ?? null, input.latencyMs ?? null, input.risk ?? null,
-        input.bindings ? JSON.stringify({ bindings: input.bindings }) : null,
+        input.bindings || input.capabilities
+          ? JSON.stringify({
+              ...(input.capabilities ?? {}),
+              ...(input.bindings ? { bindings: input.bindings } : {}),
+            })
+          : null,
         input.desiredState ?? null, input.paneId ?? null, input.eventId ?? null, at, at);
     const row = this.getWorker(input.id)!;
     this.appendEventInTransaction({ workerId: input.id, type: 'registered', paneId: row.paneId, eventId: row.eventId });

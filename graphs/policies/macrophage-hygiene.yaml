@@ -27,6 +27,10 @@ wt_hygiene:
   stale_days: 14
   require_clean: true
   max_prune_per_tick: 10
+  max_scan_per_tick: 150
+  scratchpad_expiry_hours: 48
+  skip_expired_scratchpads: true
+  scratchpad_path_markers: ['/scratchpad/']
 host_orphan_pty:
   zombie_min_age_hours: 24
   orphan_shell_min_age_hours: 2

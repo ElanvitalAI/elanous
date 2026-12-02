@@ -37,7 +37,7 @@ describe('classic TUI scenarios on N03 (this tree · fake LLM)', () => {
   }, 900_000);
 
   // Two real turns ⊕ a clipboard read on a real PTY — past the gate's per-test 120 s on a loaded side host
-  // (10-22 train host-e timed-out) — opt-in like classic-wakeup; the device CLI stays the E4 path.
+  // (10-22 train elanainuc timed-out) — opt-in like classic-wakeup; the device CLI stays the E4 path.
   // TUI-ORPHAN-AUTO-RESUME-STOP E4 (10-23): ~2.5 min on a real PTY (two 30s human-quiet windows ⊕ a 45s hold) — opt-in.
   // Against main's product code with only this PR's fake-llm cells, the four stop checks were false.
   test.skipIf(process.env.ELANOUS_N03_SLOW !== '1')('classic-orphan-autostop: the same Codex orphan 400 twice stops autowake once · a fresh mail does not wake it · a person still gets an answer', async () => {

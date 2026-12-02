@@ -12,6 +12,9 @@
         "proc:elanous"
       ],
       "authoredTrust": "builtin",
+      "scenes": [
+        "scenes/guardian-install-smoke.json"
+      ],
       "loopAgents": [
         {
           "id": "guardian",
@@ -25,6 +28,10 @@
             "hand_ready_per_idle",
             "hand_first_turn_fail_rate",
             "land_slot_wait_p50",
+            "test_slot_wait_p50",
+            "impl_slot_wait_p50",
+            "review_slot_wait_p50",
+            "release_slot_wait_p50",
             "host_baseline_drift"
           ]
         }

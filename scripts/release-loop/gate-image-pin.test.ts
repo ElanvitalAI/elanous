@@ -208,7 +208,7 @@ printf '%s\n' "$*" >> "$FAKE_SSH_CALLS"
 case "$*" in
   *ubuntu:24.04*)
     printf '%s\n' 'ubuntu@${digestA}'
-    case "$*" in *node-b*) echo arm64;; *aws1*) echo aarch64;; esac
+    case "$*" in *msb1*) echo arm64;; *aws1*) echo aarch64;; esac
     ;;
   *) printf 'HTTP/1.1 200 OK\r\nDocker-Content-Digest: ${digestC}\r\n\r\n';;
 esac
@@ -219,8 +219,8 @@ esac
     const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).stdout.trim();
     const observedTags: string[] = [];
     for (const [runId, pool] of [
-      ['arm-first', 'pool-node-b@node-b:1#k3d-registry:5051,pool-aws1@aws1:1#k3d-registry:5052'],
-      ['alias-first', 'pool-aws1@aws1:1#k3d-registry:5052,pool-node-b@node-b:1#k3d-registry:5051'],
+      ['arm-first', 'pool-msb1@msb1:1#k3d-registry:5051,pool-aws1@aws1:1#k3d-registry:5052'],
+      ['alias-first', 'pool-aws1@aws1:1#k3d-registry:5052,pool-msb1@msb1:1#k3d-registry:5051'],
     ]) {
       writeFileSync(calls, '');
       const result = spawnSync(process.execPath, [join(repo, 'scripts/release-loop/gate-image-pin.ts'), '--prebuild',
@@ -337,11 +337,11 @@ describe('resolveGateImagePin', () => {
     expect(resolveGateImagePin({
       initialDigest: digestA,
       poolImages: new Map([
-        ['pool-node-b', [digestA]],
-        ['pool-node-c', [digestA, digestB]],
+        ['pool-msb1', [digestA]],
+        ['pool-minih', [digestA, digestB]],
         ['pool-minim5', [digestB]],
       ]),
-    })).toEqual({ ok: true, digest: digestA, eligiblePools: ['pool-node-b', 'pool-node-c'] });
+    })).toEqual({ ok: true, digest: digestA, eligiblePools: ['pool-msb1', 'pool-minih'] });
   });
 
   it('reuses the saved digest on resume even when another digest is now the default', () => {
@@ -349,29 +349,29 @@ describe('resolveGateImagePin', () => {
       savedDigest: digestA,
       initialDigest: digestB,
       poolImages: new Map([
-        ['pool-node-b', [digestB]],
-        ['pool-node-c', [digestA]],
+        ['pool-msb1', [digestB]],
+        ['pool-minih', [digestA]],
       ]),
-    })).toEqual({ ok: true, digest: digestA, eligiblePools: ['pool-node-c'] });
+    })).toEqual({ ok: true, digest: digestA, eligiblePools: ['pool-minih'] });
   });
 
   it('fails closed for malformed or unavailable saved pins', () => {
     expect(resolveGateImagePin({
       savedDigest: 'latest',
-      poolImages: new Map([['pool-node-b', [digestA]]]),
+      poolImages: new Map([['pool-msb1', [digestA]]]),
     })).toEqual({ ok: false, reason: 'saved-image-digest-invalid' });
     expect(resolveGateImagePin({
       savedDigest: digestA,
-      poolImages: new Map([['pool-node-b', [digestB]]]),
+      poolImages: new Map([['pool-msb1', [digestB]]]),
     })).toEqual({ ok: false, reason: 'pinned-image-unavailable' });
   });
 
   it('fails closed instead of using a mutable or missing first-run image', () => {
     expect(resolveGateImagePin({
       initialDigest: 'registry.example/gate:main',
-      poolImages: new Map([['pool-node-b', [digestA]]]),
+      poolImages: new Map([['pool-msb1', [digestA]]]),
     })).toEqual({ ok: false, reason: 'initial-image-digest-invalid' });
-    expect(resolveGateImagePin({ poolImages: new Map([['pool-node-b', [digestA]]]) }))
+    expect(resolveGateImagePin({ poolImages: new Map([['pool-msb1', [digestA]]]) }))
       .toEqual({ ok: false, reason: 'initial-image-digest-missing' });
   });
 
@@ -382,8 +382,8 @@ describe('resolveGateImagePin', () => {
     expect(localImageId).not.toBe(repoDigest);
     expect(resolveGateImagePin({
       initialDigest: repoDigest,
-      poolImages: new Map([['pool-node-b', [repoDigest]], ['pool-node-c', [repoDigest]], ['pool-other', [otherRepoDigest]]]),
-    })).toEqual({ ok: true, digest: repoDigest, eligiblePools: ['pool-node-b', 'pool-node-c'] });
+      poolImages: new Map([['pool-msb1', [repoDigest]], ['pool-minih', [repoDigest]], ['pool-other', [otherRepoDigest]]]),
+    })).toEqual({ ok: true, digest: repoDigest, eligiblePools: ['pool-msb1', 'pool-minih'] });
   });
 
   it('persists one run pin and refuses a later rewrite or an absent resume pin', () => {
@@ -494,7 +494,7 @@ it('Terra must 1: a main-run pool sync whose real build.sh exits 7 becomes a bui
   try {
     const script = join(dir, 'build.sh');
     writeFileSync(script, 'echo "layer broke" >&2\nexit 7\n');
-    const members = parsePodPool('pool-node-c@node-c:1');
+    const members = parsePodPool('pool-minih@minih:1');
     const results = await syncPoolImages(members, 'img', 'target', {
       run: (_host, cmd) => (cmd.includes('docker inspect k3d-elanous-registry') || cmd.includes('/tags/list')
         ? { status: 1, stdout: '', stderr: '' } : { status: 0, stdout: 'old', stderr: '' }),
@@ -504,8 +504,8 @@ it('Terra must 1: a main-run pool sync whose real build.sh exits 7 becomes a bui
     });
     const failure = poolSyncBuildFailure(members, results);
     expect(failure?.exit).toBe(7);
-    expect(failure?.reason).toStartWith('cut gate image build failed on pool-node-c: ');
-    expect(poolSyncBuildFailure(members, new Map([['pool-node-c', { ok: true, detail: 'built' }]]))).toBeNull();
+    expect(failure?.reason).toStartWith('cut gate image build failed on pool-minih: ');
+    expect(poolSyncBuildFailure(members, new Map([['pool-minih', { ok: true, detail: 'built' }]]))).toBeNull();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

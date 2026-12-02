@@ -1,0 +1,5 @@
+schemaVersion: 1
+policyId: els-reopen-fail-closed
+requireListingBeforeRetry: true
+rejectConcurrentWorkspaceContention: true
+preserveUnknownOnFailedList: true

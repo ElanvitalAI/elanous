@@ -12,7 +12,7 @@ import { warmWorkerSourceMatches, WarmWorkerRuntime, type WarmWorkerRunFile } fr
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const file = 'src/example/worker.test.ts';
-const key = { context: 'node-b', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' };
+const key = { context: 'msb1', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' };
 const command = (cutSha: string, lockHash: string, attemptId: string): WarmWorkerCommand => ({
   protocol: 1, runId: 'run-1', attemptId, cutSha, leaseId: 'lease-1',
   generation: 1, workerId: 'worker-1', key: { ...key, lockHash }, deadlineAt: Date.now() + 60_000,

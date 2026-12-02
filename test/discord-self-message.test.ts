@@ -47,10 +47,10 @@ function incoming(text: string, channelId = 'CH1'): DcIncoming {
 }
 
 describe('parseDiscordAcpCommand', () => {
-  test('maps /cc·/cdx·/gem·/brain; plain text → null', () => {
+  test('maps /cc·/cdx·/brain; plain text → null', () => {
     expect(parseDiscordAcpCommand('/cc build X')).toEqual({ kind: 'delegate', backend: 'claude', prompt: 'build X' });
     expect(parseDiscordAcpCommand('/cdx fix Y')).toEqual({ kind: 'delegate', backend: 'codex', prompt: 'fix Y' });
-    expect(parseDiscordAcpCommand('/gem review Z')).toEqual({ kind: 'delegate', backend: 'gemini', prompt: 'review Z' });
+    expect(parseDiscordAcpCommand('/gem review Z')).toBeNull();
     expect(parseDiscordAcpCommand('/cc')).toEqual({ kind: 'delegate', backend: 'claude', prompt: '' });
     expect(parseDiscordAcpCommand('/brain')).toEqual({ kind: 'brain' });
     // `!` aliases — the discord client hijacks `/` for its native

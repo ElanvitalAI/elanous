@@ -70,6 +70,8 @@ export interface NextTuiQueueItem {
   readonly mailClass?: 'P0' | 'P1' | 'P2';
   /** CLAUDE-OP-PROXY-LANE — 0 = crown / a person · 1 = the CEO's proxy · absent = the rest (order inside the notices). */
   readonly mailRank?: 0 | 1 | 2;
+  /** OP-FIRST-CLASS-DECISION-LANE — why this mail is a first-class decision (crown · incident · card · deadline · kit/first-class-lane). */
+  readonly firstClass?: 'crown' | 'incident' | 'card' | 'deadline';
   /** QUEUE-P1-3MIN: the mail's structured intent (request · decision · info · alert) — a decision joins at once. */
   readonly mailIntent?: string;
   readonly mailKind?: string;
@@ -169,6 +171,7 @@ export interface NextTuiQueueNoticeEntry {
   readonly mailClass?: 'P0' | 'P1' | 'P2';
   /** CLAUDE-OP-PROXY-LANE — 0 = crown / a person · 1 = the CEO's proxy · absent = the rest (order inside the notices). */
   readonly mailRank?: 0 | 1 | 2;
+  readonly firstClass?: 'crown' | 'incident' | 'card' | 'deadline';
   readonly mailIntent?: string;
   readonly mailKind?: string;
   readonly replyTo?: number;

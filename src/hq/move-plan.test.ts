@@ -23,7 +23,7 @@ test('four measurements list local elanous jobs, host-owned loops, remote identi
   const plan = hqMovePlan('mac-mini', {
     localHost: () => 'mbp', hostFile: '/missing/hq-host',
     crontab: () => { commands.push('crontab -l'); return result(0, cron); },
-    loops: (opts) => { commands.push('loop status --all'); expect(opts?.schedules?.length).toBe(6); return [loop('local', 'mbp'), loop('elsewhere', 'node-b'), loop('unowned')]; },
+    loops: (opts) => { commands.push('loop status --all'); expect(opts?.schedules?.length).toBe(6); return [loop('local', 'mbp'), loop('elsewhere', 'msb1'), loop('unowned')]; },
     ssh: (host, script) => { commands.push(`ssh ${host} ${script}`); return result(0, 'present\nmac-mini\n'); },
     launchctl: () => { commands.push('launchctl list com.elanous.nexus'); return result(0, 'service'); },
   });
@@ -84,7 +84,7 @@ test('ssh failure and unreadable local sources are 못 잼, while measured absen
     expect(bad.unfencedCron.status).toBe('measured');
     writeFileSync(invalidHostFile, 'mbp\n');
     const confirmed = hqMovePlan('mini', { hostFile: invalidHostFile, crontab: () => result(0, cron),
-      loops: () => [loop('mine', 'mbp'), loop('other', 'node-b')],
+      loops: () => [loop('mine', 'mbp'), loop('other', 'msb1')],
       ssh: () => result(0, 'absent\n'), launchctl: () => result(0) });
     expect(confirmed.from).toBe('mbp');
     expect(confirmed.hostLoops).toMatchObject({ status: 'measured', value: [{ id: 'mine' }] });

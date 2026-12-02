@@ -18,21 +18,21 @@ const map = (...hosts: ReturnType<typeof host>[]): ResourcesMap => ({ generatedA
 
 describe('fleet fold (§2c bands · exception first)', () => {
   test('all hosts between idle and warn → one quiet dot', () => {
-    expect(fleetFromResources(map(host('mshq', 6, 24), host('node-b', 9, 16)), NOW)).toMatchObject({ level: 'ok', text: '●' });
+    expect(fleetFromResources(map(host('mshq', 6, 24), host('msb1', 9, 16)), NOW)).toMatchObject({ level: 'ok', text: '●' });
     // An idle host is not an exception for the status line.
     expect(fleetFromResources(map(host('aws1', 0.2, 8)), NOW)).toMatchObject({ level: 'ok', text: '●', idle: 1 });
   });
   test('over the overload line → red, worst host first, others counted', () => {
-    expect(fleetFromResources(map(host('mshq', 6, 24), host('node-c', 22, 14), host('node-b', 40, 32)), NOW))
-      .toMatchObject({ level: 'danger', text: '⚑ node-c 1.6× +1 hot', hot: 2 });
+    expect(fleetFromResources(map(host('mshq', 6, 24), host('minih', 22, 14), host('msb1', 40, 32)), NOW))
+      .toMatchObject({ level: 'danger', text: '⚑ minih 1.6× +1 hot', hot: 2 });
   });
   test('between 0.9 and 1.2 → amber', () => {
-    expect(fleetFromResources(map(host('node-c', 14, 14)), NOW)).toMatchObject({ level: 'warn', text: '▲ node-c 1.0×' });
+    expect(fleetFromResources(map(host('minih', 14, 14)), NOW)).toMatchObject({ level: 'warn', text: '▲ minih 1.0×' });
   });
   test('stale or unmeasured hosts are «?», never healthy; no hosts at all is «fleet ?»', () => {
     const stale = new Date(NOW - FLEET_STALE_MS - 1).toISOString();
-    expect(fleetFromResources(map(host('node-b', 3, 16, stale)), NOW)).toMatchObject({ level: 'unknown', text: 'node-b ?' });
-    expect(fleetFromResources(map(host('node-b', null, 16), host('node-c', 3, 14)), NOW)).toMatchObject({ level: 'unknown', text: 'node-b ?' });
+    expect(fleetFromResources(map(host('msb1', 3, 16, stale)), NOW)).toMatchObject({ level: 'unknown', text: 'msb1 ?' });
+    expect(fleetFromResources(map(host('msb1', null, 16), host('minih', 3, 14)), NOW)).toMatchObject({ level: 'unknown', text: 'msb1 ?' });
     expect(fleetFromResources(map(), NOW)).toMatchObject({ level: 'unknown', text: 'fleet ?' });
     expect(fleetFromResources(null, NOW)).toMatchObject({ level: 'unknown', text: 'fleet ?' });
   });
@@ -58,7 +58,7 @@ describe('fleet poller and segment', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(segment.value()).toBeUndefined();
     expect(repaints).toBe(0);
-    answer = { kind: 'ok', map: map(host('node-c', 22, 14)) };
+    answer = { kind: 'ok', map: map(host('minih', 22, 14)) };
     await new Promise((resolve) => setTimeout(resolve, 20));
     segment.stop();
     expect(segment.value()?.level).toBe('danger');
@@ -89,7 +89,7 @@ describe('fleet in the Next TUI footer', () => {
     build: { version: '0.3.28-dev.0', sha: '', source: 'checkout' }, cwd: () => '/work/repo', color, userPath: '/nonexistent/statusline.yaml',
     fleet: () => fleet,
   }).render({ width, turnState: 'idle', model: 'grok-4.7', queueCount: 0, backgroundCount: 0 } as never);
-  const hot = fleetFromResources(map(host('mshq', 6, 24), host('node-c', 22, 14)), NOW);
+  const hot = fleetFromResources(map(host('mshq', 6, 24), host('minih', 22, 14)), NOW);
   const ok = fleetFromResources(map(host('mshq', 6, 24)), NOW);
 
   test('no fleet value → the footer is exactly as before (no segment)', () => {
@@ -97,14 +97,14 @@ describe('fleet in the Next TUI footer', () => {
   });
   test('md and lg draw it after the version; xs/sm leave it out (slice 1)', () => {
     expect(footer(ok, 130).plain.endsWith(' · ●')).toBe(true);
-    expect(footer(hot, 100).plain).toContain('dev · ⚑ node-c 1.6×');
-    expect(footer(hot, 60).plain).not.toContain('node-c');
-    expect(footer(hot, 40).plain).not.toContain('node-c');
+    expect(footer(hot, 100).plain).toContain('dev · ⚑ minih 1.6×');
+    expect(footer(hot, 60).plain).not.toContain('minih');
+    expect(footer(hot, 40).plain).not.toContain('minih');
   });
   test('hot is red, warm is amber (meaning also in the glyph for NO_COLOR)', () => {
-    expect(footer(hot, 100, true).shown).toContain('\x1b[31m⚑ node-c 1.6×\x1b[39m');
-    const warm = fleetFromResources(map(host('node-c', 14, 14)), NOW);
-    expect(footer(warm, 100, true).shown).toContain('\x1b[33m▲ node-c 1.0×\x1b[39m');
+    expect(footer(hot, 100, true).shown).toContain('\x1b[31m⚑ minih 1.6×\x1b[39m');
+    const warm = fleetFromResources(map(host('minih', 14, 14)), NOW);
+    expect(footer(warm, 100, true).shown).toContain('\x1b[33m▲ minih 1.0×\x1b[39m');
   });
 });
 
@@ -153,8 +153,8 @@ test('#38260 REVIEW-2 ②: stop() ends the poller — no read after it, even whe
 });
 
 test('TUI-STATUS-3ROW row 3: per-host load from the same answer — rounded, ⚠ from the 0.9 band, «?» when unmeasured or stale', () => {
-  expect(hostLoads(map(host('mshq', 12.4, 24), host('node-b', 25.2, 16), host('minim5', 4, 10), host('mbp', null, 10),
+  expect(hostLoads(map(host('mshq', 12.4, 24), host('msb1', 25.2, 16), host('minim5', 4, 10), host('mbp', null, 10),
     host('aws1', 3, 8, new Date(NOW - FLEET_STALE_MS - 1).toISOString())), NOW).map((row) => row.text))
-    .toEqual(['mshq 12', 'node-b 25⚠', 'minim5 4', 'mbp ?', 'aws1 ?']);
+    .toEqual(['mshq 12', 'msb1 25⚠', 'minim5 4', 'mbp ?', 'aws1 ?']);
   expect(hostLoads(null, NOW)).toEqual([]);
 });

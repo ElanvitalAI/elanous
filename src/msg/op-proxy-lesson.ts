@@ -16,6 +16,12 @@ function sourceLesson(body: string): { why?: string; signal?: string; action?: s
   return result;
 }
 
+const AFTER_OUTCOME = /^after:\d+$/u;
+
+function hasValidAfter(outcome: string | null | undefined): outcome is string {
+  return typeof outcome === 'string' && AFTER_OUTCOME.test(outcome);
+}
+
 /** Durable draft, keyed by the originating message; blank fields are explicitly unverified. */
 export function recordProxyLesson(db: Database, message: { id: number; from: string; body: string; createdAt: string }): boolean {
   if (message.from !== PROXY_PRINCIPAL || !message.body.startsWith('[Claude OP 대행]')) return false;
@@ -34,13 +40,17 @@ export function recordProxyLesson(db: Database, message: { id: number; from: str
     if (stored && stored.recipient !== 'OP' && stored.recipient !== 'ALL') return false;
   }
   const result = db.query(`INSERT OR IGNORE INTO op_proxy_lesson_drafts(message_id, created_at, evidence) VALUES (?, ?, ?)`).run(message.id, message.createdAt, `msg:${message.id}`);
+  const current = db.query('SELECT structural_hypothesis, next_signal, action, outcome FROM op_proxy_lesson_drafts WHERE message_id=?').get(message.id) as { structural_hypothesis: string | null; next_signal: string | null; action: string | null; outcome: string | null };
+  // Preserve existing judged fields and after-boundary bytes on repeated rescans/readbacks.
+  if (current.structural_hypothesis !== null && current.next_signal !== null && current.action !== null && hasValidAfter(current.outcome)) {
+    return result.changes > 0;
+  }
   const source = sourceLesson(message.body);
   // A one-line notice does not establish a future signal or a judged action.
   // Only follow explicit, earlier message references OP can actually read. Never infer
   // a missed cause from an operation name or a generic notice.
   const refs = [...message.body.matchAll(/\bmsg:(\d+)\b/g)]
     .map(m => Number(m[1])).filter(id => Number.isSafeInteger(id) && id < message.id).slice(0, 20);
-  const current = db.query('SELECT structural_hypothesis, next_signal, action FROM op_proxy_lesson_drafts WHERE message_id=?').get(message.id) as { structural_hypothesis: string | null; next_signal: string | null; action: string | null };
   const missing = { why: !current.structural_hypothesis, signal: !current.next_signal, action: !current.action };
   const evidence = new Set([`msg:${message.id}`]);
   if (hasMessages) for (const id of new Set(refs)) {
@@ -80,27 +90,84 @@ export function rescanProxyLessons(db: Database): number {
   }).immediate();
 }
 
-/** Save an explicitly judged lesson; the signal is a literal future mail substring, not an inferred outcome. */
+/** Save an explicitly judged lesson while preserving any existing `after:<n>` baseline on re-fill. */
 export function fillProxyLesson(db: Database, id: number, why: string, signal: string, action: string): void {
   if (![why, signal, action].every(x => x.trim().length > 0)) throw new Error('why, signal and action are required');
-  const max = db.query('SELECT coalesce(max(id), 0) AS n FROM msg_messages').get() as { n: number };
-  const result = db.query(`UPDATE op_proxy_lesson_drafts SET structural_hypothesis=?, next_signal=?, action=?, outcome=?
-    WHERE message_id=? AND EXISTS (SELECT 1 FROM msg_messages m WHERE m.id=message_id AND m.recipient IN ('OP','ALL'))`)
-    .run(why.trim(), signal.trim(), action.trim(), `after:${max.n}`, id);
-  if (!result.changes) throw new Error(`No proxy lesson for msg:${id}`);
+  const existing = db.query(`SELECT d.structural_hypothesis, d.next_signal, d.action, d.outcome
+    FROM op_proxy_lesson_drafts d JOIN msg_messages m ON m.id=d.message_id
+    WHERE d.message_id=? AND m.recipient IN ('OP','ALL')`).get(id) as {
+      structural_hypothesis: string | null; next_signal: string | null; action: string | null; outcome: string | null;
+    } | null;
+  if (!existing) throw new Error(`No proxy lesson for msg:${id}`);
+  const nextWhy = why.trim();
+  const nextSignal = signal.trim();
+  const nextAction = action.trim();
+  const nextOutcome = hasValidAfter(existing.outcome)
+    ? existing.outcome
+    : `after:${(db.query('SELECT coalesce(max(id), 0) AS n FROM msg_messages').get() as { n: number }).n}`;
+  if (
+    existing.structural_hypothesis === nextWhy
+    && existing.next_signal === nextSignal
+    && existing.action === nextAction
+    && existing.outcome === nextOutcome
+  ) return;
+  db.query('UPDATE op_proxy_lesson_drafts SET structural_hypothesis=?, next_signal=?, action=?, outcome=? WHERE message_id=?')
+    .run(nextWhy, nextSignal, nextAction, nextOutcome, id);
 }
 
-/** Rescan closes the post-commit gap; report unfilled lessons and real subsequent mail evidence. */
-export function proxyLessonReport(db: Database, now = new Date()): string[] {
+export type ProxyLessonState = '교훈필드결손' | '원문근거부족' | '후속미관측' | '실제후속';
+
+export interface ProxyLessonEntry {
+  readonly messageId: number;
+  readonly state: ProxyLessonState;
+  readonly after: number | null;
+  readonly hitMsgId: number | null;
+  readonly line: string;
+}
+
+export interface ProxyLessonPartition {
+  readonly recent1h: number;
+  readonly total: number;
+  readonly counts: Readonly<Record<ProxyLessonState, number>>;
+  readonly entries: readonly ProxyLessonEntry[];
+  readonly kpiLine: string;
+}
+
+function stateBadge(state: ProxyLessonState): string {
+  switch (state) {
+    case '교훈필드결손': return '미작성(교훈필드결손)';
+    case '원문근거부족': return '미완(원문근거부족)';
+    case '후속미관측': return '후속미관측';
+    case '실제후속': return '실제후속';
+  }
+}
+
+function formatKpiLine(recent1h: number, total: number, counts: Readonly<Record<ProxyLessonState, number>>): string {
+  return `- 대행 KPI: 최근 1시간 ${recent1h}건 · 누적 ${total}건 · 교훈필드결손 ${counts['교훈필드결손']}건 · 원문근거부족 ${counts['원문근거부족']}건 · 후속미관측 ${counts['후속미관측']}건 · 실제후속 ${counts['실제후속']}건`;
+}
+
+/** Rescan and partition proxy lessons into lesson-field-missing, source-insufficient, followup-unobserved, and followup-observed states. */
+export function partitionProxyLessons(db: Database, now = new Date()): ProxyLessonPartition {
   rescanProxyLessons(db);
+  const emptyCounts: Record<ProxyLessonState, number> = {
+    '교훈필드결손': 0,
+    '원문근거부족': 0,
+    '후속미관측': 0,
+    '실제후속': 0,
+  };
   const table = db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='op_proxy_lesson_drafts'").get();
-  if (!table) return ['- 대행 KPI: 최근 1시간 0건 · 누적 0건'];
+  if (!table) {
+    return { recent1h: 0, total: 0, counts: emptyCounts, entries: [], kpiLine: formatKpiLine(0, 0, emptyCounts) };
+  }
   const rows = db.query(`SELECT d.*, m.body FROM op_proxy_lesson_drafts d JOIN msg_messages m ON m.id=d.message_id WHERE m.recipient IN ('OP','ALL') ORDER BY d.message_id`).all() as Array<any>;
-  const since = new Date(now.getTime()-3_600_000).toISOString();
-  const recent = rows.filter(r => r.created_at >= since && r.created_at <= now.toISOString()).length;
-  return [`- 대행 KPI: 최근 1시간 ${recent}건 · 누적 ${rows.length}건`, ...rows.map(r => {
-    const after = /^after:\d+$/.test(r.outcome ?? '') ? Number(r.outcome.slice(6)) : null;
-    const hit = after !== null && r.next_signal ? db.query(`SELECT id FROM msg_messages WHERE id > ? AND recipient IN ('OP', 'ALL') AND created_at <= ? AND instr(body, ?) > 0 ORDER BY id LIMIT 1`).get(after, now.toISOString(), r.next_signal) as { id: number } | null : null;
+  const since = new Date(now.getTime() - 3_600_000).toISOString();
+  const recent1h = rows.filter(r => r.created_at >= since && r.created_at <= now.toISOString()).length;
+  const counts: Record<ProxyLessonState, number> = { ...emptyCounts };
+  const entries: ProxyLessonEntry[] = rows.map(r => {
+    const after = hasValidAfter(r.outcome) ? Number(r.outcome.slice(6)) : null;
+    const hit = after !== null && r.next_signal
+      ? db.query(`SELECT id FROM msg_messages WHERE id > ? AND recipient IN ('OP', 'ALL') AND created_at <= ? AND instr(body, ?) > 0 ORDER BY id LIMIT 1`).get(after, now.toISOString(), r.next_signal) as { id: number } | null
+      : null;
     const labelled = (label: string): string | undefined => {
       const sources = [String(r.body)];
       for (const match of String(r.evidence).matchAll(/\bmsg:(\d+)\b/g)) {
@@ -117,9 +184,26 @@ export function proxyLessonReport(db: Database, now = new Date()): string[] {
     };
     const previousAction = labelled('이전 행동');
     const previousResult = labelled('이전 결과');
-    const complete = r.structural_hypothesis && r.next_signal && r.action && after !== null && previousAction && previousResult;
-    return `- 대행 교훈 msg:${r.message_id}: ${complete ? '' : '미작성 · '}근거 ${r.evidence} · 왜 ${r.structural_hypothesis ?? '근거 없음'} · 다음 신호 ${r.next_signal ?? '근거 없음'} · 행동 ${r.action ?? '근거 없음'} · 이전 행동 ${previousAction ?? '근거 없음'} · 이전 결과 ${previousResult ?? '근거 없음'} · 관측 ${after !== null && r.next_signal ? (hit ? `msg:${hit.id}` : '아직 없음') : '신호 기준 없음'}`;
-  })];
+    const hasLessonFields = Boolean(r.structural_hypothesis && r.next_signal && r.action && after !== null);
+    const hasSourceEvidence = Boolean(previousAction && previousResult);
+    const state: ProxyLessonState = !hasLessonFields
+      ? '교훈필드결손'
+      : !hasSourceEvidence
+        ? '원문근거부족'
+        : hit
+          ? '실제후속'
+          : '후속미관측';
+    counts[state]++;
+    const line = `- 대행 교훈 msg:${r.message_id}: ${stateBadge(state)} · 근거 ${r.evidence} · 왜 ${r.structural_hypothesis ?? '근거 없음'} · 다음 신호 ${r.next_signal ?? '근거 없음'} · 행동 ${r.action ?? '근거 없음'} · 이전 행동 ${previousAction ?? '근거 없음'} · 이전 결과 ${previousResult ?? '근거 없음'} · 관측 ${after !== null && r.next_signal ? (hit ? `msg:${hit.id}` : '아직 없음') : '신호 기준 없음'}`;
+    return { messageId: r.message_id as number, state, after, hitMsgId: hit ? hit.id : null, line };
+  });
+  return { recent1h, total: rows.length, counts, entries, kpiLine: formatKpiLine(recent1h, rows.length, counts) };
+}
+
+/** Rescan closes the post-commit gap; report partitioned states and real subsequent mail evidence. */
+export function proxyLessonReport(db: Database, now = new Date()): string[] {
+  const part = partitionProxyLessons(db, now);
+  return [part.kpiLine, ...part.entries.map(e => e.line)];
 }
 
 // Explicit command for OP: bun run src/msg/op-proxy-lesson.ts fill <id> <why> <literal signal> <action>

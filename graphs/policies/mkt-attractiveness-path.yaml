@@ -1,0 +1,16 @@
+# MKT-ATTRACTIVENESS-PATH (0.4.13 P2) — 6-tier asset attractiveness weights & shock-explanation policy.
+# All weights and thresholds live here (YAML-first; zero hardcoded policy constants in TS).
+version: 1
+tiers:
+  macro: 0.30
+  cycle: 0.27
+  company: 0.18
+  flow: 0.09
+  sentiment: 0.05
+  cross_asset_regime: 0.11
+signal_thresholds:
+  buy_min: 65
+  sell_max: 35
+shock_cap: 25
+score_min: 0
+score_max: 100

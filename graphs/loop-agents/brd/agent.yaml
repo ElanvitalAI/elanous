@@ -71,6 +71,12 @@ policies:   # tier ① — the loop numbers (the kind reads them through pv())
   escalate_after_min: 60    # the KPI missed this long (turns did not bring it back) → one L0 card (the runtime ladder)
   heartbeat_every_min: 30
   subject_lost_ticks: 3     # situation / rights table unreadable this many ticks → reattach proposal to the L0
+phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — 공급 준비셀 하한(KPI 목표 $policies.ready_cells_min 도 따라감 · v3 supervisor phaseCard)
+  knobs:
+    ready_cells_min: { NORMAL: 20,   ACCEL: 25,   SURGE: 30,   MAINT: 10,   BUDGET-TIGHT: 15,   RECOVERY: 10 }   # 손잡이=준비셀 하한(기본 20 = 상시 lands_per_hour · sim_knobs step 5 max 40) · SURGE: 목표 착지 30을 공급이 따른다(§6) · MAINT·RECOVERY: 공급 축소
+    turn_every_min:  { NORMAL: 30,   ACCEL: 15,   SURGE: 10,   MAINT: 60,   BUDGET-TIGHT: 60 }   # a KPI turn (one LLM call) at most this often
+  capacity:
+    room: { file: '{stateRoot}/fed-state/snapshots/situation.json', path: [readyCells] }   # 여유=연방 상황판 준비셀(kit/liaison SITUATION_FILE · snapshotDir)
 kpis:
   - { name: ready_cells, at_least: $policies.ready_cells_min, unit: "칸" }
 done_when:

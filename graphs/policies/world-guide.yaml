@@ -1,0 +1,28 @@
+# WORLD-GUIDE · 세계 안내 (WORLD-GUIDE-VIA-NEXUS ⊕ LOOP-V5-RECEPTOR-AUTOWIRE · 대표 12-02 21:5x «살아 있는 세포형 · 기존 감독자들에게 신호 · 서로 조정» ·
+# 22:2x «넥서스를 통해서 수호자 누군가가 현재 세계에 대한 안내를 해야 · 현재 엘라누스 환경에 최적화된 형태로는 개발하지 않습니다»).
+# 우산 = 내부 문서 `WORLD-GUIDE` (CONDUCTOR §0 루프 에이전트 행 · LOOP-AGENT-V5 §0b).
+#
+# S: 엘란(Elan · v5 작업형 루프 에이전트)은 깨어날 때 «내 필요는 누가 받나 · 누가 같이 듣나» 를 알아야 한다.
+# C: 받는 이를 코드·agent.yaml 에 적거나 엘란이 우리 연방 파일을 직접 읽으면 조직이 바뀔 때마다 · 다른 환경(고객 기업 공간 · 단일 PC)에서 틀린다.
+# Q: 받는 이 리터럴 0 으로 «신호 종류 → 주인» 을 오늘의 조직에서 푸는 한 장은?
+# A: 이 파일 — 신호 종류마다 «어느 원천의 어느 줄이 답하나» 만 적는다(주인 주소 0). 수호자가 연방 어댑터
+#    (src/nexus/world/guide/adapters/federation.ts)로 liaison-map(rnr A·R·C·I · up) ⊕ decision-routing(종류 → domain/owner) ⊕
+#    pipeline.yaml(단계 A · exceptions) ⊕ federation.yaml(호스트 · 은퇴 자리) 을 읽어 일반 세계 모델(world-model/1)을 넥서스에 쓴다.
+#    엘란은 넥서스에서 그 모델만 읽는다(`eln world guide`). 주인 우선순위 = ① decision kind 의 R&R domain A ② pipeline 줄 ③ kind owner.
+schema: world-guide/1
+
+federation:
+  # 주인 없는 신호(커뮤니케이션 구멍)의 일급 사건 comm-gap:<kind> 를 받는 이 = 연방의 맨 위 조율자(decision-routing first_class 연락 = OP)
+  coordinator: OP
+  signals:
+    need.resource:     { decision_kind: resource }                                   # 머신·슬롯·secret 범위·LLM 줄 → rnr 머신 관리 A
+    need.capacity:     { decision_kind: capacity-knob, pipeline_exception: capacity } # 분열 요청 → 용량 손잡이(COS) · pipeline exceptions.capacity
+    health.stall:      { decision_kind: hand-health }                                # 맥박·정지·사다리 소진 → rnr 손 정지 A
+    pr.ready:          { decision_kind: land-slot, pipeline_stage: land }            # PR 준비(같은 head 영수) → rnr 착지 A
+    evidence.ready:    { decision_kind: judge, pipeline_stage: judge }               # 증거 영수 → rnr 판정 A
+    proposal.over-cap: { decision_kind: budget-over }                                # 상한 밖 제안 → 일급(OP)
+    result.done:       { owner: '@parent', fallback_kind: capacity-knob }            # 결과 봉투 → 엘란의 부모 · 부모 없으면 용량 손잡이 주인
+
+# 신선도 — 수호자 KPI world_guide_age_min 의 목표(graphs/loop-agents/guardian/agent.yaml policies.world_guide_age_max_min 과 같은 값).
+freshness:
+  max_age_min: 30

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-GOAL-PLAN-STAGE, module: src/ux-sim/sim-world/supervisors/goal-plan-stage.ts }

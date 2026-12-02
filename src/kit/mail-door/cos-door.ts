@@ -13,6 +13,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { firstClassReason, type FirstClassInput } from '../first-class-lane/index.js';
 
 export const COS_DOOR_FILE = resolve(import.meta.dir, '../../../graphs/policies/cos-door.yaml');
 export const DOOR_TIER_REF = 'door-tier:';
@@ -46,6 +47,12 @@ export interface CosDoorPolicy {
   readonly agenda: { readonly senders: ReadonlySet<string>; readonly keepRefPrefixes: readonly string[] };
   /** OP-SIGNAL-OWNER-BATCH: unified liaison/routing/wake batching contract (optional for legacy minimal fixtures). */
   readonly signalOwnerBatch?: SignalOwnerBatchPolicy;
+  /** COS-LOOP-V4 (DECISION-TIERS §11 «COS 틱이 N분 멈추면 일급·대표 원문은 COS 없이 OP 직행(유실 0)»): `first-class` = while the
+   *  steward is stale only a first-class mail (kit/first-class-lane) passes to the seat — the rest waits in the steward's box
+   *  (`door-tier:held` · read when it ticks again); stale past `staleOpenAfterMs` (or never ticked) → every row as addressed (the
+   *  old fail-open · the last safety). `open` (absent) = the old fail-open at once. */
+  readonly staleMode?: 'first-class' | 'open';
+  readonly staleOpenAfterMs?: number;
 }
 
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
@@ -66,9 +73,12 @@ export function cosDoorPolicyFrom(raw: unknown): CosDoorPolicy | null {
   const agendaSenders = Array.isArray(ag.senders) ? ag.senders.map(up).filter((s) => SEAT.test(s) && s !== seat && s !== steward) : [];
   const keep = Array.isArray(ag.keep_ref_prefixes) ? ag.keep_ref_prefixes.filter((x): x is string => typeof x === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(x)) : [];
   const signalOwnerBatch = parseSignalOwnerBatch(o.signal_owner_batch);
+  const openAfter = typeof o.stale_open_after_min === 'number' && o.stale_open_after_min > stale && o.stale_open_after_min <= 24 * 60 ? o.stale_open_after_min : null;
+  const staleMode = o.stale_mode === 'first-class' && openAfter !== null ? 'first-class' as const : 'open' as const;
   return { seat, steward, stewardAgent: agent, staleAfterMs: stale * 60_000, passSenders: new Set([seat, steward, ...pass]), urgentReasons: new Set(urgent), importantReasons: new Set(important),
     agenda: { senders: new Set(agendaSenders), keepRefPrefixes: keep },
-    ...(signalOwnerBatch ? { signalOwnerBatch } : {}) };
+    ...(signalOwnerBatch ? { signalOwnerBatch } : {}),
+    staleMode, ...(staleMode === 'first-class' ? { staleOpenAfterMs: openAfter! * 60_000 } : {}) };
 }
 
 function parseSignalOwnerBatch(raw: unknown): SignalOwnerBatchPolicy | undefined {
@@ -136,10 +146,12 @@ export function stewardTickAgeMs(stateRoot: string, agentId: string, nowMs: numb
   return Number.isFinite(last) ? Math.max(0, nowMs - last) : null;
 }
 
-export interface CosDoorPost { readonly from: string; readonly to: string; readonly refs?: readonly string[] | null }
+/** The structured fields the door reads (the first-class rule reads kind · intent · priority · crown · origin · deadline — never the body). */
+export interface CosDoorPost extends Omit<FirstClassInput, 'refs'> { readonly from: string; readonly to: string; readonly refs?: readonly string[] | null }
 export type CosDoorVerdict =
   | { readonly action: 'pass'; readonly why: string }
-  | { readonly action: 'steward'; readonly to: string; readonly tier: 'important' | 'routine' }
+  /** held = COS-LOOP-V4: the steward is stale (stale_mode first-class) — the row waits in its box until it ticks again (lost 0). */
+  | { readonly action: 'steward'; readonly to: string; readonly tier: 'important' | 'routine' | 'held' }
   /** AUD-SUP-REPRESENTATIVE: stays at the door seat, folded into its 30-min card (ref `upward:fold` ⊕ `door-tier:agenda`). */
   | { readonly action: 'agenda'; readonly why: string }
   | { readonly action: 'open'; readonly why: string };
@@ -163,6 +175,15 @@ export function cosDoorVerdict(p: CosDoorPolicy, post: CosDoorPost, router: { re
   const keep = (post.refs ?? []).some((r) => p.agenda.keepRefPrefixes.some((k) => r === k || r.startsWith(`${k}:`)));
   if (p.agenda.senders.has(up(post.from)) && !keep) return { action: 'agenda', why: `agenda (${up(post.from)} · ${reason || router.verdict})` };
   const tier = router.verdict === 'wake-now' ? 'important' : 'routine';
-  if (stewardAgeMs === null || stewardAgeMs > p.staleAfterMs) return { action: 'open', why: stewardAgeMs === null ? 'steward never ticked' : `steward stale ${Math.round(stewardAgeMs / 60_000)}m` };
+  if (stewardAgeMs === null || stewardAgeMs > p.staleAfterMs) {
+    const why = stewardAgeMs === null ? 'steward never ticked' : `steward stale ${Math.round(stewardAgeMs / 60_000)}m`;
+    // COS-LOOP-V4: a stale steward → first-class ⊕ crown straight to the seat · the rest waits in the steward's box (lost 0) ·
+    // past stale_open_after_min (or never ticked) → the old fail-open
+    if (p.staleMode === 'first-class' && stewardAgeMs !== null && stewardAgeMs <= (p.staleOpenAfterMs ?? 0)) {
+      const fc = firstClassReason({ ...post, refs: post.refs ?? [] });
+      return fc ? { action: 'pass', why: `first-class ${fc} (${why})` } : { action: 'steward', to: p.steward, tier: 'held' };
+    }
+    return { action: 'open', why };
+  }
   return { action: 'steward', to: p.steward, tier };
 }

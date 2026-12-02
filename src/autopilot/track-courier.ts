@@ -77,7 +77,7 @@ function parseJsonDocuments(stdout: string): unknown[] {
 
 async function defaultComments(channelPr: number, now: number, handoffMinutes: number, query = runGhApi): Promise<Comment[]> {
   const since = new Date(now - Math.max(120, handoffMinutes) * 60_000).toISOString();
-  const repo = process.env.CH_REPO || 'ElanvitalAI/elanous';
+  const repo = process.env.CH_REPO || 'joosung80/elanous-agent';
   const stdout = await query(['api', '--paginate',
     `repos/${repo}/issues/${channelPr}/comments?since=${encodeURIComponent(since)}`]);
   const pages = parseJsonDocuments(stdout);

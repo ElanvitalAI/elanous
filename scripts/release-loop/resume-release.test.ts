@@ -171,8 +171,8 @@ function writeInterruptedShardReceipts(root: string, runtimeEnvFingerprint = gat
   const testedFileHashes = Object.fromEntries(files.map((file) => [file, createHash('sha256').update(file).digest('hex')]));
   const envKey = gateShardRuntimeIdentityKey(runtimeIdentity, lockfileHash)!;
   saveGateShardResult(receiptRoot, { receipt: { version: VERSION, graphSha: '1'.repeat(64), recipeSha: '2'.repeat(64), graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, id: 'pod-0', files, head40: SHA,
-    base40: 'b'.repeat(40), host: 'node-b', envKey, envFingerprint: runtimeEnvFingerprint, imageDigest, lockfileHash, testedFileHashes, runtimeIdentity,
-    executions: [{ branch: '', attemptId: 'attempt-1', host: 'node-b', imageDigest, runtimeIdentity }], status: 'complete', failureIds: [], errorIds: [],
+    base40: 'b'.repeat(40), host: 'msb1', envKey, envFingerprint: runtimeEnvFingerprint, imageDigest, lockfileHash, testedFileHashes, runtimeIdentity,
+    executions: [{ branch: '', attemptId: 'attempt-1', host: 'msb1', imageDigest, runtimeIdentity }], status: 'complete', failureIds: [], errorIds: [],
     evidencePath: 'pending', evidenceSha256: '0'.repeat(64), measuredAt: '2026-10-29T02:00:00.000Z', attempt: 1 },
     runs: [{ output: '1 pass', rc: 0, pass: 1, fail: 0, errors: 0, ran: 1, files: 1, passedIds: ['src/complete.test.ts > ok'] }] });
   markGateShardUnmeasured(receiptRoot, { version: VERSION, graphSha: '1'.repeat(64), recipeSha: '2'.repeat(64), graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, id: 'pod-1', files: ['src/stalled.test.ts'], head40: SHA,
@@ -199,8 +199,8 @@ function writeCompletedShardReceipts(root: string, files: string[], runtimeEnvFi
   files.forEach((file, index) => {
     const testedFileHashes = { [file]: createHash('sha256').update(file).digest('hex') };
     saveGateShardResult(receiptRoot, { receipt: { version: VERSION, graphSha: '1'.repeat(64), recipeSha: '2'.repeat(64), graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000,
-      id: `pod-${index}`, files: [file], head40: SHA, base40: 'b'.repeat(40), host: 'node-b', envKey, envFingerprint: runtimeEnvFingerprint,
-      imageDigest, lockfileHash, testedFileHashes, runtimeIdentity, executions: [{ branch: '', attemptId: `attempt-${index}`, host: 'node-b', imageDigest, runtimeIdentity }],
+      id: `pod-${index}`, files: [file], head40: SHA, base40: 'b'.repeat(40), host: 'msb1', envKey, envFingerprint: runtimeEnvFingerprint,
+      imageDigest, lockfileHash, testedFileHashes, runtimeIdentity, executions: [{ branch: '', attemptId: `attempt-${index}`, host: 'msb1', imageDigest, runtimeIdentity }],
       status: 'complete', failureIds: [], errorIds: [], evidencePath: 'pending', evidenceSha256: '0'.repeat(64), measuredAt: '2026-10-29T02:00:00.000Z', attempt: 1 },
       runs: [{ output: '1 pass', rc: 0, pass: 1, fail: 0, errors: 0, ran: 1, files: 1, passedIds: [`${file} > fixture pass`] }] });
   });
@@ -825,10 +825,10 @@ test('RELEASE-GATE-POD-RADIUS-REUSE: production resume plan trusts complete rece
       .toEqual(tests.map(() => gateShardRuntimeIdentityKey(runtimeIdentity, lockfileHash)!));
     const unrelatedCommit = 'd'.repeat(40);
     const allReusable = planGateShardDispatch({ head40: unrelatedCommit, base40: 'b'.repeat(40), shards, receipts: crossPoolReceipts,
-      hosts: [{ id: 'node-b', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, environmentIdentity: currentIdentity, lockfileHash, testedFileHashesByShard: testedHashesByShard, radiusUnchangedShardIds: ['pod-0', 'pod-1', 'pod-2'] });
+      hosts: [{ id: 'msb1', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, environmentIdentity: currentIdentity, lockfileHash, testedFileHashesByShard: testedHashesByShard, radiusUnchangedShardIds: ['pod-0', 'pod-1', 'pod-2'] });
     expect(allReusable.filter((action) => action.kind === 'reuse')).toHaveLength(3);
     const dispatched = planGateShardDispatch({ head40: unrelatedCommit, base40: 'b'.repeat(40), shards, receipts: crossPoolReceipts,
-      invalidatedShardIds: ['pod-0'], radiusUnchangedShardIds: ['pod-1', 'pod-2'], hosts: [{ id: 'node-b', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, environmentIdentity: currentIdentity, lockfileHash, testedFileHashesByShard: testedHashesByShard });
+      invalidatedShardIds: ['pod-0'], radiusUnchangedShardIds: ['pod-1', 'pod-2'], hosts: [{ id: 'msb1', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, environmentIdentity: currentIdentity, lockfileHash, testedFileHashesByShard: testedHashesByShard });
     if (planned.partial?.requested !== true || planned.partial.applied !== true) throw new Error('expected an applied partial plan');
     const changedFiles = planned.partial.plannedFiles;
     const rerunShardIds = dispatched.filter((action) => action.kind === 'run' && action.files.some((file) => changedFiles.includes(file)));
@@ -837,16 +837,16 @@ test('RELEASE-GATE-POD-RADIUS-REUSE: production resume plan trusts complete rece
     expect(reusedShardIds.map((action) => action.shardId)).toEqual(['pod-1', 'pod-2']);
     expect(reusedShardIds).toHaveLength(2);
     const environmentDrift = planGateShardDispatch({ head40: unrelatedCommit, base40: 'b'.repeat(40), shards, receipts: crossPoolReceipts,
-      hosts: [{ id: 'node-b', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1',
+      hosts: [{ id: 'msb1', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1',
       recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, environmentIdentity: { ...currentIdentity, bunVersion: '1.4.3' }, lockfileHash, testedFileHashesByShard: testedHashesByShard, radiusUnchangedShardIds: ['pod-0', 'pod-1', 'pod-2'] });
     expect(environmentDrift.map((action) => action.kind)).toEqual(['run', 'run', 'run']);
     expect(environmentDrift.map((action) => action.kind === 'run' ? action.reason : '')).toEqual(tests.map(() => 'environment-bunVersion-mismatch'));
     const recipeDrift = planGateShardDispatch({ head40: unrelatedCommit, base40: 'b'.repeat(40), shards, receipts: crossPoolReceipts,
-      hosts: [{ id: 'node-b', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1',
+      hosts: [{ id: 'msb1', platform: 'linux', available: true, reserved: false }], graphEntry: 'gate-entry-v1',
       recipeCommand: 'bun scripts/release-loop/gate-node.ts --json --strict', recipeTimeoutMs: 14400000, environmentIdentity: currentIdentity, lockfileHash, testedFileHashesByShard: testedHashesByShard,
       radiusUnchangedShardIds: ['pod-0', 'pod-1', 'pod-2'] });
     expect(recipeDrift.map((action) => action.kind)).toEqual(['run', 'run', 'run']);
-    expect(recipeDrift.map((action) => action.kind === 'run' ? action.reason : '')).toEqual(tests.map(() => 'recipe-command-mismatch')); // 2/3 aws2→node-b receipts reused; only the changed import-radius shard reruns.
+    expect(recipeDrift.map((action) => action.kind === 'run' ? action.reason : '')).toEqual(tests.map(() => 'recipe-command-mismatch')); // 2/3 aws2→msb1 receipts reused; only the changed import-radius shard reruns.
     const damagedReceipt = crossPoolReceipts[2]!;
     const payloadPath = join(receiptRoot, damagedReceipt.evidencePath);
     writeFileSync(payloadPath, `${readFileSync(payloadPath, 'utf8')}corrupt`);
@@ -926,7 +926,7 @@ test('RELEASE-GATE-RADIUS-POD-IMAGE: missing or mismatched Pod shard digests for
   setElanousConfigDir(root);
   const saved = writeFailedRun(root);
   const state = JSON.parse(saved.original) as { input: { gatePodPool?: string } };
-  state.input.gatePodPool = 'pool-node-b';
+  state.input.gatePodPool = 'pool-msb1';
   writeFileSync(saved.statePath, JSON.stringify(state));
   const moved = 'b'.repeat(40);
   const git = (args: string[]) => args[0] === 'ls-remote' ? `${moved}\trefs/heads/release/${VERSION}`

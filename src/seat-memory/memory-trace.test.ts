@@ -161,6 +161,6 @@ describe('memory.recall — session-start index and every turn, hit or miss with
 
 describe('memory CLI — only the store-changing subcommands register the logs.db sink', () => {
   test('write set', () => {
-    expect([...MEMORY_CLI_WRITE_COMMANDS].sort()).toEqual(['add', 'delete', 'import', 'import-claude', 'pin', 'priority', 'promote', 'seed-op', 'sync-proxy', 'unpin']);
+    expect([...MEMORY_CLI_WRITE_COMMANDS].sort()).toEqual(['add', 'backfill', 'delete', 'import', 'import-claude', 'pin', 'priority', 'promote', 'seed-op', 'sync-proxy', 'unpin']);
   });
 });

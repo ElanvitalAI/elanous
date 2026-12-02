@@ -8,7 +8,9 @@
  * instead of a hard-coded wall clock. Pure reads; a missing source = the fact is undefined (never guessed).
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { currentInstallInfo } from '../tui/chat/self-health-status.js';
+import { dirname, join } from 'node:path';
 
 export type Facts = Record<string, string | number | boolean | null | undefined>;
 
@@ -87,8 +89,38 @@ export function resFacts(resRoot: string, now: Date): Facts {
   return out;
 }
 
-export function liveFacts(stateRoot: string, seatState: string, now: Date): Facts {
-  return { ...releaseFacts(stateRoot, now), ...resFacts(join(seatState, 'RES', 'graph-state'), now) };
+/**
+ * RAIL-ON-CONDITION-TRIGGER: the rail's own condition facts. «main ahead» = the commit main points at differs from the commit
+ * the rail last installed; the time condition rides `rail.lastAt` («rail.lastAt + 60m») like any other fact time.
+ * Landing already verified the commit (receipt ⊕ focused set), so the rail asks no second gate — an unknown side is
+ * `undefined` (never guessed ahead), which keeps the trigger closed.
+ */
+export interface RailFactInputs { installedSha?: string | null; mainSha?: string | null; lastRailAt?: string | null }
+export function railFacts(i: RailFactInputs): Facts {
+  const inst = i.installedSha?.trim().toLowerCase() || null;
+  const main = i.mainSha?.trim().toLowerCase() || null;
+  const known = !!inst && !!main;
+  const same = known && (main!.startsWith(inst!) || inst!.startsWith(main!)); // installed may be a short (7+) sha
+  return {
+    'rail.installedSha': inst,
+    'rail.mainSha': main,
+    'rail.mainAhead': known ? !same : undefined,
+    'rail.lastAt': i.lastRailAt && !Number.isNaN(Date.parse(i.lastRailAt)) ? i.lastRailAt : null,
+  };
+}
+
+/** Live rail inputs: installed commit + time from the current install, main from the canonical bare repo next to seat-state. Unreadable → unknown side. */
+export function liveRailInputs(seatState: string): RailFactInputs {
+  const info = currentInstallInfo();
+  const out: RailFactInputs = { installedSha: info.commit, lastRailAt: info.installedAt };
+  try {
+    out.mainSha = execFileSync('git', ['--git-dir', join(dirname(seatState), 'repo.git'), 'rev-parse', 'refs/heads/main'], { encoding: 'utf8', timeout: 5000 }).trim();
+  } catch { /* unknown */ }
+  return out;
+}
+
+export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState)): Facts {
+  return { ...releaseFacts(stateRoot, now), ...resFacts(join(seatState, 'RES', 'graph-state'), now), ...railFacts(rail) };
 }
 
 /**

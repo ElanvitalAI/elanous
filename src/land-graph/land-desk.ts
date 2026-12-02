@@ -1,0 +1,74 @@
+// TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §10 2c · CEO 12-02 «열차 매니저 v4»): the land graph's
+// port to the GATE-DESK. The land tick reserves a land (ledger `landing` row) and submits ONE land-run job; the desk launches the
+// detached runner (`eln job run` → `eln land graph land-one`), and the tick's next wake collects the result and settles it.
+//
+// S: the land tick ran every reserved land inside itself (op-direct-land-v2.sh ≈ 5–20 min each, in parallel) and held the tick lock
+//    the whole time — 12-02 ticks of 30–46 min, past the land-graph recipe's run_timeout 1800 s, read by the rail canary as a stall.
+// C: the main tick must decide and hand out only (v4 contract); the land itself is a heavy run with a receipt.
+// A: land-run jobs (graphs/policies/job-kinds.yaml · room: requester — the tick counts its open jobs against the guardian's land
+//    slot cap, so the desk launches at once) · launchKey = pr · head · n (the nth landing row) · retry → the same reservation is
+//    never two runs, a crashed tick re-submitting the same reservation gets the same job back.
+//
+// 세 얼굴: 관측 = <stateRoot>/gate-desk/jobs/land-run-*.json · `eln job status --by land-graph` · last-tick.json `desk` · `budget` /
+//   판단 근거 = the land command's rc ⊕ text (receipt.json) classified by classifyLandExit — the same classes as before /
+//   수복과 인계 = lost · failed → the PR state decides (merged = landed · else a transient land-error, re-decided next tick).
+import { readFileSync } from 'node:fs';
+import { collect, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
+import type { LandDesk, LandDeskJob } from './land-graph.js';
+
+export const LAND_RUN_KIND = 'land-run';
+export const LAND_DESK_BY = 'land-graph';
+
+const params = (j: Job) => j.params as Readonly<Record<string, string | undefined>>;
+function toLandJob(j: Job, read: (path: string) => string | null): LandDeskJob {
+  const p = params(j);
+  let text = '';
+  if (j.result?.receiptPath) {
+    const raw = read(j.result.receiptPath);
+    if (raw) { try { const r = JSON.parse(raw) as { text?: unknown }; text = typeof r.text === 'string' ? r.text : ''; } catch { text = ''; } }
+  }
+  if (!text) text = j.result?.outTail ?? '';
+  // a done job carries the land command's rc · failed / lost / cancelled never finished it (rc null → the PR state decides)
+  const rc = j.status === 'done' && typeof j.result?.rc === 'number' ? j.result.rc : null;
+  return { key: j.key, pr: Number(p.pr), head: p.head ?? '', status: j.status, rc, text, ...(j.result?.why ? { why: j.result.why } : {}),
+    decWhy: p.why ?? '', ctx: p.ctx ?? '', retry: p.retry === '1' };
+}
+
+/** TRAIN-DESK-NO-FALLBACK: how the port tells «the desk is down» — its dispatch pass stopped firing (the trigger) while land-run
+ *  jobs wait queued past `staleMin` (agent.yaml desk_stale_min). lastDispatchMs = when the desk's last pass ran (null = never). */
+export interface LandDeskHealth { readonly staleMin: number; readonly lastDispatchMs: () => number | null }
+
+/** The desk port over a store (live: the file ledger · sims: the same ledger in a scratch dir with a fake clock). */
+export function landDesk(store: DeskStore, kinds: JobKinds, nowMs: () => number = Date.now, read: (path: string) => string | null = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } }, health?: LandDeskHealth): LandDesk {
+  return {
+    ...(health ? { health() {
+      const now = nowMs(); const stale = health.staleMin * 60_000; // not-policy: minutes → ms
+      const waiting = store.list().filter((j) => j.kind === LAND_RUN_KIND && j.by === LAND_DESK_BY && j.status === 'queued' && now - Date.parse(j.queuedAt) >= stale);
+      if (!waiting.length) return null;
+      const last = health.lastDispatchMs();
+      if (last !== null && now - last < stale) return null; // the desk runs (it may be holding them · RECOVERY) — not down
+      return `gate desk dispatch stopped (last pass ${last === null ? 'never' : `${Math.round((now - last) / 60_000)} min ago`}) · ${waiting.length} land-run queued ≥ ${health.staleMin} min`;
+    } } : {}),
+    submit(s) {
+      const r = submit(store, kinds, { kind: LAND_RUN_KIND, by: LAND_DESK_BY, params: {
+        pr: String(s.pr.number), head: s.pr.head, n: String(s.n), retry: s.retry ? '1' : '0',
+        why: s.why.slice(0, 400), ctx: s.ctx, tsc: String(s.tscAttempt), ...(s.lane ? { lane: s.lane } : {}),
+      } }, nowMs());
+      return { key: r.job.key, reused: r.reused, terminal: TERMINAL.has(r.job.status) };
+    },
+    open() {
+      return store.list().filter((j) => j.kind === LAND_RUN_KIND && j.by === LAND_DESK_BY && !TERMINAL.has(j.status))
+        .map((j) => ({ key: j.key, pr: Number(params(j).pr), head: params(j).head ?? '' }));
+    },
+    collect() {
+      return collect(store, LAND_DESK_BY).filter((j) => j.kind === LAND_RUN_KIND).map((j) => toLandJob(j, read));
+    },
+  };
+}
+
+/** The desk could not even be opened (kinds file unreadable · store IO): every submit is refused with the reason, so the tick keeps
+ *  its reservations and raises the outage — it never lands inside itself (TRAIN-DESK-NO-FALLBACK). */
+export function downDesk(why: string): LandDesk {
+  const msg = `gate desk unavailable: ${why.slice(0, 160)}`;
+  return { submit() { throw new Error(msg); }, open() { return []; }, collect() { return []; }, health() { return msg; } };
+}

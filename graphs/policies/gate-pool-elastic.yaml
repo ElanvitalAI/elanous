@@ -1,0 +1,33 @@
+# GATE-POOL-ELASTIC (0.4.3 P0 · GUARDIAN):
+# Elastic gate-slot host pool driven by queue length and wait-time pressure.
+# Scale-up order: local/LAN surplus capacity first -> cloud burst hosts within the monthly KRW cap.
+# Scale-down: return leased hosts and remove them from the gate pool once the queue drains to 0.
+schema: 1
+owner: GUARDIAN
+requester: gate-pool-elastic
+reason: gate-queue-pressure
+
+pressure:
+  queue_length_min: 10
+  wait_time_min: 10
+  target_queue_per_host: 12
+  scale_down_idle_queue: 0
+  scale_down_grace_min: 10
+
+tiers:
+  local:
+    kinds: [local, lan]
+    max_load_per_cpu: 0.75
+    ttl_min: 60
+  cloud:
+    kinds: [cloud]
+    providers: [aws, gcp]
+    max_load_per_cpu: 0.85
+    ttl_min: 120
+    prefer_ready_pool: true
+
+monthly_budget:
+  cap_krw: 3000000
+  krw_per_usd: 1400
+  warn_ratio: 0.8
+  block_ratio: 1.0

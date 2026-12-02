@@ -58,12 +58,12 @@ test('fake signup and reserved handle reach the product webchat handoff only aft
     const memberId = ((await profile!.json()) as { member: { id: string } }).member.id;
     const claim = await world.membersApi.handle(new Request(`${API}/v1/members/handle`, {
       method: 'PUT', headers: { origin: SITE, cookie: memberCookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ handle: 'user' }),
+      body: JSON.stringify({ handle: 'joosung' }),
     }));
     expect(claim?.status).toBe(200);
     world.memberStore.createMemberKey(memberId, 'fake-device');
     await Promise.resolve();
-    expect(pins.pinOwners.get('user')).toBe(memberId);
+    expect(pins.pinOwners.get('joosung')).toBe(memberId);
     expect(world.memberStore.appSlotForMember(memberId)).not.toBeNull();
     const home = await world.membersApi.handle(new Request(`${API}/v1/members/home`, { headers: { cookie: memberCookie } }));
     const html = await home!.text();
@@ -71,14 +71,14 @@ test('fake signup and reserved handle reach the product webchat handoff only aft
     const handoff = await world.membersApi.handle(new Request(`${API}/v1/members/webchat-handoff`, { headers: { cookie: memberCookie } }));
     expect(handoff?.status).toBe(303);
     const location = handoff!.headers.get('location')!;
-    expect(location).toMatch(/^https:\/\/user\.elanous\.app\/app\/chat\/handoff\?handoff-token=wch_/);
+    expect(location).toMatch(/^https:\/\/joosung\.elanous\.app\/app\/chat\/handoff\?handoff-token=wch_/);
     const bareOpts = { pinnedHandles: pins.handles, pinOwners: pins.pinOwners, webChatHandoff: handoffs };
     const exchange = await routeBareWebChatHostRequest(new Request(location), bareOpts);
     expect(exchange?.status).toBe(303);
     const derivedCookie = exchange!.headers.getSetCookie().find(cookie => cookie.startsWith('__Secure-elanous_webchat_session='))!.split(';', 1)[0]!;
     expect(derivedCookie).toMatch(/^__Secure-elanous_webchat_session=wcs_/);
-    const prompt = await routeBareWebChatHostRequest(new Request('https://user.elanous.app/v1/prompt/stream', {
-      method: 'POST', headers: { cookie: derivedCookie, origin: 'https://user.elanous.app', 'content-type': 'application/json' },
+    const prompt = await routeBareWebChatHostRequest(new Request('https://joosung.elanous.app/v1/prompt/stream', {
+      method: 'POST', headers: { cookie: derivedCookie, origin: 'https://joosung.elanous.app', 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 'a1a1a1a1-1111-4111-8111-111111111111', userText: '안녕' }),
     }), { ...bareOpts, forwardApi: async request =>
       (await routeRequest(request, { metaApi: { history: new DaemonSessionHistory({ diskDir: root }), bearerToken: 'fake-daemon-owner', toolCwd: process.cwd() } } as never,

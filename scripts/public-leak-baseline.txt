@@ -78,7 +78,7 @@
 1	absolute-home-path	skills/apify-x-asset-sentiment/scripts/score_psd_event_collections.py
 1	absolute-home-path	skills/apify-x-asset-sentiment/scripts/yahoo_fetch_daily.py
 4	absolute-home-path	skills/apify-x-asset-sentiment/SKILL.md
-3	absolute-home-path	skills/asset-attractiveness/launchd/com.user.asset.omni-crawl-snapshot-cron.plist
+3	absolute-home-path	skills/asset-attractiveness/launchd/com.joosung.asset.omni-crawl-snapshot-cron.plist
 1	absolute-home-path	skills/asset-attractiveness/scripts/dart_corp_lookup.py
 1	absolute-home-path	skills/asset-attractiveness/scripts/dart_load.py
 4	absolute-home-path	skills/asset-attractiveness/scripts/update_omni_crawl_snapshots.py

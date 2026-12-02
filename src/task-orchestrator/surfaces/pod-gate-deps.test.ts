@@ -157,7 +157,7 @@ test('the gate shard shell links baked deps and still runs its parts', () => {
   const home = join(f.root, 'home');
   mkdirSync(home);
   // The soft deadline is counted from the container's PID 1 (pod_age): inside a long-lived container or gate Pod a small
-  // value is already spent (measured in elanous-harness:local on node-b — part-0 never started), so give it a day.
+  // value is already spent (measured in elanous-harness:local on msb1 — part-0 never started), so give it a day.
   const shell = gateShardShell({ parts: [['src/a.test.ts']], cdpPatterns: [], softSeconds: 86_400, cachePrefix: '', installSlots: 4, depsDir: f.deps });
   // `bun run test:deterministic …` → the fake bun execs the real one, which would need a script; stub it instead.
   writeFileSync(join(f.bin, 'timeout'), '#!/bin/bash\n[ "$1" = -k ] && shift 2\nshift\necho "1 pass"; echo "Ran 1 tests across 1 files."\n');

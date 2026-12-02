@@ -15,7 +15,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 const T0 = Date.parse('2026-11-27T03:00:00Z');
 const MIN = 60_000;
-const HOSTS = ['node-b', 'minim5', 'node-c', 'mbp'] as const;
+const HOSTS = ['msb1', 'minim5', 'minih', 'mbp'] as const;
 
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const pick = <T>(ctx: SimWorldScenarioContext, xs: readonly T[]): T => xs[Math.floor(ctx.random() * xs.length) % xs.length]!;

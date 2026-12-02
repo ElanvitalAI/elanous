@@ -132,12 +132,12 @@ describe('vault store', () => {
 
   test('canary: never in metadata file, on-disk bytes, events or keychain argv; modes are 0700/0600', async () => {
     const { kc, events, vaultDir, store, clock } = setup();
-    await store.upsertMeta({ id: 'cred:demo.api_key', kind: 'static', provider: 'demo', ownerHost: 'MSHQ.local', allowedHosts: ['node-b', 'node-c', 'node-b'], rotateEveryDays: 30 });
+    await store.upsertMeta({ id: 'cred:demo.api_key', kind: 'static', provider: 'demo', ownerHost: 'MSHQ.local', allowedHosts: ['msb1', 'minih', 'msb1'], rotateEveryDays: 30 });
     clock.advanceDays(1);
     const meta = await store.putValue('cred:demo.api_key', CANARY);
     expect(meta.generation).toBe(1);
     expect(meta.ownerHost).toBe('mshq');
-    expect(meta.allowedHosts).toEqual(['node-c', 'node-b']);
+    expect(meta.allowedHosts).toEqual(['minih', 'msb1']);
     expect(meta.rotatedAt).toBe('2026-11-18T00:00:00.000Z');
     expect(await store.getValue('cred:demo.api_key')).toBe(CANARY);
 
@@ -181,7 +181,7 @@ describe('vault store', () => {
 
   test('OAuth items are reference-only: metadata yes, value no', async () => {
     const { store } = setup();
-    await store.upsertMeta({ id: 'oauth:codex:team', kind: 'oauth', provider: 'codex', ownerHost: 'mshq', allowedHosts: ['node-b'] });
+    await store.upsertMeta({ id: 'oauth:codex:team', kind: 'oauth', provider: 'codex', ownerHost: 'mshq', allowedHosts: ['msb1'] });
     await expect(store.putValue('oauth:codex:team', CANARY)).rejects.toThrow('VAULT_OAUTH_IS_REFERENCE_ONLY');
     await expect(store.getValue('oauth:codex:team')).rejects.toThrow('VAULT_OAUTH_IS_REFERENCE_ONLY');
   });
@@ -251,9 +251,9 @@ describe('inventory (fake fs: stat/readdir only)', () => {
       [HOME]: ['.codex-team', '.cache', '.aws'],
     });
     const items = [
-      { id: 'cred:openai.api_key', kind: 'static' as const, provider: 'openai', ownerHost: 'mshq', allowedHosts: ['node-b'], createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z', generation: 1, rotateEveryDays: 30 },
+      { id: 'cred:openai.api_key', kind: 'static' as const, provider: 'openai', ownerHost: 'mshq', allowedHosts: ['msb1'], createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z', generation: 1, rotateEveryDays: 30 },
       { id: 'cred:gone.api_key', kind: 'static' as const, provider: 'gone', ownerHost: 'mshq', allowedHosts: [], createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', generation: 2, expiresAt: '2026-11-10T00:00:00.000Z' },
-      { id: 'oauth:codex:team', kind: 'oauth' as const, provider: 'codex', ownerHost: 'mshq', allowedHosts: ['node-b'], createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', generation: 0, expiresAt: '2026-11-20T00:00:00.000Z' },
+      { id: 'oauth:codex:team', kind: 'oauth' as const, provider: 'codex', ownerHost: 'mshq', allowedHosts: ['msb1'], createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', generation: 0, expiresAt: '2026-11-20T00:00:00.000Z' },
     ];
     const inv = collectSecretInventory({ home: HOME, configDir: CONFIG, vaultDir: VAULT, items, envelopePath: envelope, fs, now: clock.now(), uid: 501, host: 'mshq' });
 

@@ -16,7 +16,7 @@ describe('nested elanous policy', () => {
   });
 
   it('a requested nested launch on a backend that cannot carry the marker is refused', () => {
-    for (const backendName of ['claude', 'gemini', 'grok', 'aside']) {
+    for (const backendName of ['claude', 'agy', 'grok', 'aside']) {
       const decision = gateNestedElanousLaunch({
         backendName,
         depth: 0,
@@ -32,7 +32,7 @@ describe('nested elanous policy', () => {
 
   it('unset depth is 0 and an ordinary spawn is not refused for a missing marker', () => {
     expect(readNestedElanousDepth({})).toBe(0);
-    for (const backendName of ['claude', 'gemini', 'grok', 'aside', 'codex']) {
+    for (const backendName of ['claude', 'agy', 'grok', 'aside', 'codex']) {
       const decision = gateNestedElanousLaunch({ backendName, depth: readNestedElanousDepth({}), nestedLaunchRequested: false });
       expect(decision.reason).not.toBe('depth-unknown');
       expect(decision.allowed).toBe(false);

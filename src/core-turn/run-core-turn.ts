@@ -21,6 +21,7 @@
 //     observability hook.
 
 import { isExplicitToolRefusal } from './tool-refusal.js';
+import { resolveToolCallRepair } from './tool-call-repair.js';
 import { buildLedgerCitationRule, RESEARCH_SYNTHESIS_EVIDENCE_BUDGET_CHARS } from '../auto-research/synthesis-evidence-budget.js';
 import { isAuthRejectionError, streamLLMWithTools } from '../llm.js';
 import { drainPendingInterjections } from '../session/pending-input.js';
@@ -659,6 +660,10 @@ export async function runCoreTurn(
       },
       correlation: { sessionId: ctx.sessionId },
     });
+    // Known dispatchable tool names: initialized from `ctx.tools`, then expanded once `tieredTools` /
+    // `turnTools` resolve (e.g. synthesized `ToolSearch`), plus any tools hydrated via `ToolSearch`.
+    let dispatchableToolNames: readonly string[] = ctx.tools.map((tool) => tool.name);
+    const hydratedToolNames = new Set<string>();
     const handlers: StreamWithToolsHandlers = {
     onText: (delta, full) => {
       accumulatedText = full;
@@ -679,7 +684,38 @@ export async function runCoreTurn(
       : {}),
     // This async boundary deliberately returns the dispatcher's fulfilled value
     // or rejection, not its Promise object identity, so completion is recorded.
-    dispatchTool: async (name, args, c) => {
+    dispatchTool: async (requestedName, args, c) => {
+      const knownToolNames = hydratedToolNames.size > 0
+        ? [...dispatchableToolNames, ...hydratedToolNames]
+        : dispatchableToolNames;
+      let name = requestedName;
+      if (knownToolNames.length > 0 && !knownToolNames.includes(requestedName)) {
+        const repair = resolveToolCallRepair(requestedName, knownToolNames);
+        if (repair.kind === 'repaired') {
+          name = repair.repairedName;
+          try {
+            debug.log('tool', 'tool.name.repaired', {
+              sessionId: ctx.sessionId,
+              originalName: repair.originalName,
+              repairedName: repair.repairedName,
+              strategy: repair.strategy,
+              distance: repair.distance,
+            });
+          } catch { /* observability is fail-open */ }
+        } else if (repair.kind !== 'exact'
+          && !(enforceResearchToolAllowlist && !isAllowedResearchTool(requestedName))
+          && !isSuppressedDeepNonResearchTool(requestedName)) {
+          try {
+            debug.log('tool', 'tool.name.repair-refused', {
+              sessionId: ctx.sessionId,
+              originalName: requestedName,
+              kind: repair.kind,
+              candidates: repair.candidates,
+            }, { level: 'warn' });
+          } catch { /* observability is fail-open */ }
+          return { error: repair.message };
+        }
+      }
       dispatchCount += 1;
       const currentDispatchCount = dispatchCount;
       const startedAt = now();
@@ -810,6 +846,16 @@ export async function runCoreTurn(
           );
           if (isToolSearchCall(name)) {
             result = filterDeepNonResearchHydration(result);
+            if (result && typeof result === 'object' && !Array.isArray(result)) {
+              const hydrated = (result as Record<string, unknown>)[HYDRATED_TOOLS_KEY];
+              if (Array.isArray(hydrated)) {
+                for (const entry of hydrated) {
+                  if (entry && typeof entry === 'object' && typeof (entry as { name?: unknown }).name === 'string') {
+                    hydratedToolNames.add((entry as { name: string }).name);
+                  }
+                }
+              }
+            }
           }
         }
         // WAKE-CAP-RECLAIM (OP 11-25 12:03:57): a tool that answers with an explicit refusal (`success:false`) did not
@@ -1074,6 +1120,11 @@ export async function runCoreTurn(
   const turnTools = firstTurnTools
     ? [...firstTurnTools, ...tools.filter((tool) => !firstTurnTools.some((first) => first.name === tool.name))]
     : tools;
+  dispatchableToolNames = Array.from(new Set([
+    ...ctx.tools.map((tool) => tool.name),
+    ...tieredTools.map((tool) => tool.name),
+    ...turnTools.map((tool) => tool.name),
+  ]));
   const maxToolTurns = researchTurn
     ? Math.min(ctx.maxToolTurns ?? RESEARCH_TURN_MAX_TOOL_TURNS, RESEARCH_TURN_MAX_TOOL_TURNS)
     : ctx.maxToolTurns;
@@ -2010,7 +2061,11 @@ export async function runCoreTurn(
               ? 'The research budget has ended. Synthesize now using only the partial evidence above. State uncertainty and gaps clearly. Do not call tools or continue research.'
               : 'Revise the answer above using this research evidence. Correct any unsupported or contradicted claims, preserve uncertainty, and answer in natural prose. Do not output JSON or a tool transcript. If the evidence does not materially change the answer, state the answer directly.'} ${claimSourceRule} ${buildLedgerCitationRule(result.verifiedSourceCount ?? 0, forcedSynthesis || synthesisCapReduced() ? { compactLinks: RESEARCH_COMPACT_SOURCE_LINKS } : {})}${result.marketData ? ` Market numbers: ${MARKET_DATA_NUMBER_RULE}; a market-data row's provider name and as-of date are its source. If no market-data row exists, say: ${MARKET_DATA_NO_SOURCE_LINE}.` : ''}${forcedSocialSummaryRule}`.trim() },
           );
-          const synthesisTools = forcedSynthesis ? [] : tools.filter(tool => !['WebSearch', 'OmniSearch'].includes(tool.name));
+          // ELN-RESEARCH-REPLY-FORCED-SYNTH-FU: a seat that must reply keeps MsgPost/MsgAck
+          // on the forced-synthesis pass. Search tools stay out. A non-seat turn still gets none.
+          const synthesisTools = forcedSynthesis
+            ? tools.filter(tool => isResearchSeatMailTool(tool.name, stallSeat))
+            : tools.filter(tool => !['WebSearch', 'OmniSearch'].includes(tool.name));
           try {
             const synthesizedText = await streamLLMWithTools(messages, staged.handlers, synthesisStreamOptions(synthesisTools));
             if (ctx.signal.aborted) {
@@ -2082,7 +2137,9 @@ export async function runCoreTurn(
           // An unconfirmed entry also keeps fetch/sub-agent tools (they reach the web with model-built queries) out of the
           // fallback answer; a structurally confirmed or pre-1121 turn keeps the old non-search pool.
           const entryUnconfirmed = requireConfirmedRoute && !(structuredRoute?.decision === 'entered' && structuredRoute.by === 'structured');
-          const fallbackTools = forcedSynthesis ? [] : tools.filter(tool => !['WebSearch', 'OmniSearch'].includes(tool.name)
+          const fallbackTools = forcedSynthesis
+            ? tools.filter(tool => isResearchSeatMailTool(tool.name, stallSeat))
+            : tools.filter(tool => !['WebSearch', 'OmniSearch'].includes(tool.name)
             && !(entryUnconfirmed && ['WebFetch', 'Agent'].includes(tool.name)));
           try {
             const fallbackText = await streamLLMWithTools(messages, staged.handlers, synthesisStreamOptions(fallbackTools));

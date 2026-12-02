@@ -68,6 +68,27 @@ test('CLI writes IN-only release notes, flips every public-doc marker, and regis
   expect(readFileSync(join(notesDir, '9.9.9.md'), 'utf8')).toBe('Curated release notes.\n');
 });
 
+test('RELEASE-LINE-0-4: 0.4.1 registers /releases/0-4-1 and release/public/docs/releases/0.4.1.md', () => {
+  const { root, notesDir, run } = fixture();
+  mkdirSync(join(root, 'state/release/0.4.1'), { recursive: true });
+  writeFileSync(join(root, 'state/release/0.4.1/manifest.json'), JSON.stringify({
+    version: '0.4.1', baseline: { ref: 'v0.3.40', sha: 'base' }, cutoff: { sha: 'cut' },
+    in: [{ sha: 'one', title: 'Title', line: 'Release line 0.4.1 start', kind: 'feat', docs: 'present', prNumber: 42 }],
+    deferred: [], escalate: [],
+  }));
+  const res = run(['--version', '0.4.1', '--base', root, '--json']);
+  expect(res.status).toBe(0);
+  expect(res.output).toMatchObject({ outcome: 'ok', version: '0.4.1' });
+  expect(readFileSync(join(notesDir, '0.4.1.md'), 'utf8')).toContain('Release line 0.4.1 start');
+  const pages = JSON.parse(readFileSync(join(root, 'website/pages.json'), 'utf8'));
+  expect(pages.pages[1]).toMatchObject({
+    id: 'releases/0.4.1',
+    slug: '/releases/0-4-1',
+    source: 'release/public/docs/releases/0.4.1.md',
+    since: '0.4.1',
+  });
+});
+
 test('RELEASE-NOTES-EN-AUTOFIX translates only Hangul public lines through the production docs path', async () => {
   const { root } = fixture();
   const state = join(root, 'state');
@@ -520,7 +541,7 @@ test('GATE-NODES-PARALLEL: a staged prefetch is what the late tui and docs nodes
   expect(calls.filter((call) => call.startsWith('git worktree add'))).toHaveLength(2);
 });
 
-// Real `bun scripts/release-loop/tui-sim-node.ts --commit <cut> --json` stdout (node-b shadow rehearsal 2026-10-10, 0.2.23 cut).
+// Real `bun scripts/release-loop/tui-sim-node.ts --commit <cut> --json` stdout (msb1 shadow rehearsal 2026-10-10, 0.2.23 cut).
 // esc-alive entry spliced in (#39559 — the 0.2.23 capture predates the check).
 // It has NO `outcome` — node-verdict.ts tui adds that. The prefetch reuses THIS shape, so the reuse test must feed it.
 const TUI_SIM_RAW_STDOUT = "{\"verdict\": \"pass\", \"commit\": \"4a8b340ca05e8e110a770563bd93c651146405e4\", \"attempts\": 1, \"checks\": [{\"id\": \"boot\", \"pass\": true, \"detail\": \"ready in 13430ms\"}, {\"id\": \"prompt\", \"pass\": true, \"detail\": \"input line (❯) on the first screen\"}, {\"id\": \"status-bar\", \"pass\": true, \"detail\": \"status bar with model and ctx\"}, {\"id\": \"help-opens\", \"pass\": true, \"detail\": \"/help shows the help overlay\"}, {\"id\": \"help-closes\", \"pass\": true, \"detail\": \"Esc closes the overlay\"}, {\"id\": \"esc-alive\", \"pass\": true, \"detail\": \"Esc-alive marker echoed on the input line\"}, {\"id\": \"no-error-text\", \"pass\": true, \"detail\": \"no error text on any screen\"}], \"png\": \"/var/folders/6w/lwcnwd3146s1sd01fxn67ggr0000gn/T/tui-node-2yTEFm/snap-001-release-check.png\", \"regress\": {\"results\": [{\"id\": \"R1\", \"title\": \"첫 화면 — 입력칸 · «Step 1» 0 (ONB1)\", \"ok\": true, \"reason\": \"입력칸이 보이고 «Step 1» 이 없다\"}, {\"id\": \"R2\", \"title\": \"빈 입력 Ctrl+C → 안내 → 2초 뒤 사라짐 (U1a · #22868)\", \"ok\": true, \"reason\": \"안내가 떴다가 2초 뒤 사라졌다\"}, {\"id\": \"R3\", \"title\": \"글 친 뒤 Ctrl+C → 입력 지움 · 안내 없음 (U1a)\", \"ok\": true, \"reason\": \"글이 지워지고 안내는 없다\"}, {\"id\": \"R4\", \"title\": \"owner 팔레트 — /directive · /help 보임 (MAT1c)\", \"ok\": true, \"reason\": \"/directive 보임 · /help 보임\"}, {\"id\": \"R5\", \"title\": \"general 팔레트 — /directive 숨김 · /help 보임 (MAT1c)\", \"ok\": true, \"reason\": \"/directive 숨김 · /help 보임\"}, {\"id\": \"R6\", \"title\": \"/help 가 그려지고 입력칸이 남는다 (U1b · #22802)\", \"ok\": true, \"reason\": \"도움말이 그려졌다(명령 줄 32 · Keys 절 · 입력칸 유지)\"}, {\"id\": \"R7\", \"title\": \"답 오는 중 쳐 둔 두 줄이 내 말로 차례로 (U1c2 · #23026 · 실제 LLM 턴)\", \"ok\": true, \"reason\": \"내 말2 → 답2 → 내 말3 → 답3\"}], \"pass\": 7, \"fail\": 0}}";

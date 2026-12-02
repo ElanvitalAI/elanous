@@ -15,7 +15,9 @@ import {
 } from '../nexus/llm-spend-policy/observations.js';
 import { isLlmSpendPolicyRole, type LlmSpendPolicyRole } from '../nexus/llm-spend-policy/types.js';
 import { createCreditRowStateObserver, type CreditAdapterDeps } from '../nexus/llm-spend-policy/credit-adapter.js';
+import { appendSettledSpend, createSettledSpendObserver } from '../nexus/llm-spend-policy/settle-ledger.js';
 import { managementLeasesForSpend } from './llm-call-live-lease-source.js';
+import { createVaultLeaseRowStateObserver, type VaultLeaseObserverDeps } from './llm-spend-lease-observer.js';
 import {
   gateLlmCall, readPolicyFromStore, type LlmCallGateDeps, type LlmCallGateRequest, type LlmCallGateResult, type LlmSignalRecord,
 } from './llm-call-gate.js';
@@ -40,19 +42,24 @@ const passThroughObserved = new Set<string>();
 /** 기본 배선 deps — 파일 기억·예약 원장·전환 원장·관측 저장소(모두 넥서스 데이터 영역). 시험은 overrides 로 덮는다. */
 export async function defaultLiveGateDeps(
   policyDir?: string,
-  extra: { credit?: CreditAdapterDeps } = {},
+  extra: { credit?: CreditAdapterDeps; vaultLeases?: VaultLeaseObserverDeps } = {},
 ): Promise<LlmCallGateDeps> {
   const dir = await llmSpendPolicyDir(policyDir);
   // CC-1 잔액 어댑터 관측기(LLM-POLICY-OR-MANAGEMENT-LEASE) — «임대가 실제로 주입된» 경우에만 관측기 목록에 들어간다.
   //   임대 값이 하나도 없으면 관측기를 붙이지 않는다(= 기존 observers 그대로 → 결정·출력 계약 영향 0 · 네트워크 0).
   //   ⛔ 임대는 «주입 경계» — 이 헬퍼는 금고를 스스로 조회하지 않는다(관리 키 발급은 HITL 대기).
+  const readPolicy = () => readPolicyFromStore(policyDir);
   const observers = [createObservationObserver(policyDir, { includeSynthetic: () => getTestStateRoot() !== undefined })];
   const credit = extra.credit;
   if (credit !== undefined && Object.values(credit.leases ?? {}).some((lease) => typeof lease === 'string' && lease.length > 0)) {
-    observers.push(createCreditRowStateObserver(() => readPolicyFromStore(policyDir), credit));
+    observers.push(createCreditRowStateObserver(readPolicy, credit));
+  }
+  if (extra.vaultLeases !== undefined) {
+    observers.push(createVaultLeaseRowStateObserver(readPolicy, extra.vaultLeases));
+    observers.push(createSettledSpendObserver(readPolicy, policyDir, extra.vaultLeases.now));
   }
   return {
-    readPolicy: () => readPolicyFromStore(policyDir),
+    readPolicy,
     // 대표 합성 관측은 «시험 우주 신원» 일 때만 읽는다(운영 신원 = 기본 무시). 호출마다 평가.
     observers,
     memory: createFileGuardStore(join(dir, 'guard-memory.json')),
@@ -74,6 +81,7 @@ export async function defaultLiveGateDeps(
       // 깨움은 기다리지 않는다 — 관문(모든 LLM 호출의 길)이 깨움 지연에 묶이지 않게. 우편은 이미 영속이라 실패해도 무시.
       void import('../loops/msg-wake.js').then((m) => m.wakeRecipient('OP', id, { from: 'LLM-GATE', kind: 'llm-low-balance' })).catch(() => undefined);
     },
+    recordSpend: async (record) => { await appendSettledSpend(record, policyDir); },
     recordSignal: async (record) => { await appendSpendObservation(signalToObservation(record), policyDir); },
   };
 }
@@ -92,13 +100,16 @@ export function codexAccountNameForRow(row: string): string | undefined {
 /** 관문 호출 — 기본 deps 위에 overrides 를 얹는다. gate 가 던지지 않지만 deps 구성 실패도 «통과» 로 접지 않는다(정책 있으면 멈춤). */
 export async function runLiveGate(
   request: LlmCallGateRequest,
-  overrides: Partial<LlmCallGateDeps> & { policyDir?: string; credit?: CreditAdapterDeps } = {},
+  overrides: Partial<LlmCallGateDeps> & { policyDir?: string; credit?: CreditAdapterDeps; vaultLeases?: VaultLeaseObserverDeps } = {},
 ): Promise<LlmCallGateResult> {
-  const { policyDir, credit, ...rest } = overrides;
+  const { policyDir, credit, vaultLeases, ...rest } = overrides;
   // #17 production 조달: credit 을 명시하지 않은 호출(사용자가 치는 그대로)도 금고 static lease 사본에서
   // 관리 키를 조달해 관측기에 넣는다. 임대 없으면 빈 위임 → 관측기 0(missing-management-lease · 네트워크 0).
   const creditResolved = credit ?? { leases: managementLeasesForSpend() };
-  const deps = { ...(await defaultLiveGateDeps(policyDir, { credit: creditResolved })), ...rest };
+  // LLM-SPEND-LEASE-ISSUE: production runLiveGate observes values-free vault leases (codex OAuth + static credit)
+  // and settled credit spend from the effective universe so leased rows stop hitting no-lease-fallback.
+  const vaultLeasesResolved = vaultLeases ?? (rest.observers === undefined ? { ...(rest.now ? { now: rest.now } : {}) } : undefined);
+  const deps = { ...(await defaultLiveGateDeps(policyDir, { credit: creditResolved, ...(vaultLeasesResolved ? { vaultLeases: vaultLeasesResolved } : {}) })), ...rest };
   return gateLlmCall(request, deps);
 }
 

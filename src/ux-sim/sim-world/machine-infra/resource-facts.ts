@@ -47,8 +47,8 @@ async function inUniverse(ctx: SimWorldScenarioContext, body: (u: Universe) => S
   }
 }
 
-// The outside: load per core from a fixed table (node-b idlest so it is the hardest host to make callers stop picking).
-const LOAD: Record<string, number> = { 'node-b': 0.5, minim5: 3, mbp: 4, 'node-c': 5 }; // Source: R-TST36 synthetic per-host load fixture
+// The outside: load per core from a fixed table (msb1 idlest so it is the hardest host to make callers stop picking).
+const LOAD: Record<string, number> = { 'msb1': 0.5, minim5: 3, mbp: 4, 'minih': 5 }; // Source: R-TST36 synthetic per-host load fixture
 const probe = (h: string): HostProbe => ({ host: h, reachable: true, load1: LOAD[h] ?? 1, ncpu: 10 });
 const green = (name: string): PlacementSnapshot['hosts'][number] => ({
   host: name, load1Pct: 12, load15Pct: 15, memoryAvailablePct: 55, diskUsedPct: 40, // Source: R-TST36 synthetic green-host fixture (placement-shadow.test.ts)
@@ -66,29 +66,29 @@ function callers(seatRoot: string): Record<string, readonly string[]> {
     'eln world facts get hosts.pregate': factGet(resourceFacts(), 'hosts.pregate') as string[],
     'land-graph defaultRetryHosts': defaultRetryHosts(),
     'land-graph tscHostsFor': tscHostsFor(0).split(' '),
-    'land-graph retryHosts(configured)': retryHosts({ retryHosts: ['node-b', 'minim5', 'mbp'] }),
+    'land-graph retryHosts(configured)': retryHosts({ retryHosts: ['msb1', 'minim5', 'mbp'] }),
     'throughput pregateHosts': pregateHosts(),
     'res-policy preApprovedTestHosts': resolveResPolicy(undefined).preApprovedTestHosts,
     'seat hand pool': preapprovedPool(seatRoot).hosts,
     'ops dashboard hosts': dashboardHosts(),
-    'placement shadow (test)': filterPlacementCandidates({ workKind: 'test', hosts: ['node-b', 'minim5', 'node-c', 'mshq', 'aws2', 'gcp2'].map(green) }).map(c => c.host),
+    'placement shadow (test)': filterPlacementCandidates({ workKind: 'test', hosts: ['msb1', 'minim5', 'minih', 'mshq', 'aws2', 'gcp2'].map(green) }).map(c => c.host),
   };
 }
 const holding = (seatRoot: string, host: string) => Object.entries(callers(seatRoot)).filter(([, hs]) => hs.includes(host)).map(([k]) => k).sort();
 /** Callers whose candidate set holds `host` by default (pickHost only when it would win). */
-const EVERY_MSB1 = (seatRoot: string) => holding(seatRoot, 'node-b');
+const EVERY_MSB1 = (seatRoot: string) => holding(seatRoot, 'msb1');
 
 const unhealthy: SimWorldScenario = {
-  id: 'RF-UNHEALTHY', title: 'the guardian marks node-b unhealthy → every caller stops picking it; healthy again → every caller has it back',
+  id: 'RF-UNHEALTHY', title: 'the guardian marks msb1 unhealthy → every caller stops picking it; healthy again → every caller has it back',
   run: (ctx) => inUniverse(ctx, (u) => {
     const seat = join(u.root, 'seat-state');
     const before = EVERY_MSB1(seat);
-    if (before.length !== Object.keys(callers(seat)).length) return fail('node-b not used by every caller at start', before);
-    u.write('node-b', { meta: { health: 'unhealthy', healthNote: 'load 135/32 · ssh flaps' } });
-    const during = holding(seat, 'node-b');
-    const skip = pickHost('pregate', { probe, leaseFull: new Set() }).skipped.find(s => s.host === 'node-b')?.why;
-    u.write('node-b', { meta: { health: 'healthy' } });
-    const after = holding(seat, 'node-b');
+    if (before.length !== Object.keys(callers(seat)).length) return fail('msb1 not used by every caller at start', before);
+    u.write('msb1', { meta: { health: 'unhealthy', healthNote: 'load 135/32 · ssh flaps' } });
+    const during = holding(seat, 'msb1');
+    const skip = pickHost('pregate', { probe, leaseFull: new Set() }).skipped.find(s => s.host === 'msb1')?.why;
+    u.write('msb1', { meta: { health: 'healthy' } });
+    const after = holding(seat, 'msb1');
     ctx.recorder.event('rf-unhealthy', { during, skip, after: after.length });
     return during.length === 0 && skip === 'unhealthy (load 135/32 · ssh flaps)' && after.length === before.length ? { ok: true } : fail('a caller kept an unhealthy host', { during, skip, after });
   }),
@@ -98,7 +98,7 @@ const maintenance: SimWorldScenario = {
   id: 'RF-MAINTENANCE', title: 'minim5 under maintenance (owner declares it off · RES reserves it in the policy file) → gone from every caller; back after',
   run: (ctx) => inUniverse(ctx, (u) => {
     const seat = join(u.root, 'seat-state');
-    const all = Object.keys(callers(seat)).filter(k => !k.startsWith('kit pickHost')); // pickHost picks the idlest (node-b)
+    const all = Object.keys(callers(seat)).filter(k => !k.startsWith('kit pickHost')); // pickHost picks the idlest (msb1)
     u.write('minim5', { declaredState: 'off' }, 'RES');
     const off = holding(seat, 'minim5');
     u.write('minim5', { declaredState: 'live' }, 'RES');
@@ -126,7 +126,7 @@ const paidNotApproved: SimWorldScenario = {
     ctx.recorder.event('rf-paid', { pre, burstNoFlag, approved, stillLocal, revoked, burst });
     // placement shadow may still *propose* a cloud start (shadow only) — that is the cloud-start proposal path, not routing.
     const routing = (l: string[]) => l.filter(k => k !== 'placement shadow (test)');
-    return routing(pre).length === 0 && burstNoFlag.length === 0 && approved.includes('gcp2') && stillLocal === 'node-b' && routing(revoked).length === 0 && burst.length === 0
+    return routing(pre).length === 0 && burstNoFlag.length === 0 && approved.includes('gcp2') && stillLocal === 'msb1' && routing(revoked).length === 0 && burst.length === 0
       ? { ok: true } : fail('paid VM routed without approval', { pre, burstNoFlag, approved, stillLocal, revoked, burst });
   }),
 };
@@ -155,10 +155,10 @@ const ledgerMissingThenBack: SimWorldScenario = {
     const cold = resourceFacts();
     const coldOk = cold.sources.join() === 'default' && cold.warnings.some(w => w.startsWith('world ledger missing'));
     u.write('studio9', { meta: { roles: ['test', 'gate', 'review', 'hand'], priority: 0, ncpu: 24 } });
-    u.write('node-c', { meta: { roles: ['hand'] } });
+    u.write('minih', { meta: { roles: ['hand'] } });
     const warm = resourceFacts();
     const joined = holding(seat, 'studio9');
-    const minihGate = hostsFor('pregate').includes('node-c');
+    const minihGate = hostsFor('pregate').includes('minih');
     ctx.recorder.event('rf-ledger-recovers', { coldOk, sources: warm.sources, joined, minihGate });
     return coldOk && warm.sources.includes('ledger') && joined.includes('throughput pregateHosts') && joined.includes('res-policy preApprovedTestHosts') && joined.includes('kit pickHost(pregate)') === false && !minihGate
       ? { ok: true } : fail('ledger rows did not take over from defaults', { coldOk, sources: warm.sources, joined, minihGate });
@@ -168,7 +168,7 @@ const ledgerMissingThenBack: SimWorldScenario = {
 const allOut: SimWorldScenario = {
   id: 'RF-ALL-OUT', title: 'every gate host marked unhealthy → pickHost says «no host» with a reason per host (callers wait, nothing lands on HQ or an unapproved VM)',
   run: (ctx) => inUniverse(ctx, (u) => {
-    for (const h of ['minim5', 'mbp', 'node-b', 'node-c']) u.write(h, { meta: { health: 'unhealthy', healthNote: 'drill' } });
+    for (const h of ['minim5', 'mbp', 'msb1', 'minih']) u.write(h, { meta: { health: 'unhealthy', healthNote: 'drill' } });
     const r = pickHost('pregate', { probe, leaseFull: new Set() });
     const lists = { pregate: hostsFor('pregate'), throughput: pregateHosts() };
     ctx.recorder.event('rf-all-out', { host: r.host, why: r.why, lists });

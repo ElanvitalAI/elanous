@@ -1,6 +1,6 @@
 // H5 Phase 3 · Shared PTY adapter factory.
 //
-// codex-pty, claude-pty, gemini-pty all follow the same recipe:
+// codex-pty, claude-pty, local-llm-pty all follow the same recipe:
 //   1. supports() = brand ∈ brands, mode ∈ modes
 //   2. launch()   = bindAgentToVW + wrap into EmbodiedAgentSession
 //                   + optional observer attach (dispose chain wrapped)
@@ -11,7 +11,7 @@
 // same shape regardless of which binary a session is driving.
 //
 // Callers: `createCodexPtyAdapter`, `createClaudePtyAdapter`,
-// `createGeminiPtyAdapter`. Tests live at
+// `createLocalLlmPtyAdapter`. Tests live at
 // `test/agent-pty-adapter-factory.test.ts`.
 
 import type {

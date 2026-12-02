@@ -20,10 +20,10 @@ describe('RELEASE-PREGATE-CUT-HEAD sim-world verification', () => {
     expect(simWorldScenarios.map((s) => s.id)).toEqual(['SUP-RELEASE-PREGATE-CUT-HEAD']);
   });
 
-  test('SUP-RELEASE-PREGATE-CUT-HEAD passes across seeds 1..5 on legacy and graph engines', async () => {
-    const runRoot = mkdtempSync(join(tmpdir(), 'sim-release-pregate-cut-head-'));
-    dirs.push(runRoot);
-    for (const seed of [1, 2, 3, 4, 5]) {
+  for (const seed of [1, 2, 3, 4, 5]) {
+    test(`SUP-RELEASE-PREGATE-CUT-HEAD seed ${seed} passes on legacy and graph engines`, async () => {
+      const runDir = mkdtempSync(join(tmpdir(), `sim-release-pregate-cut-head-s${seed}-`));
+      dirs.push(runDir);
       const out = await runSimWorldPackInProcess({
         world: 'supervisors',
         only: 'SUP-RELEASE-PREGATE-CUT-HEAD',
@@ -32,12 +32,12 @@ describe('RELEASE-PREGATE-CUT-HEAD sim-world verification', () => {
         packRoot: PACK_ROOT,
         expectFile: EXPECT,
         expectBaseFile: null,
-        runDir: join(runRoot, `s${seed}`),
+        runDir,
       });
       expect(out.rows).toHaveLength(2);
       const byEngine = new Map(out.rows.map((r) => [r.engine, `${r.actual}:${r.verdict}`]));
       expect(byEngine.get('legacy'), JSON.stringify(out.rows)).toBe('pass:pass');
       expect(byEngine.get('graph'), JSON.stringify(out.rows)).toBe('pass:pass');
-    }
-  });
+    });
+  }
 });

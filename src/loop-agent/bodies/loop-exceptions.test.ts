@@ -45,7 +45,7 @@ const cases = (root: string) => readCases(root, 'loop-exception');
 
 describe('run-doctor loop lane (LOOP-EXCEPTION-WATCH · reconcile)', () => {
   test('restart casualty (failed 3 min after a rail) → one registry retry → normal again → case resolved · no card', async () => {
-    const w = world({ failing: false, reason: '{"outcome":"fail","why":"set node-b pregateSlots 2→0 failed"}', railAtMin: -3, failedAtMin: 0 });
+    const w = world({ failing: false, reason: '{"outcome":"fail","why":"set msb1 pregateSlots 2→0 failed"}', railAtMin: -3, failedAtMin: 0 });
     const r1 = await tickAgent(w.card, w.body, w.ports, at(6));
     expect(r1.acted).toEqual(['retry-loop:loop:release-traffic@2026-11-27T13:20']);
     expect(w.retries).toEqual(['release-traffic@2026-11-27T13:20']);
@@ -63,7 +63,8 @@ describe('run-doctor loop lane (LOOP-EXCEPTION-WATCH · reconcile)', () => {
     expect(w.retries.length).toBe(2);
     expect(r3.acted).toEqual(['card-loop-owner:loop:release-traffic@2026-11-27T13:20']);
     expect(w.posts.length).toBe(1);
-    expect(w.posts[0]!.to).toBe('OP');
+    expect(w.posts[0]!.to).toBe('TC'); // DECISION-TIERS-COORDINATOR-OWN: an OP-owned loop exception → TC (기술 1차 응답)
+    expect(w.posts[0]!.body).toContain('주인 OP · 결정 라우팅 loop-exception');
     expect(w.posts[0]!.body).toContain('런 run-3 · 실패 노드 tick');
     expect(w.posts[0]!.body).toContain('이유 출력 없음(no-reason)');
     expect(w.posts[0]!.body).toContain('정상화 2번');

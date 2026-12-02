@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadGraphTemplates, parseGraphTemplateYaml } from '../src/self-implement/graph-yaml.js';
 import { loadGraphTemplatesFrom, defaultGraphsDir } from '../src/self-implement/graph-templates.js';
+import { inspectWorkCompositionFile, WORK_WEB_APP_COMPOSITION } from '../src/task-agent/task-hand.js';
 
 describe('graphs/ 디렉토리는 «전부» 파싱돼야 한다', () => {
   test('⛔ 파싱 오류가 하나라도 있으면 로더가 YAML 을 통째로 버린다', () => {
@@ -32,7 +33,7 @@ describe('graphs/ 디렉토리는 «전부» 파싱돼야 한다', () => {
     expect(loadGraphTemplates(defaultGraphsDir()).scannedFiles).toBeGreaterThan(0);
   });
 
-  test('WORK-COMPOSE-WEBAPP 선언은 작업 그래프 로더가 읽는다', () => {
+  test('WORK-COMPOSE-WEBAPP 선언은 작업 그래프 로더가 읽고 web-app@1 단위는 graph-run 으로 해석된다', () => {
     const file = join(import.meta.dir, '../graphs/work/web-app.yaml');
     const parsed = parseGraphTemplateYaml(readFileSync(file, 'utf8'), 'graphs/work/web-app.yaml');
     expect(parsed.errors).toEqual([]);
@@ -41,6 +42,12 @@ describe('graphs/ 디렉토리는 «전부» 파싱돼야 한다', () => {
       kind: 'subgraph',
       call: 'web-app@1',
       contract: { inputs: ['ask', 'context', 'prior'], tools: 'harness-say', outputs: ['result', 'evidence'] },
+    });
+    expect(inspectWorkCompositionFile(WORK_WEB_APP_COMPOSITION)).toMatchObject({
+      composition: { file: WORK_WEB_APP_COMPOSITION, version: 1 },
+      launcher: 'graph-run',
+      unitsResolved: true,
+      missingUnits: [],
     });
   });
 });

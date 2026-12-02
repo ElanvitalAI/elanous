@@ -66,25 +66,25 @@ const HQ: HostDoctorExpected = { installVersion: '0.2.25', imagePin: 'ghcr.io/el
 
 const intent = validateMachineLedger({
   title: 'Fleet', policy: ['intent'], devices: [], rules: [], changes: [],
-  machines: [{ id: 'node-c', name: 'node-c', specs: 'M4', locationStatus: 'active', role: 'worker', duties: 'tasks',
-    fleet: { sshName: 'node-c', role: 'worker', platform: 'linux', podPool: 'pool-node-c:8', cap: 8 } }],
+  machines: [{ id: 'minih', name: 'minih', specs: 'M4', locationStatus: 'active', role: 'worker', duties: 'tasks',
+    fleet: { sshName: 'minih', role: 'worker', platform: 'linux', podPool: 'pool-minih:8', cap: 8 } }],
 });
 const liveMachine = (attrs: Record<string, unknown> = { role: 'worker' }): ResourceView => ({
-  id: 'machine:node-c', kind: 'machine', machine: 'node-c', name: 'node-c', owner: 'node-c', attrs,
+  id: 'machine:minih', kind: 'machine', machine: 'minih', name: 'minih', owner: 'minih', attrs,
   observedAt: 1, ttlMs: 600_000, ageMs: 1, expired: false,
 });
-const parentHosts = [{ host: 'node-c', podPool: 'pool-node-c:8', approvalCapacity: 8 }];
+const parentHosts = [{ host: 'minih', podPool: 'pool-minih:8', approvalCapacity: 8 }];
 
 describe('fleet membership: live registry is source, YAML is intent', async () => {
-  test('repository node-c intent exposes operating parent-host 8/8 as drift', async () => {
+  test('repository minih intent exposes operating parent-host 8/8 as drift', async () => {
     const ledger = loadMachineLedger(join(import.meta.dir, '../..'));
-    const parentHosts = [{ host: 'node-c', podPool: 'k3d-elanous-pool:8', approvalCapacity: 8 }];
-    const checks = checkHostMembership('node-c', 'darwin', { intent: ledger, machines: null, parentHosts });
+    const parentHosts = [{ host: 'minih', podPool: 'k3d-elanous-pool:8', approvalCapacity: 8 }];
+    const checks = checkHostMembership('minih', 'darwin', { intent: ledger, machines: null, parentHosts });
     expect(checks.map(({ id, status }) => [id, status])).toEqual([
       ['registry.member', 'unmeasured'], ['parentHost.member', 'fail'],
     ]);
-    expect(checks[1]?.expected).toContain('pool-node-c@node-c:6');
-    const report = await runHostDoctor({ host: 'node-c', remote: remoteFrom({ ...HEALTHY, 'uname -s': 'Darwin' }),
+    expect(checks[1]?.expected).toContain('pool-minih@minih:6');
+    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom({ ...HEALTHY, 'uname -s': 'Darwin' }),
       expected: HQ, membership: { intent: ledger, machines: null, parentHosts } });
     expect(formatHostDoctorLines(report)).toContainEqual(expect.stringContaining('✗ parentHost.member'));
   });
@@ -92,14 +92,14 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
   test('cap zero means intentionally disabled and rejects a configured parent entry', async () => {
     const disabled = validateMachineLedger({ ...intent,
       machines: intent.machines.map((machine) => ({ ...machine, fleet: { ...machine.fleet!, cap: 0 } })) });
-    expect(checkHostMembership('node-c', 'linux', { intent: disabled, machines: [], parentHosts: [] })[1]?.status).toBe('pass');
-    expect(checkHostMembership('node-c', 'linux', { intent: disabled, machines: [], parentHosts })[1]?.status).toBe('fail');
+    expect(checkHostMembership('minih', 'linux', { intent: disabled, machines: [], parentHosts: [] })[1]?.status).toBe('pass');
+    expect(checkHostMembership('minih', 'linux', { intent: disabled, machines: [], parentHosts })[1]?.status).toBe('fail');
   });
   test('live machine, matching role and configured parent pass and appear in doctor output', async () => {
     const membership = { intent, machines: [liveMachine()], parentHosts };
-    const checks = checkHostMembership('node-c', 'linux', membership);
+    const checks = checkHostMembership('minih', 'linux', membership);
     expect(checks.map(({ id, status }) => [id, status])).toEqual([['registry.member', 'pass'], ['parentHost.member', 'pass']]);
-    const report = await runHostDoctor({ host: 'node-c', remote: remoteFrom(HEALTHY), expected: HQ, membership });
+    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, membership });
     expect(report.ok).toBe(true);
     expect(formatHostDoctorLines(report)).toContainEqual(expect.stringContaining('✓ registry.member'));
     expect(report.checks).toHaveLength(12);
@@ -107,30 +107,30 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
 
   test('missing, expired and role-mismatched machine are fail, not an empty successful registry', async () => {
     for (const machines of [[], [{ ...liveMachine(), expired: true }], [liveMachine({ role: 'hq' })]]) {
-      const [registry] = checkHostMembership('node-c', 'linux', { intent, machines, parentHosts });
+      const [registry] = checkHostMembership('minih', 'linux', { intent, machines, parentHosts });
       expect(registry?.status).toBe('fail');
     }
-    expect(checkHostMembership('node-c', 'linux', { intent, machines: [liveMachine()], parentHosts: [] })[1]?.status).toBe('fail');
-    expect(checkHostMembership('node-c', 'linux', { intent, machines: [liveMachine()], parentHosts: [{ ...parentHosts[0]!, podPool: 'wrong' }] })[1]?.status).toBe('fail');
+    expect(checkHostMembership('minih', 'linux', { intent, machines: [liveMachine()], parentHosts: [] })[1]?.status).toBe('fail');
+    expect(checkHostMembership('minih', 'linux', { intent, machines: [liveMachine()], parentHosts: [{ ...parentHosts[0]!, podPool: 'wrong' }] })[1]?.status).toBe('fail');
   });
 
   test('Nexus machine identity uses machine field even when display name differs', async () => {
     const renamed = { ...liveMachine(), name: 'display-label' };
-    expect(checkHostMembership('node-c', 'linux', { intent, machines: [renamed], parentHosts })[0]?.status).toBe('pass');
+    expect(checkHostMembership('minih', 'linux', { intent, machines: [renamed], parentHosts })[0]?.status).toBe('pass');
   });
 
   test('unreachable registry and absent role are unmeasured; parent mismatch remains fail', async () => {
-    const checks = checkHostMembership('node-c', 'linux', { intent, machines: null, parentHosts: [] });
+    const checks = checkHostMembership('minih', 'linux', { intent, machines: null, parentHosts: [] });
     expect(checks.map(({ status }) => status)).toEqual(['unmeasured', 'fail']);
-    expect(checkHostMembership('node-c', 'linux', { intent, machines: [liveMachine({})], parentHosts })[0]?.status).toBe('unmeasured');
-    expect(checkHostMembership('node-c', null, { intent, machines: [liveMachine()], parentHosts })[0]?.status).toBe('unmeasured');
-    expect(checkHostMembership('node-c', 'linux', { intent: null, machines: [], parentHosts })[0]?.status).toBe('unmeasured');
-    const errors = checkHostMembership('node-c', 'linux', {
+    expect(checkHostMembership('minih', 'linux', { intent, machines: [liveMachine({})], parentHosts })[0]?.status).toBe('unmeasured');
+    expect(checkHostMembership('minih', null, { intent, machines: [liveMachine()], parentHosts })[0]?.status).toBe('unmeasured');
+    expect(checkHostMembership('minih', 'linux', { intent: null, machines: [], parentHosts })[0]?.status).toBe('unmeasured');
+    const errors = checkHostMembership('minih', 'linux', {
       intent, machines: null, machinesError: 'control HTTP 500', parentHosts: null, parentHostsError: 'config unreadable',
     });
     expect(errors[0]?.observed).toContain('control HTTP 500');
     expect(errors[1]?.observed).toContain('config unreadable');
-    const noCheckout = checkHostMembership('node-c', 'linux', {
+    const noCheckout = checkHostMembership('minih', 'linux', {
       intent: null, intentError: 'ENOENT', machines: [], parentHosts,
     });
     expect(noCheckout[0]?.observed).toContain('repository checkout required');
@@ -138,7 +138,7 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
     const events: string[] = [];
     const log = spyOn(debug, 'log').mockImplementation((category, event) => { if (category === 'fleet.doctor') events.push(event); });
     try {
-      const report = await runHostDoctor({ host: 'node-c', remote: remoteFrom(HEALTHY), expected: HQ,
+      const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ,
         membership: { intent, machines: [liveMachine({})], parentHosts } });
       expect(formatHostDoctorLines(report)).toContain('⚠ registry.member unmeasured: machine attrs.role unavailable');
       expect(events).toContain('membership-unmeasured');
@@ -153,7 +153,7 @@ describe('host doctor platform detection', async () => {
   });
 
   test('linux — /proc/version without microsoft', async () => {
-    expect(await detectHostDoctorPlatform(remoteFrom(PLATFORM_PROBES), 'node-c')).toBe('linux');
+    expect(await detectHostDoctorPlatform(remoteFrom(PLATFORM_PROBES), 'minih')).toBe('linux');
   });
 
   test('wsl — /proc/version contains microsoft', async () => {
@@ -161,7 +161,7 @@ describe('host doctor platform detection', async () => {
       ...PLATFORM_PROBES,
       'cat /proc/version 2>/dev/null || true': 'Linux version 5.15.153.1-microsoft-standard-WSL2',
     });
-    expect(await detectHostDoctorPlatform(remote, 'host-e-wsl')).toBe('wsl');
+    expect(await detectHostDoctorPlatform(remote, 'elanainuc-wsl')).toBe('wsl');
   });
 
   test('arch from uname -m', async () => {
@@ -171,7 +171,7 @@ describe('host doctor platform detection', async () => {
 
 describe('host doctor bundles', async () => {
   test('all three bundles pass with injected healthy remote and HQ expectations', async () => {
-    const report = await runHostDoctor({ host: 'node-c', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
+    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
     expect(report.platform).toBe('linux');
     expect(report.checks.map((check) => check.id).sort()).toEqual([
       'docker.engine', 'image.arch', 'image.pin', 'install.version', 'k3d.cluster', 'node.present',
@@ -184,7 +184,7 @@ describe('host doctor bundles', async () => {
   test('failing probes produce fail lines and ok=false', async () => {
     const map: Record<string, string> = { ...HEALTHY, 'command -v node || echo none': 'none' };
     delete map["docker info --format '{{.ServerVersion}}' 2>/dev/null"];
-    const report = await runHostDoctor({ host: 'node-c', remote: remoteFrom(map), expected: HQ });
+    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(map), expected: HQ });
     const byId = new Map(report.checks.map((check) => [check.id, check]));
     expect(byId.get('docker.engine')?.status).toBe('fail');
     expect(byId.get('node.present')?.status).toBe('fail');
@@ -195,7 +195,7 @@ describe('host doctor bundles', async () => {
   });
 
   test('install.version and image.pin are unmeasured when HQ expectations are not supplied', async () => {
-    const report = await runHostDoctor({ host: 'node-c', remote: remoteFrom(HEALTHY) });
+    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY) });
     const byId = new Map(report.checks.map((check) => [check.id, check]));
     expect(byId.get('install.version')?.status).toBe('unmeasured');
     expect(byId.get('image.pin')?.status).toBe('unmeasured');
@@ -206,7 +206,7 @@ describe('host doctor bundles', async () => {
 describe('WSL keepalive logon registration probe', async () => {
   test('detects a registered enabled per-user logon task by exact known task name', () => {
     expect(parseWslKeepaliveObservation('task|ElangramWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elangram-wsl --exec /usr/bin/sleep infinity').status).toBe('pass');
-    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Running|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|C:\\Windows\\System32\\wsl.exe|-d host-e-wsl --exec /usr/bin/sleep infinity').status).toBe('pass');
+    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Running|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|C:\\Windows\\System32\\wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity').status).toBe('pass');
     expect(parseWslKeepaliveObservation('task|ElangramWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|P1D|PT0S|1|wsl.exe|-d elangram-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
     expect(parseWslKeepaliveObservation('task|ElangramWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|<unknown>|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elangram-wsl --exec /usr/bin/sleep infinity').status).toBe('unmeasured');
   });
@@ -224,27 +224,27 @@ describe('WSL keepalive logon registration probe', async () => {
   test('missing, disabled, or non-logon task fails and keeps the manual action visible', async () => {
     expect(parseWslKeepaliveObservation('missing').status).toBe('fail');
     expect(parseWslKeepaliveObservation('task|ElangramWslKeepalive|Disabled|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elangram-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
-    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskBootTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d host-e-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
+    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskBootTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
     expect(parseWslKeepaliveObservation('task|ElangramWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|True|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elangram-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
-    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|True|False|PT0S|PT0S|1|wsl.exe|-d host-e-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
+    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|True|False|PT0S|PT0S|1|wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
     expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elangram-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
-    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|2|wsl.exe|-d host-e-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
+    expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|2|wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
     const map: Record<string, string> = { ...HEALTHY, 'uname -s': 'Linux', 'cat /proc/version 2>/dev/null || true': 'Linux version 6.1.0-microsoft-standard-WSL2' };
     map[probeOf('wsl.keepalive-logon-task')] = 'missing';
-    const report = await runHostDoctor({ host: 'host-e-wsl', remote: remoteFrom(map), expected: HQ });
+    const report = await runHostDoctor({ host: 'elanainuc-wsl', remote: remoteFrom(map), expected: HQ });
     const check = report.checks.find((entry) => entry.id === 'wsl.keepalive-logon-task');
     expect(report.platform).toBe('wsl');
     expect(check?.status).toBe('fail');
     expect(formatHostDoctorLines(report).find((entry) => entry.includes('wsl.keepalive-logon-task'))).toContain('수동 조치:');
-    map[probeOf('wsl.keepalive-logon-task')] = 'task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|True|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d host-e-wsl --exec /usr/bin/sleep infinity';
-    const idleLimited = await runHostDoctor({ host: 'host-e-wsl', remote: remoteFrom(map), expected: HQ });
+    map[probeOf('wsl.keepalive-logon-task')] = 'task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|True|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity';
+    const idleLimited = await runHostDoctor({ host: 'elanainuc-wsl', remote: remoteFrom(map), expected: HQ });
     const idleCheck = idleLimited.checks.find((entry) => entry.id === 'wsl.keepalive-logon-task');
     expect(idleCheck?.status).toBe('fail');
     expect(idleCheck?.observed).toContain('idleDuration=00:10:00');
     expect(formatHostDoctorLines(idleLimited).find((entry) => entry.includes('wsl.keepalive-logon-task'))).toContain('작업과 로그온 트리거');
     const warning = formatHostDoctorLines(idleLimited).find((entry) => entry.includes('wsl.keepalive-logon-task')) ?? '';
     expect(warning).toContain('ElanainucWslKeepalive');
-    expect(warning).toContain('wsl.exe -d host-e-wsl --exec /usr/bin/sleep infinity');
+    expect(warning).toContain('wsl.exe -d elanainuc-wsl --exec /usr/bin/sleep infinity');
     expect(warning).toContain('InteractiveToken 로그온 트리거');
     expect(probeOf('wsl.keepalive-logon-task')).not.toContain('wsl.exe --shutdown');
     expect(probeOf('wsl.keepalive-logon-task')).not.toContain('DockerDesktop.exe');
@@ -257,7 +257,7 @@ describe('WSL keepalive logon registration probe', async () => {
       if (probe === probeOf('wsl.keepalive-logon-task')) wslProbeCalls += 1;
       return remoteFrom(HEALTHY)(host, probe);
     };
-    const report = await runHostDoctor({ host: 'node-c', remote });
+    const report = await runHostDoctor({ host: 'minih', remote });
     expect(report.platform).toBe('linux');
     expect(report.checks.some((entry) => entry.id === 'wsl.keepalive-logon-task')).toBe(false);
     expect(report.checks.map((entry) => entry.id)).toEqual(HOST_DOCTOR_CHECKS.filter((spec) => spec.roles.includes('worker') && spec.id !== 'wsl.keepalive-logon-task').map((spec) => spec.id));
@@ -279,8 +279,8 @@ describe('host doctor remote failure', async () => {
 
 describe('host doctor setup-status shape', async () => {
   test('--json report carries setup-status {id, ok, missing[], fixHref} plus extension fields', async () => {
-    const report = await runHostDoctor({ host: 'node-c', role: 'hq', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
-    expect(report.id).toBe('node-c');
+    const report = await runHostDoctor({ host: 'minih', role: 'hq', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
+    expect(report.id).toBe('minih');
     expect(report.missing).toEqual([]);
     expect(report.fixHref).toBeNull();
     expect('schema' in report).toBe(false);
@@ -307,9 +307,9 @@ describe('host doctor setup-status shape', async () => {
       hostDoctorExpected: HQ,
       hostDoctorMembership: async () => ({ intent, machines: [liveMachine()], parentHosts }),
     });
-    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'node-c', '--json']);
+    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'minih', '--json']);
     const parsed = JSON.parse(outputs.join('\n')) as HostDoctorReport;
-    expect(parsed.id).toBe('node-c');
+    expect(parsed.id).toBe('minih');
     expect(parsed.missing).toEqual([]);
     expect(parsed.fixHref).toBeNull();
     expect(parsed.ok).toBe(true);
@@ -324,7 +324,7 @@ describe('host doctor setup-status shape', async () => {
       hostDoctorRemote: remoteFrom(HEALTHY), hostDoctorExpected: HQ,
       hostDoctorMembership: async () => ({ intent, machines: [liveMachine()], parentHosts }),
     });
-    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'node-c', '--json']);
+    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'minih', '--json']);
     const report = JSON.parse(outputs.join('\n')) as HostDoctorReport;
     expect(report.checks.at(-2)?.id).toBe('registry.member');
     expect(report.checks.at(-1)?.id).toBe('parentHost.member');
@@ -340,12 +340,12 @@ describe('host doctor setup-status shape', async () => {
       userConfig: { taskAgent: { parentHost: parentHosts } } as UserConfig,
       hostDoctorMachineResources: async () => [],
     });
-    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'node-c', '--json']);
+    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'minih', '--json']);
     const report = JSON.parse(outputs.join('\n')) as HostDoctorReport;
     expect(report.checks.map((check) => check.id)).toContain('registry.member');
     expect(report.checks.map((check) => check.id)).toContain('parentHost.member');
     expect(report.checks.find((check) => check.id === 'parentHost.member')?.status).toBe('fail');
-    expect(report.checks.find((check) => check.id === 'parentHost.member')?.expected).toContain('pool-node-c@node-c:6');
+    expect(report.checks.find((check) => check.id === 'parentHost.member')?.expected).toContain('pool-minih@minih:6');
   });
 
   test('doctor host reports missing checkout and parent config read errors as unmeasured causes', async () => {
@@ -360,7 +360,7 @@ describe('host doctor setup-status shape', async () => {
         getUserConfig: () => { throw new Error('config unreadable'); },
         hostDoctorMachineResources: async () => { throw new Error('control HTTP 500'); },
       });
-      await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'node-c', '--json']);
+      await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'minih', '--json']);
       const report = JSON.parse(outputs.join('\n')) as HostDoctorReport;
       expect(report.checks.find((check) => check.id === 'registry.member')?.observed).toContain('repository checkout required');
       expect(report.checks.find((check) => check.id === 'parentHost.member')?.observed).toContain('repository checkout required');
@@ -373,7 +373,7 @@ describe('host doctor setup-status shape', async () => {
         getUserConfig: () => { throw new Error('config unreadable'); },
         hostDoctorMachineResources: async () => { throw new Error('control HTTP 500'); },
       });
-      await configuredProgram.parseAsync(['node', 'elanous', 'doctor', 'host', 'node-c', '--json']);
+      await configuredProgram.parseAsync(['node', 'elanous', 'doctor', 'host', 'minih', '--json']);
       const configuredReport = JSON.parse(configuredOutputs.join('\n')) as HostDoctorReport;
       expect(configuredReport.checks.find((check) => check.id === 'parentHost.member')?.observed).toContain('config unreadable');
       expect(configuredReport.checks.find((check) => check.id === 'registry.member')?.observed).toContain('control HTTP 500');
@@ -390,14 +390,14 @@ describe('host doctor setup-status shape', async () => {
       userConfig: { taskAgent: { parentHost: null } } as unknown as UserConfig,
       hostDoctorMachineResources: async () => [],
     });
-    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'node-c', '--json']);
+    await program.parseAsync(['node', 'elanous', 'doctor', 'host', 'minih', '--json']);
     const report = JSON.parse(outputs.join('\n')) as HostDoctorReport;
     expect(report.checks.find((check) => check.id === 'parentHost.member')?.status).toBe('unmeasured');
     expect(report.checks.find((check) => check.id === 'parentHost.member')?.observed).toContain('taskAgent.parentHost is null');
   });
 });
 
-// 10-11 실물(mbp·node-c·host-e-wsl) 수확 때 드러난 거짓 ✗ 넷 — 주입 시험만으로는 안 보였다.
+// 10-11 실물(mbp·minih·elanainuc-wsl) 수확 때 드러난 거짓 ✗ 넷 — 주입 시험만으로는 안 보였다.
 describe('host doctor honest readings (10-11 harvest real-run fixes)', () => {
   const check = (id: string, stdout: string) => {
     const spec = HOST_DOCTOR_CHECKS.find((entry) => entry.id === id)!;

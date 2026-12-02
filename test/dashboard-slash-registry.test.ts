@@ -1922,7 +1922,7 @@ describe('slash wire-up · /compact', () => {
 });
 
 describe('buildDashboardSlashRegistry — output census', () => {
-  // 재현 — 열차 #30519 shard-3(host-e-wsl · 10-23): 이 census 가 `/pause` 도 dispatch 해 모듈 싱글톤
+  // 재현 — 열차 #30519 shard-3(elanainuc-wsl · 10-23): 이 census 가 `/pause` 도 dispatch 해 모듈 싱글톤
   // pauseRequested 를 true 로 남겼다. 같은 bun 프로세스에서 뒤에 도는 test/session-chat.test.ts
   // «applies terminal-capable turn wiring…» 가 «[paused] checkpoint saved…» 를 받아 실패했다(파일 순서가
   // registry → session-chat 일 때만 — baseline 은 반대 순서라 통과). mac 에선 census 가 5s 기본 시한에 걸려

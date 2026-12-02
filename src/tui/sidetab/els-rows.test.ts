@@ -17,21 +17,21 @@ const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-const pane = (extra: Record<string, unknown>) => ({ address: 'node-b:w1/t1/p1', workspace: 'OP', tab: 't1', pane: 'p1', title: 'shell', state: 'idle', host: 'node-b', reach: 'local', ...extra });
-const list = (panes: object[], hosts: object[] = [{ name: 'node-b', reach: 'local' }]) => JSON.stringify({ hosts, panes });
+const pane = (extra: Record<string, unknown>) => ({ address: 'msb1:w1/t1/p1', workspace: 'OP', tab: 't1', pane: 'p1', title: 'shell', state: 'idle', host: 'msb1', reach: 'local', ...extra });
+const list = (panes: object[], hosts: object[] = [{ name: 'msb1', reach: 'local' }]) => JSON.stringify({ hosts, panes });
 
 test('local panes become rows with the status word; an exited pane keeps the process badge', () => {
-  const rows = elsRowsFromList(list([pane({ state: 'working', title: 'eln · fix' }), pane({ address: 'node-b:w1/t1/p2', pane: 'p2', state: 'exited' }),
-    pane({ address: 'node-b:w1/t1/p3', pane: 'p3', state: 'blocked' })]), 'node-b');
+  const rows = elsRowsFromList(list([pane({ state: 'working', title: 'eln · fix' }), pane({ address: 'msb1:w1/t1/p2', pane: 'p2', state: 'exited' }),
+    pane({ address: 'msb1:w1/t1/p3', pane: 'p3', state: 'blocked' })]), 'msb1');
   // The pane rows sit under their workspace and tab header rows (the tree is pinned by els-tree-render.test.ts).
   expect(rows.filter((row) => row.id.startsWith('els:')).map((row) => [row.id, row.label.trim(), row.badge, row.agentState])).toEqual([
-    ['els:node-b:w1/t1/p1', 'eln · fix', 'busy', 'working'],
-    ['els:node-b:w1/t1/p2', 'shell', 'exited', undefined],
-    ['els:node-b:w1/t1/p3', 'shell', 'idle', 'blocked'],
+    ['els:msb1:w1/t1/p1', 'eln · fix', 'busy', 'working'],
+    ['els:msb1:w1/t1/p2', 'shell', 'exited', undefined],
+    ['els:msb1:w1/t1/p3', 'shell', 'idle', 'blocked'],
   ]);
   expect(rows.slice(0, 2).map((row) => [row.id, row.label, row.badge, row.agentState])).toEqual([
-    ['els-ws:node-b:w1', 'OP', 'idle', 'blocked'],
-    ['els-tab:node-b:w1/t1', '  t1', 'idle', 'blocked'],
+    ['els-ws:msb1:w1', 'OP', 'idle', 'blocked'],
+    ['els-tab:msb1:w1/t1', '  t1', 'idle', 'blocked'],
   ]);
   expect(rows.every((row) => row.kind === 'els' && row.remoteHost === undefined)).toBe(true);
 });
@@ -39,7 +39,7 @@ test('local panes become rows with the status word; an exited pane keeps the pro
 test('a remote pane is marked ⇄host; a remote host that does not answer is one ✕ row; this host being down is no row', () => {
   const rows = elsRowsFromList(list(
     [pane({ address: 'minim5:w9/t9/p9', host: 'minim5', reach: 'up', title: '↳ ⎇ harness · review ●', state: 'working' })],
-    [{ name: 'node-b', reach: 'down', reason: 'no els server' }, { name: 'minim5', reach: 'up' }, { name: 'aws1', reach: 'down', reason: 'timeout' }]), 'node-b');
+    [{ name: 'msb1', reach: 'down', reason: 'no els server' }, { name: 'minim5', reach: 'up' }, { name: 'aws1', reach: 'down', reason: 'timeout' }]), 'msb1');
   expect(rows.map((row) => [row.label, row.badge, row.remoteHost])).toEqual([
     ['⇄minim5', 'busy', 'minim5'],
     ['  OP', 'busy', 'minim5'],
@@ -50,26 +50,26 @@ test('a remote pane is marked ⇄host; a remote host that does not answer is one
 });
 
 test('malformed or hostile answers give no rows, never a throw', () => {
-  expect(elsRowsFromList('not json', 'node-b')).toEqual([]);
-  expect(elsRowsFromList('{"panes":"x","hosts":7}', 'node-b')).toEqual([]);
+  expect(elsRowsFromList('not json', 'msb1')).toEqual([]);
+  expect(elsRowsFromList('{"panes":"x","hosts":7}', 'msb1')).toEqual([]);
   // Valid JSON that is not an object at the top level (direct call: the no-throw contract is this function's own).
-  for (const body of ['null', '7', '"text"', 'true', '[]', '[null]']) expect(elsRowsFromList(body, 'node-b')).toEqual([]);
-  expect(elsRowsFromList(list([{ title: 'no address' }, null as never]), 'node-b')).toEqual([]);
+  for (const body of ['null', '7', '"text"', 'true', '[]', '[null]']) expect(elsRowsFromList(body, 'msb1')).toEqual([]);
+  expect(elsRowsFromList(list([{ title: 'no address' }, null as never]), 'msb1')).toEqual([]);
 });
 
 test('a down host status never contains an untrusted remote reason', () => {
   const rows = elsRowsFromList(list([], [
-    { name: 'node-b', reach: 'local' },
+    { name: 'msb1', reach: 'local' },
     { name: 'minim5', reach: 'down', reason: '/Users/owner/.cache/secret API_KEY=private\u001b[31m' + 'x'.repeat(1000) },
-  ]), 'node-b');
+  ]), 'msb1');
   expect(rows).toMatchObject([{ id: 'els-host:minim5', status: 'unavailable' }]);
 });
 
 test('a registered, reachable remote host remains visible before it has any panes', () => {
   const rows = elsRowsFromList(list([], [
-    { name: 'node-b', reach: 'local' },
+    { name: 'msb1', reach: 'local' },
     { name: 'minim5', reach: 'up' },
-  ]), 'node-b');
+  ]), 'msb1');
   expect(rows).toMatchObject([{ id: 'els-host:minim5', label: '⇄minim5 · 비어 있음', remoteHost: 'minim5', badge: 'idle' }]);
   expect(formatSidetabSectionFrame(rows, 0, 30, 20).lines.join('\n')).toContain('⇄minim5');
 });
@@ -78,7 +78,7 @@ test('the Els section exists only while the server lists panes, after the stored
   const only = [{ id: 's', label: 'a', kind: 'tui', badge: 'idle' as const, sessionId: 'x' }];
   expect(groupSidetabSections(only).map((section) => section.id)).toEqual(['sessions']);
   expect(formatSidetabSectionFrame(only, 0, 30, 20).lines.join('\n')).not.toContain('Els');
-  const withEls = [...only, ...elsRowsFromList(list([pane({})]), 'node-b')];
+  const withEls = [...only, ...elsRowsFromList(list([pane({})]), 'msb1')];
   expect(groupSidetabSections(withEls).map((section) => section.id)).toEqual(['sessions', 'els']);
   const frame = formatSidetabSectionFrame(withEls, 1, 30, 20).lines.join('\n');
   expect(frame).toContain('Els · 3');                              // workspace + tab + pane: one row per tree node
@@ -93,8 +93,8 @@ test('real els server: the panel reads its panes, sees a state change, and closi
   if ('exitCode' in started) throw new Error(started.message);
   cleanups.push(() => started.close());
   const askLocal = (request: Parameters<typeof requestEls>[1]) => requestEls(elsSocketPath(root), request);
-  const deps = (hostFetch?: () => Promise<{ status: number; body: unknown }>) => ({ localHost: 'node-b',
-    list: () => createFederation({ localHost: 'node-b', askLocal, registry: { hosts: hostFetch ? [{ name: 'minim5', baseUrl: 'http://100.64.0.2:8790' }] : [], rejected: [] },
+  const deps = (hostFetch?: () => Promise<{ status: number; body: unknown }>) => ({ localHost: 'msb1',
+    list: () => createFederation({ localHost: 'msb1', askLocal, registry: { hosts: hostFetch ? [{ name: 'minim5', baseUrl: 'http://100.64.0.2:8790' }] : [], rejected: [] },
       fetchJson: hostFetch ?? (() => Promise.reject(new Error('no remote'))) }).list() });
   expect(await fetchElsSidetabRows(deps())).toEqual([]);
   expect((await askLocal({ op: 'new', ws: 'OP', cwd: '/work', command: ['eln'], title: 'worker' })).exitCode).toBe(0);
@@ -128,9 +128,9 @@ test('registered hosts.json remote: an empty host is visible, then its live pane
     const answer = await routeElsHttp(remote.core, 'minim5', 'GET', path);
     return { status: answer.status, body: JSON.parse(answer.body) as unknown };
   };
-  const federation = createFederation({ localHost: 'node-b', registry: loadHostRegistry(registryPath),
+  const federation = createFederation({ localHost: 'msb1', registry: loadHostRegistry(registryPath),
     askLocal: (request) => requestEls(elsSocketPath(localRoot), request), fetchJson });
-  const deps = { localHost: 'node-b', list: () => federation.list() };
+  const deps = { localHost: 'msb1', list: () => federation.list() };
   expect(await fetchElsSidetabRows(deps)).toMatchObject([{ id: 'els-host:minim5', label: '⇄minim5 · 비어 있음', badge: 'idle' }]);
   const created = await requestEls(elsSocketPath(remoteRoot), { op: 'new', ws: 'HQ', cwd: '/work', command: ['eln'], title: 'remote worker' });
   expect(created.exitCode).toBe(0);
@@ -142,13 +142,13 @@ test('registered hosts.json remote: an empty host is visible, then its live pane
 test('no els server: the panel gets no rows and nothing is started', async () => {
   const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-side-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const rows = await fetchElsSidetabRows({ localHost: 'node-b', list: () => createFederation({ localHost: 'node-b', registry: { hosts: [], rejected: [] },
+  const rows = await fetchElsSidetabRows({ localHost: 'msb1', list: () => createFederation({ localHost: 'msb1', registry: { hosts: [], rejected: [] },
     askLocal: (request) => requestEls(elsSocketPath(root), request), fetchJson: () => Promise.reject(new Error('x')) }).list() });
   expect(rows).toEqual([]);
   expect((await requestEls(elsSocketPath(root), { op: 'ping' })).exitCode).toBe(1);
 });
 
 test('rows keep the order the els server listed: the eln side tab and els draw the same order from the same answer', () => {
-  const rows = elsRowsFromList(list([pane({ address: 'node-b:w2/t2/p2', pane: 'p2', title: 'second-ws' }), pane({ address: 'node-b:w1/t1/p1', title: 'first-ws' })]), 'node-b');
+  const rows = elsRowsFromList(list([pane({ address: 'msb1:w2/t2/p2', pane: 'p2', title: 'second-ws' }), pane({ address: 'msb1:w1/t1/p1', title: 'first-ws' })]), 'msb1');
   expect(rows.filter((row) => row.id.startsWith('els:')).map((row) => row.label.trim())).toEqual(['second-ws', 'first-ws']);
 });

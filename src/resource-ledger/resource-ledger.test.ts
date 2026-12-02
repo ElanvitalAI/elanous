@@ -9,7 +9,7 @@ import { Command } from 'commander';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-const lease = (overrides: Partial<ResourceLease> = {}): ResourceLease => ({ id: 'fp_run001', fp: 'fp_run001', host: 'node-b', lane: 'ta',
+const lease = (overrides: Partial<ResourceLease> = {}): ResourceLease => ({ id: 'fp_run001', fp: 'fp_run001', host: 'msb1', lane: 'ta',
   resources: { cpu: 2, memoryBytes: 1024 }, mission: { cell: 'TA-1' }, ttlMs: 1000,
   heartbeatAt: '2026-11-01T00:00:00.000Z', startedAt: '2026-11-01T00:00:00.000Z', ...overrides });
 
@@ -38,7 +38,7 @@ test('Guardian host leases persist policy, enforce admission, expire, and releas
   expect(guardianHostLeaseRecords(readResourceLedger(path)).find(row => row.leaseId === gcpLease.leaseId)?.state).toBe('active');
   expect(requestGuardianHostLease({ requestId: 'other-run', runId: 'run-2', requestedBy: 'coordinator', consumer: 'remote-test',
     purpose: 'test', host: 'gcp1', priority: 'P1', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path))
-    .toMatchObject({ state: 'denied', reason: 'exclusive-lease-conflict', alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] });
+    .toMatchObject({ state: 'denied', reason: 'exclusive-lease-conflict', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
   expect(guardianHostLeaseRecords(readResourceLedger(path)).some(row => row.request.requestId === 'other-run')).toBe(true);
   const conflict = requestGuardianHostLease({ requestId: 'tsc-run-1', runId: 'run-spoof', requestedBy: 'guardian', consumer: 'TSC-DIET',
     purpose: 'typecheck', host: 'gcp1', priority: 'P0', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);
@@ -48,10 +48,10 @@ test('Guardian host leases persist policy, enforce admission, expire, and releas
   expect(admitGuardianHostLease({ leaseId: gcpLease.leaseId, host: 'aws1', runId: 'run-1', consumer: 'TSC-DIET' }, now, path)).toBe(false);
   expect(guardianHostLeaseRecords(readResourceLedger(path)).find(row => row.request.requestId === 'tsc-run-1')?.state).toBe('active');
   expect(readResourceLedger(path).filter(event => event.event === 'guardian-host-lease-admission-denied').at(-1))
-    .toMatchObject({ host: 'aws1', runId: 'run-1', consumer: 'TSC-DIET', reason: 'lease-owner-mismatch', alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] });
+    .toMatchObject({ host: 'aws1', runId: 'run-1', consumer: 'TSC-DIET', reason: 'lease-owner-mismatch', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
   expect(admitGuardianHostLease({ leaseId: 'guardian:missing', host: 'gcp1', runId: 'missing-run', consumer: 'other' }, now, path)).toBe(false);
   expect(readResourceLedger(path).filter(event => event.event === 'guardian-host-lease-admission-denied').at(-1))
-    .toMatchObject({ leaseId: 'guardian:missing', host: 'gcp1', runId: 'missing-run', consumer: 'other', reason: 'lease-not-found', alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] });
+    .toMatchObject({ leaseId: 'guardian:missing', host: 'gcp1', runId: 'missing-run', consumer: 'other', reason: 'lease-not-found', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
 
   const next = new Date(now.getTime() + 2_000);
   const afterExpiry = requestGuardianHostLease({ requestId: 'tsc-run-2', runId: 'run-3', requestedBy: 'guardian', consumer: 'TSC-DIET',
@@ -67,13 +67,13 @@ test('Guardian host leases reject unrelated work on the cut-only host and fail c
   const path = join(dir, 'events.jsonl');
   const now = new Date('2026-11-08T00:00:00.000Z');
   const unrelated = requestGuardianHostLease({ requestId: 'test-1', runId: 'run-1', requestedBy: 'coordinator', consumer: 'remote-test',
-    purpose: 'test', host: 'node-b', priority: 'P1', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);
-  expect(unrelated).toMatchObject({ state: 'denied', reason: 'host-purpose-restricted', alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] });
+    purpose: 'test', host: 'msb1', priority: 'P1', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);
+  expect(unrelated).toMatchObject({ state: 'denied', reason: 'host-purpose-restricted', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
   const cut = requestGuardianHostLease({ requestId: 'cut-1', runId: 'cut-run', requestedBy: 'release', consumer: 'release-gate',
-    purpose: 'release-cut-gate', releaseVersion: '0.3.7', host: 'node-b', priority: 'P0',
+    purpose: 'release-cut-gate', releaseVersion: '0.3.7', host: 'msb1', priority: 'P0',
     expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);
   expect(cut.state).toBe('active');
-  expect(admitGuardianHostLease({ leaseId: cut.leaseId, host: 'node-b', runId: 'cut-run', consumer: 'release-gate' },
+  expect(admitGuardianHostLease({ leaseId: cut.leaseId, host: 'msb1', runId: 'cut-run', consumer: 'release-gate' },
     new Date(now.getTime() + 2_000), path)).toBe(false);
   expect(guardianHostLeaseRecords(readResourceLedger(path)).find(row => row.leaseId === cut.leaseId))
     .toMatchObject({ state: 'expired', reason: 'lease-expired' });
@@ -110,8 +110,8 @@ test('HQ pool reassignment appends a new authoritative declaration and leaves pr
     fanoutGroup: { shard: { kind: 'skill' as const, input: 'move', result: 'moved', fingerprint: 'hq-move-v1' } },
     fingerprint: { runtime: 'bun', environment: 'sim', skillPacks: [] }, cleanup: { procedure: 'clean', verify: 'verified' } };
   declareResourcePool(pool, new Date('2026-11-09T00:00:00Z'), path);
-  expect(reassignResourcePools('mbp', 'node-b', new Date('2026-11-09T00:01:00Z'), path)).toBe(1);
-  expect(activeResourcePools(readResourceLedger(path))[0]?.members[0]?.host).toBe('node-b');
+  expect(reassignResourcePools('mbp', 'msb1', new Date('2026-11-09T00:01:00Z'), path)).toBe(1);
+  expect(activeResourcePools(readResourceLedger(path))[0]?.members[0]?.host).toBe('msb1');
   expect(readResourceLedger(path)).toHaveLength(2);
 });
 
@@ -119,7 +119,7 @@ test('pool digest rotation requires the exact previous declaration and preserves
   const dir = mkdtempSync(join(tmpdir(), 'resource-ledger-pool-rotate-')); dirs.push(dir);
   const path = join(dir, 'events.jsonl');
   const previous = { purpose: 'gate' as const, fanoutGroupId: 'gate-shards-0.3.11',
-    members: [{ host: 'node-b', count: 80, digest: 'sha256:' + 'a'.repeat(64), role: 'executor' as const }],
+    members: [{ host: 'msb1', count: 80, digest: 'sha256:' + 'a'.repeat(64), role: 'executor' as const }],
     fanoutGroup: { shard: { kind: 'gate' as const, input: 'shard', result: 'receipt', fingerprint: 'cut' } },
     fingerprint: { runtime: 'bun', environment: 'gate-v1', skillPacks: [] },
     cleanup: { procedure: 'reset', verify: 'clean' } };
@@ -141,7 +141,7 @@ test('pool digest rotation requires the exact previous declaration and preserves
 test('lease C/U/D appends an auditable history and active view reflects terminal endRun', () => {
   const dir = mkdtempSync(join(tmpdir(), 'resource-ledger-')); dirs.push(dir);
   const path = join(dir, 'events.jsonl');
-  const started = beginResourceLease({ fp: 'fp_run001', host: 'node-b', lane: 'ta', resources: { cpu: 2 }, mission: { cell: 'TA-1' }, ttlMs: 60_000, now: new Date('2026-11-01T00:00:00Z') }, path);
+  const started = beginResourceLease({ fp: 'fp_run001', host: 'msb1', lane: 'ta', resources: { cpu: 2 }, mission: { cell: 'TA-1' }, ttlMs: 60_000, now: new Date('2026-11-01T00:00:00Z') }, path);
   heartbeatResourceLease(started.id, { cpu: 3 }, new Date('2026-11-01T00:00:10Z'), path);
   expect(activeResourceLeases(readResourceLedger(path))[0]).toMatchObject({ fp: 'fp_run001', resources: { cpu: 3 }, heartbeatAt: '2026-11-01T00:00:10.000Z' });
   endResourceLease(started.id, 'completed', 'self', new Date('2026-11-01T00:00:20Z'), path);
@@ -185,7 +185,7 @@ test('reconcile reaps only the exact expired heartbeat version under the ledger 
 
 test('reconcile reports stale, reaped-candidate, orphan and drift without mutating the ledger', () => {
   const stale = lease();
-  const measured: ResourceMeasurement = { host: 'node-b', observedAt: '2026-11-01T00:01:00Z',
+  const measured: ResourceMeasurement = { host: 'msb1', observedAt: '2026-11-01T00:01:00Z',
     pods: [{ id: 'ns/untracked', lane: 'gate', managed: true, phase: 'Running' }], processes: [], errors: [] };
   const findings = reconcileResourceLeases({ leases: [stale], measurements: [measured], now: new Date('2026-11-01T00:01:00Z') });
   expect(findings.map(row => row.kind)).toEqual(['stale', 'reaped-candidate', 'orphan']);
@@ -199,23 +199,23 @@ test('fake kubectl and ps output feeds host-by-lane matrix and dry-run report', 
   const calls: string[] = [];
   const run = (command: string, args: string[], host?: string) => {
     calls.push(`${command}:${host ?? 'local'}:${args.join(' ')}`);
-    if (command === 'kubectl' && args.includes('nodes')) return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'node-b' } }] }), stderr: '' };
+    if (command === 'kubectl' && args.includes('nodes')) return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'msb1' } }] }), stderr: '' };
     if (command === 'kubectl') return { status: 0, stdout: JSON.stringify({ items: [
-      { metadata: { namespace: 'ta', name: 'child', labels: { 'elanous.ai/fp': 'fp_run001', 'elanous.ai/lane': 'ta', 'elanous.ai/cell': 'TA-1' } }, status: { phase: 'Running' }, spec: { nodeName: 'node-b', containers: [{ resources: { requests: { cpu: '2', memory: '1Gi' } } }] } },
-      { metadata: { namespace: 'ta', name: 'orphan', labels: { 'elanous.substrate': 'pod' } }, status: { phase: 'Pending' }, spec: { nodeName: 'node-b', containers: [] } },
+      { metadata: { namespace: 'ta', name: 'child', labels: { 'elanous.ai/fp': 'fp_run001', 'elanous.ai/lane': 'ta', 'elanous.ai/cell': 'TA-1' } }, status: { phase: 'Running' }, spec: { nodeName: 'msb1', containers: [{ resources: { requests: { cpu: '2', memory: '1Gi' } } }] } },
+      { metadata: { namespace: 'ta', name: 'orphan', labels: { 'elanous.substrate': 'pod' } }, status: { phase: 'Pending' }, spec: { nodeName: 'msb1', containers: [] } },
     ] }), stderr: '' };
     return { status: 0, stdout: '101 1 bun bin/elanous.mjs harness say fp_run001\n202 1 node worker\n303 1 bun elanous-job\n', stderr: '' };
   };
-  const measured = collectResourceMeasurement('node-b', 'pool-node-b', run, new Date('2026-11-01T00:01:00Z'));
-  expect(calls).toEqual(['kubectl:local:--context pool-node-b get pods -A -o json', 'ps:node-b:-eo pid=,ppid=,args=', 'kubectl:local:--context pool-node-b get nodes -o json']);
+  const measured = collectResourceMeasurement('msb1', 'pool-msb1', run, new Date('2026-11-01T00:01:00Z'));
+  expect(calls).toEqual(['kubectl:local:--context pool-msb1 get pods -A -o json', 'ps:msb1:-eo pid=,ppid=,args=', 'kubectl:local:--context pool-msb1 get nodes -o json']);
   expect(measured).toMatchObject({ pods: [{ fp: 'fp_run001', lane: 'ta', phase: 'Running', cpu: 2, memoryBytes: 1024 ** 3 }, { phase: 'Pending' }], processes: [{ fp: 'fp_run001' }, {}], errors: [] });
-  const matrix = resourceMatrix({ hosts: [{ host: 'node-b', capacity: { ta: 4 } }], leases: [lease({ resources: { cpu: 2, memoryBytes: 1024 ** 3 }, heartbeatAt: '2026-11-01T00:00:59Z', ttlMs: 60_000 })], measurements: [measured] });
+  const matrix = resourceMatrix({ hosts: [{ host: 'msb1', capacity: { ta: 4 } }], leases: [lease({ resources: { cpu: 2, memoryBytes: 1024 ** 3 }, heartbeatAt: '2026-11-01T00:00:59Z', ttlMs: 60_000 })], measurements: [measured] });
   expect(matrix.find(row => row.lane === 'ta')).toMatchObject({ capacity: 4, leases: 1, measuredPods: 1, measuredProcesses: 1, unknownProcesses: 1, deltaLeasesVsPods: 0, observedPodCpuRequests: 2, observedPodMemoryRequestsBytes: 1024 ** 3, deltaCpuRequests: 0, deltaMemoryRequestsBytes: 0 });
   expect(matrix).toHaveLength(7);
 
   const root = new Command(); const resources = root.command('resources');
   registerResourceLedgerCommands(resources, { events: () => [{ event: 'lease-created', at: '2026-11-01T00:00:00Z', lease: lease({ heartbeatAt: '2026-11-01T00:00:00Z' }) }],
-    hosts: () => [{ host: 'node-b', context: 'pool-node-b', capacity: { ta: 4 } }], run, now: () => new Date('2026-11-01T00:01:00Z') });
+    hosts: () => [{ host: 'msb1', context: 'pool-msb1', capacity: { ta: 4 } }], run, now: () => new Date('2026-11-01T00:01:00Z') });
   const output: string[] = []; const original = console.log; console.log = (line?: unknown) => { output.push(String(line)); };
   try { await root.parseAsync(['node', 'eln', 'resources', 'reconcile', '--dry-run', '--json']); }
   finally { console.log = original; }
@@ -225,9 +225,9 @@ test('fake kubectl and ps output feeds host-by-lane matrix and dry-run report', 
 });
 
 test('unavailable kubectl or ps is unknown, never an empty healthy measurement', () => {
-  const measured = collectResourceMeasurement('node-b', 'pool-node-b', () => ({ status: 1, stdout: '', stderr: 'offline' }));
+  const measured = collectResourceMeasurement('msb1', 'pool-msb1', () => ({ status: 1, stdout: '', stderr: 'offline' }));
   expect(measured).toMatchObject({ pods: [], processes: [], errors: ['kubectl: offline', 'ps: offline'] });
-  expect(resourceMatrix({ hosts: [{ host: 'node-b' }], leases: [], measurements: [measured] })[0]).toMatchObject({ measuredPods: null, measuredProcesses: null, deltaLeasesVsPods: null });
+  expect(resourceMatrix({ hosts: [{ host: 'msb1' }], leases: [], measurements: [measured] })[0]).toMatchObject({ measuredPods: null, measuredProcesses: null, deltaLeasesVsPods: null });
   expect(reconcileResourceLeases({ leases: [lease()], measurements: [measured], now: new Date('2026-11-01T00:01:00Z') }).map(row => row.kind)).toEqual(['stale', 'measurement-unavailable']);
 });
 
@@ -287,12 +287,12 @@ test('lane and mission filters scope leases and measured objects together while 
   const otherLease = lease({ id: 'fp_gate01', fp: 'fp_gate01', lane: 'gate', mission: { cell: 'OTHER' } });
   const snapshot = buildResourceLedgerSnapshot({
     events: () => [lease(), otherLease].map(row => ({ event: 'lease-created' as const, at: row.startedAt, lease: row })),
-    hosts: () => [{ host: 'node-b', context: 'pool-node-b' }], now: () => new Date('2026-11-01T00:00:05Z'),
+    hosts: () => [{ host: 'msb1', context: 'pool-msb1' }], now: () => new Date('2026-11-01T00:00:05Z'),
     run: (command, args) => command === 'kubectl'
-      ? { status: 0, stdout: args.includes('nodes') ? '{"items":[{"metadata":{"name":"node-b"}}]}' : JSON.stringify({ items: [
-        { metadata: { name: 'ta', labels: { 'elanous.ai/fp': 'fp_run001', 'elanous.ai/lane': 'ta', 'elanous.ai/cell': 'TA-1' } }, spec: { nodeName: 'node-b', containers: [] } },
-        { metadata: { name: 'gate', labels: { 'elanous.ai/fp': 'fp_gate01', 'elanous.ai/lane': 'gate', 'elanous.ai/cell': 'OTHER' } }, spec: { nodeName: 'node-b', containers: [] } },
-        { metadata: { name: 'unlabeled', labels: { 'elanous.substrate': 'pod' } }, spec: { nodeName: 'node-b', containers: [] } },
+      ? { status: 0, stdout: args.includes('nodes') ? '{"items":[{"metadata":{"name":"msb1"}}]}' : JSON.stringify({ items: [
+        { metadata: { name: 'ta', labels: { 'elanous.ai/fp': 'fp_run001', 'elanous.ai/lane': 'ta', 'elanous.ai/cell': 'TA-1' } }, spec: { nodeName: 'msb1', containers: [] } },
+        { metadata: { name: 'gate', labels: { 'elanous.ai/fp': 'fp_gate01', 'elanous.ai/lane': 'gate', 'elanous.ai/cell': 'OTHER' } }, spec: { nodeName: 'msb1', containers: [] } },
+        { metadata: { name: 'unlabeled', labels: { 'elanous.substrate': 'pod' } }, spec: { nodeName: 'msb1', containers: [] } },
       ] }), stderr: '' }
       : { status: 0, stdout: '1 0 bun elanous fp_run001\n2 0 bun elanous fp_gate01\n', stderr: '' },
   }, { lane: 'ta', mission: 'TA-1' });

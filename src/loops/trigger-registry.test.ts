@@ -59,7 +59,7 @@ describe('registration', () => {
 loop:
   owner: OP
   trigger: { cron: '  0 * * * *  ' }
-  goal: &goal { kind: file-mtime, path: 'node-b' }
+  goal: &goal { kind: file-mtime, path: 'msb1' }
 other_graph_metadata: *goal
 nodes:
   - { node_id: legacy, kind: not-a-template-kind }
@@ -67,7 +67,7 @@ nodes:
     const result = readTriggerDecl(file, dir);
     expect(result.graphId).toBe('legacy-trigger');
     expect(result.cron).toBe('0 * * * *');
-    expect(result.goal).toEqual({ kind: 'file-mtime', path: 'node-b' });
+    expect(result.goal).toEqual({ kind: 'file-mtime', path: 'msb1' });
     // Legacy trigger policy defaults, asserted independently of DEFAULT_POLICY.
     expect(result.maxAttempts).toBe(3);
     expect(result.goalDeadlineMin).toBe(20);

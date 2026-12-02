@@ -329,7 +329,7 @@ export function runTypeDriftRadarAfterLanding(input: { cwd: string; mergeCommit:
         const merged = git(['-c', 'user.name=Elanous Drift Radar', '-c', 'user.email=drift-radar@localhost',
           'merge', '--no-ff', '--no-edit', 'FETCH_HEAD'], worktree);
         if (merged.status !== 0) return { passed: false, measured: false, output: `virtual merge failed: ${merged.stdout}\n${merged.stderr}` };
-        const checked = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--remote', 'node-c'], worktree, 3 * 60_000);
+        const checked = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--remote', 'minih'], worktree, 3 * 60_000);
         return classifyDriftTypecheckResult({ status: checked.status, stdout: checked.stdout ?? '', stderr: checked.stderr ?? '', error: checked.error });
       } finally {
         git(['worktree', 'remove', '--force', worktree]);

@@ -18,6 +18,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { collect, dispatchOnce, fileDeskStore, finish, parseJobKinds, requeueBusy, submit, type DeskStore, type Job, type JobKinds, type RoomHost } from '../../../kit/gate-desk/index.js';
+import { buildAgentDump, childRunFactFromJob, parseLoopDumpPolicy, renderAgentMd } from '../../../loop-agent/v3/loop-dump.js';
 import { runTick, type ButlerPorts, type ButlerView, type DeskPort } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
@@ -25,6 +26,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 const repo = resolve(import.meta.dir, '../../../..');
 export const kinds: JobKinds = parseJobKinds(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8'));
+const dumpPolicy = parseLoopDumpPolicy(readFileSync(join(repo, 'graphs/policies/loop-dump.yaml'), 'utf8'));
 const MIN = 60_000; // 출처: one minute in ms (scenario clock unit)
 const T0 = Date.UTC(2026, 11, 1, 10, 0);
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
@@ -254,7 +256,16 @@ async function e8Slow(): Promise<SimWorldScenarioOutcome> {
     let reused = 0;
     for (let t = 0; t < 10; t++) { w.step(1); if (port.submit('sim-scene', p).reused) reused++; }
     const j = w.jobs()[0]!;
-    return same('E8 reused · launches · visible', { reused, launches: w.launches.length, status: `${j.status}@${j.host}` }, { reused: 10, launches: 1, status: 'running@vm1' }) ?? { ok: true };
+    const dump = buildAgentDump({
+      id: 'judge-butler', address: 'JUDGE-BUTLER', name: '판정 집사', host: 'hq0', space: 'JUD', l0: 'JUD', rank: 'supervisor',
+      level: 'live', levelBy: 'agent.yaml', liveness: 'alive', lastTickAt: new Date(w.now).toISOString(), cadenceMin: 1, staleAfterMin: 1,
+      refused: null, llm: { voiceModel: null, turnsPerHour: null, voicePerHourMax: null }, judgeTurnsMs: [], rightsProfile: 'coordinator',
+      kpis: [], kpiHistory: [], triggers: [], fires: [], journal: [], cases: [], exec: [], lastTick: null,
+      childRuns: [childRunFactFromJob(j)], voiceTurnsMs: [], speak: [], mail: null, incidents: [], logs: [], unreadable: [],
+    }, new Date(w.now), dumpPolicy, dumpPolicy.sinceDefaultMin);
+    const md = renderAgentMd(dump, dumpPolicy);
+    const dumpVisible = md.includes('## 자식 런') && md.includes(j.key) && md.includes('| SL |') && md.includes('| eeeeeeeeeeee |') && md.includes('| vm1 |') && md.includes('| running |');
+    return same('E8 reused · launches · visible', { reused, launches: w.launches.length, status: `${j.status}@${j.host}`, dumpVisible }, { reused: 10, launches: 1, status: 'running@vm1', dumpVisible: true }) ?? { ok: true };
   } finally { w.cleanup(); }
 }
 

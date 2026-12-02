@@ -1,0 +1,24 @@
+# CAP-PROVIDER-OCR (0.4.12 P2 · GAP row 6 · src/graph-runner/capability-providers/ocr.ts)
+# Declarative policy for the graph capability provider `ocr.extract@1`.
+version: 1
+contract_id: ocr.extract@1
+provider_id: ocr-extract
+tier: byok
+# Maximum accepted raw file payload size in bytes (25 MiB ceiling aligned with media-store).
+max_payload_bytes: 26214400
+# Strict MIME allowlist for OCR extraction; inputs outside this set fail closed.
+allowed_mime_types:
+  - image/png
+  - image/jpeg
+  - image/webp
+  - image/tiff
+  - image/bmp
+  - application/pdf
+# Allowed caller-requested output formats.
+allowed_output_formats:
+  - text
+  - markdown
+  - html
+default_output_format: markdown
+default_mime_type: image/png
+default_filename: document.png

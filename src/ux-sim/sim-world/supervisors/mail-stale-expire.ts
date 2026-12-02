@@ -11,6 +11,7 @@ import {
   countRemainingStaleUnacked,
   createStaleExpireAgentBody,
   loadMailStaleExpirePolicy,
+  sweepCoordinatorStaleMail,
   type StaleExpireSweepReceipt,
 } from '../../../kit/mail-route/stale-expire.js';
 import type { AgentCard } from '../../../loop-agent/card.js';
@@ -244,6 +245,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         } finally {
           store.close();
         }
+      }
+
+      // Fault-path subcheck in isolated scratch DB (read failure, write failure, concurrent overlap, restart rerun)
+      const faultDbPath = join(ctx.universeRoot, `mail-stale-fault-${ctx.engine}-s${ctx.seed}`, 'messages.db');
+      mkdirSync(join(faultDbPath, '..'), { recursive: true });
+      let faultStore = new MsgStore(faultDbPath);
+      try {
+        const staleAt = '2026-12-01T00:00:00Z';
+        const fMoved = faultStore.post({ from: 'HAND-9', to: 'TC', kind: 'hand-raise', intent: 'request', needsAck: true, body: `${raisedHandGlyph} C-F1`, refs: ['cell:C-F1'] }, { dedupe: false });
+        setCreatedAt(faultStore, fMoved.id, staleAt);
+        const origList = faultStore.list.bind(faultStore);
+        faultStore.list = () => { throw new Error('sim-read-fail'); };
+        const readFailRec = sweepCoordinatorStaleMail({ store: faultStore, seat: 'TC', now: new Date('2026-12-02T12:00:00Z'), policy, lookupCell: () => null });
+        if (!readFailRec.readFailed || readFailRec.deleted !== 0) return fail('fault-read', `readFailed=${readFailRec.readFailed}`);
+        faultStore.list = origList;
+
+        const origAck = faultStore.ackMessage.bind(faultStore);
+        faultStore.ackMessage = () => { throw new Error('sim-ack-fail'); };
+        const writeFailRec = sweepCoordinatorStaleMail({
+          store: faultStore,
+          seat: 'TC',
+          now: new Date('2026-12-02T12:00:00Z'),
+          policy,
+          lookupCell: (cid) => ({ cellId: cid, moved: true, statusLine: 'ready' }),
+        });
+        if (writeFailRec.writeFailures !== 1 || faultStore.getMessage(fMoved.id) === null) return fail('fault-write', `writeFailures=${writeFailRec.writeFailures}`);
+        faultStore.ackMessage = origAck;
+        faultStore.close();
+
+        faultStore = new MsgStore(faultDbPath);
+        const rerunRec = sweepCoordinatorStaleMail({
+          store: faultStore,
+          seat: 'TC',
+          now: new Date('2026-12-02T12:01:00Z'),
+          policy,
+          lookupCell: (cid) => ({ cellId: cid, moved: true, statusLine: 'ready' }),
+        });
+        if (rerunRec.repliedAndAcked !== 1 || rerunRec.deleted !== 0 || faultStore.list('HAND-9', 0, 20, { includeAcked: true }).filter((m) => m.replyTo === fMoved.id).length !== 1) {
+          return fail('fault-rerun', `rerun mismatch`);
+        }
+      } finally {
+        faultStore.close();
       }
       return { ok: true };
     },

@@ -1,0 +1,39 @@
+# HAND-SPAWN-CLI PR2 (0.4.4 P0 · owner GUARDIAN · 대표 12-02 «COS = 연방 용량 결정 · 수호자 = 공급»): GUARDIAN moves the live hand
+# tabs toward the desired hand count COS decided (op-phase knob GUARDIAN.hands_desired · #42005 adoption inside the signed caps).
+# No decision in force (default -1) = nothing moves. Fewer → `eln hand spawn` (kit hand-spawn: preflight · own CODEX_HOME · registry ⊕
+# federation.yaml) · more → turn-boundary `eln hand stop` of idle hands this door spawned. Numbers: graphs/policies/hand-spawn.yaml
+# converge. Writes {stateRoot}/loop-agents/guardian/hand-converge.json for the guardian KPI hands_gap.
+graph_id: hand-converge
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 수호자 · 손 수 수렴 — COS 가 정한 손 수 ⊕ 지금 손 → spawn / 턴 경계 stop
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 10 min, LLM 0: reads the decided hand count (op-phase knob GUARDIAN.hands_desired · -1 = no decision = no move), counts
+    the live hand panes, spawns the missing ones through the hand-spawn kit (host fewest-hands first · model by llm/mix.yaml
+    weights) or stops idle managed hands at the turn boundary, at most converge.step_max moves per tick, and writes
+    {stateRoot}/loop-agents/guardian/hand-converge.json for guardian KPI hands_gap.
+  owner: OP
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/guardian/hand-converge.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:hand-converge-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

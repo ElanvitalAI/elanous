@@ -75,7 +75,7 @@ function baseConfig(): UserConfig {
 // the six shared bot commands. Never derive this oracle from the returned menu.
 const LEGACY_TELEGRAM_HANDLERS = [
   'help', 'now', 'loops', 'status', 'new', 'clear', 'reset', 'brain', 'ping', 'provider',
-  'skills', 'skill', 'digest', 'cc', 'cdx', 'gem', 'cc_clear', 'local', 'attach', 'detach',
+  'skills', 'skill', 'digest', 'cc', 'cdx', 'cc_clear', 'local', 'attach', 'detach',
   'sessions', 'project', 'wish', 'fork', 'resume', 'ad', 'intake', 'decisions',
   'coo', 'cto', 'cmo', 'cxo', 'work', 'harness', 'cancel',
   'taste', 'bots', 'bot', 'screen', 'chart', 'routines', 'botsay',
@@ -99,7 +99,6 @@ const LEGACY_TELEGRAM_PROBES: Record<(typeof LEGACY_TELEGRAM_HANDLERS)[number], 
   digest: { text: '/digest', matches: /^digest-probe$/ },
   cc: { text: '/cc', matches: /^Usage: \/cc/ },
   cdx: { text: '/cdx', matches: /^Usage: \/cdx/ },
-  gem: { text: '/gem', matches: /^Usage: \/gem/ },
   cc_clear: { text: '/cc_clear', matches: /No ACP sessions|Cleared sessions/ },
   local: { text: '/local', matches: /\*\*Local LLM\*\*/ },
   attach: { text: '/attach invalid-session-prefix', matches: /No session matches prefix/ },

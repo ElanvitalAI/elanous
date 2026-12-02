@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { readSimWorldExpectTable } from './expect-load.js';
 import { lookupSimWorldExpectation, parseSimWorldExpectTable } from './expect.js';
 import type { SimWorldSummary, SimWorldExpectEntry } from './types.js';
+import { discoverSimWorldIds } from './world-registry.js';
 
 export function prepareSimWorldApproval(expectFile: string, summary: SimWorldSummary): { diff: string; commit: () => void } {
   if (!summary.scenarios.length || summary.events.some((e) => e.kind.includes('error') || e.kind.includes('refus'))) throw new Error('cannot approve an empty or failed simulation');
@@ -27,7 +28,8 @@ export function prepareSimWorldApproval(expectFile: string, summary: SimWorldSum
     table.entries[key] = entry;
     change.after = `${JSON.stringify(table, null, 2)}\n`;
   }
-  for (const { after } of changes.values()) parseSimWorldExpectTable(after);
+  const knownWorlds = new Set<string>([...discoverSimWorldIds(), ...discoverSimWorldIds(dirname(expectFile))]);
+  for (const { after } of changes.values()) parseSimWorldExpectTable(after, { knownWorlds });
   const diff = [...changes].map(([file, { before, after }]) => `--- ${file} (before)\n${before || '(new file)\n'}+++ ${file} (after)\n${after}`).join('');
   return { diff, commit: () => {
     for (const [file, change] of changes) if ((existsSync(file) ? readFileSync(file, 'utf8') : '') !== change.before) throw new Error(`expectation changed since review: ${file}`);

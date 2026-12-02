@@ -47,13 +47,13 @@ describe('the hub calls the voice', () => {
     const dir = tmp();
     try {
       let muteVoice: LoopVoiceAdapter | undefined;
-      const hub = createChannelHub({ dir, loopVoice: (loop) => (loop === 'guardian' ? async () => ({ text: 'node-b is full: 3 pods' }) : loop === 'mute' ? muteVoice : undefined) });
-      await hub.apply({ action: 'post', channel: 'ws:w1', body: 'why is node-b busy?', to: ['loop:guardian'] }, hand('p1'));
+      const hub = createChannelHub({ dir, loopVoice: (loop) => (loop === 'guardian' ? async () => ({ text: 'msb1 is full: 3 pods' }) : loop === 'mute' ? muteVoice : undefined) });
+      await hub.apply({ action: 'post', channel: 'ws:w1', body: 'why is msb1 busy?', to: ['loop:guardian'] }, hand('p1'));
       await hub.apply({ action: 'post', channel: 'loop:mute', body: 'hello' }, hand('p1'));
       await hub.idle();
       await hub.apply({ action: 'post', channel: 'loop:mute', body: 'hello again' }, hand('p2'));
       await hub.idle();
-      expect((await read(hub, 'ws:w1')).map((m) => `${m.from.seat ?? m.from.role}:${m.body}`)).toEqual(['HAND-p1:why is node-b busy?', 'loop:guardian:node-b is full: 3 pods']);
+      expect((await read(hub, 'ws:w1')).map((m) => `${m.from.seat ?? m.from.role}:${m.body}`)).toEqual(['HAND-p1:why is msb1 busy?', 'loop:guardian:msb1 is full: 3 pods']);
       await hub.apply({ action: 'post', channel: 'loop:mute', body: 'third try' }, hand('p3'));
       await hub.idle();
       // Terra #40331 must-1/3: ONE notice for consecutive voiceless posts, not one per post.

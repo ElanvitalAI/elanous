@@ -4,7 +4,7 @@ import type { BloomResearchQuestion, ResearchEvidenceEnvelope } from '../auto-re
 import { probeResearchWebSearchProvidersAsync } from '../web-search/index.js';
 import {
   emitSearchProviderSelected, searchRouteExhaustedMessage, searchRouteFor, selectSearchProvider,
-  type SearchProviderAvailability, type SearchRoutingMode, type SearchTopic,
+  type SearchProviderAvailability, type SearchRouteTable, type SearchRoutingMode, type SearchTopic,
 } from '../web-search/routing.js';
 import { searchProviderRoutingMode } from '../user-config.js';
 import type { WebSearchHit, WebSearchProvider } from '../web-search/provider.js';
@@ -68,6 +68,7 @@ interface TimedAxisSearchResult extends AxisSearchResult {
 export interface AxisSearchContext {
   questionPrompt?: string;
   requestedWindow?: string;
+  searchTopic?: SearchTopic;
 }
 export type AxisSearch = (query: string, signal?: AbortSignal, context?: AxisSearchContext) => Promise<AxisSearchHit[] | AxisSearchResult>;
 
@@ -84,13 +85,17 @@ export interface AxisFanoutDeps {
   onAxisEvidence?: (questionId: string, evidence: ResearchEvidenceEnvelope[]) => void;
   /** SEARCH-PROVIDER-TOPIC-BENCH-ROUTING — test/caller override of `webSearch.routing.mode` for the default searcher. */
   searchRoutingMode?: SearchRoutingMode;
+  /** Optional benchmark-updated route table override for the default searcher. */
+  searchRoutes?: SearchRouteTable;
 }
 
 /** Routing seam for one research searcher. Absent fields resolve from config (`mode`) and the default bucket (`topic`). */
 export interface ResearchSearchRouting {
   mode?: SearchRoutingMode;
-  /** Structured topic bucket. The research plan carries no topic field yet → `default`. */
+  /** Fallback topic when the axis has no structured topic. */
   topic?: SearchTopic;
+  /** Optional route table override (e.g. derived from a provider x topic benchmark). */
+  routes?: SearchRouteTable;
   /** Probe result (fixed reasons). Absent = derived from the supplied ready snapshot. */
   availability?: readonly SearchProviderAvailability[];
   /** Internal bounded test seam; never raises the production Grok share of the research deadline. */
@@ -165,32 +170,39 @@ export function createResearchAxisSearcher(
   const socialGrokBudgetMs = Math.max(1, Math.min(routing.socialGrokBudgetMs ?? RESEARCH_SOCIAL_GROK_BUDGET_MS,
     RESEARCH_SOCIAL_GROK_BUDGET_MS));
   const mode = routing.mode ?? searchProviderRoutingMode();
-  const topic = routing.topic ?? 'default';
   // A routed provider is usable only when the ready snapshot holds it (same credential gate for first call and fallback).
   const ready = (id: string) => allowed.find(provider => provider.id === id);
-  const availability: SearchProviderAvailability[] = searchRouteFor(topic).map(id => {
-    const probed = routing.availability?.find(entry => entry.provider === id);
-    if (ready(id)) return { provider: id, available: true };
-    return { provider: id, available: false, reason: probed && !probed.available ? probed.reason ?? 'not-ready' : 'not-ready' };
-  });
-  const selection = selectSearchProvider(topic, availability);
-  emitSearchProviderSelected(selection, { mode, legacy: allowed[0]?.id ?? null });
-  const routed = [selection.chosen, ...selection.fallbacks].flatMap(id => {
-    const provider = id ? ready(id) : undefined;
-    return provider ? [provider] : [];
-  });
-  const webFallback = mode === 'on' ? routed : allowed;
-  const keylessFallback = webFallback.find(provider => descriptor(provider.id)?.tier === 'free')?.id ?? null;
-  const health = new Map([...webFallback, ...socialProviders].map(provider => [provider.id, { failures: 0, open: false }]));
+  const routeCache = new Map<SearchTopic, { selection: ReturnType<typeof selectSearchProvider>; webFallback: WebSearchProvider[] }>();
+  const resolveRoute = (topic: SearchTopic) => {
+    const cached = routeCache.get(topic);
+    if (cached) return cached;
+    const availability: SearchProviderAvailability[] = searchRouteFor(topic, routing.routes).map(id => {
+      const probed = routing.availability?.find(entry => entry.provider === id);
+      if (ready(id)) return { provider: id, available: true };
+      return { provider: id, available: false, reason: probed && !probed.available ? probed.reason ?? 'not-ready' : 'not-ready' };
+    });
+    const selection = selectSearchProvider(topic, availability, routing.routes);
+    emitSearchProviderSelected(selection, { mode, legacy: allowed[0]?.id ?? null });
+    const routed = [selection.chosen, ...selection.fallbacks].flatMap(id => {
+      const provider = id ? ready(id) : undefined;
+      return provider ? [provider] : [];
+    });
+    const entry = { selection, webFallback: mode === 'on' ? routed : allowed };
+    routeCache.set(topic, entry);
+    return entry;
+  };
+  const { webFallback: initialWebFallback } = resolveRoute(routing.topic ?? 'default');
+  const keylessFallback = allowed.find(provider => descriptor(provider.id)?.tier === 'free')?.id ?? null;
+  const health = new Map([...allowed, ...socialProviders].map(provider => [provider.id, { failures: 0, open: false }]));
   let searchBudgetExhausted = false;
   const tails = new Map<string, Promise<void>>();
 
   debug.log('research.search', 'provider-preflight', {
-    allowed: webFallback.map(provider => provider.id),
+    allowed: initialWebFallback.map(provider => provider.id),
     available: allowed.map(provider => provider.id),
     routingMode: mode,
     keylessFallback,
-    excluded: availableProviders.filter(provider => !webFallback.some(allowedProvider => allowedProvider.id === provider.id))
+    excluded: availableProviders.filter(provider => !initialWebFallback.some(allowedProvider => allowedProvider.id === provider.id))
       .map(provider => provider.id),
     budgetMs: RESEARCH_SEARCH_BUDGET_MS,
     socialBudgetMs: RESEARCH_SOCIAL_SEARCH_BUDGET_MS,
@@ -211,6 +223,7 @@ export function createResearchAxisSearcher(
     const summaries: NonNullable<AxisSearchResult['summaries']> = [];
     const perEngine: Record<string, { hits: number; durationMs: number; error?: string }> = {};
     let budgetExhausted = searchBudgetExhausted;
+    const { selection, webFallback } = resolveRoute(context?.searchTopic ?? routing.topic ?? 'default');
     const socialSite = socialSiteForAxis(query, context);
     const requestDeadline = socialSite ? socialDeadline : deadline;
     const fallback = socialSite ? [...socialProviders, ...webFallback] : webFallback;
@@ -457,8 +470,10 @@ export async function fanOutAxisEvidence(
   if (new Set(questions.map(question => question.id)).size !== questions.length) {
     throw new Error('research axis question IDs must be unique');
   }
-  const search = deps.search ?? createResearchAxisSearcher(undefined, Date.now, undefined,
-    deps.searchRoutingMode ? { mode: deps.searchRoutingMode } : {});
+  const search = deps.search ?? createResearchAxisSearcher(undefined, Date.now, undefined, {
+    ...(deps.searchRoutingMode ? { mode: deps.searchRoutingMode } : {}),
+    ...(deps.searchRoutes ? { routes: deps.searchRoutes } : {}),
+  });
   const fetchPage = deps.fetchPage ?? (!deps.search
     ? async (url: string, question: BloomResearchQuestion, signal?: AbortSignal) =>
       dispatchWebFetch({ url, prompt: question.prompt }, { signal })
@@ -476,6 +491,7 @@ export async function fanOutAxisEvidence(
       raw = await search(call.query, deps.signal, {
         questionPrompt: question.prompt,
         requestedWindow: question.requestedWindow,
+        ...(question.searchTopic ? { searchTopic: question.searchTopic } : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -583,3 +599,13 @@ export async function fanOutAxisEvidence(
   });
   return { plan, axes };
 }
+
+export {
+  loadMarketIndexSymbolPolicy,
+  resolveMarketIndexDetails,
+  resolveMarketIndexSymbols,
+  type MarketIndexResolution,
+  type MarketIndexSymbolPolicy,
+  type MarketIndexSymbolPolicyEntry,
+  type ResolvedMarketIndexMatch,
+} from './market-index-symbols.js';

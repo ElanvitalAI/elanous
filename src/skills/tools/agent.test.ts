@@ -1,3 +1,4 @@
+import { compareTurnEvents, type TurnEvent } from '../../turn-capsule/contract.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // TUI-AGENT-CAPS (core + wiring) — subagent ceiling helpers: turn clamp, one-level
 // nest strip, background fan-out ceiling + live count, and the ceiling's single
@@ -722,3 +723,11 @@ describe('dispatchAgent — shared admission queue on the production path', () =
     }
   });
 });
+
+ test('admission agrees with bus across a large mixed queue and stable ties', () => {
+  const entries = Array.from({ length: 10000 }, (_, i) => ({ priority: (i % 3 ? 'general' : 'subagent') as 'general' | 'subagent', seq: 10000 - i }));
+  const event = (e: typeof entries[number]): TurnEvent => ({ id: '', dedupeKey: '', text: '', source: e.priority === 'subagent' ? 'human' : 'urgent-mail', arrivedAt: e.seq });
+  const expected = [...entries].sort((a, b) => compareTurnEvents(event(a), event(b)))[0]!;
+  expect(entries[selectNextAdmissionIndex(entries)]).toEqual(expected);
+  expect(selectNextAdmissionIndex([{ priority: 'subagent', seq: 1 }, { priority: 'subagent', seq: 1 }])).toBe(0);
+ });

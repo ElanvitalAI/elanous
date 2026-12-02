@@ -49,7 +49,7 @@ describe('elanous pod lease status', () => {
     const observe = phase ? (args: readonly string[]) => args.includes('pods')
       ? { status: 0, stderr: '', stdout: JSON.stringify({ items: [{ ...pods[0], status: { phase } }, ...pods.slice(1)] }) }
       : kubectl(args) : kubectl;
-    registerPodCommands(program, { io: cap.io, kubectl: observe, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'node-b:20' });
+    registerPodCommands(program, { io: cap.io, kubectl: observe, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'msb1:20' });
     await program.parseAsync(['pod', 'lease', 'status', ...(json ? ['--json'] : [])], { from: 'user' });
     return cap;
   };
@@ -59,7 +59,7 @@ describe('elanous pod lease status', () => {
     for (const enabled of [false, true]) {
       const cap = capture(); const program = new Command(); program.exitOverride();
       registerPodCommands(program, { io: cap.io, kubectl, dns: () => 'ready', accounts: () => 10,
-        perAccount: () => 4, poolSpec: () => 'node-b:20', externalGitHub: () => {
+        perAccount: () => 4, poolSpec: () => 'msb1:20', externalGitHub: () => {
           probes++;
           return { externalDns: false, githubHttps: null, measuredAt: '2026-10-16T12:00:00Z', reason: 'external DNS failed' };
         } });
@@ -69,7 +69,7 @@ describe('elanous pod lease status', () => {
     }
     expect(probes).toBe(1);
     expect(results[0]).not.toHaveProperty('externalGitHub');
-    expect(results[1]).toMatchObject({ externalGitHub: { 'node-b': { externalDns: false, githubHttps: null, reason: 'external DNS failed' } } });
+    expect(results[1]).toMatchObject({ externalGitHub: { 'msb1': { externalDns: false, githubHttps: null, reason: 'external DNS failed' } } });
     expect(results[1]!.recommended).toBe(results[0]!.recommended);
     expect(results[1]!.limitedBy).toBe(results[0]!.limitedBy);
   });
@@ -78,10 +78,10 @@ describe('elanous pod lease status', () => {
     const previous = process.env.ELANOUS_POD_LEASE_DIR;
     process.env.ELANOUS_POD_LEASE_DIR = dir;
     try {
-      const host = podPoolHostLease(parsePodPool('node-b:20'));
+      const host = podPoolHostLease(parsePodPool('msb1:20'));
       const authoring = host.tryReserve(() => true)!;
       const job = host.tryReserve(() => true)!;
-      job.applied('waiting-job', 'node-b', 'elanous-test');
+      job.applied('waiting-job', 'msb1', 'elanous-test');
       const json = await runStatus(true);
       const table = await runStatus(false);
       expect(JSON.parse(json.lines[0]!)).toMatchObject({ reserved: 1, waitingJobs: 1, running: 10 });
@@ -98,9 +98,9 @@ describe('elanous pod lease status', () => {
     const previous = process.env.ELANOUS_POD_LEASE_DIR;
     process.env.ELANOUS_POD_LEASE_DIR = dir;
     try {
-      const host = podPoolHostLease(parsePodPool('node-b:20'));
+      const host = podPoolHostLease(parsePodPool('msb1:20'));
       const job = host.tryReserve(() => true)!;
-      job.applied('harness-job', 'node-b', 'elanous-test');
+      job.applied('harness-job', 'msb1', 'elanous-test');
       const status = await runStatus(true, 'Pending');
       expect(JSON.parse(status.lines[0]!)).toMatchObject({ reserved: 0, waitingJobs: 1, pending: 1, running: 9 });
       job();
@@ -153,8 +153,8 @@ describe('elanous pod lease status', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pod-lease-applied-status-'));
     const previous = process.env.ELANOUS_POD_LEASE_DIR;
     process.env.ELANOUS_POD_LEASE_DIR = dir;
-    const host = podPoolHostLease(parsePodPool('node-b:20'));
-    const pool = new PodPoolScheduler(parsePodPool('node-b:20'), { hostLease: host, pollMs: 2, status: () => ({
+    const host = podPoolHostLease(parsePodPool('msb1:20'));
+    const pool = new PodPoolScheduler(parsePodPool('msb1:20'), { hostLease: host, pollMs: 2, status: () => ({
       recommended: 1, accountSlots: 0, limitedBy: 'capacity', reason: null,
       capacitySlots: 20, memorySlots: 20, placeableSlots: 20, running: 9, pending: 0,
     }) });
@@ -191,7 +191,7 @@ describe('elanous pod lease status', () => {
         if (args.includes('pods')) return { status: 0, stderr: '', stdout: JSON.stringify({ items: [{ ...pods[0], metadata: { ...pods[0]!.metadata, labels: { 'elanous.job': expected, 'elanous.substrate': 'pod' } }, status: { phase: 'Pending' } }, ...pods.slice(1).map((pod) => ({ ...pod, metadata: { ...pod.metadata, labels: { ...pod.metadata.labels, 'elanous.substrate': 'pod' } } }))] }) };
         return { status: 0, stderr: '', stdout: JSON.stringify({ items: [] }) };
       };
-      registerPodCommands(program, { io: status.io, kubectl: observe, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'node-b:20' });
+      registerPodCommands(program, { io: status.io, kubectl: observe, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'msb1:20' });
       await program.parseAsync(['pod', 'lease', 'status', '--json'], { from: 'user' });
       expect(JSON.parse(status.lines[0]!)).toMatchObject({ reserved: 0, waitingJobs: 1, pending: 1, running: 9 });
       expect(host.live()).toHaveLength(1);
@@ -237,7 +237,7 @@ describe('elanous pod lease status', () => {
         : { status: 0, stderr: '', stdout: JSON.stringify({ items: [{ metadata: { name: 'node-1' }, status: { allocatable: { memory: '1024Gi', cpu: '32' }, conditions: [{ type: 'Ready', status: 'True' }] } }] }) };
     const render = async (json: boolean) => {
       const cap = capture(); const program = new Command(); program.exitOverride();
-      registerPodCommands(program, { io: cap.io, kubectl: legacyKubectl, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'node-b:20' });
+      registerPodCommands(program, { io: cap.io, kubectl: legacyKubectl, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'msb1:20' });
       await program.parseAsync(['pod', 'lease', 'status', ...(json ? ['--json'] : [])], { from: 'user' });
       expect(cap.code()).toBe(0);
       return cap.lines.join('\n');
@@ -255,7 +255,7 @@ describe('elanous pod lease status', () => {
     const cap = capture(); const program = new Command(); program.exitOverride();
     registerPodCommands(program, {
       io: cap.io, dns: () => 'ready', accounts: () => 10, perAccount: () => 4,
-      harnessPool: () => 'node-b:20',
+      harnessPool: () => 'msb1:20',
       kubectl: (args) => {
         calls.push([...args]);
         if (args.includes('current-context')) return { status: 0, stdout: 'local-context', stderr: '' };
@@ -264,15 +264,15 @@ describe('elanous pod lease status', () => {
     });
     await program.parseAsync(['pod', 'lease', 'status', '--json'], { from: 'user' });
     expect(cap.code()).toBe(0);
-    expect(JSON.parse(cap.lines[0]!)).toMatchObject({ pool: 'node-b:20', members: [{ context: 'node-b', capacity: 20 }] });
+    expect(JSON.parse(cap.lines[0]!)).toMatchObject({ pool: 'msb1:20', members: [{ context: 'msb1', capacity: 20 }] });
     // nodes · jobs · pods ⊕ POD-ADMIT-BY-USAGE `top pods` (a read; unparseable here → limits as before).
     expect(calls).toHaveLength(4);
-    expect(calls.every((args) => args[0] === '--context' && args[1] === 'node-b')).toBe(true);
+    expect(calls.every((args) => args[0] === '--context' && args[1] === 'msb1')).toBe(true);
     const table = capture(); const tableProgram = new Command(); tableProgram.exitOverride();
-    registerPodCommands(tableProgram, { io: table.io, kubectl, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, harnessPool: () => 'node-b:20' });
+    registerPodCommands(tableProgram, { io: table.io, kubectl, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, harnessPool: () => 'msb1:20' });
     await tableProgram.parseAsync(['pod', 'lease', 'status'], { from: 'user' });
     expect(table.code()).toBe(0);
-    expect(table.lines[0]).toBe('풀: node-b:20');
+    expect(table.lines[0]).toBe('풀: msb1:20');
   });
   test('explicit pool spec wins; resource probes are reads', async () => {
     const calls: string[][] = [];
@@ -282,12 +282,12 @@ describe('elanous pod lease status', () => {
       harnessPool: () => 'wrong:2',
       kubectl: (args) => { calls.push([...args]); return kubectl(args); },
     });
-    await program.parseAsync(['pod', 'lease', 'status', '--pool', 'node-b:20', '--json'], { from: 'user' });
-    expect(JSON.parse(cap.lines[0]!).pool).toBe('node-b:20');
+    await program.parseAsync(['pod', 'lease', 'status', '--pool', 'msb1:20', '--json'], { from: 'user' });
+    expect(JSON.parse(cap.lines[0]!).pool).toBe('msb1:20');
     expect(calls).toHaveLength(4);
     expect(calls.find((args) => args.includes('pods') && args.includes('get'))).toContain('--all-namespaces');
-    expect(calls.find((args) => args.includes('top'))).toEqual(['--context', 'node-b', '--request-timeout=10s', '-n', 'elanous-test', 'top', 'pods', '--no-headers']);
-    expect(calls.every((args) => args[0] === '--context' && args[1] === 'node-b' && args[2] === '--request-timeout=10s' && (args.includes('get') || args.includes('top')))).toBe(true);
+    expect(calls.find((args) => args.includes('top'))).toEqual(['--context', 'msb1', '--request-timeout=10s', '-n', 'elanous-test', 'top', 'pods', '--no-headers']);
+    expect(calls.every((args) => args[0] === '--context' && args[1] === 'msb1' && args[2] === '--request-timeout=10s' && (args.includes('get') || args.includes('top')))).toBe(true);
   });
   test('foreign Pod reservation is reflected in both JSON and the table', async () => {
     const foreign = { metadata: { namespace: 'system', name: 'foreign', labels: {} }, status: { phase: 'Running' },
@@ -296,7 +296,7 @@ describe('elanous pod lease status', () => {
       ? { status: 0, stderr: '', stdout: JSON.stringify({ items: [foreign, ...pods] }) } : kubectl(args);
     const render = async (json: boolean) => {
       const cap = capture(); const program = new Command(); program.exitOverride();
-      registerPodCommands(program, { io: cap.io, kubectl: occupied, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'node-b:20' });
+      registerPodCommands(program, { io: cap.io, kubectl: occupied, dns: () => 'ready', accounts: () => 10, perAccount: () => 4, poolSpec: () => 'msb1:20' });
       await program.parseAsync(['pod', 'lease', 'status', ...(json ? ['--json'] : [])], { from: 'user' });
       expect(cap.code()).toBe(0);
       return cap.lines.join('\n');
@@ -307,7 +307,7 @@ describe('elanous pod lease status', () => {
   });
   test('account read failure is unknown, not zero accounts — and does not block the recommendation (accounts are observed only)', async () => {
     const cap = capture(); const program = new Command(); program.exitOverride();
-    registerPodCommands(program, { io: cap.io, kubectl, dns: () => 'ready', poolSpec: () => 'node-b:20', accounts: () => { throw new Error('store locked'); } });
+    registerPodCommands(program, { io: cap.io, kubectl, dns: () => 'ready', poolSpec: () => 'msb1:20', accounts: () => { throw new Error('store locked'); } });
     await program.parseAsync(['pod', 'lease', 'status', '--json'], { from: 'user' });
     expect(cap.code()).toBe(0);
     const out = JSON.parse(cap.lines[0]!);
@@ -348,7 +348,7 @@ describe('elanous pod lease status', () => {
   });
   test('unreachable cluster exits 0 and says unknown (not zero)', async () => {
     const cap = capture(); const program = new Command(); program.exitOverride();
-    registerPodCommands(program, { io: cap.io, accounts: () => 0, poolSpec: () => 'node-b:20', kubectl: () => ({ status: 1, stdout: '', stderr: 'timeout' }) });
+    registerPodCommands(program, { io: cap.io, accounts: () => 0, poolSpec: () => 'msb1:20', kubectl: () => ({ status: 1, stdout: '', stderr: 'timeout' }) });
     await program.parseAsync(['pod', 'lease', 'status', '--json'], { from: 'user' });
     expect(cap.code()).toBe(0);
     expect(JSON.parse(cap.lines[0]!)).toMatchObject({ recommended: null, reason: expect.stringContaining('측정 불가: cluster') });
@@ -359,7 +359,7 @@ describe('elanous pod shelf — production pod command tree', () => {
   test('put, ls and run select a ref image, keep the operational pin, and return rc and output tail', async () => {
     const cap = capture();
     const program = new Command(); program.exitOverride();
-    const pin = { harness: { imageCommit: 'f'.repeat(40), podPool: 'pool-node-b@node-b:1#k3d-elanous-registry:5050' } };
+    const pin = { harness: { imageCommit: 'f'.repeat(40), podPool: 'pool-msb1@msb1:1#k3d-elanous-registry:5050' } };
     const image = { commit: 'a'.repeat(40), image: 'k3d-elanous-registry:5050/elanous-harness:aaaaaaaaaaaa', action: 'built' as const };
     const runs: RunPodCommandOptions[] = [];
     registerPodCommands(program, {
@@ -414,7 +414,7 @@ describe('elanous pod run', () => {
 set -e
 printf '%s\\n' "$*" >> ${JSON.stringify(trace)}
 joined="$*"
-if [[ "$joined" == *"current-context"* ]]; then echo "pool-node-b"; exit 0; fi
+if [[ "$joined" == *"current-context"* ]]; then echo "pool-msb1"; exit 0; fi
 if [[ "$joined" == apply* || "$joined" == *' apply '* ]]; then cat >/dev/null; exit 0; fi
 if [[ "$joined" == *"containerStatuses"* ]]; then echo "3"; exit 0; fi
 if [[ "$joined" == *"jsonpath={.status.conditions"* ]]; then echo "Complete"; exit 0; fi
@@ -559,7 +559,7 @@ exit 0
   test('POD-CPU-REQUEST-RIGHTSIZE-2-FU: --cpu-rightsize 가 재측정 요청을 발사 옵션으로 넘기고, 잘못된 요청은 발사 전에 거부한다', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pod-cli-rightsize-'));
     const file = join(dir, 'request.json');
-    writeFileSync(file, JSON.stringify({ host: 'node-b', samples: [
+    writeFileSync(file, JSON.stringify({ host: 'msb1', samples: [
       { label: 'gate16', requestMillis: 1000, usageMillis: 2200, waitMs: 4000 },
       { label: 'harness40', requestMillis: 1000, usageMillis: 1900, waitMs: 6000 },
     ] }));
@@ -582,7 +582,7 @@ exit 0
     try {
       const fromFile = await launchRun(['pod', 'run', '--cpu-rightsize', file, '--', 'echo', 'hi']);
       expect(fromFile.code()).toBe(0);
-      expect(seen.at(-1)?.cpuRightsize).toEqual({ host: 'node-b', samples: [
+      expect(seen.at(-1)?.cpuRightsize).toEqual({ host: 'msb1', samples: [
         { label: 'gate16', requestMillis: 1000, usageMillis: 2200, waitMs: 4000, eviction: null },
         { label: 'harness40', requestMillis: 1000, usageMillis: 1900, waitMs: 6000, eviction: null },
       ] });

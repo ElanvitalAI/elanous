@@ -118,4 +118,4 @@ export function runNamedScene(deps: SimSceneRunDeps, world: string, scene: strin
 
 /** SIM-RETRY-PER-BUILD: the state key of a cell's self-run retry window («e4» · «sim-run») on this build — a new build opens a
  *  new window (a run that failed on the old build is no reason to wait on the new one). */
-export const selfRunKey = (kind: 'e4' | 'sim-run', cell: string, build?: string | null): string => (build ? `${kind}:${cell}@${build.slice(0, 12)}` : `${kind}:${cell}`);
+export const selfRunKey = (kind: 'e4' | 'sim-run' | 'pregate-light', cell: string, build?: string | null): string => (build ? `${kind}:${cell}@${build.slice(0, 12)}` : `${kind}:${cell}`);

@@ -18,8 +18,10 @@ import { CommitmentLedger, type CommitmentEntry } from '../commitment/ledger.js'
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cancelCommitmentWakers, listWakers, type SelfTimerDeps, type WakerRecord } from '../msg/self-timer-watch.js';
+import { digestOwnerOf, liveHygienePorts, liveProtectFacts, loadHygienePolicy, sweepHygiene, type HygienePolicy, type ProtectFacts } from '../commitment/hygiene.js';
 
-export type DigestBucket = 'done' | 'overdue' | 'action';
+/** delegated = COS-LOOP-V4 PR-2 (DECISION-TIERS §10): a live commitment another owner holds — counted, never an OP needs-action row. */
+export type DigestBucket = 'done' | 'overdue' | 'action' | 'delegated';
 
 export interface DigestRow {
   readonly bucket: DigestBucket;
@@ -31,6 +33,7 @@ const clock = (iso: string | undefined): string => {
   if (!iso) return '--:--';
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? '--:--' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
 };
 
 /**
@@ -38,7 +41,7 @@ const clock = (iso: string | undefined): string => {
  * done = closed done since `sinceMs` · overdue = open with a waker expired or armed past its deadline · action = open and a
  * waker fired without auto-closing (the condition held, the owner must act) or blocked. Pending (armed, not due) is omitted.
  */
-export function classifyDigest(commitments: readonly CommitmentEntry[], wakers: readonly WakerRecord[], nowMs: number, sinceMs: number): DigestRow[] {
+export function classifyDigest(commitments: readonly CommitmentEntry[], wakers: readonly WakerRecord[], nowMs: number, sinceMs: number, hygiene: HygienePolicy | null = null): DigestRow[] {
   const byCommitment = new Map<string, WakerRecord[]>();
   for (const w of wakers) byCommitment.set(w.commitmentId, [...(byCommitment.get(w.commitmentId) ?? []), w]);
   const rows: DigestRow[] = [];
@@ -50,9 +53,18 @@ export function classifyDigest(commitments: readonly CommitmentEntry[], wakers: 
       if (Date.parse(c.updatedAt) >= sinceMs) rows.push({ bucket: 'done', commitmentId: c.id, line: `${c.id} «${c.text}»${cond} · ${c.doneEvidence ?? 'done'}` });
       continue;
     }
-    if (c.status === 'blocked') { rows.push({ bucket: 'action', commitmentId: c.id, line: `${c.id} «${c.text}» · blocked: ${c.reason ?? '?'}` }); continue; }
+    // COS-LOOP-V4 PR-2 (commitment-hygiene · 12-02: 482 of OP's 495 live commitments «blocked», most held by TC · DSP · GUARDIAN …):
+    // with the policy, OP's digest shows only what OP owns and is past due — another owner's row is `delegated` (the hygiene sweep
+    // nudges that owner, then closes it) · OP's own row before its due is not shown yet
+    const whose = hygiene && (c.status === 'blocked' || c.status === 'open') ? digestOwnerOf(c, hygiene, nowMs) : null;
+    if (c.status === 'blocked') {
+      if (whose === 'delegated') { rows.push({ bucket: 'delegated', commitmentId: c.id, line: `${c.id} «${c.text}» · blocked (owner ${(c.assignee ?? '').toUpperCase()})` }); continue; }
+      if (whose === 'not-due') continue;
+      rows.push({ bucket: 'action', commitmentId: c.id, line: `${c.id} «${c.text}»${cond} · blocked: ${c.reason ?? '?'}` }); continue;
+    }
     if (c.status !== 'open' || !last) continue;
     if (last.status === 'expired' || (last.status === 'armed' && nowMs >= Date.parse(last.deadlineAt))) {
+      if (whose === 'delegated') { rows.push({ bucket: 'delegated', commitmentId: c.id, line: `${c.id} «${c.text}» · overdue (owner ${(c.assignee ?? '').toUpperCase()})` }); continue; }
       rows.push({ bucket: 'overdue', commitmentId: c.id, line: `${c.id} «${c.text}»${cond} · not met by ${clock(last.deadlineAt)}` });
     } else if (last.status === 'fired') {
       rows.push({ bucket: 'action', commitmentId: c.id, line: `${c.id} «${c.text}»${cond} · condition held${last.evidence ? ` (${last.evidence})` : ''} — continue or close` });
@@ -78,7 +90,8 @@ export function formatPulseDigest(rows: readonly DigestRow[], wakes: number): st
   if (rows.length === 0 && wakes === 0) return null;
   const pick = (b: DigestBucket) => rows.filter((r) => r.bucket === b);
   const done = pick('done'); const overdue = pick('overdue'); const action = pick('action');
-  const head = `[Pulse digest · done ${done.length} · overdue ${overdue.length} · needs action ${action.length} · scheduled wakes ${wakes}] Outcomes are pre-evaluated from facts — act on overdue and needs-action only; done needs no reply.`;
+  const delegated = pick('delegated').length;
+  const head = `[Pulse digest · done ${done.length} · overdue ${overdue.length} · needs action ${action.length} · scheduled wakes ${wakes}${delegated ? ` · delegated ${delegated} (another owner — nudged · closed by the hygiene sweep, not OP's)` : ''}] Outcomes are pre-evaluated from facts — act on overdue and needs-action only; done needs no reply.`;
   const tail = 'Close an overdue commitment as reassigned or blocked with a reason when its outcome will not come; «request sent» or a reply is not done.';
   const build = (per: number): string => {
     const section = (title: string, list: readonly DigestRow[]) => {
@@ -87,7 +100,9 @@ export function formatPulseDigest(rows: readonly DigestRow[], wakes: number): st
       return [`${title} (${list.length})`, ...shown.map((r) => `  - ${clip(r.line)}`),
         ...(list.length > shown.length ? [`  … ${list.length - shown.length} more — eln commitment list --seat OP`] : [])];
     };
-    return [head, ...section('✅ Done', done), ...section('⏰ Overdue', overdue), ...section('▶ Needs action', action), tail].join('\n');
+    // OP-TURN-KPI-FIRST (대표 12-02 21:5x «할 일 장부(done/overdue/delegated)는 COS 로»): the done rows are the ledger's record, not OP's
+    // work — counted in the head, listed by `eln commitment list --seat OP` (COS reads the ledger) · OP's turn lists only what OP acts on.
+    return [head, ...section('⏰ Overdue', overdue), ...section('▶ Needs action', action), tail].join('\n');
   };
   for (let per = DIGEST_ROWS_PER_SECTION; per >= 0; per--) {
     const text = build(per);
@@ -200,6 +215,12 @@ export interface OpPulseDigestDeps {
   /** Ack probe for the mail-reply sweep (default: the msg store, read-only). */
   readonly acked?: (msgId: number, to: string) => boolean;
   readonly audit?: (row: Record<string, unknown>) => void;
+  /** COS-LOOP-V4 PR-2: the hygiene policy (default: the shipped commitment-hygiene.yaml for the live ledger · off with an injected
+   *  ledger · null = off) and its ports (nudge · incident · default live). */
+  readonly hygiene?: HygienePolicy | null;
+  readonly hygienePorts?: Pick<import('../commitment/hygiene.js').HygieneDeps, 'post' | 'raise'>;
+  /** S8 protection facts (default live: msg store ⊕ open-PR snapshot · null = recent-activity only). */
+  readonly hygieneFacts?: ProtectFacts | null;
 }
 
 /** Read the OP ledger + wakers once and build the digest (fail-open: a read error → null, the batch still goes). */
@@ -212,11 +233,27 @@ export function readPulseDigest(seat: string, sinceMs: number, wakes: number, de
       sweepMailReplies(seat, { ledger, ...(deps.timer ? { timer: deps.timer } : {}), nowMs: now, acked: deps.acked ?? msgStoreAcked(),
         audit: deps.audit ?? ((row) => { try { appendFileSync(join(ledger.root, 'sweeps.jsonl'), `${JSON.stringify(row)}\n`); } catch { /* audit is fail-open */ } }) });
     } catch { /* the digest still goes */ }
+    // COS-LOOP-V4 PR-2 — commitment hygiene: owner alias · nudge at the first due · incident ⊕ close at the second (fail-open)
+    // default: the shipped policy for the live ledger (production) · off for an injected ledger (a test world brings its own)
+    const hygiene = deps.hygiene === undefined ? (deps.ledger ? null : loadHygienePolicy()) : deps.hygiene;
+    if (hygiene) {
+      try {
+        const facts = deps.hygieneFacts !== undefined ? deps.hygieneFacts : liveProtectFacts();
+        try {
+        sweepHygiene(seat, { ledger, policy: hygiene, nowMs: now, facts, ...(deps.hygienePorts ?? liveHygienePorts()),
+          audit: deps.audit ?? ((row) => { try { appendFileSync(join(ledger.root, 'sweeps.jsonl'), `${JSON.stringify(row)}\n`); } catch { /* audit is fail-open */ } }) });
+        } finally { (facts as { close?: () => void } | null)?.close?.(); }
+      } catch { /* the digest still goes */ }
+    }
     const commitments = ledger.list(seat);
     const wakers = listWakers(seat, { ...deps.timer, ledger });
-    return formatPulseDigest(classifyDigest(commitments, wakers, now, sinceMs), wakes);
+    return formatPulseDigest(classifyDigest(commitments, wakers, now, sinceMs, hygiene), wakes);
   } catch {
-    return wakes > 0 ? formatPulseDigest([], wakes) : null;
+    // #40203 must-fix «read failure shows unknown» — never a zero-count digest that mimics «all clear».
+    // The facts could not be read: say so, keep the wake count, and name the read door for repair.
+    if (wakes <= 0) return null;
+    return [formatPulseDigest([], wakes) ?? `[Pulse digest · scheduled wakes ${wakes}]`,
+      '  ⚠ commitment ledger read failed — done/overdue/needs-action unknown (not zero) · retry on the next pulse'].join('\n');
   }
 }
 
@@ -232,7 +269,7 @@ let lastFedRefreshAt = 0;
 
 export interface FedAnomalyDeps {
   readonly latest?: () => { text: string | null; stale: boolean };
-  /** Start `eln fed snapshot --quiet` detached (the next pulse reads it). */
+  /** Start `eln fed snapshot --advanced --quiet` detached (the next pulse reads it · it refreshes the light snapshot's git values). */
   readonly refresh?: () => void;
 }
 
@@ -247,7 +284,7 @@ export function readFedAnomalyDigest(deps: FedAnomalyDeps = {}): string | null {
       try {
         (deps.refresh ?? (() => {
           const { spawnElanous } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
-          const child = spawnElanous(['fed', 'snapshot', '--quiet'], { executable: 'eln', stdio: 'ignore', detached: true });
+          const child = spawnElanous(['fed', 'snapshot', '--advanced', '--quiet'], { executable: 'eln', stdio: 'ignore', detached: true }); // the one advanced writer (single flight · deadline)
           child.once('error', () => {}); child.unref();
         }))();
       } catch { /* the next pulse tries again */ }

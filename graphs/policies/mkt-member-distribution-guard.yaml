@@ -1,0 +1,17 @@
+# MKT-MEMBER-DISTRIBUTION-GUARD (0.4.13 P2) — Member stock & trading signal distribution compliance guard.
+# Fail-closed by default: member distribution is refused until an official compliance decision ID is recorded.
+version: 1
+compliance_decision_id: null
+decision_id_pattern: '^DEC-[A-Z0-9_-]{3,40}$'
+required_card_header: '투자 권유 아님'
+fail_closed: true
+guarded_channels:
+  - member-card
+  - member-feed
+  - member-digest
+  - member-push
+guarded_payload_kinds:
+  - stock-pick
+  - trade-signal
+  - buy-sell-recommendation
+  - portfolio-rebalance

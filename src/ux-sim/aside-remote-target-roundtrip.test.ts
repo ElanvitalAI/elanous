@@ -14,7 +14,7 @@ import {
 
 const targets: AsideRemoteTarget[] = validateAsideTargets([
   { id: 'mac-a', host: 'minim5', command: ['aside', 'mcp'], capabilities: ['browser', 'repl', 'selection'] },
-  { id: 'mac-b', host: 'node-b', command: ['aside', 'mcp'], capabilities: ['browser', 'repl'] },
+  { id: 'mac-b', host: 'msb1', command: ['aside', 'mcp'], capabilities: ['browser', 'repl'] },
 ]);
 const online = new Map([
   ['mac-a', { online: true, authenticated: true }],

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SI-STAGE-RECOVER": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "SI-STAGE-RECOVER (W4 4d): failure intake relaunches once, folds duplicates, defers inside Pod, and escalates to needs-human at relaunch cap"
+    }
+  }
+}

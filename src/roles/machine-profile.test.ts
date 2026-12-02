@@ -14,7 +14,7 @@ test('legacy machine reads as id; atomic profile writes mode 0600 and validates 
     writeFileSync(machineConfigPath(root), '{"id":"invalid!","machine":"mbp"}');
     expect(readMachineProfile(root)).toBeUndefined();
     writeFileSync(machineConfigPath(root), '{"machine":"mbp"}');
-    const profile = { id: 'node-b', duties: ['compute', 'character'], seats: { control: { rank: 2 } } };
+    const profile = { id: 'msb1', duties: ['compute', 'character'], seats: { control: { rank: 2 } } };
     writeMachineProfile(profile, root);
     expect(readMachineProfile(root)).toEqual(profile);
     expect(seatRank(readMachineProfile(root), 'control')).toBe(2);

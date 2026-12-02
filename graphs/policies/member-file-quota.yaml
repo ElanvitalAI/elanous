@@ -1,0 +1,6 @@
+# MEMBER-FILE-SECURE-OPEN (0.4.17 · P1 · 대표 11-21)
+# Member file space quota policy (member 1 GiB · single file 100 MiB · monthly transfer 10 GiB).
+version: 1
+member_storage_bytes: 1073741824
+single_file_bytes: 104857600
+monthly_transfer_bytes: 10737418240

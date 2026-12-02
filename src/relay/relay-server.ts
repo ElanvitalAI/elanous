@@ -45,6 +45,25 @@ import {
   type PublicAppVisitorWritePolicy,
   type VisitorWriteLedger,
 } from "./public-app-visitor-write.js";
+import {
+  ManagedHostEnrollmentRegistry,
+  managedHostAttestationMessage,
+  managedHostKeyProofMessage,
+  type ManagedHostEnrollmentConfig,
+  type ManagedHostEnrollmentErrorCode,
+  type ManagedHostEnrollmentOutcome,
+  type ManagedHostEnrollmentRequest,
+  type ManagedHostRouteAttestationPayload,
+} from "./managed-host-enrollment.js";
+export {
+  managedHostAttestationMessage,
+  managedHostKeyProofMessage,
+  type ManagedHostEnrollmentConfig,
+  type ManagedHostEnrollmentErrorCode,
+  type ManagedHostEnrollmentOutcome,
+  type ManagedHostEnrollmentRequest,
+  type ManagedHostRouteAttestationPayload,
+};
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const MAX_CLIENTS_PER_SERVER = 8;
@@ -587,6 +606,12 @@ export interface RelayServerOptions {
   publicDispatchRoutes?: ReadonlyMap<string, PublicDispatchRoute>;
   /** Verified custom hostnames from the domain/certificate control plane; absent entries fail closed. */
   customDomainRoutes?: ReadonlyMap<string, RelayCustomDomainRoute>;
+  /**
+   * RELAY-MANAGED-HOST-ENROLLMENT (TC #75136): operator-pinned issuer keys that
+   * dynamically enroll new host serverIds and owner<->app trial slots without
+   * static trustedHostKeys registration, while preserving the relay challenge.
+   */
+  managedHostEnrollment?: ManagedHostEnrollmentConfig;
   /** @internal Short timeout for focused relay lifecycle tests. */
   publicRequestTimeoutMsForTesting?: number;
 }
@@ -788,12 +813,17 @@ function encodeClientId(id: number, payload: Uint8Array): Uint8Array {
 /** The relay never parses or logs encrypted channel payloads. Host binary frames carry a
  * four-byte big-endian clientId prefix; phone binary frames are raw ciphertext. */
 export function startRelayServer(options: RelayServerOptions = {}) {
-  if (!options.trustedHostKeys?.size)
+  const managedEnrollment = options.managedHostEnrollment
+    ? new ManagedHostEnrollmentRegistry(options.managedHostEnrollment)
+    : undefined;
+  if (!options.trustedHostKeys?.size && !managedEnrollment)
     throw new Error("relay trusted host keys required");
-  let trustedHostKeys = new Map(options.trustedHostKeys);
+  let trustedHostKeys = new Map(options.trustedHostKeys ?? []);
   let hostOwnerMemberIds = options.hostOwnerMemberIds
     ? new Map(options.hostOwnerMemberIds)
-    : undefined;
+    : managedEnrollment
+      ? new Map<string, string>()
+      : undefined;
   // (출처: #106092) ⓑ — 정책 member-service 결속 집합(reload 시 원자 교체).
   let memberServiceServerIds = options.memberServiceServerIds
     ? new Set(options.memberServiceServerIds)
@@ -805,13 +835,14 @@ export function startRelayServer(options: RelayServerOptions = {}) {
   if (
     options.memberRequired &&
     (!options.validateMemberToken ||
-      !options.hostOwnerMemberIds ||
-      [...trustedHostKeys.keys()].some(
-        (id) =>
-          // (출처: #106092) ⓑ — 결속 서비스 키는 owner 없이 허용(회원 서버 역할).
-          !options.hostOwnerMemberIds?.get(id) &&
-          !options.memberServiceServerIds?.has(id),
-      ))
+      (trustedHostKeys.size > 0 &&
+        (!options.hostOwnerMemberIds ||
+          [...trustedHostKeys.keys()].some(
+            (id) =>
+              // (출처: #106092) ⓑ — 결속 서비스 키는 owner 없이 허용(회원 서버 역할).
+              !options.hostOwnerMemberIds?.get(id) &&
+              !options.memberServiceServerIds?.has(id),
+          ))))
   ) {
     throw new Error(
       "relay member gate requires a token verifier and owner for every trusted host",
@@ -837,22 +868,28 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       options.publicServerId ||
       options.publicUserId ||
       !options.memberRequired ||
-      !options.hostOwnerMemberIds)
+      (!options.hostOwnerMemberIds && !managedEnrollment))
   ) {
     throw new Error(
       "multi-user public dispatch requires a domain and member gate without a single-user pin",
     );
   }
   let publicRoutes = multiUser
-    ? buildPublicDispatchRoutes(
-        options.publicDispatchRoutes!,
-        new Set(trustedHostKeys.keys()),
-        options.hostOwnerMemberIds!,
-      )
+    ? options.publicDispatchRoutes!.size === 0 && managedEnrollment
+      ? new Map<string, PublicDispatchRoute>()
+      : buildPublicDispatchRoutes(
+          options.publicDispatchRoutes!,
+          new Set(trustedHostKeys.keys()),
+          hostOwnerMemberIds!,
+        )
     : undefined;
   if (options.publicDomain !== undefined) {
+    const hasLegacySingleUserPin =
+      options.publicServerId !== undefined ||
+      options.publicUserId !== undefined;
     if (
       !multiUser &&
+      (!managedEnrollment || hasLegacySingleUserPin) &&
       (!options.publicServerId ||
         !trustedHostKeys.has(options.publicServerId) ||
         !options.publicUserId ||
@@ -1024,9 +1061,55 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     publicReadExpiresAt = new Map(candidate.publicReadExpiresAt);
     visitorPolicies = [...candidate.publicVisitorWritePolicies];
     visitorGate = nextVisitorGate;
+    if (managedEnrollment) {
+      for (const evictedId of managedEnrollment.reconcileWithStaticPolicy({
+        trustedHostKeys,
+        hostOwnerMemberIds,
+        memberServiceServerIds,
+        publicRoutes,
+        publicUserId: options.publicUserId,
+        publicServerId: options.publicServerId,
+      })) {
+        replaced.add(evictedId);
+      }
+    }
     for (const socket of sockets)
       if (replaced.has(socket.data.serverId))
         socket.close(1008, "host authority changed");
+  };
+  const resolveTrustedHostKey = (serverId: string): string | undefined =>
+    trustedHostKeys.get(serverId) ?? managedEnrollment?.getHostKey(serverId);
+  const resolveHostOwnerMemberId = (serverId: string): string | undefined =>
+    hostOwnerMemberIds?.get(serverId) ??
+    managedEnrollment?.getHostOwner(serverId);
+  const resolvePublicRoute = (user: string): PublicDispatchRoute | undefined =>
+    publicRoutes?.get(user) ??
+    (user === options.publicUserId && options.publicServerId
+      ? {
+          serverId: options.publicServerId,
+          ownerMemberId: hostOwnerMemberIds?.get(options.publicServerId) ?? "",
+        }
+      : undefined) ??
+    managedEnrollment?.getRouteForUser(user);
+  const enrollManagedHost = (
+    request: unknown,
+  ): ManagedHostEnrollmentOutcome => {
+    if (!managedEnrollment) {
+      return {
+        ok: false,
+        code: "invalid-request",
+        status: 404,
+        reason: "managed host enrollment is not enabled",
+      };
+    }
+    return managedEnrollment.enroll(request, {
+      trustedHostKeys,
+      hostOwnerMemberIds,
+      memberServiceServerIds,
+      publicRoutes,
+      publicUserId: options.publicUserId,
+      publicServerId: options.publicServerId,
+    });
   };
   let activeMemberChecks = 0;
   const roomFor = (id: string): Room => {
@@ -1083,7 +1166,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     const consumed: MemberCredential[] = [];
     let foreignMember = false;
     try {
-      const ownerId = hostOwnerMemberIds!.get(serverId);
+      const ownerId = resolveHostOwnerMemberId(serverId);
       if (!ownerId) return { status: "denied", consumed: [] };
       for (const credential of credentials) {
         let member: { memberId: string } | null = null;
@@ -1228,11 +1311,17 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         bareUser &&
         /^[a-z][a-z0-9]{2,19}$/.test(bareUser) &&
         !["www", "docs", "api", "admin", "relay", "mail"].includes(bareUser) &&
-        (publicRoutes?.has(bareUser) || bareUser === options.publicUserId)
+        resolvePublicRoute(bareUser) !== undefined
       ) {
-        const apps = [...publicReadableApps].filter((binding) =>
-          binding.startsWith(bareUser + "/"),
-        );
+        const apps = [
+          ...new Set([
+            ...[...publicReadableApps].filter((binding) =>
+              binding.startsWith(bareUser + "/"),
+            ),
+            ...(managedEnrollment?.listPublicReadableAppsForUser(bareUser) ??
+              []),
+          ]),
+        ];
         if (apps.length === 1) {
           const app = apps[0]!.slice(bareUser.length + 1);
           const targetHost = `${app}--${bareUser}.${options.publicDomain}`;
@@ -1259,11 +1348,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         return publicNotFound();
       }
     }
-    const serverId =
-      publicRoutes?.get(publicApp.user)?.serverId ??
-      (publicApp.user === options.publicUserId
-        ? options.publicServerId
-        : undefined);
+    const serverId = resolvePublicRoute(publicApp.user)?.serverId;
     if (!serverId) {
       const legacyRoom = options.publicServerId
         ? rooms.get(options.publicServerId)
@@ -1414,7 +1499,19 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       });
     }
     const readKey = publicApp.user + "/" + publicApp.app;
-    const readExpiry = publicReadExpiresAt.get(readKey);
+    const staticReadable = publicReadableApps.has(readKey);
+    const enrolledReadExpiry = managedEnrollment?.getPublicReadExpiry(
+      publicApp.user,
+      publicApp.app,
+    );
+    const readExpiry = staticReadable
+      ? publicReadExpiresAt.get(readKey)
+      : enrolledReadExpiry;
+    const nowMs = managedEnrollment ? managedEnrollment.now() : Date.now();
+    const effectiveReadableApps =
+      !staticReadable && enrolledReadExpiry !== undefined
+        ? new Set([...publicReadableApps, readKey])
+        : publicReadableApps;
     // WEBCHAT-SESSION-HANDOFF (JUD must ⓑ): after the handoff the bare-origin PWA carries
     // no emt_, only the derived wcs_ web-chat session cookie (HttpOnly, set by the member
     // Nexus on the exchange). The relay cannot read that ledger, so on the two chat routes
@@ -1444,12 +1541,12 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     const anonymousPublicRead =
       !bareWebChatSession &&
       !bareStaticAsset &&
-      (readExpiry === undefined || Date.now() < readExpiry) &&
+      (readExpiry === undefined || nowMs < readExpiry) &&
       isAnonymousPublicAppRead(
         req,
         publicApp.user,
         publicApp.app,
-        publicReadableApps,
+        effectiveReadableApps,
       );
     const visitorPolicy =
       visitorGate &&
@@ -1562,7 +1659,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     room.publicSlots += 1;
     const connectionId = randomUUID();
     const memberId = options.memberRequired
-      ? hostOwnerMemberIds!.get(serverId)
+      ? resolveHostOwnerMemberId(serverId)
       : undefined;
     let slotHeld = true;
     const releaseSlot = () => {
@@ -1815,6 +1912,96 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       const url = new URL(req.url);
       const isWebSocket =
         req.headers.get("upgrade")?.toLowerCase() === "websocket";
+      const reqHost = (req.headers.get("host") ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/:\d+$/, "")
+        .replace(/\.$/, "");
+      const isPublicAppTarget =
+        Boolean(options.publicDomain) &&
+        (customDomainRoutes.has(reqHost) ||
+          Boolean(parsePublicAppHost(reqHost, options.publicDomain)));
+      if (
+        managedEnrollment &&
+        !isWebSocket &&
+        !isPublicAppTarget &&
+        url.pathname === "/v1/relay/host-enroll"
+      ) {
+        if (req.method !== "POST") {
+          return new Response("Method not allowed", { status: 405 });
+        }
+        const maxEnrollBytes = 8_192;
+        const declaredLength = Number(req.headers.get("content-length") ?? 0);
+        if (declaredLength > maxEnrollBytes || !req.body) {
+          return new Response(JSON.stringify({ error: "invalid-request" }), {
+            status: 400,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
+          });
+        }
+        const buf = new Uint8Array(await req.arrayBuffer());
+        if (buf.byteLength === 0 || buf.byteLength > maxEnrollBytes) {
+          return new Response(JSON.stringify({ error: "invalid-request" }), {
+            status: 400,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
+          });
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(new TextDecoder().decode(buf));
+        } catch {
+          return new Response(JSON.stringify({ error: "invalid-request" }), {
+            status: 400,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
+          });
+        }
+        const outcome = enrollManagedHost(parsed);
+        if (!outcome.ok) {
+          debug.log("relay.enroll", "host-enroll-rejected", {
+            code: outcome.code,
+          });
+          return new Response(
+            JSON.stringify({ error: outcome.code, reason: outcome.reason }),
+            {
+              status: outcome.status,
+              headers: {
+                "content-type": "application/json",
+                "cache-control": "no-store",
+              },
+            },
+          );
+        }
+        debug.log("relay.enroll", "host-enrolled", {
+          serverId: outcome.serverId,
+          user: outcome.user,
+          app: outcome.app,
+        });
+        return new Response(
+          JSON.stringify({
+            enrolled: true,
+            serverId: outcome.serverId,
+            ownerMemberId: outcome.ownerMemberId,
+            user: outcome.user,
+            app: outcome.app,
+            expiresAt: outcome.expiresAt,
+          }),
+          {
+            status: 201,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
+          },
+        );
+      }
       if (options.publicDomain && !isWebSocket) return publicFetch(req);
       if (url.pathname !== "/host" && url.pathname !== "/client") {
         return new Response("not found", { status: 404 });
@@ -1822,7 +2009,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       const serverId = url.searchParams.get("serverId");
       if (!serverId || !/^[a-f0-9]{64}$/.test(serverId))
         return new Response("invalid serverId", { status: 400 });
-      if (!trustedHostKeys.has(serverId))
+      if (!resolveTrustedHostKey(serverId))
         return new Response("unknown serverId", { status: 403 });
       const memberGate = await memberAuthorized(req, serverId);
       // (출처: #39104) 회원 서버 역할 서비스 토큰(ems_) — host 연결 심사용
@@ -1883,7 +2070,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               options.memberRequired && memberGate.status === "allowed"
                 ? // (출처: #39104) emt_ 소유자 자격이 소비된 연결만 회원 신원을
                   // 가진다 — 서비스(ems_) 단독 연결은 신원 없음(쓰기 0).
-                  hostOwnerMemberIds!.get(serverId)
+                  resolveHostOwnerMemberId(serverId)
                 : undefined,
             // (출처: #39104) 회원 서버 서비스 자격 — 핀 읽기 게이트만 읽는다.
             memberService: memberServiceAuthorized || undefined,
@@ -1984,7 +2171,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             /^[A-Za-z0-9_-]{86}$/.test(value.signature)
               ? Buffer.from(value.signature, "base64url")
               : undefined;
-          const expected = trustedHostKeys.get(data.serverId);
+          const expected = resolveTrustedHostKey(data.serverId);
           let valid = false;
           if (
             value?.type === "auth" &&
@@ -2145,7 +2332,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               (value.type === "public-app-register" ||
                 value.type === "public-app-unregister")
             ) {
-              const ownerId = hostOwnerMemberIds?.get(data.serverId);
+              const ownerId = resolveHostOwnerMemberId(data.serverId);
               if (!ownerId || data.memberId !== ownerId) {
                 sendControl(ws, {
                   type: "public-app-rejected",
@@ -2210,7 +2397,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             /^[a-f0-9-]{36}$/.test(value.requestId) &&
             value.type === "public-handle-claims-query"
           ) {
-            const ownerId = hostOwnerMemberIds?.get(data.serverId);
+            const ownerId = resolveHostOwnerMemberId(data.serverId);
             if (!ownerId || data.memberId !== ownerId) {
               sendControl(ws, { type: "public-app-rejected", requestId: value.requestId });
               return;
@@ -2245,7 +2432,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             typeof (value.registration as { memberId?: unknown }).memberId ===
               "string"
           ) {
-            const ownerId = hostOwnerMemberIds?.get(data.serverId);
+            const ownerId = resolveHostOwnerMemberId(data.serverId);
             const claimedMemberId = (
               value.registration as { memberId: string }
             ).memberId;
@@ -2302,7 +2489,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               typeof (value.registration as { memberId?: unknown }).memberId ===
                 "string"
             ) {
-              const ownerId = hostOwnerMemberIds?.get(data.serverId);
+              const ownerId = resolveHostOwnerMemberId(data.serverId);
               const claimedMemberId = (
                 value.registration as {
                   memberId: string;
@@ -2547,6 +2734,19 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     },
   });
   const heartbeat = setInterval(() => {
+    if (managedEnrollment) {
+      const expired = new Set(managedEnrollment.pruneExpired());
+      if (expired.size) {
+        for (const ws of sockets) {
+          if (
+            expired.has(ws.data.serverId) &&
+            !trustedHostKeys.has(ws.data.serverId)
+          ) {
+            ws.close(1008, "host enrollment expired");
+          }
+        }
+      }
+    }
     for (const ws of sockets) {
       if (Date.now() - ws.data.lastSeen > DEAD_PEER_MS)
         ws.close(1001, "heartbeat timeout");
@@ -2557,6 +2757,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
   return {
     server,
     reloadPublicPolicySnapshot,
+    enrollManagedHost,
     get port() {
       return server.port;
     },

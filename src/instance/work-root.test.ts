@@ -83,7 +83,7 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     const unsafeInputs = [homeDir, hqRoot, '/tmp', '/private/tmp'];
 
     for (let i = 1; i <= totalTasks; i++) {
-      const seat = `SEAT-${String(i).padStart(2, '0')}`;
+      const seat = `HAND-${String(i).padStart(2, '0')}`;
       const seatDir = join(hqRoot, 'seats', seat);
       mkdirSync(seatDir, { recursive: true });
 
@@ -131,7 +131,7 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     expect(homeEntries).toEqual([hqDir]);
 
     const hqEntries = readdirSync(hqRoot).sort();
-    expect(hqEntries).toEqual(['repo.git', 'seats', 'tmp', 'work']);
+    expect(hqEntries).toEqual(['hands', 'repo.git', 'seats']);
   });
 
   test('detects and blocks forbidden HQ root and home scratch paths even if passed via env', () => {
@@ -151,7 +151,7 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
 
     // Poisoned env pointing at HQ root scratch is rejected and reset to allowed work/tmp roots.
     const sanitized = resolveHandWorkRoots({
-      seat: 'SEAT-07',
+      seat: 'HAND-07',
       cwd: '/tmp',
       hqRoot,
       homeDir,
@@ -160,23 +160,23 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
         ELANOUS_SCRATCH_ROOT: join(hqRoot, 'cx7-scratch-XyZ987'),
       },
     })!;
-    expect(sanitized.workRoot).toBe(join(hqRoot, 'work', 'SEAT-07'));
-    expect(sanitized.scratchRoot).toBe(join(hqRoot, 'tmp', 'SEAT-07'));
-    expect(sanitized.effectiveCwd).toBe(join(hqRoot, 'work', 'SEAT-07'));
+    expect(sanitized.workRoot).toBe(join(hqRoot, 'hands', 'HAND-07', 'work'));
+    expect(sanitized.scratchRoot).toBe(join(hqRoot, 'hands', 'HAND-07', 'tmp'));
+    expect(sanitized.effectiveCwd).toBe(join(hqRoot, 'hands', 'HAND-07', 'work'));
   });
 
   test('hand boot preamble includes work & scratch root rule while coordinator preamble stays unchanged', () => {
     const root = mkTemp('hand-preamble-');
-    const seatCwd = join(root, hqDir, 'seats', 'SEAT-09');
+    const seatCwd = join(root, hqDir, 'seats', 'HAND-09');
     mkdirSync(seatCwd, { recursive: true });
     setGlobalAnchorPathForTest(null);
     resetUniversalPreambleCache();
 
-    const line = handWorkRootPreamble(seatCwd, { ELANOUS_TRACK: 'SEAT-09' });
+    const line = handWorkRootPreamble(seatCwd, { ELANOUS_TRACK: 'HAND-09' });
     expect(line).toContain('$ELANOUS_WORK_ROOT');
     expect(line).toContain('$ELANOUS_SCRATCH_ROOT');
-    expect(line).toContain(join(root, hqDir, 'work', 'SEAT-09'));
-    expect(line).toContain(join(root, hqDir, 'tmp', 'SEAT-09'));
+    expect(line).toContain(join(root, hqDir, 'hands', 'HAND-09', 'work'));
+    expect(line).toContain(join(root, hqDir, 'hands', 'HAND-09', 'tmp'));
     expect(line).toContain('git worktree');
 
     const handText = buildUniversalPreamble({ cwd: seatCwd, modelFamily: 'gpt', enabledTools: ['Read'], seatRole: 'hand' })
@@ -188,7 +188,7 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     expect(coordText).not.toContain('HAND-CWD-UNDER-WORK-ROOT');
   });
 
-  test('openRemoteHand provisions remote work/<SEAT> and tmp/<SEAT> alongside .hq-bin', () => {
+  test('openRemoteHand provisions the remote hand folders through the hand-workspace kit alongside .hq-bin', () => {
     const calls: string[][] = [];
     const out = openRemoteHand(
       { seat: 'SEAT-17', host: 'hostb', ws: 'HND', seatsRoot: '/Users/x/hq/seats', hqSsh: 'hqhost', elsBin: '/bin/els', timeoutSec: 30 }, // 출처: #41533 — synthetic test timeout.
@@ -203,7 +203,8 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     );
     expect(out).toEqual({ address: 'hostb:w6/t6/p6', pane: 'p6' });
     const sshCmd = calls[0]![calls[0]!.length - 1]!;
-    expect(sshCmd).toContain("'/Users/x/hq/work/SEAT-17'");
-    expect(sshCmd).toContain("'/Users/x/hq/tmp/SEAT-17'");
+    expect(sshCmd).toContain("eln hand workspace ensure --seat SEAT-17 --kind remote --hq-root '/Users/x/hq'");
+    expect(sshCmd).toContain("'/Users/x/hq/hands/SEAT-17/work'");
+    expect(sshCmd).toContain("'/Users/x/hq/hands/SEAT-17/tmp'");
   });
 });

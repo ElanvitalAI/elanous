@@ -52,7 +52,7 @@ describe('character container manifest', () => {
     expect(container.volumeMounts).toContainEqual({ name: 'profile', mountPath: '/profile' });
     expect(set.volumeClaimTemplates[0].metadata.name).toBe('profile');
     expect(set.volumeClaimTemplates[0].spec.accessModes).toContain('ReadWriteOnce');
-    // 파일 하나만(subPath) — 디렉토리째 붙이면 서비스 계정 토큰 마운트(/var/run/secrets/kubernetes.io)와 부딪혀 컨테이너가 안 선다(09-27 node-b 실측).
+    // 파일 하나만(subPath) — 디렉토리째 붙이면 서비스 계정 토큰 마운트(/var/run/secrets/kubernetes.io)와 부딪혀 컨테이너가 안 선다(09-27 msb1 실측).
     expect(container.volumeMounts).toContainEqual({ name: 'vnc-passwd', mountPath: '/run/secrets/vnc-passwd', subPath: 'vnc-passwd', readOnly: true });
     expect(container.volumeMounts.some((mount: any) => mount.mountPath === '/run/secrets')).toBe(false);
     expect(pod.automountServiceAccountToken).toBe(false);

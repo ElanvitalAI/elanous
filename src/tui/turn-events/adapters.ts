@@ -1,5 +1,6 @@
 import { debug } from '../../debug/log.js';
 import type { CapsuleDoneEvent, TurnEvent, TurnEventBus } from '../../turn-capsule/contract.js';
+import { completionKey } from './notice-dedupe.js';
 
 /** Source adapters publish watch and capsule completion events to the turn bus. */
 export function createCapsuleEventAdapters(deps: {
@@ -25,7 +26,9 @@ export function createCapsuleEventAdapters(deps: {
     done(capsule: CapsuleDoneEvent) {
       // Encoding prevents separators in upstream identifiers from creating collisions.
       const id = `capsule-done:${encodeURIComponent(capsule.sessionId)}:${encodeURIComponent(capsule.capsuleId)}`;
-      return publish({ id, source: 'capsule-done', dedupeKey: id, arrivedAt: capsule.endedAt, text: capsule.summary, capsule });
+      // INBOX-1D — the dedupe family is the completion key, so the same capsule via the queue doorbell row or this
+      // lane is ONE delivery; the event id keeps the session-scoped shape the adapters test asserts.
+      return publish({ id, source: 'capsule-done', dedupeKey: completionKey(capsule.sessionId, capsule.capsuleId), arrivedAt: capsule.endedAt, text: capsule.summary, capsule });
     },
   };
 }

@@ -1,9 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { listSeatMemories } from './seat-memory.js';
-import { createSeatMemoryWriteback } from './writeback.js';
+import { listSeatMemories, resetSeatMemoryRecallForTest, seatMemoryDir } from './seat-memory.js';
+import { seatMemoryRecallText } from './seat-memory-layers.js';
+import {
+  createRepeatCorrectionReviewer,
+  createSeatMemoryWriteback,
+  isCorrectionUtterance,
+  normalizeCorrectionKey,
+} from './writeback.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -108,4 +114,71 @@ test('audience changing during review discards results without writing', async (
   } });
   wb.observe({ sourceEventId: 'event', text: 'trusted HQ turn' }, admission);
   await wb.flush(); expect(listSeatMemories(ctx.dir)).toHaveLength(0);
+});
+
+test('MEMORY-WRITEBACK-WIRE: seatMemoryRecallText writes 1 feedback card on 2nd repeated correction and folds 3rd+', () => {
+  const root = mkdtempSync(join(tmpdir(), 'seat-writeback-repeat-'));
+  dirs.push(root);
+  resetSeatMemoryRecallForTest();
+  const seatCwd = join(root, 'hq', 'seats', 'OP');
+  mkdirSync(seatCwd, { recursive: true });
+  const base = join(root, 'memory');
+  const deps = { seatMemoryRoot: base, home: join(root, 'home'), env: {} as NodeJS.ProcessEnv };
+  const storeDir = seatMemoryDir('OP', base);
+
+  // 1st correction -> 0 cards.
+  seatMemoryRecallText({ cwd: seatCwd, userText: '다시 말하지만 MK 에는 문서 칸만 줘', sessionId: 's1' }, deps);
+  expect(listSeatMemories(storeDir).filter(e => e.type === 'feedback')).toHaveLength(0);
+
+  // 2nd correction (across session) -> 1 feedback card.
+  seatMemoryRecallText({ cwd: seatCwd, userText: '다시 말하지만 MK 에는 문서 칸만 줘', sessionId: 's2' }, deps);
+  const afterSecond = listSeatMemories(storeDir).filter(e => e.type === 'feedback');
+  expect(afterSecond).toHaveLength(1);
+  expect(afterSecond[0]?.body).toContain('MK 에는 문서 칸만 줘');
+
+  // 3rd correction (preamble variant) -> still 1 card (folded by count via write gate).
+  seatMemoryRecallText({ cwd: seatCwd, userText: 'MK 에는 문서 칸만 줘', sessionId: 's3' }, deps);
+  const afterThird = listSeatMemories(storeDir).filter(e => e.type === 'feedback');
+  expect(afterThird).toHaveLength(1);
+  expect((afterThird[0]?.triage?.count ?? 0)).toBeGreaterThanOrEqual(2);
+});
+
+test('MEMORY-WRITEBACK-WIRE: non-corrections, memory=off, and secrets never write feedback cards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'seat-writeback-guards-'));
+  dirs.push(root);
+  resetSeatMemoryRecallForTest();
+  const seatCwd = join(root, 'hq', 'seats', 'OP');
+  mkdirSync(seatCwd, { recursive: true });
+  const base = join(root, 'memory');
+  const deps = { seatMemoryRoot: base, home: join(root, 'home'), env: {} as NodeJS.ProcessEnv };
+  const storeDir = seatMemoryDir('OP', base);
+
+  // Ordinary status prompt repeated 3x -> 0 cards.
+  for (const s of ['q1', 'q2', 'q3']) {
+    seatMemoryRecallText({ cwd: seatCwd, userText: '진행 상황 정리해 줘 오늘 판', sessionId: s }, deps);
+  }
+  // memory=off repeated correction -> 0 cards.
+  for (const s of ['off1', 'off2']) {
+    seatMemoryRecallText({ cwd: seatCwd, userText: '다시 말하지만 MK 에는 문서 칸만 줘', sessionId: s, memory: 'off' }, deps);
+  }
+  // Secret-bearing repeated correction -> 0 cards (E-5).
+  const secretLine = '절대 이 토큰 ghp_0123456789abcdefghijABCDEFGHIJ012345 를 쓰지 마';
+  for (const s of ['sec1', 'sec2']) {
+    seatMemoryRecallText({ cwd: seatCwd, userText: secretLine, sessionId: s }, deps);
+  }
+  expect(listSeatMemories(storeDir)).toHaveLength(0);
+  expect(isCorrectionUtterance('진행 상황 정리해 줘 오늘 판')).toBe(false);
+  expect(isCorrectionUtterance(secretLine)).toBe(false);
+  expect(normalizeCorrectionKey('다시 말하지만 MK 에는 문서 칸만 줘!')).toBe(normalizeCorrectionKey('MK 에는 문서 칸만 줘'));
+});
+
+test('createSeatMemoryWriteback with createRepeatCorrectionReviewer saves 1 feedback card on 2nd correction', async () => {
+  const ctx = context();
+  const wb = createSeatMemoryWriteback({ every: 2, context: ctx, review: createRepeatCorrectionReviewer() });
+  wb.observe({ sourceEventId: 'ev-1', text: 'Never force push to main' }, admission);
+  wb.observe({ sourceEventId: 'ev-2', text: 'As I said, never force push to main' }, admission);
+  await wb.flush();
+  const cards = listSeatMemories(ctx.dir).filter(e => e.type === 'feedback');
+  expect(cards).toHaveLength(1);
+  expect(cards[0]?.triage?.source).toBe('ev-2');
 });

@@ -181,10 +181,10 @@ describe('PtyShellStart sshHost', () => {
   });
 
   test('known sshHost with user resolves user@host', async () => {
-    withHosts([{ name: 'mbp', host: 'mbp.tail.ts.net', user: 'user' }]);
+    withHosts([{ name: 'mbp', host: 'mbp.tail.ts.net', user: 'joosung' }]);
     await dispatchPtyShellStart({ cmd: 'sh', sshHost: 'mbp', yield_time_ms: 1 });
     expect(captured[0]!.cmd).toBe('ssh');
-    expect(captured[0]!.args).toEqual(['-t', 'user@mbp.tail.ts.net']);
+    expect(captured[0]!.args).toEqual(['-t', 'joosung@mbp.tail.ts.net']);
   });
 
   test('unknown sshHost rejects with known names and does not spawn', async () => {

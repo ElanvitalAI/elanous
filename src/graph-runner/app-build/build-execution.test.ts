@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createBuildExecution } from './build-execution.js';
@@ -333,3 +333,63 @@ test('alias scratch root gives verify, save, and load the same canonical verdict
   expect(existsSync(checkpoint)).toBe(true);
   expect(existsSync(join(alias, 'checkpoints', sha(grant.ownerId), grant.runId, grant.appSlug, 'latest.json'))).toBe(true);
 });
+
+test.skipIf(process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec'))(
+  'APP-BUILD-SANDBOX-TMPDIR-CANONICAL: real macOS sandbox-exec runs a 14-test generated app mkdtemp/mkdir suite through a symlinked scratch alias with 0 EPERM',
+  async () => {
+    const h = setup();
+    const grant = await h.host.reserve(h.grant.ownerId, h.grant.runId, h.grant.appSlug);
+    const realScratch = join(h.root, 'real-scratch');
+    const aliasScratch = join(h.root, 'var-alias-scratch');
+    const outsideDir = join(h.root, 'outside-denied');
+    mkdirSync(realScratch, { mode: 0o700 });
+    mkdirSync(outsideDir, { mode: 0o700 });
+    symlinkSync(realScratch, aliasScratch);
+    expect(aliasScratch).not.toBe(realpathSync(aliasScratch));
+
+    const generatedAppTest = [
+      'import { expect, test } from "bun:test";',
+      'import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";',
+      'import { tmpdir } from "node:os";',
+      'import { join } from "node:path";',
+      'for (let i = 1; i <= 12; i++) {',
+      '  test(`generated app temp dir case ${i}`, () => {',
+      '    const dir = mkdtempSync(join(tmpdir(), `app-case-${i}-`));',
+      '    const nested = join(dir, "nested", "state");',
+      '    mkdirSync(nested, { recursive: true });',
+      '    const file = join(nested, "data.json");',
+      '    writeFileSync(file, JSON.stringify({ case: i, ok: true }));',
+      '    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ case: i, ok: true });',
+      '    rmSync(dir, { recursive: true, force: true });',
+      '    expect(existsSync(dir)).toBe(false);',
+      '  });',
+      '}',
+      'test("canonical HOME/TMPDIR/TEMP/TMP match realpath with no alias drift", () => {',
+      '  const resolvedTmp = realpathSync(tmpdir());',
+      '  expect(tmpdir()).toBe(resolvedTmp);',
+      '  expect(process.env.TMPDIR).toBe(resolvedTmp);',
+      '  expect(process.env.TEMP).toBe(resolvedTmp);',
+      '  expect(process.env.TMP).toBe(resolvedTmp);',
+      '  expect(process.env.HOME).toBe(resolvedTmp);',
+      '});',
+      'test("sandbox-exec still denies mkdir outside the allowed app root", () => {',
+      `  expect(() => mkdirSync(join(${JSON.stringify(outsideDir)}, "escape"))).toThrow();`,
+      '});',
+    ].join('\n');
+
+    const host = createBuildExecution({
+      ...h.options,
+      shell: undefined,
+      scratchRoot: aliasScratch,
+      sandboxProfile: undefined,
+    });
+    const report = await host.verify(grant, [{ path: 'generated-app.test.ts', content: generatedAppTest }]);
+    if (!report.passed) throw new Error('real sandbox-exec 14-test suite failed: ' + report.diagnostic);
+    expect(report.passed).toBe(true);
+    expect(report.sandbox).toBe('darwin-private-netoff-envempty');
+    expect(report.diagnostic).toContain('14 pass');
+    expect(report.diagnostic).toContain('0 fail');
+    expect(report.diagnostic).not.toContain('EPERM');
+    expect(existsSync(join(outsideDir, 'escape'))).toBe(false);
+  },
+);

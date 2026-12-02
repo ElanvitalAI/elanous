@@ -3,8 +3,8 @@
 // PLAN-multi-surface-pty-shell M4b: the discord mirror of telegram's
 // onMessage brain path, including the ACP interweaving stack:
 //
-//   · `/cc <p>` `/cdx <p>` `/gem <p>` — explicit delegation to Claude
-//     Code / Codex / Gemini over ACP (text-parsed; discord native slash
+//   · `/cc <p>` `/cdx <p>` — explicit delegation to Claude
+//     Code / Codex over ACP (text-parsed; discord native slash
 //     stays with the sprint21 registry).
 //   · active delegation — after a delegate turn (explicit slash OR a
 //     brain-initiated NL `delegate_code_agent`), plain NL follow-ups
@@ -115,13 +115,13 @@ async function downloadDcAttachments(
  *  text commands aren't registered there), so `!` is the friction-free
  *  spelling. Exported for tests. */
 export function parseDiscordAcpCommand(text: string):
-  | { kind: 'delegate'; backend: 'claude' | 'codex' | 'gemini'; prompt: string }
+  | { kind: 'delegate'; backend: 'claude' | 'codex'; prompt: string }
   | { kind: 'brain' }
   | null {
-  const m = /^[/!](cc|cdx|gem|brain)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const m = /^[/!](cc|cdx|brain)(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (!m) return null;
   if (m[1] === 'brain') return { kind: 'brain' };
-  const backend = m[1] === 'cc' ? 'claude' : m[1] === 'cdx' ? 'codex' : 'gemini';
+  const backend = m[1] === 'cc' ? 'claude' : 'codex';
   return { kind: 'delegate', backend, prompt: (m[2] ?? '').trim() };
 }
 
@@ -311,7 +311,7 @@ export function buildDiscordSelfOnMessage(deps: DiscordSelfMessageDeps): DcMessa
     streamer: DcMessageStreamer | undefined,
     sessionId: string,
   ): Promise<string> => {
-    const slashLabel = backendKey === 'claude' ? 'cc' : backendKey === 'codex' ? 'cdx' : backendKey === 'gemini' ? 'gem' : backendKey;
+    const slashLabel = backendKey === 'claude' ? 'cc' : backendKey === 'codex' ? 'cdx' : backendKey;
     // C2 — attachment-only turns allowed (사진만 올리고 캡션 `/cc` — 텔레그램 동형).
     if (!promptText && ctx.attachments.length === 0) return `Usage: /${slashLabel} <prompt>`;
     // Carry-in — fresh backend session gets the recent-chat digest;
@@ -434,7 +434,7 @@ export function buildDiscordSelfOnMessage(deps: DiscordSelfMessageDeps): DcMessa
     const sessionId = ensureChannelSession(ctx);
     const delegationKey = delegationChatKey('dc', ctx.channelId);
 
-    // 1) Explicit text commands — /cc·/cdx·/gem delegate, /brain exits.
+    // 1) Explicit text commands — /cc·/cdx delegate, /brain exits.
     if (cmd?.kind === 'brain') {
       clearActiveDelegation(delegationKey);
       return '🧠 브레인 모드로 복귀했습니다 (active delegation 해제).';

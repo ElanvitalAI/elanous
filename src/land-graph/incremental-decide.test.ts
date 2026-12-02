@@ -417,4 +417,22 @@ describe('LAND-DECIDE-INCREMENTAL', () => {
     const hfp2 = deps.holdFingerprint!(500, head);
     expect(hfp2).not.toBe(hfp1);
   });
+
+  test('LAND-CAPACITY-AUTOSCALE ③: a review row of another PR leaves this PR clean · its own review dirties it (12-02: reused 0 of 286)', () => {
+    const dir = makeRoot('review-fp');
+    const reviewDir = join(dir, 'review-results');
+    mkdirSync(reviewDir, { recursive: true });
+    const h500 = sha('a', 500); const h501 = sha('b', 501);
+    const reviews = new Map<string, unknown>();
+    const deps = buildIncrementalDecideDeps({ repoCwd: dir, reviewDir, greenDirs: () => [], redDirs: () => [], gitRun: () => ({ status: 1, stdout: '' }),
+      reviewOf: (pr, head) => reviews.get(`${pr}@${head}`) ?? null });
+    const fp1 = deps.receiptFingerprint(500, h500);
+    // the whole review ledger grows (another PR's review lands) — PR 500's review entry is unchanged
+    reviews.set(`501@${h501}`, { verdict: 'pass', securityFindings: [] });
+    writeFileSync(join(dir, 'review.jsonl'), '{"stage":"review"}\n');
+    expect(deps.receiptFingerprint(500, h500)).toBe(fp1);
+    // PR 500's own review arrives → dirty
+    reviews.set(`500@${h500}`, { verdict: 'warn', securityFindings: [] });
+    expect(deps.receiptFingerprint(500, h500)).not.toBe(fp1);
+  });
 });

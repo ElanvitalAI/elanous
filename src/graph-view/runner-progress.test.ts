@@ -53,8 +53,8 @@ test('a failed then retried node is a retried lane; a turn that ends mid-node is
 });
 
 test('surface mode: inline by default, the hint only for inline+hint and off, no block for off', () => {
-  expect([undefined, '', 'auto-sidetab', 'nonsense'].map(graphViewSurfaceMode)).toEqual(['inline', 'inline', 'inline', 'inline']);
-  expect(['inline', 'inline+hint', 'off'].map((value) => graphViewSurfaceMode(value))).toEqual(['inline', 'inline+hint', 'off']);
+  expect([undefined, '', 'auto', 'auto-sidetab', 'nonsense'].map(graphViewSurfaceMode)).toEqual(['inline', 'inline', 'inline', 'inline', 'inline']);
+  expect(['inline', 'inline+hint', 'hint', 'off'].map((value) => graphViewSurfaceMode(value))).toEqual(['inline', 'inline+hint', 'inline+hint', 'off']);
   expect((['inline', 'inline+hint', 'off'] as const).map((mode) => [graphViewShowsBlock(mode), graphViewShowsHint(mode)]))
     .toEqual([[true, false], [true, true], [false, true]]);
   expect(graphViewTurnLines([], 100, Number.POSITIVE_INFINITY, T0)).toEqual([]);

@@ -250,3 +250,28 @@ test('a partial ledger does not guess missing seats and does not call GitHub', a
     expect(withoutSeatSources.seats.find((row) => row.seat === 'UX')).toMatchObject({ channelSource: 'unknown', now: null });
   } finally { db.close(); }
 });
+
+test('createSeatsCache invalidates cached board snapshots immediately on bus events before TTL', async () => {
+  let clock = 10_000;
+  let calls = 0;
+  const cache = createSeatsCache(sources({ channel: async () => { calls += 1; return []; } }), () => clock);
+
+  await Promise.all([cache('2026-12-02'), cache('2026-12-02')]);
+  expect(calls).toBe(1);
+
+  // Within 60 s TTL, cache hits without hitting upstream again
+  clock += 5_000;
+  await cache('2026-12-02');
+  expect(calls).toBe(1);
+
+  // A bus write event invalidates cached board snapshots before TTL expires
+  cache.onBusEvent({ kind: 'pr.merged', objectId: '41440' });
+  await cache('2026-12-02');
+  expect(calls).toBe(2);
+
+  const stats = cache.kpi();
+  expect(stats.totalReads).toBe(4);
+  expect(stats.hits).toBe(1);
+  expect(stats.coalesced).toBe(1);
+  expect(stats.invalidations).toBe(1);
+});

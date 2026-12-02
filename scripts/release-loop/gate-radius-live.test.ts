@@ -186,7 +186,7 @@ test('hard rehearsal evidence uses a distinct rc path; its receipt selects only 
   writeFileSync(releaseVerdict, '{"owner":"release"}\n');
   expect(gateVersion).not.toBe(input.version);
   expect(hardRehearsalGateVersion(input.version, 'hard-12345678-1234-1234-1234-123456789abd')).not.toBe(gateVersion);
-  const args = hardRehearsalGateArgs(input.version, 'hard-12345678-1234-1234-1234-123456789abc', input.forCommit, '1.0.0', 'node-b:1');
+  const args = hardRehearsalGateArgs(input.version, 'hard-12345678-1234-1234-1234-123456789abc', input.forCommit, '1.0.0', 'msb1:1');
   expect(args[0]).toBe('scripts/release-loop/gate-node-cli.ts');
   expect(args[args.indexOf('--version') + 1]).toBe(gateVersion);
   expect(args.slice(args.indexOf('--run-id'), args.indexOf('--run-id') + 2)).toEqual(['--run-id', 'hard-12345678-1234-1234-1234-123456789abc']);

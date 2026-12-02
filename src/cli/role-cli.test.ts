@@ -99,35 +99,35 @@ test('bucket precedence and missing configuration fail closed with exit 2', asyn
 });
 
 describe('role CLI two-machine CAS handoff', () => {
-  test('mbp claim → handoff → node-b accept, success only after mbp reads held', async () => {
+  test('mbp claim → handoff → msb1 accept, success only after mbp reads held', async () => {
     const store = memory();
     expect((await invoke('mbp', ['claim'], store)).code).toBe(0);
     const claimGen = store.doc!.generation;
     let reads = 0;
-    const result = await invoke('mbp', ['handoff', '--to', 'node-b'], store, {
+    const result = await invoke('mbp', ['handoff', '--to', 'msb1'], store, {
       read: () => { reads++; return store.read(); },
       sleep: async () => {
-        const accepted = await invoke('node-b', ['accept'], store);
+        const accepted = await invoke('msb1', ['accept'], store);
         expect(accepted.code).toBe(0);
-        expect(store.doc).toMatchObject({ holder: 'node-b', state: 'held' });
+        expect(store.doc).toMatchObject({ holder: 'msb1', state: 'held' });
       },
     });
     expect(result.code).toBe(0);
     expect(reads).toBeGreaterThanOrEqual(3);
-    expect(result.output).toEqual(['handoff: mbp → node-b · gen 3 · accepted']);
-    expect(store.doc).toMatchObject({ holder: 'node-b', state: 'held', generation: claimGen + 2 });
+    expect(result.output).toEqual(['handoff: mbp → msb1 · gen 3 · accepted']);
+    expect(store.doc).toMatchObject({ holder: 'msb1', state: 'held', generation: claimGen + 2 });
   });
 
   test('no acceptance within 1 second returns nonzero and reverts to mbp held', async () => {
     const store = memory();
     await invoke('mbp', ['claim'], store);
     let time = 0;
-    const result = await invoke('mbp', ['handoff', '--to', 'node-b', '--timeout', '1'], store, {
+    const result = await invoke('mbp', ['handoff', '--to', 'msb1', '--timeout', '1'], store, {
       now: () => time,
       sleep: async () => { time += 1_000; },
     });
     expect(result.code).toBe(1);
-    expect(result.output).toEqual(['handoff: mbp → node-b · gen 3 · timeout-reverted']);
+    expect(result.output).toEqual(['handoff: mbp → msb1 · gen 3 · timeout-reverted']);
     expect(store.doc).toMatchObject({ holder: 'mbp', state: 'held', generation: 3 });
   });
 
@@ -135,24 +135,24 @@ describe('role CLI two-machine CAS handoff', () => {
     const store = memory();
     await invoke('mbp', ['claim'], store);
     let time = 0;
-    const result = await invoke('mbp', ['handoff', '--to', 'node-b', '--timeout', '1'], store, {
+    const result = await invoke('mbp', ['handoff', '--to', 'msb1', '--timeout', '1'], store, {
       now: () => time,
       write: (doc, ifGen, bucket) => {
         if (doc.state === 'handing-off') time += 1_000;
         return store.write(doc, ifGen, bucket);
       },
-      sleep: async () => { expect((await invoke('node-b', ['accept'], store)).code).toBe(0); },
+      sleep: async () => { expect((await invoke('msb1', ['accept'], store)).code).toBe(0); },
     });
     expect(result.code).toBe(0);
-    expect(result.output).toEqual(['handoff: mbp → node-b · gen 3 · accepted']);
-    expect(store.doc).toMatchObject({ holder: 'node-b', state: 'held', generation: 3 });
+    expect(result.output).toEqual(['handoff: mbp → msb1 · gen 3 · accepted']);
+    expect(store.doc).toMatchObject({ holder: 'msb1', state: 'held', generation: 3 });
   });
 
   test('timeout after unreadable polling still CAS-reverts the last confirmed pending lease', async () => {
     const store = memory();
     await invoke('mbp', ['claim'], store);
     let time = 0, reads = 0;
-    const result = await invoke('mbp', ['handoff', '--to', 'node-b', '--timeout', '1'], store, {
+    const result = await invoke('mbp', ['handoff', '--to', 'msb1', '--timeout', '1'], store, {
       now: () => time,
       read: () => {
         reads++;
@@ -161,7 +161,7 @@ describe('role CLI two-machine CAS handoff', () => {
       sleep: async () => { time += 1_000; },
     });
     expect(result.code).toBe(1);
-    expect(result.output).toEqual(['handoff: mbp → node-b · gen 3 · timeout-reverted']);
+    expect(result.output).toEqual(['handoff: mbp → msb1 · gen 3 · timeout-reverted']);
     expect(store.doc).toMatchObject({ holder: 'mbp', state: 'held' });
   });
 
@@ -169,23 +169,23 @@ describe('role CLI two-machine CAS handoff', () => {
     const store = memory();
     await invoke('mbp', ['claim'], store);
     let time = 0;
-    const result = await invoke('mbp', ['handoff', '--to', 'node-b', '--timeout', '1'], store, {
+    const result = await invoke('mbp', ['handoff', '--to', 'msb1', '--timeout', '1'], store, {
       now: () => time,
       sleep: async () => {
         time += 1_000;
-        expect((await invoke('node-b', ['accept'], store)).code).toBe(0);
+        expect((await invoke('msb1', ['accept'], store)).code).toBe(0);
       },
     });
     expect(result.code).toBe(1);
-    expect(result.output).toEqual(['handoff: mbp → node-b · gen 3 · revert-failed']);
-    expect(store.doc).toMatchObject({ holder: 'node-b', generation: 3, state: 'held' });
+    expect(result.output).toEqual(['handoff: mbp → msb1 · gen 3 · revert-failed']);
+    expect(store.doc).toMatchObject({ holder: 'msb1', generation: 3, state: 'held' });
   });
 
-  test('node-b cannot hand off a lease held by mbp; document unchanged', async () => {
+  test('msb1 cannot hand off a lease held by mbp; document unchanged', async () => {
     const store = memory();
     await invoke('mbp', ['claim'], store);
     const before = store.doc;
-    const result = await invoke('node-b', ['handoff', '--to', 'mbp'], store);
+    const result = await invoke('msb1', ['handoff', '--to', 'mbp'], store);
     expect(result.code).not.toBe(0);
     expect(store.doc).toEqual(before);
     expect(store.gen).toBe(1);
@@ -195,15 +195,15 @@ describe('role CLI two-machine CAS handoff', () => {
     const store = memory();
     await invoke('mbp', ['claim'], store);
     let time = 0;
-    const result = await invoke('mbp', ['handoff', '--to', 'node-b', '--timeout', '1'], store, {
+    const result = await invoke('mbp', ['handoff', '--to', 'msb1', '--timeout', '1'], store, {
       now: () => time,
       sleep: async () => { time += 1_000; },
       write: (doc, ifGen, bucket) => doc.state === 'held' && doc.holder === 'mbp' && doc.generation > 1
         ? { kind: 'lost', detail: '412 PreconditionFailed' } : store.write(doc, ifGen, bucket),
     });
     expect(result.code).toBe(1);
-    expect(result.output).toEqual(['handoff: mbp → node-b · gen 2 · revert-failed']);
-    expect(store.doc).toMatchObject({ holder: 'node-b', state: 'handing-off' });
+    expect(result.output).toEqual(['handoff: mbp → msb1 · gen 2 · revert-failed']);
+    expect(store.doc).toMatchObject({ holder: 'msb1', state: 'handing-off' });
   });
 
   test('watch uses profile control rank unless --rank overrides; no seat cannot claim', async () => {
@@ -330,7 +330,7 @@ describe('role CLI two-machine CAS handoff', () => {
     const root = mkdtempSync(join(tmpdir(), 'role-watch-joined-'));
     try {
       mkdirSync(join(root, 'control'));
-      writeFileSync(join(root, 'control', 'join.json'), JSON.stringify({ url: 'http://127.0.0.1:31413/', machine: 'node-b', token: 'a'.repeat(64) }), { mode: 0o600 });
+      writeFileSync(join(root, 'control', 'join.json'), JSON.stringify({ url: 'http://127.0.0.1:31413/', machine: 'msb1', token: 'a'.repeat(64) }), { mode: 0o600 });
       writeFileSync(join(root, 'control', 'machine.json'), JSON.stringify({ id: 'demo', duties: ['compute'], seats: { control: { rank: 1 } } }));
       const output: string[] = [], errors: string[] = [], codes: number[] = [];
       let reads = 0;
@@ -339,7 +339,7 @@ describe('role CLI two-machine CAS handoff', () => {
         out: { log: (line) => output.push(line), error: (line) => errors.push(line) }, setExitCode: (code) => codes.push(code) });
       await program.parseAsync(['node', 'elanous', 'role', 'watch', '--once', '--bucket', 'gs://test-roles']);
       expect(codes).toEqual([1]);
-      expect(errors).toEqual(['role: machine id demo differs from joined machine node-b']);
+      expect(errors).toEqual(['role: machine id demo differs from joined machine msb1']);
       expect(output).toEqual([]);
       expect(reads).toBe(0);
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -363,33 +363,33 @@ describe('role CLI two-machine CAS handoff', () => {
     const renew = await invoke('mbp', ['watch', '--once'], store, { sleep: noSleep });
     expect(renew.output[0]).toContain('watch: renew');
     expect(store.doc).toMatchObject({ holder: 'mbp', generation: 2 });
-    expect((await invoke('node-b', ['watch', '--once'], store, { sleep: noSleep })).output[0]).toContain('watch: observe');
+    expect((await invoke('msb1', ['watch', '--once'], store, { sleep: noSleep })).output[0]).toContain('watch: observe');
     expect((await invoke('mbp', ['watch', '--once', '--takeover-ticks', '0'], store)).code).toBe(1);
     let unsafeReads = 0;
-    const unsafe = await invoke('node-b', ['watch', '--interval', '60', '--takeover-ticks', '1', '--once'], store, {
+    const unsafe = await invoke('msb1', ['watch', '--interval', '60', '--takeover-ticks', '1', '--once'], store, {
       read: () => { unsafeReads++; return store.read(); },
     });
     expect(unsafe.code).toBe(1);
     expect(unsafe.errors).toEqual(['role: takeover-ticks must be at least 2 (one missed renewal can precede a live holder)']);
     expect(unsafeReads).toBe(0);
     expect(store.doc).toMatchObject({ holder: 'mbp', generation: 2 });
-    store.write({ holder: 'node-b', from: 'mbp', state: 'handing-off', generation: 3, renewedAt: 1 }, String(store.gen), 'bucket');
-    expect((await invoke('node-b', ['watch', '--once'], store, { sleep: noSleep })).output[0]).toContain('watch: accept');
-    expect(store.doc).toMatchObject({ holder: 'node-b', state: 'held' });
+    store.write({ holder: 'msb1', from: 'mbp', state: 'handing-off', generation: 3, renewedAt: 1 }, String(store.gen), 'bucket');
+    expect((await invoke('msb1', ['watch', '--once'], store, { sleep: noSleep })).output[0]).toContain('watch: accept');
+    expect(store.doc).toMatchObject({ holder: 'msb1', state: 'held' });
   });
 
   test('60-second primary cannot be preempted by a 1-second observer interval', async () => {
     const store = memory();
     expect((await invoke('mbp', ['watch', '--once'], store)).code).toBe(0);
     let reads = 0;
-    const fast = await invoke('node-b', ['watch', '--interval', '1', '--takeover-ticks', '5', '--once'], store, {
+    const fast = await invoke('msb1', ['watch', '--interval', '1', '--takeover-ticks', '5', '--once'], store, {
       read: () => { reads++; return store.read(); },
     });
     expect(fast.code).toBe(1);
     expect(fast.errors).toEqual(['role: interval must be 60 seconds on every machine (shared renewal and takeover cadence)']);
     expect(reads).toBe(0);
     expect(store.doc).toMatchObject({ holder: 'mbp', generation: 1 });
-    expect((await invoke('node-b', ['watch', '--interval', '60', '--once'], store)).output[0]).toContain('watch: observe');
+    expect((await invoke('msb1', ['watch', '--interval', '60', '--once'], store)).output[0]).toContain('watch: observe');
   });
 
   test('watch reports CAS rejection without claiming the lease', async () => {
@@ -413,6 +413,6 @@ describe('role CLI two-machine CAS handoff', () => {
       .toEqual(['{"unmeasured":"offline"}']);
     await invoke('mbp', ['claim'], store);
     expect((await invoke('mbp', ['status', '--json'], store)).output).toEqual(['{"holder":"mbp","generation":1,"state":"held"}']);
-    expect((await invoke('node-b', ['accept'], store)).code).not.toBe(0);
+    expect((await invoke('msb1', ['accept'], store)).code).not.toBe(0);
   });
 });

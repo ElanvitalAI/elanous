@@ -252,7 +252,7 @@ describe('DOORS-NON-HARNESS-EXCLUDE', () => {
 
   test('real harness ledger order: authoring rows (graph.unit self-implement · child-first) before run-origin still count as the stamped harness run', () => {
     const dir = ledgerDir();
-    // 11-27 node-c run-3c6a0c36: rows 1-9 = graph.unit {graphId:"self-implement"} and child-first-llm-call, row 10 = run-origin with the stamp.
+    // 11-27 minih run-3c6a0c36: rows 1-9 = graph.unit {graphId:"self-implement"} and child-first-llm-call, row 10 = run-origin with the stamp.
     write(dir, 'run-harness-real', 'graph.unit', { graphId: 'self-implement', nodeId: 'author', phase: 'enter' }, INSIDE);
     write(dir, 'run-harness-real', 'child-first-llm-call', { status: 'started' }, INSIDE);
     write(dir, 'run-harness-real', 'run-origin', { hostId: 'h', launch: { entrance: 'harness-ask', actor: 'OP', viaQueue: false } }, INSIDE);

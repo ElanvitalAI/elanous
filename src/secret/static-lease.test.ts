@@ -66,8 +66,8 @@ beforeEach(() => {
     base, issuer, hqRoot, universe,
     clock: { now: T0 },
     logs: [], sshCalls: [], sshStatus: 0,
-    peers: tailnet([{ HostName: 'node-b', DNSName: 'node-b.tail-vault-v3.ts.net.' }]),
-    allowed: ['node-b'],
+    peers: tailnet([{ HostName: 'msb1', DNSName: 'msb1.tail-vault-v3.ts.net.' }]),
+    allowed: ['msb1'],
     deps: {},
   };
   const ssh: StaticLeaseSshRunner = (dest, script, stdin) => { r.sshCalls.push({ dest, script, stdin }); return { status: r.sshStatus }; };
@@ -131,22 +131,22 @@ describe('HQ-VAULT V3 static lease — issue', () => {
   });
 
   test('host target: allow-listed tailnet peer · ssh to MagicDNS name · value only on stdin', async () => {
-    const res = await issueStaticLease({ id: 'OPENROUTER_API_KEY', to: 'node-b' }, rig.deps);
+    const res = await issueStaticLease({ id: 'OPENROUTER_API_KEY', to: 'msb1' }, rig.deps);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(rig.sshCalls).toHaveLength(1);
     const call = rig.sshCalls[0]!;
-    expect(call.dest).toBe('node-b.tail-vault-v3.ts.net');
+    expect(call.dest).toBe('msb1.tail-vault-v3.ts.net');
     expect(call.script).toBe(REMOTE_STATIC_LEASE_COMMAND);
     expect(call.stdin).toContain(CANARY);   // 값의 유일한 통로
     expect(JSON.parse(call.stdin)).toMatchObject({ op: 'install', cacheName: 'openrouter_api_key', leaseId: res.record.leaseId });
-    expect(res.record.targetIdentity?.tailnetName).toBe('node-b.tail-vault-v3.ts.net');
+    expect(res.record.targetIdentity?.tailnetName).toBe('msb1.tail-vault-v3.ts.net');
     expect(res.record.targetIdentity?.nodeKeyFingerprint8).toMatch(/^[0-9a-f]{8}$/);
     assertNoCanaryOutsideCopy();
   });
 
   test('cred-push seam: several keys in one call, each its own lease', async () => {
-    const results = await leaseStaticKeysForCredPush({ to: 'node-b', keys: ['openrouter', 'zai'] }, rig.deps);
+    const results = await leaseStaticKeysForCredPush({ to: 'msb1', keys: ['openrouter', 'zai'] }, rig.deps);
     expect(results.map((r) => r.ok && r.record.cacheName)).toEqual(['openrouter_api_key', 'zai_api_key']);
     expect(rig.sshCalls).toHaveLength(2);
     assertNoCanaryOutsideCopy();
@@ -156,7 +156,7 @@ describe('HQ-VAULT V3 static lease — issue', () => {
 describe('HQ-VAULT V3 static lease — refusals (default deny)', () => {
   test('allow-list refusal: host not in allowedHosts → nothing written, refused event', async () => {
     rig.allowed = [];
-    const res = await issueStaticLease({ id: 'openrouter', to: 'node-b' }, rig.deps);
+    const res = await issueStaticLease({ id: 'openrouter', to: 'msb1' }, rig.deps);
     expect(res).toMatchObject({ ok: false, reason: 'not-allowlisted' });
     expect(rig.sshCalls).toHaveLength(0);
     expect(readStaticLeaseRecords(rig.issuer)).toHaveLength(0);
@@ -173,9 +173,9 @@ describe('HQ-VAULT V3 static lease — refusals (default deny)', () => {
 
   test('tailnet status unavailable or stopped → refused, never «assume ok»', async () => {
     rig.peers = null;
-    expect(await issueStaticLease({ id: 'openrouter', to: 'node-b' }, rig.deps)).toMatchObject({ ok: false, reason: 'tailnet-unmeasured' });
+    expect(await issueStaticLease({ id: 'openrouter', to: 'msb1' }, rig.deps)).toMatchObject({ ok: false, reason: 'tailnet-unmeasured' });
     rig.peers = { BackendState: 'Stopped', Peer: {} };
-    expect(await issueStaticLease({ id: 'openrouter', to: 'node-b' }, rig.deps)).toMatchObject({ ok: false, reason: 'tailnet-unmeasured' });
+    expect(await issueStaticLease({ id: 'openrouter', to: 'msb1' }, rig.deps)).toMatchObject({ ok: false, reason: 'tailnet-unmeasured' });
     expect(parseTailnetIdentities('not json')).toBeNull();
     expect(rig.sshCalls).toHaveLength(0);
   });
@@ -373,15 +373,15 @@ describe('HQ-VAULT V3 static lease — renew · revoke', () => {
   });
 
   test('#38086 must-fix: revoke-pending (host unreachable) also blocks renew — no new install over ssh', async () => {
-    const first = await issueStaticLease({ id: 'openrouter', to: 'node-b' }, rig.deps);
+    const first = await issueStaticLease({ id: 'openrouter', to: 'msb1' }, rig.deps);
     if (!first.ok) throw new Error('issue failed');
     rig.sshStatus = 255;
     expect(await revokeStaticLeases({ leaseId: first.record.leaseId }, rig.deps)).toMatchObject([{ result: 'pending' }]);
     rig.sshStatus = 0;
     rig.clock.now = T0 + 13 * HOUR;
     const sshBefore = rig.sshCalls.length;
-    expect(await renewStaticLease({ id: 'openrouter', to: 'node-b' }, rig.deps)).toMatchObject({ ok: false, reason: 'revoked' });
-    expect(await renewStaticLease({ id: 'openrouter', to: 'node-b', leaseId: first.record.leaseId }, rig.deps)).toMatchObject({ ok: false, reason: 'revoked' });
+    expect(await renewStaticLease({ id: 'openrouter', to: 'msb1' }, rig.deps)).toMatchObject({ ok: false, reason: 'revoked' });
+    expect(await renewStaticLease({ id: 'openrouter', to: 'msb1', leaseId: first.record.leaseId }, rig.deps)).toMatchObject({ ok: false, reason: 'revoked' });
     expect(rig.sshCalls.length).toBe(sshBefore);
     expect(readStaticLeaseRecords(rig.issuer).map((x) => x.leaseId)).toEqual([first.record.leaseId]);
   });
@@ -420,13 +420,13 @@ describe('HQ-VAULT V3 static lease — renew · revoke', () => {
   });
 
   test('host revoke: ssh revoke op; unreachable host stays revoke-pending', async () => {
-    const res = await issueStaticLease({ id: 'openrouter', to: 'node-b' }, rig.deps);
+    const res = await issueStaticLease({ id: 'openrouter', to: 'msb1' }, rig.deps);
     if (!res.ok) throw new Error('issue failed');
     rig.sshStatus = 255;
-    expect(await revokeStaticLeases({ to: 'node-b' }, rig.deps)).toEqual([{ leaseId: res.record.leaseId, id: 'openrouter', target: 'node-b', result: 'pending' }]);
+    expect(await revokeStaticLeases({ to: 'msb1' }, rig.deps)).toEqual([{ leaseId: res.record.leaseId, id: 'openrouter', target: 'msb1', result: 'pending' }]);
     expect(readStaticLeaseRecords(rig.issuer)[0]!.revokePending).toBe(true);
     rig.sshStatus = 0;
-    expect(await revokeStaticLeases({ to: 'node-b', id: 'openrouter' }, rig.deps)).toEqual([{ leaseId: res.record.leaseId, id: 'openrouter', target: 'node-b', result: 'removed' }]);
+    expect(await revokeStaticLeases({ to: 'msb1', id: 'openrouter' }, rig.deps)).toEqual([{ leaseId: res.record.leaseId, id: 'openrouter', target: 'msb1', result: 'removed' }]);
     expect(JSON.parse(rig.sshCalls.at(-1)!.stdin)).toMatchObject({ op: 'revoke', leaseId: res.record.leaseId });
     assertNoCanaryOutsideCopy();
   });
@@ -564,16 +564,16 @@ describe('HQ-VAULT V3 static lease — CLI · events · remote script', () => {
   }
 
   test('lease → list → revoke through the CLI prints names only (canary 0 on stdout/stderr)', async () => {
-    const issued = await runCli(['lease', 'openrouter,zai', '--to', 'node-b']);
+    const issued = await runCli(['lease', 'openrouter,zai', '--to', 'msb1']);
     expect(issued.codes).toEqual([0]);
     expect(issued.out).toHaveLength(2);
-    expect(issued.out[0]).toContain('lease issued · openrouter/OPENROUTER_API_KEY → node-b');
+    expect(issued.out[0]).toContain('lease issued · openrouter/OPENROUTER_API_KEY → msb1');
     const listed = await runCli(['lease', 'list']);
     expect(listed.out.slice(1).map((l) => l.split('\t')[5])).toEqual(['active', 'active']);
     const refused = await runCli(['lease', 'openrouter', '--to', 'aws9']);
     expect(refused.codes).toEqual([1]);
     expect(refused.err[0]).toContain('not-allowlisted');
-    const revoked = await runCli(['lease', 'revoke', '--to', 'node-b']);
+    const revoked = await runCli(['lease', 'revoke', '--to', 'msb1']);
     expect(revoked.codes).toEqual([0]);
     assertNoCanaryOutsideCopy([...issued.out, ...issued.err, ...listed.out, ...refused.err, ...revoked.out, ...revoked.err]);
   });
@@ -592,7 +592,7 @@ describe('HQ-VAULT V3 static lease — CLI · events · remote script', () => {
       const r = spawnSync('/bin/sh', ['-c', local], { input: stdin, env: { ...process.env, HOME: fakeHome }, encoding: 'utf8' });
       return { status: r.status };
     };
-    const res = await issueStaticLease({ id: 'openrouter', to: 'node-b' }, { ...rig.deps, ssh: localSsh });
+    const res = await issueStaticLease({ id: 'openrouter', to: 'msb1' }, { ...rig.deps, ssh: localSsh });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     const copy = join(fakeHome, '.cache', 'openrouter_api_key');

@@ -9,7 +9,7 @@ import { sendOutbound } from '../domains/outbound-alert.js';
 import { releaseLedgerRoot } from '../instance/resolve.js';
 import { isValidGateHost } from '../self-implement/gate-remote.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
-import { latestPublishedPreviousVersion, releaseLoopConfig, releaseRehearsalConfig } from '../../scripts/release-loop/unattended-release.js';
+import { latestPublishedPreviousVersion, releaseLoopConfig, releaseRehearsalConfig, releaseRehearsalRemoteHost } from '../../scripts/release-loop/unattended-release.js';
 import { LEAK_MARKERS, loadExportConfig, selectExportFiles } from '../../scripts/public-export.js';
 import { LIGHT_RC_DEFAULT_SHARDS, LIGHT_RC_UNKNOWN_HOST, runLightRc, type LightRcDeps, type LightRcResult } from './light-rc.js';
 import { planRehearsalShards, type RehearsalShardPlan, type RehearsalShardPlanDeps } from './rehearsal-shard-plan.js';
@@ -360,6 +360,13 @@ function validateRehearsalPodPoolOverride(remote: string | undefined, podPool: s
   }
 }
 
+/** `release.rehearsal.remoteHost` (default msb1) — validated like `--remote`: a bad config value is a loud error, not an ssh target. */
+function configuredRehearsalRemote(): string {
+  const host = releaseRehearsalRemoteHost();
+  if (!isValidGateHost(host)) throw new Error(`release.rehearsal.remoteHost is not a valid gate host: ${host}`);
+  return host;
+}
+
 async function runHardGate(version: string, checkout: string, sha: string, ledgerRoot: string, runId: string,
   remote?: string, graphProbe: NonNullable<RehearsalDeps['hardGateGraphPins']> = gateSourcePins,
   identityProbe: NonNullable<RehearsalDeps['hardGateIdentity']> = preflightGateExecutionIdentity,
@@ -367,7 +374,7 @@ async function runHardGate(version: string, checkout: string, sha: string, ledge
   podPoolOverride?: string): Promise<HardGateResult> {
   const configuredPool = releaseLoopConfig().gatePodPool;
   if (!configuredPool) throw new Error('hard rehearsal requires release.loop.gatePodPool');
-  const targetHost = remote ?? 'node-b';
+  const targetHost = remote ?? configuredRehearsalRemote();
   const selectedPool = podPoolOverride ?? configuredPool;
   if (podPoolOverride !== undefined) validateRehearsalPodPoolOverride(targetHost, podPoolOverride);
   const members = parsePodPool(selectedPool);
@@ -683,7 +690,7 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
               ...(leakDetail ? { detail: leakDetail } : {}) };
             if (leakStatus !== 0) throw new Error(`public export leak-check failed (rc=${leakStatus ?? 'spawn'})${leakDetail ? ` · ${leakDetail}` : ''}`);
             if (plan.run === 'hard-5h' || plan.run === 'hard-mid') {
-              const targetHost = plan.run === 'hard-mid' ? 'aws1' : opts.remote ?? 'node-b';
+              const targetHost = plan.run === 'hard-mid' ? 'aws1' : opts.remote ?? configuredRehearsalRemote();
               stamp.selection = { shards: 12, remote: targetHost };
               const hardGateRunId = stamp.hardGateRunId;
               const hardGateLog = stamp.hardGateLog;

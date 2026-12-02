@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MARKET-CORE-MY-WORLD-PROOF-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MARKET-CORE-MY-WORLD",
+      "reason": "Consumer 'My World' screen aggregates machines, agents, metadata-only keys, and costs while hiding savings numbers until a verified proof receipt is attached across 5 seeds x legacy+graph"
+    }
+  }
+}

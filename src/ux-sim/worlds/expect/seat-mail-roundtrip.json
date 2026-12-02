@@ -50,6 +50,21 @@
       "expect": "green",
       "reason": "다른 cause·불명 status·보호 alert는 접지 않음",
       "greenSince": "SIGNAL-STATE-NOT-MAIL working tree (uncommitted)"
+    },
+    "seat-mail-roundtrip/R-PULSE-KIND": {
+      "expect": "green",
+      "reason": "OP-PULSE-MAIL-KIND-CONTRACT-E4: op-pulse 안내 명령을 실제 msg parser 가 수용하고 verifyBeats 가 원 window goal 만 기록 (5 seeds · legacy+graph)",
+      "greenSince": "2026-12-01 OP-PULSE-MAIL-KIND-CONTRACT-E4 (this PR)"
+    },
+    "seat-mail-roundtrip/R-PULSE-KIND-UNMARKED": {
+      "expect": "green",
+      "reason": "OP-PULSE-MAIL-KIND-CONTRACT-E4: 표식 없는 beat 우편·일반 self-wake 는 통과 0, 중복 self-beat 는 1건 집계 (5 seeds · legacy+graph)",
+      "greenSince": "2026-12-01 OP-PULSE-MAIL-KIND-CONTRACT-E4 (this PR)"
+    },
+    "seat-mail-roundtrip/R-WAKE-CHANNEL": {
+      "expect": "green",
+      "reason": "SIGNAL-ATTENTION-CHANNEL R5: one wake produces one panel signal and zero new mail; failed panel delivery never falls back to mail; existing request mail remains unchanged",
+      "greenSince": "SIGNAL-ATTENTION-CHANNEL R5 (this PR)"
     }
   }
 }

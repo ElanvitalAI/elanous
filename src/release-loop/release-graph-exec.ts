@@ -34,7 +34,7 @@ export type Mode = 'shadow' | 'live';
 export type Phase = 'L-0' | 'L-1' | 'L-2' | 'L-3' | 'L-4' | 'L-5' | 'L-6' | 'L-7' | 'L-8' | 'L-9';
 export type Host = 'mshq' | 'minim5' | 'remote' | 'none';
 /** Capped hosts from the golden ledger (QUICKPASS-GOLDEN «host caps»); `none` = uncapped. */
-export type GoldenHost = Exclude<Host, 'remote'> | 'node-b' | 'publish';
+export type GoldenHost = Exclude<Host, 'remote'> | 'msb1' | 'publish';
 export type Anchor = 'rehearsal' | 'hard-rehearsal' | 'cut' | 'publish' | 'demo';
 export type StepStatus = 'pending' | 'would-run' | 'running' | 'done' | 'failed' | 'skipped';
 
@@ -137,8 +137,8 @@ export interface LedgerRow { at: string; kind: string; step?: string; [k: string
 
 /** An active step with no output for STALL_MIN → wake REL (the «Remaining seats: 26» case). */
 export const STALL_MIN = 15; // CEO 11-25: no phase progress for 15 min in live → wake REL + card.
-/** Per-host concurrency (QUICKPASS-GOLDEN: mshq 1 · minim5 1 · node-b 1 · the public publish 1). */
-export const GOLDEN_HOST_CAP: Record<GoldenHost, number> = { mshq: 1, minim5: 1, 'node-b': 1, publish: 1, none: Number.POSITIVE_INFINITY };
+/** Per-host concurrency (QUICKPASS-GOLDEN: mshq 1 · minim5 1 · msb1 1 · the public publish 1). */
+export const GOLDEN_HOST_CAP: Record<GoldenHost, number> = { mshq: 1, minim5: 1, 'msb1': 1, publish: 1, none: Number.POSITIVE_INFINITY };
 /** @deprecated #40123 shape; the executor uses GOLDEN_HOST_CAP. */
 export const HOST_CAP: Record<Host, { heavy: number; any: number }> = {
   mshq: { heavy: 1, any: 1 }, minim5: { heavy: 1, any: 1 }, remote: { heavy: 2, any: 2 }, none: { heavy: 99, any: 99 },
@@ -151,7 +151,24 @@ export const SECURITY4_ENV = 'ELANOUS_RELEASE_GRAPH_SECURITY4';
 
 function q(s: string): string { return /^[\w./@:+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`; }
 
-export interface PlanOptions { cli?: string; seatState?: string; uid?: number; pagesHost?: string; publicRepo?: string; cadence?: ReleaseCadencePolicy }
+/**
+ * RELEASE-GRAPH-TAIL-STEPS-FIX (대표 12-02 «0.4.4 = 클라우드 본부 gcp1»): the hosts the tail steps reach are config values
+ * (`release.graph.pregateHost` · `release.graph.pagesHost` · `release.graph.railHosts`), never literals — an office host
+ * (minim5 · msb1 · mbp) may be off while a Linux cloud HQ publishes. `pagesHost: 'local'` builds the docs on this host.
+ */
+export interface PlanOptions {
+  cli?: string; seatState?: string; uid?: number; publicRepo?: string; cadence?: ReleaseCadencePolicy;
+  /** Light pregate host for the cut (default minim5). */
+  pregateHost?: string;
+  /** docs build host (`deploy-pages --remote <h>`; default minim5 · `local` = no `--remote`). */
+  pagesHost?: string;
+  /** rail-now.sh host list (RAIL_HOSTS · default `local mbp msb1 minim5`). */
+  railHosts?: string;
+}
+/** Release tail defaults (kept = the Mac HQ shape; a Linux HQ sets the config keys). */
+export const RELEASE_TAIL_DEFAULTS = { pregateHost: 'minim5', pagesHost: 'minim5', railHosts: 'local mbp msb1 minim5' } as const;
+/** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
+export const RELEASE_RAIL_ACTOR = 'REL';
 /** Where the golden commands run: the repo checkout (worktree parent) and the instance root (`--config-dir`). */
 export interface PlanPaths { repo?: string; instanceRoot?: string }
 
@@ -176,6 +193,13 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const NT = q((opts as { npmTokenFile?: string }).npmTokenFile ?? join(getElanousConfigDir(), 'secrets', 'npm-token'));
   const tree = `cd ${W} && bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
   const pollLedger = join(seat, 'REL', `poll-${v}.jsonl`);
+  const pregateHost = opts.pregateHost ?? RELEASE_TAIL_DEFAULTS.pregateHost;
+  const pagesHost = opts.pagesHost ?? RELEASE_TAIL_DEFAULTS.pagesHost;
+  const railHosts = opts.railHosts ?? RELEASE_TAIL_DEFAULTS.railHosts;
+  // docs: deploy-pages refuses a HEAD that is not on origin/main (the cut commit never is) — build from origin/main itself.
+  const DW = q(join(home, 'docs-main'));
+  const DR = q(join(home, 'docs-result.json'));
+  const opSeat = q(join(dirname(seat), 'seats', 'OP'));
   const s = (d: Omit<StepDef, 'quick' | 'checks' | 'hard' | 'host' | 'maxWaitMin'> & Partial<Pick<StepDef, 'quick' | 'checks' | 'hard' | 'host' | 'maxWaitMin'>>): StepDef =>
     ({ quick: true, checks: [], hard: false, host: 'none', maxWaitMin: 120, ...d });
   const at = (anchor: Anchor, offsetMin = 0) => ({ anchor, offsetMin });
@@ -191,7 +215,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `${opts.cli ?? 'elanous'} release schedule show --version ${v}` }),
     s({ id: 'rehearsal-hard', phase: 'L-0', label: 'hard rehearsal on the real path (prebuild→push→gate Pod) — full path only', needs: [], quick: false,
       clock: clock.hardRehearsalAt ? at('hard-rehearsal') : at('publish', -cadence.hardRehearsal.beforePublishMin),
-      maxWaitMin: cadence.hardRehearsal.maxWaitMin, host: 'node-b', expectMin: cadence.hardRehearsal.expectMin, cmd: `${opts.cli ?? 'elanous'} release rehearsal tick --apply --json` }),
+      maxWaitMin: cadence.hardRehearsal.maxWaitMin, host: 'msb1', expectMin: cadence.hardRehearsal.expectMin, cmd: `${opts.cli ?? 'elanous'} release rehearsal tick --apply --json` }),
     s({ id: 'cut', phase: 'L-1', label: `cut: worktree from origin/main · version bump in 3 files · commit`, needs: [], clock: at('cut'), host: 'mshq', hard: true, expectMin: 2,
       checks: [{ id: 'rehearsal-receipt', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
         waive: 'rehearsal missing / partial → advisory input only (CEO 11-25 19:5x: never a stop)' }],
@@ -199,8 +223,8 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
     s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: 'minim5', expectMin: 20,
-      cmd: `python3 ${W}/seat-state/RES/tools/pregate.py --host minim5 --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
-    s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'node-b', maxWaitMin: 180, expectMin: 10,
+      cmd: `python3 ${W}/seat-state/RES/tools/pregate.py --host ${q(pregateHost)} --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
+    s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'msb1', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
     s({ id: 'prepare', phase: 'L-4', label: 'prepare: critpath --dry-run (export · PWA · bundle · checksum · A158)', needs: ['cut', 'notes'], host: 'mshq', hard: true, expectMin: 3,
       cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
@@ -221,21 +245,30 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       // NPM-STEP-AUTH (0.3.36 E404): the shell has no npm login — auth via a temp npmrc from the token file (never printed).
       // A missing or empty token file fails fast before npm publish (Terra r1).
       cmd: `npm view elanous@${v} version | grep -qx ${v} || (TOK=$(tr -d '\\n' < ${NT} 2>/dev/null); [ -n "$TOK" ] || { echo "npm: token file missing or empty: "${NT} >&2; exit 1; }; T=$(mktemp -d) && (umask 077; printf '//registry.npmjs.org/:_authToken=%s\\n' "$TOK" > $T/npmrc) && NPM_CONFIG_USERCONFIG=$T/npmrc npm publish ${D}/dist/elanous.tgz --ignore-scripts --access public --loglevel warn; rc=$?; rm -rf "$T"; exit $rc)` }),
-    s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish'], expectMin: 1,
-      cmd: `${tree} release verify --version ${v} --public-repo ${pub}` }),
+    // RELEASE-TAIL-VERIFY-NOTES: verify runs after docs (local or remote pagesHost) and reads docs-result.json so
+    // post-publish verify distinguishes not-yet-landed public notes from a failed docs deployment.
+    s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish', 'docs'], expectMin: 1,
+      cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
     s({ id: 'docs', phase: 'L-7', label: 'docs pages', needs: ['publish'], expectMin: 15,
-      cmd: `cd ${W} && bun website/scripts/deploy-pages.ts --remote ${opts.pagesHost ?? 'minim5'} --yes` }),
+      cmd: `cd ${q(repo)} && git fetch -q origin main && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; exit $rc` }),
     s({ id: 'rail', phase: 'L-8', label: 'rail every host', needs: ['publish'], host: 'mshq', expectMin: 2.5,
-      cmd: `RAIL_HOSTS=${q('local mbp node-b minim5')} zsh ${q(join(seat, 'OP', 'tools', 'rail-now.sh'))}` }),
-    s({ id: 'els-restart', phase: 'L-8', label: 'els server restart', needs: ['rail'], expectMin: 0.5, cmd: `launchctl kickstart -k gui/${uid}/dev.elanous.els` }),
-    s({ id: 'update-all', phase: 'L-8', label: 'els update-all (after the server restart — a stale server breaks the migration)', needs: ['els-restart'], expectMin: 15, cmd: 'els update-all' }),
+      cmd: `RAIL_ACTOR=${RELEASE_RAIL_ACTOR} RAIL_HOSTS=${q(railHosts)} zsh ${q(join(seat, 'OP', 'tools', 'rail-now.sh'))}` }),
+    // Mac HQ = launchd agent · Linux cloud HQ (gcp1) = systemd user unit — one command, the host decides.
+    s({ id: 'els-restart', phase: 'L-8', label: 'els server restart (launchd on Darwin · systemd --user on Linux)', needs: ['rail'], expectMin: 0.5,
+      cmd: `case "$(uname -s)" in Darwin) launchctl kickstart -k gui/${uid}/dev.elanous.els ;; Linux) systemctl --user restart dev.elanous.els.service ;; *) echo "els-restart: unsupported OS $(uname -s)" >&2; exit 1 ;; esac` }),
+    // update-all runs as OP (src/els/update-all.ts operator-seat-required): the release shell is REL — the seat folder wins
+    // the identity (src/seat/seat-identity.ts cwd:seats), ELANOUS_TRACK=OP covers a host without seats/OP.
+    s({ id: 'update-all', phase: 'L-8', label: 'els update-all as OP (after the server restart — a stale server breaks the migration)', needs: ['els-restart'], expectMin: 15,
+      cmd: `(cd ${opSeat} 2>/dev/null || cd "$HOME") && ELANOUS_TRACK=OP els update-all` }),
     // CUT-NEXT-BOARD (대표 11-30 06:3x «dev-bump 가 발행 뒤인 것은 컨셉이 맞지 않다»): main moves to the next -dev.0 right after the
     // cut is pushed — the release branch is already its own (cut.sha), publish ships the prepared cut, never main's dev string;
     // a failed publish leaves main on the next version.
     s({ id: 'dev-bump', phase: 'L-1', label: 'main → next -dev.0 right after the cut push (not after publish)', needs: ['cut-push'], expectMin: 15,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts dev-bump --version ${v} --cut $(cat ${SHA}) --json` }),
     s({ id: 'traffic-restore', phase: 'L-8', label: 'traffic back to the pre-cut value (also after a stop)', needs: ['publish'], always: true, expectMin: 0.5,
-      cmd: `zsh ${q(join(seat, 'OP', 'tools', 'traffic-knob.sh'))} restore` }),
+      // traffic-knob.sh has no «restore» key (rc 2 always) — the traffic-prep receipt is the one restore door. Before a cut
+      // worktree exists (a stop at cut) the installed CLI takes the same door.
+      cmd: `if [ -d ${W} ]; then cd ${W} && bun scripts/release-loop/traffic-node.ts traffic-prep --version ${v} --restore; else ${opts.cli ?? 'elanous'} release traffic-prep --version ${v} --restore; fi` }),
     s({ id: 'telemetry', phase: 'L-9', label: 'published-build check before demo — full path only', needs: ['verify', 'update-all'], quick: false,
       clock: clock.demoAt ? at('demo', -cadence.primary.demoCheckBeforeDemoMin) : undefined, expectMin: 1,
       cmd: `npm view elanous@${v} version dist.integrity --json && gh release view v${v} --repo ${pub} --json tagName,isDraft,assets` }),
@@ -448,6 +481,58 @@ export function listRuns(stateRoot: string): string[] {
   const dir = join(stateRoot, 'release-graph');
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter(v => /^\d+\.\d+\.\d+(-rehearsal)?$/.test(v) && existsSync(join(dir, v, 'state.json'))).sort();
+}
+
+function hasRunnablePending(state: RunState, nowMs: number, opts?: PlanOptions): boolean {
+  const steps = stepsFor(state, opts);
+  return steps.some((step) => {
+    const st = state.steps[step.id];
+    if (!st || st.status !== 'pending' || step.inProcess) return false;
+    if (!step.needs.every((n) => {
+      const ns = state.steps[n];
+      return !!ns && (ns.status === 'done' || ns.status === 'skipped');
+    })) return false;
+    const earliest = earliestStart(step, state.clock);
+    return earliest === null || nowMs >= earliest;
+  });
+}
+
+/**
+ * STAGE-SLOTS-BY-PRESSURE (`release` stage): partition active release runs against the guardian's `release` slot cap.
+ * Finished/hard-stopped runs and idle runs with no runnable step always tick without consuming a slot. In-flight trains
+ * (any step `running` or `cut` already done) keep their slots; runnable pending trains are admitted up to `cap` (oldest
+ * createdAt first), and the rest wait.
+ */
+export function partitionReleaseRuns(
+  runs: ReadonlyArray<{ version: string; state: RunState }>,
+  cap: number | null,
+  nowMs = Date.now(),
+  opts?: PlanOptions,
+): { alwaysTick: string[]; admitted: string[]; waiting: string[] } {
+  const alwaysTick: string[] = [];
+  const inFlight: Array<{ version: string; createdAt: string }> = [];
+  const pending: Array<{ version: string; createdAt: string }> = [];
+  for (const { version, state } of runs) {
+    if (state.done || state.hardStop) { alwaysTick.push(version); continue; }
+    const active = Object.values(state.steps).some((st) => st.status === 'running') || state.steps.cut?.status === 'done';
+    if (active) { inFlight.push({ version, createdAt: state.createdAt }); continue; }
+    if (hasRunnablePending(state, nowMs, opts)) pending.push({ version, createdAt: state.createdAt });
+    else alwaysTick.push(version);
+  }
+  const byAge = (a: { version: string; createdAt: string }, b: { version: string; createdAt: string }) =>
+    a.createdAt.localeCompare(b.createdAt) || a.version.localeCompare(b.version);
+  inFlight.sort(byAge);
+  pending.sort(byAge);
+  if (cap === null || !Number.isFinite(cap)) {
+    return { alwaysTick, admitted: [...inFlight, ...pending].map((r) => r.version), waiting: [] };
+  }
+  const slots = Math.max(0, Math.floor(cap));
+  const room = Math.max(0, slots - inFlight.length);
+  return {
+    alwaysTick,
+    admitted: [...inFlight.map((r) => r.version), ...pending.slice(0, room).map((r) => r.version)],
+    waiting: pending.slice(room).map((r) => r.version),
+  };
 }
 
 export function createRun(stateRoot: string, input: { version: string; quick: boolean; clock: ReleaseClock; notesFile?: string; prepDir?: string; profile?: Profile; by?: string }, now: Date): RunState {

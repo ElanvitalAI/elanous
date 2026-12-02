@@ -9,7 +9,7 @@ import { hostLeaseBaseDir, type PendingJobIdentity } from '../../pod-lease/host-
 
 /** The harness Pod's container requests (self-implement-pod Job manifest). Lives here so admission reuses the real request. */
 // POD-CPU-REQUEST-RIGHTSIZE(10-09 · OP 실측): 하니스 Pod 실사용은 대부분 100m 미만(LLM 응답 대기)인데 요청 1 CPU 를
-//   잡아 node-b 32코어가 «요청 31/32»로 막혔다(실사용 4.6코어 · 14%). 요청은 실사용 근처로, 한도(4)는 그대로 — 몰릴 때는 한도까지 쓴다.
+//   잡아 msb1 32코어가 «요청 31/32»로 막혔다(실사용 4.6코어 · 14%). 요청은 실사용 근처로, 한도(4)는 그대로 — 몰릴 때는 한도까지 쓴다.
 //   게이트·pod-command 기본은 pod-command-job.ts 의 POD_COMMAND_CPU_REQUEST_DEFAULT(1)로 따로 둔다(테스트 조각은 CPU 를 실제로 쓴다).
 // SI-TASK-ADMIT-RIGHTSIZE: one host env restores the previous 6Gi request and uncapped p95 admission.
 // An invalid override fails conservative at 6Gi rather than silently under-reserving a Pod.
@@ -35,7 +35,7 @@ const POD_NODE_FREE_FLOOR_RATIO = 0.1;
 export const POD_HOST_LEASE_ANNOTATION = 'elanous.dev/host-lease-admitted';
 
 // `get pods --all-namespaces -o json` on a busy cluster is several MB — the default spawnSync
-// buffer fails with ENOBUFS (10-03 node-b measured). Same proxy stripping as the Pod launch kubectl.
+// buffer fails with ENOBUFS (10-03 msb1 measured). Same proxy stripping as the Pod launch kubectl.
 export const LEASE_KUBECTL_MAX_BUFFER = 256 * 1024 * 1024;
 export function leaseKubectl(args: readonly string[], input?: string): { status: number | null; stdout: string; stderr: string } {
   const env = { ...process.env };
@@ -451,7 +451,7 @@ function runPoolDnsProbe(context: string, kubectl: PoolKubectl, now: () => numbe
       } catch { /* Reaping is best-effort; the crowded reading still prevents a new probe. */ }
     }
     if (reaped) debug.log('pod.lease', 'dns-probe-stale-reaped', { context, count: reaped });
-    // 🩸 10-09 22:1x: node-b had 20 Completed probes left over from older releases (and 7 Terminating). Counting every
+    // 🩸 10-09 22:1x: msb1 had 20 Completed probes left over from older releases (and 7 Terminating). Counting every
     //   labelled Pod would make the node «crowded» forever and admission would stay 0 — only live probes are crowding.
     //   Finished probes are removed here so older leftovers drain too.
     let finished = 0;

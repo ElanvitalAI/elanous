@@ -75,7 +75,7 @@ test('select empty workspace then re-open restores empty screen without creating
   const first = make(); await first.start('p'); first.key('\u001b[<0;5;2M'); await Bun.sleep(20);
   expect(focus).toEqual({ workspaceId: 'chief' }); first.key('\u0002q');
   const second = make(); await second.start(); await Bun.sleep(20);
-  expect(screens.at(-1)).toContain('빈 작업공간'); expect(attached).toEqual(['p']); expect(creates).toBe(0);
+  expect(screens.at(-1)).toContain('Empty workspace'); expect(attached).toEqual(['p']); expect(creates).toBe(0);
   second.key('\u0002q');
 });
 
@@ -128,5 +128,5 @@ test('last empty coordinator space alone does not auto-create a pane', async () 
     return { exitCode: 0, message: JSON.stringify({ workspaces: [{ id: 'w', name: 'space', role: 'coordinator' }], panes: [], lastFocus: { workspaceId: 'w' } }) };
   }, attach: () => { throw new Error('unexpected attach'); }, write: s => screens.push(s), size: () => ({ cols: 100, rows: 12 }), cwd: '/tmp', env: {},
   setInterval: () => 0, clearInterval() {}, pollMs: 1000, chatCommand: [], memory: { load: () => ({}), save() {} } });
-  await app.start(); expect(creates).toBe(0); expect(screens.at(-1)).toContain('빈 작업공간'); app.key('\u0002q');
+  await app.start(); expect(creates).toBe(0); expect(screens.at(-1)).toContain('Empty workspace'); app.key('\u0002q');
 });

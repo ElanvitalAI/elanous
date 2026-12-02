@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-POOL-ELASTIC": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GATE-POOL-ELASTIC",
+      "reason": "GATE-POOL-ELASTIC (0.4.3 P0): synthetic gate pressure scales local surplus hosts first then cloud burst hosts within the 3M KRW monthly cap, blocks cloud leases past cap, and returns leases with receipts when queue drains to 0"
+    }
+  }
+}

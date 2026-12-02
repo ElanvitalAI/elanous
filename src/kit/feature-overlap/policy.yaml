@@ -52,6 +52,25 @@ merge_tree_pairs_max: 40
 symbol_heads_max: 30
 fetch_heads_max: 10
 git_timeout_ms: 30000
+# FED-SNAPSHOT-SINGLE-FLIGHT (대표 12-02 load ~100): one live map per process ⊕ state root is shared this long — `fed kpi` /
+# `fed snapshot --advanced` peek every seat × board and each built its own map (a PR walk ⊕ git per PR).
+# 출처: the map's inputs (open-PR snapshot · ledgers) refresh on minute scales; 60 s keeps one map per peek run.
+share_ttl_ms: 60000
+
+# FEATURE-OVERLAP-AT-CLAIM (대표 11-29 22:3x «알림으로 해결될 일 아님 · 더 스마트하게»):
+# Four operational levers driven by overlap weight (notifications are log-only):
+#   1. assignment bundling / predecessor gating (bundle_weight_min)
+#   2. hot-area WIP limit demoting pull score ("finish before starting")
+#   3. early smart-merge integration on push for medium-to-strong pairs
+#   4. overlap-graph topological landing order (maximize remaining conflict reduction first)
+ops:
+  bundle_weight_min: 0.005
+  hot_area_wip_limit: 2
+  hot_area_score_factor: 0.35
+  hot_area_depth: 2
+  early_merge_weight_min: 0.2
+  topo_min_weight: 0.2
+  semantic_card_kpi_window_min: 60
 
 # HOT-FILE-SPLIT-FROM-OVERLAP (src/kit/feature-overlap/hot-split.ts): the same file hot on the map day after day = a coupling
 # smell → ONE file-split refactor cell (owner below · evidence = the window's overlap weight ⊕ the overlapping feature pairs).

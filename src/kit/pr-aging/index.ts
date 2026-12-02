@@ -14,11 +14,26 @@
 // «좀비 제외» count / 판단 근거 = the YAML ⊕ the head's commit time ⊕ RED receipt steps ⊕ land ledger classes (no text
 // heuristics) / 수복과 인계 = a draft is reversible (`gh pr ready <N>`) · unknown head age = fresh (never hidden) · an
 // unreadable policy = no aging and no freshness filter (the old count, marked «pr-aging policy» unmeasured).
-import { spawnSync } from 'node:child_process';
+import { commitTimesBatch, spawnGit } from '../feature-overlap/git.js';
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import {
+  buildSupersedeCloseComment, closeSupersededOlderPrs, countDuplicateWorkPairs, extractPrCreatePayload,
+  findDuplicateWorkPrs, injectPrCreateSupersedes, openPrsByCell, parseCreatedPrNumber, planPrCreateSupersede,
+  prWorkFingerprint, readCachedOpenPrs,
+  type DuplicateWorkGroup, type DuplicateWorkSummary, type FingerprintPrInput, type PrCreatePayload,
+  type PrCreateSupersedeInjection, type WorkFingerprint, type WorkFingerprintKind,
+} from './dup-supersede.js';
 import { caseFor, isCase, type SmartMergeResult } from '../smart-merge/api.js';
+
+export {
+  buildSupersedeCloseComment, closeSupersededOlderPrs, countDuplicateWorkPairs, extractPrCreatePayload,
+  findDuplicateWorkPrs, injectPrCreateSupersedes, openPrsByCell, parseCreatedPrNumber, planPrCreateSupersede,
+  prWorkFingerprint, readCachedOpenPrs,
+  type DuplicateWorkGroup, type DuplicateWorkSummary, type FingerprintPrInput, type PrCreatePayload,
+  type PrCreateSupersedeInjection, type WorkFingerprint, type WorkFingerprintKind,
+};
 
 export type CardRole = 'author' | 'landing-owner';
 export interface PrAgingPolicy {
@@ -107,22 +122,9 @@ export function isFreshPr(p: { readonly draft: boolean; readonly headAt: HeadAt 
  */
 export function headCommitTimes(repo: string, heads: readonly string[], timeoutMs = 30_000): Map<string, number> {
   const out = new Map<string, number>();
-  const want = [...new Set(heads.filter(h => /^[0-9a-f]{40}$/.test(h)))];
-  if (!repo || !want.length) return out;
-  const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
-  try {
-    const check = spawnSync('git', ['-C', repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: `${want.join('\n')}\n`, encoding: 'utf8', env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
-    if (check.status !== 0) return out;
-    const present = check.stdout.split('\n').map(l => l.split(' ')).filter(([sha, type]) => type === 'commit' && sha).map(([sha]) => sha!);
-    if (!present.length) return out;
-    const log = spawnSync('git', ['-C', repo, 'log', '--no-walk=unsorted', '--format=%H %ct', ...present], { encoding: 'utf8', env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
-    if (log.status !== 0) return out;
-    for (const line of log.stdout.split('\n')) {
-      const [sha, ct] = line.split(' ');
-      const s = Number(ct);
-      if (sha && Number.isFinite(s) && s > 0) out.set(sha, s * 1000);
-    }
-  } catch { /* unknown age = fresh */ }
+  if (!repo) return out;
+  // FED-SNAPSHOT-SINGLE-FLIGHT ④ — the one batched reader (kit/feature-overlap/git commitTimesBatch), not a second copy.
+  try { for (const [sha, at] of commitTimesBatch(spawnGit, repo, heads, timeoutMs)) if (at !== null) out.set(sha, at); } catch { /* unknown age = fresh */ }
   return out;
 }
 
@@ -272,6 +274,9 @@ export interface TriagePr {
   readonly landRefusals: readonly string[];
   /** the PR's cell on the current board · null = no cell · undefined = the board is unreadable */
   readonly cell: { readonly id: string; readonly status: string } | null | undefined;
+  /** Optional PR body & head branch for cell/goal work-fingerprint deduplication (DUP-PR-SAME-CELL-SUPERSEDE). */
+  readonly body?: string;
+  readonly headRef?: string;
 }
 
 /** The case ledger domain of triage incidents (kit/incident · the same ladder and clock as land-refusal, its own cases). */
@@ -298,6 +303,12 @@ function triageSignal(p: Pick<TriagePr, 'redSteps' | 'landRefusals'>, pol: PrTri
 export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number): TriageRow[] {
   const byHead = new Map<string, number>();
   for (const p of prs) byHead.set(p.head, (byHead.get(p.head) ?? 0) + 1);
+  // DUP-PR-SAME-CELL-SUPERSEDE: older open PRs sharing the exact same cell/goal fingerprint as a newer open PR
+  // are auto-superseded (`close`), keeping only the latest PR alive.
+  const supersededBy = new Map<number, { winner: number; kind: WorkFingerprintKind; id: string }>();
+  for (const g of findDuplicateWorkPrs(prs, { keepLabels: pol.keepLabels })) {
+    for (const oldPr of g.superseded) supersededBy.set(oldPr, { winner: g.winner, kind: g.kind, id: g.id });
+  }
   const seen = new Set<number>();
   const out: TriageRow[] = [];
   for (const p of [...prs].sort((a, b) => a.pr - b.pr)) {
@@ -308,6 +319,11 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
     const green = greenOf(p, pol);
     const keepLabel = p.labels.find(l => pol.keepLabels.includes(l));
     if (keepLabel || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : 'land hold'); continue; }
+    const dup = supersededBy.get(p.pr);
+    if (dup) {
+      row('close', `superseded by #${dup.winner} (same ${dup.kind} ${dup.id})`);
+      continue;
+    }
     if (age !== null && age >= pol.inactiveDays * 24 && !green) {
       const days = Math.floor(age / 24);
       if (p.cell === undefined) { row('keep', `head ${days}d unchanged · board unreadable — cell status unknown, not closed`); continue; }

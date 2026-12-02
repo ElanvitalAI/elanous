@@ -107,7 +107,9 @@ describe('judge-butler voice — one LLM turn per message, actions only through 
     const folded = w.replies[2]!.text;
     expect(folded).toStartWith('[판정 집사 · 목소리 접힘: 수준 L1]'); // demoted → voice off even before the budget
     expect(folded).toContain('V-1 [yellow · TC-H-1] missing:');
-    expect(w.posts.some(p => p.to === 'OP' && p.key === 'voice-esc:mail:13:OP')).toBe(true);
+    // DECISION-TIERS-COORDINATOR-OWN: a folded voice (수준 L1) is loop health → RUN-DOCTOR, not the L0 (OP)
+    expect(w.posts.some(p => p.to === 'RUN-DOCTOR' && p.key === 'voice-esc:mail:13:RUN-DOCTOR')).toBe(true);
+    expect(w.posts.some(p => p.to === 'OP' && p.key === 'voice-esc:mail:13:OP')).toBe(false);
   });
 
   test('MAIL-CAPS-IMPORTANCE: no count (per_hour_max 1 · 3 different → 3 turns) · the same body = duplicate fold · no LLM = fold', async () => {
@@ -336,13 +338,13 @@ describe('BUTLER-RESPECT-VETO — a revert after the butler signed is a veto (an
 // Expected values are literals from the two cells' raw history (test-expect-independent).
 describe('JUDGE-BUTLER-E4-RESIGN-SCOPE — a parent focused receipt never signs an independent E4 child', () => {
   const parentHead = '5d237548c458'.padEnd(40, '0');
-  const e4run = (id: string) => `E4 sim 층 — runId fed-org-s1 · event: checklist.evidence.run · 2026-11-27T10:00:00Z · host node-b · 칸 ${id} · 명령: bun bin/elanous.mjs --test sim world run fed-org --seed 1 · rc 0`;
+  const e4run = (id: string) => `E4 sim 층 — runId fed-org-s1 · event: checklist.evidence.run · 2026-11-27T10:00:00Z · host msb1 · 칸 ${id} · 명령: bun bin/elanous.mjs --test sim world run fed-org --seed 1 · rc 0`;
   const child = (id: string, evidence: string, updatedBy = 'cli', updatedAt = '2026-11-27T09:30:00.000Z') =>
     ({ id, title: `${id.replace(/-E4$/u, '')} — E4 sim/test-universe evidence`, status: 'yellow', owner: 'OP', evidence, updatedAt, updatedBy, doneCriterion: 'E4 evidence and passing receipt' });
   const parentFacts = (w: ReturnType<typeof world>) => {
     const facts = w.view().prFacts as Map<number, PrFacts>;
     facts.set(40445, { pr: 40445, merged: true, landedHead: parentHead, receipt: { head: parentHead, dir: 'PREGATE-GREEN/40445-5d237548c458-minim5', focusedFiles: 6, focused: { pass: 51, fail: 0 } }, files: ['src/fed-state/actions.ts'], securityFindings: [], binding: own('FED-FACT-OP-ACTIONS') });
-    facts.set(40463, { pr: 40463, merged: true, landedHead: 'cd0d3495ec59'.padEnd(40, '0'), receipt: { head: 'cd0d3495ec59'.padEnd(40, '0'), dir: 'PREGATE-GREEN/40463-cd0d3495ec59-node-b', focusedFiles: 1, focused: { pass: 6, fail: 0 } }, files: ['src/cli/pr-land-scope-revert-guard.test.ts'], securityFindings: [], binding: own('CX3-LAND-VERSION-REVERT') });
+    facts.set(40463, { pr: 40463, merged: true, landedHead: 'cd0d3495ec59'.padEnd(40, '0'), receipt: { head: 'cd0d3495ec59'.padEnd(40, '0'), dir: 'PREGATE-GREEN/40463-cd0d3495ec59-msb1', focusedFiles: 1, focused: { pass: 6, fail: 0 } }, files: ['src/cli/pr-land-scope-revert-guard.test.ts'], securityFindings: [], binding: own('CX3-LAND-VERSION-REVERT') });
     (w.ports.merged as Set<number>).add(40445); (w.ports.merged as Set<number>).add(40463);
   };
 

@@ -820,7 +820,7 @@ describe('goal-only implementation rework', () => {
     }
   });
 
-  // node-b isolated runs take seconds; importer shards under Pod load can exceed Bun's default per-test limit.
+  // msb1 isolated runs take seconds; importer shards under Pod load can exceed Bun's default per-test limit.
   test('a completed retry with declared target diff reaches PR stage even without a RESULT line', async () => {
     const root = mkdtempSync(join(tmpdir(), 'goal-only-rework-no-result-'));
     const repo = join(root, 'repo');
@@ -4791,7 +4791,7 @@ describe('runSelfImplement — Fix A rework', () => {
   });
 
   // ★ I-24 — 골이 이름으로 요구한 증거의 충족을 **관측이 나른다**. 순수 함수만 재면 배선이 안 잡힌다.
-  // The production-path shell checks are load-sensitive (5.2s isolated on node-b); keep the assertions unchanged.
+  // The production-path shell checks are load-sensitive (5.2s isolated on msb1); keep the assertions unchanged.
   test('⭐ 하니스 셸 체크 실행과 0건이 debug 관측에 실린다', async () => {
     const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
     const original = (debug as { log: typeof debug.log }).log;

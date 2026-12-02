@@ -172,7 +172,7 @@ describe('release checklist ledger', () => {
       if (command === 'eln' && args[0] === 'gh') return { status: 0, stdout: JSON.stringify({ state: 'MERGED', mergeCommit: { oid: mergeSha } }), stderr: '' };
       if (command === 'eln' && args[0] === '--version') return { status: 0, stdout: pinSha, stderr: '' };
       if (command === 'git' && args[0] === 'rev-parse') return { status: 0, stdout: '/repo/product\n', stderr: '' };
-      if (command === 'git' && args[0] === 'remote') return { status: 0, stdout: 'git@github.com:ElanvitalAI/elanous.git\n', stderr: '' };
+      if (command === 'git' && args[0] === 'remote') return { status: 0, stdout: 'git@github.com:joosung80/elanous-agent.git\n', stderr: '' };
       if (command === 'git' && args[0] === 'cat-file') return { status: 0, stdout: '', stderr: '' };
       if (command === 'git' && args[0] === 'merge-base') return { status: 0, stdout: '', stderr: '' };
       throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
@@ -1116,7 +1116,7 @@ describe('OP-STALL-P0-HOURLY: stalled P0 head mails OP once', () => {
     const statePath = join(dir, 'release', '9.9.9', 'p0-stall-alerts.json');
     const tick = (heads: Record<string, typeof firstHead>, now: string) =>
       postP0StallAlerts({ version: '9.9.9', items: cells, heads, now: new Date(now) }, { statePath, store });
-    const mails = () => store.list('OP', 0, 100, { includeAcked: true });
+    const mails = () => store.list('DSP', 0, 100, { includeAcked: true }); // COS-LOOP-V4 PR-3: RLA's stall goes to the reassignment owner (DSP)
     return { store, statePath, tick, mails };
   }
 
@@ -1128,7 +1128,7 @@ describe('OP-STALL-P0-HOURLY: stalled P0 head mails OP once', () => {
       expect(mails().length).toBe(1);
       expect(mails()[0]!.from).toBe('RLA');
       expect(mails()[0]!.kind).toBe('alert');
-      expect(mails()[0]!.body).toBe('정체 P0 · 칸 P0-CELL · 주인 MK · head aaaaaaaaaaaa · 가지 mk/p0-cell · 마지막 변화 2026-11-20T01:00:00.000Z · 61분 무변화 → OP 재배정 판단');
+      expect(mails()[0]!.body).toBe('정체 P0 · 칸 P0-CELL · 주인 MK · head aaaaaaaaaaaa · 가지 mk/p0-cell · 마지막 변화 2026-11-20T01:00:00.000Z · 61분 무변화 → DSP 재배정 판단');
       const second = tick({ 'P0-CELL': firstHead }, '2026-11-20T02:16:00.000Z');
       expect(second.alerts).toEqual([]);
       expect(mails().length).toBe(1);
@@ -1147,7 +1147,7 @@ describe('OP-STALL-P0-HOURLY: stalled P0 head mails OP once', () => {
       const again = tick({ 'P0-CELL': moved }, '2026-11-20T03:11:00.000Z');
       expect(again.alerts.map((alert) => alert.head12)).toEqual(['bbbbbbbbbbbb']);
       expect(mails().length).toBe(2);
-      expect(mails()[1]!.body).toBe('정체 P0 · 칸 P0-CELL · 주인 MK · head bbbbbbbbbbbb · 가지 mk/p0-cell · 마지막 변화 2026-11-20T02:10:00.000Z · 61분 무변화 → OP 재배정 판단');
+      expect(mails()[1]!.body).toBe('정체 P0 · 칸 P0-CELL · 주인 MK · head bbbbbbbbbbbb · 가지 mk/p0-cell · 마지막 변화 2026-11-20T02:10:00.000Z · 61분 무변화 → DSP 재배정 판단');
     } finally { store.close(); }
   });
 

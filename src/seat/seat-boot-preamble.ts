@@ -10,7 +10,8 @@
 //      `startSeatBootConversation` 으로 카드 캐시를 비워 «새 대화 = 새 카드»를 만든다.
 // 관측: `dashboard.seat-boot` card-injected / card-skipped / conversation-start / memory-recall(직전 인계 회상 한 줄).
 
-import { closeSync, lstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { LLMMessage } from '../llm.js';
@@ -20,12 +21,20 @@ import { SEAT_FIRST_ANSWER_LINE, SEAT_NO_CAUSE_CONTINUE } from './seat-turn-pros
 export { SEAT_FIRST_ANSWER_LINE, SEAT_ZERO_WORK_CONTINUE } from './seat-turn-prose.js';
 import { collectSeatBootSections, renderSeatBootCard } from '../cli/seat-cli.js';
 import { defaultMsgStorePath } from '../msg/msg-store.js';
-import { buildCommonMemoryIndexBlock, buildSeatMemoryIndexBlock, seatMemoryDir, seatMemoryIndexFiles, SEAT_MEMORY_INDEX_FILE } from '../seat-memory/seat-memory.js';
+import {
+  buildCommonMemoryIndexBlock, buildSeatMemoryIndexBlock, extractLinkedMemoryFiles, memoryCoherenceCardId,
+  readSeatMemoryIndex, seatMemoryDir, seatMemoryIndexFiles, seatMemoryLedgerRoot, SEAT_MEMORY_INDEX_FILE,
+} from '../seat-memory/seat-memory.js';
+import {
+  coherenceDirectoryDbPath, latestPendingInvalidationId, openMemoryCoherenceDirectory,
+  releaseActorHolds, safeLoadMemoryCoherencePolicy, syncActorCardHolds,
+} from '../seat-memory/coherence-directory.js';
 import { traceMemoryRecall } from '../seat-memory/memory-trace.js';
 import { gitWorktreeRoots, resolveMemoryStore, type MemoryStore } from '../seat-memory/memory-store.js';
 import { buildActiveDirectivesBlock } from '../directives/active-directives-block.js';
 import { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from '../tui/seat-mail-boot.js';
 import { resolveSeatIdentity, type SeatIdentitySource } from './seat-identity.js';
+import { liveSeatRoles, seatRuleOf } from '../kit/seat-area/index.js';
 
 export interface SeatDetection {
   seat: string;
@@ -66,6 +75,8 @@ export interface SeatBootDeps {
   seatMemoryRoot?: string;
   /** 지시 색인 경로(시험) — 기본 `directiveDbPath()`. */
   directivesDbPath?: string;
+  /** Optional hook invoked during coherence hold registration (used by tests to inject concurrent mutations or transient sync failures). */
+  onCoherenceSync?: (opts: { root: string; actorId: string; cardIds: readonly string[]; attempt: number }) => void;
 }
 
 /** 자리 세션의 자리 기억 저장소(OP-MEMORY-PARITY O6). 자리(무인) TUI 판정이 서야 한다 — 아니면 null. */
@@ -106,14 +117,125 @@ function activeDirectivesMessages(store: MemoryStore, deps: SeatBootDeps): LLMMe
   }
 }
 
-/** 세션 시작 안정 구역 — 기억 색인(자리·프로젝트) · 살아 있는 지시. 대화마다 한 번 · 바이트 고정. */
-function sessionStartStable(cwd: string, deps: SeatBootDeps): Pick<CardEntry, 'memoryIndex' | 'directives' | 'memoryIndexSnapshot'> {
+let ephemeralBootActorScope = `${process.pid}-${randomUUID().slice(0, 8)}`;
+
+const rotateEphemeralBootActorScope = (): void => {
+  ephemeralBootActorScope = `${process.pid}-${randomUUID().slice(0, 8)}`;
+};
+
+const coherenceActorId = (cwd: string, sessionId?: string): string => (
+  sessionId ? `${cwd}::${sessionId}` : `${cwd}::ephemeral:${ephemeralBootActorScope}`
+);
+
+function releaseSessionCoherenceHolds(coherence?: { root: string; actorId: string }): void {
+  if (!coherence || !existsSync(coherenceDirectoryDbPath(coherence.root))) return;
+  try {
+    const db = openMemoryCoherenceDirectory(coherence.root, safeLoadMemoryCoherencePolicy());
+    try {
+      releaseActorHolds(db, coherence.actorId);
+    } finally {
+      db.close();
+    }
+  } catch { /* fail-soft: hold cleanup never blocks session transitions */ }
+}
+
+function readLatestPendingInvalidationId(coherenceRoot: string, actorId: string): number {
+  if (!existsSync(coherenceDirectoryDbPath(coherenceRoot))) return 0;
+  try {
+    const db = openMemoryCoherenceDirectory(coherenceRoot, safeLoadMemoryCoherencePolicy());
+    try {
+      return latestPendingInvalidationId(db, actorId);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return 0;
+  }
+}
+
+function syncSessionCoherenceHolds(
+  coherenceRoot: string,
+  actorId: string,
+  cardIds: readonly string[],
+  upToInvalidationId: number | undefined,
+  onSync?: SeatBootDeps['onCoherenceSync'],
+  attempt = 0,
+): boolean {
+  try {
+    onSync?.({ root: coherenceRoot, actorId, cardIds, attempt });
+    if (!cardIds.length && !existsSync(coherenceDirectoryDbPath(coherenceRoot))) return true;
+    const db = openMemoryCoherenceDirectory(coherenceRoot, safeLoadMemoryCoherencePolicy());
+    try {
+      syncActorCardHolds(db, { actorId, cardIds, upToInvalidationId });
+      return true;
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    // fail-soft: coherence tracking never blocks session boot, but mark unsynced for recovery on next turn
+    debug.log('memory', 'coherence-sync-failed', {
+      actorId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+function buildMemoryIndexSnapshot(
+  target: NonNullable<ReturnType<typeof resolveSessionMemoryStore>>,
+  coherenceRoot: string,
+  actorId: string,
+  deps: SeatBootDeps,
+): Pick<CardEntry, 'memoryIndex' | 'memoryIndexSnapshot' | 'coherence'> {
+  let messages: LLMMessage[] = [];
+  let memoryIndexSnapshot = { dir: target.dir, at: Date.now(), indexMtimeMs: memoryIndexMtimeMs(target.dir) };
+  let holdsSynced = true;
+  let dirtyAtMs = dirtyFlagMtimeMs(coherenceRoot);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const beforeOwnRaw = readSeatMemoryIndex(target.dir);
+    const beforeCommonRaw = target.commonDir ? readSeatMemoryIndex(target.commonDir) : '';
+    const upToInvalidationId = readLatestPendingInvalidationId(coherenceRoot, actorId);
+    memoryIndexSnapshot = { dir: target.dir, at: Date.now(), indexMtimeMs: memoryIndexMtimeMs(target.dir) };
+    const rendered = seatMemoryIndexMessagesWithCards(target.seat, target.dir, target.commonDir);
+    messages = rendered.messages;
+    holdsSynced = syncSessionCoherenceHolds(coherenceRoot, actorId, rendered.heldCards, upToInvalidationId, deps.onCoherenceSync, attempt);
+    dirtyAtMs = dirtyFlagMtimeMs(coherenceRoot);
+    const raced = readSeatMemoryIndex(target.dir) !== beforeOwnRaw || (target.commonDir ? readSeatMemoryIndex(target.commonDir) !== beforeCommonRaw : false);
+    if (!raced) break;
+    if (attempt === 1) holdsSynced = false;
+  }
+  return {
+    memoryIndex: messages,
+    memoryIndexSnapshot,
+    coherence: { root: coherenceRoot, actorId, holdsSynced, syncedAtMs: dirtyAtMs ?? Date.now() },
+  };
+}
+
+function dirtyFlagMtimeMs(coherenceRoot: string): number | null {
+  try { return statSync(join(coherenceRoot, 'coherence-dirty.flag')).mtimeMs; } catch { return null; }
+}
+
+function refreshMemoryIndexIfInvalidated(cwd: string, cached: CardEntry, deps: SeatBootDeps): void {
+  const coh = cached.coherence;
+  if (!coh) return;
+  const dirtyMtime = dirtyFlagMtimeMs(coh.root);
+  const hasNewDirty = dirtyMtime !== null && dirtyMtime > coh.syncedAtMs;
+  if (coh.holdsSynced && !hasNewDirty && readLatestPendingInvalidationId(coh.root, coh.actorId) <= 0) return;
+  try {
+    const target = resolveSessionMemoryStore(cwd, deps);
+    if (!target) return;
+    Object.assign(cached, buildMemoryIndexSnapshot(target, seatMemoryLedgerRoot(target.dir), coh.actorId, deps));
+  } catch { /* fail-soft: leave previous snapshot if refresh fails */ }
+}
+
+/** 세션 시작 안정 구역 — 기억 색인(자리·프로젝트) · 살아 있는 지시. 대화마다 한 번 · 바이트 고정(단, 보유 카드가 무효화되면 다음 턴에 갱신). */
+function sessionStartStable(cwd: string, deps: SeatBootDeps, actorId: string): Pick<CardEntry, 'memoryIndex' | 'directives' | 'memoryIndexSnapshot' | 'coherence'> {
   const target = resolveSessionMemoryStore(cwd, deps);
   if (!target) return { memoryIndex: [], directives: [] };
-  const memoryIndexSnapshot = { dir: target.dir, at: Date.now(), indexMtimeMs: memoryIndexMtimeMs(target.dir) };
+  const coherenceRoot = seatMemoryLedgerRoot(target.dir);
   return {
-    memoryIndex: seatMemoryIndexMessages(target.seat, target.dir, target.commonDir), directives: activeDirectivesMessages(target.store, deps),
-    memoryIndexSnapshot,
+    ...buildMemoryIndexSnapshot(target, coherenceRoot, actorId, deps),
+    directives: activeDirectivesMessages(target.store, deps),
   };
 }
 
@@ -137,11 +259,14 @@ interface CardEntry {
   messages: LLMMessage[]; observed: Record<string, unknown>; memoryIndex?: LLMMessage[]; directives?: LLMMessage[];
   /** MEMORY-OBSERVABILITY — when the session-start index was taken and the store's MEMORY.md mtime at that moment. */
   memoryIndexSnapshot?: { dir: string; at: number; indexMtimeMs: number | null };
+  /** MEMORY-COHERENCE-DIRECTORY — directory root, actor id, sync health, and dirty-fallback watermark. */
+  coherence?: { root: string; actorId: string; holdsSynced: boolean; syncedAtMs: number };
 }
 const cardCache = new Map<string, CardEntry>();
 
 export function resetSeatBootCacheForTest(): void {
   cardCache.clear();
+  rotateEphemeralBootActorScope();
 }
 
 /** 🧭 의도 승격 흐름(TUI-SELFIMPLEMENT-UNDERUSE-MEASURE · 대표 10-22 «확인도 결국 하다 보면 원인이 나오고 자연스럽게
@@ -443,6 +568,9 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
   // SEAT-ROLE-CARD-AND-SELF-RETRO device 1 — the seat's own role card (or the instruction to write it) rides with the boot card.
   const roleCard = buildSeatRoleCardBlock(detection.seat, seatDir);
   debug.log('dashboard.seat-boot', 'role-card', { seat: detection.seat, state: roleCard.state, truncated: roleCard.truncated, chars: roleCard.text.length });
+  const roles = liveSeatRoles();
+  // A missing policy falls back to the existing coordinator flow, never blanket direct-edit authority.
+  const hand = roles.source === 'yaml' && seatRuleOf(detection.seat, roles.policy).rule.kind === 'hand';
   const content =
     (detection.seat === 'OP' ? 'OP 첫 턴: PR 목록은 과거 스냅샷이다. 진행 중 PR을 말하기 전에 현재 GitHub 정본을 다시 확인하고, 조회 실패면 확인 불가로 말하라.\n' : '') +
     `## 자리 부트 카드 — 너는 이 작업 디렉터리의 ${detection.seat} 자리에서 일한다\n` +
@@ -454,7 +582,9 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
     (opRolePack ? `${opRolePack}\n` : '') +
     `${roleCard.text}\n` +
     '\n' +
-    `${SEAT_INTENT_ESCALATION_FLOW}\n\n` +
+    (hand
+      ? '## 손 자리 일의 흐름\n원인과 처방이 서면 자기 격리 worktree에서 직접 구현하고, 시험·PR·착지 인계까지 이어간다.\n\n'
+      : `${SEAT_INTENT_ESCALATION_FLOW}\n\n`) +
     card;
   return {
     messages: [{ role: 'system', content }],
@@ -465,8 +595,9 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
 /** 🧠 세션 시작 자리 기억 색인(OP-MEMORY-PARITY O6) — Claude Code 가 MEMORY.md 를 세션 시작에 싣는 것과 같은 자리.
  *  대화마다 한 번 만들어 카드 캐시에 같이 둔다 ⇒ 같은 대화 동안 바이트가 같다(캐시 접두 안정 · O4).
  *  세션 중 새로 저장한 기억은 다음 대화부터 색인에 실린다(그 사이엔 memory_search·턴 회상이 맡는다). */
-function seatMemoryIndexMessages(seat: string, dir: string, commonDir?: string): LLMMessage[] {
+function seatMemoryIndexMessagesWithCards(seat: string, dir: string, commonDir?: string): { messages: LLMMessage[]; heldCards: string[] } {
   // SEAT-COMMON-MEMORY — 공통 색인(상한 1.2KB)이 자리 색인 «앞»에 같은 system 메시지로 실린다. 공통 층 실패는 층만 빠진다.
+  const heldCards: string[] = [];
   let common: string | null = null;
   if (commonDir && commonDir !== dir) {
     try {
@@ -476,6 +607,9 @@ function seatMemoryIndexMessages(seat: string, dir: string, commonDir?: string):
         ? { store: 'common', via: 'session-start', seat, hit: c.lines > 0, lines: c.lines, truncated: c.truncated }
         : { store: 'common', via: 'session-start', seat, hit: false, reason: 'empty-or-missing' });
       common = c?.block ?? null;
+      if (c?.block) {
+        for (const file of extractLinkedMemoryFiles(c.block)) heldCards.push(memoryCoherenceCardId(commonDir, file));
+      }
     } catch (error) {
       debug.log('memory', 'common-index', { seat, lines: 0, reason: 'error', error: error instanceof Error ? error.message : String(error) });
     }
@@ -490,17 +624,23 @@ function seatMemoryIndexMessages(seat: string, dir: string, commonDir?: string):
       ? { store: 'seat', via: 'session-start', seat, hit: built.lines > 0, lines: built.lines, bytes: built.bytes, truncated: built.truncated }
       : { store: 'seat', via: 'session-start', seat, hit: false, reason: 'empty-or-missing' });
     own = built?.block ?? null;
+    if (built?.block) {
+      for (const file of extractLinkedMemoryFiles(built.block)) heldCards.push(memoryCoherenceCardId(dir, file));
+    }
   } catch (error) {
     debug.log('memory', 'index-injected', { seat, lines: 0, reason: 'error', error: error instanceof Error ? error.message : String(error) });
     traceMemoryRecall({ store: 'seat', via: 'session-start', seat, hit: false, reason: 'error' });
   }
   const parts = [common, own].filter((p): p is string => !!p);
-  return parts.length ? [{ role: 'system', content: parts.join('\n\n') }] : [];
+  return { messages: parts.length ? [{ role: 'system', content: parts.join('\n\n') }] : [], heldCards };
 }
 
 function conversationCard(cwd: string, deps: SeatBootDeps, sessionId?: string): CardEntry {
   const cached = cardCache.get(cwd);
-  if (cached) return cached;
+  if (cached) {
+    refreshMemoryIndexIfInvalidated(cwd, cached, deps);
+    return cached;
+  }
   let entry: CardEntry = { messages: [], observed: {} };
   try {
     entry = buildCardMessages(cwd, deps);
@@ -522,7 +662,7 @@ function conversationCard(cwd: string, deps: SeatBootDeps, sessionId?: string): 
     // 부트 카드가 턴을 막지 않는다 — 실패는 관측만.
     debug.log('dashboard.seat-boot', 'card-skipped', { cwd, reason: 'error', error: err instanceof Error ? err.message : String(err) });
   }
-  try { Object.assign(entry, sessionStartStable(cwd, deps)); } catch { entry.memoryIndex = []; entry.directives = []; }
+  try { Object.assign(entry, sessionStartStable(cwd, deps, coherenceActorId(cwd, sessionId))); } catch { entry.memoryIndex = []; entry.directives = []; }
   cardCache.set(cwd, entry);
   return entry;
 }
@@ -559,6 +699,10 @@ export function describeSeatBoot(cwd: string, deps: SeatBootDeps = {}): { seat: 
 /** 새 대화의 시작(부팅 새 세션 · `/session new` · `/session clear`) — (부팅이 아니면) 카드 캐시를 비워
  *  다음 턴에 새 카드를 만든다. 부팅은 «첫» 대화라, 그 전에 유휴 getPreamble·첫 화면이 만든 카드가 곧 이 대화의 카드다. */
 export function startSeatBootConversation(opts: { reason: 'boot' | 'session-new' | 'session-clear' }): void {
-  if (opts.reason !== 'boot') cardCache.clear();
+  if (opts.reason !== 'boot') {
+    for (const entry of cardCache.values()) releaseSessionCoherenceHolds(entry.coherence);
+    cardCache.clear();
+    rotateEphemeralBootActorScope();
+  }
   debug.log('dashboard.seat-boot', 'conversation-start', { reason: opts.reason });
 }

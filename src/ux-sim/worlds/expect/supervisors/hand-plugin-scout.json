@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-PLUGIN-SCOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HAND-PLUGIN-SCOUT (this PR)",
+      "reason": "Automated plugin scout cycle collects >=5 candidates per CLI (claude-code, codex, agy), audits license/permissions/maintenance/security against graphs/policies/plugin-scout.yaml, hands off allowed picks to auto-install with receipts, and persists explicit rejection reasons (5 seeds · legacy+graph)"
+    }
+  }
+}

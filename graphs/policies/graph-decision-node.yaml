@@ -1,0 +1,9 @@
+# GRAPH-DECISION-NODE (0.4.12 P1 · src/graph-runner/decision-node.ts)
+# Declarative policy for first-class rule & LLM decision nodes.
+version: 1
+default_min_confidence: 0.7
+default_max_llm_retries: 2
+hitl_outcome: hitl
+failed_outcome: failed
+max_choices: 32
+max_rationale_chars: 1000

@@ -1,0 +1,110 @@
+# RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «특정 속도 이하로 줄어들면 전체 현재 셋팅대로 드라이런도 해보고 또한 현재 상황 보고
+# 요청을 통해 전체 취합도 해야 합니다. 연방 전체 스냅샷 기능도 더 정교하게. 진단을 한 번에 잘할 수 있게 그리고 서브 조율자들에게 보고를 한 번에
+# 위험국면에는 받게끔.»). R&R (CEO «네»): A = COS (protocol owner · supervisor of graphs/triggers/risk-phase.yaml) · open/final decision = OP ·
+# dry-run run and room = GUARDIAN (GATE-DESK job kind risk-dryrun) · tool = TC · answers = every sub-coordinator below.
+#
+# S: 12-02 the federation ran at green 1/10 and land 5/20 per hour for hours; every coordinator saw its own slice and nobody had the whole.
+# C: the facts were in eight different commands, nobody asked the coordinators at once, and nobody replayed the pipeline as configured.
+# Q: one pass that, when the speed drops, takes one precise snapshot, asks every coordinator once, replays land·judge·review observe-only,
+#    and hands OP one diagnosis card (binding bottleneck · owner · knob · ref)?
+# A: kit/risk-phase — the COS tick (LLM 0) reads this file only. The phase OPENS on the KPI-drop incident (the incident kit · the drop rule
+#    lives with that detector — this file names only its key prefix) and CLOSES on recovery (close.recover_consecutive samples at target)
+#    or when that incident resolves. Inside one phase: one snapshot · one request fan-out · one dry-run · one diagnosis card (merge 0 re-ask).
+# 세 얼굴: 관측 = `eln risk status` · {stateRoot}/risk-phase/<id>/snapshot.{json,md} · diagnosis.{json,md} · 판단 근거 = this file ⊕ the
+#    ledger {stateRoot}/risk-phase/ledger.jsonl (risk-phase@1) · 수복과 인계 = the OP decision card (deadline) · unanswered coordinators are
+#    marked, never waited on past the deadline · the release window skips the dry-run (release protection).
+version: 1
+schema: risk-phase@1
+owner: COS                  # A — the address that opens/closes rows, fans out and drafts the card
+decider: OP                 # the decision card goes here
+dryrun_by: GUARDIAN         # R — the dry-run runs as a GATE-DESK job inside the guardian's room (ELANOUS_TRACK of the job's stages)
+
+open:
+  # The KPI-drop incident (kit/incident · owner OP). The detector (lands/h or greens/h under 50 % of graphs/policies/throughput-targets.yaml
+  # twice in a row) is that cell's; this protocol only listens. Prefix of the incident key — align with the detector when it lands.
+  incident_key_prefix: 'kpi-drop:'
+
+close:
+  recover_consecutive: 2    # CEO protocol «회복(2회 연속 목표 이상)» — this many samples in a row at target end the phase by themselves
+  recover_ratio: 1.0        # a sample is «at target» when lands ≥ target × this AND greens ≥ target × this
+  sample_gap_min: 50        # throughput verdict rows closer than this to the previous sample are not a new sample (hourly measure · one row per hour)
+
+report:
+  deadline_min: 10          # CEO protocol «마감 10분» — after it the diagnosis goes ahead; silent coordinators are marked 무응답
+  respondents: [DSP, GUARDIAN, TRAIN-MANAGER, JUDGE-BUTLER, REL, TC, BRD]   # the seven sub-coordinators · COS (A) asks and writes the snapshot itself
+  form: [kpi, blocked, decision]   # «내 KPI · 막힌 것 · 필요한 결정» — `eln risk report <id> --kpi … --blocked … --decision …`
+  vote_weight: 0.25         # a coordinator naming a bottleneck id under «막힌 것» adds this to that candidate's score
+
+dryrun:
+  job_kind: risk-dryrun     # graphs/policies/job-kinds.yaml (GATE-DESK)
+  skip_pulse_phases: [release-window]   # op-pulse phase (graphs/triggers/op-pulse.rhythm.yaml) — release protection: no replay inside it
+  wait_max_min: 20          # the diagnosis waits for the dry-run at most this long after it was submitted (then «드라이런 미완» on the card)
+  weight: 0.5               # the stage the replay finds blocked adds this to its candidates' score
+  # The replay: each stage runs the pipeline's own read-only decision command with the settings in force, inside the observe-only
+  # guard (git push · gh merge refused and counted). blocked_if = the structured field that says the stage would not move.
+  stages:
+    - { id: land,   argv: [land, graph, plan, --json],  timeout_sec: 240, blocked_if: { path: ready, cmp: eq, value: 0 } }
+    - { id: judge,  argv: [pulse, throughput, --json],  timeout_sec: 120, blocked_if: { path: verdict.judgeReadiness.verifiedSignable, cmp: eq, value: 0 } }
+    - { id: review, argv: [land, graph, status, --json], timeout_sec: 120, blocked_if: { path: gateRefused, cmp: gt, value: 0 } }
+
+# The snapshot = these sources, each one read-only command (installed CLI · the operating universe) and what the card reads from it.
+# fields: name → JSON path (a list becomes its length). dists: name → count of list items by one field (where = exact field values).
+snapshot:
+  sources:
+    throughput:
+      argv: [pulse, throughput, --json]
+      timeout_sec: 120
+      fields: { lands: verdict.measured.lands, greens: verdict.measured.greens, target_lands: verdict.measured.targets.landsPerH, target_greens: verdict.measured.targets.greensPerH,
+                binding: verdict.binding.kind, lever: verdict.lever.id, judge_signable: verdict.judgeReadiness.verifiedSignable, judge_candidates: verdict.judgeReadiness.candidates }
+      dists: { judge_reasons: { lists: [verdict.judgeVerdictSummary.notSigned, verdict.judgeVerdictSummary.unverified], by: reason } }
+    land:
+      argv: [land, graph, status, --json]
+      timeout_sec: 120
+      fields: { mode: mode, slots: slots, ready: ready, gate_refused: gateRefused, incidents_open: incidents.open }
+      dists: { refusals: { lists: [latest], where: { action: refuse }, by: cls }, waits: { lists: [latest], where: { action: wait }, by: cls } }
+    jobs:
+      argv: [job, status, --json]
+      timeout_sec: 60
+      dists: { by_status: { lists: ['.'], by: status }, failed_by_kind: { lists: ['.'], where: { status: failed }, by: kind } }
+    federation:
+      argv: [fed, snapshot, --json, --no-save]
+      timeout_sec: 90
+      fields: { hands_idle: totals.hands.idle, hands_working: totals.hands.working, hands_holding: totals.hands.holding, hands_raised: handsRaised,
+                commitments_overdue: commitments.overdue, loops_failed: loops.failed, loops_stale: loops.stale, land_pending: land.pending, release_green: release.green, release_yellow: release.yellow }
+    gate:
+      argv: [job, capacity, --json]
+      timeout_sec: 60
+      fields: { lane_pending_requests: last.pending, lanes: last.lanes }
+      dists: { lane_action: { lists: [last.lanes], by: action } }
+    op_mail:
+      argv: [msg, list, --to, OP, --limit, '1000', --json]
+      timeout_sec: 60
+      fields: { op_unacked: '.' }
+      dists: { by_sender: { lists: ['.'], by: from } }
+    kpi:
+      argv: [fed, kpi, --json]
+      timeout_sec: 60
+      fields: { idle_with_work: idleWithWorkHands, op_inbound_per_hour: opInboundPerHour, landed_per_hour: landedPerHour }
+    questions:
+      argv: [qa, ledger, --since, 2h, --json]
+      timeout_sec: 60
+      fields: { questions: rows }
+    pulse:
+      argv: [pulse, status, --json]
+      timeout_sec: 60
+      fields: { phase: phase.phase }
+    world:
+      argv: [world, summary]
+      timeout_sec: 60
+      raw: true               # one text line (세계 live · zombie · unregistered · no-owner) — shown as is
+
+# The diagnosis: the binding target is the one furthest under its target (lands vs greens ratio); among the candidates that serve it the
+# highest score wins: share (dist[key] ÷ dist total · or field ÷ of) ⊕ report votes ⊕ dry-run stage. owner = who turns the knob.
+bottlenecks:
+  judge-evidence-missing: { serves: greens, stage: judge,  owner: JUDGE-BUTLER,  dist: throughput.judge_reasons, key: '증거 명령 없음', knob: '칸 done-when 에 증거 명령 채우기 · e4-evidence 의뢰 순서' }
+  judge-unverified:       { serves: greens, stage: judge,  owner: JUDGE-BUTLER,  dist: throughput.judge_reasons, key: '판정 부재 — 미확인', knob: '판정 대기열 소화 · e4-evidence 슬롯' }
+  land-ratchet:           { serves: lands,  stage: land,   owner: TRAIN-MANAGER, dist: land.refusals, key: ratchet-preflight, knob: 'ratchet 을 pregate --light 로 당기기 · 래칫 주인 수리' }
+  land-merge-conflict:    { serves: lands,  stage: land,   owner: TRAIN-MANAGER, dist: land.refusals, key: merge-conflict, knob: '같은 파일 직렬 착지 · smart-merge' }
+  land-pregate-red:       { serves: lands,  stage: review, owner: TC,            dist: land.refusals, key: pregate-red, knob: 'pregate RED 칸 주인 수리' }
+  land-test-interference: { serves: lands,  stage: land,   owner: TC,            dist: land.refusals, key: test-interference, knob: '간섭 시험 격리' }
+  idle-hands:             { serves: greens, stage: none,   owner: DSP,           field: kpi.idle_with_work, of: federation.hands_working, knob: '일 있는 유휴 손 배정' }

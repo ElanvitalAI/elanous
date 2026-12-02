@@ -17,3 +17,11 @@
 - 종류: rule
 - 검증: 2026-11-30 참 (sim SUP-REVIEW-MIX-CAP)
 - 출처: JUD-LOOP-REVIEW · 상태: active
+
+## K-REVIEW-LOOP-003 같은 head 옛 결과는 루프가 정리한다 — 결과 파일을 옮기지 않는다 (2026-12-02)
+- 상황: review-required PR 의 같은 head 리뷰 결과(review-results/pr-<PR>-<head12>.json)가 있는데 이 루프의 실행이 아니고(다른 호스트 캡슐 · 손 `eln self review` · 재시작으로 잃은 실행) 정리 기록(review-loop.json settled)도 없다 — 예전엔 리뷰도 정리도 안 돼 PR 이 review-required 에 멈췄고, 사람이 옛 결과 파일을 옆으로 옮겨 새 리뷰를 억지로 돌렸다.
+- 처방(힐링): 다음 틱에 settle 이 그 결과를 그대로 정리한다(판정 줄 · 보안 지적 없는 FAIL = 판정 파일 · 보안 실결함 = 작성자 카드) — 한 번만(정리 기록이 있으면 다시 안 함) · 다른 head 의 결과는 새 head 에 쓰지 않는다 · 읽기 실패한 결과는 사유를 남기고 보류. 결과 파일을 옮기지 않는다.
+- 재는 명령: eln loop agent review-loop status
+- 종류: rule
+- 검증: 2026-12-02 참 (sim SUP-REVIEW-ADOPT-STALE)
+- 출처: REVIEW-LOOP-CLEAR-STALE · 상태: active

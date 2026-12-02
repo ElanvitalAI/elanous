@@ -1,12 +1,15 @@
-// kit/gate-desk live — the desk's IO: the kinds file, the guardian's room, the detached runner, and the two 2a executors
-// (e4-evidence · sim-scene). Every heavy run goes to a remote host the desk picked from the guardian's room (gate-remote
-// checkout · isolated test universe) — the HQ host only pushes the commit and reads the result (mshq runs no tests).
+// kit/gate-desk live — the desk's IO: the kinds file, the guardian's room, the detached runner, and the executors
+// (pregate-light · e4-evidence · sim-scene). Every heavy run goes to a remote host the desk picked from the guardian's room
+// (gate-remote checkout · isolated test universe) — the HQ host only pushes the commit and reads the result (no local tests).
 import type { SpawnSyncReturns } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
-import { dispatchOnce, fileDeskStore, finish, parseJobKinds, requeueBusy, type DeskStore, type DispatchReport, type Job, type JobKinds, type JobResult, type RoomHost } from './index.js';
+import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
+import { pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
+import { dispatchOnce, fileDeskStore, finish, parseJobKinds, requeueBusy, type DeskStore, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
 import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -36,15 +39,73 @@ const effectiveStateRoot = (): string => (require('../../instance/resolve.js') a
 
 const cliEntry = (): string => process.argv[1] ?? join(repoRoot(), 'bin', 'elanous.mjs');
 
+/** Read the guardian's fresh `test` stage cap & host order (null when stale/absent). */
+function readLiveTestSlots(nowMs: number, stateRoot: string): { cap: number; hostOrder: string[] } | null {
+  try {
+    const sl = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
+    return sl.liveTestSlots({ now: nowMs, stateRoot });
+  } catch { return null; }
+}
+
+/** STAGE-SLOTS-BY-PRESSURE (`test` stage): emit one `test` signal row per desk pass (fail-open). */
+export function recordTestStageSignal(store: DeskStore, report: DispatchReport, stateRoot: string, nowMs: number, capOverride: number | null): boolean {
+  try {
+    const sl = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
+    const si = require('../stage-slots/index.js') as typeof import('../stage-slots/index.js');
+    const sigPath = sl.stageSignalsPath(stateRoot);
+    const prevRows = si.stageSignals(sl.readStageSignals(sigPath), 'test');
+    const sinceMs = prevRows.at(-1)?.at ?? nowMs - 5 * 60_000;
+    const jobs = store.list();
+    let done = 0;
+    let timeouts = 0;
+    let overloads = 0;
+    for (const j of jobs) {
+      if (j.kind !== 'pregate-light') continue;
+      const endedMs = j.endedAt ? Date.parse(j.endedAt) : NaN;
+      if (!Number.isFinite(endedMs) || endedMs <= sinceMs || endedMs > nowMs) continue;
+      if (j.status === 'done' && j.result?.rc === 0) { done++; continue; }
+      const why = `${j.result?.why ?? ''} ${j.result?.outTail ?? ''}`;
+      if (j.status === 'lost' || /\b(?:timeout|etimedout)\b|timed\s*out|changed-tsc=124\b/iu.test(why)) timeouts++;
+      else if (j.status === 'failed' && /busy|overload|infra/iu.test(why)) overloads++;
+    }
+    try {
+      const evPath = join(deskRoot(stateRoot), 'events.jsonl');
+      if (existsSync(evPath)) {
+        for (const line of readFileSync(evPath, 'utf8').split('\n')) {
+          if (!line.trim()) continue;
+          try {
+            const ev = JSON.parse(line) as { ev?: string; key?: string; at?: string };
+            const atMs = ev.at ? Date.parse(ev.at) : NaN;
+            if (ev.ev === 'busy' && typeof ev.key === 'string' && ev.key.startsWith('pregate-light-') && Number.isFinite(atMs) && atMs > sinceMs && atMs <= nowMs) overloads++;
+          } catch { /* ignore torn events.jsonl line */ }
+        }
+      }
+    } catch { /* ignore unreadable events.jsonl */ }
+    const refused: Record<string, number> = {};
+    if (timeouts > 0) refused['pregate-timeout'] = timeouts;
+    if (overloads > 0) refused['host-overload'] = overloads;
+    const waiting = report.queued['pregate-light']?.count ?? 0;
+    const runningPregate = jobs.filter((j) => j.kind === 'pregate-light' && j.status === 'running').length;
+    const launchedPregate = report.launched.filter((l) => l.kind === 'pregate-light').length;
+    const priorRunningPregate = Math.max(0, runningPregate - launchedPregate);
+    const cap = capOverride ?? (typeof report.room.pregate === 'number' ? report.room.pregate + priorRunningPregate : Math.max(runningPregate, liveRoom('pregate', nowMs, stateRoot).reduce((s, h) => s + h.free, 0)));
+    return sl.recordStageSignal(si.testSignalOf({ waiting, cap, done, refused }, new Date(nowMs)), { path: sigPath });
+  } catch { return false; }
+}
+
 /** One desk pass in this process (the gate-desk trigger graph's node · `eln job dispatch`). Never waits on a run. */
 export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchReport {
   const store = liveDeskStore(stateRoot);
-  const kinds = loadJobKinds();
+  const phase = liveDeskPhase(stateRoot, nowMs);
+  const kinds = phase.kinds(loadJobKinds());
+  const testSlots = readLiveTestSlots(nowMs, stateRoot);
   const report = dispatchOnce(store, kinds, {
-    nowMs, runnerHost: hostname(),
+    nowMs, runnerHost: hostname(), held: phase.held,
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { process.kill(pid, 'SIGTERM'); },
     room: (lane) => liveRoom(lane, nowMs, stateRoot),
+    laneCap: (lane) => (lane === 'pregate' ? (testSlots?.cap ?? null) : null),
+    laneHostOrder: (lane) => (lane === 'pregate' ? (testSlots?.hostOrder ?? null) : null),
     registryHosts: () => {
       try {
         const h = require('../../nexus/host-registry/store.js') as typeof import('../../nexus/host-registry/store.js');
@@ -53,16 +114,58 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
         return names;
       } catch { return new Set<string>(); }
     },
-    launch: (job) => {
-      const child = spawnElanous(['job', 'run', job.key], { bin: cliEntry(), detached: true, stdio: 'ignore', env: { ...process.env, ELANOUS_TRACK: job.by } });
-      child.unref();
-      return child.pid ?? null;
-    },
+    launch: (job) => liveLaunch(job),
   });
+  recordTestStageSignal(store, report, stateRoot, nowMs, testSlots?.cap ?? null);
   mkdirSync(deskRoot(stateRoot), { recursive: true });
   const tmp = join(deskRoot(stateRoot), `last-dispatch.json.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(report)); renameSync(tmp, join(deskRoot(stateRoot), 'last-dispatch.json'));
   return report;
+}
+
+/** Start `eln job run <key>` detached. ELANOUS_TRACK = the requester (attribution only — WORKSPACE-BY-NEED: a requester's name
+ *  never moves the cwd or makes a folder). A spawn that yields no pid throws with the cause (cwd · errno) so the job record says
+ *  why; the async spawn error is caught (an unheard 'error' event would take the desk process down). */
+export function liveLaunch(job: Job, spawnFn: typeof spawnElanous = spawnElanous, entry: string = cliEntry()): number {
+  const cwd = process.cwd();
+  const child = spawnFn(['job', 'run', job.key], { bin: entry, detached: true, stdio: 'ignore', env: { ...process.env, ELANOUS_TRACK: job.by } });
+  child.on('error', () => { /* the pid check below reports it */ });
+  if (child.pid === undefined || child.pid === null) {
+    throw new Error(`spawn ${entry} job run gave no pid (cwd ${cwd}${existsSync(cwd) ? '' : ' — missing'} · TMPDIR ${process.env.TMPDIR ?? '-'}${process.env.TMPDIR && !existsSync(process.env.TMPDIR) ? ' — missing' : ''})`);
+  }
+  child.unref();
+  return child.pid;
+}
+
+/** OP-PHASE (구독 확장): the desk pass follows the phase — kind order = job-kinds.yaml priority + the GATE-DESK phase knob
+ *  prio_shift_<kind> (agent.yaml phase: · lower = earlier) · RECOVERY holds the queued jobs of the cause (a job kind named in
+ *  recovery.kinds · or a job whose cell / pr param is the cause's). Fail-open: no ledger / any error = the yaml order, nothing held. */
+export function liveDeskPhase(stateRoot: string, nowMs = Date.now()): { kinds(k: JobKinds): JobKinds; held(job: Job): string | null } {
+  if (process.env.ELANOUS_PHASE_OFF === '1') return { kinds: (k) => k, held: () => null };
+  try {
+    const op = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
+    const pol = op.phasePolicies('GATE-DESK', null, stateRoot, nowMs);
+    const hold = op.liveRecoveryHold(stateRoot, nowMs);
+    const { recoveryCovers } = require('../op-phase/index.js') as typeof import('../op-phase/index.js');
+    return {
+      kinds: (k) => deskKindsShifted(k, pol),
+      held: (job) => {
+        if (!hold) return null;
+        if (hold.kinds.has(job.kind.toLowerCase())) return `수습 국면 — 원인 ${hold.cause} 의 kind ${job.kind}`;
+        const pr = Number(job.params.pr);
+        return recoveryCovers(hold, job.params.cell ?? null, Number.isSafeInteger(pr) && pr > 0 ? [pr] : []);
+      },
+    };
+  } catch { return { kinds: (k) => k, held: () => null }; }
+}
+/** Pure: job kinds with priority += policies[prio_shift_<kind id, - → _>] (absent = 0 · the yaml number stays the base). */
+export function deskKindsShifted(k: JobKinds, policies: Readonly<Record<string, number>>): JobKinds {
+  const out = new Map<string, JobKind>();
+  for (const [id, kind] of k.kinds) {
+    const shift = policies[`prio_shift_${id.replaceAll('-', '_')}`];
+    out.set(id, typeof shift === 'number' && Number.isFinite(shift) && shift !== 0 ? { ...kind, priority: kind.priority + shift } : kind);
+  }
+  return { ...k, kinds: out };
 }
 
 // ── executors ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -139,6 +242,265 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
   return { rc: res.rc, outTail: tail(res.out, 400) };
 }
 
+/** risk-dryrun (RISK-PHASE-PROTOCOL · COS requests · GUARDIAN's room): the land · judge · review decision commands once with the
+ *  settings in force, inside the observe-only guard (git push · gh merge refused and counted) — kit/risk-phase/live runDryrunStages. */
+function execRiskDryrun(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
+  const rl = require('../risk-phase/live.js') as typeof import('../risk-phase/live.js');
+  const result = rl.runDryrunStages(stateRoot, { deadlineMs: Date.now() + timeoutMs });
+  const path = receiptPathOf(stateRoot, job.key);
+  writeReceipt(path, { kind: job.kind, key: job.key, attempt: job.attempt, params: job.params, host: job.host, result });
+  return { rc: 0, why: `막힘 ${result.firstBlocked ?? '없음'} · 원격 쓰기 거부 ${result.refused.length}`, receiptPath: path }; // a refusal is an observation (the guard held), not a failed run
+}
+
+/** Wait until the previous run of `kind` started at least `sec` ago, then stamp this start (an O_EXCL lock around the stamp ·
+ *  a holder dead for > 60 s is broken). Bounded: never waits longer than `sec` × 30. */
+export function staggerStart(stateRoot: string, kind: string, sec: number, nowMs: () => number = Date.now): void {
+  if (sec <= 0) return;
+  const dir = join(deskRoot(stateRoot), 'stagger'); mkdirSync(dir, { recursive: true });
+  const lock = join(dir, `${kind}.lock`); const stamp = join(dir, `${kind}.at`);
+  const deadline = nowMs() + sec * 30_000; // not-policy: a bounded wait (30 starts' worth)
+  for (;;) {
+    let held = false;
+    try { writeFileSync(lock, String(nowMs()), { flag: 'wx' }); held = true; } catch {
+      try { if (nowMs() - Number(readFileSync(lock, 'utf8')) > 60_000) { rmSync(lock, { force: true }); continue; } } catch { /* raced */ } // not-policy: lock break age
+    }
+    if (held) {
+      try {
+        let last = 0; try { last = Number(readFileSync(stamp, 'utf8')) || 0; } catch { last = 0; }
+        const wait = last + sec * 1000 - nowMs();
+        if (wait <= 0 || nowMs() > deadline) { writeFileSync(stamp, String(nowMs())); return; }
+      } finally { rmSync(lock, { force: true }); }
+    }
+    if (nowMs() > deadline) return;
+    Bun.sleepSync(250); // not-policy: poll step
+  }
+}
+
+/** land-run (TRAIN-MANAGER v4): `eln land graph land-one <pr> <head>` — the golden-path land command for a land the tick
+ *  reserved. The child prints one JSON line {rc, text}; the receipt keeps the text (the tick classifies it on collect). */
+function execLand(job: Job, stateRoot: string, timeoutMs: number, staggerSec: number): ExecOutcome {
+  const { pr, head, why, lane, tsc } = job.params;
+  if (!pr || !head) return { rc: null, why: 'params pr · head required', failed: true };
+  staggerStart(stateRoot, job.kind, staggerSec);
+  const r = spawnElanousSync(['land', 'graph', 'land-one', pr, head, '--why', why ?? '', ...(lane ? ['--lane', lane] : []), '--tsc-attempt', tsc ?? '0', '--json'],
+    { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ELANOUS_TRACK: job.by } }) as SpawnSyncReturns<string>; // not-policy: pipe buffer size
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  if (r.error && /ETIMEDOUT|timed out/u.test(String(r.error))) return { rc: null, why: `timeout ${Math.round(timeoutMs / 60_000)}m`, outTail: tail(out), failed: true };
+  let parsed: { rc?: unknown; text?: unknown } | null = null;
+  for (const line of (r.stdout ?? '').trim().split('\n').reverse()) { try { const j = JSON.parse(line) as { rc?: unknown }; if (typeof j?.rc === 'number') { parsed = j; break; } } catch { /* next */ } }
+  if (!parsed) return { rc: null, why: `no land result (exit ${r.status ?? 'signal'})`, outTail: tail(out), failed: true };
+  const path = receiptPathOf(stateRoot, job.key);
+  writeReceipt(path, { kind: job.kind, key: job.key, attempt: job.attempt, params: job.params, rc: parsed.rc, text: typeof parsed.text === 'string' ? parsed.text : '' });
+  return { rc: parsed.rc as number, outTail: tail(typeof parsed.text === 'string' ? parsed.text : out, 300), receiptPath: path };
+}
+
+/** The requester's «a job of yours ended» bell: `<desk>/done/<by>.bell` — its trigger watches this file (no poll · no mail). */
+export const doneBellPath = (stateRoot: string, by: string): string => join(deskRoot(stateRoot), 'done', `${by}.bell`);
+function ringDone(stateRoot: string, by: string): void {
+  try { mkdirSync(join(deskRoot(stateRoot), 'done'), { recursive: true }); writeFileSync(doneBellPath(stateRoot, by), new Date().toISOString()); } catch { /* the requester's max_wait still collects */ }
+}
+
+export type PregateLightRemoteResult =
+  | { readonly kind: 'busy'; readonly occupied?: number | null }
+  | { readonly kind: 'infra'; readonly reason: string; readonly stage?: string }
+  | { readonly kind: 'done'; readonly rc: number; readonly stdout: string; readonly stderr: string };
+
+export interface PregateLightDeps {
+  readonly stateRoot: string;
+  readonly seatState: string;
+  readonly timeoutMs: number;
+  ensureCommit(pr: number, head: string): { ok: boolean; why?: string };
+  runRemote(head: string, script: string, timeoutMs: number): PregateLightRemoteResult;
+  readonly now?: () => number;
+}
+
+interface RemotePregatePayload {
+  readonly head?: string;
+  readonly grade?: string;
+  readonly focused?: readonly string[];
+  readonly steps?: ReadonlyArray<{ readonly name: string; readonly exit: number }>;
+  readonly focusedRaw?: string;
+  readonly failure?: string | null;
+}
+
+const prDigitsRe = /^\d+$/u;
+const hexHeadRe = /^[0-9a-f]{7,40}$/iu;
+const headPrefixLen = 12; // 출처: 내부 문서 `YAML-SYSTEM` §3 (12-hex pregate receipt dir prefix)
+
+/** Remote script run inside the isolated checkout at exact commit `head` (no merge with origin/main so merged PR heads never hit merge conflict). */
+export function buildPregateLightScript(): string {
+  return [
+    "const { spawnSync } = require('node:child_process');",
+    "const { existsSync } = require('node:fs');",
+    "const { basename, dirname, join } = require('node:path');",
+    "const run = (cmd, args, env) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });",
+    "const head = run('git', ['rev-parse', 'HEAD']).stdout.trim();",
+    "let base = run('git', ['merge-base', 'HEAD', 'origin/main']).stdout.trim();",
+    "if (!base || base === head) base = run('git', ['rev-parse', 'HEAD~1']).stdout.trim();",
+    "const range = base ? `${base}..HEAD` : 'HEAD~1..HEAD';",
+    "const files = (run('git', ['diff', '--name-only', range]).stdout || '').split('\\n').map(s => s.trim()).filter(Boolean);",
+    "const steps = [];",
+    "const diffChk = run('git', ['diff', '--check', range]);",
+    "steps.push({ name: 'diff-check', exit: diffChk.status ?? 1 });",
+    "const isCode = f => /\\.(ts|tsx|js|mjs|cjs)$/u.test(f) && !/^(docs|evidence|graphs)\\//u.test(f);",
+    "const codeFiles = files.filter(isCode);",
+    "const grade = codeFiles.length === 0 ? 'L0' : 'L2';",
+    "const focusedSet = new Set();",
+    "for (const f of codeFiles) {",
+    "  if (/\\.test\\.[cm]?[jt]sx?$/u.test(f) && existsSync(f)) { focusedSet.add(f); continue; }",
+    "  const stem = f.replace(/\\.[cm]?[jt]sx?$/u, '');",
+    "  for (const cand of [`${stem}.test.ts`, `${stem}.test.tsx`, join(dirname(f), `${basename(dirname(f))}.test.ts`)]) {",
+    "    if (existsSync(cand)) focusedSet.add(cand);",
+    "  }",
+    "}",
+    "const focused = [...focusedSet].sort();",
+    "let focusedRaw = '';",
+    "let failure = steps[0].exit !== 0 ? 'diff-check' : null;",
+    "if (grade !== 'L0' && focused.length > 0) {",
+    "  const fRun = run('bun', ['test', ...focused]);",
+    "  focusedRaw = `${fRun.stdout || ''}${fRun.stderr || ''}`;",
+    "  steps.push({ name: 'focused', exit: fRun.status ?? 1 });",
+    "  if ((fRun.status ?? 1) !== 0 && !failure) failure = 'focused';",
+    "}",
+    "if (grade !== 'L0') {",
+    "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], base ? { TSC_BASE_REF: base } : undefined);",
+    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1 });",
+    "  if ((tRun.status ?? 1) !== 0 && !failure) failure = 'changed-tsc';",
+    "}",
+    "console.log('__GATE_DESK_PREGATE_BEGIN__');",
+    "console.log(JSON.stringify({ head, base, grade, files, focused, steps, focusedRaw, failure }));",
+    "console.log('__GATE_DESK_PREGATE_END__');",
+    "process.exit(failure ? 1 : 0);",
+  ].join('\n');
+}
+
+/** GATE-DESK-PREGATE-LIGHT-KIND: run light pregate for any PR head (including already-merged PRs) in remote isolation and
+ *  write the canonical `<seatState>/RES/evidence/PREGATE-{GREEN,RED}/<pr>-<head12>-<host>/receipt.json` + `SUMMARY.json`. */
+export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcome {
+  const { pr, head } = job.params;
+  if (!pr || !prDigitsRe.test(pr) || !head || !hexHeadRe.test(head) || !job.host) {
+    return { rc: null, why: 'params pr (digits) · head (hex) and a host required', failed: true };
+  }
+  const prNum = Number(pr);
+  const now = deps.now ?? Date.now;
+  const startedAtMs = now();
+  const ensured = deps.ensureCommit(prNum, head);
+  if (!ensured.ok) return { rc: null, why: ensured.why ?? `commit ${head.slice(0, headPrefixLen)} unavailable`, failed: true };
+  const remote = deps.runRemote(head, buildPregateLightScript(), deps.timeoutMs);
+  if (remote.kind === 'busy') return { busy: `host ${job.host} busy (${remote.occupied ?? '?'} slots)` };
+  if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}${remote.stage ? ` @${remote.stage}` : ''}`, failed: true };
+  const m = /__GATE_DESK_PREGATE_BEGIN__\r?\n([\s\S]*?)\r?\n__GATE_DESK_PREGATE_END__/u.exec(remote.stdout);
+  if (!m?.[1]) return { rc: remote.rc || 1, why: 'pregate-light output missing structured receipt', outTail: tail(`${remote.stdout}${remote.stderr}`, 400), failed: true };
+  let parsed: RemotePregatePayload;
+  try { parsed = JSON.parse(m[1].trim()) as RemotePregatePayload; } catch {
+    return { rc: remote.rc || 1, why: 'pregate-light output JSON malformed', outTail: tail(`${remote.stdout}${remote.stderr}`, 400), failed: true };
+  }
+  const resolvedHead = typeof parsed.head === 'string' && hexHeadRe.test(parsed.head) ? parsed.head : head;
+  const steps = Array.isArray(parsed.steps) ? parsed.steps.filter((s): s is { name: string; exit: number } => !!s && typeof s.name === 'string' && typeof s.exit === 'number') : [];
+  const focused = Array.isArray(parsed.focused) ? parsed.focused.filter((f): f is string => typeof f === 'string') : [];
+  const grade = typeof parsed.grade === 'string' && parsed.grade ? parsed.grade : (focused.length ? 'L2' : 'L0');
+  const failure = typeof parsed.failure === 'string' && parsed.failure ? parsed.failure : null;
+  const passed = !failure && steps.length > 0 && steps.every((s) => s.exit === 0);
+  const lane: PregateLane = passed ? 'PREGATE-GREEN' : 'PREGATE-RED';
+  const status = passed ? 'LIGHT_PASS_NOT_FULL_GATE' : 'RED';
+  const dirName = `${prNum}-${resolvedHead.slice(0, headPrefixLen)}-${job.host}`;
+  const pregateDir = join(pregateLaneDir(lane, deps.seatState), dirName);
+  const rawSha256: Record<string, string> = {};
+  if (typeof parsed.focusedRaw === 'string' && parsed.focusedRaw.length > 0) {
+    mkdirSync(pregateDir, { recursive: true });
+    const rawFile = join(pregateDir, 'focused.raw');
+    const tmpRaw = `${rawFile}.${process.pid}.tmp`;
+    writeFileSync(tmpRaw, parsed.focusedRaw, 'utf8');
+    renameSync(tmpRaw, rawFile);
+    rawSha256['focused.raw'] = createHash('sha256').update(parsed.focusedRaw, 'utf8').digest('hex');
+  }
+  const finishedAtMs = now();
+  const minutes = Math.round(((finishedAtMs - startedAtMs) / 60_000) * 100) / 100; // not-policy: unit conversion
+  const payload: Record<string, unknown> = {
+    pr: prNum,
+    head: resolvedHead,
+    host: job.host,
+    mode: 'light',
+    mergedOk: true,
+    status,
+    grade,
+    focused,
+    rawDir: pregateDir,
+    steps,
+    rawSha256,
+    ...(failure ? { failure } : {}),
+    by: job.by,
+    jobKey: job.key,
+    generatedAt: new Date(finishedAtMs).toISOString(),
+  };
+  const summary: Record<string, unknown> = {
+    pr: prNum,
+    head: resolvedHead,
+    host: job.host,
+    mode: 'light',
+    status,
+    grade,
+    minutes,
+    stages: steps.map((s) => `${s.name}:${s.exit}`),
+    ...(failure ? { failure } : {}),
+  };
+  const receiptPath = writePregateReceipt(pregateDir, payload, summary);
+  writeReceipt(receiptPathOf(deps.stateRoot, job.key), {
+    kind: job.kind,
+    key: job.key,
+    attempt: job.attempt,
+    params: job.params,
+    host: job.host,
+    lane,
+    status,
+    grade,
+    pregateDir,
+    receiptPath,
+    steps,
+  });
+  return {
+    rc: passed ? 0 : 1,
+    outTail: `${lane}/${dirName} · ${status} · ${grade} · ${steps.map((s) => `${s.name}=${s.exit}`).join(' ')}`,
+    receiptPath,
+  };
+}
+
+/** Live wiring for `pregate-light`: fetches the PR head if missing (open or merged) and runs isolated remote light pregate via gate-remote. */
+function execPregateLight(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
+  const gr = require('../../self-implement/gate-remote.js') as typeof import('../../self-implement/gate-remote.js');
+  const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+  const { gitAt } = require('../../git-fs/smart-run.js') as typeof import('../../git-fs/smart-run.js');
+  const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
+  const { seatStateRoot } = require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js');
+  const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
+  const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+  return runPregateLightJob(job, {
+    stateRoot,
+    seatState: seatStateRoot(),
+    timeoutMs,
+    ensureCommit: (prNum, head) => {
+      if (git(['cat-file', '-e', `${head}^{commit}`]).status === 0) return { ok: true };
+      git(['fetch', '-q', 'origin', `pull/${prNum}/head`]);
+      if (git(['cat-file', '-e', `${head}^{commit}`]).status === 0) return { ok: true };
+      return { ok: false, why: `PR #${prNum} head ${head.slice(0, headPrefixLen)} not found after fetch` };
+    },
+    runRemote: (head, script, ms) => {
+      const o = gr.runOnRemote({
+        repo: HQ_REPO_DIR,
+        host: job.host!,
+        mirror: settings.mirror,
+        commit: head,
+        argv: ['bun', '-e', script],
+        hostCap: gr.gateRemoteHostCap(settings, job.host!),
+        timeoutMs: ms,
+      });
+      if (o.kind === 'busy') return { kind: 'busy', occupied: o.occupied };
+      if (o.kind === 'infra') return { kind: 'infra', reason: o.reason, ...(o.stage ? { stage: o.stage } : {}) };
+      return { kind: 'done', rc: o.rc, stdout: o.stdout.toString('utf8'), stderr: o.stderr.toString('utf8') };
+    },
+  });
+}
+
 /** `eln job run <key>` — the detached runner the desk launched: run the job once on its host, write the receipt, finish. */
 export function runJobOnce(stateRoot: string, key: string, nowMs: () => number = Date.now): Job | null {
   const store = liveDeskStore(stateRoot);
@@ -147,19 +509,45 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
   const kind = loadJobKinds().kinds.get(job.kind);
   if (!kind) { return finish(store, key, job.attempt, { rc: null, why: `kind ${job.kind} not declared`, failed: true }, nowMs()); }
   const timeoutMs = kind.timeoutMin * 60_000; // not-policy: unit conversion of job-kinds.yaml timeout_min
+  const scratch = kind.workspace === 'scratch' ? openJobScratch(store, key) : null;
   let out: ExecOutcome;
   try {
-    out = job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs)
+    out = job.kind === 'pregate-light' ? execPregateLight(job, stateRoot, timeoutMs)
+      : job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs)
       : job.kind === 'sim-scene' ? execScene(job, timeoutMs)
-      : { rc: null, why: `no executor for kind ${job.kind} (2a wires e4-evidence · sim-scene)`, failed: true };
+      : job.kind === 'land-run' ? execLand(job, stateRoot, timeoutMs, kind.staggerSec)
+      : job.kind === 'risk-dryrun' ? execRiskDryrun(job, stateRoot, timeoutMs)
+      : { rc: null, why: `no executor for kind ${job.kind} (wired: pregate-light · e4-evidence · sim-scene · land-run · risk-dryrun)`, failed: true };
   } catch (e) { out = { rc: null, why: `executor threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, failed: true }; }
+  finally { scratch?.close(); }
   if ('busy' in out) { requeueBusy(store, key, job.attempt, out.busy, nowMs()); return store.read(key); }
   if (!out.receiptPath && !out.failed) {
     const path = receiptPathOf(stateRoot, key);
     writeReceipt(path, { kind: job.kind, key, attempt: job.attempt, params: job.params, host: job.host, rc: out.rc, outTail: out.outTail ?? '' });
     out = { ...out, receiptPath: path };
   }
-  return finish(store, key, job.attempt, out, nowMs());
+  const done = finish(store, key, job.attempt, out, nowMs());
+  ringDone(stateRoot, job.by);
+  return done;
+}
+
+/** WORKSPACE-BY-NEED: one temp folder for this run (kind `workspace: scratch`) — TMPDIR ⊕ ELANOUS_SCRATCH_ROOT point at it for the
+ *  executor's children, and close() puts them back and removes it. A folder that cannot be made is never a stop: the run keeps the
+ *  inherited TMPDIR and the desk ledger gets a `scratch-failed` event with the reason. `eln job run` is a one-job process. */
+export function openJobScratch(store: { event(e: Record<string, unknown>): void }, key: string, opts: { hqRoot?: string; homeDir?: string } = {}): { readonly path: string | null; close(): void } {
+  let path: string | null = null;
+  try { path = makeJobScratch(key, opts); } catch (e) { store.event({ ev: 'scratch-failed', key, why: (e instanceof Error ? e.message : String(e)).slice(0, 300) }); }
+  if (!path) return { path: null, close: () => {} };
+  const prev = { TMPDIR: process.env.TMPDIR, ELANOUS_SCRATCH_ROOT: process.env.ELANOUS_SCRATCH_ROOT };
+  process.env.TMPDIR = path; process.env.ELANOUS_SCRATCH_ROOT = path;
+  const made = path;
+  return {
+    path: made,
+    close: () => {
+      for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      try { removeJobScratch(made, opts); } catch (e) { store.event({ ev: 'scratch-left', key, path: made, why: (e instanceof Error ? e.message : String(e)).slice(0, 300) }); }
+    },
+  };
 }
 
 // ── GATE-DESK 2b: the scale contract (desk tick ⊕ guardian pulse) ──────────────────────────────────────────────────────────
@@ -180,7 +568,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const kinds = loadJobKinds(); const policy = loadCapacityPolicy();
   const jobs = liveDeskStore(stateRoot).list();
   const rows = readCapRows(capacityLedgerPath(stateRoot));
-  const lanes = [...new Set([...kinds.kinds.values()].map((k) => k.lane))];
+  const lanes = [...new Set([...kinds.kinds.values()].filter((k) => k.room !== 'requester').map((k) => k.lane))];
   const room: Record<string, number> = {};
   for (const lane of lanes) room[lane] = liveRoom(lane, now, stateRoot).reduce((s, h) => s + h.free, 0);
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');

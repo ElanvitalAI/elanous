@@ -10,8 +10,8 @@ import type { TickerEvent } from '../tui/widgets/ticker.js';
 import type { BoardStatus, BoardStep, BoardTraffic, ReleaseBoardSnapshot } from '../tui/widgets/scenes/release-board.js';
 import { criticalPath, earliestStart, enterQuickSurgery, projectCreatedEvent, runDir, stepsFor, type LedgerRow, type Mode, type PlanOptions, type RunState, type StepDef } from './release-graph-exec.js';
 
-export const GOLDEN_HOSTS = ['mshq', 'minim5', 'node-b', 'publish'] as const;
-export const RELEASE_HOST = 'node-b';
+export const GOLDEN_HOSTS = ['mshq', 'minim5', 'msb1', 'publish'] as const;
+export const RELEASE_HOST = 'msb1';
 
 /** Run instances of a version: the publish run and every rehearsal attempt (`<v>-rehearsal`, `<v>-rehearsal#n`, `<v>-rehearsal-n`), newest last. */
 export function listInstances(stateRoot: string, version: string): string[] {

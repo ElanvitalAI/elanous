@@ -33,7 +33,7 @@ const passingHeavyRemote: (input: HeavyRemoteInput) => HeavyRemoteResult = (inpu
   source: 'remote',
   elapsedMs: 0,
   evidencePath: `${input.pr}.json`,
-  host: 'node-b',
+  host: 'msb1',
 });
 const failingHeavyRemote: (input: HeavyRemoteInput) => HeavyRemoteResult = (input) => ({
   ok: false,
@@ -132,25 +132,25 @@ test('real land orchestration sends pinned identity to remote Git and refuses it
     calls.push(input);
     return { ok: false, reason: 'remote-git-worktree-failed:ssh unavailable', host: input.host };
   };
-  const heavy = (input: HeavyRemoteInput): HeavyRemoteResult => ({ ...passingHeavyRemote(input), host: 'node-b' });
+  const heavy = (input: HeavyRemoteInput): HeavyRemoteResult => ({ ...passingHeavyRemote(input), host: 'msb1' });
   const result = await land('main', { heavyRemote: true, pr: '26022', base: 'main', expectedHead: 'a'.repeat(40) }, [], [], heavy, remote);
   expect(result.code).toBe(1);
   expect(result.merges()).toBe(0);
   expect(calls).toEqual([expect.objectContaining({ pr: 26022, repository: 'example/repo', baseRepository: 'example/repo',
     headRef: 'refs/heads/feat/guard',
-    head: 'a'.repeat(40), main: 'b'.repeat(40), host: 'node-b' })]);
+    head: 'a'.repeat(40), main: 'b'.repeat(40), host: 'msb1' })]);
   expect(result.gitCommands.some((command) => command.startsWith('fetch '))).toBe(false);
   expect(result.lines.some((line) => line.includes('remote-git-worktree-failed'))).toBe(true);
 });
 
 test('matching remote Git result lets real land orchestration reach merge without HQ fetch', async () => {
   const remote = (input: PrLandRemoteGitInput): PrLandRemoteGitResult => ({ ok: true, resultHead: input.head, host: input.host });
-  const heavy = (input: HeavyRemoteInput): HeavyRemoteResult => ({ ...passingHeavyRemote(input), host: 'node-b' });
+  const heavy = (input: HeavyRemoteInput): HeavyRemoteResult => ({ ...passingHeavyRemote(input), host: 'msb1' });
   const result = await land('main', { heavyRemote: true, pr: '26022', base: 'main', expectedHead: 'a'.repeat(40) }, [], [], heavy, remote);
   expect(result.code).toBe(0);
   expect(result.merges()).toBe(1);
   expect(result.gitCommands.some((command) => command.startsWith('fetch '))).toBe(false);
-  expect(result.lines.some((line) => line.startsWith('✓ remote-git: host=node-b'))).toBe(true);
+  expect(result.lines.some((line) => line.startsWith('✓ remote-git: host=msb1'))).toBe(true);
 });
 
 test('heavy remote remeasures when main moves after the first premerge stability check', async () => {
@@ -191,7 +191,7 @@ test('real land path runs the real remote Git worker with fork head and upstream
     git(['push', '-q', baseBare, 'main']);
 
     const sourceUrl = 'git@github.com:contributor/elanous-agent.git';
-    const baseUrl = 'https://github.com/ElanvitalAI/elanous.git';
+    const baseUrl = 'https://github.com/joosung80/elanous-agent.git';
     const remoteGit = (input: PrLandRemoteGitInput) => runPrLandRemoteGit(input, {
       ssh: (_host, script) => {
         const mapped = script.replaceAll(sourceUrl, sourceBare).replaceAll(baseUrl, baseBare);
@@ -207,14 +207,14 @@ test('real land path runs the real remote Git worker with fork head and upstream
       },
     });
     const result = await land('main', { heavyRemote: true, pr: '26022', base: 'main', expectedHead: head },
-      [], [], (input) => ({ ...passingHeavyRemote(input), host: 'node-b' }), remoteGit, {
-        head, main, sourceRepository: 'contributor/elanous-agent', baseRepository: 'ElanvitalAI/elanous',
+      [], [], (input) => ({ ...passingHeavyRemote(input), host: 'msb1' }), remoteGit, {
+        head, main, sourceRepository: 'contributor/elanous-agent', baseRepository: 'joosung80/elanous-agent',
       });
     expect(result.code).toBe(0);
     expect(result.merges()).toBe(1);
     expect(result.lines.some((line) => line.includes('authenticated GitHub API source-ref check matched'))).toBe(true);
-    expect(result.ghCommands).toContain('api repos/ElanvitalAI/elanous/git/ref/heads/main --jq .object.sha');
-    expect(result.ghCommands).toContain(`api repos/ElanvitalAI/elanous/git/commits/${'c'.repeat(40)} --jq .parents[0].sha`);
+    expect(result.ghCommands).toContain('api repos/joosung80/elanous-agent/git/ref/heads/main --jq .object.sha');
+    expect(result.ghCommands).toContain(`api repos/joosung80/elanous-agent/git/commits/${'c'.repeat(40)} --jq .parents[0].sha`);
     expect(result.ghCommands.some((command) => command.includes('repos/:owner/:repo/git/commits/'))).toBe(false);
     expect(result.gitCommands).not.toContain('ls-remote --heads origin refs/heads/main');
     expect(result.gitCommands).not.toContain('rev-parse --verify origin/main');

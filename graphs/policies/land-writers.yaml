@@ -1,0 +1,53 @@
+# LAND-WRITERS-ONE (0.4.5 P1 · OCCAM-OPS-REVIEW §6 #4): single landing writer policy.
+# Consolidates the 8 landing-writing units into the one canonical `land-graph` graph (`graphs/triggers/land-graph.yaml`).
+# Only `land-graph` (`eln land steward tick` / `land-graph.tick`) decides open PRs and dispatches lands; the 7 legacy
+# writers are retired with reversible rc=0 receipts once `land-graph` is live and hourly throughput does not regress.
+schema: 1
+
+canonical_owner:
+  id: land-graph
+  graph: graphs/triggers/land-graph.yaml
+  agent_card: graphs/loop-agents/train-manager/land-graph/agent.yaml
+  recipe: cmd:land-steward-tick
+  pattern: 'land-graph|land-steward|land-one'
+
+throughput_guard:
+  min_lands_per_hour: 10
+  max_drop_ratio: 0.25
+
+legacy_writers:
+  - id: train-manager
+    label: com.elanous.train-manager
+    script_path: '{seatState}/OP/tools/train-manager.py'
+    pattern: 'com\.elanous\.train-manager|seat-state/OP/tools/train-manager\.py'
+    kinds: [launchd, process, script]
+  - id: land-pulse-loop
+    label: com.elanous.op.land-pulse-loop
+    script_path: '{seatState}/OP/tools/land-pulse-loop.sh'
+    pattern: 'com\.elanous\.op\.land-pulse-loop|seat-state/OP/tools/(?:land-pulse-loop\.sh|land-runner/land-runner2?\.sh|land-runner/serial-land\.sh|land-req-auto\.py|land-pulse\.sh)'
+    kinds: [launchd, process, script]
+  - id: land-mail-guard
+    label: com.elanous.res.land-mail-guard
+    script_path: '{seatState}/RES-INFRA/tools/land-mail-guard.py'
+    pattern: 'com\.elanous\.res\.land-mail-guard|seat-state/RES-INFRA/tools/land-mail-guard\.py'
+    kinds: [launchd, process, script]
+  - id: gate-queue-a164
+    label: com.elanous.res.gate-queue-a164
+    script_path: '{seatState}/RES/tools/gate-queue.py'
+    pattern: 'com\.elanous\.res\.gate-queue-a164|gate-queue\.py\s+alerts'
+    kinds: [launchd, process]
+  - id: auto-regate-on-head
+    label: com.elanous.res.auto-regate-on-head
+    script_path: '{seatState}/RES/tools/auto-regate-on-head.py'
+    pattern: 'com\.elanous\.res\.auto-regate-on-head|seat-state/RES/tools/auto-regate-on-head\.py'
+    kinds: [launchd, process, script]
+  - id: cron-land-feed-a38f
+    label: cron-land-feed-a38f
+    script_path: '{seatState}/JUD-B/land_feed.py'
+    pattern: 'cron-land-feed-a38f|seat-state/JUD-B/land_feed\.py'
+    kinds: [trigger, cron, process, script]
+  - id: chain17-land-poller
+    label: chain17-land-poller
+    script_path: null
+    pattern: 'chain17-land-poller'
+    kinds: [launchd, cron, process, script]

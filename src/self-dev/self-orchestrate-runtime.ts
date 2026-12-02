@@ -23,6 +23,13 @@ import { getUserConfig } from '../user-config/reader.js';
 import { resolveObserveOnlyDecision } from '../self-implement/observe-only.js';
 import { inspectArtifactLaunchDeclaration, writeAuthoredGoal } from '../self-implement/goal-author.js';
 import { classifyReviewProviderFailure } from './review-provider-fallback.js';
+import {
+  createDecomposeStage,
+  type DecomposeStageAsk,
+  type DecomposeStageDeps,
+  type DecomposeStageResult,
+} from '../self-implement/stages/decompose.js';
+import type { Stage } from '../self-implement/stages/envelope.js';
 
 // ── test seam — 실 서브프로세스 spawn 없이 코어를 주입(격리 테스트). null = 실 구현. ──
 /** ⛔ supervise 는 엔진 옵션이 «아니라» 중앙 심의 스위치다 — 그래서 엔진 타입에 안 넣고 여기서 얹는다. */
@@ -800,3 +807,13 @@ export const selfOrchestrateRuntime: ToolRuntime<Record<string, unknown>, SelfOr
     };
   },
 };
+
+/** Bind the runtime's configured decomposeFn into the W1 1c idempotent decompose stage (GOAL-DECOMPOSE-STAGE). */
+export function createRuntimeDecomposeStage(
+  deps: Omit<DecomposeStageDeps, 'decompose'> = {},
+): Stage<DecomposeStageAsk, DecomposeStageResult> {
+  return createDecomposeStage({
+    ...deps,
+    decompose: (feature, options) => decomposeFn(feature, options),
+  });
+}

@@ -744,7 +744,7 @@ test('registry lookup validates canonical seat ids while decision tracks retain 
   const recorded = store.recordSeatDecision({ seat: title.id as 'OP', title: '검토', decision: '보류', delegation: '운영 위임' });
   expect(store.seatReport({ seat: title.id as 'OP' })).toEqual([recorded]);
   expect(() => store.seatReport({ seat: title.alias as never })).toThrow('invalid seat');
-  // 출처: PREGATE-RED/39854-ceda7b7dec51-node-b-051042 — changed-tsc TS2769(749,47·753,56): lines 원소 타입에 entry 필드가 없어 raisedRow/recordedRow가 {type} 단신형이 되고 toEqual 오버로드가 불일치 → entry: unknown을 명시해 인자 {type, entry}와 정합.
+  // 출처: PREGATE-RED/39854-ceda7b7dec51-msb1-051042 — changed-tsc TS2769(749,47·753,56): lines 원소 타입에 entry 필드가 없어 raisedRow/recordedRow가 {type} 단신형이 되고 toEqual 오버로드가 불일치 → entry: unknown을 명시해 인자 {type, entry}와 정합.
   const lines = readFileSync(store.path, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { type: string; entry: unknown; chainPrev?: string; chainSha?: string });
   const { chainPrev: genesis, chainSha: raisedSha, ...raisedRow } = lines[0]!; // DECISION-LEDGER-HUMAN-AUTH — 사슬 필드는 appendBatch가 더한 것
   expect(raisedRow).toEqual({ type: 'raised', entry: raised });

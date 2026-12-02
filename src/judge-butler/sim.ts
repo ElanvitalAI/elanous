@@ -143,7 +143,7 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
       if (c.status !== 'yellow' || c.kind === 'security' || c.kind === 'focused-fail' || c.kind === 'eligible' || EQ_KINDS.has(c.kind)) continue;
       if (r() < 0.18) {
         const f = facts.get(c.pr)!;
-        if (c.kind !== 'no-e4') facts.set(c.pr, { ...f, receipt: { head: f.landedHead!, dir: `PREGATE-GREEN/${c.pr}-${f.landedHead!.slice(0, 12)}-node-b`, focusedFiles: 1, focused: { pass: 9, fail: 0 } } });
+        if (c.kind !== 'no-e4') facts.set(c.pr, { ...f, receipt: { head: f.landedHead!, dir: `PREGATE-GREEN/${c.pr}-${f.landedHead!.slice(0, 12)}-msb1`, focusedFiles: 1, focused: { pass: 9, fail: 0 } } });
         c.kind = 'eligible'; c.updatedAt = iso(nowMs);
       }
     }

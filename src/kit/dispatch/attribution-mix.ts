@@ -91,9 +91,14 @@ export function parseCommitFingerprint(subject: string, body = ''): CommitFinger
   const full = `${subject}\n${body}`;
   const prMatch = /\(#(\d+)\)\s*$/.exec(subject.trim());
   const pr = prMatch ? Number(prMatch[1]) : null;
-  const isRevert = /^Revert\s+"/i.test(subject.trim()) || /^This reverts commit\s+[0-9a-f]{7,40}/m.test(body);
+  // git's `Revert "…(#N)"` ⊕ the conventional `revert: … #N` / `revert(scope): … #N` subject main actually lands (#40235 · #40642).
+  const conventionalRevert = /^revert(?:\([^)]*\))?!?:/i.test(subject.trim());
+  const isRevert = /^Revert\s+"/i.test(subject.trim()) || conventionalRevert || /^This reverts commit\s+[0-9a-f]{7,40}/m.test(body);
   const revPrMatch = isRevert ? /Revert\s+"[^"]*\(#(\d+)\)/i.exec(subject) : null;
-  const revertedPr = revPrMatch ? Number(revPrMatch[1]) : null;
+  const conventionalTarget = conventionalRevert && !revPrMatch
+    ? [...subject.matchAll(/#(\d+)/g)].map(m => Number(m[1])).find(n => n !== pr) ?? null
+    : null;
+  const revertedPr = revPrMatch ? Number(revPrMatch[1]) : conventionalTarget;
 
   const seat = firstMatch(full, /^Seat:\s*([A-Za-z0-9._:/-]+)\s*$/m)
     ?? firstMatch(full, /^작성:\s*([A-Za-z0-9._:/-]+)\s*$/m);
@@ -330,6 +335,8 @@ export function computeMixWeights(table: HandDifficultyTable, policy: DispatchPo
       }
     }
 
+    // Route order, so the written yaml line reads in the same order as route.tiers (a partial tier assigned baseline kinds first).
+    proposed = Object.fromEntries(routed.map(k => [k, proposed[k] ?? 0]));
     const changed = routed.some(k => proposed[k] !== current[k]);
     if (changed) anyChanged = true;
     weights[tier] = proposed;
@@ -381,4 +388,58 @@ export function renderUpdatedDispatchYaml(
     throw new Error(`updated dispatch.yaml invalid: ${parsed.errors.join('; ')}`);
   }
   return { yaml: out, policy: parsed.policy };
+}
+
+/** One seat registry row as the fingerprint fallback needs it (`<seat-state>/seat-registry.json` · src/loops/seat-registry.ts). */
+export interface SeatFingerprintRow {
+  readonly address: string;
+  readonly runtime?: string;
+  readonly host?: string;
+  readonly aliases?: readonly string[];
+}
+
+/**
+ * Squash merges drop most LAND-AUTHOR-ATTRIBUTION trailers, so a landed commit often names only its seat (`작성:` / `Seat:`).
+ * Fill the missing runtime / host from that seat's registry row (an alias resolves to its current seat). A trailer present on
+ * the commit always wins; a seat with no registry row, or a row without a runtime, stays as it was (unattributed if nothing else).
+ */
+export function enrichFromSeatRegistry(
+  records: readonly AttributionRecord[],
+  rows: readonly SeatFingerprintRow[],
+  opts: { readonly prHeads?: Readonly<Record<number, string>> } = {},
+): AttributionRecord[] {
+  const bySeat = new Map<string, SeatFingerprintRow>();
+  for (const row of rows) {
+    const key = row.address.trim().toUpperCase();
+    bySeat.set(key, row);
+    for (const alias of row.aliases ?? []) {
+      const a = alias.trim().toUpperCase();
+      if (!bySeat.has(a)) bySeat.set(a, row);
+    }
+  }
+  return records.map(rec => {
+    const seat = rec.seat ?? (rec.pr != null && opts.prHeads?.[rec.pr] ? seatFromBranch(opts.prHeads[rec.pr]!, bySeat) : null);
+    if (!seat) return rec;
+    const row = bySeat.get(seat.trim().toUpperCase());
+    if (!row) return rec;
+    const runtime = rec.runtime ?? (row.runtime ? normalizeRuntime(row.runtime) : null);
+    const host = rec.host ?? row.host ?? null;
+    if (seat === rec.seat && runtime === (rec.runtime ?? null) && host === (rec.host ?? null)) return rec;
+    return { ...rec, seat: row.address, runtime, host };
+  });
+}
+
+/**
+ * A PR's head branch names its seat by prefix (`hand-agy-2/…` · `hand08/…` · `tc-cx7/…`). Only a prefix that IS a registry
+ * address or alias counts — directly, or with a hyphen between letters and digits (`hand08` → HAND-08). Anything else
+ * (`fix/…` · `feat/…`) stays unknown: no guessing.
+ */
+export function seatFromBranch(head: string, bySeat: ReadonlyMap<string, SeatFingerprintRow>): string | null {
+  const prefix = head.split('/')[0]?.trim().toUpperCase() ?? '';
+  if (!prefix) return null;
+  for (const cand of [prefix, prefix.replace(/([A-Z])(\d)/g, '$1-$2')]) {
+    const row = bySeat.get(cand);
+    if (row) return row.address.trim().toUpperCase();
+  }
+  return null;
 }

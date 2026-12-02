@@ -233,3 +233,37 @@ test('4. existing operating updater path stays non-blocking when isolatedArtifac
   expect(res.installedVersion).toBe(`0.4.2-dev.${fx.targetSha.slice(0, 12)}`);
   expect(readlinkSync(join(fx.installRoot, 'current'))).toBe(`versions/0.4.2-dev.${fx.targetSha.slice(0, 12)}`);
 });
+
+// RAIL-ISOLATED-ARTIFACT (TC #240602 «후속 update-all·trigger-register 도달»): the isolated path must continue EXACTLY like the
+// legacy path after install — same exit, same restart/health outcome, same post-install trigger-registration decision (the dev
+// install itself does not restart: registration follows on the restart/catch-up rail, for both paths alike) · failure = prior kept.
+test('5. after install the isolated path continues exactly like the legacy path (parity of the post-install continuation)', async () => {
+  const run = async (isolated: boolean, fail: boolean) => {
+    const fx = makeFixture();
+    const calls: string[] = [];
+    const adapter: IsolatedArtifactPort = {
+      allowedBuildHosts: ['sim-builder-1'], buildHost: 'sim-builder-1', stagingRoot: fx.stagingRoot,
+      build: ({ targetSha, workDir }) => {
+        const archivePath = join(workDir, 'dist.tar');
+        writeFileSync(archivePath, `elanous-artifact:${targetSha}\n`);
+        return { exitCode: 0, commit: targetSha, archivePath, sha256: sha256File(archivePath) };
+      },
+    };
+    const res = await runUpdateThroughRailLedger(
+      { from: fx.checkout, dev: true, skipPwaBuild: true, json: true },
+      { ledger: fx.ledger, checkout: { installRoot: fx.installRoot, out: fx.quietOut, notice: () => {}, kickDocsIndex: () => {}, run: fx.makeInstaller({ fail }),
+        ...(isolated ? { isolatedArtifact: adapter } : {}),
+        triggerRegisterRunner: (_bin: string, args: string[]) => { calls.push(args.join(' ')); return { status: 0, stderr: '' }; } } },
+    );
+    const row = { isolated, fail, exitCode: res.exitCode, installedVersion: res.installedVersion, restarted: res.restarted, triggerRegister: calls, current: readlinkSync(join(fx.installRoot, 'current')) };
+    console.log(`RAIL-REACH ${JSON.stringify({ ...row, reason: res.reason })}`);
+    const norm = (v: string | null): string | null => v === null ? null : v.replace(fx.priorVersion, 'PRIOR').replace(fx.targetSha.slice(0, 12), 'TARGET');
+    return { ...row, installedVersion: norm(row.installedVersion), current: norm(row.current)! };
+  };
+  const legacyOk = await run(false, false); const isolatedOk = await run(true, false);
+  expect(isolatedOk).toEqual({ ...legacyOk, isolated: true });
+  expect(isolatedOk.exitCode).toBe(0);
+  const legacyBad = await run(false, true); const isolatedBad = await run(true, true);
+  expect(isolatedBad).toEqual({ ...legacyBad, isolated: true });
+  expect([isolatedBad.exitCode, isolatedBad.current]).toEqual([1, 'versions/PRIOR']);
+});

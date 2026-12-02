@@ -36,7 +36,7 @@ export interface HandResponseDeps {
   uid?: number;
 }
 
-const HOST = /^(?:aws[1-3]|gcp[1-3]|node-c|minim5|node-b|host-e-wsl|elangram-wsl|mbp)$/;
+const HOST = /^(?:aws[1-3]|gcp[1-3]|minih|minim5|msb1|elanainuc-wsl|elangram-wsl|mbp)$/;
 const SHA = /^[0-9a-f]{40}$/i;
 const SAFE_REASON = /^[a-z0-9][a-z0-9-]{0,39}$/i;
 const SAFE_RELATIVE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9._/-]+$/;
@@ -181,7 +181,7 @@ export async function runDetachedHandResponseCommand(command: string, args: stri
     child.once('spawn', () => {
       const env = options.env ?? process.env;
       const expectedPid = child.pid;
-      const pidPath = join(homedir(), 'elanous-hq/seat-state/OP/train-manager/workers', `${env.HOST ?? 'node-b'}-${env.TRAIN_SLOT ?? '1'}.pid`);
+      const pidPath = join(homedir(), 'elanous-hq/seat-state/OP/train-manager/workers', `${env.HOST ?? 'msb1'}-${env.TRAIN_SLOT ?? '1'}.pid`);
       const readWorkerPid = readiness.readWorkerPid ?? (() => existsSync(pidPath) ? readFileSync(pidPath, 'utf8').trim() : '');
       const startedAt = Date.now();
       const pollReady = () => {

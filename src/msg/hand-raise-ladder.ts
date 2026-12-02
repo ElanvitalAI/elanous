@@ -179,11 +179,16 @@ function workspaceLadderInputs(deps: { journalPath?: string; cwd?: string; home?
     }
   } catch { /* an unreadable journal declares nothing */ }
   try {
-    const { readWorkspaceFile } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
+    const { dynamicHandSeatIds, readWorkspaceFile } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
     const decl = readWorkspaceFile(deps.cwd ?? process.cwd(), deps.home ?? homedir());
     if (decl.path && decl.config) {
       hq ??= decl.config.hq?.coordinator;
       for (const space of Object.values(decl.config.spaces)) spaces.push({ coordinator: space.coordinator, seats: space.seats });
+      // FED-DYNAMIC-HANDS-SEAT-LOOKUP: snapshot hands inherit the coordinator of `dynamic.hands.space` when declared.
+      const dynSpace = decl.config.dynamic?.hands?.space;
+      const dynCoord = dynSpace ? decl.config.spaces[dynSpace]?.coordinator : undefined;
+      const dynSeats = dynamicHandSeatIds(decl.config);
+      if (dynCoord && dynSeats.length) spaces.push({ coordinator: dynCoord, seats: dynSeats });
     }
   } catch { /* an unreadable declaration declares nothing */ }
   try {
@@ -210,7 +215,7 @@ export function loadFederationLadderStrict(deps: { journalPath?: string; cwd?: s
     if (!journal || typeof journal !== 'object' || !Array.isArray(journal.workspaces) || !Array.isArray(journal.tabs) || !Array.isArray(journal.panes)) return null;
     const cwd = deps.cwd ?? process.cwd();
     const home = deps.home ?? homedir();
-    const { readWorkspaceFile } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
+    const { dynamicHandSeatIds, readWorkspaceFile } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
     const workspace = readWorkspaceFile(cwd, home);
     if (!workspace.path || !workspace.config || workspace.errors.length) return null;
     const orgMod = require('../org/org-map.js') as typeof import('../org/org-map.js');
@@ -219,6 +224,10 @@ export function loadFederationLadderStrict(deps: { journalPath?: string; cwd?: s
     const fromJournal = spacesOfElsJournal(journal);
     const spaces: FederationSpace[] = [...fromJournal.spaces];
     for (const space of Object.values(workspace.config.spaces)) spaces.push({ coordinator: space.coordinator, seats: space.seats });
+    const dynSpace = workspace.config.dynamic?.hands?.space;
+    const dynCoord = dynSpace ? workspace.config.spaces[dynSpace]?.coordinator : undefined;
+    const dynSeats = dynamicHandSeatIds(workspace.config);
+    if (dynCoord && dynSeats.length) spaces.push({ coordinator: dynCoord, seats: dynSeats });
     if (org.declared) for (const space of Object.values(org.org.spaces)) {
       const seats = [space.advisor, space.steward].filter((s): s is string => Boolean(s));
       if (seats.length) spaces.push({ coordinator: space.leader, seats });

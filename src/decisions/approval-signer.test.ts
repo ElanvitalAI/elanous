@@ -63,16 +63,16 @@ test('lax key mode → unsafe-perms (no signing) · another owner host → forei
   chmodSync(signerPaths(u.root).key, 0o644);
   expect(signApprovalProof(binding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'mshq' })).toEqual({ ok: false, reason: 'unsafe-perms' });
   const v = universe();
-  registerCredentialOwner({ slot: 'release-approval-signer', ownerHost: 'node-b' }, v.ownerLedgerPath);
-  expect(ensureApprovalSigner(v.opts)).toEqual({ state: 'foreign-owner', roots: 0, ownerHost: 'node-b', detail: 'signer slot owned by node-b' });
+  registerCredentialOwner({ slot: 'release-approval-signer', ownerHost: 'msb1' }, v.ownerLedgerPath);
+  expect(ensureApprovalSigner(v.opts)).toEqual({ state: 'foreign-owner', roots: 0, ownerHost: 'msb1', detail: 'signer slot owned by msb1' });
   expect(existsSync(signerPaths(v.root).key)).toBe(false);
 });
 
 test('the signer slot can never record a mirror', () => {
   const u = universe();
   registerCredentialOwner({ slot: 'release-approval-signer', ownerHost: 'mshq' }, u.ownerLedgerPath);
-  expect(() => recordCredentialMirror({ slot: 'release-approval-signer', ownerHost: 'mshq', mirrorHost: 'node-b' }, u.ownerLedgerPath)).toThrow('CREDENTIAL_OWNER_SLOT_NO_MIRROR');
-  expect(() => registerCredentialOwner({ slot: 'release-approval-signer', ownerHost: 'node-b' }, u.ownerLedgerPath)).toThrow('credential slot already has another owner host');
+  expect(() => recordCredentialMirror({ slot: 'release-approval-signer', ownerHost: 'mshq', mirrorHost: 'msb1' }, u.ownerLedgerPath)).toThrow('CREDENTIAL_OWNER_SLOT_NO_MIRROR');
+  expect(() => registerCredentialOwner({ slot: 'release-approval-signer', ownerHost: 'msb1' }, u.ownerLedgerPath)).toThrow('credential slot already has another owner host');
 });
 
 test('only a critpath card with the approve choice wants a proof', () => {
@@ -168,6 +168,6 @@ test('an unreadable trust root counts as used: no TOFU over it', () => {
 test('a key on a host that does not own the signer slot never signs (mirror · Terra r2)', () => {
   const u = universe();
   ensureApprovalSigner(u.opts);
-  expect(signApprovalProof(binding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'node-b' })).toEqual({ ok: false, reason: 'foreign-owner' });
+  expect(signApprovalProof(binding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'msb1' })).toEqual({ ok: false, reason: 'foreign-owner' });
   expect(readFileSync(signerPaths(u.root).audit, 'utf8')).toContain('"reason":"foreign-owner"');
 });

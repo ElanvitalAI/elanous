@@ -3,7 +3,7 @@
 // Pre-infra check (2026-04-22) confirmed `lms chat <model>` is LM
 // Studio's official interactive REPL — no HTTP wrapper needed. We
 // spawn the CLI as a PTY subprocess via the shared factory recipe
-// (same path as codex-pty / claude-pty / gemini-pty), so transport
+// (same path as codex-pty / claude-pty), so transport
 // stays `'pty'` and P5 AgentReply / P6 capture / P7 inject / /handoff
 // cross-class all work without change (see PLAN D14).
 //

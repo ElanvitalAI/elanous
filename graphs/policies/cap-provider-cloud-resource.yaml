@@ -1,0 +1,19 @@
+# CAP-PROVIDER-CLOUD-RESOURCE (0.4.12 P2 · GAP row 6 · src/graph-runner/capability-providers/cloud-resource.ts)
+# Declarative policy for cloud-resource execution capability (beyond read-only observe).
+version: 1
+allowed_actions:
+  - start
+  - stop
+  - resize
+  - provision
+forbidden_actions:
+  - delete
+  - destroy
+  - terminate
+supported_providers:
+  - gcp
+  - aws
+  - local
+default_ttl_stop_minutes: 120
+max_ttl_stop_minutes: 480
+max_monthly_usd_without_hitl: 0

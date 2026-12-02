@@ -146,7 +146,7 @@ describe.each(SEEDS)('SIM release-traffic absorbs res-reservation · seed %i', (
   const at = async (iso: string) => { clock = shift(iso); flush(); await tickTriggers(db, deps()); };
 
   beforeEach(() => {
-    config = { 'node-b': 5, 'aws1': 2 }; walked = [];
+    config = { 'msb1': 5, 'aws1': 2 }; walked = [];
     releaseState = { version: V, clock: { rehearsalAt: shift('2026-11-25T15:00:00Z').toISOString(), cutAt: shift('2026-11-25T19:00:00Z').toISOString(), publishAt: shift('2026-11-25T21:00:00Z').toISOString() }, steps: {} };
     flush();
     registerTrigger(db, readTriggerDecl(join('graphs', 'triggers', 'release-traffic.yaml'), REPO), { now: shift('2026-11-25T10:00:00Z') });
@@ -156,11 +156,11 @@ describe.each(SEEDS)('SIM release-traffic absorbs res-reservation · seed %i', (
     await at('2026-11-25T12:00:00Z');
     expect(loadReservation(resRoot())?.active ?? false).toBe(false);
     for (const t of ['2026-11-25T17:01:00Z', '2026-11-25T18:00:00Z', '2026-11-25T19:05:00Z', '2026-11-25T20:30:00Z']) await at(t);
-    expect(loadReservation(resRoot())).toMatchObject({ active: true, host: 'node-b', nonReleaseSlots: 1, version: V });
+    expect(loadReservation(resRoot())).toMatchObject({ active: true, host: 'msb1', nonReleaseSlots: 1, version: V });
     (releaseState.steps as Record<string, unknown>).publish = { status: 'done', actualAt: shift('2026-11-25T21:01:00Z').toISOString() };
     for (const t of ['2026-11-25T21:05:00Z', '2026-11-25T21:31:00Z', '2026-11-25T21:46:00Z', '2026-11-25T22:30:00Z']) await at(t);
     expect(loadReservation(resRoot())).toMatchObject({ active: false, nonReleaseSlots: 0 });
-    expect(config['node-b']).toBe(5);
+    expect(config['msb1']).toBe(5);
     expect(walked.every(step => step.endsWith('=ok'))).toBe(true);
     expect(walked.filter(step => step.startsWith('reserve=')).length).toBe(walked.filter(step => step.startsWith('tick=')).length);
     const fires = listFires(db, 'release-traffic', 100);

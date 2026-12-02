@@ -110,9 +110,9 @@ export function loopFactLine(r: LoopScan | null, now: number, open: number | nul
 }
 
 /** The owner card body (run id · failing node · output tail, or «no-reason» said aloud). */
-export function loopCardBody(f: LoopFault, attempts: number, now: number): string {
+export function loopCardBody(f: LoopFault, attempts: number, now: number, to: string = f.owner): string {
   const reason = f.tail ? `출력 끝: ${f.tail.slice(-400)}` : '이유 출력 없음(no-reason) — 관측 결함: 실패한 노드가 이유를 남기지 않는다(노드가 {"outcome":"fail","why":…} 를 내야 한다)';
-  return [`[런 닥터 → L0 ${f.owner}] 루프 ${f.graphId} 예외 ${ageMin(f, now)}분 (창 ${f.window} · 시도 ${f.attempt})${f.supervisor ? ` · 책임 감독 loop:${f.supervisor}` : ''}`,
+  return [`[런 닥터 → ${to === f.owner ? `L0 ${to}` : `${to} (주인 ${f.owner} · 결정 라우팅 loop-exception)`}] 루프 ${f.graphId} 예외 ${ageMin(f, now)}분 (창 ${f.window} · 시도 ${f.attempt})${f.supervisor ? ` · 책임 감독 loop:${f.supervisor}` : ''}`,
     attempts ? `정상화 ${attempts}번(레지스트리로 다시 돌림) 했으나 정상(done)으로 돌아오지 않았다 — 마지막 수단으로 올린다` : '정책 밖(레일 재기동 창이 아니고 같은 루프가 하루 안에 이미 실패했다) 또는 SLA 초과 — 재시도 없이 올린다',
     `런 ${f.runId ?? '?'} · 실패 노드 ${f.node ?? '?'}${f.error ? ` · 레지스트리 오류 ${f.error.slice(0, 160)}` : ''}`,
     reason, `다시 돌리기: eln loop trigger retry ${f.graphId} --window ${f.window}`].join('\n');

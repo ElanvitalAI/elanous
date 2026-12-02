@@ -2,15 +2,10 @@
 
 import { preloadTerminalFont } from '@/lib/terminal-font';
 import { useEffect, useRef, useState } from 'react';
-import { Terminal } from '@xterm/xterm';
-import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Unicode11Addon } from '@xterm/addon-unicode11';
-import '@xterm/xterm/css/xterm.css';
+import { GhosttyTerminal } from '@/components/terminal/ghostty/terminal';
 import type { DaemonClient, DaemonTerminalSummary } from '@/lib/daemon-client';
-import {
-  initialPtyLivePollState, nextPtyLivePollState, PTY_LIVE_POLL_MS, ptySnapshotReplacement, shouldPollPty,
-  type PtyLivePollState,
-} from './pty-live-poll';
+import { ptySnapshotOutcome, ptySnapshotReplacement } from './pty-snapshot';
+import { isXtermCapabilityResponse } from '@/lib/xterm-capability-filter';
 import { debugLog } from '@/lib/debug';
 import { cellFromPoint, isMouseModeOff, mouseButtonName } from './pty-mouse-forward';
 import { createPaneTouches, createPinchZoom } from './pinch-zoom';
@@ -33,16 +28,16 @@ interface LiveSession {
 
 export function PtyLiveView({ terminal, client, onClose }: Props) {
   const container = useRef<HTMLDivElement>(null);
-  const screen = useRef<Terminal | null>(null);
+  const screen = useRef<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
   const sessionRef = useRef<LiveSession | null>(null);
-  const stateRef = useRef<PtyLivePollState>(initialPtyLivePollState);
+  const stoppedRef = useRef(false);
   const [writable, setWritable] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
-  /** 화면을 받는 방식 — 스트림(바이트·화면 차이) 또는 800ms 폴링(옛 데몬·실패 시). */
-  const [feed, setFeed] = useState<'stream-bytes' | 'stream-screen' | 'poll' | 'connecting'>('connecting');
+  /** 화면을 받는 방식 — 스트림(바이트·화면 차이) 또는 한 번의 스냅숏(스트림 없는 옛 데몬 · 창이 다시 보이면 새로). */
+  const [feed, setFeed] = useState<'stream-bytes' | 'stream-screen' | 'snapshot' | 'connecting'>('connecting');
 
   useEffect(() => {
     if (!container.current) return;
@@ -55,7 +50,7 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
     setBusy(false);
     const source = { sourceRoot: terminal.sourceRoot?.dbPath };
     preloadTerminalFont();
-    const term = new Terminal({
+    const term = new GhosttyTerminal({
       cols: 110, rows: 40,
       fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace',
       fontSize: readTermFontSize(
@@ -66,13 +61,7 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
       cursorBlink: false,
       disableStdin: true,
       scrollback: 0,
-      // Unicode11Addon 이 xterm «제안 API» 를 쓴다 — 이게 없으면 첫 렌더에서 예외로 페이지 전체가 죽는다
-      // (2026-09-27 실물: 다이렉트 링크가 «Application error» · XtermView 와 같은 설정).
-      allowProposedApi: true,
     });
-    term.loadAddon(new WebLinksAddon());
-    term.loadAddon(new Unicode11Addon());
-    term.unicode.activeVersion = '11';
     term.open(container.current);
     term.write('\x1b[?25l');
     screen.current = term;
@@ -90,12 +79,14 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
       if (typeof window !== 'undefined') publishTermFontSize(next);
     };
     setFontSizeRef.current = setFontSize;
-    stateRef.current = initialPtyLivePollState;
+    stoppedRef.current = false;
     setWritable(false);
     setMessage(null);
 
     const input = term.onData((data) => {
       if (!session.accepting || session.closed || !data) return;
+      // The owning process already answers the program's terminal queries — the viewer's replies stay here.
+      if (isXtermCapabilityResponse(data)) return;
       const key = data.startsWith('\x1b') || data === '\r' || data === '\n' || data === '\x7f' || data === '\t' || data === '\x03';
       session.queue = session.queue.then(async () => {
         try {
@@ -117,8 +108,8 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
       });
     });
 
-    // takeover 중 마우스 → PTY(🅢 #21609 `input-mouse`). xterm 이 이미 마우스를 추적하면(원 바이트 스트림으로
-    // 앱의 ?1000h 를 받은 경우) xterm 이 onData 로 보내므로 여기서는 비킨다 — 두 번 보내지 않는다.
+    // takeover 중 마우스 → PTY(🅢 #21609 `input-mouse`). 터미널이 이미 마우스를 추적하면(원 바이트 스트림으로
+    // 앱의 ?1000h 를 받은 경우) 터미널이 onData 로 보내므로 여기서는 비킨다 — 두 번 보내지 않는다.
     const host = container.current;
     let mouseOffNoted = false;
     const sendMouse = (mouse: { x: number; y: number; kind: 'click' | 'scroll-up' | 'scroll-down'; button?: 'left' | 'middle' | 'right' }) => {
@@ -138,7 +129,7 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
       });
     };
     const cellOf = (e: MouseEvent) => {
-      const screenEl = term.element?.querySelector('.xterm-screen');
+      const screenEl = term.screenElement;
       return screenEl ? cellFromPoint(e.clientX, e.clientY, screenEl.getBoundingClientRect(), term.cols, term.rows) : null;
     };
     const forwarding = () => session.accepting && !session.closed && term.modes.mouseTrackingMode === 'none';
@@ -202,7 +193,7 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
       if (!forwarding() || !client.sendTerminalMouse || e.deltaY === 0) return;
       const cell = cellOf(e);
       if (!cell) return;
-      // xterm 은 마우스 추적이 없을 때 휠을 ↑↓ 화살표로 바꿔 보낸다 — 캡처 단계에서 가로채 막는다.
+      // 터미널은 마우스 추적이 없을 때 대체 화면에서 휠을 ↑↓ 화살표로 바꿔 보낸다 — 캡처 단계에서 가로채 막는다.
       e.preventDefault();
       e.stopPropagation();
       sendMouse({ ...cell, kind: e.deltaY < 0 ? 'scroll-up' : 'scroll-down' });
@@ -214,64 +205,57 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
     host.addEventListener?.('mousedown', onMouseDown, { capture: true });
     host.addEventListener?.('wheel', onWheel, { passive: false, capture: true });
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      if (!session.closed && shouldPollPty(!document.hidden, stateRef.current)) timer = setTimeout(() => { void poll(); }, PTY_LIVE_POLL_MS);
-    };
-    const poll = async () => {
-      if (session.closed || !shouldPollPty(!document.hidden, stateRef.current)) return;
+    // One snapshot when there is no live stream (an older daemon or a refused stream) — no polling loop.
+    const snapshotOnce = async () => {
+      if (session.closed || stoppedRef.current) return;
       try {
         const result = await client.snapshotTerminal(terminal.id, { ansi: true, sourceRoot: source.sourceRoot });
         if (session.closed) return;
-        const next = nextPtyLivePollState(stateRef.current, result);
-        stateRef.current = next;
-        if (next.screen !== null && result.status === 'success') term.write(next.screen + '\x1b[?25l');
-        setMessage(next.message);
+        const outcome = ptySnapshotOutcome(result);
+        if (outcome.stopped) stoppedRef.current = true;
+        if (outcome.screen !== null) term.write(outcome.screen + '\x1b[?25l');
+        setMessage(outcome.message);
       } catch {
-        if (session.closed) return;
-        const next = nextPtyLivePollState(stateRef.current, null);
-        stateRef.current = next;
-        setMessage(next.message);
+        if (!session.closed) setMessage(ptySnapshotOutcome(null).message);
       }
-      schedule();
     };
-    // 실시간 스트림을 먼저 쓴다(드라이브 RFC ⑥) — 안 되면 폴링으로. 창을 숨기면 끊고, 보이면 다시 잇는다(평소 부하 0).
-    let polling = !client.streamTerminal;
+    // 실시간 스트림을 먼저 쓴다(드라이브 RFC ⑥) — 안 되면 스냅숏 한 장. 창을 숨기면 끊고, 보이면 다시 잇는다(평소 부하 0).
+    let snapshotOnly = !client.streamTerminal;
     let disposeStream: (() => void) | null = null;
     const startStream = () => {
-      if (!client.streamTerminal || session.closed || polling) return;
+      if (!client.streamTerminal || session.closed || snapshotOnly) return;
       setFeed('connecting');
       disposeStream = client.streamTerminal(terminal.id, { sourceRoot: source.sourceRoot }, (ev) => {
         if (session.closed) return;
         if (ev.type === 'mode') setFeed(ev.mode === 'bytes' ? 'stream-bytes' : 'stream-screen');
+        else if (ev.type === 'resize') {
+          if (ev.cols !== term.cols || ev.rows !== term.rows) term.resize(ev.cols, ev.rows);
+        }
         else if (ev.type === 'reset' || ev.type === 'screen') { term.write(ptySnapshotReplacement(ev.screen) + '\x1b[?25l'); setMessage(null); }
         else if (ev.type === 'data') term.write(ev.chunk);
-        else if (ev.type === 'end') { setMessage('PTY 가 끝났습니다'); stateRef.current = { ...stateRef.current, stopped: true }; }
+        else if (ev.type === 'end') { setMessage('PTY 가 끝났습니다'); stoppedRef.current = true; }
         else if (ev.type === 'status') setMessage(`화면 조회: ${ev.status}`);
       }, (reason) => {
         if (session.closed) return;
         debugLog('pwa.terminal.stream-fallback', { id: terminal.id, reason });
-        polling = true;
-        setFeed('poll');
-        void poll();
+        snapshotOnly = true;
+        setFeed('snapshot');
+        void snapshotOnce();
       });
     };
     const onVisibility = () => {
-      if (timer) clearTimeout(timer);
-      timer = undefined;
-      if (!polling) {
+      if (!snapshotOnly) {
         if (document.hidden) { disposeStream?.(); disposeStream = null; }
-        else if (!disposeStream && !stateRef.current.stopped) startStream();
+        else if (!disposeStream && !stoppedRef.current) startStream();
         return;
       }
-      if (!document.hidden && !session.closed && !stateRef.current.stopped) void poll();
+      if (!document.hidden && !session.closed && !stoppedRef.current) void snapshotOnce();
     };
     document.addEventListener('visibilitychange', onVisibility);
-    if (polling) { setFeed('poll'); void poll(); } else startStream();
+    if (snapshotOnly) { setFeed('snapshot'); void snapshotOnce(); } else startStream();
     return () => {
       session.closed = true;
       session.accepting = false;
-      if (timer) clearTimeout(timer);
       disposeStream?.();
       document.removeEventListener('visibilitychange', onVisibility);
       input.dispose();
@@ -356,7 +340,7 @@ export function PtyLiveView({ terminal, client, onClose }: Props) {
         <span>{terminal.kind ?? 'PTY'}</span>
         <span>{writable ? '입력 가능' : '읽기 전용'}</span>
         <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300" data-pty-feed={feed} title="화면을 받는 방식">
-          {feed === 'stream-bytes' ? '● 실시간' : feed === 'stream-screen' ? '● 실시간(화면)' : feed === 'poll' ? '폴링 0.8s' : '연결 중'}
+          {feed === 'stream-bytes' ? '● 실시간' : feed === 'stream-screen' ? '● 실시간(화면)' : feed === 'snapshot' ? 'Snapshot' : '연결 중'}
         </span>
         <button type="button" disabled={busy} onClick={() => { changeControl(writable ? 'release' : 'takeover'); }}>
           {writable ? 'release' : 'takeover'}

@@ -105,6 +105,7 @@ export const NON_MENU_SIDEBAR_ROUTES: readonly NonMenuSidebarRoute[] = [
   { href: '/scraps', category: 'member-scraps', reason: '공유 완료 화면에서 여는 회원 본인의 저장한 스크랩 목록.' },
   { href: '/intake', category: 'beta-direct-link', reason: '소원 접수(intake) 화면 직접 진입점.' },
   { href: '/space', category: 'beta-direct-link', reason: '개인·기업 공간 홈 (데스크톱·PWA 같은 라우트 · ENT-SPACE-HOME).' },
+  { href: '/agents', category: 'beta-direct-link', reason: '데스크톱 메뉴 Agents(Cmd+4)가 여는 연방 에이전트 목록 화면.' },
   { href: '/setup', category: 'provider-onboarding', reason: 'LLM provider 온보딩 진입점.' },
   { href: '/setup/done', category: 'provider-onboarding-complete', reason: 'LLM provider 온보딩 완료 화면.' },
   { href: '/', category: 'root-welcome', reason: '첫 방문자를 위한 루트 welcome 화면.' },

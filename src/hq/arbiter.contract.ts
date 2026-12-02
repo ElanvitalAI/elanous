@@ -1,11 +1,11 @@
 /** A36: pure candidate contract. Lease generation/quorum promotion remains in lease.ts. */
-export const HQ_PRIORITY = ['mshq', 'node-b', 'aws1'] as const;
+export const HQ_PRIORITY = ['mshq', 'msb1', 'aws1'] as const;
 export type HqPriorityHost = typeof HQ_PRIORITY[number];
 
 export interface HqHostObservation { readonly reachable: boolean; readonly at: number }
 export type HqPriorityDecision =
   | { readonly kind: 'hold'; readonly host: 'mshq' }
-  | { readonly kind: 'candidate'; readonly host: 'node-b' | 'aws1'; readonly prior: readonly HqPriorityHost[] }
+  | { readonly kind: 'candidate'; readonly host: 'msb1' | 'aws1'; readonly prior: readonly HqPriorityHost[] }
   | { readonly kind: 'office-unavailable'; readonly hosts: readonly HqPriorityHost[] }
   | { readonly kind: 'unknown'; readonly host: HqPriorityHost; readonly reason: 'missing-or-stale-observation' };
 

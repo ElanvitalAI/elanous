@@ -1,0 +1,16 @@
+schema: 1
+policy_id: webchat-legacy-session-owner
+title: "Legacy WebChat Session Owner Proof Backfill Policy"
+owner: NEXUS
+rules:
+  require_unowned_session: true
+  require_valid_member_session_id: true
+  allowed_legacy_sources:
+    - "pwa"
+    - "webchat"
+  require_unambiguous_single_member_proof: true
+  allowed_proof_kinds:
+    - "webchat-turn-ledger"
+    - "relay-audit-record"
+  never_overwrite_existing_owner: true
+  preserve_fail_closed_on_missing_or_conflicting_proof: true

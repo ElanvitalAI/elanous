@@ -39,7 +39,7 @@ test('SEC-FU 통과 ① — a RES-authored slot-capacity-policy ledger row is th
   const events = readResourceLedger(path);
   expect(events.filter(event => event.event === 'slot-capacity-policy')).toHaveLength(1); // 출처: #39758 — 정책 행 1개 기록 단언
   expect(latestSlotCapacityPolicy(events, 'gate-slot', 'mbp')).toEqual({ kind: 'gate-slot', host: 'mbp', capacity: 1, version: 'phase-policy-1' }); // 출처: #39758 — 최신 RES 행 회신(상한 1)
-  expect(latestSlotCapacityPolicy(events, 'gate-slot', 'node-c')).toBeUndefined();
+  expect(latestSlotCapacityPolicy(events, 'gate-slot', 'minih')).toBeUndefined();
   expect(latestSlotCapacityPolicy(events, 'pod-pool', 'mbp')).toBeUndefined();
 });
 
@@ -57,10 +57,10 @@ test('SEC-FU 거부 ① — a forged writer or a RES claim without a matching le
   const path = tempLedger();
   recordSlotCapacityPolicy({ kind: 'gate-slot', host: 'mbp', capacity: 1, version: 'phase-policy-1' }, now, path); // 출처: #39758 — RES 정책 행 기록(상한 1)
   expect(requestSlotLease(request({ requestId: 'forge' }), { now, path, policy: { capacity: 1, version: 'phase-policy-1', writtenBy: 'OP' } })) // 출처: #39758 — 위조 작성자 거부 픽스처(상한 1)
-    .toEqual({ status: 'denied', reasonCode: 'policy-untrusted', alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] });
+    .toEqual({ status: 'denied', reasonCode: 'policy-untrusted', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
   expect(requestSlotLease(request({ requestId: 'norow' }), { now, path, policy: { capacity: 1, version: 'v-other', writtenBy: 'RES' } })) // 출처: #39758 — 행 없는 버전 거부 픽스처(상한 1)
-    .toEqual({ status: 'denied', reasonCode: 'policy-untrusted', alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] });
-  expect(requestSlotLease(request({ requestId: 'cap-lift', host: 'node-c' }), { now, path, policy: { capacity: 99, version: 'phase-policy-1', writtenBy: 'RES' } })) // 출처: #39758 — 상한 위조 99(원장 행 1과 불일치)
+    .toEqual({ status: 'denied', reasonCode: 'policy-untrusted', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+  expect(requestSlotLease(request({ requestId: 'cap-lift', host: 'minih' }), { now, path, policy: { capacity: 99, version: 'phase-policy-1', writtenBy: 'RES' } })) // 출처: #39758 — 상한 위조 99(원장 행 1과 불일치)
     .toEqual({ status: 'denied', reasonCode: 'policy-untrusted', alternatives: ['mshq', 'aws1', 'gcp2'] });
   const events = readResourceLedger(path);
   expect(events.filter(event => event.event === 'lease.denied').map(event => event.reasonCode))
@@ -78,10 +78,10 @@ test('SEC-FU 거부 ②(ⓑ 가드) — a re-request with a different host·runI
     .toEqual({ status: 'denied', reasonCode: 'request-owner-mismatch', alternatives: [] });
   expect(requestSlotLease(request({ requestId: 'req-9', consumer: 'ta-launch' }), { now, path, policy }))
     .toEqual({ status: 'denied', reasonCode: 'request-owner-mismatch', alternatives: [] });
-  expect(requestSlotLease(request({ requestId: 'req-9', host: 'node-c' }), { now, path, policy }))
+  expect(requestSlotLease(request({ requestId: 'req-9', host: 'minih' }), { now, path, policy }))
     .toEqual({ status: 'denied', reasonCode: 'request-owner-mismatch', alternatives: [] });
   expect(requestSlotLease(request({ requestId: 'req-10' }), { now, path, policy }))
-    .toEqual({ status: 'queued', position: 1, alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] }); // 출처: #39758 — 포화 대기열 위치 1(§A-L 대안 규격)
+    .toEqual({ status: 'queued', position: 1, alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] }); // 출처: #39758 — 포화 대기열 위치 1(§A-L 대안 규격)
   const events = readResourceLedger(path);
   expect(events.filter(event => event.event === 'lease.granted')).toHaveLength(1); // 출처: #39758 — 기존 승인 1개 보존 단언
   expect(events.filter(event => event.event === 'lease.violation')).toHaveLength(3); // 출처: #39758 — 불일치 재요청 3건 감사 단언

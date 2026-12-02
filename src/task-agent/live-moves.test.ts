@@ -324,7 +324,7 @@ describe('taskAgent.liveMoves 해석 — config > env > 없음 · 모르는 항�
     expect(spawned[0]!.options).toMatchObject({ detached: true, stdio: 'ignore', cwd: '/tmp/wt-live' });
   });
 
-  test('node-b review request uses the remote checkout and leaves JSON stdout in the HQ result file', async () => {
+  test('msb1 review request uses the remote checkout and leaves JSON stdout in the HQ result file', async () => {
     const { EventEmitter } = await import('node:events');
     const root = mkdtempSync(join(tmpdir(), 'ta-remote-review-'));
     const worker = join(root, 'fake-eln');
@@ -346,12 +346,12 @@ describe('taskAgent.liveMoves 해석 — config > env > 없음 · 모르는 항�
         pr: { number: 77, url: 'https://github.com/o/r/pull/77' },
         reviewRequests: [{ pr: 77, head: HEAD_A, at: new Date().toISOString(), resultPath }], history: [] }]);
       await defaultRequestReview(77, "review ' quoted", root, {
-        spawn: fakeSpawn, remote: { host: 'node-b', cwd: root, elanous: worker, configDir: root }, resultPath,
+        spawn: fakeSpawn, remote: { host: 'msb1', cwd: root, elanous: worker, configDir: root }, resultPath,
       });
       expect(calls).toHaveLength(1);
       expect(calls[0]!.command).toBe('ssh');
       expect(calls[0]!.args.slice(0, 5)).toEqual(['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']);
-      expect(calls[0]!.args[5]).toBe('node-b');
+      expect(calls[0]!.args[5]).toBe('msb1');
       expect(calls[0]!.args[6]).toContain(`cd ${root} && ${worker} --config-dir ${root} self review 77 --json --intent`);
       expect(calls[0]!.args[6]).not.toContain('--acp');
       expect(calls[0]!.args[6]).not.toContain('--model');
@@ -651,7 +651,7 @@ describe('TA-LIVE-LAND — pinned PR land only on reviewed current head', () => 
     const accepted = landFixture();
     const first = worktreeSeam(accepted, { local: HEAD_B });
     const queued = await executeLiveLand(accepted.card(), 51, { ...accepted.ctx, reviewResultPath: '/state/review-results/ta-51-a.json' }, {
-      ...first.live, landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'node-c' },
+      ...first.live, landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'minih' },
       queueLanding: async (input) => ({ status: 0, stdout: `OK #${input.pr} queued ${input.cwd}` }),
     });
     expect(queued).toMatchObject({ executed: true, ok: true, queued: true });
@@ -661,7 +661,7 @@ describe('TA-LIVE-LAND — pinned PR land only on reviewed current head', () => 
     const refused = landFixture();
     const second = worktreeSeam(refused, { local: HEAD_B });
     const failed = await executeLiveLand(refused.card(), 51, { ...refused.ctx, reviewResultPath: '/state/review-results/ta-51-a.json' }, {
-      ...second.live, landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'node-c' },
+      ...second.live, landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'minih' },
       queueLanding: async () => ({ status: 1, stdout: 'REFUSE review-fail-newer' }),
     });
     expect(failed).toMatchObject({ executed: true, ok: false, detail: expect.stringContaining('REFUSE review-fail-newer') });
@@ -689,7 +689,7 @@ describe('TA-LIVE-LAND — pinned PR land only on reviewed current head', () => 
       runId: 'queue-supervisor-1', stopReason: 'needs-human',
       results: [job({ prNumber: 51, harvestable: true, worktreePath: '/tmp/land-wt' })], selfReview: reviewed,
     }, { ...t.f.deps(['propose-land']), live: {
-      ...t.live, landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'node-c' },
+      ...t.live, landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'minih' },
       queueLanding: async (input) => { queued.push(input.reviewResult); return { status: 0, stdout: 'OK #51 head=aaaaaaaaaaaa' }; },
     } });
     expect(out.liveMove).toMatchObject({ kind: 'land', executed: true, ok: true, queued: true });

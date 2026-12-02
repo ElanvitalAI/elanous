@@ -87,10 +87,15 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+  desk_why_repeat_min: 3   # WORKSPACE-BY-NEED ④: GATE-DESK jobs failing for the same folded reason this many times in window_h = one diagnosis card
 kpis:
   - { name: re_success_ratio, at_least: $policies.re_success_ratio_min, unit: "비율" }
   - { name: hand_stall_p50_min, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
   - { name: stalled_hands_over_10m, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
+# LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
+# 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
+# «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (health.judged).
+receptors: [health.stall]
 done_when:
   - "24h 창의 RED PR 중 절반 이상이 뒤에 PREGATE-GREEN"
   - "창 안 모든 실패에 진단 카드가 있다"
@@ -116,6 +121,9 @@ supervises:
   # TA-LAND-NORMALIZE (대표 11-30 05:2x «TA 정상화 … 책임소재 명확하게 어싸인 · 액션이 없지 않도록»): TA 런 → 착지 비율 = 이 닥터 몫
   # (구현 손 = TC · 상류 칸 주인) — 막힌 꼴마다 기존 그래프 처방 한 번 → 같은 꼴 3회 = 상류 칸
   - { graph: ta-land-rate, kpis: [ta_land_rate] }               # TA 착지율 (kind ta-land.observe · graphs/triggers/ta-land-rate.yaml)
+  # HAND-LLM-ERROR-AUTO-RESUME (대표 12-02 14:0x «전체 새너타이징은 누구 책임? 손들 정상화를 왜 책임 안 지고 있었나»): 손탭 건강 = 이 닥터 몫
+  # (dsp 는 배정 · 손 풀 크기는 수호자) — 화면 분류 → LLM 오류 멈춤 이어가기 · 재기동 사다리 · KPI 3틱 위반 = 사건 + OP 카드
+  - { graph: hand-tab-health, kpis: [hand_tab_healthy] }        # 손탭 건강 (kind tab-health.observe · graphs/triggers/hand-tab-health.yaml)
 wake:
   registered_as: run-doctor-agent
   trigger:

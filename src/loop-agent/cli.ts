@@ -313,7 +313,79 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       mem.appendCase({ at: now.toISOString(), kind: 'policy', subject: args[0]!, why: `${JSON.stringify(value)} · ${o.reason ?? 'cli'}`, decidedBy: by, supervisedBy: c.supervisor });
       console.log(`${id} policy ${args[0]} = ${JSON.stringify(value)}`); return;
     }
-    default: throw new Error(`unknown verb ${verb} — card|status|tick|voice|memory|knowhow|lesson|level|policy`);
+    case 'proposal': {
+      const c = needCard();
+      const {
+        decideEvolutionProposal,
+        fileEvolutionProposalStore,
+        measureActiveProposals,
+        PROPOSAL_INBOX_VERBS,
+      } = await import('./v3/evolution-patterns.js');
+      const store = fileEvolutionProposalStore(agentHome(stateRoot, id));
+      const sub = args[0] ?? 'ls';
+      if (sub === 'ls') {
+        const rows = store.list();
+        print(
+          rows,
+          o.json,
+          rows
+            .map(
+              (p) =>
+                `${p.id}\t${p.status}\tverify:${p.verification.status}\t${p.overlay.key}=${JSON.stringify(p.overlay.value)}\t${p.title.slice(0, 80)}`,
+            )
+            .join('\n') || '진화 제안 카드 없음',
+        );
+        return;
+      }
+      if (sub === 'measure') {
+        const st = mem.readState();
+        const kpis: Record<string, number | null> = { [c.kpi.name]: st.lastKpi };
+        const res = measureActiveProposals(store, mem, c, kpis, now);
+        print(
+          res,
+          o.json,
+          `proposal measure: evaluated=${res.evaluated} kept=${res.kept.length} rolledBack=${res.rolledBack.length} pending=${res.pending.length}`,
+        );
+        return;
+      }
+      if ((PROPOSAL_INBOX_VERBS as readonly string[]).includes(sub)) {
+        const pid = String(args[1] ?? '');
+        if (!pid) throw new Error(`proposal ${sub} <EP-id>`);
+        const by = byOf(o.by);
+        if (!policySeats(c).has(by)) throw new Error(`${by} 는 ${id} 의 L0·HQ 가 아니다`);
+        let res;
+        if (sub === 'approve') {
+          res = decideEvolutionProposal(store, mem, c, pid, { verb: 'approve', by, ...(o.reason ? { note: o.reason } : {}) }, now);
+        } else if (sub === 'ignore') {
+          res = decideEvolutionProposal(store, mem, c, pid, { verb: 'ignore', by, ...(o.reason ? { note: o.reason } : {}) }, now);
+        } else if (sub === 'reply') {
+          if (!o.text) throw new Error('proposal reply <EP-id> --text <message>');
+          res = decideEvolutionProposal(store, mem, c, pid, { verb: 'reply', by, replyText: o.text }, now);
+        } else {
+          const key = args[2];
+          const rawVal = args.slice(3).join(' ');
+          const value: unknown = /^-?\d+(\.\d+)?$/u.test(rawVal) ? Number(rawVal) : rawVal;
+          res = decideEvolutionProposal(
+            store,
+            mem,
+            c,
+            pid,
+            {
+              verb: 'edit',
+              by,
+              ...(key ? { overlay: { key, value } } : {}),
+              ...(o.reason ? { note: o.reason } : {}),
+            },
+            now,
+          );
+        }
+        if (!res.ok) throw new Error(res.why);
+        print(res.proposal, o.json, `${res.proposal.id} → ${res.proposal.status}`);
+        return;
+      }
+      throw new Error('proposal ls | measure | approve|edit|reply|ignore <EP-id>');
+    }
+    default: throw new Error(`unknown verb ${verb} — card|status|tick|voice|memory|knowhow|lesson|level|policy|proposal`);
   }
 }
 

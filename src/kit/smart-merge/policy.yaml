@@ -84,3 +84,22 @@ repair_lane:
     - { name: bun-lock, when: [package.json, bun.lock], run: [bun, install, --lockfile-only, --ignore-scripts] }
   # mechanical format fixes after the merge (argv) — none yet: the land graph's AUTOFIX lane fixes the ratchets' mechanical reds
   fix: []
+
+# SMART-MERGE-V2 (0.4.5 P1 OP — patch-id receipt carry, 4 conflict recipes, speculative candidate restack,
+# disjoint judged-passing delta bundle PR with source trailers, hotspot serial train + structural repair cell).
+v2:
+  max_bundle_deltas: 4
+  hotspot_overlap_min: 2
+  max_restack_retries: 3
+  structural_repair_min_hits: 2
+  generated_patterns:
+    - src/version/packed-revision.json
+    - src/generated/**
+  lockfile_paths:
+    - bun.lock
+    - package-lock.json
+    - pnpm-lock.yaml
+  append_patterns:
+    - src/ux-sim/worlds/expect/supervisors.json
+    - src/ux-sim/worlds/sim-world-supervisors.yaml
+    - docs/changelog/**

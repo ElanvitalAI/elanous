@@ -1152,7 +1152,7 @@ export interface MintConnectToken {
 // (response of GET /v1/nexus/chat-backend-detection). The TUI's
 // `buildQuickSetupSnapshot()` produces the same shape; PR 2's React
 // card component renders these entries with ✓ / ◯ glyphs.
-export type ChatBackendKind = 'codex' | 'claude-code' | 'gemini' | 'none';
+export type ChatBackendKind = 'codex' | 'claude-code' | 'none';
 
 export interface ChatBackendDetection {
   detection: { backend: ChatBackendKind; source: string };
@@ -1160,7 +1160,7 @@ export interface ChatBackendDetection {
 }
 
 export interface ChatBackendEntry {
-  provider: 'codex' | 'claude-code' | 'gemini';
+  provider: 'codex' | 'claude-code';
   label: string;
   paths: ChatBackendPath[];
 }

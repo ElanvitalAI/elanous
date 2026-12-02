@@ -56,10 +56,11 @@ for (const seed of [1, 2, 3]) {
   const w = (min: number) => new Date(Date.parse(base) + min * 60_000).toISOString();
 
   describe(`SIM op-pulse rhythm · seed ${seed}`, () => {
-    test('normal cadence (build 60m) holds through deadline → retry on every window', async () => {
+    // OP-TURN-KPI-FIRST (대표 12-02 21:5x «사건 없으면 2시간 1회»): build's no-event cadence is 120 min.
+    test('normal cadence (build 120m) holds through deadline → retry on every window', async () => {
       const s = sim(base);
-      for (let i = 0; i <= 150; i++) { clock = at(base, i, jitter); await s.tick(); }
-      expect(s.windows()).toEqual([w(0), w(60), w(120)]);
+      for (let i = 0; i <= 250; i++) { clock = at(base, i, jitter); await s.tick(); }
+      expect(s.windows()).toEqual([w(0), w(120), w(240)]);
       expect(new Set(s.runIds).size).toBe(s.runIds.length);
       s.close();
     });
@@ -88,8 +89,8 @@ for (const seed of [1, 2, 3]) {
     });
     test('restart mid-cooldown keeps the rhythm (no double fire, no lost beat)', async () => {
       const s = sim(base);
-      for (let i = 0; i <= 70; i++) { clock = at(base, i, jitter); await s.tick(); if (i === 3 || i === 62) s.reopen(); }
-      expect(s.windows()).toEqual([w(0), w(60)]);
+      for (let i = 0; i <= 130; i++) { clock = at(base, i, jitter); await s.tick(); if (i === 3 || i === 122) s.reopen(); }
+      expect(s.windows()).toEqual([w(0), w(120)]);
       s.close();
     });
     test('condition true at the same minute twice → one fire', async () => {

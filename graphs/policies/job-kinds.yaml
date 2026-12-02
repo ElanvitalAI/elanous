@@ -2,10 +2,23 @@
 # what makes two requests the same job (dedupe → launchKey) · which guardian lane gives it room · how long it may run · its
 # place in the dispatch order. Requesters only `eln job submit --kind <id>`; the desk (src/kit/gate-desk) dispatches inside the
 # guardian's room (kit/stage-slots liveLaneHosts ⊕ hostRoom · HQ never) and the requester collects the receipt.
-# 2a wires the judge butler's two kinds; pregate-light · gate-full (the train manager) follow in 2c.
+# 2a wires the judge butler's two kinds; 2c the train manager's land-run (pregate-light · gate-full follow).
+# workspace (WORKSPACE-BY-NEED · 대표 12-02 13:3x): none (absent) = the run keeps the runner's cwd and TMPDIR — the heavy steps run
+# on a remote checkout by themselves · scratch = one temp folder for the run under <hands>/_jobs/ (hand-workspace.yaml jobs_dir),
+# removed when it ends. A job never gets a lasting folder and its requester's name (`by` → ELANOUS_TRACK) is attribution only.
 version: 1
 schema: 1
 kinds:
+  pregate-light:               # GATE-DESK-PREGATE-LIGHT-KIND: light pregate on a remote isolated checkout (allows merged PR heads; writes PREGATE-GREEN/<pr>-<head12>-<host>/receipt.json)
+    dedupe: [pr, head]         # same PR at the same head = the same job (a new head opens a new one)
+    lane: pregate              # guardian route purpose (kit/resource-facts ROUTE_PURPOSES · local first, HQ never)
+    slots: 1
+    timeout_min: 15            # remote light pregate cap (diff-check · focused · changed-tsc)
+    priority: 2                # ahead of e4-evidence (3) and sim-scene (4) — unblocks both landing and judging
+    min_share: 1
+    retry_after_min: 60
+    max_attempts: 2
+    host_registry: true        # dispatches via gate-remote to registered remote hosts
   e4-evidence:                 # the cell's «완료 경계 증거 명령» — `release checklist evidence run <cell> --host <h>` (gate-remote checkout · isolated test universe)
     dedupe: [cell, build]      # same cell on the same build = the same job (a new build opens a new one)
     lane: test-run             # guardian route purpose (kit/resource-facts ROUTE_PURPOSES) — heavy: never the HQ host
@@ -37,26 +50,56 @@ kinds:
     retry_after_min: 60
     max_attempts: 2
     wired: false               # a declared seat — submit is refused until the COS executor lands (branch claude-op/op-phase-ledger)
+  land-run:                    # TRAIN-MANAGER v4 (2c · CEO 12-02 «착지 틱 30~46분»): one land of the land graph — the golden-path land command
+                               # (op-direct-land-v2.sh: ratchet · tsc · isolation on the merge result · merge --match-head-commit) for a
+                               # land the tick reserved (ledger `landing` row). The tick submits and never waits; its next tick collects.
+    dedupe: [pr, head, n, retry]   # n = the nth landing row of this head · retry = the one «base moved mid-merge» re-run
+    lane: land                 # the guardian's land stage (stage-slots land cap) — not a host lane …
+    room: requester            # … the land tick already counts its open land-run jobs against that cap (slots ⊕ files held across ticks)
+    slots: 1
+    timeout_min: 45            # the land command's own kill timer is 40 min (src/cli/land-graph-cli.ts spawnLand) + its stagger
+    priority: 1                # lands first (a land is the end of every other gate)
+    min_share: 1
+    retry_after_min: 0         # a refused land is re-decided by the tick (new n) — never re-run by the desk
+    max_attempts: 1            # lost → the tick reads the PR state (merged = landed · else land-error · re-decided next tick)
+    stagger_sec: 10            # land starts at least this far apart (one `git fetch origin main` in the shared checkout ≈ 5–10 s)
+    workspace: scratch         # WORKSPACE-BY-NEED: one temp folder per run (<hands>/_jobs/<key>-XXXXXX · TMPDIR) removed at the end
+  risk-dryrun:                 # RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «위험 국면엔 현재 셋팅대로 드라이런»): COS requests once per risk phase ·
+                               # the land · judge · review decision commands (graphs/policies/risk-phase.yaml dryrun.stages) run once with the
+                               # settings in force inside the observe-only guard (git push · gh merge refused and counted) — receipt = the stage table.
+    dedupe: [phase]            # one replay per risk phase
+    lane: test-run
+    room: requester            # read-only commands against the HQ's own state — COS bounds it to one per phase · never a scale request
+    slots: 1
+    timeout_min: 15            # Σ stage timeout_sec of risk-phase.yaml (240 + 120 + 120 s) ⊕ the CLI start-ups, rounded up
+    priority: 2                # with pregate-light — a risk phase is when the pipeline is stuck
+    min_share: 1
+    retry_after_min: 60
+    max_attempts: 1            # lost → the diagnosis goes ahead without it (risk-phase.yaml dryrun.wait_max_min)
 desk:
   lost_grace_min: 2            # a running job past timeout_min + this, or whose runner process is gone, is «lost»
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
+# VM-ROLES 12-02 (대표 «VM 은 평소 잘 안 켬 · 로컬 서버 내에서 소화»): default rooms are local (gate = minim5·msb1 · evidence/sim =
+# minih·mbp — resource-facts policy roles); a cloud VM joins a lane only as overflow through this scale contract.
 # GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6 · src/kit/gate-desk/capacity.ts) — the desk ⇄ guardian scale contract. The desk
 # (graphs/loop-agents/gate-desk · its tick computes demand and writes request rows only) asks; the guardian pulse answers inside
 # the newest SIGNED resource plan (RES-PLANNER → GUARDIAN · knob GATE-DESK scale_slots_max) and graphs/policies/res-budget.yaml,
 # leases hosts through the lease graph and writes the room row. Ledger = {stateRoot}/gate-desk/capacity.jsonl (append-only).
 capacity:
   target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ queued × est × slots / target) − room − running)
+    pregate-light: 10
     e4-evidence: 15
     sim-scene: 20
     phase-dryrun: 20
   est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
+    pregate-light: 5
     e4-evidence: 5
     sim-scene: 10
     phase-dryrun: 10
   est_window: 20
   scale_up_after_min: 3        # need > 0 must last this long before a scale-up request
-  scale_down_idle_min: 20      # no queued and no running this long → scale-down of the leases …
+  scale_down_idle_min: 30      # no queued and no running this long → scale-down of the leases … (대표 12-02 10:2x: cloud VMs = overflow only · 30 min idle → detach and stop)
   min_lease_min: 30            # … that are at least this old (no start/stop flapping)
   cooldown_min: 10             # the same lane asks at most once per this window (up or down)
   step_max_slots: 4            # one request moves at most this many slots

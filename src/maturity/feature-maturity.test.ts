@@ -22,7 +22,7 @@ function builtPages(directory: string): string[] {
   return [...pages, '/404'];
 }
 
-const retainedRoutes = ['/', '/404', '/apps', '/apps/report', '/board', '/chat', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/ops/release', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/term', '/vault', '/voice-notes'];
+const retainedRoutes = ['/', '/404', '/agents', '/apps', '/apps/report', '/board', '/chat', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/ops/release', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/term', '/vault', '/voice-notes'];
 
 describe('feature maturity across surfaces', () => {
   test('each existing PWA page has exactly one PWA grade', () => {
@@ -41,7 +41,7 @@ describe('feature maturity across surfaces', () => {
     for (const route of ['/chat', '/term', '/editor']) {
       expect(maturityOn(route, 'pwa')).toBe('stable');
     }
-    for (const route of ['/live-run', '/live-run/adaptive', '/settings', '/vault', '/apps']) {
+    for (const route of ['/agents', '/live-run', '/live-run/adaptive', '/settings', '/vault', '/apps']) {
       expect(maturityOn(route, 'pwa')).toBe('beta');
     }
     expect(maturityOn('/design-check', 'pwa')).toBe('tool');

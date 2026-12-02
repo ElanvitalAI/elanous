@@ -74,7 +74,7 @@ test('simulates attribution through repaired-head queue admission; repair execut
   const card: TaskCard = {
     id: 'ta-drift-22', text: 'repair main-drift typecheck failure', seat: 'TC',
     createdAt: '2026-11-07T00:00:00.000Z', status: 'launched', history: [],
-    pr: { number: 22, url: 'https://github.com/ElanvitalAI/elanous/pull/22' },
+    pr: { number: 22, url: 'https://github.com/joosung80/elanous-agent/pull/22' },
     childLlm: { provider: 'openai-codex', model: 'gpt-6-sol' },
   };
   writeTaskCards(statePath, [card]);
@@ -110,7 +110,7 @@ test('simulates attribution through repaired-head queue admission; repair execut
   const dispatch = spyOn(remoteModule, 'dispatchHeavyCheck').mockImplementation(async (options) => {
     remoteCalls++;
     const remoteSummary = {
-      head40: landingHead, base40: main, envKey: 'fake-node-c|bun|test', shards: 0, cohort: [], shardsDetail: [],
+      head40: landingHead, base40: main, envKey: 'fake-minih|bun|test', shards: 0, cohort: [], shardsDetail: [],
       verdict: remoteRc === 0 ? 'passed' : 'failed', exitCode: remoteRc,
       introduced: 0, preexisting: 0, unknown: 0, preconditionUnmet: 0, unrunImporters: 0,
     };
@@ -121,7 +121,7 @@ test('simulates attribution through repaired-head queue admission; repair execut
     };
     await options.onRemoteOutcome?.({ kind: 'ran', rc: remoteRc,
       stdout: Buffer.from(remoteRc === 0 ? 'remote gate pass\n' : 'remote gate failed\n'), stderr: Buffer.alloc(0),
-      commit: landingHead, host: 'node-c', ms: 3 }, 'node-c', runner);
+      commit: landingHead, host: 'minih', ms: 3 }, 'minih', runner);
     return remoteRc;
   });
 
@@ -134,7 +134,7 @@ test('simulates attribution through repaired-head queue admission; repair execut
     const calls: Array<{ command: string; args: string[] }> = [];
     const queued = await runQueuedLanding({
       card: card.id, pr: 22, head: landingHead, cwd: process.cwd(), statePath,
-      reviewResult, command: queuePath, remote: 'node-c', entry, configDir: root,
+      reviewResult, command: queuePath, remote: 'minih', entry, configDir: root,
     }, {
       recover: async () => ({ plan: {} as never, executed: false }),
       run: async (command, args) => {

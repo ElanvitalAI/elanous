@@ -149,3 +149,30 @@ test('regression: no topic, general, or an unknown topic leaves the turn untouch
     expect(researchTurnForGrounding(result).marketData).toBeUndefined();
   }
 });
+
+test('WEBCHAT-MARKET-INDEX-SYMBOLS: broad market query with empty plan symbols resolves index proxies and invokes market-data', async () => {
+  const result = await runResearchQuestionLadder('2027 미국 증시 전망 알려줘', {
+    generatePreparation: async () => plan({ topic: 'market', symbols: [] }),
+    invokeAxes: async (axes) => ({
+      plan: axes.flatMap((axis) => axis.searchTerms.map((query) => ({ questionId: axis.id, tool: 'OmniSearch' as const, query }))),
+      axes: axes.map((axis) => ({
+        questionId: axis.id,
+        evidence: [{
+          questionId: axis.id,
+          sourceKind: 'web-search:test',
+          source: `https://example.org/${axis.id}`,
+          content: `web snippet for ${axis.id}`,
+          outcome: 'complete' as const,
+          truncated: false,
+        }],
+      })),
+    }),
+    enableResearchFanout: false,
+    allowOutputSkill: false,
+    routeOutput: (input) => routeResearchOutput({ ...input, skills: [] }),
+    marketData: marketData('injected-test-key'),
+  });
+  expect(eodhdFetches).toBe(4);
+  expect(marketEvents().some((entry) => entry.event === 'no-attempt' && entry.data.reason === 'no-symbols')).toBe(false);
+  expect(result.ladder.evidence.some((item) => item.sourceKind.startsWith('market-data:'))).toBe(true);
+});

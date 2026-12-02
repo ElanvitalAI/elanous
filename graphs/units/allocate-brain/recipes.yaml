@@ -1,0 +1,9 @@
+# Read-only recipes for the pre-TA allocate-brain unit.
+allocator-brain-quota:
+  command: >-
+    bun -e 'const out={outcome:"done",quota_snapshot:{source:"resource-facts"},candidate_routes:[],result:{stage:"inspect-quota"},evidence:{readOnly:true}};console.log(JSON.stringify(out))'
+  timeout_ms: 15000
+allocator-brain-select:
+  command: >-
+    bun -e 'const out={outcome:"done",brain_lease:{source:"allocator-supervisor"},result:{stage:"select-brain"},evidence:{readOnly:true}};console.log(JSON.stringify(out))'
+  timeout_ms: 15000

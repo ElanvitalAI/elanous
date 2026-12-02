@@ -93,14 +93,12 @@ describe('chat backend resolver (N-1 cleanup PR a)', () => {
   });
 
   describe('isChatBackendKind / isChatBackendDisabled', () => {
-    test('isChatBackendKind accepts the 4 canonical values only', () => {
-      // PR g.1 — added 'gemini' to the enum so the gemini-cli ACP
-      // wrap (already in dashboard ACP_BACKENDS) becomes selectable
-      // from the NEXUS chat surface.
-      for (const v of ['claude-code', 'codex', 'gemini', 'none']) {
+    test('isChatBackendKind accepts the 3 canonical values only', () => {
+      // HAND-GEMINI-RETIRE — 'gemini' (gemini-cli ACP wrap) left the enum.
+      for (const v of ['claude-code', 'codex', 'none']) {
         expect(isChatBackendKind(v)).toBe(true);
       }
-      for (const v of ['CLAUDE-CODE', '', null, undefined, 42, {}]) {
+      for (const v of ['CLAUDE-CODE', 'gemini', '', null, undefined, 42, {}]) {
         expect(isChatBackendKind(v)).toBe(false);
       }
     });
@@ -109,7 +107,6 @@ describe('chat backend resolver (N-1 cleanup PR a)', () => {
       expect(isChatBackendDisabled('none')).toBe(true);
       expect(isChatBackendDisabled('claude-code')).toBe(false);
       expect(isChatBackendDisabled('codex')).toBe(false);
-      expect(isChatBackendDisabled('gemini')).toBe(false);
     });
   });
 });
@@ -137,15 +134,15 @@ describe('tab-chat builtin switches', () => {
     const def = CHAT_SWITCHES.find((s) => s.id === CHAT_DEFAULT_BACKEND_SWITCH_ID)!;
     expect(def.validate?.('claude-code')).toBeNull();
     expect(def.validate?.('codex')).toBeNull();
-    // PR g.1 — 'gemini' is now a valid value.
-    expect(def.validate?.('gemini')).toBeNull();
+    // HAND-GEMINI-RETIRE — 'gemini' is no longer a valid value.
+    expect(def.validate?.('gemini')).toBe('must be one of claude-code|codex|none');
     expect(def.validate?.('none')).toBeNull();
-    expect(def.validate?.('banana-llm')).toBe('must be one of claude-code|codex|gemini|none');
+    expect(def.validate?.('banana-llm')).toBe('must be one of claude-code|codex|none');
     const perTab = CHAT_SWITCHES.find((s) => s.id === CHAT_TAB_BACKEND_SWITCH_ID)!;
     expect(perTab.validate?.('')).toBeNull();
     expect(perTab.validate?.('codex')).toBeNull();
-    expect(perTab.validate?.('gemini')).toBeNull();
-    expect(perTab.validate?.('banana-llm')).toBe('must be empty or one of claude-code|codex|gemini|none');
+    expect(perTab.validate?.('gemini')).toBe('must be empty or one of claude-code|codex|none');
+    expect(perTab.validate?.('banana-llm')).toBe('must be empty or one of claude-code|codex|none');
   });
 
   test('reloadAllBuiltins registers chat switches alongside the existing 5 packs', () => {

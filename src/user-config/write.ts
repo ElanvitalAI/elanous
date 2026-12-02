@@ -1,6 +1,7 @@
 // Serialization owns the canonical typed-to-sparse on-disk projection.
 import type { UserConfig, AcpConfig, VwEntryConfig, VwKnownName } from './types.js';
 import type { ModelTierUserConfig } from '../model-tier/types.js';
+import { parseUiGraphViewSetting } from '../graph-view/surface.js';
 import { CHAT_DEFAULTS } from './chat.js';
 
 export interface UserConfigSerializerDependencies {
@@ -134,7 +135,7 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
         mode: cfg.loops.seat.mode,
         questions: cfg.loops.seat.questions ?? 'shadow',
         seats: cfg.loops.seat.seats ?? ['MK'],
-        podPool: cfg.loops.seat.podPool ?? 'pool-node-b@node-b:8',
+        podPool: cfg.loops.seat.podPool ?? 'pool-msb1@msb1:8',
         ...(cfg.loops.seat.neighbors ? { neighbors: cfg.loops.seat.neighbors } : {}),
         ...(cfg.loops.seat.reportPr === undefined ? {} : { reportPr: cfg.loops.seat.reportPr }),
         ...(cfg.loops.seat.stall ? { stall: cfg.loops.seat.stall } : {}),
@@ -468,6 +469,8 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
     ...(cfg.tui?.next?.compactHeight !== undefined && Number.isInteger(cfg.tui.next.compactHeight)
       && cfg.tui.next.compactHeight >= 8 && cfg.tui.next.compactHeight <= 100
       ? { tui: { next: { compactHeight: cfg.tui.next.compactHeight } } } : {}),
+    ...(parseUiGraphViewSetting(cfg.ui?.graphView)
+      ? { ui: { graphView: parseUiGraphViewSetting(cfg.ui?.graphView) } } : {}),
     ...(cfg.grounding && cfg.grounding.sources.length > 0
       ? { grounding: { sources: cfg.grounding.sources } }
       : {}),

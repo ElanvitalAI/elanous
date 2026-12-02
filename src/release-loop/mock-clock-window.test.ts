@@ -40,7 +40,7 @@ function replay() {
     },
     notify: (text) => { notices.push(text); },
   };
-  const tick = () => runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, remote: 'node-b' }, deps);
+  const tick = () => runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, remote: 'msb1' }, deps);
   const readStamp = (step: string) => JSON.parse(readFileSync(join(root, 'release', schedule.version, 'rehearsal', `${step}.json`), 'utf8'));
   return { root, clock, deps, gateCalls, rcCalls, notices, tick, readStamp };
 }
@@ -61,11 +61,11 @@ test('N07: production scheduler replays 24h/12h/5h ticks and persists each step 
   expect(h.gateCalls.every(call => call.sha === SHA && call.root === h.root)).toBe(true);
   h.clock.at = new Date(cut - 150 * 60_000);
   await h.tick();
-  expect(h.readStamp('rc-150m')).toMatchObject({ outcome: 'ok', sha: SHA, result: { measuredCommit: SHA, worktreeHead: SHA, remote: 'node-b', gateExitCode: 0 } });
+  expect(h.readStamp('rc-150m')).toMatchObject({ outcome: 'ok', sha: SHA, result: { measuredCommit: SHA, worktreeHead: SHA, remote: 'msb1', gateExitCode: 0 } });
   expect(h.readStamp('rc-7h')).toMatchObject({ outcome: 'superseded' });
   await h.tick();
   expect(h.rcCalls).toHaveLength(1);
-  expect(h.rcCalls).toMatchObject([{ version: schedule.version, selection: { remote: 'node-b', shards: 4 } }]);
+  expect(h.rcCalls).toMatchObject([{ version: schedule.version, selection: { remote: 'msb1', shards: 4 } }]);
 });
 
 test('N07: production rc-7h actually runs before a later hard-5h supersedes it', async () => {

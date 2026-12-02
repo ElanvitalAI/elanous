@@ -21,17 +21,7 @@
 import { debug } from '../debug/log.js';
 import { getCapturedEnv, capturedEnvAvailable } from '../shell-env-bootstrap.js';
 import { resolveCurrentInstance } from '../instance/current.js';
-import { treeDerivedRootFor } from '../instance/resolve.js';
-
-/** Pin a child state root together with its origin; only reuse a parent's tag for the same root. */
-export function stateDirSourceForChild(root: string, env: NodeJS.ProcessEnv = process.env): string {
-  if (env.ELANOUS_STATE_DIR === root && env.ELANOUS_STATE_DIR_SOURCE?.trim()) {
-    return env.ELANOUS_STATE_DIR_SOURCE;
-  }
-  const current = resolveCurrentInstance();
-  return root === treeDerivedRootFor(process.cwd()) || (current.root === root && current.layer === 'default')
-    ? 'derived' : 'explicit';
-}
+export { stateDirSourceForChild } from '../instance/state-dir-source.js';
 
 // ── 전파 allowlist ─────────────────────────────────────────────────────────
 //
@@ -56,6 +46,8 @@ const IDENTITY_ENV_KEYS = [
   'ELANOUS_HARNESS_SPACE_ID', // 하니스 공간 id   │ 가야 getHarnessSpace() 가 공간을 복원한다
   'ELANOUS_RUN_ID',           // run 상관관계     ┘
   'ELANOUS_SESSION_ID',       // 세션 귀속
+  'ELANOUS_TRACK',            // 자식 도구가 호출자의 자리를 식별
+  'ELANOUS_SEAT',             // 자리 이름 (TRACK과 별개로 명시된 값도 보존)
   'ELANOUS_ORIGIN_ROOT',      // 최초 실행 시작 주체(set-once)
   'ELANOUS_ORIGIN_AGENT',     // 외부 에이전트 이름(set-once·external-agent일 때만)
   'ELANOUS_ORIGIN_SESSION',   // 외부 에이전트 세션(set-once·있을 때만)
@@ -216,6 +208,10 @@ export function buildPtyEnv(
     }
   }
   const result: Record<string, string> = { ...captured, ...identity, ...callerEnv };
+  // Seat identity comes from the current parent or explicit caller, never a stale login snapshot.
+  for (const key of ['ELANOUS_TRACK', 'ELANOUS_SEAT'] as const) {
+    if (!Object.hasOwn(identity, key) && !Object.hasOwn(callerEnv, key)) delete result[key];
+  }
   // ⛔⭐⭐ **호출자가 «지운» 키는 캡처본에서도 지운다**(09-26 실측 · agent-mission codex 401).
   //   호출자 env 에서 키를 빼는 것만으로는 부족하다 — 위 합성이 로그인 셸 캡처본을 «먼저» 깔기 때문에
   //   지운 키가 캡처본에서 되살아난다(`OPENAI_API_KEY` 가 구독 전용 스크럽을 뚫고 자식에 닿았다 = 과금 경로 누출).

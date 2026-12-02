@@ -7,7 +7,8 @@
 
 import { buildGrokResearchSocialWebSearchProvider, buildGrokSubscriptionWebSearchProvider, buildGrokWebSearchProvider } from './grok.js';
 import { buildExaWebSearchProvider } from './exa.js';
-import { buildFirecrawlWebSearchProvider } from './firecrawl.js';
+import { buildBraveWebSearchProvider } from './brave.js';
+import { buildFirecrawlDevWebSearchProvider, buildFirecrawlWebSearchProvider } from './firecrawl.js';
 import { buildTavilyWebSearchProvider } from './tavily.js';
 import { buildFreeWebSearchProvider } from './free.js';
 import { buildFixedTestWebSearchProvider, testFixedSearchActive } from './test-fixed-search.js';
@@ -192,7 +193,7 @@ export async function getAvailableResearchWebSearchProvidersAsync(signal?: Abort
 /** Structured config gates for routed providers that the registry only registers when enabled. */
 function routedProviderEnabled(providerId: string): boolean | undefined {
   if (providerId === 'tavily') return isTavilySearchEnabled();
-  if (providerId === 'firecrawl') return isPaidWebSearchEnabled('firecrawl');
+  if (providerId === 'firecrawl' || providerId === 'firecrawl-dev') return isPaidWebSearchEnabled('firecrawl');
   return undefined;
 }
 
@@ -200,10 +201,18 @@ function routedProviderEnabled(providerId: string): boolean | undefined {
  * getAvailableResearchWebSearchProvidersAsync) and a per-provider availability with a fixed reason for every routed id. */
 export async function probeResearchWebSearchProvidersAsync(signal?: AbortSignal, timeoutMs = 15_000): Promise<{
   providers: WebSearchProvider[];
+  allProviders: WebSearchProvider[];
   availability: SearchProviderAvailability[];
 }> {
   const snapshot = [...providers];
   if (includeEnvironmentResearchExa && !snapshot.some(provider => provider.id === 'exa')) snapshot.push(buildExaWebSearchProvider());
+  if (includeEnvironmentResearchExa && isTavilySearchEnabled() && !snapshot.some(provider => provider.id === 'tavily')) {
+    snapshot.push(buildTavilyWebSearchProvider());
+  }
+  if (includeEnvironmentResearchExa && isPaidWebSearchEnabled('firecrawl') && !snapshot.some(provider => provider.id === 'firecrawl-dev')) {
+    snapshot.push(buildFirecrawlDevWebSearchProvider());
+  }
+  if (includeEnvironmentResearchExa && !snapshot.some(provider => provider.id === 'brave')) snapshot.push(buildBraveWebSearchProvider());
   if (includeEnvironmentResearchExa && !snapshot.some(provider => provider.id === 'grok-social')) snapshot.push(buildGrokResearchSocialWebSearchProvider());
   const probed = await Promise.all(snapshot.map(provider => probeSearchProviderReadiness(provider, signal, timeoutMs)));
   signal?.throwIfAborted();
@@ -217,6 +226,7 @@ export async function probeResearchWebSearchProvidersAsync(signal?: AbortSignal,
   });
   return {
     providers: snapshot.filter((_provider, index) => ready[index]),
+    allProviders: snapshot,
     availability: [
       ...probed,
       ...availability.filter(entry => !probed.some(known => known.provider === entry.provider)),

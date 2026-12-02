@@ -74,8 +74,10 @@ import { checklistCodenames, checklistVersion, isReleaseVersion, readChecklistCo
 import { syncLinearProgress } from '../decisions/linear-progress-sync.js';
 import { registerReleaseRunStatusCommand } from './release-run-status-cli.js';
 import { registerReleaseGraphCommands } from './release-graph-cli.js';
+import { registerReleaseCadenceCommands } from './release-cadence-cli.js';
 import { registerReleaseCurrentCommands } from './release-current-cli.js';
 import { registerReleaseCritpathCommand } from './release-critpath-cli.js';
+import { registerReleaseRevisionCommands } from './release-revision-cli.js';
 
 export const GATE_SHARD_JSON_PAGE_MAX_BYTES = 60_000;
 
@@ -500,15 +502,111 @@ export function releaseNotesPageUrl(version: string): string | null {
   if (version.includes('-')) return null;
   return `${DOCS_SITE}/releases/${version.replace(/\./g, '-')}/`;
 }
-export type NotesPage = 'ok' | 'missing' | 'not-required';
-export function checkReleaseNotesPage(version: string | undefined, run: Runner, cwd: string): { notesPage: NotesPage; url: string | null } {
+export type NotesPage = 'ok' | 'missing' | 'not-required' | 'deferred';
+
+/** RELEASE-TAIL-VERIFY-NOTES: receipt emitted by the release-graph `docs` step so `verify` can distinguish
+ *  an intentionally not-yet-landed release note page from a failed/broken docs deployment (local or remote pagesHost). */
+export interface VerifyDocsResult {
+  version: string;
+  pagesHost: string;
+  rc: number;
+  notesSourcePresent: boolean;
+  pagesRegistered: boolean;
+}
+
+const VERIFY_RAIL_ACTOR_RE = /^[A-Za-z][A-Za-z0-9._:/@-]{0,79}$/u;
+export const DEFAULT_VERIFY_RAIL_ACTOR = 'RELEASE-VERIFY';
+
+/**
+ * RELEASE-TAIL-VERIFY-NOTES: `verifyRelease()` runs `self-update --json` inside an isolated empty HOME
+ * (non-TTY, `ELANOUS_*` stripped by `firstRunEnvironment`). Without an explicit rail actor, RAIL-ACTOR-LEDGER
+ * refuses `self-update` with exit code 2. Keep the base first-run env clean (no state/XDG leakage) and attach
+ * `ELANOUS_ACTOR` + `ELANOUS_WHY` ONLY to the isolated `self-update` invocation.
+ */
+export function verifySelfUpdateEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  version: string | undefined,
+  callerEnv: Readonly<Record<string, string | undefined>> = process.env,
+): NodeJS.ProcessEnv {
+  let actor = DEFAULT_VERIFY_RAIL_ACTOR;
+  for (const key of ['ELANOUS_ACTOR', 'ELANOUS_TRACK', 'ELANOUS_SEAT'] as const) {
+    const value = callerEnv[key]?.trim();
+    if (value && VERIFY_RAIL_ACTOR_RE.test(value)) {
+      actor = value;
+      break;
+    }
+  }
+  return {
+    ...baseEnv,
+    ELANOUS_ACTOR: actor,
+    ELANOUS_WHY: `release verify ${version ?? 'latest'}`,
+  };
+}
+
+/** Fail-closed parser for the release-graph `docs` step receipt (`docs-result.json`). */
+export function readVerifyDocsResult(path: string | undefined): VerifyDocsResult | null {
+  if (!path) return null;
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    if (
+      typeof raw.version !== 'string' ||
+      typeof raw.pagesHost !== 'string' ||
+      typeof raw.rc !== 'number' ||
+      !Number.isInteger(raw.rc) ||
+      typeof raw.notesSourcePresent !== 'boolean' ||
+      typeof raw.pagesRegistered !== 'boolean'
+    ) return null;
+    return {
+      version: raw.version,
+      pagesHost: raw.pagesHost,
+      rc: raw.rc,
+      notesSourcePresent: raw.notesSourcePresent,
+      pagesRegistered: raw.pagesRegistered,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function checkReleaseNotesPage(
+  version: string | undefined,
+  run: Runner,
+  cwd: string,
+  docsResult?: VerifyDocsResult | null,
+): { notesPage: NotesPage; url: string | null; detail?: string } {
   const url = version ? releaseNotesPageUrl(version) : null;
   if (!url) return { notesPage: 'not-required', url };
   const r = run('curl', ['-sL', '-o', '/dev/null', '-w', '%{http_code}', url], cwd);
-  return { notesPage: r.status === 0 && r.stdout.trim() === '200' ? 'ok' : 'missing', url };
+  if (r.status === 0 && r.stdout.trim() === '200') return { notesPage: 'ok', url };
+  if (
+    docsResult &&
+    docsResult.version === version &&
+    docsResult.rc === 0 &&
+    (!docsResult.notesSourcePresent || !docsResult.pagesRegistered)
+  ) {
+    const missingParts = [
+      ...(!docsResult.notesSourcePresent ? [`release/public/docs/releases/${version}.md`] : []),
+      ...(!docsResult.pagesRegistered ? ['website/pages.json'] : []),
+    ].join(' · ');
+    return {
+      notesPage: 'deferred',
+      url,
+      detail: `docs rc=0 (${docsResult.pagesHost}) · 원본 미착지(${missingParts})`,
+    };
+  }
+  return {
+    notesPage: 'missing',
+    url,
+    ...(docsResult && docsResult.version === version
+      ? { detail: docsResult.rc !== 0 ? `docs rc=${docsResult.rc} (${docsResult.pagesHost})` : `docs rc=0 (${docsResult.pagesHost}) · 원본 등록됨에도 라이브 404` }
+      : {}),
+  };
 }
 
-export async function verifyRelease(opts: { version?: string; publicRepo?: string; log?: (l: string) => void }, run: Runner = defaultRunner): Promise<{ ok: boolean; error?: string; versionLine: string; installerUrl: string; steps?: { install: number | null; selfUpdate: number | null; uninstall: number | null; daemonStop: number | null }; state?: { memory: boolean; logs: LogRoundTrip }; notesPage?: NotesPage; daemonStopped?: boolean; nexusFirstRun?: NexusFirstRunReceipt }> {
+export async function verifyRelease(
+  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; log?: (l: string) => void },
+  run: Runner = defaultRunner,
+): Promise<{ ok: boolean; error?: string; versionLine: string; installerUrl: string; steps?: { install: number | null; selfUpdate: number | null; uninstall: number | null; daemonStop: number | null }; state?: { memory: boolean; logs: LogRoundTrip }; notesPage?: NotesPage; notesDetail?: string; daemonStopped?: boolean; nexusFirstRun?: NexusFirstRunReceipt }> {
   const log = opts.log ?? ((l: string) => console.log(l));
   if (opts.version !== undefined && !isReleaseVersion(opts.version)) throw new Error(`버전 모양이 아니다: ${opts.version}`);
   const repo = opts.publicRepo ?? DEFAULT_PUBLIC_REPO;
@@ -523,7 +621,7 @@ export async function verifyRelease(opts: { version?: string; publicRepo?: strin
   try {
     mkdirSync(home);
     // 검증은 «빈 HOME» 에서만 쓴다 — 물려받은 ELANOUS_*(STATE_DIR 등)·XDG_* 가 있으면 상태 왕복이 운영 저장소에 쓴다.
-    const env = envLiteral({ ...firstRunEnvironment(home), ELANOUS_INSTALL_PREFIX: prefix, ELANOUS_INSTALL_SOURCE: '', ELANOUS_VERSION: opts.version ?? '', SHELL: '/bin/zsh' });
+    const env = envLiteral({ ...firstRunEnvironment(home), ELANOUS_INSTALL_PREFIX: prefix, ELANOUS_INSTALL_SOURCE: '', ELANOUS_VERSION: opts.version ?? '', SHELL: process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash' });
     isolatedEnv = env;
     const script = must(run('curl', ['-fsSL', installerUrl], home), `설치기 받기 ${installerUrl}`);
     const install = runReleaseInstaller(script, home, env, run);
@@ -532,7 +630,8 @@ export async function verifyRelease(opts: { version?: string; publicRepo?: strin
     const installed = parseInstalledVersionLine(versionLine);
     const nexusFirstRun = installedNexusFirstRun(binary, home, env, run, log, opts.version);
     const state = stateRoundTrip(binary, home, env, run, startedAtMs);
-    const update = run(binary, ['self-update', '--json'], home, { env });
+    const updateEnv = verifySelfUpdateEnv(env, opts.version);
+    const update = run(binary, ['self-update', '--json'], home, { env: updateEnv });
     const daemonStop = run(binary, ['nexus', '--stop'], home, { env });
     daemonStopAttempted = true;
     let daemonStatus = run(binary, ['nexus', '--status'], home, { env });
@@ -544,11 +643,19 @@ export async function verifyRelease(opts: { version?: string; publicRepo?: strin
     const uninstall = existsSync(join(prefix, 'current', 'node_modules', 'elanous', 'scripts', 'uninstall.sh'))
       ? run('bash', [join(prefix, 'current', 'node_modules', 'elanous', 'scripts', 'uninstall.sh')], home, { env })
       : { status: null, stdout: '', stderr: 'uninstall.sh 없음' };
-    const notes = checkReleaseNotesPage(opts.version, run, home);
+    const docsResult = opts.docsResult !== undefined ? opts.docsResult : readVerifyDocsResult(opts.docsResultPath);
+    const notes = checkReleaseNotesPage(opts.version, run, home, docsResult);
     const ok = install.status === 0 && nexusFirstRun.ok && (versionProbe.status === 0 && installed !== null && (!opts.version || installed.version === opts.version)) && update.status === 0 && daemonStopped && state.memory && state.logs !== 'fail' && notes.notesPage !== 'missing';
-    log(`${ok ? '✅' : '⛔'} ${installerUrl}\n  설치 rc=${install.status} · --version «${versionLine}» · 기억 왕복 ${state.memory ? 'ok' : 'FAIL'} · 로그 왕복 ${state.logs === 'ok' ? 'ok' : state.logs === 'fail' ? 'FAIL' : '안 잼(스토어 없음 — 데몬이 한 번 떠야 생긴다)'} · self-update rc=${update.status} · NEXUS 종료 ${daemonStop.status}/${daemonStatus.status} «${daemonStopped ? 'not running' : daemonStatus.stdout.trim().slice(-240)}» · 제거 rc=${uninstall.status} · 노트 페이지 ${notes.notesPage === 'ok' ? 'ok' : notes.notesPage === 'missing' ? `없음 — release/public/docs/releases/${opts.version}.md ⊕ website/pages.json ⊕ \`bun website/scripts/deploy-pages.ts\` (${notes.url})` : '해당 없음'}`);
+    const notesSummary = notes.notesPage === 'ok'
+      ? 'ok'
+      : notes.notesPage === 'deferred'
+        ? `보류(${notes.detail ?? 'docs rc=0'}) — ${notes.url}`
+        : notes.notesPage === 'missing'
+          ? `없음${notes.detail ? `(${notes.detail})` : ''} — release/public/docs/releases/${opts.version}.md ⊕ website/pages.json ⊕ \`bun website/scripts/deploy-pages.ts\` (${notes.url})`
+          : '해당 없음';
+    log(`${ok ? '✅' : '⛔'} ${installerUrl}\n  설치 rc=${install.status} · --version «${versionLine}» · 기억 왕복 ${state.memory ? 'ok' : 'FAIL'} · 로그 왕복 ${state.logs === 'ok' ? 'ok' : state.logs === 'fail' ? 'FAIL' : '안 잼(스토어 없음 — 데몬이 한 번 떠야 생긴다)'} · self-update rc=${update.status} · NEXUS 종료 ${daemonStop.status}/${daemonStatus.status} «${daemonStopped ? 'not running' : daemonStatus.stdout.trim().slice(-240)}» · 제거 rc=${uninstall.status} · 노트 페이지 ${notesSummary}`);
     return { ok, ...(!nexusFirstRun.ok ? { error: `A158 Nexus first-run failed: ${nexusFirstRun.error ?? `health=${nexusFirstRun.health}/app=${nexusFirstRun.app}/ownPIDStopped=${nexusFirstRun.ownPidStopped}`}` } : {}),
-      versionLine, installerUrl, steps: { install: install.status, selfUpdate: update.status, uninstall: uninstall.status, daemonStop: daemonStop.status }, state, notesPage: notes.notesPage, daemonStopped, nexusFirstRun };
+      versionLine, installerUrl, steps: { install: install.status, selfUpdate: update.status, uninstall: uninstall.status, daemonStop: daemonStop.status }, state, notesPage: notes.notesPage, ...(notes.detail ? { notesDetail: notes.detail } : {}), daemonStopped, nexusFirstRun };
   } finally {
     if (!daemonStopAttempted && existsSync(binary)) {
       try { run(binary, ['nexus', '--stop'], home, { env: isolatedEnv }); }
@@ -697,7 +804,9 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
   registerReleaseRunStatusCommand(release);
   registerReleaseCritpathCommand(release);
   registerReleaseGraphCommands(release);
+  registerReleaseCadenceCommands(release);
   registerReleaseCurrentCommands(release);
+  registerReleaseRevisionCommands(release);
   release.command('gate-shards').description('실행 중에도 읽는 게이트 조각 원장(시도·귀속·증거)')
     .requiredOption('--version <v>', '조회할 판').option('--all', '과거 전이와 재시도까지 조회').option('--json', '결과 JSON')
     .option('--offset <N>', 'JSON 결과에서 건너뛸 조각 수', '0').option('--limit <N>', 'JSON 한 페이지의 조각 수', '20')
@@ -1350,9 +1459,10 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .description('공개 주소로 끝까지 — 깨끗한 임시 홈에서 설치 → --version → self-update → 제거')
     .option('--version <x.y.z>', '고정 버전(없으면 latest)')
     .option('--public-repo <owner/name>', '공개 저장소', DEFAULT_PUBLIC_REPO)
+    .option('--docs-result <path>', 'release graph docs 단계 결과 JSON 경로')
     .option('--json', '결과 한 줄 JSON(stdout) · 사람 줄은 stderr')
-    .action(async (o: { version?: string; publicRepo: string; json?: boolean }) => {
-      await jsonAction(o.json, (log) => verifyRelease({ version: o.version, publicRepo: o.publicRepo, log }), (r) => r.ok);
+    .action(async (o: { version?: string; publicRepo: string; docsResult?: string; json?: boolean }) => {
+      await jsonAction(o.json, (log) => verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, log }), (r) => r.ok);
     });
   release.command('notes')
     .description('두 ref 사이 착지로 변경 기록 초안(공개 전에 다듬는다)')
@@ -1553,7 +1663,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .description('컷 전 사전 점검(기본 읽기 전용) — --countdown 은 단계 판정 모델만 표시하고 컷을 실행하지 않는다. --allow-side-effects 를 명시해야 실패 우편·원장을 기록한다.')
     .requiredOption('--version <v>', '점검할 판(x.y.z)')
     .option('--publish-at <iso>', '계획 발행 시각(기본: 컷 뒤 첫 07·18시 KST)')
-    .option('--countdown', '발사 카운트다운 — T−120 노트·export·게이트 모의 → T−60 컷 트리 고정⊕node-b 자리 → T−30 gate 모드 → T0 컷 · 기본 dry-run')
+    .option('--countdown', '발사 카운트다운 — T−120 노트·export·게이트 모의 → T−60 컷 트리 고정⊕msb1 자리 → T−30 gate 모드 → T0 컷 · 기본 dry-run')
     .option('--allow-side-effects', '카운트다운 실패 때 담당 자리 우편·부적합 보고 원장 기록 허용(명시적 opt-in)')
     .option('--json', '결과 한 줄 JSON(stdout)')
     .action(async (o: { version: string; publishAt?: string; countdown?: boolean; allowSideEffects?: boolean; json?: boolean }) => {

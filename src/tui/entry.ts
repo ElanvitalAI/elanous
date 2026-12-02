@@ -66,6 +66,7 @@ import { randomUUID } from 'node:crypto';
 import type { CeoAcceptedTurn } from '../agent-events/ceo-ingress.js';
 import { postCeoTurnReply, type CeoTurnRef } from './ceo-turn-reply.js';
 import { createSeatApprovalHandler, seatApprovalLedgerPorts } from './seat-approval-policy.js';
+import { paneApprovalCardHandler } from './approval-card-seam.js';
 import { createSeatStopDriver, setSeatStopHandler } from './seat-stop-port.js';
 import { defaultMsgStorePath, openMsgStore, readUnreadSummary } from '../msg/msg-store.js';
 import { HAND_RAISE_TICK_MS, createHandRaiseReplyGate, handRaiseClosedOn, isHandRaiseMail } from './hand-raise-reply-gate.js';
@@ -143,6 +144,7 @@ import { createEntryTurnDoor, humanFirstDetail, internalWakeBuffer, nextDoorOpen
 import { createDraftKeyClock, isIdleDraft } from './input/draft-idle.js';
 import { createSeatMailAdapter, createSeatMailBusBridge, type SeatMailAdapter, type SeatMailBusBridge } from './turn-events/mail-adapter.js';
 import { createTurnEventBus } from './turn-events/bus.js';
+import { createNoticeDedupeGate, completionKey } from './turn-events/notice-dedupe.js';
 import { getAgentEventEmitter } from '../agent-events/emit.js';
 import { liveHandTitleReporter, createModelReporter } from '../seat/hand-tab-title.js';
 import { createAgentEventBridge } from './agent-event-bridge.js';
@@ -325,7 +327,7 @@ export interface NextTuiOptions {
   /** Root launch flags select this process's session without editing shared config. */
   readonly initialProvider?: { readonly provider: string; readonly model?: string };
   /** Existing authenticated Nexus member session, supplied by the Next host. */
-  readonly memberBoardSession?: () => { nexusUrl: string; sessionToken: string } | undefined;
+  readonly memberBoardSession?: () => { nexusUrl: string; sessionToken: string; appSlug?: string } | undefined;
   readonly resumeSessionId?: string;
   readonly sidetabMode?: 'off' | 'collapsed' | 'open';
   readonly compactHeight?: number;
@@ -517,8 +519,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   };
   const historyPrompts = (): string[] => mergePromptHistory(savedPrompts,
     messages.filter((message) => message.role === 'user').map((message) => message.content));
-  // GRAPH-VIEW-TRIGGER (개정 4): the turn's graph loops as an inline block in the conversation stream.
-  const graphViewMode = graphViewSurfaceMode(process.env.ELANOUS_NEXT_TUI_GRAPH_VIEW);
+  // GRAPH-VIEW-TRIGGER (개정 4): the turn's graph loops as an inline block in the conversation stream;
+  // ELANOUS_NEXT_TUI_GRAPH_VIEW overrides config `ui.graphView` (`hint` | `auto` | `off`).
+  let configuredGraphView: string | undefined;
+  try { configuredGraphView = (await import('../user-config.js')).getUserConfig().ui?.graphView; } catch { /* default inline */ }
+  const graphViewMode = graphViewSurfaceMode(process.env.ELANOUS_NEXT_TUI_GRAPH_VIEW ?? configuredGraphView);
   let graphView = createRunnerProgressProjector();
   // NODE-INNER-PROGRESS «추가» 4): the run ledger drives the tool row and progress row without a sidetab; a stalled
   // node queues its notice (childNotices exists by the time a turn observes a graph run).
@@ -1286,7 +1291,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (booted.runtime) { seatPlan = booted.runtime; seatPlanLink = createSeatPlanTurnLink(booted.runtime); seatMailHeader = booted.header; }
   } catch { /* boot goes on without a plan */ }
   // #38031 (ELN-CHILD-NOTICE) — 사이드탭 미션 종결 알림 생산자(같은 (source,text) 중복 적입 억제).
-  const childNotices = createChildNoticeProducers(queue);
+  // INBOX-1D — 버스(bus.publish)·큐 노티스·미드턴 박스가 같은 중복 판정을 쓰는 공유 게이트(세션 수명).
+  const noticeDedupe = createNoticeDedupeGate();
+  const childNotices = createChildNoticeProducers(queue, { dedupe: noticeDedupe });
   // OP #106762 ⓐ — 턴 중 이벤트가 배수돼 모델 입력에 실리면, 같은 사건의 대기 큐 노티스를 원본에서 지운다
   // (같은 msgId 는 세션 동안 한 번 · fail-open: 이미 떠난 항목은 조용히 넘어간다).
   const removeQueuedNotice = (match: { source: string; msgId?: number; text?: string; capsuleId?: string; reason?: string }): number => {
@@ -1511,6 +1518,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const seatFloodMeter = (() => { const seat = detectSeat(process.cwd())?.seat; return seat ? createFloodMeter(seat, (event, data) => { debug.log('msg.flood', event, data); }) : null; })();
   let seatMailBusBridge: SeatMailBusBridge | null = null; // INBOX-1E-A — wired below once the turn-event bus exists
   const seatMailWatcher = createSeatMailArrivalWatcher(process.cwd(), queue, {
+    // INBOX-1D — the mail watcher's queue rows join the bus lane's judge: one mail = one surface.
+    dedupe: noticeDedupe,
     senderAbove: senderAboveOf,
     delegation,
     heartbeat: { getSessionId: () => id },
@@ -1533,11 +1542,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       // SEAT-MAIL-COALESCE-NOTICE — arrivals within 3s share one knock (one digest turn).
       schedule: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
       enqueueMidTurn: (event, onDrained) => {
-        const offerSteer = (): boolean => {
+        const offerSteer = (urgentOverride?: boolean): boolean => {
           if (event.kind !== 'seat-mail' || !steerRequest.current) return false;
           // SEAT-STEER-PREEMPT ② (OP #132479 ②): 결정 우편(구조화 intent)은 urgent steer 로 제안돼 실행 중
           // 턴을 선점한다. 보안 계약(b5c5c3b3) 보존 — 보낸 자리 이름은 무시되고 결정은 intent 만으로 인식된다.
-          const steerId = offerSeatMailSteer(event, (id, text, urgent, seatMail) => steerRequest.current?.(id, text, urgent, seatMail) === true, () => ++steerSerial);
+          const steerId = offerSeatMailSteer(event, (id, text, urgent, seatMail) => steerRequest.current?.(id, text, urgent, seatMail) === true, () => ++steerSerial, urgentOverride);
           if (steerId === null) return false;
           mailSteers.set(steerId, Number(event.id));
           debug.log('tui.next', 'seat-mail-steer-offered', { msgId: Number(event.id), steerId });
@@ -1568,6 +1577,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               return false;
             }
             if (cls === 'P1' && offerSteer()) { finishFirst.noteP1Steered(item); return true; }
+            // OP-FIRST-CLASS-DECISION-LANE (대표 12-02) — a first-class decision joins the running turn at its next request boundary
+            // as a plain steer: never the urgent cut of the in-flight request (the running turn is not stopped).
+            if (item.firstClass !== undefined && offerSteer(false)) {
+              debug.log('tui.queue', 'first-class', { reason: item.firstClass, boundary: 'step', msgId });
+              return true;
+            }
           }
         }
         if (offerSteer()) return true;
@@ -1826,6 +1841,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         if (observedSessionId !== sessionId || capsuleSubscription.stop) return;
         const stopDone = knock.wireCapsuleDoneKnock({
           sessionId, subscribe: chat.onLocalChatCapsuleEvent,
+          // INBOX-1D — the knock consults the shared gate first: a completion already claimed (queue row · mid-turn
+          // box · bus lane) surfaces nowhere.
+          seen: (sessionId, capsuleId) => noticeDedupe.seen(completionKey(sessionId, capsuleId)),
           enqueue: (event, wake) => childNotices.capsuleDone(event, event.endedAt, wake), knock: () => { idleWakeDoor.knock('capsule-done'); },
           busy: () => busy,
           enqueueMidTurn: (event, onDrained) => enqueueMidTurnEvent(sessionId, event, onDrained),
@@ -4433,6 +4451,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     }
   });
   process.stdout.on('resize', render);
+  // ELN-INPUT-API §2 — inside an els pane, machines put chips and text into this input line through the pane socket, person first.
+  const elnInput = process.env.ELANOUS_ELS_PANE ? await import('./input-api/start.js').then((api) => api.startElnInputApi({
+    tokens: atAttachmentTokens, registry: clipboardAttachments, nextOrdinal: () => ++atAttachmentOrdinal,
+    editor: () => input.editor, setEditor: (next) => { input.setEditor(next); input.clearHistory(); },
+    refreshAttachments: refreshVisibleContextAttachmentArea, submit: () => injectKey(syntheticEnterKey),
+    setStatus: (text) => { status = text; }, render, lastPersonKeyAt: tuiLastHumanKeyAt, turnRunning: () => busy,
+    panelOpen: () => Boolean(shellApproval.active() || harnessAskUser.active()),
+  }), () => null) : null;
   let simWatchTimer: ReturnType<typeof setInterval> | null = null;
   try {
     {
@@ -4466,7 +4492,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       // TURN-CAPSULE-EVENTS R1(C4) — the scheduler's bus adapter (schedule-wakeup.ts:219) gets its production
       // source: late wakes now publish TurnEvents. No switch — always on. CC-2 will wire the first consumer
       // to this same bus handle.
-      const turnEventBus = createTurnEventBus();
+      const turnEventBus = createTurnEventBus({ dedupe: noticeDedupe }); // INBOX-1D — the bus joins the same session judge.
   // INBOX-1E-A — seat mail rides the bus: arrival → publish · the turn that carries the msgIds → take · turn end → ack.
   seatMailBusBridge = createSeatMailBusBridge({ bus: turnEventBus });
       wakeup = createNextTuiWakeup({
@@ -4538,8 +4564,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       }
       // ELN-SEAT-APPROVAL-POLICY: an unattended seat auto-approves its allowlist and asks OP by mail for the rest (keyboard stays up).
       const approvalSeat = (() => { try { return detectSeatTui(process.cwd())?.seat ?? null; } catch { return null; } })();
-      setNextTuiShellApprovalHandler(approvalSeat === null ? reportedApprovalDecision : createSeatApprovalHandler({
-        seat: approvalSeat, local: reportedApprovalDecision, cancelLocal: (callId) => shellApproval.cancel(callId, 'host-cancelled'),
+      // APPROVAL-ONE-CARD-MANY-SURFACES: inside an els pane the keyboard prompt also opens one approval card (desktop · Telegram answer it once).
+      const cardApprovalDecision = paneApprovalCardHandler({ local: reportedApprovalDecision, cancelLocal: (callId) => shellApproval.cancel(callId, 'host-cancelled'), setStatus: (line) => { status = line; render(); }, timeoutMs: options.shellApprovalTimeoutMs, seat: approvalSeat });
+      setNextTuiShellApprovalHandler(approvalSeat === null ? cardApprovalDecision : createSeatApprovalHandler({
+        seat: approvalSeat, local: cardApprovalDecision, cancelLocal: (callId) => shellApproval.cancel(callId, 'host-cancelled'),
         ...seatApprovalLedgerPorts(approvalSeat, { log: (event, data) => { try { debug.log('seat.approval', event, data, { level: 'warn' }); } catch { /* fail-open */ } } }),
         setStatus: (line) => { status = line; render(); },
         log: (event, data) => { try { debug.log('seat.approval', event, data, event.endsWith('-failed') ? { level: 'warn' } : undefined); } catch { /* fail-open */ } },
@@ -6347,6 +6375,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     stopElsFeed();
     if (sidetabChordTimer !== null) clearTimeout(sidetabChordTimer);
     sidetabAttachments?.close();
+    elnInput?.close();
     restoreCliStderrSink?.();
     stopElsBuildReporter();
     restoreCliStderrSink = null;

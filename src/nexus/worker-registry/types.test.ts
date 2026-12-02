@@ -23,7 +23,7 @@ describe('Nexus worker wire compatibility', () => {
     expect(isWorkerState('')).toBe(false);
   });
   test('all contract kinds except auto remain accepted', () => {
-    expect([...WORKER_KINDS]).toEqual(['shell', 'inline-agent', 'pane-agent', 'cli']);
+    expect([...WORKER_KINDS]).toEqual(['shell', 'script', 'inline-agent', 'pane-agent', 'cli', 'browser', 'elan']);
     for (const kind of CONTRACT_KINDS) expect(isWorkerKind(kind)).toBe(kind !== 'auto');
     expect(isWorkerKind('invalid')).toBe(false);
   });

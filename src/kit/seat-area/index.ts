@@ -20,15 +20,25 @@ import { parseChecklistTargetPaths } from '../../release-loop/checklist.js';
 
 export type SeatKind = 'coordinator' | 'hand' | 'judge';
 const KINDS: readonly SeatKind[] = ['coordinator', 'hand', 'judge'];
+export type SeatModelUse = 'implementation' | 'review' | 'judge' | 'chat';
+export const SEAT_MODEL_USES: readonly SeatModelUse[] = ['implementation', 'review', 'judge', 'chat'];
 
 export interface SeatAreas { readonly paths: readonly string[]; readonly cells: readonly string[] }
 /** HAND-TAB-ONE-CONTRACT — `scope` (the board the seat pulls from · its ✋ coordinator) is optional; absent = derived
  *  (kit/seat-area/contract.ts · the federation ladder). */
 export interface SeatRule { readonly kind: SeatKind; readonly pool: boolean; readonly areas?: SeatAreas; readonly scope?: string;
-  /** DSP-DISPATCHER (대표 11-30 10:1x) — the els workspace the seat's own tab sits in when not its own name (TC → OP). */
+  /** DSP-DISPATCHER (CEO 11-30 10:1x) — the els workspace the seat's own tab sits in when not its own name (TC → OP). */
   readonly homeWorkspace?: string;
+  /** MODEL-PICK-USE-FROM-ROLE (Terra #40656 r2 ② FU) — declared model use from the seat-role ledger (no keyword grounding). */
+  readonly use?: SeatModelUse;
   /** WORK-STIMULUS-PULL — optional per-area response thresholds (area → positive number, `*` = default for this seat). */
-  readonly thresholds?: Readonly<Record<string, number>> }
+  readonly thresholds?: Readonly<Record<string, number>>;
+  /** WORKSPACE-BY-NEED (대표 12-02 13:3x) — the work folder this seat needs: `worktree` = a lasting hand folder (<hands>/<SEAT>) ·
+   *  `none` = no folder, its cwd is never moved. Absent = none: an identity alone (ELANOUS_TRACK) never makes a folder. */
+  readonly workspace?: SeatWorkspace }
+/** WORKSPACE-BY-NEED — what a seat declares it needs to work in (job kinds declare `none | scratch` in job-kinds.yaml). */
+export type SeatWorkspace = 'worktree' | 'none';
+export const SEAT_WORKSPACES: readonly SeatWorkspace[] = ['worktree', 'none'];
 /** HAND-NAME-GENERAL — how a hand / judge seat is named: `<prefix>-<nn>` (digits wide) · `<prefix>-<n>`. */
 export interface SeatNaming { readonly hand: { readonly prefix: string; readonly digits: number }; readonly judge: { readonly prefix: string } }
 /** Where hands live: the coordinator whose els workspace every hand tab sits in. */
@@ -57,10 +67,17 @@ const seatField = (v: unknown, key: string): string | undefined => {
   return id;
 };
 
-/** HAND-TAB-ONE-CONTRACT — the optional contract fields of a rule (scope · home_workspace · thresholds). */
-function contractFields(raw: Record<string, unknown>, key: string): Pick<SeatRule, 'scope' | 'homeWorkspace' | 'thresholds'> {
+/** HAND-TAB-ONE-CONTRACT — the optional contract fields of a rule (scope · home_workspace · use · thresholds). */
+function contractFields(raw: Record<string, unknown>, key: string): Pick<SeatRule, 'scope' | 'homeWorkspace' | 'use' | 'thresholds' | 'workspace'> {
   const scope = seatField(raw.scope, `${key}.scope`);
   const homeWorkspace = seatField(raw.home_workspace, `${key}.home_workspace`);
+  let use: SeatModelUse | undefined;
+  if (raw.use !== undefined) {
+    if (typeof raw.use !== 'string' || !SEAT_MODEL_USES.includes(raw.use as SeatModelUse)) {
+      throw new Error(`seat-roles policy: ${key}.use must be one of ${SEAT_MODEL_USES.join(' · ')}`);
+    }
+    use = raw.use as SeatModelUse;
+  }
   let thresholds: Record<string, number> | undefined;
   if (raw.thresholds !== undefined) {
     if (!raw.thresholds || typeof raw.thresholds !== 'object' || Array.isArray(raw.thresholds)) {
@@ -75,7 +92,12 @@ function contractFields(raw: Record<string, unknown>, key: string): Pick<SeatRul
       thresholds[k] = val;
     }
   }
-  return { ...(scope ? { scope } : {}), ...(homeWorkspace ? { homeWorkspace } : {}), ...(thresholds ? { thresholds } : {}) };
+  if (raw.workspace !== undefined && !SEAT_WORKSPACES.includes(raw.workspace as SeatWorkspace)) {
+    throw new Error(`seat-roles policy: ${key}.workspace must be one of ${SEAT_WORKSPACES.join(' · ')}`);
+  }
+  const workspace = raw.workspace as SeatWorkspace | undefined;
+  return { ...(scope ? { scope } : {}), ...(homeWorkspace ? { homeWorkspace } : {}), ...(use ? { use } : {}), ...(thresholds ? { thresholds } : {}),
+    ...(workspace ? { workspace } : {}) };
 }
 
 function parseRule(v: unknown, key: string): SeatRule {
@@ -172,6 +194,32 @@ export function seatRuleOf(seat: string, policy: SeatRolesPolicy): { readonly ke
 
 /** Pool hand = a seat the planner / stewards / work next may hand cells to (judges: the maker ≠ judge rules decide). */
 export const isPoolSeat = (seat: string, policy: SeatRolesPolicy): boolean => seatRuleOf(seat, policy).rule.pool;
+
+/** MODEL-PICK-USE-FROM-ROLE (Terra #40656 r2 ② FU): derive a seat's model use purely from the seat-role ledger fact
+ *  (explicit `use` field on the matched rule, else `judge` when `kind: judge`, else `implementation`). No keyword grounding. */
+export function seatUseOf(seatRaw: string, policy: SeatRolesPolicy): SeatModelUse {
+  const seat = canonicalOr(seatRaw.trim().toUpperCase());
+  const { rule } = seatRuleOf(seat, policy);
+  if (rule.use) return rule.use;
+  return rule.kind === 'judge' ? 'judge' : 'implementation';
+}
+
+/** WORKSPACE-BY-NEED: the work folder a seat declares (`workspace` on its matched rule) — absent = none. Pure (no alias lookup — it runs on every spawn). */
+export function seatWorkspaceOf(seatRaw: string, policy: SeatRolesPolicy): SeatWorkspace {
+  return seatRuleOf(seatRaw.trim().toUpperCase(), policy).rule.workspace ?? 'none';
+}
+
+/** Live read of seatWorkspaceOf — an unreadable seat-roles.yaml = none (no folder is made · no cwd is moved · never a stop). */
+export function liveSeatWorkspace(seat: string): SeatWorkspace {
+  const live = liveSeatRoles();
+  if (live.source !== 'yaml') return 'none';
+  try { return seatWorkspaceOf(seat, live.policy); } catch { return 'none'; }
+}
+
+/** Live seat model use from graphs/policies/seat-roles.yaml (fail-open to implementation when unreadable). */
+export function liveSeatUse(seat: string): SeatModelUse {
+  try { return seatUseOf(seat, liveSeatRoles().policy); } catch { return 'implementation'; }
+}
 
 export interface AreaCell {
   readonly id: string;

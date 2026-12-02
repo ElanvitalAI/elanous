@@ -1,0 +1,106 @@
+# Elan template — HQ mover (LOOP-AGENT-V5-TASK-MODE · ELAN-APPLICATIONS-IN-RELEASE · 12-02 «엘란 응용처까지 이번 버전 안에»).
+# One instance moves the HQ role between hosts once (the 12-03 office-return handback is the first use): every step stands behind
+# an approval card (handler:elan-approval) · each step is its own work unit (workflow input.units) · the last step asks the guardian
+# to sign the receipt bundle. Steps and their checks = pack.yaml recipes (the cloud HQ runbook §5 R0~R10 in step form).
+# Genome = this file · Elan pack = pack.yaml · workflow = workflow.yaml · body = the shared kind elan.life (no template code).
+# Run: eln elan run hq-mover --goal "handback: cloud HQ → office HQ" --done-when probe:step-receipt [--approve <step> …] [--dry-run]
+apiVersion: elanous/loop-agent@3
+mode: task
+manifest:
+  name: hq-mover
+  version: 0.1.0
+  description: "본부 이사 한 번 — 단계마다 승인 카드 · 단계마다 영수 · 마지막에 수호자 서명 · 되돌리기 줄을 영수에 같이"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: hq-mover
+    kpis: [elan_done_ratio, elan_residue, elan_feather_share]
+identity:
+  id: hq-mover
+  address: HQ-MOVER
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: resource-supervision   # the HQ host is a resource — the guardian domain
+goal: "본부 이사 단계마다 승인 ⊕ 영수(확인 줄 · 되돌리기 줄) · 마지막 수호자 서명 · 잔해 0"
+policies:
+  wall_min: 240                # one move's wall budget (the runbook's longest path with waits)
+  ticks_max: 120
+  organs_max: 16               # one organ per step, a retry each for a few
+  climb_after: 2               # a step retries on the same organ once before a heavier one is grown
+  max_failures: 6
+  recall_top_k: 8
+  forget_after_d: 90           # moves are rare — keep the lessons longer
+  max_lessons: 6
+  pack_promote_areas: 2
+  max_active: 1                # one HQ move at a time, everywhere
+  max_warm: 1
+  warm_ttl_min: 60
+  tick_budget_sec: 120
+  heavy_floor_sec: 20
+  tick_every_sec: 20
+  parallel_one: 1              # steps run in order — never two at once
+  feather_words_max: 6
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 1
+  residue_max: 0
+  feather_share_min: 0
+task:
+  done_when: [probe:step-receipt]
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, hand, child-harness, ta], start: hand, climb_after_failures: $policies.climb_after }
+  secret_scope: []
+  memory_scope: { area_key: [repo, host], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L1                      # no self-grown graph change while moving the HQ — proposals only
+  domain_pack: pack.yaml
+  signals: [need.resource, state.health, result.evidence, proposal]
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: full, secrets: false, world: ask, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: hand, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: false, world: ask, signals: [need.resource, result.evidence], parallel: $policies.parallel_one, proposals: true }
+    heavy: { organ_max: ta, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: false, world: ask, signals: [need.resource, state.health, result.evidence, proposal], parallel: $policies.parallel_one, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "비율" }
+done_when:
+  - "단계마다 영수(확인 줄 ⊕ 되돌리기 줄) · 승인 카드 전부 승인 · 수호자 서명 줄"
+never_auto:
+  - "승인 카드 없이 --apply"
+  - "VM 끄기·keep-on 떼기(비용 · 사람 승인)"
+  - "OAuth 주인 이전(사람 승인)"
+  - "force push · pkill"
+soul:
+  purpose: 본부를 한 호스트에서 다른 호스트로 옮긴다 — 한 단계씩, 승인을 받고, 영수를 남기고, 되돌릴 수 있게
+  values:
+    - 승인 없이 쓰지 않는다
+    - 단계마다 확인 줄과 되돌리기 줄
+    - 실패하면 멈추고 주인 없는 상태를 만들지 않는다
+  do_not:
+    - apply-without-approval
+    - force-push
+  voice: 짧다. 단계 이름 · 확인 결과 · 되돌리기 줄로 말한다
+  serves:
+    - "hq-move duty — 본부가 꺼져도 연방이 계속 돈다"
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, shadow, off]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-MODEL-ENFORCE": {
+      "expect": "green",
+      "greenSince": "2026-12-02 HAND-MODEL-ENFORCE",
+      "reason": "Guardian 5-min hand-model-enforce sweep detects out-of-policy running hand tabs, rewrites seat-model directives + receipt ledger for next-turn-boundary switch within 5m, raises OP cards for long-turn/claude tabs, exempts OP, and converges out_of_policy_model_tabs to 0 across seeds 1-5 on both engines"
+    }
+  }
+}

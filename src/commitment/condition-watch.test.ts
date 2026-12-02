@@ -124,7 +124,7 @@ describe('ledger watch', () => {
     mkdirSync(join(w.greenDir, '40062-bbbbbbbbbbbb-minim5'));
     mkdirSync(join(w.greenDir, '40063-aaaaaaaaaaaa-minim5'));
     expect((await evaluateWaker('OP', armed.waker.id, w.deps)).outcome).toBe('pending');
-    mkdirSync(join(w.greenDir, '40062-aaaaaaaaaaaa-node-b'));
+    mkdirSync(join(w.greenDir, '40062-aaaaaaaaaaaa-msb1'));
     expect((await evaluateWaker('OP', armed.waker.id, w.deps)).outcome).toBe('fired');
   });
 

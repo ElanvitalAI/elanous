@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MSG-POST-AT-ONE-SHOT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MSG-POST-AT-ONE-SHOT (this PR)",
+      "reason": "Durable SQLite one-shot --at mail delivers exactly once at target time across restarts and ratchet rejects new one-shot launchd StartCalendarInterval plists and at-HHMM scripts across 5 seeds on legacy+graph engines"
+    }
+  }
+}

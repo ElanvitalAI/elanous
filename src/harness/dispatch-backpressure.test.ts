@@ -157,7 +157,7 @@ describe('dispatch backpressure decision', () => {
 
 describe('read-only backpressure signals', () => {
   test('pod pool shell arguments reject quote characters before remote execution', () => {
-    expect(() => parsePodPool("pool'bad@node-b:2")).toThrow();
+    expect(() => parsePodPool("pool'bad@msb1:2")).toThrow();
     expect(quoteRemoteKubectlArg("pool'bad")).toBe("'pool'\"'\"'bad'");
   });
   test('queue states, builds, current link version and no remote host', () => {
@@ -206,8 +206,8 @@ describe('read-only backpressure signals', () => {
   });
   test('remote Pod-pool kubectl uses each sshHost and keeps healthy measurements when siblings fail', () => {
     const good = createFakeKubectl({ context: 'pool-gcp1', node: 'node-gcp1' });
-    const dnsFail = createFakeKubectl({ context: 'pool-node-b', node: 'node-node-b',
-      failGetPods: 'Unable to connect: dial tcp: lookup api.node-b: no such host' });
+    const dnsFail = createFakeKubectl({ context: 'pool-msb1', node: 'node-msb1',
+      failGetPods: 'Unable to connect: dial tcp: lookup api.msb1: no such host' });
     const sshDevice = createFakeSsh({ hosts: {
       gcp1: { activeSessions: 0, maxStartups: 4 }, ["host-a"]: { activeSessions: 0, maxStartups: 4 },
     } });
@@ -222,7 +222,7 @@ describe('read-only backpressure signals', () => {
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
     const priorPool = process.env.ELANOUS_POD_POOL;
-    process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:2,pool-gcp1@gcp1:3';
+    process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:2,pool-gcp1@gcp1:3';
     let signals: BackpressureSignals;
     try { signals = readBackpressureSignals(observed({ podRecommended: undefined, parentHost: () => null, ssh })); }
     finally {
@@ -231,7 +231,7 @@ describe('read-only backpressure signals', () => {
     }
     expect(signals.podRecommended).toBeGreaterThan(0);
     expect(signals.remoteReasons).toEqual(expect.arrayContaining([
-      'pod-pool:node-b:pod-list-unavailable', 'pod-pool:node-b:dns-unavailable',
+      'pod-pool:msb1:pod-list-unavailable', 'pod-pool:msb1:dns-unavailable',
     ]));
     expect(signals.unmeasured).toContain('podRecommended.remote');
     expect(sshDevice.calls.map(call => call.host)).toContain('gcp1');
@@ -254,9 +254,9 @@ describe('read-only backpressure signals', () => {
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
     const signals = readBackpressureSignals(observed({ podRecommended: undefined,
-      podPool: () => 'pool-node-b@node-b:2,pool-gcp1@gcp1:3', ssh }));
+      podPool: () => 'pool-msb1@msb1:2,pool-gcp1@gcp1:3', ssh }));
     expect(signals.podRecommended).toBeGreaterThan(0);
-    expect(signals.remoteReasons).toContain('pod-pool:node-b:measurement-unavailable');
+    expect(signals.remoteReasons).toContain('pod-pool:msb1:measurement-unavailable');
     expect(signals.unmeasured).toContain('podRecommended.remote');
     expect(sshDevice.calls.some(call => call.host === 'host-a')).toBe(true);
     expect(sshDevice.calls.some(call => call.host === 'gcp1')).toBe(true);
@@ -264,7 +264,7 @@ describe('read-only backpressure signals', () => {
 
   test('remote logs and ps ride one ssh with timeout; errors and saturated logs remain unknown', () => {
     const calls: unknown[] = [];
-    const remote = observed({ parentHost: () => ({ host: 'node-b' }), ssh: (host, script, timeout) => {
+    const remote = observed({ parentHost: () => ({ host: 'msb1' }), ssh: (host, script, timeout) => {
       calls.push({ host, script, timeout });
       return { status: 0, stderr: '', stdout: `${JSON.stringify({ _meta: 'opened-stores' })}\n${JSON.stringify({ category: 'pod-lease', event: 'admit-by-usage', ...admission(33, 'run-r', 0) })}\n${JSON.stringify({ category: 'pod-lease', event: 'admit-by-usage', ...admission(1, 'run-r', 0) })}\n__ELANOUS_BACKPRESSURE_PS__\ndocker buildx build .\n` };
     } });
@@ -273,34 +273,34 @@ describe('read-only backpressure signals', () => {
     expect(signals.admitStarvedOver30m).toBe(1);
     expect(signals.dockerBuilds.remote).toBe(1);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ host: 'node-b', timeout: 15_000 });
+    expect(calls[0]).toMatchObject({ host: 'msb1', timeout: 15_000 });
     expect(JSON.stringify(calls[0])).toContain('logs --event admit-by-usage --since 35m --json --limit 1000');
     expect(JSON.stringify(calls[0])).toContain('ps -Ao command');
     for (const output of [null, `${JSON.stringify({ _meta: { type: 'log-query-limit', limitReached: true } })}\n__ELANOUS_BACKPRESSURE_PS__\nPID COMMAND\n`]) {
-      const failed = readBackpressureSignals(observed({ parentHost: () => ({ host: 'node-b' }), ssh: () =>
+      const failed = readBackpressureSignals(observed({ parentHost: () => ({ host: 'msb1' }), ssh: () =>
         output === null ? { status: null, stdout: '', stderr: 'timeout' } : { status: 0, stdout: output, stderr: '' } }));
       expect(failed.unmeasured).toContain('admitWaiting.remote');
       expect(failed.remoteReasons).toContain(output === null
-        ? 'remote-parent:node-b:observation-unavailable' : 'remote-parent:node-b:admission-unavailable');
+        ? 'remote-parent:msb1:observation-unavailable' : 'remote-parent:msb1:admission-unavailable');
       expect(failed.dockerBuilds.remote).toBe(output === null ? 'unknown' : 0);
     }
   });
   test('multiple remote hosts aggregate measured signals and retain unknown partials', () => {
     const calls: string[] = [];
-    const read = (failed: boolean) => readBackpressureSignals(observed({ parentHost: () => [{ host: 'node-b' }, { host: 'node-c' }], ssh: (host) => {
+    const read = (failed: boolean) => readBackpressureSignals(observed({ parentHost: () => [{ host: 'msb1' }, { host: 'minih' }], ssh: (host) => {
       calls.push(host);
-      if (failed && host === 'node-c') return { status: 255, stdout: '', stderr: 'timeout' };
+      if (failed && host === 'minih') return { status: 255, stdout: '', stderr: 'timeout' };
       return { status: 0, stderr: '', stdout: `${JSON.stringify({ category: 'pod-lease', event: 'admit-by-usage', ...admission(1, `run-${host}`, 0) })}\n__ELANOUS_BACKPRESSURE_PS__\ndocker build .\n` };
     } }));
     const all = read(false);
-    expect(calls).toEqual(['node-b', 'node-c']);
+    expect(calls).toEqual(['msb1', 'minih']);
     expect([all.admitWaiting, all.dockerBuilds.remote]).toEqual([2, 2]);
     const partial = read(true);
     expect(partial.admitWaiting).toBe(1);
     expect(partial.unmeasured).toContain('admitWaiting.remote');
     expect(partial.dockerBuilds.remote).toBe(1);
     expect(partial.unmeasured).toContain('dockerBuilds.remote');
-    expect(partial.remoteReasons).toContain('remote-parent:node-c:observation-unavailable');
+    expect(partial.remoteReasons).toContain('remote-parent:minih:observation-unavailable');
   });
   test('remote output in the real `elanous logs --json` line format parses', () => {
     const real = (minutesAgo: number, runId: string, recommended: number, id: number) => renderLogJsonLine({
@@ -309,19 +309,19 @@ describe('read-only backpressure signals', () => {
       data: JSON.stringify({ samples: 3, recommended, limitedBy: 'memory', runId }),
     }, 'default', false, '/home/u/.elanous/logs.db');
     const lines = [real(32, 'run-q', 0, 1), real(2, 'run-q', 0, 2)];
-    const ok = readBackpressureSignals(observed({ parentHost: () => ({ host: 'node-b' }), ssh: () => ({ status: 0, stderr: '',
+    const ok = readBackpressureSignals(observed({ parentHost: () => ({ host: 'msb1' }), ssh: () => ({ status: 0, stderr: '',
       stdout: `${lines.join('\n')}\n__ELANOUS_BACKPRESSURE_PS__\nPID COMMAND\n` }) }));
     expect(ok.admitWaiting).toBe(1);
     expect(ok.admitStarvedOver30m).toBe(1);
     expect(ok.dockerBuilds.remote).toBe(0);
     const meta = limitReachedJsonMeta(1000, 1000, 1000, 1);
     expect(meta).not.toBeNull();
-    const capped = readBackpressureSignals(observed({ parentHost: () => ({ host: 'node-b' }), ssh: () => ({ status: 0, stderr: '',
+    const capped = readBackpressureSignals(observed({ parentHost: () => ({ host: 'msb1' }), ssh: () => ({ status: 0, stderr: '',
       stdout: `${lines.join('\n')}\n${JSON.stringify(meta)}\n__ELANOUS_BACKPRESSURE_PS__\nPID COMMAND\n` }) }));
     expect(capped.unmeasured).toContain('admitWaiting.remote');
   });
   test('ssh failure keeps a measured local starvation/wait as a lower bound and still names the unknown half', () => {
-    const signals = readBackpressureSignals(observed({ parentHost: () => ({ host: 'node-b' }),
+    const signals = readBackpressureSignals(observed({ parentHost: () => ({ host: 'msb1' }),
       ssh: () => ({ status: null, stdout: '', stderr: 'timeout' }),
       logs: () => [admission(33, 'run-l', 0), admission(1, 'run-l', 0)] }));
     expect(signals.admitWaiting).toBe(1);
@@ -336,7 +336,7 @@ describe('read-only backpressure signals', () => {
     expect(decideBackpressure({ ...roomy(), admitWaiting: 1, podRecommended: 10, unmeasured: ['admitWaiting.remote'] }).launchBudget).toBe(6);
   });
   test('a measured 0 half is kept with the missing half named; a failed host read is unknown, not exit 1', () => {
-    const zeroLocal = readBackpressureSignals(observed({ parentHost: () => ({ host: 'node-b' }),
+    const zeroLocal = readBackpressureSignals(observed({ parentHost: () => ({ host: 'msb1' }),
       ssh: () => ({ status: null, stdout: '', stderr: 'timeout' }) }));
     expect(zeroLocal.admitWaiting).toBe(0);
     expect(zeroLocal.unmeasured).toEqual(['admitWaiting.remote', 'admitStarvedOver30m.remote']);
@@ -375,7 +375,7 @@ describe('harness queue backpressure CLI', () => {
     }
   }
   test('json with timeout and capped local logs emits one verdict, budget 1 and exit 0', async () => {
-    const outcome = await invoke(['--json'], observed({ parentHost: () => ({ host: 'node-b' }),
+    const outcome = await invoke(['--json'], observed({ parentHost: () => ({ host: 'msb1' }),
       ssh: () => ({ status: null, stdout: '', stderr: 'timeout' }),
       logs: () => Array.from({ length: 1000 }, () => admission(1, 'run-x', 0)),
       ps: () => 'docker ps\n', queue: () => [], podRecommended: () => 10 }));

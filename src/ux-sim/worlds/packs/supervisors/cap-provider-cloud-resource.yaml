@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-CAP-PROVIDER-CLOUD-RESOURCE, module: src/ux-sim/sim-world/supervisors/cap-provider-cloud-resource.ts }

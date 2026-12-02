@@ -72,6 +72,11 @@ export interface UpdatePane {
   readonly pid?: number;
   readonly kind?: string;
   readonly build?: { readonly sha?: string | null; readonly desired?: string | null; readonly age?: string };
+  readonly command?: readonly string[] | null;
+  readonly pane?: string;
+  readonly tab?: string;
+  readonly workspace?: string;
+  readonly title?: string;
 }
 
 export interface UpdateSeatRow {
@@ -147,6 +152,8 @@ export interface UpdateAllDeps {
   readonly processTree?: () => ReadonlyMap<number, number> | undefined;
   /** Must call the existing seat-control migrate door, not write to a pane. */
   readonly migrate: (seat: string, expected: SeatControlExpected) => Promise<{ status: string; reason?: string }>;
+  /** RAIL-UPDATE-RC-SEMANTICS: restart an outdated `loop view <agent>` tab onto the newly installed build. */
+  readonly restartLoopView?: (input: { readonly pane: UpdatePane; readonly agent: string; readonly desired: string }) => Promise<{ ok: boolean; detail?: string }>;
   /** SEAT-IDENTITY-WITHOUT-SEAT-STATE: register the seat on a live TUI row that booted without one (compare-and-set ·
    *  true = written). Absent = such a row is reported, never migrated. */
   readonly stampSeat?: (rowId: string, seat: string) => boolean;
@@ -258,6 +265,46 @@ export function updatePreview(listing: { panes: readonly UpdatePane[]; hosts: re
 
 export function updateInstallProgress(status: string, requested: number | undefined): string {
   return `Install: ${status} · Migration requested for ${requested ?? 'an unknown number of'} seats · Progress every 30s`;
+}
+
+/** Pure mirror of loopViewPaneAgent (src/federation/up-plan.ts — no src/loop-agent import): extracts `<agent>` from `… loop view <agent>`. */
+export function loopViewAgentOf(command: readonly string[] | null | undefined): string | undefined {
+  if (!command) return undefined;
+  for (let k = 0; k + 2 < command.length; k++) {
+    if (command[k] === 'loop' && command[k + 1] === 'view' && command[k + 2] && !command[k + 2]!.startsWith('-')) {
+      return command[k + 2];
+    }
+  }
+  return undefined;
+}
+
+function skipReasonLabel(row: UpdateResultRow): string {
+  if (row.detail.startsWith('unidentified tab')) return 'unidentified';
+  if (row.detail === 'exited') return 'exited';
+  if (row.runtime === 'loop' || row.cause === 'loop-view') return 'loop-view';
+  if (row.detail.includes('non-eln') || row.detail.includes('not an eln TUI') || row.detail.includes('uses new install on next command')) return 'non-eln';
+  if (row.detail === 'not a seat tab') return 'non-seat';
+  return safe(row.cause ?? row.detail).slice(0, 24) || 'other';
+}
+
+/** RAIL-UPDATE-RC-SEMANTICS: compact one-line rail receipt summary «updated N · carried M · skipped K(이유)». */
+export function railUpdateSummaryLine(rows: readonly UpdateResultRow[], carried = 0): string {
+  const tabs = rows.filter(row => !row.tab.endsWith(':*'));
+  const updated = tabs.filter(row => row.result === 'updated').length;
+  const waitingRows = tabs.filter(row => row.result === 'waiting').length;
+  const carriedCount = Math.max(carried, waitingRows);
+  const skippedRows = tabs.filter(row => row.result === 'skipped');
+  const failed = rows.filter(row => row.result === 'failed').length;
+  const skipByReason = new Map<string, number>();
+  for (const row of skippedRows) {
+    const label = skipReasonLabel(row);
+    skipByReason.set(label, (skipByReason.get(label) ?? 0) + 1);
+  }
+  const reasonsTxt = [...skipByReason.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([label, count]) => `${label} ${count}`)
+    .join(', ');
+  return `updated ${updated} · carried ${carriedCount} · skipped ${skippedRows.length}${reasonsTxt ? `(${reasonsTxt})` : ''}${failed ? ` · failed ${failed}` : ''}`;
 }
 
 export function updateSummary(rows: readonly UpdateResultRow[]): string {
@@ -736,6 +783,58 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     const index = rows.length;
     if (pane.reach !== 'local') return;
     if (pane.state === 'exited') { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'exited' }); return; }
+    // RAIL-UPDATE-RC-SEMANTICS: identify `loop view <agent>` tabs (e.g. SUP loop views) before seatless/unidentified
+    // checks and restart them onto the newly installed build so old loop views do not linger or trigger false failures.
+    const loopAgent = loopViewAgentOf(pane.command) ?? (pane.kind === 'loop' ? (pane.seat || pane.title || undefined) : undefined);
+    if (loopAgent) {
+      const viewIsCurrent = pane.build?.age === 'current' || pane.build?.sha?.toLowerCase() === pinnedSha;
+      if (viewIsCurrent) {
+        rows.push({
+          tab: pane.address,
+          seat: loopAgent,
+          runtime: 'loop',
+          result: 'updated',
+          detail: `${pinnedSha.slice(0, 12)} · loop view already current`,
+          executedSha: pinnedSha,
+          replaceMode: 'already-current',
+        });
+        return;
+      }
+      if (!deps.restartLoopView) {
+        rows.push({
+          tab: pane.address,
+          seat: loopAgent,
+          runtime: 'loop',
+          result: 'skipped',
+          detail: `loop view (${safe(loopAgent)}) — restart port unavailable`,
+          cause: 'loop-view',
+        });
+        return;
+      }
+      let restarted: { ok: boolean; detail?: string };
+      try { restarted = await deps.restartLoopView({ pane, agent: loopAgent, desired: pinnedSha }); }
+      catch (error) { restarted = { ok: false, detail: error instanceof Error ? error.message : String(error) }; }
+      if (restarted.ok) {
+        rows.push({
+          tab: pane.address,
+          seat: loopAgent,
+          runtime: 'loop',
+          result: 'updated',
+          detail: `${pinnedSha.slice(0, 12)} · loop view restarted${restarted.detail ? ` (${safe(restarted.detail)})` : ''}`,
+          executedSha: pinnedSha,
+        });
+      } else {
+        rows.push({
+          tab: pane.address,
+          seat: loopAgent,
+          runtime: 'loop',
+          result: 'failed',
+          detail: `loop view restart failed: ${safe(restarted.detail ?? 'unknown')}`,
+          cause: 'loop-view-restart-failed',
+        });
+      }
+      return;
+    }
     if (nonElnRuntimes.includes(pane.kind ?? '')) {
       rows.push({ tab: pane.address, seat, runtime: pane.kind, result: 'skipped', detail: `${pane.kind} tab, uses new install on next command` });
       return;

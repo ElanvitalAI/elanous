@@ -48,22 +48,22 @@ function world(options: { secret?: string | null; mode?: number } = {}) {
   return { store, api, register, put, secretPath, advance: (ms: number) => { clock += ms; } };
 }
 
-test('right code plus owner account claims ElanvitalAI; the audit row says claimed and holds no code', async () => {
+test('right code plus owner account claims joosung80; the audit row says claimed and holds no code', async () => {
   const w = world();
   const owner = w.register('owner', 'Owner@example.test');
-  const response = await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE });
+  const response = await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: TEST_CODE });
   expect(response.status).toBe(200);
   const text = await response.text();
   expect(text).not.toContain(TEST_CODE);
-  expect(JSON.parse(text).handle).toBe('ElanvitalAI');
-  expect(w.store.memberForHandle('ElanvitalAI')).toBe(owner.id);
+  expect(JSON.parse(text).handle).toBe('joosung80');
+  expect(w.store.memberForHandle('joosung80')).toBe(owner.id);
   const audit = w.store.ownerUnlockAttempts(owner.id);
-  expect(audit.map(row => [row.handle, row.outcome])).toEqual([['ElanvitalAI', 'claimed']]);
+  expect(audit.map(row => [row.handle, row.outcome])).toEqual([['joosung80', 'claimed']]);
   expect(JSON.stringify(audit)).not.toContain(TEST_CODE);
 });
 
 test('each unlockable name works for the owner with the right code', async () => {
-  for (const name of ['elanvital', 'monad', 'elanous', 'user']) {
+  for (const name of ['elanvital', 'monad', 'elanous', 'joosung']) {
     const w = world();
     const owner = w.register('owner', 'owner@example.test');
     expect((await w.put(owner.session.token, { handle: name, ownerUnlockCode: TEST_CODE })).status).toBe(200);
@@ -74,19 +74,19 @@ test('each unlockable name works for the owner with the right code', async () =>
 test('wrong code is refused 403 and audited bad-code', async () => {
   const w = world();
   const owner = w.register('owner', 'owner@example.test');
-  const response = await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: 'wrong-value-wrong-value' });
+  const response = await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: 'wrong-value-wrong-value' });
   expect(response.status).toBe(403);
   expect((await response.json()).error).toBe('member-id-reserved');
-  expect(w.store.memberForHandle('ElanvitalAI')).toBe(null);
+  expect(w.store.memberForHandle('joosung80')).toBe(null);
   expect(w.store.ownerUnlockAttempts(owner.id).map(row => row.outcome)).toEqual(['bad-code']);
 });
 
 test('right code plus a non-owner account is refused 403 and audited not-owner', async () => {
   const w = world();
   const other = w.register('other', 'other@example.test');
-  const response = await w.put(other.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE });
+  const response = await w.put(other.session.token, { handle: 'joosung80', ownerUnlockCode: TEST_CODE });
   expect(response.status).toBe(403);
-  expect(w.store.memberForHandle('ElanvitalAI')).toBe(null);
+  expect(w.store.memberForHandle('joosung80')).toBe(null);
   expect(w.store.ownerUnlockAttempts(other.id).map(row => row.outcome)).toEqual(['not-owner']);
 });
 
@@ -104,25 +104,25 @@ test('admin stays unclaimable with the right code and the owner account', async 
 test('the store re-checks the owner pin: an unlocked claim by a non-owner is still reserved', () => {
   const w = world();
   const other = w.register('other', 'other@example.test');
-  expect(() => w.store.claimHandle(other.id, 'ElanvitalAI', undefined, { ownerUnlocked: true })).toThrow('reserved member ID');
+  expect(() => w.store.claimHandle(other.id, 'joosung80', undefined, { ownerUnlocked: true })).toThrow('reserved member ID');
 });
 
 test('rate limit: 5 attempts per member per hour, then 429 without a secret compare; the window reopens after an hour', async () => {
   const w = world();
   const owner = w.register('owner', 'owner@example.test');
   for (let attempt = 0; attempt < 5; attempt++) {
-    expect((await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: 'wrong-value-' + attempt })).status).toBe(403);
+    expect((await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: 'wrong-value-' + attempt })).status).toBe(403);
   }
-  const limited = await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE });
+  const limited = await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: TEST_CODE });
   expect(limited.status).toBe(429);
-  expect(w.store.memberForHandle('ElanvitalAI')).toBe(null);
+  expect(w.store.memberForHandle('joosung80')).toBe(null);
   expect(w.store.ownerUnlockAttempts(owner.id).map(row => row.outcome))
     .toEqual(['bad-code', 'bad-code', 'bad-code', 'bad-code', 'bad-code', 'rate-limited']);
   // Another member has a separate budget.
   const other = w.register('other', 'other@example.test');
   expect((await w.put(other.session.token, { handle: 'monad', ownerUnlockCode: TEST_CODE })).status).toBe(403);
   w.advance(61 * 60_000);
-  expect((await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE })).status).toBe(200);
+  expect((await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: TEST_CODE })).status).toBe(200);
 });
 
 test('the rate limit survives a restart: it lives in the members DB', async () => {
@@ -151,8 +151,8 @@ test('fail-closed: a missing, group-readable or short secret file refuses the un
     const w = world(options);
     const owner = w.register('owner', 'owner@example.test');
     const code = options.secret ?? TEST_CODE;
-    expect((await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: code })).status).toBe(403);
-    expect(w.store.memberForHandle('ElanvitalAI')).toBe(null);
+    expect((await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: code })).status).toBe(403);
+    expect(w.store.memberForHandle('joosung80')).toBe(null);
     expect(w.store.ownerUnlockAttempts(owner.id).map(row => row.outcome)).toEqual(['unavailable']);
   }
   // Env unset entirely.
@@ -168,7 +168,7 @@ test('fail-closed: a missing, group-readable or short secret file refuses the un
   const owner = store.register({ sub: 'o', email: 'owner@example.test', emailVerified: true, name: 'o' }, { consents: { privacy: 'v1', terms: 'v1' } });
   const response = await api.handle(new Request('https://api.example.test/v1/members/handle', {
     method: 'PUT', headers: { cookie: '__Host-elanous_member_session=' + owner.session.token },
-    body: JSON.stringify({ handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE }),
+    body: JSON.stringify({ handle: 'joosung80', ownerUnlockCode: TEST_CODE }),
   }));
   expect(response?.status).toBe(403);
 });
@@ -179,7 +179,7 @@ test('a FIFO at the secret path is refused at once (no blocking open) and audite
   execFileSync('mkfifo', ['-m', '600', fifo]);
   const owner = w.register('owner', 'owner@example.test');
   // A blocking open would hang here until bun's per-test timeout fails the test.
-  expect((await w.put(owner.session.token, { handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE })).status).toBe(403);
+  expect((await w.put(owner.session.token, { handle: 'joosung80', ownerUnlockCode: TEST_CODE })).status).toBe(403);
   expect(w.store.ownerUnlockAttempts(owner.id).map(row => row.outcome)).toEqual(['unavailable']);
 });
 
@@ -200,10 +200,10 @@ test('plain claims without a code are unchanged and write no audit row', async (
   const w = world();
   const owner = w.register('owner', 'owner@example.test');
   const other = w.register('other', 'other@example.test');
-  expect((await w.put(other.session.token, { handle: 'ElanvitalAI' })).status).toBe(403);
+  expect((await w.put(other.session.token, { handle: 'joosung80' })).status).toBe(403);
   expect((await w.put(other.session.token, { handle: 'plainname' })).status).toBe(200);
-  expect((await w.put(owner.session.token, { handle: 'user' })).status).toBe(200);
-  expect(w.store.memberForHandle('user')).toBe(owner.id);
+  expect((await w.put(owner.session.token, { handle: 'joosung' })).status).toBe(200);
+  expect(w.store.memberForHandle('joosung')).toBe(owner.id);
   expect(w.store.ownerUnlockAttempts(owner.id)).toEqual([]);
   expect(w.store.ownerUnlockAttempts(other.id)).toEqual([]);
 });
@@ -212,9 +212,9 @@ test('request shape: unknown fields, an empty or non-string code are invalid (40
   const w = world();
   const owner = w.register('owner', 'owner@example.test');
   for (const body of [
-    { handle: 'ElanvitalAI', ownerUnlockCode: '' },
-    { handle: 'ElanvitalAI', ownerUnlockCode: 7 },
-    { handle: 'ElanvitalAI', extra: 'x' },
+    { handle: 'joosung80', ownerUnlockCode: '' },
+    { handle: 'joosung80', ownerUnlockCode: 7 },
+    { handle: 'joosung80', extra: 'x' },
     { ownerUnlockCode: TEST_CODE },
   ]) expect((await w.put(owner.session.token, body)).status).toBe(400);
   expect(w.store.ownerUnlockAttempts(owner.id)).toEqual([]);
@@ -225,7 +225,7 @@ test('an app-session bearer cannot use an unlock code', async () => {
   const owner = w.register('owner', 'owner@example.test');
   const response = await w.api.handle(new Request('https://api.example.test/v1/members/handle', {
     method: 'PUT', headers: { authorization: 'Bearer aps_forged' },
-    body: JSON.stringify({ handle: 'ElanvitalAI', ownerUnlockCode: TEST_CODE }),
+    body: JSON.stringify({ handle: 'joosung80', ownerUnlockCode: TEST_CODE }),
   }));
   expect(response?.status).toBe(401);
   expect(w.store.ownerUnlockAttempts(owner.id)).toEqual([]);

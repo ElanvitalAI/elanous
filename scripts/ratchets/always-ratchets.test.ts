@@ -50,6 +50,7 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
     const patterns = loadAlwaysRatchetPatterns(REPO);
     expect(patterns).toEqual([
       'test/rules-contract.test.ts',
+      'scripts/ci-isolation-hardcode-gate.test.ts',
       'src/self-implement/l8-merge-queue.test.ts',
       'scripts/ratchets/*.test.ts',
       'src/instance/*ratchet*.test.ts',
@@ -60,6 +61,7 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
 
     const tsResolved = resolveAlwaysRatchetTests(REPO);
     expect(tsResolved).toContain('test/rules-contract.test.ts');
+    expect(tsResolved).toContain('scripts/ci-isolation-hardcode-gate.test.ts');
     expect(tsResolved).toContain('scripts/ratchets/policy-constants.test.ts');
     expect(tsResolved).toContain('scripts/ratchets/resource-facts-literals.test.ts');
     expect(tsResolved).toContain('scripts/ratchets/gh-door-spawn.test.ts');

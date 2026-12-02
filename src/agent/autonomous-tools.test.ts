@@ -48,13 +48,13 @@ describe('autonomous-tools — Phase 1 골든룰(이름배열 diff=0)', () => {
     }
   });
 
-  test('delegateBackendToSlashKey — claude/codex/gemini 매핑 + 그 외 null', () => {
+  test('delegateBackendToSlashKey — claude/codex 매핑 + 그 외 null(gemini 은퇴)', () => {
     expect(delegateBackendToSlashKey('claude')).toBe('claude');
     expect(delegateBackendToSlashKey('claude-opus')).toBe('claude');
     expect(delegateBackendToSlashKey('codex')).toBe('codex');
     expect(delegateBackendToSlashKey('cx')).toBe('codex');
-    expect(delegateBackendToSlashKey('gemini')).toBe('gemini');
-    expect(delegateBackendToSlashKey('gem')).toBe('gemini');
+    expect(delegateBackendToSlashKey('gemini')).toBeNull();
+    expect(delegateBackendToSlashKey('gem')).toBeNull();
     expect(delegateBackendToSlashKey('grok')).toBeNull();
   });
 

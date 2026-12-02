@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { readSeatRegistryV2, seatRegistryPath } from '../loops/seat-registry.js';
-import { dynamicHandSeatIds, readWorkspaceFile } from '../els/workspace-config.js';
+import { dynamicHandSeatIds, isDynamicHandSeat, readWorkspaceFile } from '../els/workspace-config.js';
 import { liveSystemSenders } from '../kit/mail-route/system-senders.js';
 import { readTrustDefaults } from './trust-defaults.js';
 
@@ -63,9 +63,14 @@ export function decideSeatMailTrust(input: SeatMailTrustInput, declaredSeats: Re
 }
 
 /** Decide and log `seat-mail.frame {trusted, from, reason}`. */
-export function seatMailTrustFor(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string> = declaredFederationSeats(),
+export function seatMailTrustFor(input: SeatMailTrustInput, declaredSeats?: ReadonlySet<string>,
   systemSenders: ReadonlySet<string> = liveSystemSenders(), relaySeats: ReadonlySet<string> = readTrustDefaults().federationRelays): SeatMailTrust {
-  const trust = decideSeatMailTrust(input, declaredSeats, systemSenders, relaySeats);
+  const baseSeats = declaredSeats ?? declaredFederationSeats();
+  const seatId = (input.from ?? '').trim().toUpperCase();
+  const effectiveSeats = declaredSeats === undefined && SEAT.test(seatId) && isDeclaredDynamicHandSeat(seatId)
+    ? new Set([...baseSeats, seatId])
+    : baseSeats;
+  const trust = decideSeatMailTrust(input, effectiveSeats, systemSenders, relaySeats);
   try { debug.log('seat-mail', 'seat-mail.frame', { trusted: trust.trusted, from: input.from, reason: trust.reason }); } catch { /* fail-open */ }
   return trust;
 }
@@ -124,4 +129,31 @@ export function declaredFederationSeats(deps: { stateRoot?: string; cwd?: string
   } catch { /* fail closed */ }
   cache = { key, at: now, seats };
   return seats;
+}
+
+/**
+ * FED-DYNAMIC-HANDS-SEAT-LOOKUP: does `seat` match `federation.yaml` `dynamic.hands.match` globs (even before the next
+ * `federation export` writes it into `dynamic.hands.snapshot.hands`)? Same test-universe home rule as `declaredFederationSeats`.
+ */
+export function isDeclaredDynamicHandSeat(seat: string, deps: { cwd?: string; home?: string } = {}): boolean {
+  const id = seat.trim().toUpperCase();
+  if (!SEAT.test(id)) return false;
+  const root = effectiveInstanceRoot();
+  const prod = root === prodInstanceRoot();
+  const cwd = deps.cwd ?? process.cwd();
+  const home = deps.home ?? (prod ? homedir() : root);
+  try {
+    const decl = readWorkspaceFile(cwd, home);
+    return Boolean(decl.path && decl.config && isDynamicHandSeat(decl.config, id));
+  } catch { return false; }
+}
+
+/**
+ * FED-DYNAMIC-HANDS-SEAT-LOOKUP: complete federation seat lookup across seat-registry ∪ federation.yaml `seats:` ∪
+ * `dynamic.hands.snapshot.hands` ∪ `dynamic.hands.match` globs.
+ */
+export function isDeclaredFederationSeat(seat: string, deps: { stateRoot?: string; cwd?: string; home?: string; now?: number } = {}): boolean {
+  const id = seat.trim().toUpperCase();
+  if (!SEAT.test(id)) return false;
+  return declaredFederationSeats(deps).has(id) || isDeclaredDynamicHandSeat(id, deps);
 }

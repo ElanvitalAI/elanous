@@ -20,6 +20,12 @@ import { resolveGraphCliVerifiedOwner } from './graph-cli-owner.js';
 import { ApprovalPresentationUnavailableError, withCliAppBuildApprovalProvider } from './app-build/cli-publish-approval-provider.js';
 import { genericResumeApprovalRefusal, savedAppBuildApprovalResumeInput, savedAppBuildApprovalStartInput } from './app-build/cli-publish-approval-resume.js';
 import { graphTick, type GraphTickOptions, type GraphTickResult } from './graph-tick.js';
+import {
+  getActiveGraphVersion,
+  publishGraphVersion,
+  readGraphPublishLedger,
+  rollbackGraphVersion,
+} from './graph-publish.js';
 
 /** One scheduled occurrence starts one graph. The key is the scheduler node plus the occurrence boundary. */
 export function scheduledGraphTickOptions(fire: { nodeId: string; scheduledAt: number }, deps: GraphTickOptions['deps']): GraphTickOptions {
@@ -67,6 +73,55 @@ export function registerGraphCommands(program: Command, runsDeps: {
         console.error(`graph policy-check: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;
       }
+    });
+  graph.command('publish <file>')
+    .description('Publish a validated graph version to the immutable snapshot store and update the active pointer')
+    .option('--version <ver>', 'Override the graph version string recorded in the publish ledger')
+    .option('--reason <text>', 'Reason recorded in the publish ledger')
+    .option('--actor <id>', 'Actor identity recorded in the publish ledger')
+    .option('--json', 'Print the publish receipt as JSON')
+    .action(async (file: string, opts: { version?: string; reason?: string; actor?: string; json?: boolean }) => {
+      const result = publishGraphVersion({
+        graphFile: file,
+        version: opts.version,
+        reason: opts.reason,
+        actor: opts.actor,
+        root: runsDeps.root,
+      });
+      if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+      else if (result.ok) console.log(`graph publish: ${result.active.graphId}@${result.active.activeVersion} (${result.active.sha256.slice(0, 12)})`);
+      else console.error(`graph publish: ${result.error} — ${result.detail}`);
+      if (!result.ok) process.exitCode = 1;
+    });
+  graph.command('rollback <graph_id>')
+    .description('Roll back a published graph to its previous (or specified) SHA-verified snapshot')
+    .option('--to <ver>', 'Target published version to restore (defaults to previousVersion)')
+    .option('--reason <text>', 'Reason recorded in the rollback ledger')
+    .option('--actor <id>', 'Actor identity recorded in the rollback ledger')
+    .option('--json', 'Print the rollback receipt as JSON')
+    .action(async (graphId: string, opts: { to?: string; reason?: string; actor?: string; json?: boolean }) => {
+      const result = rollbackGraphVersion({
+        graphId,
+        toVersion: opts.to,
+        reason: opts.reason,
+        actor: opts.actor,
+        root: runsDeps.root,
+      });
+      if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+      else if (result.ok) console.log(`graph rollback: ${result.active.graphId} -> ${result.active.activeVersion} (was ${result.entry.previousVersion ?? 'none'})`);
+      else console.error(`graph rollback: ${result.error} — ${result.detail}`);
+      if (!result.ok) process.exitCode = 1;
+    });
+  graph.command('active <graph_id>')
+    .description('Show the active published version and publish/rollback ledger entries for a graph')
+    .option('--json', 'Print active record and ledger as JSON')
+    .action(async (graphId: string, opts: { json?: boolean }) => {
+      const active = getActiveGraphVersion(graphId, runsDeps.root);
+      const ledger = readGraphPublishLedger(runsDeps.root, graphId);
+      if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: Boolean(active), active, ledger })}\n`);
+      else if (active) console.log(`graph active: ${active.graphId}@${active.activeVersion} (prev=${active.previousVersion ?? 'none'} · entries=${ledger.length})`);
+      else console.error(`graph active: not published (${graphId})`);
+      if (!active) process.exitCode = 1;
     });
   graph.command('event <file>')
     .description('Deliver an external event to a graph declaring loop.trigger.events, with durable deduplication')

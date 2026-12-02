@@ -1,0 +1,4 @@
+# GOAL-AUTHOR-STAGE (0.4.12 P1 · src/self-implement/stages/author.ts)
+# Declarative bounds for the W1 1a author stage.
+version: 1
+max_attempts: 2

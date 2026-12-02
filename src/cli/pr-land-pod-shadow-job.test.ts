@@ -75,7 +75,7 @@ test('PRLAND-SHADOW-HOST-TIMEOUT: stalled Pod is bounded by host timer; landing 
 
 test('PRLAND-SHADOW-HOST-TIMEOUT: landing resumes after real runner deletes Job and releases lease', async () => {
   let fireTimeout: (() => void) | undefined;
-  const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+  const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
   const pool = new PodPoolScheduler([member]);
   const commands: string[][] = [];
   let jobLabels: Record<string, string> | undefined;
@@ -115,7 +115,7 @@ test('PRLAND-SHADOW-HOST-TIMEOUT: landing resumes after real runner deletes Job 
   const selectorIndex = cleanup[0]!.indexOf('-l');
   expect(cleanup[0]![selectorIndex + 1]).toBe(`elanous.job=${job},elanous.launch=${launch}`);
   expect(commands.some((args) => args.includes('delete') && args.includes('secret'))).toBe(true);
-  expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+  expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
 });
 
 test('failed check is measured failure; missing or wrong identity marker is unmeasured', async () => {
@@ -138,7 +138,7 @@ test('land warm canary compares the same per-file cold JUnit set and records onl
   const requestWarm = async (input: WarmReplayInput): Promise<WarmReplayResult> => {
     requestInput = input;
     const command = { ...input, leaseId: 'real-lease-77', generation: 8, workerId: 'worker-77',
-      key: { context: 'pool-node-b', imageDigest: `sha256:${'c'.repeat(64)}`, lockHash: 'd'.repeat(64), architecture: 'arm64' } };
+      key: { context: 'pool-msb1', imageDigest: `sha256:${'c'.repeat(64)}`, lockHash: 'd'.repeat(64), architecture: 'arm64' } };
     return { command, transport: { status: 'observed', reason: 'complete', reply: {
       protocol: 1, runId: input.runId, attemptId: input.attemptId, cutSha: input.cutSha,
       baselineSha: input.baselineSha, leaseId: command.leaseId, generation: command.generation,
@@ -146,7 +146,7 @@ test('land warm canary compares the same per-file cold JUnit set and records onl
       startedAt: Date.now() - 20, finishedAt: Date.now(), files: [{ file, rc: 0, failureIds: [], errorIds: [], junitComplete: true }],
     } } };
   };
-  const verdict = await runLandingPodShadowJob({ pr: 77, repo: '/repo', host: 'node-b', head, main }, {
+  const verdict = await runLandingPodShadowJob({ pr: 77, repo: '/repo', host: 'msb1', head, main }, {
     testFiles: [file], warmConfig: () => ({ land: true }), warmReplay: requestWarm,
     finalizeWarm: async () => { finalized++; },
     runPod: async (options) => {
@@ -170,11 +170,11 @@ test('cold fallback and warm result mismatch stay unmeasured or fail closed with
   const artifactsDir = mkdtempSync(join(tmpdir(), 'land-warm-shadow-'));
   const file = 'src/cli/pr-land-heavy-remote.test.ts';
   let quarantined = 0;
-  const verdict = await runLandingPodShadowJob({ pr: 78, repo: '/repo', host: 'node-b', head, main }, {
+  const verdict = await runLandingPodShadowJob({ pr: 78, repo: '/repo', host: 'msb1', head, main }, {
     testFiles: [file], warmConfig: () => ({ land: true }),
     warmReplay: async (input) => {
       const command = { ...input, leaseId: 'real-lease-78', generation: 9, workerId: 'worker-78',
-        key: { context: 'pool-node-b', imageDigest: `sha256:${'c'.repeat(64)}`, lockHash: 'e'.repeat(64), architecture: 'arm64' } };
+        key: { context: 'pool-msb1', imageDigest: `sha256:${'c'.repeat(64)}`, lockHash: 'e'.repeat(64), architecture: 'arm64' } };
       return { command, transport: { status: 'observed', reason: 'complete', reply: {
         protocol: 1, runId: input.runId, attemptId: input.attemptId, cutSha: input.cutSha,
         baselineSha: input.baselineSha, leaseId: command.leaseId, generation: command.generation,
@@ -196,7 +196,7 @@ test('cold fallback and warm result mismatch stay unmeasured or fail closed with
     expect(quarantined).toBe(1);
   } finally { rmSync(artifactsDir, { recursive: true, force: true }); }
 
-  const cold = await runLandingPodShadowJob({ pr: 79, repo: '/repo', host: 'node-c', head, main }, {
+  const cold = await runLandingPodShadowJob({ pr: 79, repo: '/repo', host: 'minih', head, main }, {
     warmConfig: () => ({ land: true }),
     runPod: async () => ({ exitCode: 0, artifactsDir: '/unused', job: 'cold-fallback' }),
     readLog: () => `ELANOUS_PRLAND_SHADOW_TSC_PLAN {"mode":"affected","roots":1,"promoted":false,"reason":null}\nELANOUS_PRLAND_SHADOW head=${head} main=${main} tsc=0 gate=0\n`,
@@ -208,11 +208,11 @@ test('late warm lease is quarantined after the shadow request deadline', async (
   const artifactsDir = mkdtempSync(join(tmpdir(), 'land-warm-late-'));
   const file = 'src/cli/pr-land-heavy-remote.test.ts';
   const quarantined: string[] = [];
-  const verdict = await runLandingPodShadowJob({ pr: 80, repo: '/repo', host: 'node-b', head, main }, {
+  const verdict = await runLandingPodShadowJob({ pr: 80, repo: '/repo', host: 'msb1', head, main }, {
     testFiles: [file], warmConfig: () => ({ land: true }), warmTimeoutMs: 1,
     warmReplay: async (input) => new Promise((resolve) => setTimeout(() => {
       const command = { ...input, leaseId: 'late-lease-80', generation: 1, workerId: 'late-worker-80',
-        key: { context: 'pool-node-b', imageDigest: `sha256:${'c'.repeat(64)}`, lockHash: 'd'.repeat(64), architecture: 'arm64' } };
+        key: { context: 'pool-msb1', imageDigest: `sha256:${'c'.repeat(64)}`, lockHash: 'd'.repeat(64), architecture: 'arm64' } };
       resolve({ command, transport: { status: 'observed', reason: 'complete', reply: null } });
     }, 20)),
     quarantineWarm: async (_command, reason) => { quarantined.push(reason); },

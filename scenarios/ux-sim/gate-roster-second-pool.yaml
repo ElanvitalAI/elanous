@@ -14,9 +14,9 @@ expect:
       gateError: null
       placements:
         - { context: pool-mshq, files: [src/roster-00.test.ts], available: false }
-        - { context: pool-node-b, files: [src/roster-00.test.ts], available: true }
+        - { context: pool-msb1, files: [src/roster-00.test.ts], available: true }
       reassignments:
-        - { from: pool-mshq, to: pool-node-b, files: [src/roster-00.test.ts] }
+        - { from: pool-mshq, to: pool-msb1, files: [src/roster-00.test.ts] }
       completedFiles: [src/roster-00.test.ts]
     - { event: "gate-both-unavailable:injected", verdict: injected, gateOutcome: not-run }
     - { event: gate-both-unavailable, verdict: measurement-unavailable, gateOutcome: error, gateError: "pod sweep incomplete: stalled shards 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7" }

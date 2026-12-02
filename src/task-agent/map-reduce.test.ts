@@ -13,7 +13,7 @@ function root(): string { const path = mkdtempSync(join(tmpdir(), 'map-reduce-')
 function inventory(complete = true): MapInventory<MapItem> {
   return { items, complete, snapshotTime: '2026-10-24T00:00:00Z', snapshotRef: 'checklist-0.2.37@fixture',
     recipeSha: sha, mainSha: sha, checklistSnapshotPath: '/tmp/checklist-snapshot.json',
-    requestedPool: 'node-b', selectedPool: 'node-b', imageCommit: sha };
+    requestedPool: 'msb1', selectedPool: 'msb1', imageCommit: sha };
 }
 function card(item: MapItem, context: { mapRunId: string; recipe: 'green-close' | 'draft-close' }): MapCard {
   return { id: `card-${item.id}`, itemId: item.id, mapRunId: context.mapRunId,

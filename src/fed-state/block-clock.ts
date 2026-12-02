@@ -166,9 +166,9 @@ export function syncBlockClock(blocks: readonly OpenBlockIn[], deps: BlockClockD
 
 /** Every open block on every board (cell-blocks.jsonl · per version, the latest block row no resume closed). */
 export function openBlocksAllBoards(
-  rows: readonly { op: string; version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string }[],
-): Array<{ version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string }> {
-  const open = new Map<string, { version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string }>();
+  rows: readonly { op: string; version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string; refs?: readonly string[]; mailId?: number }[],
+): Array<{ version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string; refs?: readonly string[]; mailId?: number }> {
+  const open = new Map<string, { version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string; refs?: readonly string[]; mailId?: number }>();
   for (const r of rows) {
     const k = `${r.version}\u0000${r.cell}`;
     if (r.op === 'block') {
@@ -183,6 +183,8 @@ export function openBlocksAllBoards(
         ...(r.cause ? { cause: r.cause } : {}),
         ...(r.dependsOn ? { dependsOn: r.dependsOn } : {}),
         ...(r.decisionOwner ? { decisionOwner: r.decisionOwner } : {}),
+        ...(r.refs ? { refs: r.refs } : {}),
+        ...(r.mailId !== undefined ? { mailId: r.mailId } : {}),
       });
     } else open.delete(k);
   }

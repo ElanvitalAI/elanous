@@ -31,6 +31,9 @@ import {
   type ConfirmChannel,
 } from '../../hitl/confirm.js';
 import { createTelegramHitlPostDeps } from '../../hitl/telegram-channel.js';
+import { createTelegramCardRelay, type TelegramCardRelay } from '../../hitl/approval-card-telegram.js';
+import { FileApprovalCardStore } from '../../hitl/store.js';
+import { mkdirSync } from 'node:fs';
 
 export interface NexusTelegramHitlOpts {
   /** Bot API token from @BotFather. Production reads
@@ -50,6 +53,9 @@ export interface NexusTelegramHitlOpts {
   bot?: TelegramBot;
   /** Test seam — fetch impl forwarded into the constructed bot. */
   fetchImpl?: typeof fetch;
+  /** APPROVAL-ONE-CARD-MANY-SURFACES — this host's approval card directory (`<state>/hitl/cards`). When set, every new
+   *  card is posted to `chatId` with Approve/Reject and closed there once answered anywhere. Unset = no card relay. */
+  cardDir?: string;
 }
 
 export interface NexusTelegramHitlHandle {
@@ -95,6 +101,13 @@ export function createNexusTelegramHitlHandle(opts: NexusTelegramHitlOpts): Nexu
   });
 
   const deps = createTelegramHitlPostDeps({ bot, chatId: opts.chatId });
+  let cardRelay: TelegramCardRelay | undefined;
+  if (opts.cardDir) {
+    try {
+      mkdirSync(opts.cardDir, { recursive: true, mode: 0o700 });
+      cardRelay = createTelegramCardRelay({ bot, chatId: opts.chatId, store: new FileApprovalCardStore(opts.cardDir), dir: opts.cardDir, log });
+    } catch (err) { log(`approval card relay off: ${err instanceof Error ? err.message : String(err)}`); }
+  }
   const channel = createTelegramConfirmChannel(deps);
 
   // Production starts the long-poll in the background so the bot
@@ -112,6 +125,7 @@ export function createNexusTelegramHitlHandle(opts: NexusTelegramHitlOpts): Nexu
   return {
     channel,
     stop: async (): Promise<void> => {
+      cardRelay?.stop();
       bot.stop();
     },
   };

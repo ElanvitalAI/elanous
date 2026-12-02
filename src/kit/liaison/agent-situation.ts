@@ -13,7 +13,7 @@
 //          수복과 인계 = 내 영역이 가장 모자라면 «⚠ 네가 A» — 그 에이전트의 다음 행동이 그 단계를 향한다(행동권은 각자 agent.yaml).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gapLine, loadLiaisonMap, readLoopAgentFacts, REPO_ROOT, SITUATION_FILE, situationLine, weakestOwner, type LiaisonMap, type Situation } from './index.js';
+import { aExecutionSituationLine, gapLine, loadLiaisonMap, readLoopAgentFacts, REPO_ROOT, SITUATION_FILE, situationLine, weakestOwner, type LiaisonMap, type Situation } from './index.js';
 
 export const SHARED_KNOWHOW_PATH = join(REPO_ROOT, 'graphs', 'loop-agents', '_shared', 'knowhow.md');
 
@@ -49,8 +49,12 @@ export function agentSituationTail(dir: string, idOrAddress: string, map: Liaiso
     const me = agentAddress(idOrAddress);
     const lines = [situationLine(s, { stable: true })];
     if (map) lines.push(gapLine(map, s, { stable: true }), yourAreaLine(map, s, me));
+    const aExec = aExecutionSituationLine(s.aExecutionKpi, { stable: true });
+    if (aExec) lines.push(aExec);
     // OPS-WORK (대표 12-01 12:5x «누가 관리하고 소속은 어떻게»): the ops graphs this agent owns (graph ops.owner) — one line, '' when none.
     try { const w = (require('../ops-work/index.js') as typeof import('../ops-work/index.js')).opsWorkLine(me); if (w) lines.push(w); } catch { /* fail-open */ }
+    // LOOP-V5-RECEPTOR-AUTOWIRE: the Elan signals this agent owns or hears (board = kit/incident domain elan-signals) — '' when none.
+    try { const r = (require('../../nexus/world/guide/live.js') as typeof import('../../nexus/world/guide/live.js')).receptorTailLine(me); if (r) lines.push(r); } catch { /* fail-open */ }
     if (o.recipe !== false) try { const r = (require('../recipe-book/live.js') as typeof import('../recipe-book/live.js')).liveRecipeReachLine({ dir }); if (r) lines.push(r); } catch { /* fail-open */ }
     return lines.join('\n');
   } catch { return ''; }

@@ -141,10 +141,10 @@ describe('retry host: route freshness', () => {
     const s = mkdtempSync(join(tmpdir(), 'lr-r-')); mkdirSync(join(s, 'res'));
     const nowMs = Date.parse('2026-11-27T02:00:00Z'); const none = () => null;
     writeFileSync(join(s, 'res', 'route.json'), JSON.stringify({ host: 'mbp', at: '2026-11-27T03:00:00Z' }));
-    expect(retryHost('node-b', ['node-b', 'minim5', 'mbp'], { stateRoot: s, nowMs, pick: none })).toBe('minim5');
+    expect(retryHost('msb1', ['msb1', 'minim5', 'mbp'], { stateRoot: s, nowMs, pick: none })).toBe('minim5');
     writeFileSync(join(s, 'res', 'route.json'), JSON.stringify({ host: 'mbp', at: '2026-11-27T01:55:00Z' }));
-    expect(retryHost('node-b', ['node-b', 'minim5', 'mbp'], { stateRoot: s, nowMs, pick: none })).toBe('mbp');
-    expect(retryHost('mbp', ['node-b', 'minim5', 'mbp'], { stateRoot: s, nowMs, pick: () => 'minim5' })).toBe('minim5');
+    expect(retryHost('msb1', ['msb1', 'minim5', 'mbp'], { stateRoot: s, nowMs, pick: none })).toBe('mbp');
+    expect(retryHost('mbp', ['msb1', 'minim5', 'mbp'], { stateRoot: s, nowMs, pick: () => 'minim5' })).toBe('minim5');
   });
 });
 

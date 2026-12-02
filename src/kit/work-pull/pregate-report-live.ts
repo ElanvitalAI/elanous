@@ -49,7 +49,13 @@ export function livePregateReportPorts(nowMs: number): PregateReportPorts {
     },
     evidence(v, cell, line, by) {
       const { appendEvidenceLine } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
-      return appendEvidenceLine(v, cell, line, by);
+      const ok = appendEvidenceLine(v, cell, line, by);
+      try {
+        const { fileLeaseStore, recordLeaseReceipt } = require('../../nexus/cell-writer-lease.js') as typeof import('../../nexus/cell-writer-lease.js');
+        const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+        recordLeaseReceipt(fileLeaseStore(require('node:path').join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')), { version: v, cell, seat: by, receipt: line.slice(0, 160), nowMs });
+      } catch { /* receipt update never blocks report */ }
+      return ok;
     },
   };
 }

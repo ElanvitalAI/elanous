@@ -166,9 +166,9 @@ describe('bespoke agents journal from their cases (policy kind map)', () => {
     butler.appendCase({ at: '2026-11-27T03:12:00Z', kind: 'voice', subject: 'mail#1', why: 'answered', decidedBy: 'JUDGE-BUTLER', supervisedBy: 'JUD' });
     const rows = journalRows(join(root, 'loop-agents', 'judge-butler'));
     expect(rows.map(r => [r.status, r.action, r.target])).toEqual([['acted', 'sign', 'CELL-A'], ['refused', 'sign-refused', 'CELL-B']]);
-    const g = journalRowsFromCase('guardian', { at: '2026-11-27T03:13:00Z', kind: 'reap', subject: 'node-b', why: 'killed 2', refs: ['pid:node-b:11', 'pid:node-b:12'] });
-    expect(g.map(r => r.target)).toEqual(['pid:node-b:11', 'pid:node-b:12']);
-    expect(journalRowsFromCase('guardian', { at: '2026-11-27T03:13:00Z', kind: 'reap', subject: 'node-b', why: 'killed 0', refs: [] })).toEqual([]);
+    const g = journalRowsFromCase('guardian', { at: '2026-11-27T03:13:00Z', kind: 'reap', subject: 'msb1', why: 'killed 2', refs: ['pid:msb1:11', 'pid:msb1:12'] });
+    expect(g.map(r => r.target)).toEqual(['pid:msb1:11', 'pid:msb1:12']);
+    expect(journalRowsFromCase('guardian', { at: '2026-11-27T03:13:00Z', kind: 'reap', subject: 'msb1', why: 'killed 0', refs: [] })).toEqual([]);
   });
   test('first start: today\'s act* cases (before the journal existed) become journal rows once · yesterday stays out', () => {
     const root = mkdtempSync(join(tmpdir(), 'journal-backfill-'));

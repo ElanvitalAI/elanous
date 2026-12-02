@@ -45,9 +45,9 @@ test('warm worker lease is fenced across release, sanitize, and a later attempt'
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-lease-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  ledger.registerPodWorker({ workerId: 'worker-1', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 100);
-  const first = ledger.acquirePodWorker({ machine: 'node-c', key, owner: 'gate', runId: 'r1', attemptId: 'a1', ttlMs: 100 }, 101);
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  ledger.registerPodWorker({ workerId: 'worker-1', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 100);
+  const first = ledger.acquirePodWorker({ machine: 'minih', key, owner: 'gate', runId: 'r1', attemptId: 'a1', ttlMs: 100 }, 101);
   const generation = first.attrs.generation as number;
   const leaseId = first.attrs.leaseId as string;
   expect(generation).toBe(1);
@@ -68,44 +68,44 @@ test('warm worker lease is fenced across release, sanitize, and a later attempt'
   expect(() => ledger.transitionPodWorker(first.id, { owner: 'gate', leaseId, generation, action: 'renew' }, 107)).toThrow('stale-worker-lease');
   expect(() => ledger.transitionPodWorker(first.id, { owner: 'gate', leaseId, generation,
     action: 'quarantine', reason: 'too-late' }, 107)).toThrow('stale-worker-lease');
-  expect(() => ledger.registerPodWorker({ workerId: 'worker-1', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 107)).toThrow('worker-id-used');
+  expect(() => ledger.registerPodWorker({ workerId: 'worker-1', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 107)).toThrow('worker-id-used');
 });
 
 test('expired worker lease is not reused without fresh host registration', () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-expiry-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-b', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'amd64' };
-  ledger.registerPodWorker({ workerId: 'worker-2', machine: 'node-b', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 100 }, 100);
+  const key = { context: 'msb1', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'amd64' };
+  ledger.registerPodWorker({ workerId: 'worker-2', machine: 'msb1', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 100 }, 100);
   const first = ledger.acquirePodWorker({ key, owner: 'gate', runId: 'r1', attemptId: 'a1', ttlMs: 10 }, 101);
   expect(() => ledger.transitionPodWorker(first.id, { owner: 'gate', leaseId: first.attrs.leaseId as string,
     generation: first.attrs.generation as number, action: 'renew' }, 111)).toThrow('lease-expired');
   expect(() => ledger.acquirePodWorker({ key, owner: 'next', runId: 'r2', attemptId: 'a2', ttlMs: 10 }, 111)).toThrow('no-warm-worker');
-  expect(() => ledger.registerPodWorker({ workerId: 'worker-2', machine: 'node-b', podUid: 'pod-uid-1', key, owner: 'other', ttlMs: 100 }, 112)).toThrow('worker-id-used');
-  expect(() => ledger.registerPodWorker({ workerId: 'worker-2', machine: 'node-b', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 100 }, 112)).toThrow('worker-id-used');
-  expect(ledger.registerPodWorker({ workerId: 'new-pod-uid', machine: 'node-b', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 100 }, 112).attrs.generation).toBe(0);
+  expect(() => ledger.registerPodWorker({ workerId: 'worker-2', machine: 'msb1', podUid: 'pod-uid-1', key, owner: 'other', ttlMs: 100 }, 112)).toThrow('worker-id-used');
+  expect(() => ledger.registerPodWorker({ workerId: 'worker-2', machine: 'msb1', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 100 }, 112)).toThrow('worker-id-used');
+  expect(ledger.registerPodWorker({ workerId: 'new-pod-uid', machine: 'msb1', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 100 }, 112).attrs.generation).toBe(0);
 });
 
 test('a mismatched shadow reply can quarantine its leased worker without making the Job result non-authoritative', () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-quarantine-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  ledger.registerPodWorker({ workerId: 'worker-3', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 100);
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  ledger.registerPodWorker({ workerId: 'worker-3', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 100);
   const lease = ledger.acquirePodWorker({ key, owner: 'gate', runId: 'run', attemptId: 'attempt', ttlMs: 100 }, 101);
   const quarantined = ledger.transitionPodWorker(lease.id, { owner: 'gate', leaseId: lease.attrs.leaseId as string,
     generation: lease.attrs.generation as number, action: 'quarantine', reason: 'shadow-result-mismatch' }, 102);
   expect(quarantined.attrs).toMatchObject({ state: 'quarantined', reason: 'shadow-result-mismatch' });
   expect(() => ledger.acquirePodWorker({ key, owner: 'next', runId: 'next', attemptId: 'next', ttlMs: 100 }, 103)).toThrow('no-warm-worker');
-  expect(() => ledger.registerPodWorker({ workerId: 'worker-3', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 2000)).toThrow('worker-id-used');
+  expect(() => ledger.registerPodWorker({ workerId: 'worker-3', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 1000 }, 2000)).toThrow('worker-id-used');
 });
 
 test('late gate fallback can quarantine the just-sanitized generation before another lease', () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-late-fence-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  ledger.registerPodWorker({ workerId: 'worker-late', machine: 'node-c', podUid: 'pod-late', key, owner: 'host', ttlMs: 1000 }, 100);
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  ledger.registerPodWorker({ workerId: 'worker-late', machine: 'minih', podUid: 'pod-late', key, owner: 'host', ttlMs: 1000 }, 100);
   const lease = ledger.acquirePodWorker({ key, owner: 'gate', runId: 'r1', attemptId: 'a1', ttlMs: 100 }, 101);
   const leaseId = lease.attrs.leaseId as string;
   const generation = lease.attrs.generation as number;
@@ -122,18 +122,18 @@ test('a timeout fence blocks only its worker, quarantines late replies, and reta
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-timeout-fence-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
   const firstId = 'worker-timeout';
   const secondId = 'worker-sibling';
-  ledger.registerPodWorker({ workerId: firstId, machine: 'node-c', podUid: 'pod-timeout', key, owner: 'host', ttlMs: 10_000 }, 100);
-  ledger.registerPodWorker({ workerId: secondId, machine: 'node-b', podUid: 'pod-sibling', key, owner: 'host', ttlMs: 10_000 }, 100);
+  ledger.registerPodWorker({ workerId: firstId, machine: 'minih', podUid: 'pod-timeout', key, owner: 'host', ttlMs: 10_000 }, 100);
+  ledger.registerPodWorker({ workerId: secondId, machine: 'msb1', podUid: 'pod-sibling', key, owner: 'host', ttlMs: 10_000 }, 100);
   const first = ledger.acquirePodWorker({ key, owner: 'gate', runId: 'late-run', attemptId: 'late-attempt', ttlMs: 30_000 }, 101);
   const leaseId = first.attrs.leaseId as string;
   const generation = first.attrs.generation as number;
   const fenced = ledger.fenceTimedOutPodWorker(`pod-worker-lease:${firstId}`,
     { owner: 'gate', runId: 'late-run', attemptId: 'late-attempt', fenceMs: 150 }, 102);
   expect(fenced.attrs).toMatchObject({ state: 'timeout-fenced', leaseId, generation, timeoutFenceUntil: 252 });
-  expect(() => ledger.acquirePodWorker({ machine: 'node-c', key, owner: 'next', runId: 'next-run', attemptId: 'next-attempt', ttlMs: 100 }, 103))
+  expect(() => ledger.acquirePodWorker({ machine: 'minih', key, owner: 'next', runId: 'next-run', attemptId: 'next-attempt', ttlMs: 100 }, 103))
     .toThrow('no-warm-worker');
   const sibling = ledger.acquirePodWorker({ key, owner: 'next', runId: 'next-run', attemptId: 'next-attempt', ttlMs: 100 }, 104);
   expect(sibling.name).toBe(secondId);
@@ -143,7 +143,7 @@ test('a timeout fence blocks only its worker, quarantines late replies, and reta
   const unansweredRoot = mkdtempSync(join(tmpdir(), 'elanous-worker-timeout-expiry-'));
   roots.push(unansweredRoot);
   const unanswered = new ResourceLedger(unansweredRoot);
-  unanswered.registerPodWorker({ workerId: firstId, machine: 'node-c', podUid: 'pod-idle', key, owner: 'host', ttlMs: 10_000 }, 100);
+  unanswered.registerPodWorker({ workerId: firstId, machine: 'minih', podUid: 'pod-idle', key, owner: 'host', ttlMs: 10_000 }, 100);
   unanswered.fenceTimedOutPodWorker(`pod-worker-lease:${firstId}`,
     { owner: 'gate', runId: 'no-response-run', attemptId: 'no-response-attempt', fenceMs: 150 }, 102);
   const returned = unanswered.acquirePodWorker({ key, owner: 'next', runId: 'next-run', attemptId: 'next-attempt', ttlMs: 100 }, 252);
@@ -153,7 +153,7 @@ test('a timeout fence blocks only its worker, quarantines late replies, and reta
   const lostReplyRoot = mkdtempSync(join(tmpdir(), 'elanous-worker-timeout-lost-reply-'));
   roots.push(lostReplyRoot);
   const lostReply = new ResourceLedger(lostReplyRoot);
-  lostReply.registerPodWorker({ workerId: firstId, machine: 'node-c', podUid: 'pod-ambiguous', key, owner: 'host', ttlMs: 10_000 }, 100);
+  lostReply.registerPodWorker({ workerId: firstId, machine: 'minih', podUid: 'pod-ambiguous', key, owner: 'host', ttlMs: 10_000 }, 100);
   const ambiguous = lostReply.acquirePodWorker({ key, owner: 'gate', runId: 'ambiguous-run', attemptId: 'ambiguous-attempt', ttlMs: 30_000 }, 101);
   lostReply.fenceTimedOutPodWorker(`pod-worker-lease:${firstId}`,
     { owner: 'gate', runId: 'ambiguous-run', attemptId: 'ambiguous-attempt', fenceMs: 150 }, 102);
@@ -168,8 +168,8 @@ test('a Pod UID cannot be registered under a second worker or machine during qua
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-uid-unique-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  const registered = ledger.registerPodWorker({ workerId: 'worker-quarantined', machine: 'node-c', podUid: 'pod-shared',
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const registered = ledger.registerPodWorker({ workerId: 'worker-quarantined', machine: 'minih', podUid: 'pod-shared',
     key, owner: 'host', ttlMs: 10_000 }, 100);
   const acquired = ledger.acquirePodWorker({ key, owner: 'gate', runId: 'reap-run', attemptId: 'reap-attempt', ttlMs: 10_000 }, 101);
   ledger.transitionPodWorker(registered.id, { owner: 'gate', leaseId: acquired.attrs.leaseId as string,
@@ -183,8 +183,8 @@ test('an expired idle worker cannot be fenced back into eligibility', () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-expired-idle-fence-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  const registered = ledger.registerPodWorker({ workerId: 'worker-expired-idle', machine: 'node-c', podUid: 'pod-expired',
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const registered = ledger.registerPodWorker({ workerId: 'worker-expired-idle', machine: 'minih', podUid: 'pod-expired',
     key, owner: 'host', ttlMs: 10 }, 100);
   expect(() => ledger.fenceTimedOutPodWorker(registered.id,
     { owner: 'gate', runId: 'expired-run', attemptId: 'expired-attempt', fenceMs: 20 }, 111))
@@ -197,8 +197,8 @@ test('idle expiry continues through an elapsed timeout fence', () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-timeout-preserves-expiry-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  const registered = ledger.registerPodWorker({ workerId: 'worker-expiring-fence', machine: 'node-c', podUid: 'pod-expiring',
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const registered = ledger.registerPodWorker({ workerId: 'worker-expiring-fence', machine: 'minih', podUid: 'pod-expiring',
     key, owner: 'host', ttlMs: 10 }, 100);
   ledger.fenceTimedOutPodWorker(registered.id,
     { owner: 'gate', runId: 'fenced-run', attemptId: 'fenced-attempt', fenceMs: 10 }, 105);
@@ -213,10 +213,10 @@ test('idle Pod expiry atomically reserves only the exact, expired, unleased UID'
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-idle-expiry-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  const row = ledger.registerPodWorker({ workerId: 'worker-idle-expiry', machine: 'node-c', podUid: 'pod-expiry',
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const row = ledger.registerPodWorker({ workerId: 'worker-idle-expiry', machine: 'minih', podUid: 'pod-expiry',
     key, owner: 'host', ttlMs: 10 }, 100);
-  const expected = { machine: 'node-c', podUid: 'pod-expiry', expectedObservedAt: 100, expectedExpiresAtMs: 110 };
+  const expected = { machine: 'minih', podUid: 'pod-expiry', expectedObservedAt: 100, expectedExpiresAtMs: 110 };
   expect(() => ledger.expireIdlePodWorker(row.id, expected, 109)).toThrow('pod-worker-not-expired-idle');
   expect(() => ledger.expireIdlePodWorker(row.id, { ...expected, podUid: 'replacement-uid' }, 110))
     .toThrow('stale-expired-worker');
@@ -231,12 +231,12 @@ test('a durable reap reservation blocks a timeout-fence expiry acquisition race'
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-reap-reservation-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  const row = ledger.registerPodWorker({ workerId: 'worker-reap-reservation', machine: 'node-c', podUid: 'pod-reap',
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const row = ledger.registerPodWorker({ workerId: 'worker-reap-reservation', machine: 'minih', podUid: 'pod-reap',
     key, owner: 'host', ttlMs: 10_000 }, 100);
   ledger.fenceTimedOutPodWorker(row.id,
     { owner: 'gate', runId: 'unanswered-run', attemptId: 'unanswered-attempt', fenceMs: 150 }, 102);
-  const reserved = ledger.reservePodWorkerReap(row.id, { machine: 'node-c', podUid: 'pod-reap' }, 251);
+  const reserved = ledger.reservePodWorkerReap(row.id, { machine: 'minih', podUid: 'pod-reap' }, 251);
   expect(reserved.attrs.state).toBe('reaping');
   expect(() => ledger.acquirePodWorker({ key, owner: 'next', runId: 'next-run', attemptId: 'next-attempt', ttlMs: 100 }, 252))
     .toThrow('no-warm-worker');
@@ -247,12 +247,12 @@ test('a legacy idle row with a whitespace Pod UID cannot be leased', () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-blank-uid-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  ledger.registerPodWorker({ workerId: 'blank-uid', machine: 'node-c', podUid: 'first-uid', key, owner: 'host', ttlMs: 30_000 });
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  ledger.registerPodWorker({ workerId: 'blank-uid', machine: 'minih', podUid: 'first-uid', key, owner: 'host', ttlMs: 30_000 });
   const rows = JSON.parse(readFileSync(ledger.path, 'utf8')) as Array<{ attrs: Record<string, unknown> }>;
   rows[0]!.attrs.podUid = '   ';
   writeFileSync(ledger.path, JSON.stringify(rows));
-  expect(() => ledger.acquirePodWorker({ machine: 'node-c', key, owner: 'gate', runId: 'run', attemptId: 'attempt', ttlMs: 1000 }))
+  expect(() => ledger.acquirePodWorker({ machine: 'minih', key, owner: 'gate', runId: 'run', attemptId: 'attempt', ttlMs: 1000 }))
     .toThrow('no-warm-worker');
 });
 
@@ -260,8 +260,8 @@ test('separate processes cannot claim the same idle worker while the ledger lock
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-processes-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
-  ledger.registerPodWorker({ workerId: 'worker-4', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 30_000 });
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  ledger.registerPodWorker({ workerId: 'worker-4', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 30_000 });
   const script = join(root, 'claim.ts');
   writeFileSync(script, `import { ResourceLedger } from ${JSON.stringify(new URL('./ledger.ts', import.meta.url).pathname)};
 const store = new ResourceLedger(process.argv[2]);
@@ -289,7 +289,7 @@ test('a lock wait beyond TTL cannot acquire or renew using the pre-lock clock', 
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-lock-clock-'));
   roots.push(root);
   const ledger = new ResourceLedger(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-a', architecture: 'arm64' };
   const script = join(root, 'locked-operation.ts');
   writeFileSync(script, `import { writeFileSync } from 'node:fs';
 import { ResourceLedger } from ${JSON.stringify(new URL('./ledger.ts', import.meta.url).pathname)};
@@ -315,9 +315,9 @@ try {
     expect(stderr).toBe('');
     return stdout.trim();
   };
-  ledger.registerPodWorker({ workerId: 'worker-acquire', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 500 });
+  ledger.registerPodWorker({ workerId: 'worker-acquire', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 500 });
   expect(await afterWait(['acquire'])).toBe('no-warm-worker');
-  ledger.registerPodWorker({ workerId: 'worker-renew', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 500 });
+  ledger.registerPodWorker({ workerId: 'worker-renew', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 500 });
   const lease = ledger.acquirePodWorker({ key, owner: 'gate', runId: 'run', attemptId: 'attempt', ttlMs: 500 });
   expect(await afterWait(['renew', lease.id, String(lease.attrs.leaseId), String(lease.attrs.generation)])).toBe('lease-expired');
 });

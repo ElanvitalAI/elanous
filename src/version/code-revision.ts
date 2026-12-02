@@ -277,6 +277,14 @@ export function runsFromCheckout(): boolean {
 /** `git log -1 --format=%ct <sha>` in `cwd` — undefined when that repository does not have the commit. */
 export function gitCommitTime(cwd: string, sha: string): number | undefined {
   if (!/^[0-9a-f]{7,40}$/.test(sha)) return undefined;
+  // WORK-NEXT-GIT-SINGLE-FLIGHT — a full sha's time is immutable: the shared commit-time file (kit/git-read-cache) answers
+  // every process (els side serve · each CLI start) after the first; a miss is one single-flighted git call.
+  if (sha.length === 40) {
+    try {
+      const kit = require('../kit/git-read-cache/index.js') as typeof import('../kit/git-read-cache/index.js');
+      return kit.commitTimes(cwd, [sha]).get(sha);
+    } catch { /* the direct read below */ }
+  }
   const result = runGitCommand(cwd, ['log', '-1', '--format=%ct', sha], { encoding: 'utf8' });
   const seconds = result.status === 0 ? Number(result.stdout.trim()) : NaN;
   return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;

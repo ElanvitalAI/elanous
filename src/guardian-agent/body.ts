@@ -2,7 +2,7 @@
 //   observe (host probes · process lists · supply) → judge vs goal (load/ncpu ≤ 1 · orphans > 2 h = 0 · hands ≈ ready supply)
 //   → act (sanitize · route · hand-scale proposals) → verify → evidence (cases) → report (RES digest) ⊕ escalate (paid VM → OP).
 //
-// S: 11-27 07:3x — node-b load 135/32 with 234 orphaned test universes while minim5/node-c/mbp idled; the CEO: «원격 손탭 많이
+// S: 11-27 07:3x — msb1 load 135/32 with 234 orphaned test universes while minim5/minih/mbp idled; the CEO: «원격 손탭 많이
 //    늘려도 됩니다 · 자원 새너타이징은 자원국이 해야 할 일이고 수호자와 함께».
 // C: nothing owned «processes nobody needs», «which host runs the next check» or «enough hands for the ready supply».
 // A: one tick: ① sanitize — kill expired/orphaned test universes by exact PID (reaper.ts) ② route — write the least-loaded local

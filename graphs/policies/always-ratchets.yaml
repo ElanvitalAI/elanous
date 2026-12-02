@@ -7,6 +7,7 @@
 schema: 1
 tests:
   - test/rules-contract.test.ts
+  - scripts/ci-isolation-hardcode-gate.test.ts
   - src/self-implement/l8-merge-queue.test.ts
   - scripts/ratchets/*.test.ts
   - src/instance/*ratchet*.test.ts

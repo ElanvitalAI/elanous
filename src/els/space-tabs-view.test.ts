@@ -193,11 +193,11 @@ test('narrow: the coordinator star and the status glyph survive in the tab row a
 });
 
 test('ELS-REMOTE-MARKER: a space of stale (host down) panes reads «✕» in the list, and its tabs read «⇄host … ✕» too', () => {
-  const live = { pane: 'node-b:wa/tb/p1', wsId: 'node-b:wa', workspace: '⇄node-b wa', title: 'gate', state: 'working', remote: 'node-b' };
-  const stale = [{ ...live, stale: true }, { ...live, pane: 'node-b:wa/tb/p2', title: 'review', state: 'blocked', stale: true }];
-  expect(trim(buildSpaceList(stale, 'node-b:wa/tb/p1', 28, 2))).toEqual([' ✕ ⇄MSB1 WA', ' new · menu']);
-  expect(buildTabRow(stale, 'node-b:wa/tb/p1', 60).line?.trimEnd()).toBe(`${A}  ⇄node-b GATE ✕  ${O}  ${I}  ⇄node-b REVIEW ✕  ${O}  +`);
-  expect(trim(buildSpaceList([live], 'node-b:wa/tb/p1', 28, 1))).toEqual([' ⇄MSB1 WA']);  // 출처: OP #134203 — 살아있는 스페이스 줄에는 상태 마크가 없다; 사망(✕)만 예외
+  const live = { pane: 'msb1:wa/tb/p1', wsId: 'msb1:wa', workspace: '⇄msb1 wa', title: 'gate', state: 'working', remote: 'msb1' };
+  const stale = [{ ...live, stale: true }, { ...live, pane: 'msb1:wa/tb/p2', title: 'review', state: 'blocked', stale: true }];
+  expect(trim(buildSpaceList(stale, 'msb1:wa/tb/p1', 28, 2))).toEqual([' ✕ ⇄MSB1 WA', ' new · menu']);
+  expect(buildTabRow(stale, 'msb1:wa/tb/p1', 60).line?.trimEnd()).toBe(`${A}  ⇄msb1 GATE ✕  ${O}  ${I}  ⇄msb1 REVIEW ✕  ${O}  +`);
+  expect(trim(buildSpaceList([live], 'msb1:wa/tb/p1', 28, 1))).toEqual([' ⇄MSB1 WA']);  // 출처: OP #134203 — 살아있는 스페이스 줄에는 상태 마크가 없다; 사망(✕)만 예외
 });
 
 test('ELS-FIRST-RUN-LIVE-PANE: an exited pane\'s tab is dimmed (SGR 2), the focused one is blue, the exited one gray+dim — both in one pass, click ranges unchanged', () => {

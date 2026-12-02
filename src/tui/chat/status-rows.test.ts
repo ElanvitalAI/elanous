@@ -84,13 +84,13 @@ const snapshot = {
     { provider: 'zai' as const, account: 'extra-usage', usedPercent: null, status: 'unknown' as const },
   ],
 };
-const hosts = [{ text: 'mshq 12' }, { text: 'node-b 25⚠' }, { text: 'minim5 4' }];
+const hosts = [{ text: 'mshq 12' }, { text: 'msb1 25⚠' }, { text: 'minim5 4' }];
 
 test('row 3 wide: codex accounts · OR balance · GLM windows · errors ✗ · no-data providers omitted · host load', () => {
   expect(accountsRowLine({ snapshot, hosts, nowMs: NOW }, 200)).toBe(
-    'codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠ │ claude ✗ │ mshq 12 · node-b 25⚠ · minim5 4');
+    'codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠ │ claude ✗ │ mshq 12 · msb1 25⚠ · minim5 4');
   expect(renderStatusRows({ ...seat, width: 200, height: 24, accounts: { snapshot, hosts, nowMs: NOW } }).accounts).toBe(
-    'codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠ │ claude ✗ │ mshq 12 · node-b 25⚠ · minim5 4');
+    'codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠ │ claude ✗ │ mshq 12 · msb1 25⚠ · minim5 4');
 });
 
 test('row 3 narrow: host field first, then provider fields from the right, then accounts — never cut', () => {
@@ -106,7 +106,7 @@ test('row 3 stale: numbers older than 10 minutes say so; no cache = hosts only; 
     'codex team 76% · third 57% · default ✗ │ OR $977 left (stale)');
   expect(accountsRowLine({ snapshot: { ...snapshot, ts: NOW - 9 * 60_000 }, nowMs: NOW }, 80)).toBe(
     'codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠');
-  expect(accountsRowLine({ snapshot: null, hosts, nowMs: NOW }, 80)).toBe('mshq 12 · node-b 25⚠ · minim5 4');
+  expect(accountsRowLine({ snapshot: null, hosts, nowMs: NOW }, 80)).toBe('mshq 12 · msb1 25⚠ · minim5 4');
   expect(accountsRowLine({ snapshot: { ts: NOW, accounts: [], error: 'usage collector timeout (60s)' }, nowMs: NOW }, 80)).toBeNull();
 });
 

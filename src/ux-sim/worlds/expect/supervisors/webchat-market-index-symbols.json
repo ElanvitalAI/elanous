@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-WEBCHAT-MARKET-INDEX-SYMBOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Broad market and index queries resolve benchmark proxy symbols and invoke market-data providers instead of skipping with no-symbols"
+    }
+  }
+}

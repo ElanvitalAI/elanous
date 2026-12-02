@@ -34,12 +34,14 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
-    input: { run: 'git fetch -q origin main && git fetch -q origin "refs/pull/$OPS_IN_PR/head"; test "$(bun bin/elanous.mjs gh pr view "$OPS_IN_PR" --json baseRefName --jq .baseRefName 2>/dev/null | grep -v "^\[gh" | tail -1)" = main', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+    # GH-BUDGET-DIRECT-LAND-GIT: head · base · merge-base · diff from git + shared snapshot (0 gh GraphQL calls).
+    input: { run: 'bun src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --json', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
   - node_id: stale-base-revert
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
-    input: { run: 'b=$(mktemp) && bun bin/elanous.mjs gh pr view "$OPS_IN_PR" --json body --jq .body 2>/dev/null | grep -v "^\[gh" > "$b"; bun src/land-guard/stale-base-revert.ts "$(git rev-parse origin/main)" "$OPS_IN_HEAD" --repo . --pr-body-file "$b"; rc=$?; rm -f "$b"; exit $rc', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+    # GH-BUDGET-DIRECT-LAND-GIT: PR body from shared snapshot / commit log via git (0 gh GraphQL calls).
+    input: { run: 'b=$(mktemp) && bun src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null && bun src/land-guard/stale-base-revert.ts "$(git rev-parse origin/main)" "$OPS_IN_HEAD" --repo . --pr-body-file "$b"; rc=$?; rm -f "$b"; exit $rc', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   - node_id: name-diff-main
     kind: agent
     recipe: 'cmd:ops-step'
@@ -87,7 +89,8 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
-    input: { run: 'bun bin/elanous.mjs gh pr merge "$OPS_IN_PR" --squash --match-head-commit "$OPS_IN_HEAD" && git fetch -q origin main && git log origin/main --oneline -1', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+    # GH-BUDGET-DIRECT-LAND-GIT: reserved op-land-chain lane · <= 2 gh calls · GraphQL/rate-limit → rc 75 («gh 한도» waiting incident).
+    input: { run: 'ELANOUS_ACTOR=${ELANOUS_ACTOR:-op-land-chain} bun src/land-guard/direct-land-git.ts merge "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . && git fetch -q origin main && git log origin/main --oneline -1', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: direct-land-stop, owner: TRAIN-MANAGER, severity: P1, detail: 'direct land STOP' } }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: stopped, kind: gate, recipe: none, max_visits: 1 }

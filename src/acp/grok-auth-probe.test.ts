@@ -148,13 +148,12 @@ describe('listAcpBackends · grok availability via probe', () => {
     expect(backends.map((b) => b.id)).toContain('grok');
   });
 
-  test('claude/gemini/codex 는 probe 영향 X', () => {
+  test('claude/codex 는 probe 영향 X', () => {
     const backends = listAcpBackends({
       env: { XAI_API_KEY: 'xai-test-...' } as NodeJS.ProcessEnv,
     });
     const ids = backends.map((b) => b.id);
     expect(ids).toContain('claude');
-    expect(ids).toContain('gemini');
     expect(ids).toContain('codex-app-server');
   });
 });

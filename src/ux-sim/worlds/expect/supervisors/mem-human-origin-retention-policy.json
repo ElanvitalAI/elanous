@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MEM-HUMAN-ORIGIN-RETENTION-POLICY": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Human-origin utterances archive out of signals before 7d expiry into non-recall human_origin_archive for long-term retention"
+    }
+  }
+}

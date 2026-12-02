@@ -491,40 +491,40 @@ describe('usage runs --hosts all', () => {
 
   it('confirms a configured local alias by address before using the operations fleet', async () => {
     const config = { hq: { hostName: 'mshq' }, raw: {
-      release: { loop: { opsHosts: ['local', 'node-b', 'node-c', 'mshq'], gatePodPool: 'pool-aws1@aws1:12#registry' } },
-      loops: { seat: { podPool: 'pool-node-b@node-b:8' } },
+      release: { loop: { opsHosts: ['local', 'msb1', 'minih', 'mshq'], gatePodPool: 'pool-aws1@aws1:12#registry' } },
+      loops: { seat: { podPool: 'pool-msb1@msb1:8' } },
     } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
     const identity = { currentHost: 'Joosungui-MacStudio.local', localAddresses: ['100.94.110.47'],
       resolve: async (host: string) => host === 'mshq' ? ['100.94.110.47'] : ['10.0.0.1'] };
-    expect(await usageHostsFromConfig(config, [{ name: 'node-c' }], identity)).toEqual({
-      local: 'mshq', remote: ['node-b', 'node-c', 'aws1'], duplicateCandidates: [], configuredLocalVerified: true,
+    expect(await usageHostsFromConfig(config, [{ name: 'minih' }], identity)).toEqual({
+      local: 'mshq', remote: ['msb1', 'minih', 'aws1'], duplicateCandidates: [], configuredLocalVerified: true,
     });
   });
 
   it('uses the real current host when hq.hostName is absent and identifies only local aliases', async () => {
-    const config = { raw: { release: { loop: { opsHosts: ['mshq', 'node-b', 'node-c'] } } } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
+    const config = { raw: { release: { loop: { opsHosts: ['mshq', 'msb1', 'minih'] } } } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
     const identity = { currentHost: 'Joosungui-MacStudio.local', localAddresses: ['100.94.110.47'],
       resolve: async (host: string) => host === 'mshq' ? ['100.94.110.47'] : ['10.0.0.1'] };
     expect(await usageHostsFromConfig(config, [], identity)).toEqual({ local: 'Joosungui-MacStudio.local',
-      remote: ['mshq', 'node-b', 'node-c'], duplicateCandidates: ['mshq'], configuredLocalVerified: false });
+      remote: ['mshq', 'msb1', 'minih'], duplicateCandidates: ['mshq'], configuredLocalVerified: false });
   });
 
   it('does not trust a configured hq name that resolves to another machine', async () => {
-    const config = { hq: { hostName: 'old-hq' }, raw: { release: { loop: { opsHosts: ['node-b'] } } } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
+    const config = { hq: { hostName: 'old-hq' }, raw: { release: { loop: { opsHosts: ['msb1'] } } } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
     const identity = { currentHost: 'current-host.local', localAddresses: ['100.0.0.1'],
       resolve: async (host: string) => host === 'old-hq' ? ['100.0.0.2'] : ['100.0.0.3'] };
     expect(await usageHostsFromConfig(config, [], identity)).toEqual({ local: 'current-host.local',
-      remote: ['node-b', 'old-hq'], duplicateCandidates: ['old-hq'], configuredLocalVerified: false });
+      remote: ['msb1', 'old-hq'], duplicateCandidates: ['old-hq'], configuredLocalVerified: false });
   });
 
   it('keeps local usage but treats every remote alias as a possible duplicate without interface addresses', async () => {
-    const config = { raw: { release: { loop: { opsHosts: ['node-b', 'node-c'] } } } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
+    const config = { raw: { release: { loop: { opsHosts: ['msb1', 'minih'] } } } } as unknown as Parameters<typeof usageHostsFromConfig>[0];
     const identity = { currentHost: 'current-host.local', localAddresses: [], resolve: async (_host: string) => ['10.0.0.1'] };
     expect(await usageHostsFromConfig(config, [], identity)).toMatchObject({ local: 'current-host.local',
-      duplicateCandidates: ['node-b', 'node-c'] });
+      duplicateCandidates: ['msb1', 'minih'] });
   });
   const remoteModel = {
-    model: 'm', hostIds: ['pod-node-b'], calls: 2, inputTokens: 20, outputTokens: 3,
+    model: 'm', hostIds: ['pod-msb1'], calls: 2, inputTokens: 20, outputTokens: 3,
     cacheReadInputTokens: 4, cacheCreationInputTokens: 0, reasoningOutputTokens: 1,
     usdKnown: 1.5, unknownCostCalls: 0, includedCalls: 0, apiEquivalentUsd: 0, rankUsd: 1.5,
   };
@@ -538,13 +538,13 @@ describe('usage runs --hosts all', () => {
       const cli = new Command();
       registerUsageCommand(cli, {
         readRunLogs: read,
-        usageHosts: () => ({ local: 'mbp', remote: ['node-b'] }),
+        usageHosts: () => ({ local: 'mbp', remote: ['msb1'] }),
         ssh: () => ({ status: 0, stdout: remoteJson, stderr: '' }),
         out: { log: (line) => lines.push(line) },
       });
       await cli.parseAsync(['usage', 'runs', '--hosts', 'all', '--by', axis, '--json'], { from: 'user' });
       const report = JSON.parse(lines[0]!);
-      expect(report.hosts).toEqual([{ host: 'mbp', status: 'ok' }, { host: 'node-b', status: 'ok' }]);
+      expect(report.hosts).toEqual([{ host: 'mbp', status: 'ok' }, { host: 'msb1', status: 'ok' }]);
       expect(report.complete).toBe(true);
       expect(report.rows[0].inputTokens).toBe(10);
     }
@@ -588,16 +588,16 @@ describe('usage runs --hosts all', () => {
     const cli = new Command();
     registerUsageCommand(cli, {
       readRunLogs: () => [row({ runId: 'r', model: 'm', inputTokens: 5 })],
-      usageHosts: () => ({ local: 'current-host.local', remote: ['mshq', 'node-b'], duplicateCandidates: ['mshq'] }),
+      usageHosts: () => ({ local: 'current-host.local', remote: ['mshq', 'msb1'], duplicateCandidates: ['mshq'] }),
       ssh: (host) => { queried.push(host); return { status: 0, stdout: JSON.stringify([remoteModel]), stderr: '' }; },
       out: { log: (line) => lines.push(line) },
     });
     await cli.parseAsync(['usage', 'runs', '--hosts', 'all', '--by', 'model', '--json'], { from: 'user' });
-    expect(queried).toEqual(['node-b']);
+    expect(queried).toEqual(['msb1']);
     expect(JSON.parse(lines[0]!)).toMatchObject({ complete: false, rows: [{ inputTokens: 25 }], hosts: [
       { host: 'current-host.local', status: 'ok' },
       { host: 'mshq', status: 'unmeasured', reason: '현재 호스트와 중복 가능 — 원격 제외' },
-      { host: 'node-b', status: 'ok' },
+      { host: 'msb1', status: 'ok' },
     ] });
   });
 
@@ -606,16 +606,17 @@ describe('usage runs --hosts all', () => {
     const cli = new Command();
     registerUsageCommand(cli, {
       readRunLogs: () => [],
-      usageHosts: () => ({ local: 'mbp', remote: ['node-b'] }),
+      usageHosts: () => ({ local: 'mbp', remote: ['msb1'] }),
       ssh: (_host, script) => {
-        expect(script).toContain('test -f "$HOME"/.elanous/logs/logs.db');
+        expect(script).toContain('ELANOUS_REMOTE_CFG="${ELANOUS_CONFIG_DIR:-$HOME/.elanous}"');
+        expect(script).toContain('test -f "$ELANOUS_REMOTE_DB"');
         return { status: 68, stdout: '', stderr: 'usage-store-missing' };
       },
       out: { log: (line) => lines.push(line) },
     });
     await cli.parseAsync(['usage', 'runs', '--hosts', 'all', '--by', 'model', '--json'], { from: 'user' });
     expect(JSON.parse(lines[0]!)).toMatchObject({ complete: false, hosts: [
-      { host: 'mbp', status: 'ok' }, { host: 'node-b', status: 'unmeasured', reason: '원격 logs.db 없음' },
+      { host: 'mbp', status: 'ok' }, { host: 'msb1', status: 'unmeasured', reason: '원격 logs.db 없음' },
     ] });
   });
 
@@ -625,10 +626,10 @@ describe('usage runs --hosts all', () => {
     const cli = new Command();
     registerUsageCommand(cli, {
       readRunLogs: () => [row({ runId: 'r', model: 'm', hostId: 'pod-mbp', inputTokens: 5, cost: { kind: 'known', usd: 0.5 } })],
-      usageHosts: () => ({ local: 'mbp', remote: ['node-b', 'node-c'] }),
+      usageHosts: () => ({ local: 'mbp', remote: ['msb1', 'minih'] }),
       ssh: (host, script, timeoutMs) => {
         calls.push({ host, script, timeoutMs });
-        return host === 'node-b'
+        return host === 'msb1'
           ? { status: 0, stdout: JSON.stringify([remoteModel]), stderr: '' }
           : { status: 255, stdout: '', stderr: 'connection refused' };
       },
@@ -638,12 +639,12 @@ describe('usage runs --hosts all', () => {
     const report = JSON.parse(lines[0]!);
     expect(report.complete).toBe(false);
     expect(report.hosts).toEqual([
-      { host: 'mbp', status: 'ok' }, { host: 'node-b', status: 'ok' },
-      { host: 'node-c', status: 'unmeasured', reason: 'SSH/원격 명령 rc=255' },
+      { host: 'mbp', status: 'ok' }, { host: 'msb1', status: 'ok' },
+      { host: 'minih', status: 'unmeasured', reason: 'SSH/원격 명령 rc=255' },
     ]);
     expect(report.rows).toHaveLength(1);
-    expect(report.rows[0]).toMatchObject({ model: 'm', calls: 3, inputTokens: 25, usdKnown: 2, hostIds: ['pod-mbp', 'pod-node-b'] });
-    expect(calls.map((call) => call.host)).toEqual(['node-b', 'node-c']);
+    expect(report.rows[0]).toMatchObject({ model: 'm', calls: 3, inputTokens: 25, usdKnown: 2, hostIds: ['pod-mbp', 'pod-msb1'] });
+    expect(calls.map((call) => call.host)).toEqual(['msb1', 'minih']);
     expect(calls.every((call) => call.timeoutMs === 20_000 && call.script.includes('usage runs --by model --json --since 2026-10-14T00:00:00.000Z'))).toBe(true);
     expect(calls.every((call) => !call.script.includes('--hosts'))).toBe(true);
   });
@@ -652,8 +653,8 @@ describe('usage runs --hosts all', () => {
     const lines: string[] = [];
     const deps = {
       readRunLogs: () => [row({ runId: 'r', model: 'm', inputTokens: 5 })],
-      usageHosts: () => ({ local: 'mbp', remote: ['node-b', 'node-c'] }),
-      ssh: (host: string) => host === 'node-b'
+      usageHosts: () => ({ local: 'mbp', remote: ['msb1', 'minih'] }),
+      ssh: (host: string) => host === 'msb1'
         ? { status: 0, stdout: '{broken', stderr: '' }
         : { status: null, stdout: '', stderr: 'timeout' },
       out: { log: (line: string) => lines.push(line) },
@@ -667,8 +668,8 @@ describe('usage runs --hosts all', () => {
     registerUsageCommand(federated, deps);
     await federated.parseAsync(['usage', 'runs', '--hosts', 'all'], { from: 'user' });
     expect(lines.join('\n')).toContain('부분 합계');
-    expect(lines.join('\n')).toContain('node-b: 못 잼');
-    expect(lines.join('\n')).toContain('node-c: 못 잼');
+    expect(lines.join('\n')).toContain('msb1: 못 잼');
+    expect(lines.join('\n')).toContain('minih: 못 잼');
   });
 
   it('does not present an unreadable local store as zero usage', async () => {
@@ -676,7 +677,7 @@ describe('usage runs --hosts all', () => {
     const cli = new Command();
     registerUsageCommand(cli, {
       readRunLogs: () => { throw new Error('database is locked'); },
-      usageHosts: () => ({ local: 'mbp', remote: ['node-b'] }),
+      usageHosts: () => ({ local: 'mbp', remote: ['msb1'] }),
       ssh: () => ({ status: 0, stdout: JSON.stringify([remoteModel]), stderr: '' }),
       out: { log: (line) => lines.push(line) },
     });
@@ -692,7 +693,7 @@ describe('usage runs --hosts all', () => {
     const cli = new Command();
     registerUsageCommand(cli, {
       readRunLogs: () => { throw new Error('database is locked'); },
-      usageHosts: () => ({ local: 'mshq', remote: ['node-b'] }),
+      usageHosts: () => ({ local: 'mshq', remote: ['msb1'] }),
       ssh: () => ({ status: 68, stdout: '', stderr: 'usage-store-missing' }),
       out: { log: (line) => lines.push(line) },
     });
@@ -702,7 +703,7 @@ describe('usage runs --hosts all', () => {
     expect(report.rows).toEqual([]);
     expect(report.hosts).toEqual([
       { host: 'mshq', status: 'unmeasured', reason: '로컬 logs.db 조회 실패' },
-      { host: 'node-b', status: 'unmeasured', reason: '원격 logs.db 없음' },
+      { host: 'msb1', status: 'unmeasured', reason: '원격 logs.db 없음' },
     ]);
   });
 
@@ -711,13 +712,13 @@ describe('usage runs --hosts all', () => {
     const cli = new Command();
     registerUsageCommand(cli, {
       readRunLogs: () => [],
-      usageHosts: () => ({ local: 'mbp', remote: ['node-b'] }),
+      usageHosts: () => ({ local: 'mbp', remote: ['msb1'] }),
       ssh: () => ({ status: 0, stdout: JSON.stringify([{ model: 'm', calls: 9 }]), stderr: '' }),
       out: { log: (line) => lines.push(line) },
     });
     await cli.parseAsync(['usage', 'runs', '--hosts', 'all', '--by', 'model', '--json'], { from: 'user' });
     expect(JSON.parse(lines[0]!)).toMatchObject({ complete: false, rows: [], hosts: [
-      { host: 'mbp', status: 'ok' }, { host: 'node-b', status: 'unmeasured', reason: '원격 JSON 형식 오류' },
+      { host: 'mbp', status: 'ok' }, { host: 'msb1', status: 'unmeasured', reason: '원격 JSON 형식 오류' },
     ] });
   });
 });
@@ -762,28 +763,56 @@ describe('usage cache --hosts all', () => {
     ]))[0]!);
     const lines: string[] = [];
     const cli = new Command();
-    registerUsageCommand(cli, { readRunLogs: localRows, usageHosts: () => ({ local: 'mshq', remote: ['node-b'] }),
+    registerUsageCommand(cli, { readRunLogs: localRows, usageHosts: () => ({ local: 'mshq', remote: ['msb1'] }),
       ssh: (_host, script) => {
-        expect(script).toContain('test -f "$HOME"/.elanous/logs/logs.db');
+        expect(script).toContain('ELANOUS_REMOTE_CFG="${ELANOUS_CONFIG_DIR:-$HOME/.elanous}"');
+        expect(script).toContain('test -f "$ELANOUS_REMOTE_DB"');
         expect(script).toContain('usage cache --json --session seat-1');
         expect(script).not.toContain('--hosts');
         return { status: 0, stdout: JSON.stringify(remote), stderr: '' };
       }, out: { log: (line) => lines.push(line) } });
     await cli.parseAsync(['usage', 'cache', '--hosts', 'all', '--session', 'seat-1', '--json'], { from: 'user' });
     const result = JSON.parse(lines[0]!);
-    expect(result.hosts).toEqual([{ host: 'mshq', status: 'ok' }, { host: 'node-b', status: 'ok' }]);
+    expect(result.hosts).toEqual([{ host: 'mshq', status: 'ok' }, { host: 'msb1', status: 'ok' }]);
     expect(result.complete).toBe(true);
     expect(result.report.total).toMatchObject({ calls: 2, inputTokens: 200, cacheReadInputTokens: 400 });
     expect(result.report.total.hitRate).toBeCloseTo(400 / 600);
     expect(result.report.groups[0].calls).toBe(2);
   });
 
+  it('resolves non-default remote config dir and custom logs store path for USAGE-REMOTE-CONFIG-PATH', async () => {
+    const remote = JSON.parse((await run(['cache', '--json'], () => [
+      row({ sessionId: 'seat-remote', billingProvider: 'terra', model: 'review', inputTokens: 80, cacheReadInputTokens: 120 }),
+    ]))[0]!);
+    const lines: string[] = [];
+    const seenScripts: string[] = [];
+    const cli = new Command();
+    registerUsageCommand(cli, {
+      readRunLogs: localRows,
+      usageHosts: () => ({ local: 'local-node', remote: ['remote-node'] }),
+      remoteConfigDirs: { 'remote-node': '/srv/custom-elanous-cfg' },
+      ssh: (_host, script) => {
+        seenScripts.push(script);
+        return { status: 0, stdout: JSON.stringify(remote), stderr: '' };
+      },
+      out: { log: (line) => lines.push(line) },
+    });
+    await cli.parseAsync(['usage', 'cache', '--hosts', 'all', '--json'], { from: 'user' });
+    expect(seenScripts).toHaveLength(1);
+    expect(seenScripts[0]).toContain("ELANOUS_REMOTE_CFG=/srv/custom-elanous-cfg");
+    expect(seenScripts[0]).toContain('config.json');
+    expect(seenScripts[0]).toContain('eln --config-dir "$ELANOUS_REMOTE_CFG" usage cache --json');
+    const result = JSON.parse(lines[0]!);
+    expect(result.complete).toBe(true);
+    expect(result.report.total.calls).toBe(2);
+  });
+
   it('marks unreachable and malformed hosts unmeasured without adding zero-valued reports', async () => {
     const lines: string[] = [];
     const cli = new Command();
     registerUsageCommand(cli, { readRunLogs: localRows,
-      usageHosts: () => ({ local: 'mshq', remote: ['node-b', 'node-c'] }),
-      ssh: (host) => host === 'node-b'
+      usageHosts: () => ({ local: 'mshq', remote: ['msb1', 'minih'] }),
+      ssh: (host) => host === 'msb1'
         ? { status: 255, stdout: '', stderr: 'unreachable' }
         : { status: 0, stdout: JSON.stringify({ sessionId: null, total: { calls: 2 } }), stderr: '' },
       out: { log: (line) => lines.push(line) } });
@@ -791,8 +820,8 @@ describe('usage cache --hosts all', () => {
     const result = JSON.parse(lines[0]!);
     expect(result.complete).toBe(false);
     expect(result.hosts).toEqual([{ host: 'mshq', status: 'ok' },
-      { host: 'node-b', status: 'unmeasured', reason: 'SSH/원격 명령 rc=255' },
-      { host: 'node-c', status: 'unmeasured', reason: '원격 JSON 형식 오류' }]);
+      { host: 'msb1', status: 'unmeasured', reason: 'SSH/원격 명령 rc=255' },
+      { host: 'minih', status: 'unmeasured', reason: '원격 JSON 형식 오류' }]);
     expect(result.report.total.calls).toBe(1);
   });
 
@@ -803,12 +832,12 @@ describe('usage cache --hosts all', () => {
     const lines: string[] = [];
     const cli = new Command();
     registerUsageCommand(cli, { readRunLogs: localRows,
-      usageHosts: () => ({ local: 'mshq', remote: ['node-b'] }),
+      usageHosts: () => ({ local: 'mshq', remote: ['msb1'] }),
       ssh: () => ({ status: 0, stdout: JSON.stringify(remote), stderr: '' }),
       out: { log: (line) => lines.push(line) } });
     await cli.parseAsync(['usage', 'cache', '--hosts', 'all', '--json'], { from: 'user' });
     expect(JSON.parse(lines[0]!)).toMatchObject({ complete: false, report: { total: { calls: 1 } }, hosts: [
-      { host: 'mshq', status: 'ok' }, { host: 'node-b', status: 'unmeasured', reason: '원격 JSON 형식 오류' },
+      { host: 'mshq', status: 'ok' }, { host: 'msb1', status: 'unmeasured', reason: '원격 JSON 형식 오류' },
     ] });
   });
 
@@ -816,18 +845,18 @@ describe('usage cache --hosts all', () => {
     const lines: string[] = [];
     const cli = new Command();
     registerUsageCommand(cli, { readRunLogs: localRows,
-      usageHosts: () => ({ local: 'current-host.local', remote: ['mshq', 'node-b'], duplicateCandidates: ['mshq'] }),
+      usageHosts: () => ({ local: 'current-host.local', remote: ['mshq', 'msb1'], duplicateCandidates: ['mshq'] }),
       ssh: () => ({ status: 68, stdout: '', stderr: 'usage-store-missing' }),
       out: { log: (line) => lines.push(line) } });
     await cli.parseAsync(['usage', 'cache', '--hosts', 'all'], { from: 'user' });
     expect(lines.join('\n')).toContain('current-host.local: 측정');
     expect(lines.join('\n')).toContain('mshq: 못 잼 (현재 호스트와 중복 가능');
-    expect(lines.join('\n')).toContain('node-b: 못 잼 (원격 logs.db 없음)');
+    expect(lines.join('\n')).toContain('msb1: 못 잼 (원격 logs.db 없음)');
     lines.length = 0;
     await cli.parseAsync(['usage', 'cache', '--hosts', 'all', '--json'], { from: 'user' });
     expect(JSON.parse(lines[0]!)).toMatchObject({ complete: false, report: { total: { calls: 1 } }, hosts: [
       { host: 'current-host.local', status: 'ok' }, { host: 'mshq', status: 'unmeasured' },
-      { host: 'node-b', status: 'unmeasured' },
+      { host: 'msb1', status: 'unmeasured' },
     ] });
   });
 
@@ -835,7 +864,7 @@ describe('usage cache --hosts all', () => {
     const lines: string[] = [];
     const cli = new Command();
     registerUsageCommand(cli, { readRunLogs: () => { throw new Error('locked'); },
-      usageHosts: () => ({ local: 'mshq', remote: ['node-b'] }),
+      usageHosts: () => ({ local: 'mshq', remote: ['msb1'] }),
       ssh: () => ({ status: 68, stdout: '', stderr: 'usage-store-missing' }),
       out: { log: (line) => lines.push(line) } });
     await cli.parseAsync(['usage', 'cache', '--hosts', 'all', '--json'], { from: 'user' });

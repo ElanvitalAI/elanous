@@ -152,10 +152,10 @@ test('remote host-only invocation resolves commit and version from graph context
   });
 });
 
-test('remote host-only invocation defaults to the node-b code default host (RELEASE-EXPORT-CHECK-REMOTE-LIVE)', () => {
+test('remote host-only invocation defaults to the msb1 code default host (RELEASE-EXPORT-CHECK-REMOTE-LIVE)', () => {
   const context = { input: { version: '0.3.6' }, outputs: { 'version-release': { commit } } } as never;
   expect(resolveRemoteExportCheckInvocation([], () => context)).toEqual({
-    host: 'node-b', commit, version: '0.3.6', graphContext: JSON.stringify(context),
+    host: 'msb1', commit, version: '0.3.6', graphContext: JSON.stringify(context),
   });
 });
 

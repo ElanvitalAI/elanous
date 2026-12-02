@@ -225,7 +225,7 @@ describe('onboarding/non-interactive · scripted answer resolution', () => {
         }, env: {} }),
         path: join(root, 'config.json'),
         continueHereDeps: {
-          probeTailscale: async () => ({ installed: true, alive: true, magicDnsHost: 'mbp.tailnet-example.ts.net' }),
+          probeTailscale: async () => ({ installed: true, alive: true, magicDnsHost: 'mbp.tail42c899.ts.net' }),
           showNexus: async () => ({ status: 'unregistered', urls: {
             pwa: { loopback: 'http://127.0.0.1:31415/app/' },
             rest: { loopback: 'http://127.0.0.1:31415/v1/' },
@@ -241,7 +241,7 @@ describe('onboarding/non-interactive · scripted answer resolution', () => {
       expect(printed).toContain('폰: `elanous phone link --temp --ttl 24h`');
       expect(printed).toContain('  어디서든(Tailscale): `elanous nexus pwa share enable`\n');
       expect(printed).not.toContain('https://');
-      expect(printed).not.toContain('mbp.tailnet-example.ts.net');
+      expect(printed).not.toContain('mbp.tail42c899.ts.net');
       expect(printed).not.toContain('http://127.0.0.1');
       expect(printed).not.toContain('elt_must-not-appear');
       expect(printed).not.toContain('QR IMAGE');

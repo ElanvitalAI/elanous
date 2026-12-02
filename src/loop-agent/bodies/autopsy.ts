@@ -25,7 +25,7 @@ import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subj
 import { agentHome } from '../memory.js';
 import { readJsonlFile, scanRunLedgers } from './run-lifecycle-shared.js';
 import { pn } from '../policy-context.js';
-import { extractLandRefusalDeaths } from '../../land-graph/red-receipt.js';
+import { extractLandRefusalDeathsWithRepairs } from '../../land-graph/red-receipt.js';
 import { computeHandsPerLand, countHandRaiseFacts } from '../../fed-state/kpi.js';
 import { readFacts } from '../../fed-state/ledger.js';
 import { cellBlocksPath, readCellBlockRows } from '../../steward/space/cell-block.js';
@@ -136,7 +136,12 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
         const lg = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
         if (!fs.existsSync(join(lg.landHome(stateRoot), 'ledger.jsonl'))) unknown.push('land-graph');
         else {
-          const extracted = extractLandRefusalDeaths(lg.readLedger(stateRoot), since, lg.classifyLandExit);
+          let repairRows: readonly { pr: number; head: string; result: string; synthetic?: boolean }[] = [];
+          try {
+            const rl = require('../../kit/smart-merge/repair-lane.js') as typeof import('../../kit/smart-merge/repair-lane.js');
+            repairRows = rl.readRepairRows(stateRoot);
+          } catch { /* fail-open when repair-lane ledger is absent or unreadable */ }
+          const extracted = extractLandRefusalDeathsWithRepairs(lg.readLedger(stateRoot), since, lg.classifyLandExit, repairRows);
           deaths.push(...extracted.deaths);
           lastRefusal = extracted.lastRefusal;
         }

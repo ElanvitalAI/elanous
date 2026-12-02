@@ -59,7 +59,7 @@ describe('pack — lint and the live values of 11-27', () => {
     expect([codex.accounts.team!.capPercent, codex.accounts.third!.capPercent, codex.accounts.default!.capPercent]).toEqual([100, 100, 100]);
     expect(l.pack!.providers.grok!.weeklyCapPercent).toBe(80); // CEO 12-01 23:2x «grok 은 80% 이상 못씁니다»
     expect(l.pack!.fallback).toEqual(['codex-credits', 'openrouter']);
-    expect(l.pack!.phases.map(p => p.name)).toEqual(['maintenance', 'fallback-openrouter', 'credits-default', 'subscription-tight']);
+    expect(l.pack!.phases.map(p => p.name)).toEqual(['maintenance', 'fallback-openrouter', 'credits-default', 'subscription-tight', 'budget-tight']); // FUEL-BUDGET-ENFORCE 0.4.2
   });
   test('unknown fields and bad values are errors, never silent defaults', () => {
     const raw = parse(REPO_PACK_TEXT());
@@ -460,5 +460,48 @@ describe('consumers — applied revision · stale flagged', () => {
     const { readAppliedReports } = require('./llm-decide.js') as typeof import('./llm-decide.js');
     const rep = readAppliedReports().find(x => x.consumer === 'sim-consumer');
     expect(rep?.revision).toBe(loadLlmAccountPack().revision);
+  });
+});
+
+describe('GUARDIAN-STATE-STALE-CREDITS — a frozen guardian state is unknown, never «exhausted»', () => {
+  // 12-02: the llm-state froze at 01:34Z on «every codex account L3 · credits-default» and was still read at 06:30Z, 2.5 h after
+  // the codex windows reset — every consumer kept paying credits over a free subscription.
+  const frozenAt = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  test('fresh (10 min): the guardian phase and levels hold — credits path only, team skipped', () => {
+    writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
+    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+      { 'openai-codex:team': 6094, 'openai-codex:third': 6094, 'openai-codex:default': 4572 }, frozenAt(10));
+    const d = llmAccountDecision();
+    expect(d.phase.value).toBe('credits-default');
+    expect(d.stateStale).toBeNull();
+    const team = d.accounts.find(a => a.id === 'openai-codex:team')!;
+    expect([team.subscriptionRoutable, team.credits.value]).toEqual([false, true]);
+  });
+  test('stale (295 min > 45): subscription levels read L0 · the stale phase is not applied · until_reset credits OFF · one warning', () => {
+    writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
+    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+      { 'openai-codex:team': 6094, 'openai-codex:third': 6094, 'openai-codex:default': 4572 }, frozenAt(295));
+    const d = llmAccountDecision();
+    expect(d.phase.value).toBe('normal');
+    const packAge = 45; // llm/accounts.yaml levels.state_max_age_min
+    expect(d.stateStale).toEqual({ ageMin: 295, maxMin: packAge });
+    const team = d.accounts.find(a => a.id === 'openai-codex:team')!;
+    const third = d.accounts.find(a => a.id === 'openai-codex:third')!;
+    expect([team.subscriptionRoutable, team.credits.value, third.subscriptionRoutable, third.credits.value]).toEqual([true, false, true, false]);
+    expect([...d.route['openai-codex']!].sort()).toEqual(['default', 'team', 'third']);
+    expect(d.warnings.some(w => w.includes('is 295 min old (> levels.state_max_age_min 45) — unknown: subscription levels read L0 (subscription first) · its phase credits-default is not applied'))).toBe(true);
+    expect(explainLines(d)[0]).toContain('⚠ STALE 295 min > 45 — unknown: subscription first, its phase not applied');
+  });
+  test('stale: a credit safety stop (balance at the floor → credits L3) is kept — a stale stop only ever stops spending', () => {
+    writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
+    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L3' }, frozenAt(120));
+    const def = llmAccountDecision().accounts.find(a => a.account === 'default')!;
+    expect([def.subscriptionRoutable, def.credits.value, def.credits.winner!.layer]).toEqual([true, false, 'safety']);
+  });
+  test('the pack states the limit: levels.state_max_age_min 45 · a non-positive value is refused', () => {
+    expect(loadLlmAccountPack().pack!.levels.stateMaxAgeMin).toBe(45);
+    const raw = parse(REPO_PACK_TEXT()) as { levels: Record<string, unknown> };
+    raw.levels.state_max_age_min = 0;
+    expect(lintPack(raw).errors).toContain('levels.state_max_age_min must be a number > 0');
   });
 });

@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { debug } from '../debug/log.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { GH_DOOR_ENV, governGhRun, governGhRunAsync, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
 import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
+import { closeSupersededOlderPrs, parseCreatedPrNumber, planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
 import { writeCliStderr } from './cli-stderr.js';
 
 const LF = 0x0a;
@@ -171,10 +173,27 @@ function doorEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
 /** Executes gh through the governed retry gateway and returns its raw stdout with outcome metadata. */
 export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhCliResult {
   const governor = liveGhGovernor();
-  const prAttribution = args[0] === 'pr' && args[1] === 'create'
+  const isPrCreate = args[0] === 'pr' && args[1] === 'create';
+  const prAttribution = isPrCreate
     ? injectPrCreateAttribution(args, resolveAuthorFingerprint({ cwd: opts.cwd ?? process.cwd(), env: opts.env ?? process.env }))
     : { args, cleanup: () => {}, injected: false };
-  const effectiveArgs = prAttribution.args;
+  const env = opts.env ?? process.env;
+  const supersedeStateRoot = isPrCreate && env.ELANOUS_DISABLE_DUP_PR_SUPERSEDE !== '1'
+    ? (env.ELANOUS_STATE_DIR ?? (!opts.bin ? effectiveInstanceRoot() : null))
+    : null;
+  const prSupersede = supersedeStateRoot
+    ? planPrCreateSupersede(
+        prAttribution.args,
+        readCachedOpenPrs(supersedeStateRoot).map(p => ({
+          pr: p.number,
+          title: p.title,
+          body: p.body,
+          headRef: p.headRefName,
+          labels: (p.labels ?? []).map(l => l.name),
+        })),
+      )
+    : { args: prAttribution.args, cleanup: () => {}, injected: false, supersedes: [] as number[], fingerprint: null };
+  const effectiveArgs = prSupersede.args;
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   try {
     for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
@@ -185,9 +204,20 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
       if (!shouldRetry(effectiveArgs, attempt, last)) break;
     }
   } finally {
+    prSupersede.cleanup();
     prAttribution.cleanup();
   }
-  return ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
+  const result = ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
+  if (isPrCreate && result.ok && prSupersede.fingerprint && prSupersede.supersedes.length > 0) {
+    const newPr = parseCreatedPrNumber(result.stdout.toString('utf8'));
+    if (newPr !== null) {
+      closeSupersededOlderPrs(newPr, prSupersede.fingerprint, prSupersede.supersedes, (oldPr, comment) => {
+        const closed = runGhCliWithResult(['pr', 'close', String(oldPr), '--comment', comment], opts);
+        return { ok: closed.ok, ...(closed.ok ? {} : { why: closed.stderr.toString('utf8').trim().slice(0, 160) }) };
+      });
+    }
+  }
+  return result;
 }
 
 function spawnGh(args: string[]): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {

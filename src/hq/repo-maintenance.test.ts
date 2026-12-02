@@ -153,7 +153,7 @@ test('dry-run reports expiry candidates and measures without writing refs or run
     expect(result.outcome).toBe('dry-run');
     expect(result.refExpiryPlan.candidates).toHaveLength(2);
     expect(result.refExpiryPlan.applied).toBe(false);
-    expect(result.before).toEqual({ packs: 3, refs: 7, fetchMs: 17 });
+    expect(result.before).toEqual({ packs: 3, refs: 7, fetchMs: 17, worktrees: 1 });
     expect(result.after).toEqual(result.before);
     expect(s.calls.some((args) => ['pack-refs', 'repack', 'commit-graph'].includes(args[0]!))).toBe(false);
     expect(s.calls.some((args) => args.includes('update-ref') || args.includes('delete-ref'))).toBe(false);
@@ -347,8 +347,8 @@ test('expiry refuses incomplete protection evidence before maintenance or deleti
 });
 
 test('maintenance cap alerts use the plan limits and schedule cadence is six hours', () => {
-  expect(repoCapAlerts({ packs: MAX_REPO_PACKS, refs: MAX_REPO_REFS, fetchMs: 0 })).toEqual([]);
-  expect(repoCapAlerts({ packs: MAX_REPO_PACKS + 1, refs: MAX_REPO_REFS + 1, fetchMs: 0 })).toEqual([
+  expect(repoCapAlerts({ packs: MAX_REPO_PACKS, refs: MAX_REPO_REFS })).toEqual([]);
+  expect(repoCapAlerts({ packs: MAX_REPO_PACKS + 1, refs: MAX_REPO_REFS + 1 })).toEqual([
     { metric: 'packs', observed: MAX_REPO_PACKS + 1, limit: MAX_REPO_PACKS },
     { metric: 'refs', observed: MAX_REPO_REFS + 1, limit: MAX_REPO_REFS },
   ]);

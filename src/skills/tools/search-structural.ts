@@ -3,7 +3,7 @@
 // Why (search-bench #40045): structural definition / call-site search lifted code recall@5 +0.22 (symbol and
 // call-site queries 0.4 → 1.0); dropping the boost cost code −0.15. ast-grep is the structural engine when it is
 // installed; otherwise a definition regex over rg (equal on TypeScript in the bench). ast-grep is optional — minim5 /
-// node-b may not have it.
+// msb1 may not have it.
 // Three faces: observe = `tools.search` `definition-fallback` log + the «via regex (ast-grep …)» note in the tool
 // result (a missing ast-grep is never silent) · judge = only identifier-shaped alternatives (camelCase, PascalCase,
 // snake_case, CONST) · repair = the regex path answers when ast-grep is absent or fails.

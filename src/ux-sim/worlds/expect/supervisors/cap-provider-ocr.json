@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CAP-PROVIDER-OCR": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Graph capability provider ocr.extract@1 enforces YAML policy, falls back across ranked OCR providers, and fails closed"
+    }
+  }
+}

@@ -56,3 +56,31 @@ test('default task notification persistence follows the isolated state root', ()
     else process.env.ELANOUS_DATA_DIR = previousDataDir;
   }
 });
+
+test('ELN-CAPSULE-SCOPED-E2E-TEST FU③: concurrent queues sharing one persistence file merge enqueues and scoped drains without clobbering', () => {
+  const root = mkdtempSync(join(tmpdir(), 'task-notice-merge-'));
+  roots.push(root);
+  const path = join(root, 'shared-outbox.json');
+  const queueA = new TaskNotificationQueue(join(root, 'results'), 1000, path); // 출처: #39796 shared queue file merge
+  const queueB = new TaskNotificationQueue(join(root, 'results'), 1000, path); // 출처: #39796 shared queue file merge
+
+  queueA.enqueue({
+    taskId: 'shared-a', parentSessionId: 'sess-A', agentName: 'general', label: 'A job',
+    state: 'done', output: 'A ok', truncated: false, durationMs: 5, finishedAt: 100, // 출처: #39796 shared fixture timestamp
+  });
+  queueB.enqueue({
+    taskId: 'shared-b', parentSessionId: 'sess-B', agentName: 'general', label: 'B job',
+    state: 'done', output: 'B ok', truncated: false, durationMs: 7, finishedAt: 110, // 출처: #39796 shared fixture timestamp
+  });
+
+  // Session A drains only its own notice; session B's notice survives on disk.
+  expect(queueA.drainForParentSessionOrUnscoped('sess-A').map((n) => n.taskId)).toEqual(['shared-a']);
+  const reloadedAfterA = new TaskNotificationQueue(join(root, 'results'), 1000, path); // 출처: #39796 shared queue file merge
+  expect(reloadedAfterA.has('shared-a')).toBe(false);
+  expect(reloadedAfterA.has('shared-b')).toBe(true);
+
+  // Session B drains only its own notice and never resurrects session A's drained notice.
+  expect(queueB.drainForParentSessionOrUnscoped('sess-B').map((n) => n.taskId)).toEqual(['shared-b']);
+  const reloadedAfterB = new TaskNotificationQueue(join(root, 'results'), 1000, path); // 출처: #39796 shared queue file merge
+  expect(reloadedAfterB.size).toBe(0);
+});

@@ -119,6 +119,7 @@ export interface MemberAppSlot {
 export type MemberAppSlotCreation =
   | { readonly outcome: 'created' | 'already-exists'; readonly slot: MemberAppSlot }
   | { readonly outcome: 'member-not-found' | 'event-code-required' | 'slug-taken' }
+  | { readonly outcome: 'slot-limit-reached'; readonly limit: number }
   | { readonly outcome: 'slug-invalid'; readonly reason: Extract<AppSlugNameVerdict, { ok: false }>['reason'] };
 
 export type MemberAppSlugAvailability =
@@ -138,6 +139,19 @@ export type MemberCodeValidation =
   | { readonly valid: true; readonly kind: 'referral' | 'event'; readonly referredReward: 'none' | null; readonly benefit?: 'non-monetary'; readonly finalizesAt?: string }
   | Extract<OrgCodeValidation, { readonly valid: true }>
   | { readonly valid: false; readonly reason: 'invalid' | 'inactive' | 'exhausted' };
+
+export interface MemberFileSpaceRecord {
+  readonly memberId: string;
+  readonly handle: string;
+  readonly privatePrefix: string;
+  readonly publicPrefix: string;
+  readonly bucketIsolation: 'standard' | 'test-isolated';
+  readonly status: 'active' | 'revoked';
+  readonly revokedReason: 'handle-changed' | 'member-deleted' | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly revokedAt: string | null;
+}
 
 export type OwnerUnlockOutcome = 'claimed' | 'not-unlockable' | 'not-owner' | 'bad-code' | 'unavailable' | 'claim-failed';
 
@@ -170,7 +184,7 @@ export interface MemberStore extends OrgLedgerMethods {
   memberForHandle(handle: string): string | null;
   /** `options.ownerUnlocked` = the route verified an owner unlock code; the store still re-checks the owner pin inside the claim. */
   claimHandle(memberId: string, handle: string, previousPublicUserSlug?: string, options?: { readonly ownerUnlocked?: boolean }): string;
-  /** MEMBER-HANDLE-OWNER-UNLOCK — is this active member's Google email the pinned owner (same pin as the user claim)? */
+  /** MEMBER-HANDLE-OWNER-UNLOCK — is this active member's Google email the pinned owner (same pin as the joosung claim)? */
   isReservedHandleOwner(memberId: string): boolean;
   /**
    * MEMBER-HANDLE-OWNER-UNLOCK — atomically count this member's code attempts since `windowStartsAt` and, under `limit`, record a new
@@ -183,6 +197,15 @@ export interface MemberStore extends OrgLedgerMethods {
   handleAvailability(candidate: string, memberId?: string): MemberHandleAvailability;
   /** WEBCHAT-PIN-LEDGER-RECONNECT (OP #104299/#104391) — durable (handle, memberId) claim enumeration for relay reconnect re-pinning; read-only. */
   handleClaims(): Array<{ readonly handle: string; readonly memberId: string }>;
+  /** MEMBER-FILE-SPACE-OWNERSHIP: active file space record for a member (null if no handle or revoked). */
+  fileSpaceForMember(memberId: string): MemberFileSpaceRecord | null;
+  /** MEMBER-FILE-SPACE-OWNERSHIP: file space record for a handle (includes revoked spaces so callers see severance reason). */
+  fileSpaceForHandle(handle: string): MemberFileSpaceRecord | null;
+  /** MEMBER-FILE-SPACE-OWNERSHIP: idempotently ensure the active file space record for a handle-confirmed member. */
+  ensureFileSpaceForMember(
+    memberId: string,
+    options?: { readonly bucketIsolation?: 'standard' | 'test-isolated'; readonly now?: string },
+  ): MemberFileSpaceRecord;
   publicUserSlugForMember(memberId: string): string | null;
   publicUserSlugForApp(appSlug: string): string | null;
   memberForPublicUserSlug(userSlug: string): string | null;
@@ -205,11 +228,17 @@ export interface MemberStore extends OrgLedgerMethods {
   provisionPlan(input: { readonly plan: string; readonly entitlements: Readonly<Record<string, unknown>> }): void;
   assignPlan(memberId: string, plan: string): boolean;
   appSlotForMember(memberId: string): MemberAppSlot | null;
+  /** PERSONAL-APP-SPACE — all app slots owned by this member (oldest first). */
+  appSlotsForMember(memberId: string): MemberAppSlot[];
+  appSlotById(memberId: string, appId: string): MemberAppSlot | null;
+  appSlotBySlug(appSlug: string): MemberAppSlot | null;
+  /** PERSONAL-APP-SPACE — max app slots granted by the member's plan (`apps.max` entitlement; 1 when unset). */
+  appMaxForMember(memberId: string): number;
   /** `options.appSlug` is the name the member chose; without it the slug stays the legacy member-id hash. */
   createAppSlotForMember(memberId: string, now?: string, options?: { readonly appSlug?: string }): MemberAppSlotCreation;
   appSlugAvailability(rawName: unknown, memberId?: string): MemberAppSlugAvailability;
-  /** Rename the member's app slot. The caller (the API) decides whether the app may still be renamed; this method keeps names unique, reserved and bounded. */
-  renameAppSlotForMember(memberId: string, rawName: unknown, now?: string): MemberAppSlotRename;
+  /** Rename the member's app slot (specific `appId` when provided, else primary slot). */
+  renameAppSlotForMember(memberId: string, rawName: unknown, now?: string, appId?: string): MemberAppSlotRename;
   ensureNativeAppSlotForMember(memberId: string, now?: string): MemberAppSlot | null;
   createSession(memberId: string, now?: string): { token: string; expiresAt: string };
   /** MEMBER-CONNECT-NO-MOUNT — `member connect` session issued from the member and their own slot, not from a mounted app.
@@ -218,6 +247,7 @@ export interface MemberStore extends OrgLedgerMethods {
   issueMemberConnectSession?(memberId: string, appId: string, now?: string): { sessionToken: string; expiresAt: string };
   memberForConnectSession?(token: string, now?: string): { memberId: string; appId: string } | null;
   memberForSession(token: string, now?: string): MemberProfile | null;
+  revokeSession?(token: string, now?: string): boolean;
   activeSessionDigest(memberId: string, tokenDigest: string, now?: string): boolean;
   reserveEventTry(memberId: string, eventCode: string, maxAttempts: number, now?: string): string | null;
   completeEventTry(reservationId: string, now?: string): boolean;
@@ -314,6 +344,19 @@ export function createMemberStore(options: { readonly path?: string; readonly no
         AND handle NOT GLOB '*[^a-z0-9_]*'
         AND handle NOT GLOB 'em_*' AND handle NOT GLOB 'emk_*' AND handle NOT GLOB 'emt_*')
     );
+    CREATE TABLE IF NOT EXISTS member_file_spaces (
+      handle TEXT PRIMARY KEY COLLATE NOCASE,
+      member_id TEXT NOT NULL REFERENCES members(id),
+      private_prefix TEXT NOT NULL,
+      public_prefix TEXT NOT NULL,
+      bucket_isolation TEXT NOT NULL DEFAULT 'standard' CHECK(bucket_isolation IN ('standard', 'test-isolated')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+      revoked_reason TEXT CHECK(revoked_reason IS NULL OR revoked_reason IN ('handle-changed', 'member-deleted')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      revoked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS member_file_spaces_member ON member_file_spaces(member_id, status);
     CREATE TABLE IF NOT EXISTS member_public_user_slugs (
       user_slug TEXT PRIMARY KEY COLLATE NOCASE,
       member_id TEXT NOT NULL REFERENCES members(id),
@@ -359,7 +402,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       PRIMARY KEY (code, member_id)
     );
     CREATE TABLE IF NOT EXISTS member_app_slots (
-      app_id TEXT PRIMARY KEY, member_id TEXT NOT NULL UNIQUE REFERENCES members(id),
+      app_id TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES members(id),
       template_slug TEXT NOT NULL, created_at TEXT NOT NULL, lifecycle_event_json TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS member_app_slug_history (
@@ -482,6 +525,37 @@ export function createMemberStore(options: { readonly path?: string; readonly no
   // The slug a member CHOSE. `app_id` stays the stable internal id (lifecycle ledger, auth codes); NULL here = the legacy member-id hash slug.
   const appSlotColumns = db.query('PRAGMA table_info(member_app_slots)').all() as Array<{ name: string }>;
   if (!appSlotColumns.some(column => column.name === 'app_slug')) db.exec('ALTER TABLE member_app_slots ADD COLUMN app_slug TEXT');
+  // PERSONAL-APP-SPACE: drop legacy `member_id UNIQUE` so a member can own up to plan `apps.max` slots.
+  const appSlotsSchema = (db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'member_app_slots'").get() as { sql: string } | null)?.sql ?? '';
+  if (/member_id\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(appSlotsSchema)) {
+    db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE member_app_slots_multi (
+          app_id TEXT PRIMARY KEY,
+          member_id TEXT NOT NULL REFERENCES members(id),
+          template_slug TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          lifecycle_event_json TEXT NOT NULL,
+          app_slug TEXT
+        );
+        INSERT INTO member_app_slots_multi (app_id, member_id, template_slug, created_at, lifecycle_event_json, app_slug)
+          SELECT app_id, member_id, template_slug, created_at, lifecycle_event_json, app_slug FROM member_app_slots;
+      `);
+      const oldCount = (db.query('SELECT COUNT(*) AS count FROM member_app_slots').get() as { count: number }).count;
+      const newCount = (db.query('SELECT COUNT(*) AS count FROM member_app_slots_multi').get() as { count: number }).count;
+      if (oldCount !== newCount) throw new Error('member_app_slots migration lost rows');
+      db.exec(`
+        DROP TABLE member_app_slots;
+        ALTER TABLE member_app_slots_multi RENAME TO member_app_slots;
+      `);
+      const fkErrors = db.query('PRAGMA foreign_key_check').all();
+      if (fkErrors.length) throw new Error(`member_app_slots migration foreign key mismatch: ${JSON.stringify(fkErrors)}`);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS member_app_slots_member ON member_app_slots(member_id, created_at)');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS member_app_slots_app_slug ON member_app_slots(app_slug) WHERE app_slug IS NOT NULL');
   const appAuthColumns = db.query('PRAGMA table_info(member_app_auth_codes)').all() as Array<{ name: string }>;
   if (!appAuthColumns.some(column => column.name === 'code_challenge')) {
@@ -615,10 +689,42 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     return active?.user_slug ?? null;
   }
 
-  function readAppSlot(memberId: string): MemberAppSlot | null {
-    const row = db.query('SELECT app_id, app_slug, member_id, template_slug, created_at, lifecycle_event_json FROM member_app_slots WHERE member_id = ?')
-      .get(memberId) as Record<string, unknown> | null;
+  function readAppSlots(memberId: string): MemberAppSlot[] {
+    const rows = db.query('SELECT app_id, app_slug, member_id, template_slug, created_at, lifecycle_event_json FROM member_app_slots WHERE member_id = ? ORDER BY created_at ASC, app_id ASC')
+      .all(memberId) as Record<string, unknown>[];
+    return rows.map(appSlot);
+  }
+
+  function readAppSlot(memberId: string, appId?: string): MemberAppSlot | null {
+    const row = (appId !== undefined
+      ? db.query('SELECT app_id, app_slug, member_id, template_slug, created_at, lifecycle_event_json FROM member_app_slots WHERE member_id = ? AND app_id = ?').get(memberId, appId)
+      : db.query('SELECT app_id, app_slug, member_id, template_slug, created_at, lifecycle_event_json FROM member_app_slots WHERE member_id = ? ORDER BY created_at ASC, app_id ASC LIMIT 1').get(memberId)
+    ) as Record<string, unknown> | null;
     return row ? appSlot(row) : null;
+  }
+
+  function readAppSlotBySlug(slug: string): MemberAppSlot | null {
+    if (/^[a-f0-9]{24}$/.test(slug)) {
+      const row = db.query('SELECT app_id, app_slug, member_id, template_slug, created_at, lifecycle_event_json FROM member_app_slots WHERE app_id = ? AND app_slug IS NULL')
+        .get('kaist-' + slug) as Record<string, unknown> | null;
+      return row ? appSlot(row) : null;
+    }
+    const verdict = checkAppSlugName(slug);
+    if (!verdict.ok || verdict.slug !== slug) return null;
+    const row = db.query('SELECT app_id, app_slug, member_id, template_slug, created_at, lifecycle_event_json FROM member_app_slots WHERE app_slug = ?')
+      .get(slug) as Record<string, unknown> | null;
+    return row ? appSlot(row) : null;
+  }
+
+  function readAppMaxForMember(memberId: string): number {
+    const row = db.query(`SELECT c.entitlements_json FROM member_plan_assignments a
+      JOIN member_plan_catalog c ON c.plan = a.plan WHERE a.member_id = ?`).get(memberId) as { entitlements_json: string } | null;
+    if (!row) return 1;
+    try {
+      const parsed = JSON.parse(row.entitlements_json) as Record<string, unknown>;
+      const raw = parsed['apps.max'];
+      return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 1 ? raw : 1;
+    } catch { return 1; }
   }
 
   /** Is this (already validated) name held by someone else — as a live app name, or as a name another member retired? */
@@ -629,11 +735,20 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     return Boolean(retired && retired.member_id !== memberId);
   }
 
-  /** `chosen` is an already validated, unheld name; without it the slug is the legacy member-id hash. */
-  function insertAppSlot(memberId: string, at: string, chosen?: string): MemberAppSlot {
-    const existing = readAppSlot(memberId);
-    if (existing) return existing;
-    const appHash = hash(memberId).slice(0, 24);
+  function slugHeldLive(slug: string): boolean {
+    return Boolean(db.query('SELECT 1 AS found FROM member_app_slots WHERE app_slug = ?').get(slug));
+  }
+
+  /** `chosen` is an already validated, unheld name; first slot uses the legacy member-id hash, additional slots hash memberId+chosen/nonce. */
+  function insertAppSlot(memberId: string, at: string, chosen?: string, allowAdditional = false): MemberAppSlot {
+    const existing = readAppSlots(memberId);
+    if (existing.length > 0 && !allowAdditional) return existing[0]!;
+    let appHash = existing.length === 0
+      ? hash(memberId).slice(0, 24)
+      : hash(`${memberId}:${chosen ?? ''}:${existing.length}:${randomBytes(8).toString('hex')}`).slice(0, 24);
+    while (db.query('SELECT 1 FROM member_app_slots WHERE app_id = ?').get(`kaist-${appHash}`)) {
+      appHash = hash(`${memberId}:${randomBytes(12).toString('hex')}`).slice(0, 24);
+    }
     const appId = `kaist-${appHash}`;
     const appSlug = chosen ?? appHash;
     const lifecycleEvent = createAppLifecycleEvent({ appId, action: 'created', environment: 'live', actor: 'user', occurredAt: at });
@@ -1000,7 +1115,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       assertOpen();
       const status = (value: string): MemberHandleAvailability['status'] => {
         if (typeof value !== 'string' || !HANDLE_PATTERN.test(value)) return 'invalid';
-        const mayHoldJoosung = value === 'user' && memberId !== undefined && reservedOwnerMatches(memberId);
+        const mayHoldJoosung = value === 'joosung' && memberId !== undefined && reservedOwnerMatches(memberId);
         if (isReservedHandle(value, mayHoldJoosung)) return 'reserved';
         const owner = memberForHandle(value);
         if (owner && owner !== memberId) return 'taken';
@@ -1022,7 +1137,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       try {
         if (!activeForAuth(memberId)) throw new Error('member is not active for handle change');
         const ownerPinned = reservedOwnerMatches(memberId);
-        if (isReservedHandle(handle, handle === 'user' && ownerPinned, claimOptions?.ownerUnlocked === true && ownerPinned)) {
+        if (isReservedHandle(handle, handle === 'joosung' && ownerPinned, claimOptions?.ownerUnlocked === true && ownerPinned)) {
           throw new Error('reserved member ID');
         }
         const current = db.query('SELECT handle FROM member_handles WHERE member_id = ?').get(memberId) as { handle: string } | null;
@@ -1070,8 +1185,29 @@ export function createMemberStore(options: { readonly path?: string; readonly no
           if (!reserved) db.query('INSERT INTO member_public_user_slugs (user_slug, member_id, retired) VALUES (?, ?, 0)')
             .run(handle, memberId);
         }
-        if (migratingLegacy) db.query('UPDATE member_handles SET handle = ? WHERE member_id = ?').run(handle, memberId);
-        else if (!current) db.query('INSERT INTO member_handles (member_id, handle) VALUES (?, ?)').run(memberId, handle);
+        const spaceAt = iso(nowMs());
+        if (migratingLegacy) {
+          db.query('UPDATE member_handles SET handle = ? WHERE member_id = ?').run(handle, memberId);
+          if (current) {
+            db.query(`UPDATE member_file_spaces
+              SET status = 'revoked', revoked_reason = 'handle-changed', revoked_at = ?, updated_at = ?
+              WHERE handle = ? AND member_id = ? AND status = 'active'`).run(spaceAt, spaceAt, current.handle, memberId);
+          }
+        } else if (!current) {
+          db.query('INSERT INTO member_handles (member_id, handle) VALUES (?, ?)').run(memberId, handle);
+        }
+        // MEMBER-FILE-SPACE-OWNERSHIP: idempotent space record bound to (member_id, handle) upon handle confirmation.
+        const existingSpace = db.query('SELECT member_id, status FROM member_file_spaces WHERE handle = ?')
+          .get(handle) as { member_id: string; status: string } | null;
+        if (!existingSpace) {
+          db.query(`INSERT INTO member_file_spaces
+            (handle, member_id, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at)
+            VALUES (?, ?, ?, ?, 'standard', 'active', NULL, ?, ?, NULL)`)
+            .run(handle, memberId, `members/${handle}/private`, `members/${handle}/public`, spaceAt, spaceAt);
+        } else if (existingSpace.member_id === memberId && existingSpace.status === 'active') {
+          db.query('UPDATE member_file_spaces SET updated_at = ? WHERE handle = ? AND member_id = ?')
+            .run(spaceAt, handle, memberId);
+        }
         db.exec('COMMIT');
         return handle;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -1081,6 +1217,85 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       return (db.query('SELECT member_id, handle FROM member_handles').all() as Record<string, unknown>[]).map(
         (row) => ({ handle: String(row.handle), memberId: String(row.member_id) }),
       );
+    },
+    fileSpaceForMember(memberId) {
+      assertOpen();
+      if (!activeForAuth(memberId)) return null;
+      const row = db.query(`SELECT member_id, handle, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at
+        FROM member_file_spaces WHERE member_id = ? AND status = 'active' LIMIT 1`).get(memberId) as Record<string, unknown> | null;
+      if (!row) return null;
+      return {
+        memberId: String(row.member_id),
+        handle: String(row.handle),
+        privatePrefix: String(row.private_prefix),
+        publicPrefix: String(row.public_prefix),
+        bucketIsolation: row.bucket_isolation === 'test-isolated' ? 'test-isolated' : 'standard',
+        status: row.status === 'revoked' ? 'revoked' : 'active',
+        revokedReason: row.revoked_reason === 'handle-changed' || row.revoked_reason === 'member-deleted' ? row.revoked_reason : null,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+        revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+      };
+    },
+    fileSpaceForHandle(handle) {
+      assertOpen();
+      if (!/^[a-z][a-z0-9_]{2,29}$/.test(handle)) return null;
+      const row = db.query(`SELECT member_id, handle, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at
+        FROM member_file_spaces WHERE handle = ? COLLATE BINARY LIMIT 1`).get(handle) as Record<string, unknown> | null;
+      if (!row) return null;
+      return {
+        memberId: String(row.member_id),
+        handle: String(row.handle),
+        privatePrefix: String(row.private_prefix),
+        publicPrefix: String(row.public_prefix),
+        bucketIsolation: row.bucket_isolation === 'test-isolated' ? 'test-isolated' : 'standard',
+        status: row.status === 'revoked' ? 'revoked' : 'active',
+        revokedReason: row.revoked_reason === 'handle-changed' || row.revoked_reason === 'member-deleted' ? row.revoked_reason : null,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+        revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+      };
+    },
+    ensureFileSpaceForMember(memberId, spaceOptions) {
+      assertOpen();
+      const at = spaceOptions?.now ?? iso(nowMs());
+      const isolation = spaceOptions?.bucketIsolation ?? 'standard';
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (!activeForAuth(memberId)) throw new Error('member is not active for file space');
+        const handleRow = db.query('SELECT handle FROM member_handles WHERE member_id = ?').get(memberId) as { handle: string } | null;
+        if (!handleRow) throw new Error('member handle must be confirmed before provisioning file space');
+        const existing = db.query(`SELECT member_id, handle, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at
+          FROM member_file_spaces WHERE handle = ? COLLATE BINARY LIMIT 1`).get(handleRow.handle) as Record<string, unknown> | null;
+        if (existing) {
+          if (String(existing.member_id) !== memberId) throw new Error('member file space owned by another member');
+          if (existing.status === 'revoked') throw new Error('member file space is revoked');
+          if (spaceOptions?.bucketIsolation && existing.bucket_isolation !== isolation) {
+            db.query('UPDATE member_file_spaces SET bucket_isolation = ?, updated_at = ? WHERE handle = ? AND member_id = ?')
+              .run(isolation, at, handleRow.handle, memberId);
+          }
+        } else {
+          db.query(`INSERT INTO member_file_spaces
+            (handle, member_id, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at)
+            VALUES (?, ?, ?, ?, ?, 'active', NULL, ?, ?, NULL)`)
+            .run(handleRow.handle, memberId, `members/${handleRow.handle}/private`, `members/${handleRow.handle}/public`, isolation, at, at);
+        }
+        const row = db.query(`SELECT member_id, handle, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at
+          FROM member_file_spaces WHERE handle = ? COLLATE BINARY LIMIT 1`).get(handleRow.handle) as Record<string, unknown>;
+        db.exec('COMMIT');
+        return {
+          memberId: String(row.member_id),
+          handle: String(row.handle),
+          privatePrefix: String(row.private_prefix),
+          publicPrefix: String(row.public_prefix),
+          bucketIsolation: row.bucket_isolation === 'test-isolated' ? 'test-isolated' : 'standard',
+          status: row.status === 'revoked' ? 'revoked' : 'active',
+          revokedReason: row.revoked_reason === 'handle-changed' || row.revoked_reason === 'member-deleted' ? row.revoked_reason : null,
+          createdAt: String(row.created_at),
+          updatedAt: String(row.updated_at),
+          revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+        };
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     createMemberKey(memberId, name, at = iso(nowMs()), deliver) {
       assertOpen();
@@ -1195,6 +1410,22 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       assertOpen();
       return readAppSlot(memberId);
     },
+    appSlotsForMember(memberId) {
+      assertOpen();
+      return readAppSlots(memberId);
+    },
+    appSlotById(memberId, appId) {
+      assertOpen();
+      return readAppSlot(memberId, appId);
+    },
+    appSlotBySlug(appSlug) {
+      assertOpen();
+      return readAppSlotBySlug(appSlug);
+    },
+    appMaxForMember(memberId) {
+      assertOpen();
+      return readAppMaxForMember(memberId);
+    },
     memberForGoogleSub(sub) {
       assertOpen();
       if (!sub || sub.length > 256) return null;
@@ -1253,19 +1484,27 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       assertOpen();
       db.exec('BEGIN IMMEDIATE');
       try {
-        const existing = readAppSlot(memberId);
-        if (existing) { db.exec('COMMIT'); return { outcome: 'already-exists', slot: existing }; }
         const member = db.query('SELECT event_code FROM members WHERE id = ?').get(memberId) as { event_code: string | null } | null;
         if (!member) { db.exec('COMMIT'); return { outcome: 'member-not-found' }; }
-        if (!member.event_code) { db.exec('COMMIT'); return { outcome: 'event-code-required' }; }
+        const maxApps = readAppMaxForMember(memberId);
+        const existing = readAppSlots(memberId);
+        if (existing.length >= maxApps) {
+          db.exec('COMMIT');
+          if (maxApps === 1 && existing[0]) return { outcome: 'already-exists', slot: existing[0] };
+          return { outcome: 'slot-limit-reached', limit: maxApps };
+        }
+        if (!member.event_code && maxApps <= 1) { db.exec('COMMIT'); return { outcome: 'event-code-required' }; }
         let chosen: string | undefined;
         if (options.appSlug !== undefined) {
           const verdict = checkAppSlugName(options.appSlug);
           if (!verdict.ok) { db.exec('COMMIT'); return { outcome: 'slug-invalid', reason: verdict.reason }; }
-          if (slugHeldByOther(verdict.slug, memberId)) { db.exec('COMMIT'); return { outcome: 'slug-taken' }; }
+          if (slugHeldLive(verdict.slug) || slugHeldByOther(verdict.slug, memberId)) {
+            db.exec('COMMIT');
+            return { outcome: 'slug-taken' };
+          }
           chosen = verdict.slug;
         }
-        const slot = insertAppSlot(memberId, at, chosen);
+        const slot = insertAppSlot(memberId, at, chosen, maxApps > 1);
         db.exec('COMMIT');
         return { outcome: 'created', slot };
       } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -1276,27 +1515,27 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       if (!verdict.ok) return { available: false, reason: verdict.reason };
       return slugHeldByOther(verdict.slug, memberId ?? '') ? { available: false, reason: 'taken' } : { available: true, slug: verdict.slug };
     },
-    renameAppSlotForMember(memberId, rawName, at = iso(nowMs())) {
+    renameAppSlotForMember(memberId, rawName, at = iso(nowMs()), appId) {
       assertOpen();
       db.exec('BEGIN IMMEDIATE');
       try {
         if (!activeForAuth(memberId)) { db.exec('COMMIT'); return { outcome: 'member-not-found' }; }
-        const current = readAppSlot(memberId);
+        const current = readAppSlot(memberId, appId);
         if (!current) { db.exec('COMMIT'); return { outcome: 'app-slot-not-found' }; }
         const verdict = checkAppSlugName(rawName);
         if (!verdict.ok) { db.exec('COMMIT'); return { outcome: 'slug-invalid', reason: verdict.reason }; }
         if (verdict.slug === current.appSlug) { db.exec('COMMIT'); return { outcome: 'unchanged', slot: current }; }
-        if (slugHeldByOther(verdict.slug, memberId)) { db.exec('COMMIT'); return { outcome: 'slug-taken' }; }
+        if (slugHeldLive(verdict.slug) || slugHeldByOther(verdict.slug, memberId)) { db.exec('COMMIT'); return { outcome: 'slug-taken' }; }
         const retiredCount = Number((db.query('SELECT COUNT(*) AS count FROM member_app_slug_history WHERE member_id = ?').get(memberId) as { count: number }).count);
         const reclaiming = Boolean(db.query('SELECT 1 AS found FROM member_app_slug_history WHERE app_slug = ? AND member_id = ?').get(verdict.slug, memberId));
         if (!reclaiming && retiredCount >= MAX_RETIRED_APP_SLUGS) { db.exec('COMMIT'); return { outcome: 'rename-limit' }; }
         // The name being left stays reserved to this member, so nobody else can take over an address people may still know.
         db.query('DELETE FROM member_app_slug_history WHERE app_slug = ?').run(verdict.slug);
         db.query('INSERT OR REPLACE INTO member_app_slug_history (app_slug, member_id, retired_at) VALUES (?, ?, ?)').run(current.appSlug, memberId, at);
-        db.query('UPDATE member_app_slots SET app_slug = ? WHERE member_id = ?').run(verdict.slug, memberId);
+        db.query('UPDATE member_app_slots SET app_slug = ? WHERE member_id = ? AND app_id = ?').run(verdict.slug, memberId, current.appId);
         // One-time app auth codes were minted for the old address; they must not outlive it.
         db.query('DELETE FROM member_app_auth_codes WHERE member_id = ? AND app_id = ?').run(memberId, current.appId);
-        const slot = readAppSlot(memberId);
+        const slot = readAppSlot(memberId, current.appId);
         if (!slot) throw new Error('member app slot disappeared during rename');
         db.exec('COMMIT');
         return { outcome: 'renamed', slot, previousAppSlug: current.appSlug };
@@ -1328,8 +1567,8 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       db.exec('BEGIN IMMEDIATE');
       try {
         if (!activeForAuth(memberId)) throw new Error('member is not active for session');
-        const slot = db.query('SELECT app_id FROM member_app_slots WHERE member_id = ?').get(memberId) as { app_id: string } | null;
-        if (!slot || slot.app_id !== appId) throw new Error('member app slot mismatch');
+        const slot = db.query('SELECT app_id FROM member_app_slots WHERE member_id = ? AND app_id = ?').get(memberId, appId) as { app_id: string } | null;
+        if (!slot) throw new Error('member app slot mismatch');
         db.query('DELETE FROM member_connect_sessions WHERE expires_at <= ?').run(at);
         const sessionToken = 'aps_' + randomBytes(32).toString('base64url');
         const expiresAt = iso(Date.parse(at) + CONNECT_SESSION_TTL_MS);
@@ -1356,6 +1595,15 @@ export function createMemberStore(options: { readonly path?: string; readonly no
           AND NOT EXISTS (SELECT 1 FROM member_deletion_requests d
             WHERE d.member_id = m.id AND d.status IN ('pending', 'completed'))`).get(hash(token), at) as Record<string, unknown> | null;
       return row ? profile(row) : null;
+    },
+    revokeSession(token, at = iso(nowMs())) {
+      assertOpen();
+      if (!token || token.length > 512) return false;
+      const changes = Number(
+        db.query(`UPDATE member_sessions SET revoked_at = ?
+          WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`).run(at, hash(token), at).changes,
+      );
+      return changes > 0;
     },
     activeSessionDigest(memberId, tokenDigest, at = iso(nowMs())) {
       assertOpen();
@@ -1403,6 +1651,9 @@ export function createMemberStore(options: { readonly path?: string; readonly no
           .run(randomUUID(), session.member_id, at);
         db.query('UPDATE member_sessions SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL').run(at, session.member_id);
         db.query('UPDATE member_connect_sessions SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL').run(at, session.member_id);
+        db.query(`UPDATE member_file_spaces
+          SET status = 'revoked', revoked_reason = 'member-deleted', revoked_at = ?, updated_at = ?
+          WHERE member_id = ? AND status = 'active'`).run(at, at, session.member_id);
         db.exec('COMMIT');
         return true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }

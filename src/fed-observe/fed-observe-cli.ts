@@ -11,12 +11,14 @@ import { debug } from '../debug/log.js';
 import { fedStatePath } from '../fed-state/ledger.js';
 import { parseWindow } from '../fed-state/kpi.js';
 import { ANOMALY_MAX_CHARS, buildFedSnapshot, formatAnomalies, formatSnapshot, type FedSnapshot, type FedSources } from './snapshot.js';
+import { armHardDeadline, singleFlight, type Cached, type SingleFlightIo } from '../kit/single-flight/index.js';
+import { fedSnapshotDir, readRunControl, writeAdvancedValues, type AdvancedValues, type RunControl } from './run-control.js';
 import { buildChatlog, DEFAULT_CLIP, formatChatlog, type ChatlogQuery, type MailRow, type OutcomeFacts, type SeatSession } from './chatlog.js';
 
 // 출처: a 5-minute pulse cadence × 8 h of night watch.
 export const SNAPSHOT_KEEP = 96;
 
-export function snapshotDir(root?: string): string { return join(dirname(fedStatePath(root)), 'snapshots'); }
+export function snapshotDir(root?: string): string { return fedSnapshotDir(root); }
 
 /** Write `latest.json` (atomic) and one timestamped file; prune to the newest `keep`. Fail-open (returns false). */
 export function saveSnapshot(s: FedSnapshot, dir: string = snapshotDir(), keep = SNAPSHOT_KEEP): boolean {
@@ -53,7 +55,7 @@ export function latestAnomalyBlock(opts: { now?: number; maxAgeMs?: number; maxC
 }
 
 export interface SnapshotCliDeps {
-  readonly collect?: (now: Date) => Promise<{ sources: FedSources }>;
+  readonly collect?: (now: Date) => Promise<{ sources: FedSources; advanced?: AdvancedValues; advancedAgeMs?: number | null }>;
   readonly save?: (s: FedSnapshot) => boolean;
   readonly now?: () => Date;
   readonly out?: (line: string) => void;
@@ -147,13 +149,76 @@ export function liveSyncWaitingCases(findings: readonly WaitingFinding[], now: D
   } catch (e) { debug.log('fed.observe', 'waiting-cases-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
 }
 
-export async function runFedSnapshotCli(opts: { json?: boolean; anomalies?: boolean; save?: boolean; quiet?: boolean; all?: boolean }, deps: SnapshotCliDeps = {}): Promise<number> {
+export interface SnapshotFlight {
+  readonly policy: RunControl;
+  readonly io?: SingleFlightIo;
+  readonly lockDir?: string;
+  /** arm the hard deadline (default: live) · null = none */
+  readonly armDeadline?: ((deadlineMs: number, graceMs: number) => () => void) | null;
+  readonly saveAdvanced?: (v: AdvancedValues) => boolean;
+}
+
+/**
+ * FED-SNAPSHOT-SINGLE-FLIGHT — `eln fed snapshot [--advanced]`: a fresh saved snapshot (fed-observe.yaml cacheTtlSeconds ·
+ * light accepts either mode, --advanced only an advanced one) is served as is; else ONE run per state root (lock), a second
+ * caller waits for it or gets the last one with its age; every run has a hard wall-clock cap (kit/single-flight).
+ * `--no-save` and injected collectors (tests · sims) run directly, as before.
+ */
+export async function runFedSnapshotCli(opts: { json?: boolean; anomalies?: boolean; save?: boolean; quiet?: boolean; all?: boolean; advanced?: boolean }, deps: SnapshotCliDeps & { flight?: SnapshotFlight | null } = {}): Promise<number> {
+  const advanced = opts.advanced === true;
+  const flight = deps.flight !== undefined ? deps.flight : deps.collect || opts.save === false ? null : { policy: readRunControl() };
+  if (!flight) return runFedSnapshotOnce(opts, deps);
+  const disarm = flight.armDeadline === null ? () => {} : (flight.armDeadline ?? armHardDeadline)(flight.policy.deadlineMs, flight.policy.graceMs);
+  try {
+    const dir = flight.lockDir ?? snapshotDir();
+    const read = (): Cached<FedSnapshot> | null => {
+      const s = readLatestSnapshot(dir);
+      if (!s || (advanced && s.mode !== 'advanced')) return null;
+      return { at: Date.parse(s.at), value: s };
+    };
+    let printed = false;
+    const r = await singleFlight(join(dir, advanced ? 'snapshot-advanced.lock' : 'snapshot.lock'), flight.policy, read, async () => {
+      printed = true;
+      await runFedSnapshotOnce(opts, { ...deps, ...(flight.saveAdvanced ? { saveAdvanced: flight.saveAdvanced } : {}), ...(deps.save ? {} : { save: (x: FedSnapshot) => saveSnapshot(x, dir) }) });
+      return readLatestSnapshot(dir);
+    }, flight.io);
+    if (printed) return 0;
+    const err = deps.err ?? ((l: string) => process.stderr.write(`${l}\n`));
+    if (r.source === 'busy' || !r.value) { err(`fed snapshot: another run is in progress and no saved snapshot exists yet — try again shortly`); return 0; }
+    const ageS = Math.round(r.ageMs / 1000);
+    debug.log('fed.observe', 'snapshot-reused', { source: r.source, ageS, advanced });
+    if (r.source === 'stale') err(`fed snapshot: another run is still in progress — showing the last saved snapshot (${ageS}s old)`);
+    printSnapshot(r.value, true, opts, deps, new Date(), { source: r.source, ageS });
+    return 0;
+  } finally { disarm(); }
+}
+
+function printSnapshot(snap: FedSnapshot, saved: boolean, opts: { json?: boolean; anomalies?: boolean; quiet?: boolean; all?: boolean }, deps: SnapshotCliDeps, now: Date, reused?: { source: string; ageS: number }): void {
   const out = deps.out ?? ((l: string) => process.stdout.write(`${l}\n`));
+  if (opts.quiet) return;
+  const cached = reused ? { cached: reused } : {};
+  if (opts.anomalies) {
+    if (opts.json) out(JSON.stringify({ at: snap.at, saved, anomalies: snap.anomalies, unmeasured: snap.unmeasured, ...cached }));
+    else out(formatAnomalies(snap) || `[fed snapshot ${snap.at}] no anomalies${snap.unmeasured.length ? ` (unmeasured: ${snap.unmeasured.join(' · ')})` : ''}`);
+    return;
+  }
+  const head = snap.top ? `${topBlockerLinesOf(snap, now, Number.POSITIVE_INFINITY).join('\n')}\n` : '';
+  const note = reused ? `(saved snapshot reused · ${reused.ageS}s old · ${reused.source})\n` : '';
+  out(opts.json ? JSON.stringify({ ...snap, saved, ...cached }) : `${note}${head}${formatSnapshot(snap, { all: opts.all === true })}`);
+}
+
+async function runFedSnapshotOnce(opts: { json?: boolean; anomalies?: boolean; save?: boolean; quiet?: boolean; all?: boolean; advanced?: boolean }, deps: SnapshotCliDeps & { saveAdvanced?: (v: AdvancedValues) => boolean } = {}): Promise<number> {
   const now = (deps.now ?? (() => new Date()))();
-  const collect = deps.collect ?? (async (n: Date) => (await import('./sources-live.js')).collectFedSources(n));
+  const advanced = opts.advanced === true;
+  const collect = deps.collect ?? (async (n: Date) => (await import('./sources-live.js')).collectFedSources(n, { advanced }));
   const started = Date.now();
-  const { sources } = await collect(now);
-  let snap = buildFedSnapshot(sources);
+  const collected = await collect(now) as { sources: FedSources; advanced?: AdvancedValues; advancedAgeMs?: number | null };
+  const { sources } = collected;
+  // The mode is stamped when the collector says which it ran (the live one does · a recorded/sim collector keeps the old shape).
+  const light = 'advancedAgeMs' in collected;
+  let snap: FedSnapshot = { ...buildFedSnapshot(sources), ...(collected.advanced ? { mode: 'advanced' as const } : {}),
+    ...(light ? { mode: 'light' as const, advancedAgeMin: collected.advancedAgeMs === null || collected.advancedAgeMs === undefined ? null : Math.round(collected.advancedAgeMs / 60_000) } : {}) };
+  if (advanced && collected.advanced && opts.save !== false) (deps.saveAdvanced ?? writeAdvancedValues)(collected.advanced);
   // The handlers run first (they are the prescriptions), then the top blocker reads their results, then the snapshot is saved
   // with it — so every overview tool reads one line from one latest.json (OP-TURN-STATE-FIRST).
   const results: Record<string, string | null> = {};
@@ -181,14 +246,7 @@ export async function runFedSnapshotCli(opts: { json?: boolean; anomalies?: bool
     unmeasured: snap.unmeasured, saved, ms: Date.now() - started });
   // A save failure is visible (stderr, even with --quiet) and in --json; the printed snapshot still goes out.
   if (opts.save !== false && !saved) (deps.err ?? ((l: string) => process.stderr.write(`${l}\n`)))(`fed snapshot: not saved to ${snapshotDir()} (write failed) — the pulse digest keeps the previous snapshot`);
-  if (opts.quiet) return 0;
-  if (opts.anomalies) {
-    if (opts.json) out(JSON.stringify({ at: snap.at, saved, anomalies: snap.anomalies, unmeasured: snap.unmeasured }));
-    else out(formatAnomalies(snap) || `[fed snapshot ${snap.at}] no anomalies${snap.unmeasured.length ? ` (unmeasured: ${snap.unmeasured.join(' · ')})` : ''}`);
-    return 0;
-  }
-  const head = snap.top ? `${topBlockerLinesOf(snap, now, Number.POSITIVE_INFINITY).join('\n')}\n` : '';
-  out(opts.json ? JSON.stringify({ ...snap, saved }) : `${head}${formatSnapshot(snap, { all: opts.all === true })}`);
+  printSnapshot(snap, saved, opts, deps, now);
   return 0;
 }
 

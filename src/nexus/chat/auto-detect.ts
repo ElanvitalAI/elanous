@@ -5,16 +5,14 @@
 // of a silent ACP-spawn failure. To balance, the boot path probes the
 // machine for an OAuth token / API key and wires the matching ACP
 // backend automatically when found — the user never sees the 'none'
-// placeholder if any of the 3 supported providers (codex / claude-
-// code / gemini) is already authenticated.
+// placeholder if any of the 2 supported providers (codex / claude-
+// code) is already authenticated.
 //
 // Detection priority (first-match-wins):
 //
 //    1. OpenAI Codex OAuth   (loadTokens('openai-codex'))    → 'codex'
 //    2. OPENAI_API_KEY env    (codex API fallback)            → 'codex'
 //    3. ANTHROPIC_API_KEY env (claude-code CLI handles auth)  → 'claude-code'
-//    4. GEMINI_API_KEY /       (gemini-cli --experimental-acp) → 'gemini'
-//       GOOGLE_API_KEY env
 //    (none)                                                   → 'none'
 //
 // Why this order:
@@ -26,8 +24,8 @@
 //     ANTHROPIC key are present, codex still wins because the CLI
 //     spawn cost is comparable + codex's tooling parity is broader
 //     under the current ACP shim landscape.
-//   - GEMINI is third because gemini-cli @experimental-acp is the
-//     newest of the three wraps + has had the least dogfood.
+//   - GEMINI_API_KEY / GOOGLE_API_KEY no longer wire anything: the
+//     gemini-cli ACP wrap was retired (HAND-GEMINI-RETIRE).
 //   - Grok / OpenAI direct / Anthropic direct (in-process LLM call,
 //     no ACP) are out of scope for chat — those run in the daemon
 //     tab. NEXUS chat is ACP-only by current design.
@@ -85,11 +83,6 @@ export function detectChatBackend(
   //    user wants the Anthropic surface.
   if (nonEmpty(env['ANTHROPIC_API_KEY'])) {
     return { backend: 'claude-code', source: 'ANTHROPIC_API_KEY env' };
-  }
-  // 4. GEMINI_API_KEY / GOOGLE_API_KEY — gemini-cli accepts either.
-  if (nonEmpty(env['GEMINI_API_KEY']) || nonEmpty(env['GOOGLE_API_KEY'])) {
-    const which = nonEmpty(env['GEMINI_API_KEY']) ? 'GEMINI_API_KEY' : 'GOOGLE_API_KEY';
-    return { backend: 'gemini', source: `${which} env` };
   }
   return { backend: 'none', source: '' };
 }

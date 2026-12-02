@@ -26,8 +26,8 @@ import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } fro
 import { agentHome } from '../memory.js';
 import { pn } from '../policy-context.js';
 import {
-  buildOf, canaryPolicy, decide, expand, expandArgv, extractValue, handoverCard, isRegression, judgeReading, kpiOf, noteBuild, noteRollback, parseCanaryPack,
-  readCanaryState, rollbackCard, writeCanaryState, inWindow,
+  buildOf, canaryPolicy, decide, expand, expandArgv, extractValue, handoverCard, isRegression, judgeReading, judging, kpiOf, noteBuild, noteRollback, parseCanaryPack,
+  parseProbeOverrides, preInstallStall, readCanaryState, rollbackCard, unmeasuredOf, writeCanaryState,
   type BuildInfo, type CanaryPack, type CanaryPolicy, type CanaryState, type Decision, type ProbeSpec, type RawRead, type Reading, type SuspectRow, type TemplateVars,
 } from '../../kit/canary/index.js';
 
@@ -47,6 +47,10 @@ export interface CanaryDeps {
   /** Squash PRs on main in (from, to] (git log --first-parent) · null = unreadable. */
   suspects(repo: string, from: string, to: string): SuspectRow[] | null;
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
+  /** The host's load line for the «측정 불가 — 부하?» card (absent = not shown). */
+  load?(): string | null;
+  /** RAIL-CANARY-ATTRIBUTION ④: the agent home's `probe-overrides.yaml` text (null = none) — expiring per-probe on_fail. */
+  overrides?(): string | null;
   readonly vars: TemplateVars;
 }
 
@@ -74,6 +78,8 @@ export function readProbe(p: ProbeSpec, deps: CanaryDeps, now: Date): RawRead {
   }
   const argv = expandArgv(r.argv, deps.vars, now);
   const out = deps.run(argv, r.timeoutSec);
+  // exit_nonzero: the exit status is the verdict (a timeout / no exit is still «측정 못 함»)
+  if (p.failIf.exitNonzero && !out.timedOut && out.code !== null) return { value: out.code === 0 ? 1 : 0, text: `${out.stdout}\n${out.stderr}`.trim() };
   if (out.code !== 0) return { value: null, error: `${argv.slice(0, 4).join(' ')}: ${exitLine(out, r.timeoutSec)} · ${tail(out)}` };
   if (!r.json) return { value: 1, text: out.stdout };
   let j: unknown;
@@ -95,6 +101,7 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
   let pack: CanaryPack | null = null; let policy: CanaryPolicy | null = null;
   let st: CanaryState = readCanaryState(home); let build: BuildInfo | null = null;
   let decision: Decision = { kind: 'none', why: 'not observed' }; let readingsNow: Record<string, Reading> = {};
+  let cardOnly: Set<string> = new Set(); let overrideNote: string[] = [];
   const holdHint = 'eln hold add --cells RAIL --owner OP --reason "<why>"';
   const undoLine = () => (pack ? shownArgv(pack.undo) : 'eln self-update --rollback');
   const kpiNow = (now: Date) => (policy ? kpiOf(st, policy, now) : { canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
@@ -107,22 +114,36 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
     build = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, now)), pack.build);
     if (!build) { decision = { kind: 'none', why: 'install.json unreadable' }; return { kpi: null, subjects: [], facts: [`설치 빌드 모름 — ${expand(pack.build.file, deps.vars, now)} 를 못 읽었다`] }; }
     const swap = noteBuild(st, build, now);
-    const watching = inWindow(st, policy, now);
+    const watching = judging(st, policy, now);
+    // ④ card-only probes: the pack's on_fail ⊕ the agent home's expiring overrides (an expired row is ignored and listed)
+    const ov = parseProbeOverrides(deps.overrides?.() ?? null, now);
+    cardOnly = new Set([...pack.probes.filter(p => p.onFail === 'card').map(p => p.id), ...Object.entries(ov.active).filter(([, o]) => o.onFail === 'card').map(([id]) => id)]);
+    for (const [id, o] of Object.entries(ov.active)) if (o.onFail === 'rollback') cardOnly.delete(id);
+    overrideNote = [...Object.entries(ov.active).map(([id, o]) => `${id} → ${o.onFail} ~${o.until} (${o.why})`), ...ov.ignored.map(x => `무시: ${x}`)];
     const base = (st.prevSha ? st.readings[st.prevSha] : undefined) ?? {};
     readingsNow = {};
     const regressed: string[] = [];
     for (const p of pack.probes) {
       let r = judgeReading(p, readProbe(p, deps, now), base[p.id], nowIso);
+      // a read that failed (timeout · exit ≠ 0) is «측정 못 함» — re-read inside the window before it counts as unmeasured
+      for (let i = 0; watching && r.unmeasured === true && i < policy.unmeasuredRetries; i++) {
+        await deps.sleep(policy.confirmGapSec * 1000);
+        r = judgeReading(p, readProbe(p, deps, now), base[p.id], nowIso);
+      }
       // a candidate regression inside the window is confirmed by re-reads (a flap that recovers within confirm_gap_sec is not one)
       for (let i = 1; watching && isRegression(r, base[p.id]) && i < policy.confirmReads; i++) {
         await deps.sleep(policy.confirmGapSec * 1000);
         r = judgeReading(p, readProbe(p, deps, now), base[p.id], nowIso);
       }
+      // ① attribution: an age probe whose stall began before the install is the previous build's (or the host's) — not a regression
+      //    (judged on every failing read, in or out of the window, so the build's own readings never carry a stall it did not cause)
+      const pre = preInstallStall(p, r, st.swapAt, now.getTime());
+      if (pre) r = { ok: null, value: r.value, detail: `${r.detail} · 설치(${pre.swapAt.slice(11, 16)}Z) 전부터 멈춤(${pre.since.slice(11, 16)}Z) — 새 판 탓 아님`, at: r.at };
       readingsNow[p.id] = r;
       if (watching && isRegression(r, base[p.id])) regressed.push(p.id);
     }
     st.readings[st.sha!] = { ...(st.readings[st.sha!] ?? {}), ...readingsNow };
-    decision = decide(st, build, regressed, readingsNow, policy, now);
+    decision = decide(st, build, regressed, readingsNow, policy, now, watching ? unmeasuredOf(pack.probes, readingsNow, base) : [], cardOnly);
     save(now);
     const k = kpiNow(now);
     const subjects: Subject[] = (decision.kind === 'none' ? [] : decision.probes)
@@ -132,6 +153,7 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
       `빌드 ${st.sha}${st.prevSha ? ` (이전 ${st.prevSha})` : ''} · ${swap === 'swap' ? '방금 교체' : st.origin} · 감시 창 ${watching ? '안' : '밖'} · 판정 ${decision.kind}${decision.kind === 'none' ? ` (${decision.why})` : ''}`,
       `탐침 ${pack.probes.map(p => `${p.id} ${readingsNow[p.id]?.ok === true ? 'ok' : readingsNow[p.id]?.ok === false ? `✗ ${readingsNow[p.id]!.detail}` : '?'}`).join(' · ')}`.slice(0, 400),
       `되돌림 ${st.rollbacks.length} · 거짓 되돌림 ${k.false_rollbacks} · 마지막 실패→되돌림 ${st.lastFailToRollbackMin ?? '—'}분${unknown.length ? ` · 모름 ${unknown.join(',')}` : ''}`,
+      ...(overrideNote.length ? [`탐침 덮어쓰기: ${overrideNote.join(' · ')}`.slice(0, 400)] : []),
     ];
     // no outcome patterns: one decision per episode (limit · verdict) is the memory — a per-tick lesson candidate would be L0 noise
     return { kpi: k.canary_fail_to_rollback_minutes, subjects, facts };
@@ -139,11 +161,13 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
 
   const plan: AgentBody['plan'] = (): PlannedAction[] => {
     const d = decision;
-    if (d.kind === 'rollback') return [{ action: 'rollback', target: `RAIL@${d.from}`, why: `${d.probes.join(', ')} 회귀 (교체 후 감시 창 · 이전 빌드 ${d.to} 에선 통과)` }];
+    if (d.kind === 'rollback') return [{ action: 'rollback', target: `RAIL@${d.from}`, why: `${d.probes.join(', ')} 회귀 (교체 후 감시 창 · 이전 빌드 ${d.to} 에선 통과 · 재기동 뒤에도 빨강)` }];
+    if (d.kind === 'restart') return [{ action: 'restart', target: `RAIL-RESTART@${d.sha}`, why: `${d.probes.join(', ')} 회귀 — 되돌리기 전에 재기동 한 번 ⊕ 재탐침(사다리)` }];
     if (d.kind === 'none') return [];
     const sha = d.kind === 'false-rollback' ? d.row.from : d.sha;
     const key = `${d.kind}:${sha}`;
     return st.carded.includes(key) ? [] : [{ action: 'card', target: key, why: d.kind === 'false-rollback' ? '되돌림 뒤에도 같은 탐침 실패' : d.why }];
+    // (kind 'unmeasured' = a probe the window never measured → a card, never a rollback)
   };
 
   const run = (argv: readonly string[], now: Date): RunResult => deps.run(expandArgv(argv, deps.vars, now), policy?.stepTimeoutSec ?? 120);
@@ -171,27 +195,43 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
         }
         const failed = d.probes.map(id => ({ id, base: st.readings[d.to]?.[id], now: readingsNow[id] }));
         const swapAt = st.swapAt;
+        const restartedAt = st.restarted?.[d.from] ?? null;
         const row = noteRollback(st, d, now);
         save(now);
         const restarts = pack.restart.map(s => { const r = run(s.argv, now); return `${s.id} ${r.code === 0 ? 'ok' : `${s.optional ? '건너뜀' : '실패'}(${exitLine(r, policy!.stepTimeoutSec)})`}`; });
         const sus = deps.suspects(expand(pack.suspectsRepo, deps.vars, now), d.to, d.from);
-        const body = rollbackCard({ name: env.card.name, row, swapAt, failed, restarts, suspects: sus, suspectsMax: policy.suspectsMax, undo: undoLine(), holdHint });
+        const body = rollbackCard({ name: env.card.name, row, swapAt, failed, restarts, suspects: sus, suspectsMax: policy.suspectsMax, undo: undoLine(), holdHint, restartedAt });
         const id = deps.post(`rail-canary:rollback:${d.from}`, env.card.supervisor, body, 'request');
         return { ok: true, line: `${d.from} → ${d.to} 되돌림 · 재기동 ${restarts.join(' · ')} · OP 카드 ${id === false ? '실패' : id === null ? '이미' : `#${id}`}`,
           ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}), undo: `${undoLine()} (새 빌드 ${d.from} 다시 설치)`, before: `installed ${d.from}`, after: `installed ${d.to}` };
       },
     },
     card: {
-      describe: '자동으로 못 하는 경우 OP 에 카드 한 장 — 같은 빌드 두 번째 회귀(한도) · 이전 빌드가 지켜본 건강한 빌드가 아님 · 되돌림 뒤에도 같은 실패(거짓 되돌림) — 되돌릴 것 없음(카드)',
+      describe: '자동으로 못 하는 경우 OP 에 카드 한 장 — 같은 빌드 두 번째 회귀(한도) · 이전 빌드가 지켜본 건강한 빌드가 아님 · 되돌림 뒤에도 같은 실패(거짓 되돌림) · 감시 창 끝까지 측정 못 함(부하?) — 되돌릴 것 없음(카드)',
       async run(target, ctx): Promise<ActionResult> {
         const d = decision;
-        if (d.kind === 'none' || d.kind === 'rollback' || target !== `${d.kind}:${d.kind === 'false-rollback' ? d.row.from : d.sha}` || !policy) return { ok: false, line: `${target}: 방금 판정의 카드가 아니다` };
-        const sus = d.kind === 'false-rollback' || !st.prevSha || !pack ? null : deps.suspects(expand(pack.suspectsRepo, deps.vars, ctx.now), st.prevSha, d.sha);
-        const body = handoverCard({ name: env.card.name, d, readings: readingsNow, undo: undoLine(), suspects: sus, prev: d.kind === 'false-rollback' ? null : st.prevSha, suspectsMax: policy.suspectsMax });
+        if (d.kind === 'none' || d.kind === 'rollback' || d.kind === 'restart' || target !== `${d.kind}:${d.kind === 'false-rollback' ? d.row.from : d.sha}` || !policy) return { ok: false, line: `${target}: 방금 판정의 카드가 아니다` };
+        const sus = d.kind === 'false-rollback' || d.kind === 'unmeasured' || !st.prevSha || !pack ? null : deps.suspects(expand(pack.suspectsRepo, deps.vars, ctx.now), st.prevSha, d.sha);
+        const load = d.kind === 'unmeasured' ? deps.load?.() ?? null : null;
+        const body = handoverCard({ name: env.card.name, d, readings: readingsNow, undo: undoLine(), suspects: sus, prev: d.kind === 'false-rollback' ? null : st.prevSha, suspectsMax: policy.suspectsMax, ...(load ? { load } : {}) });
         const id = deps.post(`rail-canary:${target}`, env.card.supervisor, body, 'request');
         if (id === false) return { ok: false, line: `${env.card.supervisor} 우편 실패` };
         st.carded.push(target); save(ctx.now);
         return { ok: true, line: `${env.card.supervisor} 카드 ${id === null ? '이미 있음' : `#${id}`}`, ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}), undo: '없음 — 카드 한 장' };
+      },
+    },
+    // RAIL-CANARY-ATTRIBUTION ② — the first rung: restart the doors (els · nexus) once for the regressed build, then the next ticks
+    // re-probe after restart_settle_min; only a regression that survives the restart is rolled back. The mark is written BEFORE
+    // the doors run (the nexus door may end this very tick).
+    restart: {
+      describe: '되돌리기 전 첫 단 — 회귀한 빌드에 재기동 문(els · nexus)을 한 번 돌리고, restart_settle_min 뒤 재탐침에도 빨강일 때만 되돌린다 · 빌드당 1회 · 되돌릴 것 없음(같은 빌드 재시작)',
+      async run(target, ctx): Promise<ActionResult> {
+        const d = decision; const now = ctx.now;
+        if (d.kind !== 'restart' || target !== `RAIL-RESTART@${d.sha}` || !pack || !policy) return { ok: false, line: `${target}: 방금 판정의 재기동 대상이 아니다` };
+        st.restarted = { ...(st.restarted ?? {}), [d.sha]: now.toISOString() };
+        save(now);
+        const restarts = pack.restart.map(s => { const r = run(s.argv, now); return `${s.id} ${r.code === 0 ? 'ok' : `${s.optional ? '건너뜀' : '실패'}(${exitLine(r, policy!.stepTimeoutSec)})`}`; });
+        return { ok: true, line: `${d.sha} 재기동 ${restarts.join(' · ') || '문 없음'} — ${policy.restartSettleMin}분 뒤 ${d.probes.join(', ')} 재탐침`, undo: 'observe-only — 같은 빌드를 다시 띄웠을 뿐' };
       },
     },
     'restore-build': {
@@ -254,7 +294,13 @@ export function liveCanaryDeps(env: BodyEnv): CanaryDeps {
       if (out.code !== 0) return null;
       return (require('../../land-graph/rail-watch.js') as typeof import('../../land-graph/rail-watch.js')).parseSuspects(out.stdout);
     },
+    load() {
+      const { availableParallelism, loadavg } = require('node:os') as typeof import('node:os');
+      const [l1, l5] = loadavg();
+      return `부하 ${(l1 ?? 0).toFixed(0)}/${(l5 ?? 0).toFixed(0)} (1분/5분 · 코어 ${availableParallelism()})`;
+    },
     post: (key, to, body, kind) => (require('../live.js') as typeof import('../live.js')).livePostResult(env.stateRoot, env.card, env.card.id)(key, to, body, kind),
+    overrides() { try { const p = join(agentHome(env.stateRoot, env.card.id), 'probe-overrides.yaml'); return existsSync(p) ? readFileSync(p, 'utf8') : null; } catch { return null; } },
     vars,
   };
 }

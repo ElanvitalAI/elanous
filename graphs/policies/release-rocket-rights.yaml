@@ -1,0 +1,34 @@
+# REL-RIGHTS-RAIL (0.4.3 P0 · OP) — 발행 매니저(RELEASE-ROCKET) 전용 행동권 표 (src/kit/agent-rights).
+# 판정 집사(graphs/policies/judge-standards.yaml#rights · #41239) · BRD(graphs/policies/brd.yaml#rights · #41278) 와 같은 꼴.
+# 허용: 수시 레일(rail-now) · 자리 업데이트(update-seat) · els 서버 재기동(턴 경계) · 레일 원장 확인(rail-ledger).
+# 거부(비가역·돈 → OP 카드): 판 발행(release-publish) · PR merge(merge) · 돈(money).
+rights:
+  agent: RELEASE-ROCKET
+  deny:
+    - { id: release-publish, why: "판 발행 = 비가역 바깥 행동 — OP 결정" }
+    - { id: merge, why: "PR merge·직권 착지 = 비가역 — 판정국·착지 그래프 몫" }
+    - { id: money, why: "돈(유료 VM·크레딧·예산 상한) = OP → 대표" }
+  actions:
+    - id: rail-now
+      describe: "수시 레일 1회 실행(graphs/ops/rail.yaml) — P0 수리 착지 반영 후 레일 원장 rc 기록"
+      args: { reason: text }
+      steps:
+        - { port: eln, argv: [graph, run, graphs/ops/rail.yaml] }
+        - { port: record, kind: rights, subject: "rail-now", why: "{reason}" }
+    - id: update-seat
+      describe: "자리 업데이트(update-seat) — 지정 자리의 실행본·환경 갱신"
+      args: { seat: seat, reason: text }
+      steps:
+        - { port: eln, argv: [update, seat, "{seat}"] }
+        - { port: record, kind: rights, subject: "update-seat {seat}", why: "{reason}" }
+    - id: els-restart
+      describe: "els 서버 재기동(턴 경계) — 레일/업데이트 뒤 안전한 턴 경계 재기동"
+      args: { reason: text }
+      steps:
+        - { port: eln, argv: [els, restart, --turn-boundary] }
+        - { port: record, kind: rights, subject: "els-restart turn-boundary", why: "{reason}" }
+    - id: rail-ledger
+      describe: "레일 원장 확인 — 최근 레일 설치·롤백·실패 이력과 rc 상태 조회"
+      args: {}
+      steps:
+        - { port: eln, argv: [rail, status, --json] }

@@ -27,7 +27,10 @@ import { remoteUrlVia } from '../git-fs/origin-url.js';
 export { evidenceRunEnv, parseEvidenceRunCommand, runInIsolatedUniverse, type EvidenceSpawn } from '../release-loop/checklist-evidence-run.js';
 
 const SEMVER = /^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/;
+const ARCHIVE_BOARD = /^archive-[a-z0-9][a-z0-9._-]*$/;
 export function isReleaseVersion(version: string): boolean { return SEMVER.test(version); }
+export function isArchiveBoardVersion(version: string): boolean { return ARCHIVE_BOARD.test(version); }
+export function isChecklistBoardVersion(version: string): boolean { return isReleaseVersion(version) || isArchiveBoardVersion(version); }
 
 export function checklistCodenames(): Record<string, string> {
   const path = getElanousConfigDirOverride() ? join(effectiveInstanceRoot(), 'config.json') : userConfigPath();
@@ -38,8 +41,8 @@ export function checklistCodenames(): Record<string, string> {
 
 export function checklistVersion(input: string | undefined, codenames: Record<string, string>): string {
   const v = input ?? boardVersion();
-  const resolved = isReleaseVersion(v) ? v : Object.entries(codenames).find(([, name]) => name === v)?.[0] ?? v;
-  if (!isReleaseVersion(resolved)) throw new CliUserError(`체크리스트 판 또는 별칭이 아니다: ${v}`);
+  const resolved = isChecklistBoardVersion(v) ? v : Object.entries(codenames).find(([, name]) => name === v)?.[0] ?? v;
+  if (!isChecklistBoardVersion(resolved)) throw new CliUserError(`체크리스트 판 또는 별칭이 아니다: ${v}`);
   return resolved;
 }
 
@@ -95,7 +98,7 @@ function evidenceJson(stdout: string): Record<string, unknown> | null {
   return null;
 }
 
-// CHECKLIST-E4-RUN-RECEIPT(2026-11-20 실측 node-b): `eln logs --all --include-test --json` 은 시험 스토어 일부를 못 열면 종료 2 로 끝나지만 stdout 행은 쓸 수 있다.
+// CHECKLIST-E4-RUN-RECEIPT(2026-11-20 실측 msb1): `eln logs --all --include-test --json` 은 시험 스토어 일부를 못 열면 종료 2 로 끝나지만 stdout 행은 쓸 수 있다.
 // 출처: src/cli/logs-cli.ts runLogsCli 비-follow 조회 `return unreadableInstances.length > 0 ? 2 : 0` 와 그 --json 머리 행 _meta.type 'log-query-unreadable-instances'.
 // 2 는 같은 함수의 커서 오류에도 쓰이므로 그 _meta 행이 함께 있을 때만 «부분 조회» 로 본다 — 그 밖의 비-0 종료는 조회 실패 그대로.
 export const ELN_LOGS_PARTIAL_READ_EXIT = 2;
@@ -241,7 +244,7 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
       const repoUrl = (origin ?? '').replace(/^git@github\.com:/i, 'https://github.com/').replace(/\.git$/i, '').replace(/\/$/u, '').toLowerCase();
       const expectedRepos = new Set([
         'https://github.com/elanvitalai/elanous',
-        'https://github.com/ElanvitalAI/elanous',
+        'https://github.com/joosung80/elanous-agent',
       ]);
       if (repoRoot.status !== 0 || !repoRoot.stdout.trim() || origin === null || !expectedRepos.has(repoUrl) || pinObject.status !== 0) {
         e3.reason = '현재 git 저장소가 elanous 원본이 아니거나 설치본 pin 객체가 없어 조상 관계를 판정할 수 없다';

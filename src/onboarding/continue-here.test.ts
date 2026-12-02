@@ -20,9 +20,9 @@ test('running daemon shows its browser and issued phone link, plus Telegram when
 });
 
 test('signed-in Tailscale offers the share command and app URL interactively', () => {
-  expect(continueHereLines({ ...ready, tailscale: { host: 'mbp.tailnet-example.ts.net' } })).toEqual([
+  expect(continueHereLines({ ...ready, tailscale: { host: 'mbp.tail42c899.ts.net' } })).toEqual([
     ...continueHereLines(ready),
-    '  어디서든(Tailscale): `elanous nexus pwa share enable` → https://mbp.tailnet-example.ts.net/app/',
+    '  어디서든(Tailscale): `elanous nexus pwa share enable` → https://mbp.tail42c899.ts.net/app/',
   ]);
 });
 
@@ -39,7 +39,7 @@ test('Tailscale is absent: existing output remains byte-identical', () => {
 });
 
 test('non-interactive Tailscale offer contains the command but no address', () => {
-  const lines = continueHereLines({ ...ready, interactive: false, tailscale: { host: 'mbp.tailnet-example.ts.net' } });
+  const lines = continueHereLines({ ...ready, interactive: false, tailscale: { host: 'mbp.tail42c899.ts.net' } });
   expect(lines).toEqual([
     ...continueHereLines({ ...ready, interactive: false }),
     '  어디서든(Tailscale): `elanous nexus pwa share enable`',

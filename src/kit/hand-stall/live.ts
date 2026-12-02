@@ -4,7 +4,8 @@
 //   fragments only) ⊕ open ✋ (msg ledger · hand-raise-ladder) ⊕ open work blocks (steward cell-blocks) ⊕ the seat TUIs'
 //   «[승인 요청 · <SEAT>]» request mails to OP without an OP decision receipt.
 //   door: approve = OP's accepted receipt on that request mail (the seat TUI reads it by mail id · callId-bound) — no keys.
-import { type ApprovalRequest, type HandView } from './index.js';
+import { extractAwaitedCell, extractAwaitedPr, readHandStallPolicy, type ApprovalRequest, type HandLedgerFacts, type HandView, type LedgerCellWhoFact, type LedgerReceiptFact } from './index.js';
+import { answersByBlock, answerOf, blockAnswersPath, readBlockAnswers, type BlockAnswerRow } from '../work-pull/block-answers.js';
 
 const up = (s: unknown): string => (typeof s === 'string' ? s.trim().toUpperCase() : '');
 const APPROVAL_HEAD = '[승인 요청 · ';
@@ -72,18 +73,74 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
         hands.set(up(h.blockedSeat), { id: h.id, owner: up(h.receiver), sinceMs: h.createdAtMs, ...(h.reason ? { reason: h.reason } : {}) });
     } finally { store.close(); }
   } catch { /* no ✋ signal */ }
+  // HAND-STALL-SKIP-ANSWERED-BLOCKS — a block with an answer row (block-answers.jsonl · proceed/block-door 등
+  // resume 없는 답) is answered: that hand is not waiting on a decision any more, so its block is no stall
+  // signal (no decision stall · no deadline card). Fail-soft like every source: an unreadable ledger answers nothing.
+  // HAND-WAIT-LEDGER-BOUND — bind each observed wait to live HQ facts, not a timer alone: keep the rich
+  // blocksBySeat/allBlocksBySeat rows (version · refs · mailId) and apply the answered-block filter in the loop.
   const blocks = new Map<string, NonNullable<HandView['block']>>();
+  const blocksBySeat = new Map<string, { cell: string; on: string; sinceMs: number; version: string; reason?: string; refs?: readonly string[]; dependsOn?: string; mailId?: number }>();
+  const allBlocksBySeat = new Map<string, Array<{ cell: string; on: string; sinceMs: number; version: string; reason?: string; refs?: readonly string[]; dependsOn?: string; mailId?: number }>>();
   try {
     const { openBlocksAllBoards } = await import('../../fed-state/block-clock.js');
     const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
     const { cellBlocksPath, readCellBlockRows } = await import('../../steward/space/cell-block.js');
-    for (const b of openBlocksAllBoards(readCellBlockRows(cellBlocksPath(effectiveInstanceRoot())))) {
-      const at = Date.parse(b.at);
-      if (!Number.isFinite(at)) continue;
-      const prev = blocks.get(up(b.by));
-      if (!prev || prev.sinceMs < at) blocks.set(up(b.by), { cell: b.cell, on: up(b.decisionOwner ?? b.on), ...(b.kind ? { kind: b.kind } : {}), sinceMs: at });
+    const root = effectiveInstanceRoot();
+    const answers = answersByBlock(readBlockAnswers(blockAnswersPath(root))); // answered → not a stall signal
+    for (const b of openBlocksAllBoards(readCellBlockRows(cellBlocksPath(root)))) {
+      const atMs = Date.parse(b.at);
+      if (!Number.isFinite(atMs)) continue;
+      if (answerOf(answers, b)) continue; // HAND-STALL-SKIP-ANSWERED-BLOCKS (main's filter, kept)
+      const key = up(b.by);
+      const on = up(b.decisionOwner ?? b.on);
+      const row = { cell: b.cell, on, sinceMs: atMs, version: b.version, ...(b.reason ? { reason: b.reason } : {}), ...(b.refs ? { refs: b.refs } : {}), ...(b.dependsOn ? { dependsOn: b.dependsOn } : {}), ...(b.mailId ? { mailId: b.mailId } : {}) };
+      const list = allBlocksBySeat.get(key) ?? [];
+      list.push(row);
+      allBlocksBySeat.set(key, list);
+      const prev = blocksBySeat.get(key);
+      if (!prev || prev.sinceMs < atMs) {
+        blocksBySeat.set(key, row);
+        blocks.set(key, { cell: b.cell, on, ...(b.kind ? { kind: b.kind } : {}), sinceMs: atMs, ...(b.refs ? { refs: b.refs } : {}), ...(b.dependsOn ? { dependsOn: b.dependsOn } : {}) });
+      }
     }
   } catch { /* no block signal */ }
+  // HAND-WAIT-LEDGER-BOUND — pre-load HQ ledger snapshots once per tick (pregate receipts ⊕ checklist items).
+  let ledgerPolicy: ReturnType<typeof readHandStallPolicy>['ledgerBound'] | null = null;
+  try { ledgerPolicy = readHandStallPolicy().ledgerBound; } catch { ledgerPolicy = null; }
+  const pregateByPr = new Map<number, LedgerReceiptFact>();
+  try {
+    const { seatStateRoot, pregateLane, scanPregateLane } = await import('../../loop-agent/bodies/run-lifecycle-shared.js');
+    const since = now - Math.max(0, ledgerPolicy?.pregateLookbackMin ?? 360) * 60_000;
+    const root = seatStateRoot();
+    for (const lane of ['PREGATE-GREEN', 'PREGATE-RED'] as const) {
+      const rows = scanPregateLane(pregateLane(lane, root), since) ?? [];
+      for (const x of rows) {
+        if (x.pr === null) continue;
+        const prev = pregateByPr.get(x.pr);
+        if (!prev || x.at > prev.atMs) pregateByPr.set(x.pr, { pr: x.pr, lane: lane === 'PREGATE-GREEN' ? 'green' : 'red', id: x.id, head: x.head, atMs: x.at });
+      }
+    }
+  } catch { /* no pregate evidence lane */ }
+  const cellIndex = new Map<string, { cell: string; version: string; status: string; owner: string | null; writer: string | null }>();
+  const heldBySeat = new Map<string, string[]>();
+  try {
+    const { listChecklist } = await import('../../release-loop/checklist.js');
+    const { liveScheduledVersions } = await import('../../kit/work-pull/board-walk-live.js');
+    for (const version of [...new Set(liveScheduledVersions())]) {
+      for (const item of listChecklist(version).items) {
+        const idUp = item.id.toUpperCase();
+        if (!cellIndex.has(idUp)) cellIndex.set(idUp, { cell: item.id, version, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null });
+        if (item.status === 'yellow') {
+          const holder = up(item.writer?.seat ?? item.owner);
+          if (holder) {
+            const list = heldBySeat.get(holder) ?? [];
+            if (!list.includes(item.id)) list.push(item.id);
+            heldBySeat.set(holder, list);
+          }
+        }
+      }
+    }
+  } catch { /* no checklist snapshot */ }
   const views: HandView[] = [];
   try {
     const cli = await import('../../cli/els-cli.js');
@@ -97,6 +154,43 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
       const status = row.status && typeof row.status === 'object' ? row.status as { state?: unknown; reason?: unknown; detail?: unknown; since?: unknown } : undefined;
       const screen = await cli.federationReadScreen(row.address as string).catch(() => null);
       const hand = hands.get(seat); const block = blocks.get(seat); const approval = approvals.get(seat);
+      const blockMeta = blocksBySeat.get(seat);
+      const ledger: { receipt?: LedgerReceiptFact; reply?: NonNullable<HandLedgerFacts['reply']>; cellWho?: LedgerCellWhoFact; heldCells?: readonly string[] } = {};
+      try {
+        const wait = extractAwaitedCell({ ...(block ? { block } : {}), ...(hand ? { hand: { owner: hand.owner, refs: hand.refs } } : {}) });
+        const pr = extractAwaitedPr({ ...(blockMeta ? { block: { refs: blockMeta.refs, dependsOn: blockMeta.dependsOn, reason: blockMeta.reason } } : {}), ...(hand ? { hand: { refs: hand.refs, reason: hand.reason } } : {}), ...(screen !== null && screen !== undefined ? { screen } : {}) });
+        if (pr !== null) {
+          const hit = pregateByPr.get(pr);
+          if (hit) ledger.receipt = hit;
+        }
+        if (wait) {
+          const hit = cellIndex.get(wait.cell);
+          if (hit) ledger.cellWho = { ...hit, awaitedSeat: wait.awaitedSeat };
+        }
+        const stateUp = up(status?.state);
+        const roots = allBlocksBySeat.get(seat) ?? [];
+        const checkReply = roots.length > 0 || Boolean(hand) || stateUp === 'BLOCKED' || stateUp === 'WAITING_REPLY';
+        if (checkReply) {
+          const { answerToBlockedSeat } = await import('../../tui/blocked-resume.js');
+          const { defaultMsgStorePath, openMsgStoreReadOnly } = await import('../../msg/msg-store.js');
+          const lookbackMs = Math.max(1, ledgerPolicy?.replyLookbackMin ?? 360) * 60_000;
+          const store = openMsgStoreReadOnly(defaultMsgStorePath());
+          try {
+            const mailIds = [...roots.map(b => b.mailId).filter((id): id is number => typeof id === 'number'), ...(hand ? [hand.id] : [])];
+            const waitSinceMs = blockMeta?.sinceMs ?? hand?.sinceMs ?? (typeof status?.since === 'number' ? status.since : now - lookbackMs);
+            const answer = answerToBlockedSeat(store, { seat, ...(mailIds.length ? { mailIds } : {}), sinceMs: waitSinceMs }, { lookbackMs, slackMs: 30_000 });
+            if (answer) {
+              ledger.reply = { handId: answer.handId, ...(blockMeta ? { blockCell: blockMeta.cell } : {}), answerId: answer.answerId, by: answer.by, closedBy: answer.closedBy, text: answer.text, atMs: now };
+            } else {
+              const direct = store.db.query(`SELECT r.id, r.sender, r.body, r.created_at FROM msg_messages r JOIN msg_messages q ON q.id = r.reply_to WHERE r.recipient = ? AND q.sender = ? AND r.sender != ? AND r.created_at >= ? ORDER BY r.id DESC LIMIT 1`)
+                .get(seat, seat, seat, new Date(Math.max(0, waitSinceMs - 30_000)).toISOString()) as { id: number; sender: string; body: string; created_at: string } | null;
+              if (direct) ledger.reply = { ...(blockMeta ? { blockCell: blockMeta.cell } : {}), answerId: direct.id, by: direct.sender, closedBy: 'direct-reply', text: direct.body, atMs: Date.parse(direct.created_at) || now };
+            }
+          } finally { store.close(); }
+        }
+        const held = heldBySeat.get(seat);
+        if (held && held.length) ledger.heldCells = [...held].sort();
+      } catch { /* each ledger lane fails soft; classification retains structured pane state */ }
       views.push({
         seat, address: row.address as string, ...(typeof row.host === 'string' ? { host: row.host } : {}),
         ...(status && typeof status.state === 'string' ? { status: { state: status.state, ...(typeof status.reason === 'string' ? { reason: status.reason } : {}), ...(typeof status.detail === 'string' ? { detail: status.detail } : {}), ...(typeof status.since === 'number' ? { since: status.since } : {}) } } : {}),
@@ -104,6 +198,7 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
         ...(typeof row.lastEventAtMs === 'number' ? { lastOutputAtMs: row.lastEventAtMs } : {}),
         ...(screen !== null && screen !== undefined ? { screen } : {}),
         ...(hand ? { hand } : {}), ...(block ? { block } : {}), ...(approval ? { approval } : {}),
+        ...(Object.keys(ledger).length ? { ledger } : {}),
       });
     });
   } catch { /* els not answering → no views */ }
@@ -139,4 +234,24 @@ export async function approveRequest(req: ApprovalRequest, rule: string): Promis
       return { ok: true, line: `#${req.mailId} accepted (RUN-DOCTOR · ${rule})` };
     } finally { store.close(); }
   } catch (e) { return { ok: false, line: `영수 실패 — ${e instanceof Error ? e.message : String(e)}`.slice(0, 200) }; }
+}
+
+/** The newest unanswered open block per hand — the block stall signal liveHandStall feeds classifyHand
+ * (HAND-STALL-SKIP-ANSWERED-BLOCKS). A block whose identity (version · cell · at) has an answer row in
+ * block-answers.jsonl (proceed · block-door 등 resume 없는 답 — kit/work-pull/block-answers) is answered: that
+ * hand is not waiting on a decision any more, so its block never becomes a decision stall nor a deadline card.
+ * Unanswered open blocks stand (newest per hand wins). Pure over the two ledgers' rows. */
+export function blockSignalsBySeat(
+  rows: readonly { readonly version: string; readonly cell: string; readonly by: string; readonly on: string; readonly at: string; readonly kind?: string; readonly decisionOwner?: string }[],
+  answers: ReadonlyMap<string, BlockAnswerRow>,
+): Map<string, NonNullable<HandView['block']>> {
+  const out = new Map<string, NonNullable<HandView['block']>>();
+  for (const b of rows) {
+    const at = Date.parse(b.at);
+    if (!Number.isFinite(at)) continue;
+    if (answerOf(answers, b)) continue; // answered (resume 없는 답) → not a stall signal
+    const prev = out.get(up(b.by));
+    if (!prev || prev.sinceMs < at) out.set(up(b.by), { cell: b.cell, on: up(b.decisionOwner ?? b.on), ...(b.kind ? { kind: b.kind } : {}), sinceMs: at });
+  }
+  return out;
 }

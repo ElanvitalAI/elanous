@@ -21,13 +21,13 @@ export interface HotspotStartVerdict {
 }
 
 const APPROVAL_KIND = 'HOTSPOT-FILE-LEASE-APPROVAL';
-const TRUSTED_APPROVER = 'ElanvitalAI';
+const TRUSTED_APPROVER = 'joosung80';
 
 export function hotspotApprovalCommentId(commentUrl: unknown): number | null {
   if (typeof commentUrl !== 'string') return null;
   try {
     const url = new URL(commentUrl);
-    if (url.origin !== 'https://github.com' || !/^\/ElanvitalAI\/elanous-agent\/issues\/\d+$/.test(url.pathname)) return null;
+    if (url.origin !== 'https://github.com' || !/^\/joosung80\/elanous-agent\/issues\/\d+$/.test(url.pathname)) return null;
     const match = /^#issuecomment-(\d+)$/.exec(url.hash);
     if (!match) return null;
     const id = Number(match[1]);

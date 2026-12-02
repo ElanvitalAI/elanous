@@ -2,7 +2,7 @@
 //
 // 규칙 기반 supersede(제목·topic·날짜)가 못 잡는 "**이름은 달라도 같은 내용**"을 로컬 챗 모델(gemma-4)
 // 로 의미 판정한다. 미션 골 가치 #2. arc2 는 원래 잘못된 파일·없는 fixture 로 descoped 됐으나, 지금은
-// gemma-4(LM Studio·local·node-b)가 실재하므로 인프라 위에서 성립.
+// gemma-4(LM Studio·local·msb1)가 실재하므로 인프라 위에서 성립.
 //
 // ★ "자기 자원을 안다는 전제" — endpoint 하드코딩 없이 **인벤토리(getInventory)로 로컬 챗 모델을 스스로
 //   발견**해 쓴다(방금 만든 자원 인지 위에). 로컬 챗 없으면 계층 부재(graceful·규칙 기반으로 폴백).

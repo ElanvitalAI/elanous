@@ -23,22 +23,22 @@ import {
 import { recordRemoteBuildLagIncidents, recordUnidentifiedTabIncidents, type TabActionDispatch } from './update-all-incident.js';
 
 const desired = 'a'.repeat(40);
-const pane = (seat: string, address = `node-b:w/t/${seat}`) => ({ address, host: 'node-b', reach: 'local', seat, state: 'working', cwd: `/seats/${seat}`, pid: 10, kind: 'pty' });
+const pane = (seat: string, address = `msb1:w/t/${seat}`) => ({ address, host: 'msb1', reach: 'local', seat, state: 'working', cwd: `/seats/${seat}`, pid: 10, kind: 'pty' });
 
 test('preview counts distinct older seats per host and marks unknown hosts', () => {
-  const listing = { hosts: [{ name: 'mshq', reach: 'local' }, { name: 'node-b', reach: 'up' }, { name: 'minim5', reach: 'down' }], panes: [
+  const listing = { hosts: [{ name: 'mshq', reach: 'local' }, { name: 'msb1', reach: 'up' }, { name: 'minim5', reach: 'down' }], panes: [
     { ...pane('TC', 'mshq:w/t/a'), host: 'mshq', build: { age: 'older', desired } },
     { ...pane('TC', 'mshq:w/t/b'), host: 'mshq', build: { age: 'older', desired } },
-    { ...pane('TC', 'node-b:w/t/c'), host: 'node-b', reach: 'up', build: { age: 'older', desired } },
-    { ...pane('UX', 'node-b:w/t/d'), host: 'node-b', reach: 'up', build: { age: 'current', desired } },
+    { ...pane('TC', 'msb1:w/t/c'), host: 'msb1', reach: 'up', build: { age: 'older', desired } },
+    { ...pane('UX', 'msb1:w/t/d'), host: 'msb1', reach: 'up', build: { age: 'current', desired } },
   ] };
-  expect(updatePreview(listing, '0.3.33', 'a'.repeat(40), 'a'.repeat(40))).toBe('This Mac already has 0.3.33 (aaaaaaaa). At least 2 seats are still on an older build (this Mac 1 · node-b 1 · minim5 0+). Some seat or build information is unavailable. Each switches to the new build when its current turn ends. Continue? [y/N] ');
+  expect(updatePreview(listing, '0.3.33', 'a'.repeat(40), 'a'.repeat(40))).toBe('This Mac already has 0.3.33 (aaaaaaaa). At least 2 seats are still on an older build (this Mac 1 · msb1 1 · minim5 0+). Some seat or build information is unavailable. Each switches to the new build when its current turn ends. Continue? [y/N] ');
   expect(updateSummary([
     { tab: 'mshq:w/t/1', seat: 'TC', result: 'updated', detail: 'ok' },
     { tab: 'mshq:w/t/2', seat: 'TC', result: 'updated', detail: 'ok' },
-    { tab: 'node-b:w/t/3', seat: 'TC', result: 'waiting', detail: 'turn running' },
+    { tab: 'msb1:w/t/3', seat: 'TC', result: 'waiting', detail: 'turn running' },
     { tab: 'minim5:*', seat: '', result: 'failed', detail: 'down' },
-  ])).toBe('Done: migrated 1 · waiting 1 (node-b:TC: turn running) · unreachable 0 · unreachable hosts 1 (minim5:*)\neln tabs: migrated 2 / waiting 1 / unreachable 0 · other runtimes: 0 (no migration needed)');
+  ])).toBe('Done: migrated 1 · waiting 1 (msb1:TC: turn running) · unreachable 0 · unreachable hosts 1 (minim5:*)\neln tabs: migrated 2 / waiting 1 / unreachable 0 · other runtimes: 0 (no migration needed)');
   expect(updateSummary([
     { tab: 'mshq:w/t/1', seat: 'TC', result: 'waiting', detail: 'waiting' },
     { tab: 'mshq:w/t/2', seat: 'TC', result: 'failed', detail: 'ambiguous' },
@@ -55,7 +55,7 @@ test('a changed desired SHA refuses local update-all before listing or migration
   let listed = 0;
   const result = await updateAllElsTabs({
     sender: () => 'RES-INFRA', expectedDesired: desired, target: () => ({ desired: 'b'.repeat(40), installed: 'b'.repeat(40) }),
-    list: async () => { listed++; return { hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }; },
+    list: async () => { listed++; return { hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }; },
     seats: () => [], migrate: async () => { throw new Error('unexpected migration'); }, sleep: async () => {}, now: () => 0,
   });
   expect(result.reason).toBe('approved-desired-changed');
@@ -68,7 +68,7 @@ test('local OP update calls the real migrate door once per seat, waits for turn 
   let ticks = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => rows,
     migrate: (seat, expected) => runSeatControl(seat, 'migrate', { sender: () => 'OP', rows: () => rows,
       send: async (...args) => { sent.push(args); return { status: 'success', reason: 'waiting' }; } }, expected),
@@ -80,20 +80,20 @@ test('local OP update calls the real migrate door once per seat, waits for turn 
   expect(sent).toEqual([['tui:10', 'seat-stop', { mode: 'migrate', sender: 'OP', expected: {
     id: 'tui:10', ownerPid: 10, sessionId: 'same-session', workdir: '/seats/TC',
   } }, { timeoutMs: SEAT_STOP_OWNER_WINDOW_MS }]]);
-  expect(updateResultsTable(result.rows)).toBe('| Tab | Seat | Runtime | Result | Detail |\n|---|---|---|---|---|\n| node-b:w/t/TC | TC | eln | updated | aaaaaaaaaaaa |');
+  expect(updateResultsTable(result.rows)).toBe('| Tab | Seat | Runtime | Result | Detail |\n|---|---|---|---|---|\n| msb1:w/t/TC | TC | eln | updated | aaaaaaaaaaaa |');
 });
 
 test('another pane in the same seat directory cannot migrate or claim the TUI', async () => {
   let migrated = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [{ ...pane('TC'), pid: 12 }] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [{ ...pane('TC'), pid: 12 }] }),
     seats: () => [{ id: 'tui:10', ownerPid: 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 'same' }],
     migrate: async () => { migrated++; return { status: 'success', reason: 'waiting' }; },
     sleep: async () => {}, now: () => 0,
   });
   expect(result.rows[0]).toMatchObject({ result: 'failed', detail: 'live TUI missing' });
-  expect(updateResultsTable(result.rows)).toBe('| Tab | Seat | Runtime | Result | Detail |\n|---|---|---|---|---|\n| node-b:w/t/TC | TC | unknown | failed | live TUI missing |');
+  expect(updateResultsTable(result.rows)).toBe('| Tab | Seat | Runtime | Result | Detail |\n|---|---|---|---|---|\n| msb1:w/t/TC | TC | unknown | failed | live TUI missing |');
   expect(migrated).toBe(0);
 });
 
@@ -103,7 +103,7 @@ test('second run after a migration still finds the eln seat when the live TUI is
   let ticks = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => rows,
     processTree: () => new Map([[105, 104], [104, 10]]),
     migrate: (seat, expected) => runSeatControl(seat, 'migrate', { sender: () => 'OP', rows: () => rows,
@@ -134,7 +134,7 @@ test('immediate rerun after a real migration: both update-all calls report the s
   // migrate callback's (seat, expected) parameters fall to implicit any (TS7006, poller preflight).
   const deps = (): UpdateAllDeps => ({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => [generations[Math.min(generation, generations.length - 1)]!],
     processTree: () => tree,
     migrate: (seat, expected) => runSeatControl(seat, 'migrate', {
@@ -163,7 +163,7 @@ test('a child TUI under a different pane never matches, with or without a proces
   let migrated = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [{ ...pane('TC'), pid: 12 }] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [{ ...pane('TC'), pid: 12 }] }),
     seats: () => [{ id: 'tui:105', ownerPid: 105, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 'same' }],
     processTree: () => new Map([[105, 104], [104, 10]]),
     migrate: async () => { migrated++; return { status: 'success', reason: 'waiting' }; },
@@ -177,7 +177,7 @@ test('migrate refuses a ledger row replaced after pane PID/cwd verification', as
   let reads = 0; const sent: unknown[] = [];
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => [{ id: reads++ ? 'tui:20' : 'tui:10', ownerPid: reads > 1 ? 20 : 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 'same' }],
     migrate: (seat, expected) => runSeatControl(seat, 'migrate', { sender: () => 'OP', rows: () => [{ id: 'tui:20', ownerPid: 20, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 'same' }],
       send: async (...args) => { sent.push(args); return { status: 'success', reason: 'waiting' }; } }, expected),
@@ -191,8 +191,8 @@ test('ordinary panes remain skipped; an unconfigured remote host is a named fail
   let ticks = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }, { name: 'mbp', reach: 'up' }],
-      panes: [pane('TC'), { ...pane('TC', 'node-b:w/t/shell'), seat: null, pid: 12 }, { ...pane('UX', 'mbp:w/t/UX'), host: 'mbp', reach: 'up' }] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }, { name: 'mbp', reach: 'up' }],
+      panes: [pane('TC'), { ...pane('TC', 'msb1:w/t/shell'), seat: null, pid: 12 }, { ...pane('UX', 'mbp:w/t/UX'), host: 'mbp', reach: 'up' }] }),
     seats: () => [{ id: `tui:${ticks ? 11 : 10}`, ownerPid: ticks ? 11 : 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 'same', build: { sha: desired, source: 'installed' } }],
     migrate: async () => ({ status: 'success', reason: 'waiting' }),
     sleep: async () => { ticks++; }, now: () => ticks * 1_000, timeoutMs: 2_000,
@@ -205,7 +205,7 @@ test('request acceptance is not completion: same process, changed session and ti
   let ticks = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     // Starts on an older build (a TUI already on the desired build is not migrated — UPDATE-ALL-SKIP-CURRENT).
     seats: () => [{ id: 'tui:10', ownerPid: 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: ticks ? 'different' : 'original', build: { sha: ticks ? desired : 'b'.repeat(40), source: 'installed' } }],
     migrate: async () => ({ status: 'success', reason: 'accepted' }),
@@ -220,7 +220,7 @@ test('authorization and installed target gate all effects; remote and missing lo
   let migrated = 0;
   const deps = {
     sender: () => 'TC-H-CX-13', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }, { name: 'mbp', reach: 'down' }], panes: [pane('TC'), { ...pane('UX', 'mbp:w/t/p'), host: 'mbp', reach: 'up' }] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }, { name: 'mbp', reach: 'down' }], panes: [pane('TC'), { ...pane('UX', 'mbp:w/t/p'), host: 'mbp', reach: 'up' }] }),
     seats: () => [] as UpdateSeatRow[], migrate: async () => { migrated++; return { status: 'success', reason: 'waiting' }; },
     sleep: async () => {}, now: () => 0,
   };
@@ -274,7 +274,7 @@ test('verification ledger failure after the request is a failed row, not a succe
   let calls = 0;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => { if (++calls > 1) throw new Error('disk read failed'); return [{ id: 'tui:10', ownerPid: 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 'original' }]; },
     migrate: async () => ({ status: 'success', reason: 'waiting' }),
     sleep: async () => {}, now: () => 0, timeoutMs: 1_000,
@@ -287,7 +287,7 @@ test('a seat label with a different working directory cannot migrate another sea
   let called = false;
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => [{ id: 'tui:10', ownerPid: 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/other', sessionId: 'other' }],
     migrate: async () => { called = true; return { status: 'success', reason: 'waiting' }; },
     sleep: async () => {}, now: () => 0,
@@ -327,13 +327,13 @@ test('synthetic clock reports each local request and shrinking pending seats eve
   const old = ['TC', 'UX'].map(seat => ({ id: `tui:${seat}`, ownerPid: 10, alive: true, kind: 'tui', seat, workdir: `/seats/${seat}`, sessionId: seat }));
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC'), pane('UX')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC'), pane('UX')] }),
     seats: () => old.map(row => row.seat === 'TC' && time >= 31_000 ? { ...row, ownerPid: 11, build: { sha: desired, source: 'installed' } } : row),
     migrate: async () => ({ status: 'success', reason: 'waiting' }),
     sleep: async ms => { time += ms; }, now: () => time, timeoutMs: 65_000,
     progress: message => progress.push(message),
   });
-  expect(progress).toEqual(['Migration requested: node-b:w/t/TC · TC', 'Migration requested: node-b:w/t/UX · UX',
+  expect(progress).toEqual(['Migration requested: msb1:w/t/TC · TC', 'Migration requested: msb1:w/t/UX · UX',
     'Remaining seats: 2 · 35s remaining', 'Seat done: TC · unknown→aaaaaaaaaaaa', 'Remaining seats: 1 · 5s remaining',
     'Stragglers at deadline: UX (still unknown)']);
   expect(result.rows.map(row => row.result)).toEqual(['updated', 'waiting']);
@@ -362,7 +362,7 @@ test('a desired change mid-run stops further seat migrations onto the stale pinn
   const result = await updateAllElsTabs({
     sender: () => 'OP',
     target: () => flipped ? { desired: 'c'.repeat(40), installed: 'c'.repeat(40) } : { desired, installed: desired },
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC'), { ...pane('UX'), pid: 20 }] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC'), { ...pane('UX'), pid: 20 }] }),
     seats: () => [
       { id: 'tui:10', ownerPid: 10, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 's1' },
       { id: 'tui:20', ownerPid: 20, alive: true, kind: 'tui', seat: 'UX', workdir: '/seats/UX', sessionId: 's2' },
@@ -372,18 +372,18 @@ test('a desired change mid-run stops further seat migrations onto the stale pinn
     now: () => clock,
   });
   expect(migrated).toEqual(['TC']);  // UX 는 낡은 desired 로 더 이상 이전하지 않는다
-  expect(result.rows.filter((row) => row.detail === 'desired-build-changed').map((row) => row.tab)).toEqual(['node-b:w/t/UX']);
+  expect(result.rows.filter((row) => row.detail === 'desired-build-changed').map((row) => row.tab)).toEqual(['msb1:w/t/UX']);
 });
 
 test('other runtimes are skipped without attempting migration and summarized separately', async () => {
   const calls: string[] = [];
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [
-      { ...pane('TC', 'node-b:w/t/a'), kind: 'codex' },
-      { ...pane('UX', 'node-b:w/t/b'), kind: 'claude' },
-      { ...pane('REL', 'node-b:w/t/c'), kind: 'grok' },
-      { ...pane('OP', 'node-b:w/t/d'), kind: 'shell' },
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [
+      { ...pane('TC', 'msb1:w/t/a'), kind: 'codex' },
+      { ...pane('UX', 'msb1:w/t/b'), kind: 'claude' },
+      { ...pane('REL', 'msb1:w/t/c'), kind: 'grok' },
+      { ...pane('OP', 'msb1:w/t/d'), kind: 'shell' },
     ] }),
     seats: () => [], migrate: async seat => { calls.push(seat); return { status: 'success', reason: 'waiting' }; },
     sleep: async () => {}, now: () => 0,
@@ -410,7 +410,7 @@ test('exec-in-place restart (same pid, newer registration) counts as done and ex
     build: { sha: 'b'.repeat(40), source: 'installed' } };
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => [time >= 3_000 ? { ...oldRow, startedAt: 5000, build: { sha: desired, source: 'installed' } } : oldRow],
     migrate: async () => ({ status: 'success', reason: 'waiting' }),
     sleep: async ms => { time += ms; }, now: () => time, timeoutMs: 600_000,
@@ -419,7 +419,7 @@ test('exec-in-place restart (same pid, newer registration) counts as done and ex
   expect(time).toBe(3_000);
   expect(result.ok).toBe(true);
   expect(result.rows.map(row => row.result)).toEqual(['updated']);
-  expect(progress).toEqual(['Migration requested: node-b:w/t/TC · TC', 'Seat done: TC · bbbbbbbbbbbb→aaaaaaaaaaaa']);
+  expect(progress).toEqual(['Migration requested: msb1:w/t/TC · TC', 'Seat done: TC · bbbbbbbbbbbb→aaaaaaaaaaaa']);
 });
 
 test('same pid with the same registration time is not a restart and stays a straggler', async () => {
@@ -428,7 +428,7 @@ test('same pid with the same registration time is not a restart and stays a stra
     build: { sha: 'b'.repeat(40), source: 'installed' } }; // an older build that never restarts (UPDATE-ALL-SKIP-CURRENT)
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: [pane('TC')] }),
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: [pane('TC')] }),
     seats: () => [row], migrate: async () => ({ status: 'success', reason: 'waiting' }),
     sleep: async ms => { time += ms; }, now: () => time, timeoutMs: 5_000,
     progress: message => progress.push(message),
@@ -443,7 +443,7 @@ test('three fake seats: slow done, exited skipped, remote unreachable fails the 
     build: { sha: 'c'.repeat(40), source: 'installed' } };
   const result = await updateAllElsTabs({
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
-    list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }, { name: 'far', reach: 'down' }], panes: [
+    list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }, { name: 'far', reach: 'down' }], panes: [
       { ...pane('SLOW'), pid: 20 },
       { ...pane('GONE'), state: 'exited' },
       { address: 'far:w/t/R', host: 'far', reach: 'down', seat: 'REMOTE', state: 'working', cwd: '/seats/REMOTE', pid: 30, kind: 'pty' },
@@ -455,8 +455,8 @@ test('three fake seats: slow done, exited skipped, remote unreachable fails the 
   });
   expect(time).toBe(40_000);
   expect(result.ok).toBe(false);
-  expect(result.rows.map(r => `${r.tab}=${r.result}`)).toEqual(['far:*=failed', 'far:w/t/R=failed', 'node-b:w/t/SLOW=updated', 'node-b:w/t/GONE=skipped']);
-  expect(progress).toEqual(['Migration requested: node-b:w/t/SLOW · SLOW', 'Seat skipped: GONE · node-b:w/t/GONE (exited)',
+  expect(result.rows.map(r => `${r.tab}=${r.result}`)).toEqual(['far:*=failed', 'far:w/t/R=failed', 'msb1:w/t/SLOW=updated', 'msb1:w/t/GONE=skipped']);
+  expect(progress).toEqual(['Migration requested: msb1:w/t/SLOW · SLOW', 'Seat skipped: GONE · msb1:w/t/GONE (exited)',
     'Remaining seats: 1 · 570s remaining', 'Seat done: SLOW · cccccccccccc→aaaaaaaaaaaa']);
 });
 
@@ -470,7 +470,7 @@ for (const seed of [1, 2, 3, 4, 5]) {
     const sent: string[] = []; let clock = 0;
     const result = await updateAllElsTabs({
       sender: () => 'OP', target: () => ({ desired, installed: desired }),
-      list: async () => ({ hosts: [{ name: 'node-b', reach: 'local' }], panes: hands.map((h, i) => ({ ...pane(h, `node-b:w/t/${h}`), pid: 100 + i, cwd: `/seats/${h}` })) }),
+      list: async () => ({ hosts: [{ name: 'msb1', reach: 'local' }], panes: hands.map((h, i) => ({ ...pane(h, `msb1:w/t/${h}`), pid: 100 + i, cwd: `/seats/${h}` })) }),
       seats: () => hands.map((h, i) => ({ id: `tui:${100 + i}`, ownerPid: 100 + i, alive: true, kind: 'tui', seat: h, workdir: `/seats/${h}`, sessionId: `s-${h}`,
         build: { sha: moved.has(h) ? desired : 'b'.repeat(40), source: 'installed' } })),
       migrate: async (seat) => { sent.push(seat); return { status: 'success', reason: 'waiting' }; },

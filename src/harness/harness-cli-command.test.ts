@@ -1717,14 +1717,14 @@ describe.serial('harness CLI command', () => {
     const gitRoot = join(stateRoot, 'git-root');
     mkdirSync(gitRoot, { recursive: true });
     execFileSync('git', ['init', '-q', gitRoot]);
-    execFileSync('git', ['-C', gitRoot, 'remote', 'add', 'origin', 'https://github.com/ElanvitalAI/elanous.git']);
+    execFileSync('git', ['-C', gitRoot, 'remote', 'add', 'origin', 'https://github.com/joosung80/elanous-agent.git']);
     const previousState = process.env.ELANOUS_STATE_DIR;
     const previousConfig = process.env.ELANOUS_CONFIG_DIR;
     const program = new Command().exitOverride();
     installHarnessCliCommand(program, {
       registerSink: async () => {}, resolveSurface: async () => 'harness',
       draftSweep: {
-        repository: () => 'ElanvitalAI/elanous', execute, write: (line) => writes.push(line),
+        repository: () => 'joosung80/elanous-agent', execute, write: (line) => writes.push(line),
         residueReplay: { listLedgers: () => [] },
       },
     });
@@ -1733,7 +1733,7 @@ describe.serial('harness CLI command', () => {
       process.env.ELANOUS_STATE_DIR = join(stateRoot, 'state');
       process.env.ELANOUS_CONFIG_DIR = join(stateRoot, 'config');
       await program.parseAsync(['node', 'elanous', 'harness', 'drafts', 'sweep', '--apply', '--json',
-        '--repo', 'ElanvitalAI/elanous', '--max-pages', '2', '--max-drafts', '300', '--max-merged', '1000']);
+        '--repo', 'joosung80/elanous-agent', '--max-pages', '2', '--max-drafts', '300', '--max-merged', '1000']);
       const result = JSON.parse(writes[0]!);
       expect(result).toMatchObject({ complete: false, apply: true, error: 'closed PR inventory capped at 2 pages (200 rows observed)' });
       expect(process.exitCode).toBe(1);
@@ -1749,11 +1749,11 @@ describe.serial('harness CLI command', () => {
       installHarnessCliCommand(defaultProgram, {
         registerSink: async () => {}, resolveSurface: async () => 'harness',
         draftSweep: {
-          repository: () => 'ElanvitalAI/elanous', execute, write: (line) => writes.push(line),
+          repository: () => 'joosung80/elanous-agent', execute, write: (line) => writes.push(line),
           residueReplay: { listLedgers: () => [] },
         },
       });
-      await defaultProgram.parseAsync(['node', 'elanous', 'harness', 'drafts', 'sweep', '--apply', '--json', '--repo', 'ElanvitalAI/elanous']);
+      await defaultProgram.parseAsync(['node', 'elanous', 'harness', 'drafts', 'sweep', '--apply', '--json', '--repo', 'joosung80/elanous-agent']);
       const defaultResult = JSON.parse(writes[0]!);
       expect(defaultResult).toMatchObject({ complete: true, apply: true });
       expect(requests.filter((args) => args[1]?.includes('state=closed'))).toHaveLength(4);

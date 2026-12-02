@@ -47,8 +47,8 @@ test('a live reader sees each attempt and keeps the latest attributed result', (
   };
   appendGateShardLedger(path, pending);
   expect(readGateShardLedger(path)?.rows[0]?.state).toBe('pending');
-  appendGateShardLedger(path, { ...pending, host: 'node-b', state: 'running', startedAt: '2026-10-27T00:01:00.000Z', attemptId: 'attempt-1' });
-  appendGateShardLedger(path, { ...pending, host: 'node-b', state: 'done', rc: 1, pass: 3, fail: 1, errors: 0, ran: 4,
+  appendGateShardLedger(path, { ...pending, host: 'msb1', state: 'running', startedAt: '2026-10-27T00:01:00.000Z', attemptId: 'attempt-1' });
+  appendGateShardLedger(path, { ...pending, host: 'msb1', state: 'done', rc: 1, pass: 3, fail: 1, errors: 0, ran: 4,
     failureIds: ['src/a.test.ts > fails'], errorIds: [], attribution: 'complete',
     startedAt: '2026-10-27T00:01:00.000Z', endedAt: '2026-10-27T00:02:00.000Z', attemptId: 'attempt-1',
     logPath: '/tmp/pod-0.log', junitPath: '/tmp/pod-0.junit.xml' });

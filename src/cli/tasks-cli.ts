@@ -41,7 +41,6 @@ import type { AdvanceMissionResult, MissionDecompose, PieceEvidenceReader } from
 import { formatSevenVerbLive, formatTaskAgentCover, measureSevenVerbLive, measureTaskAgentCover, type CoverRow, type ImplementCardRunBinding, type ImplementRunMergeEvent, type SevenVerbLive, type TaskAgentCoverInput } from '../task-agent/cover.js';
 import { measureRepairOutcomes, measureRepairTierModels } from '../task-agent/repair-outcomes.js';
 import { LogStore, STORE_SAFETY_MAX, type LogQuery, type LogStoreRow } from '../mss/logging/log-store.js';
-import { resolveLogTargets } from './logs-cli.js';
 import { createTasksCliContext, handleError, NEXUS_DOWN, NexusUnavailable, registerTaskAgentSink, registerTaskListCommand, registerTaskShowCommand, registerTasksRoot, request, responseJson, TASK_AGENT_SINK_SURFACE } from './tasks-read-cli.js';
 import { boardVersion } from '../release-loop/board-version.js';
 
@@ -903,6 +902,7 @@ export function formatCoverLandSignals(signals: CoverLandSignals): string {
 }
 
 function queryCoverLogs(query: LogQuery, includeTest = false): CoverLogRead {
+  const { resolveLogTargets } = require('./logs-cli.js') as typeof import('./logs-cli.js');
   const { targets, error } = resolveLogTargets({ all: true, includeTest });
   if (error) throw new Error(error);
   const read: CoverLogRead = { rows: [], limitReached: false, unreadableStores: 0, storesRead: 0 };

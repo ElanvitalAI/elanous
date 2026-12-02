@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-FU-WEBCHAT-LEGACY-SESSION-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "FU-WEBCHAT-LEGACY-SESSION-OWNER: verifies retroactive ownerMemberId backfill exposes provable legacy webchat sessions while keeping unprovable/conflicting/CLI sessions excluded across 5 seeds."
+    }
+  }
+}

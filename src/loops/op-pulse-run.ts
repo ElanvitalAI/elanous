@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { appendPulseLedger, beatsForWindow, detectPhase, parseRhythm, pulseDue, pulseGaps, pulsePaths, readPulseState, renderPulseBrief, renderPulseTable,
-  rhythmRow, writePulseInbox, writePulseState, type PhaseResult, type PulseMeasure, type Rhythm } from './op-pulse.js';
+  rhythmRow, writePulseInbox, writePulseState, type BoardTargets, type PhaseResult, type PulseMeasure, type Rhythm } from './op-pulse.js';
 import { burstCourse, burstProposal, digestionRate, forecast, parseBurstConfig, planScale, pressures, startBurst, type BurstConfig, type BurstState,
   type Deadline, type ForecastRow, type HostSlots } from './op-pulse-burst.js';
 import { burstEntry, demandSurge, urgentCeoLines, type CeoLine, type DemandSignals } from './op-pulse-urgency.js';
@@ -31,8 +31,11 @@ export interface PulseProbes {
   nextActionState?(now: Date): Promise<NextActionState>;
   /** Actuators for planner-owned actions (live stage only). */
   nextActuators?(): NextActuators;
-  /** THROUGHPUT-CONTROLLER: one run (snapshot → binding constraint → lever; live = machine levers + board line) → its block. */
-  throughput?(now: Date, stage: string): Promise<string>;
+  /** THROUGHPUT-CONTROLLER: one run (snapshot → binding constraint → lever; live = machine levers + board line) → its block.
+   *  OP-TURN-KPI-FIRST ②: `{ block, head }` — `head` is the pulse turn's fixed first line(s) (the verdict · lever · owner). */
+  throughput?(now: Date, stage: string): Promise<string | { block: string; head: string }>;
+  /** OP-TURN-KPI-FIRST ① (event-driven pulse): the KPI-drop incident opened after `lastPulseAt` · null = no event. */
+  kpiEvent?(lastPulseAt: string | null, now: Date): { key: string; evidence: string } | null;
   /** OP-WORLD-LENS: the world card lines for the brief (absent/null = no card). */
   worldCard?(now: Date): Promise<string[] | null>;
   /** BURST-ACTUATOR-WIRED: the lane doors a live burst pulse launches through (absent = every up-step is «unwired»). */
@@ -41,9 +44,15 @@ export interface PulseProbes {
 
 export interface PulsePathsIn { seatState: string; stateRoot: string; rhythmPath: string; /** default graphs/policies/burst-actuators.yaml */ actuatorPolicyPath?: string }
 
-export function loadRhythmAndBurst(path: string): { rhythm: Rhythm; burst: BurstConfig } {
+/** OP-TURN-KPI-FIRST ③ — the board targets in force (throughput-targets.yaml ⊕ an open OP phase) · unreadable → the code fallback. */
+export function boardTargets(): BoardTargets | undefined {
+  try { const t = (require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js')).liveThroughputTargets(); return { landedPerH: t.landsPerHour, greenPerH: t.greensPerHour }; }
+  catch { return undefined; }
+}
+
+export function loadRhythmAndBurst(path: string, base: BoardTargets | undefined = boardTargets()): { rhythm: Rhythm; burst: BurstConfig } {
   const text = readFileSync(path, 'utf8');
-  return { rhythm: parseRhythm(text), burst: parseBurstConfig((parseYaml(text) as { burst?: unknown }).burst) };
+  return { rhythm: parseRhythm(text, base), burst: parseBurstConfig((parseYaml(text) as { burst?: unknown }).burst) };
 }
 
 function readBurst(path: string): BurstState | null {
@@ -71,7 +80,21 @@ export async function pulseDueNow(p: PulseProbes, input: PulsePathsIn): Promise<
   const phase = currentPhase(p, rhythm, paths, now);
   const lines = urgentCeoLines(p.crownMails(state.lastPulseAt ?? new Date(now.getTime() - 3_600_000).toISOString(), now), state.lastPulseAt);
   if (lines[0]) return { met: true, key: `ceo:${lines[0].msgId}`, evidence: `CEO ${lines[0].urgency} line #${lines[0].msgId} (crown ${lines[0].crownDirective})` };
+  // OP-TURN-KPI-FIRST (대표 12-02 21:5x «펄스 = 사건 주도»): an event fires the pulse at once — a KPI-drop incident that opened since the
+  // last pulse, a crown directive since the last pulse (any urgency) — before the phase change / the no-event cadence.
+  const ev = pulseEvent(p, state.lastPulseAt, now);
+  if (ev) return { met: true, ...ev };
   return pulseDue({ now, phase, state, row: rhythmRow(rhythm, phase.phase) });
+}
+
+/** The pulse's events since the last pulse (KPI-drop incident first, then a crown directive) · null = none. Pure over the probes. */
+export function pulseEvent(p: Pick<PulseProbes, 'kpiEvent' | 'crownMails'>, lastPulseAt: string | null, now: Date): { key: string; evidence: string } | null {
+  try { const k = p.kpiEvent?.(lastPulseAt, now) ?? null; if (k) return k; } catch { /* fail-open: the cadence still fires */ }
+  if (!lastPulseAt) return null;
+  const lastMs = Date.parse(lastPulseAt);
+  const crown = p.crownMails(lastPulseAt, now).filter((m) => typeof m.crownDirective === 'string' && m.crownDirective.trim() !== '' && Date.parse(m.createdAt) > lastMs)
+    .sort((a, b) => a.id - b.id)[0];
+  return crown ? { key: `crown:${crown.id}`, evidence: `crown directive #${crown.id} (${crown.crownDirective}) since the last pulse` } : null;
 }
 
 function deadlinesFrom(schedules: ReturnType<PulseProbes['schedules']>, rhythm: Rhythm, remaining: number | null): Deadline[] {
@@ -177,8 +200,14 @@ planner failed: ${(error instanceof Error ? error.message : String(error)).slice
     }
   }
   // THROUGHPUT-CONTROLLER (FEATURE-SHIP-ACCELERATION §1): the hour's binding constraint and its lever lead the block.
+  let head: string | null = null;
   if (p.throughput) {
-    try { const tp = await p.throughput(now, input.stage); nextBlock = nextBlock ? `${tp}\n\n${nextBlock}` : tp; }
+    try {
+      const out = await p.throughput(now, input.stage);
+      const tp = typeof out === 'string' ? out : out.block;
+      if (typeof out !== 'string') head = out.head;
+      nextBlock = nextBlock ? `${tp}\n\n${nextBlock}` : tp;
+    }
     catch (error) { nextBlock = `## 처리량 제어 (throughput controller)\ncontroller failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}${nextBlock ? `\n\n${nextBlock}` : ''}`; }
   }
   const nextTurn = needsOpTurn(nextActions);
@@ -199,7 +228,9 @@ planner failed: ${(error instanceof Error ? error.message : String(error)).slice
   if (needTurn && p.worldCard) { try { world = await p.worldCard(now); } catch { world = null; } }
   const briefCore = !needTurn ? null : !pulseBrief ? `[pulse ${input.window}] 국면: ${phase.phase}${world?.length ? `\n\n${world.join('\n')}` : ''}\n\n${nextBlock ?? ''}` : `${nextBlock ? `${nextBlock}\n\n` : ''}${renderPulseBrief({ window: input.window, phase, row, gaps, table: fullTable, phaseChanged, tablePath: paths.table, world })}${burstLines.length ? `\n\n버스트:\n${burstLines.join('\n')}` : ''}${forecastLines.length ? `\n\n예측:\n${forecastLines.join('\n')}` : ''}`;
   // WORLD-REGISTRY — the OP turn always sees the world line (live · zombie · unregistered · no-owner).
-  const brief = briefCore && measure.world ? `${briefCore}\n\n${measure.world}` : briefCore;
+  const withWorld = briefCore && measure.world ? `${briefCore}\n\n${measure.world}` : briefCore;
+  // OP-TURN-KPI-FIRST ② (대표 12-02 21:5x «펄스 턴 첫 줄 = eln pulse throughput 결과 고정»): the verdict line leads every pulse turn.
+  const brief = withWorld && head ? `${head}\n\n${withWorld}` : withWorld;
   appendPulseLedger(paths.ledger, { window: input.window, at: now.toISOString(), stage: input.stage, phase: phase.phase, gaps: gaps.length, outcome: needTurn ? 'turn' : 'green',
     entry: entry?.trigger ?? null, burst: active?.id ?? null });
   if (!needTurn) appendPulseLedger(paths.ledger, { goal: 'met', window: input.window, by: 'all-green' });

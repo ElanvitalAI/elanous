@@ -62,7 +62,7 @@ const MEMBER_FILE_CREDENTIAL_PATTERN =
 /** JUD-B #39393 hold(11:52) mustFix ② — elanous 내부 경로·식별자(내부데이터). 하나라도 있으면 거부(fail-closed).
  *  txt/md 는 물론 지원 바이너리(pdf/png/jpg)도 전 바이트를 latin1 로 펴서 같이 스캔한다(아래 검사 정의 참조). */
 const MEMBER_FILE_INTERNAL_PATTERN =
-  /elanous-hq|seat-state|\.elanous\b|gs:\/\/elanous|\.monad-agent\b|\/Users\/user|\/home\/user/;
+  /elanous-hq|seat-state|\.elanous\b|gs:\/\/elanous|\.monad-agent\b|\/Users\/joosung|\/home\/joosung/;
 
 /** 발행 전 내용 검사 방식 정의(JUD-B #39393 1차 ②·hold(12:36) ②·OP #118856 ①):
  *  전 형식 공통 — 전 바이트를 latin1 로 펴서 자격 패턴과 내부 마커를 스캔한다(바이너리 예외 없음).

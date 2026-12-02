@@ -9,6 +9,7 @@ const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/u;
 const PRESENTATION_RETRY = /^APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE:([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)$/u;
 const APPROVAL_CONTRACT = 'app-build.publish-approval@1';
 const UNTRUSTED_RESUME = /^APP_BUILD_APPROVAL_UNTRUSTED_RESUME(?::|$)/u;
+const SESSION_EXPIRING = /^BUILD_MEMBER_SESSION_EXPIRING(?::|$)/u;
 const APPROVAL_PROVIDER = 'app-build-owner-publish-approval';
 /** Pre-fix runs: dispatch masked the approval provider's own refusal as contract-exhausted. */
 const LEGACY_MASKED_REASONS = new Set(['verified owner approval required', 'owner approval unavailable or refused']);
@@ -31,7 +32,8 @@ function legacyMaskedApprovalFailure(node: NodeRecord): boolean {
 }
 
 function restartableApprovalFailure(node: NodeRecord): boolean {
-  return node.ok === false && (UNTRUSTED_RESUME.test(node.error ?? '') || legacyMaskedApprovalFailure(node));
+  return node.ok === false && (UNTRUSTED_RESUME.test(node.error ?? '')
+    || SESSION_EXPIRING.test(node.error ?? '') || legacyMaskedApprovalFailure(node));
 }
 
 function savedOwnerInput(state: GraphRunState): Record<string, unknown> {
@@ -69,8 +71,9 @@ export function savedAppBuildApprovalStartInput(state: GraphRunState, graphFile:
 }
 
 /** A failed presentation of an existing pending approval polls it again; an approval visit that
- * never reached the owner (untrusted registry, or the pre-fix masked refusal) starts a fresh one,
- * but only after the same run's materialize succeeded and its review visit was approved. */
+ * never reached the owner (untrusted registry, an expired member session before approval-start, or
+ * the pre-fix masked refusal) starts a fresh one after same-app reconnect, but only after the same
+ * run's materialize succeeded and its review visit was approved. */
 export function savedAppBuildApprovalResumeInput(state: GraphRunState, graphFile: string,
   now = Date.now(), readSaved: (path: string, encoding: 'utf8') => string =
     (path, encoding) => readFileSync(path, encoding)):
@@ -79,11 +82,15 @@ export function savedAppBuildApprovalResumeInput(state: GraphRunState, graphFile
   const restart = state.nodes.filter(restartableApprovalFailure);
   const failed = presentation.length ? presentation : restart;
   const approvalNodeId = failed[0]?.nodeId;
+  // A signal-aborted run (e.g. SeatTurnCapAbort during publish-approval) stops at the approval node
+  // before walking to the `failed` terminal, so its path ends at `approvalNodeId` rather than `[approvalNodeId, 'failed']`.
+  const cancelledAtApproval = presentation.length === 1 && state.reason === 'cancelled'
+    && state.path.at(-1) === approvalNodeId;
   if (state.graphId !== basename(graphFile, '.yaml') || state.status !== 'failed'
     || !state.graphPath || resolve(state.graphPath) !== resolve(graphFile)
     || !state.graphSnapshot || !approvalNodeId || state.path.filter(node => node === approvalNodeId).length !== 1
     || failed.length !== 1 || typeof failed[0]?.executionId !== 'string' || !failed[0].executionId
-    || state.path.at(-2) !== approvalNodeId
+    || (!cancelledAtApproval && state.path.at(-2) !== approvalNodeId)
     || state.nodes.some(node => !state.path.includes(node.nodeId))
     || state.nodes.some(node => node.nodeId === approvalNodeId && node.ok === true)
     || state.nodes.some(node => node.ok && node.executed && node.nodeId !== approvalNodeId
@@ -152,7 +159,10 @@ export function genericResumeApprovalRefusal(state: GraphRunState, startNodeId?:
     && (node as { requires?: unknown }).requires === APPROVAL_CONTRACT
     && typeof (node as { id?: unknown }).id === 'string' ? [(node as { id: string }).id] : []) : [];
   if (!approvalIds.length) return undefined;
-  const start = startNodeId ?? state.pending?.nodeId ?? state.path.at(-1);
+  const failedNodeId = state.status === 'failed'
+    ? [...state.nodes].reverse().find(node => !node.ok)?.nodeId
+    : undefined;
+  const start = startNodeId ?? state.pending?.nodeId ?? failedNodeId ?? state.path.at(-1);
   if (start === undefined || !approvalIds.includes(start)) return undefined;
   return `APP_BUILD_APPROVAL_UNTRUSTED_RESUME: 신뢰 경로로 재개 필요: eln graph run ${state.graphPath ?? '<graph.yaml>'}`
     + ` --resume ${state.runId}${start && state.status === 'failed' ? ` --from ${start}` : ''}`;

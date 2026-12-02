@@ -2,12 +2,19 @@
 // write the ONE `llm-state` fact, hold/clear its own floor overrides, raise a CEO money card for a phase no YAML budget
 // bounds (and carry the CEO's «yes» out as a CEO `mode:` override with the decision id as crown evidence), journal
 // transitions · conflicts · stale consumers. Never touches a CEO/OP/RES override; never throws into the pulse.
-import { loadLlmAccountPack } from '../kit/resource-facts/llm-accounts.js';
+import { loadLlmAccountPack, type LlmAccountPack } from '../kit/resource-facts/llm-accounts.js';
 import { foldOverrides, judgeConsumers, latestState, llmAccountDecision, readAppliedReports, readLlmPolicyEvents, resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
+import { evaluateWeeklySubscriptionPacing, type WeeklyPacingSummary } from '../kit/resource-facts/llm-mix.js';
 import { clearOverride, setOverride } from '../kit/resource-facts/llm-override.js';
 import type { JournalRow } from '../loop-agent/journal.js';
 import type { UsageAccount } from './fuel.js';
+import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
 import { planFuelPhase, prepaidBalances, type FuelPhasePlan } from './fuel-phase.js';
+import { gp } from './def.js';
+
+/** How many recent llm-state rows the pace trend reads (each row's `at` = its observation time) — policy key
+ *  `fuel_pace_history_rows` (15 min window ÷ 5 min poll ≈ 3–4 rows, ×4 margin for a slower cadence). */
+const paceHistoryRows = (): number => Math.max(1, gp('fuel_pace_history_rows'));
 
 export interface PhaseCard {
   readonly title: string; readonly category: 'money';
@@ -39,7 +46,22 @@ export interface FuelPhasePorts {
   /** Ledger path override (tests/sims); absent = the live ledger. */
   readonly ledgerPath?: string;
 }
-export interface FuelPhaseResult { readonly kpi: { readonly value: string; readonly ok: boolean | null }; readonly actions: readonly string[]; readonly plan: FuelPhasePlan | null }
+export interface FuelPhaseResult {
+  readonly kpi: { readonly value: string; readonly ok: boolean | null };
+  readonly actions: readonly string[];
+  readonly plan: FuelPhasePlan | null;
+  readonly weeklyPacing?: WeeklyPacingSummary;
+}
+
+function capsFromAccountPack(pack: LlmAccountPack): Record<string, number | null> {
+  const caps: Record<string, number | null> = {};
+  for (const [provider, pp] of Object.entries(pack.providers)) {
+    for (const [account, ap] of Object.entries(pp.accounts)) {
+      caps[`${provider}:${account}`] = ap.capPercent;
+    }
+  }
+  return caps;
+}
 
 const row = (p: FuelPhasePorts, status: JournalRow['status'], action: string, target: string, what: string, why: string, before: string | null = null, after: string | null = null, evidence: readonly string[] = [], undo: string | null = null): JournalRow =>
   ({ v: 1, at: p.now.toISOString(), agent: 'guardian', status, action, target, what, why, before, after, evidence, undo, source: 'tick', by: 'GUARDIAN' });
@@ -120,8 +142,10 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   // The 연료관 is the credit-balance poller: every pass's balances also feed the credit-pace day ledger
   // (budget/codex-credit-pace · todaySpent), so the rotation's credit-pace line measures what is really spent.
   recordObservedCredits(credits, now, p.paceStateDir);
-  // ② evaluate levels and the phase (pure).
-  const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved, now, day: p.day });
+  // ② evaluate levels and the phase (pure). The pace trend reads the day's llm-state history (each row's `at` = its
+  // observation time) — the latest rows carry it, so a 5-minute poll cadence accumulates the full window's samples.
+  const priorStates = events.filter((e): e is LlmStateEvent => e.event === 'llm-state').slice(-paceHistoryRows());
+  const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved, now, day: p.day, ...(priorStates.length ? { history: priorStates } : {}) });
   const r = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
   const ledger = p.ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath());
   if (plan.changed) { r.recordLlmPolicyEvent(plan.state, ledger); resetLlmDecisionCache(); acts.push('state'); }
@@ -167,13 +191,20 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
     p.mark(key, now.toISOString());
     rows.push(row(p, 'failed', 'stale-consumer', v.consumer, `decides with an old policy revision`, v.why, v.report.revision, loaded.revision));
   }
+  const weeklyPacing = evaluateWeeklySubscriptionPacing(usage, capsFromAccountPack(loaded.pack), now, null);
+  for (const ex of weeklyPacing.exceptions) {
+    const key = `llm-weekly-pacing:${ex.kind}:${ex.target}:${p.day}`;
+    if (p.sent[key]) continue;
+    p.mark(key, now.toISOString());
+    rows.push(row(p, ex.kind === 'mix-invalid' ? 'failed' : 'acted', 'weekly-pacing', ex.target, `${ex.kind}: ${ex.detail}`, 'weekly subscription pacing mix & exception check'));
+  }
   if (rows.length) { try { p.journal(rows); } catch { /* the journal must not break the pulse */ } }
   if (plan.noFact.length) { try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.fuel', 'no-usage-fact', { accounts: plan.noFact }, { level: 'warn' }); } catch { /* */ } }
   const l3 = Object.entries(plan.state.levels).filter(([, v]) => v.level !== 'L0').map(([k, v]) => `${k} ${v.level}`);
   return {
     kpi: { value: `phase ${d.phase.value}${plan.state.pendingPhase ? ` (⏳ ${plan.state.pendingPhase})` : ''} · ${l3.join(' · ') || 'all L0'} · overrides ${d.overrides.active.length}${plan.noFact.length ? ` · no fact ${plan.noFact.join(',')} (holds last known)` : ''}${stale.length ? ` · stale consumers ${stale.map(s => s.consumer).join(',')}` : ''}`,
       ok: stale.length === 0 && !plan.state.pendingPhase },
-    actions: acts, plan,
+    actions: acts, plan, weeklyPacing,
   };
 }
 
@@ -186,7 +217,9 @@ export function fuelPhaseDue(p: Pick<FuelPhasePorts, 'now' | 'day' | 'usage' | '
     const prev = latestState(events);
     const active = foldOverrides(events, prev, p.now).active;
     const ceoApproved = active.filter(o => o.by === 'CEO' && o.action.startsWith('mode:')).map(o => o.action.slice('mode:'.length));
-    const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage: p.usage(), credits: p.credits(), maintenance: p.maintenance(), ceoApproved, now: p.now, day: p.day });
+    const priorStates = events.filter((e): e is LlmStateEvent => e.event === 'llm-state').slice(-paceHistoryRows());
+    const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage: p.usage(), credits: p.credits(), maintenance: p.maintenance(), ceoApproved, now: p.now, day: p.day,
+      ...(priorStates.length ? { history: priorStates } : {}) });
     const mine = active.filter(o => o.by === 'GUARDIAN' && o.action === 'credits_deny');
     const overrideDue = plan.floorBreached.some(b => !mine.some(o => o.scope === b.resource)) || mine.some(o => !plan.floorBreached.some(b => b.resource === o.scope));
     // An open card makes the 연료관 due only once it is ANSWERED (the probe reads the answer; an unanswered card costs
@@ -195,5 +228,11 @@ export function fuelPhaseDue(p: Pick<FuelPhasePorts, 'now' | 'day' | 'usage' | '
       // a pending phase whose card is not raised yet (a raise failed) is due until it is
       || (!!plan.state.pendingPhase && !p.sent[`llm-phase-card:${plan.state.pendingPhase}:${p.day}`]);
     return plan.changed || overrideDue || cardDue;
-  } catch { return false; }
+  } catch (e) {
+    // GUARDIAN-STATE-STALE-CREDITS: a probe that throws is DUE, not «nothing to do» — the pass runs (throttled by
+    // event_respawn_min), fails where the KPI and the stall watch see it, and the error is a log row (12-02: a swallowed
+    // throw here froze the llm-state for 5 h with the fuel KPI green).
+    try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.fuel', 'phase-probe-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); } catch { /* */ }
+    return true;
+  }
 }

@@ -6,7 +6,7 @@ import { toolSurface } from '../boot/daemon-tools/index.js';
 const prompt = '강의 노트·스크랩 앱 만들어 배포해 줘';
 const args = { appId: 'lecture-scrap', requestText: prompt };
 
-// Execute on node-b: network-zero world creation requires macOS sandbox-exec.
+// Execute on msb1: network-zero world creation requires macOS sandbox-exec.
 test.skipIf(process.platform !== 'darwin')('classic/next TUI and PWA chat execute the same registered app simulation before publishing', async () => {
   const adapter = createDashboardPluginRouteAdapter({
     pluginRoot: resolve(import.meta.dir, '../../plugins'),

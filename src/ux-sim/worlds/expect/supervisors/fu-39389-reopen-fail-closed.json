@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-FU-39389-REOPEN-FAIL-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "FU-39389-REOPEN-FAIL-CLOSED: verifies fail-closed ls check before r -> Enter retry, workspace contention refusal, duplicate avoidance when already created, and recovery across 5 seeds."
+    }
+  }
+}

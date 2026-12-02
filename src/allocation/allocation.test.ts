@@ -88,10 +88,10 @@ describe('ledger rows — reserve → grant → release on the lease ledger', ()
     expect(rows(5).find(x => x.id === t.id)!.usage).toEqual({ inputTokens: 200, outputTokens: 100, usd: 0.75, billing: 'paid', basis: 'llm-proxy-call' });
   });
   test('host meter: wall clock × slots on release when no numbers', () => {
-    const t = meterHost({ host: 'node-b', cpuSlots: 2, consumer: 'pregate', purpose: 'gate', ref: 'self-gate' }, deps(0));
+    const t = meterHost({ host: 'msb1', cpuSlots: 2, consumer: 'pregate', purpose: 'gate', ref: 'self-gate' }, deps(0));
     expect(t.reason.startsWith('metered · allocator would: granted')).toBe(true);
     release(t.id, null, deps(30));
-    expect(rows(30).find(x => x.id === t.id)!.usage).toEqual({ cpuMin: 60, host: 'node-b', basis: 'wall-clock' });
+    expect(rows(30).find(x => x.id === t.id)!.usage).toEqual({ cpuMin: 60, host: 'msb1', basis: 'wall-clock' });
   });
   test('idempotent id returns the existing allocation without new rows', () => {
     grant({ id: 'seat-turn-TC-2026112711', consumer: 'seat-turn', resource: { type: 'llm', provider: 'codex' } }, deps(0));
@@ -249,7 +249,7 @@ describe('review fixes — no double attribution · closed ids · partial policy
   });
   test('advisor: an unmeasured reachable local host blocks the VM proposal', () => {
     const p = adviseBudget({ budget: budgetView([], DEFAULT_ALLOC_POLICY, SNAP, T0), rows: [], policy: DEFAULT_ALLOC_POLICY, now: T0, queues: { landQueue: 5, readyCells: 5, judgeQueue: 0, handsIdle: 0 },
-      hosts: [{ host: 'node-b', reachable: true, load1: 40, ncpu: 32 }, { host: 'nuc1', reachable: true, load1: null, ncpu: null }] });
+      hosts: [{ host: 'msb1', reachable: true, load1: 40, ncpu: 32 }, { host: 'nuc1', reachable: true, load1: null, ncpu: null }] });
     expect(p.filter(x => x.kind === 'vm')).toEqual([]);
   });
 });

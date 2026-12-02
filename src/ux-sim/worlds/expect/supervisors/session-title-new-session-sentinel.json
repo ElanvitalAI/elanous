@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SESSION-TITLE-NEW-SESSION-SENTINEL": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Sessions with turns automatically derive titles on append, history rewrite, and legacy picker reads instead of staying stuck on (new session)"
+    }
+  }
+}

@@ -294,13 +294,13 @@ test('refusal emits pr.tool observation with reason code', () => {
 test('same-seat unmeasured reads allow three in one hour, then block; another seat has its own count', () => {
   const stateRoot = mkdtempSync(join(tmpdir(), 'pr-tool-unmeasured-'));
   try {
-    const call = (seat: 'UX' | 'TC', now: number, host = 'node-b') => recordGuardUnmeasured({ seat, reason: 'network', stateRoot, host, now });
+    const call = (seat: 'UX' | 'TC', now: number, host = 'msb1') => recordGuardUnmeasured({ seat, reason: 'network', stateRoot, host, now });
     expect(call('UX', 1_000_000)).toMatchObject({ count: 1, blocked: false });
     expect(call('UX', 1_000_001)).toMatchObject({ count: 2, blocked: false });
     expect(call('UX', 1_000_002)).toMatchObject({ count: 3, blocked: false });
     expect(call('UX', 1_000_003)).toMatchObject({ count: 4, blocked: true });
     expect(call('TC', 1_000_004)).toMatchObject({ count: 1, blocked: false });
-    expect(call('UX', 1_000_005, 'node-c')).toMatchObject({ count: 1, blocked: false });
+    expect(call('UX', 1_000_005, 'minih')).toMatchObject({ count: 1, blocked: false });
     expect(call('UX', 1_000_000 + 3_600_001)).toMatchObject({ count: 3, blocked: false });
     const lines = readFileSync(join(stateRoot, 'pr-tool', 'guard-unmeasured.jsonl'), 'utf8').trim().split('\n');
     expect(lines.length).toBe(5);

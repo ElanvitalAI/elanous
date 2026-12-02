@@ -43,8 +43,8 @@ LOG = ROOT / 'train-manager.log'
 CLOSED_QUEUE_EVENTS = MANAGER_DIR / 'closed-queue-removals.jsonl'
 AMG = TOOLS / 'train-conflict-resolve.sh'
 AMG_LOCK = ROOT / 'train-conflict-resolve.lock'
-ACTIVE_HOSTS = ('aws1', 'aws2', 'aws3', 'host-e-wsl', 'gcp1', 'gcp2', 'minim5', 'node-c', 'mshq', 'node-b')  # elangram-wsl draining after SSH timeout; exclude new assignments.
-SHARDS = {'aws1': 16, 'aws2': 16, 'aws3': 16, 'gcp1': 16, 'minim5': 12, 'node-c': 8, 'gcp2': 8, 'node-b': 16, 'host-e-wsl': 8, 'mshq': 16, 'elangram-wsl': 12}
+ACTIVE_HOSTS = ('aws1', 'aws2', 'aws3', 'elanainuc-wsl', 'gcp1', 'gcp2', 'minim5', 'minih', 'mshq', 'msb1')  # elangram-wsl draining after SSH timeout; exclude new assignments.
+SHARDS = {'aws1': 16, 'aws2': 16, 'aws3': 16, 'gcp1': 16, 'minim5': 12, 'minih': 8, 'gcp2': 8, 'msb1': 16, 'elanainuc-wsl': 8, 'mshq': 16, 'elangram-wsl': 12}
 # Capacity comes only from host-caps.tsv; run IDs use train-batch-live.py's stable host/slot encoding.
 # OP: 0.3.8 cut 04:30 KST; every host drains at T-1h.
 STOP_AT = {host: None for host in ACTIVE_HOSTS}  # TRAIN-STOP-GATE-HOST-ONLY: 동적 gate host만 중지
@@ -73,8 +73,8 @@ MUST_0246_ORDER = ('34374', '34246', '34472', '34460', '34461', '34473', '34465'
                    '34466', '34433', '34422', '34411', '34450', '34462', '34468')
 OP_EXPRESS_GROUPS = (('34454', '34449'),)
 OP_EXPRESS_FIRST = ('34505', '34551')
-HELD_NEW_ASSIGNMENT_SLOTS = {('aws1', 4), ('aws2', 4), ('gcp1', 4), ('host-e-wsl', 4)}  # 03:00 load rebalance: retain in-flight; lower gcp1/aws2 after completion; node-b slots reopened through 05:15.
-OP_EXPRESS_HOST_PREFER = {'34505': ('node-b',), '34646': ('minim5', 'node-c')}
+HELD_NEW_ASSIGNMENT_SLOTS = {('aws1', 4), ('aws2', 4), ('gcp1', 4), ('elanainuc-wsl', 4)}  # 03:00 load rebalance: retain in-flight; lower gcp1/aws2 after completion; msb1 slots reopened through 05:15.
+OP_EXPRESS_HOST_PREFER = {'34505': ('msb1',), '34646': ('minim5', 'minih')}
 TYPECHECK_HOLDS = MANAGER_DIR / 'typecheck-author-holds.json'
 TYPECHECK_HOLD_THRESHOLD = 2
 MANUAL_TYPECHECK_REPAIR_WAITS = {
@@ -470,7 +470,7 @@ def passed_gate_receipt(row, base, event):
 def docs_only_files(row):
     """Allow release Markdown and the static website page index JSON only."""
     try:
-        result = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+        result = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
                                  '--json', 'headRefOid,files'], capture_output=True, text=True, timeout=30)
         if result.returncode:
             return None, f'GitHub file list unavailable rc={result.returncode}'
@@ -575,7 +575,7 @@ def light_land_docs_only(rows, base):
             output = (result.stdout or '') + (result.stderr or '')
             match = re.search(r'REPORT_PENDING batch=\d+ pr=\d+ head=([0-9a-f]{12})', output)
             if result.returncode == 0 and match:
-                status = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+                status = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
                                          '--json', 'mergeCommit'], capture_output=True, text=True, timeout=30)
                 merged_sha = json.loads(status.stdout).get('mergeCommit', {}).get('oid', '') if status.returncode == 0 else ''
                 append_memory(row, base, 'docs-only-light-land', 'passed', runId=run_id,
@@ -605,7 +605,7 @@ def light_land_gate_tier_t0(rows, base):
             log(f'T0 direct lane fallback #{row.pr}: remote-test receipt is for another base')
             continue
         try:
-            live = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+            live = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
                                    '--json', 'headRefOid,baseRefName,files'], capture_output=True, text=True, timeout=30)
             data = json.loads(live.stdout) if live.returncode == 0 else {}
             live_head = str(data.get('headRefOid', '')).lower()
@@ -714,7 +714,7 @@ def discover_gate_regression_express(rows, order):
         prs = []
         for page in range(1, 11):
             result = subprocess.run(
-                ['gh', 'api', f'repos/ElanvitalAI/elanous/pulls?state=open&per_page=100&page={page}'],
+                ['gh', 'api', f'repos/joosung80/elanous-agent/pulls?state=open&per_page=100&page={page}'],
                 capture_output=True, text=True, timeout=20)
             if result.returncode:
                 log(f'gate-regression REST open-state unavailable page={page} rc={result.returncode}')
@@ -789,7 +789,7 @@ def hotspot_pr_details(row):
         return HOTSPOT_DETAIL_CACHE.get(key)
     try:
         result = subprocess.run(
-            ['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+            ['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
              '--json', 'headRefOid,baseRefName,files,changedFiles,labels,isDraft'],
             capture_output=True, text=True, timeout=30)
         if result.returncode:
@@ -1173,7 +1173,7 @@ def prune_closed_queue_rows(rows, protected_prs=()):
         if pr in OPEN_PR_CACHE or pr in protected:
             continue
         try:
-            result = subprocess.run(['gh', 'pr', 'view', pr, '-R', 'ElanvitalAI/elanous',
+            result = subprocess.run(['gh', 'pr', 'view', pr, '-R', 'joosung80/elanous-agent',
                                      '--json', 'state,headRefOid,mergedAt'],
                                     capture_output=True, text=True, timeout=20)
             if result.returncode:
@@ -1393,7 +1393,7 @@ def worker_slots():
         slots = tuple(range(1, capacity + 1))
         memory_gib = int(hosts[host][8]) if len(hosts[host]) > 8 and hosts[host][8].isdigit() else None
         if memory_gib is not None:
-            slots = slots[:max(memory_gib // 16, 3) if host == 'host-e-wsl' else memory_gib // 16]
+            slots = slots[:max(memory_gib // 16, 3) if host == 'elanainuc-wsl' else memory_gib // 16]
         for slot in slots:
             if (host, slot) in HELD_NEW_ASSIGNMENT_SLOTS:
                 continue
@@ -1822,7 +1822,7 @@ def auto_park_repeated_refusals(rows, active_prs):
     return parked
 
 UNMEASURED_INFRA_MARK = 'aggregate gate setup/unmeasured'
-# 출처: OP #113991 — 11-20 PR 38980 이 gcp1·node-c 두 호스트에서 GATE_RC=124 로 끝난 뒤 세 번째가 같은 꼴로 재배정됨.
+# 출처: OP #113991 — 11-20 PR 38980 이 gcp1·minih 두 호스트에서 GATE_RC=124 로 끝난 뒤 세 번째가 같은 꼴로 재배정됨.
 # Two gate runs on two different hosts that end without a verdict for the same PR/head are enough evidence; a third
 # hourly re-assignment on the next main base (new solo key) only burns another host slot for an hour.
 UNMEASURED_INFRA_HOLD_AFTER = 2

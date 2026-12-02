@@ -65,3 +65,11 @@ ownerless:
 # wait before a raise / tick / readback call gives up — the caller's next tick retries the same detection.
 lock:
   wait_ms: 3000
+
+# INCIDENT-MAIL-KIND-EVENT (0.4.3 P0): incident notifications default to informational `event` (auto-consumed on delivery);
+# only incidents explicitly requiring owner action go as `request` (with deadline clock enforcement).
+# Re-notifications / escalations for the same incident share one thread via `thread_ref_prefix + key`.
+mail:
+  default_kind: event
+  action_required_kind: request
+  thread_ref_prefix: 'incident:'

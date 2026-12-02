@@ -21,7 +21,35 @@ export function statuslineWidthBand(columns: number, breakpoints: StatuslineBand
 }
 
 export type StatuslineSourceName =
-  | 'session' | 'provider' | 'machines' | 'seats' | 'loops' | 'git' | 'alerts' | 'build';
+  | 'session' | 'provider' | 'machines' | 'seats' | 'loops' | 'git' | 'alerts' | 'build' | 'computed';
+
+export interface StatuslineComputeGradeCase {
+  /** Same condition grammar as graph-runner overlay conditions. */
+  readonly when: string;
+  readonly value: string | number | boolean;
+}
+
+/** Derived values declared in statusline.yaml (`compute:`). Evaluated before segments/rules. */
+export type StatuslineComputeDef =
+  | {
+      readonly id: string;
+      readonly op: 'sum';
+      /** Dotted source.field paths (e.g. `session.queued`, `computed.total`). */
+      readonly fields: readonly string[];
+    }
+  | {
+      readonly id: string;
+      readonly op: 'ratio';
+      readonly numerator: string;
+      readonly denominator: string;
+    }
+  | {
+      readonly id: string;
+      readonly op: 'grade';
+      /** Ordered threshold cases using the same condition evaluator (`evaluateOverlayCondition`). */
+      readonly cases: readonly StatuslineComputeGradeCase[];
+      readonly default?: string | number | boolean;
+    };
 
 export interface StatuslineSegmentDef {
   readonly id: string;
@@ -33,6 +61,8 @@ export interface StatuslineSegmentDef {
   readonly format?: 'text' | 'count' | 'ratio' | 'dot';
   /** Graph-runner overlay condition. False / unreadable → segment hidden. */
   readonly when?: string;
+  /** Higher integer stays visible longer; lowest priority folds first continuously on width overflow. */
+  readonly priority?: number;
 }
 
 export interface StatuslineRuleDef {
@@ -62,6 +92,7 @@ export interface StatuslineLayoutDef {
 }
 
 export interface StatuslineDefinition {
+  readonly compute?: readonly StatuslineComputeDef[];
   readonly segments: readonly StatuslineSegmentDef[];
   readonly rules: readonly StatuslineRuleDef[];
   readonly layouts: readonly StatuslineLayoutDef[];

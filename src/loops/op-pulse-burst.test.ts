@@ -60,12 +60,12 @@ const ups = (d: ReturnType<typeof planScale>) => d.filter(x => !x.blocked && x.t
 
 describe('planner rules', () => {
   test('(a) all-in with local headroom → local tabs to headroom, no VM', () => {
-    const d = planScale(base({ allIn: true, pressures: P({ hands: 3 }), hosts: [{ host: 'mshq', kind: 'local', used: 1, cap: 4 }, { host: 'node-b', kind: 'lan', used: 0, cap: 5 }] }));
+    const d = planScale(base({ allIn: true, pressures: P({ hands: 3 }), hosts: [{ host: 'mshq', kind: 'local', used: 1, cap: 4 }, { host: 'msb1', kind: 'lan', used: 0, cap: 5 }] }));
     expect(ups(d)).toEqual(['hands:0->3', 'ta:0->6', 'remote:0->5']);
     expect(d.find(x => x.lane === 'vm')).toBe(undefined);
   });
   test('(a2) local and LAN full → VM needs the cloud budget, else a CEO card', () => {
-    const full = [{ host: 'mshq', kind: 'local' as const, used: 4, cap: 4 }, { host: 'node-b', kind: 'lan' as const, used: 5, cap: 5 }];
+    const full = [{ host: 'mshq', kind: 'local' as const, used: 4, cap: 4 }, { host: 'msb1', kind: 'lan' as const, used: 5, cap: 5 }];
     const levels = { ta: 6 };
     const card = planScale(base({ pressures: P({ hands: 3 }), hosts: full, levels }));
     expect(card.find(x => x.lane === 'vm')?.blocked).toBe('ceo-card');

@@ -17,7 +17,8 @@ import { localParkHeads, readLocalOpenPrs } from './autopark-live.js';
 import { liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, resolveGhTarget } from '../../steward/space/sources.js';
 import type { BoardCell } from '../../steward/space/work-next.js';
 import { liveBlockView } from './block-view.js';
-import { workNextAcrossBoards, type BoardWorkNextResult, type WorkNextBoards } from './board-walk.js';
+import { boardOfCell, cellLookupBoards, workNextAcrossBoards, type BoardWorkNextResult, type WorkNextBoards } from './board-walk.js';
+import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
 import { livePullPolicy, pullBoards, readRoster } from './index.js';
 import { readAllOpenPrs } from './open-pr-pages.js';
 
@@ -181,6 +182,20 @@ export function liveSeatHasWork(now: number = Date.now()): (seat: string) => boo
       return liveWorkNext(seat, { ctx, peek: true }).code !== 3;
     } catch { return true; }
   };
+}
+
+/**
+ * WORK-NEXT-ALL-ACTIVE-VERSIONS ① — the board of ONE named cell for `eln work release` · `eln work who` (`eln work block` uses liveBoardCarrying below):
+ * an explicit `version` wins; else the working board when the cell is on it, else the first scheduled board that carries
+ * it (later boards first — where `work next` falls through to). Not found = the working board (its «no cell» answer stands).
+ */
+export function liveCellBoard(cellId: string, opts: { version?: string; working?: string } = {}): { version: string; found: boolean; reason: 'explicit' | 'board' | 'lookup' | 'not-found' } {
+  if (opts.version?.trim()) return { version: opts.version.trim(), found: true, reason: 'explicit' };
+  const working = opts.working ?? liveWorkingVersion().version;
+  const boards = cellLookupBoards(working, liveScheduledVersions(), compareBoardVersions, isBoardVersion);
+  const hit = boardOfCell(cellId, boards, (v) => listChecklist(v).items as readonly BoardCell[]);
+  if (!hit) return { version: working, found: false, reason: 'not-found' };
+  return { version: hit, found: true, reason: hit === working ? 'board' : 'lookup' };
 }
 
 /**

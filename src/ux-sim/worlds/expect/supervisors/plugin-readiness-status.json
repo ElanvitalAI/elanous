@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-PLUGIN-READINESS-STATUS": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "PLUGIN-READINESS-STATUS: verifies secret-free plugin readiness table (ready/degraded/blocked), keyless degradation, credit edition fallback, and Nexus route across 5 seeds."
+    }
+  }
+}

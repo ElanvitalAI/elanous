@@ -92,12 +92,12 @@ describe('live conditions — one wake when met or expired', () => {
     const w = world();
     const waker = w.arm('OP', 'pregate-receipt:40600', 120 * MIN);
     expect((await sweepConditions({}, w.deps)).counts).toEqual({ pending: 1 });
-    mkdirSync(join(w.greenDir, '40600-0123456789ab-node-b'));
+    mkdirSync(join(w.greenDir, '40600-0123456789ab-msb1'));
     const r = await sweepConditions({}, w.deps);
     expect(r.counts).toEqual({ fired: 1 });
     expect(r.wakes).toBe(1);
     expect(w.notices).toHaveLength(1);
-    expect(w.notices[0]!.body.startsWith('✅ watch satisfied · pregate-receipt:40600 · receipt 40600-0123456789ab-node-b')).toBe(true);
+    expect(w.notices[0]!.body.startsWith('✅ watch satisfied · pregate-receipt:40600 · receipt 40600-0123456789ab-msb1')).toBe(true);
     expect(w.ledger.get('OP', waker.commitmentId)!.status).toBe('done');
     // the next sweep sees nothing armed — never a second wake
     expect((await sweepConditions({}, w.deps)).armed).toBe(0);

@@ -21,3 +21,17 @@ fast:
   loss_rate_abort: 0.6                          # Source: 2 × stage-slots.yaml land conflict_rate_down 0.3 — a surge, not noise
   default_window_min: 120                       # Source: one rail period (2 h · 대표 11-27 레일 2시간 정규)
   max_window_min: 480                           # Source: one work shift — a forgotten window still ends the same day
+
+# OP-TURN-KPI-FIRST (대표 12-02 21:4x «KPI 설정·메시지 교환 구조 · 그 구조를 뒷받침하는 턴 구조·라우팅·프롬프트 장치») — KPI 하락 사건.
+# Read by src/kit/kpi-drop (live.ts · after every live throughput run). The KPI-tree root (lands_per_hour · greens_per_hour above) is
+# «down» on a row when its value < target × below_ratio; the SAME KPI down on `consecutive` measured rows in a row opens ONE incident
+# (kit/incident · key kpi-drop · owner = liaison-map events.kpi-drop · same key merges) · not down any more → resolved by itself.
+# The incident mail carries ledger priority mail_priority → OP's first-class `incident` lane (first-class-decision-lane.yaml) and the
+# steward's wake-now p0 (the COS door passes it to OP) — so it leads every hand question in OP's queue.
+drop:
+  below_ratio: 0.5        # 대표 12-02 «목표 50% 밑»
+  consecutive: 2          # 대표 12-02 «2회 연속» (throughput rows — one per live pulse run)
+  severity: P0            # incident policy clock_min P0 (15 min per ladder step)
+  mail_priority: 1        # ledger p0 (first-class-decision-lane.yaml priority_min 1)
+  cause_top: 3            # land refusal classes named in the incident (거절 분포 상위)
+  cause_window_min: 120   # Source: throughput controller churn window (2 h)

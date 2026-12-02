@@ -15,7 +15,18 @@ import { encodeSgrMouse, mouseModeOffReason, type PtyMouseInput } from './pty-mo
 import { startPtyRecording, stopPtyRecording } from './pty-recording.js';
 import { withExternalKeyCommand } from '../input/external-input-queue.js';
 import { authorizeSeatControl, type SeatControlMode } from '../seat/seat-control.js';
-import { requestSeatStop } from '../tui/seat-stop-port.js';
+import {
+  checkSeatStopRateLimit,
+  confirmSeatForceStop,
+  inferSeatFromCwd,
+  isForceSenderAllowed,
+  isSpoofSuspected,
+  loadSeatStopGuardPolicy,
+  recordSeatStopAuditAndNotify,
+  recordSeatStopRateHit,
+  requestSeatStop,
+  resetSeatStopGuardForTesting,
+} from '../tui/seat-stop-port.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 
 const OWNER_PTY_CONTROL_ACTIONS = ['takeover', 'release', 'input-text', 'input-key', 'input-mouse', 'resize', 'snapshot', 'rename', 'terminate', 'stop-turn', 'capabilities', 'record-start', 'record-stop', 'seat-stop'] as const;
@@ -48,6 +59,8 @@ export type PtyControlPayload =
   | { readonly cols: number; readonly rows: number; readonly title?: string }
   | { readonly force: true; readonly actorIdentity: string; readonly reason: string }
   | { readonly mode: SeatControlMode; readonly sender: string;
+      readonly requesterPid?: number;
+      readonly requesterCwd?: string;
       readonly expected?: { readonly id: string; readonly ownerPid: number; readonly sessionId: string; readonly workdir: string } };
 
 export interface PtyControlRequestOptions {
@@ -475,7 +488,15 @@ export async function requestRemotePtyControl(id: string, action: PtyControlActi
     // ⭐ 요청자의 run anchor 를 요청에 실어 보낸다 — 인가는 **owner 가** 자기 PTY 의 run 과 대조해 내린다
     //    (요청자 자기 신고를 그대로 믿지 않는다는 뜻이 아니라, 판정 지점이 자원 소유자라는 뜻).
   const requesterRunId = actor === 'agent' ? (options.requesterRunId?.trim() || getHarnessRunId(process.env)) : getHarnessRunId(process.env);
-  d.run(`INSERT INTO pty_control_requests (request_id, pty_id, action, payload_json, actor, requester_run_id, owner_pid, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [requestId, targetId, action, payload ? JSON.stringify(payload) : null, actor, requesterRunId, ownerPid, 'pending', now, now]);
+  // CTL-SENDER-SPOOF-SAME-UID: attach requester pid/cwd provenance on seat-stop rows without mutating caller payload.
+  const persistedPayload = action === 'seat-stop' && payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? {
+        ...payload,
+        requesterPid: 'requesterPid' in payload && typeof payload.requesterPid === 'number' ? payload.requesterPid : process.pid,
+        requesterCwd: 'requesterCwd' in payload && typeof payload.requesterCwd === 'string' ? payload.requesterCwd : process.cwd(),
+      }
+    : payload;
+  d.run(`INSERT INTO pty_control_requests (request_id, pty_id, action, payload_json, actor, requester_run_id, owner_pid, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [requestId, targetId, action, persistedPayload ? JSON.stringify(persistedPayload) : null, actor, requesterRunId, ownerPid, 'pending', now, now]);
     // ⭐ 깊은 유휴 감속 중인 owner 를 즉시 깨운다 — 행을 넣은 «뒤» 표식을 남기므로 그 재읽기가 이 행을 본다.
     //    표식은 그 행의 `ownerPid` «별» 파일이다 — 같은 원장을 공유하는 다른 owner 가 가져가지 못한다.
     signalPtyControlWake(queuePath ?? ptyManifestDbPath(), ownerPid);
@@ -624,6 +645,11 @@ async function processPtyControlRequestsOnce(getHandle: (id: string) => PtyContr
         const mode = payload && typeof payload === 'object' && 'mode' in payload ? payload.mode : undefined;
         const sender = payload && typeof payload === 'object' && 'sender' in payload ? payload.sender : undefined;
         const expected = payload && typeof payload === 'object' && 'expected' in payload ? payload.expected : undefined;
+        const requesterPid = payload && typeof payload === 'object' && 'requesterPid' in payload && typeof payload.requesterPid === 'number' && Number.isSafeInteger(payload.requesterPid)
+          ? payload.requesterPid : null;
+        const requesterCwd = payload && typeof payload === 'object' && 'requesterCwd' in payload && typeof payload.requesterCwd === 'string' && payload.requesterCwd.trim().length !== 0
+          ? payload.requesterCwd : null;
+        let spoofSuspected = false;
         if ((mode !== 'quit' && mode !== 'migrate' && mode !== 'force') || typeof sender !== 'string') {
           result = { status: 'denied', reason: 'invalid-seat-stop' };
         } else if (row.pty_id !== `tui:${process.pid}` || target?.kind !== 'tui' || !target.seat || !authorizeSeatControl({ sender, target: target.seat, sameHost: true })) {
@@ -633,11 +659,97 @@ async function processPtyControlRequestsOnce(getHandle: (id: string) => PtyContr
           || expected.sessionId !== target.sessionId || expected.workdir !== target.workdir)) {
           result = { status: 'denied', reason: 'target-changed' };
         } else {
-          const outcome = await requestSeatStop({ requestId: row.request_id, mode });
-          result = outcome === 'waiting' || outcome === 'accepted'
-            ? { status: 'success', reason: outcome } : { status: 'denied', reason: outcome };
+          // CTL-SENDER-SPOOF-SAME-UID: audit + notify target & OP, per-seat per-minute cap, and force human-screen confirmation.
+          const policy = loadSeatStopGuardPolicy();
+          const provenance = { requesterPid, requesterCwd };
+          const inferredSeat = inferSeatFromCwd(requesterCwd);
+          spoofSuspected = isSpoofSuspected(sender, provenance, inferredSeat);
+          const nowMs = now();
+          let forceConfirmed: boolean | null = null;
+          let deniedReason: string | null = null;
+
+          if (mode === 'force') {
+            if (!isForceSenderAllowed(sender, policy)) {
+              deniedReason = 'seat-force-not-authorized';
+            } else if (policy.requireForceHumanConfirmation) {
+              const confirmOutcome = await confirmSeatForceStop({
+                requestId: row.request_id,
+                targetSeat: target.seat,
+                claimedSender: sender,
+                requesterPid,
+                requesterCwd,
+                inferredSeat,
+                spoofSuspected,
+              });
+              if (confirmOutcome === 'confirmed') {
+                forceConfirmed = true;
+              } else {
+                forceConfirmed = false;
+                deniedReason = confirmOutcome === 'no-confirm-handler'
+                  ? 'seat-force-confirmation-required'
+                  : 'seat-force-confirmation-declined';
+              }
+            }
+          }
+
+          if (deniedReason === null) {
+            const rate = checkSeatStopRateLimit(target.seat, nowMs, policy);
+            if (!rate.allowed) {
+              deniedReason = 'seat-stop-rate-limited';
+            }
+          }
+
+          if (deniedReason !== null) {
+            result = { status: 'denied', reason: deniedReason };
+            recordSeatStopAuditAndNotify({
+              requestId: row.request_id,
+              targetSeat: target.seat,
+              mode,
+              claimedSender: sender,
+              requesterPid,
+              requesterCwd,
+              inferredSeat,
+              spoofSuspected,
+              forceConfirmed,
+              outcome: deniedReason,
+              nowMs,
+            }, policy);
+          } else {
+            const outcome = await requestSeatStop({
+              requestId: row.request_id,
+              mode,
+              claimedSender: sender,
+              targetSeat: target.seat,
+              provenance,
+            });
+            const accepted = outcome === 'waiting' || outcome === 'accepted';
+            if (accepted) {
+              recordSeatStopRateHit(target.seat, nowMs, policy);
+              recordSeatStopAuditAndNotify({
+                requestId: row.request_id,
+                targetSeat: target.seat,
+                mode,
+                claimedSender: sender,
+                requesterPid,
+                requesterCwd,
+                inferredSeat,
+                spoofSuspected,
+                forceConfirmed,
+                outcome,
+                nowMs,
+              }, policy);
+            }
+            result = accepted ? { status: 'success', reason: outcome } : { status: 'denied', reason: outcome };
+          }
         }
-        emitTurnLife('turn-life:seat-control-request', { eventId: row.request_id, mode: mode ?? null, outcome: result.reason });
+        emitTurnLife('turn-life:seat-control-request', {
+          eventId: row.request_id,
+          mode: mode ?? null,
+          outcome: result.reason,
+          claimedSender: typeof sender === 'string' ? sender : null,
+          requesterPid,
+          spoofSuspected,
+        });
       }
       else if (row.action === 'stop-turn') {
         const payload = parsePayload(row);
@@ -808,4 +920,5 @@ export function resetPtyControlIpcForTesting(): void {
   // ⛔⭐ 쓰기 출처 맵도 «같이» 비운다 — 별도 export 로만 두면 아무도 안 부르고 테스트 사이에 샌다
   //   (오늘 `index.ts:65 readStdinLine` 이 정확히 그 형태로 죽어 있었다).
   resetExternalWriteProvenanceForTesting();
+  resetSeatStopGuardForTesting();
 }

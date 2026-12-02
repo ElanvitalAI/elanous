@@ -9,14 +9,14 @@ const PLANTED = {
   bearer: 'FAKEbearerVALUE_9876543210',
   query: 'FAKEquerySECRET42',
   cgnat: '100.101.102.103:4016',
-  tailnet: 'user-mbp.tail1a2b3c.ts.net',
-  mdns: 'user-mbp.local',
+  tailnet: 'joosung-mbp.tail1a2b3c.ts.net',
+  mdns: 'joosung-mbp.local',
   lan: '192.168.0.57',
   localhostPort: 'localhost:31415',
   home: '/Users/TESTONLY',
   email: 'someone@example.com',
   plainToken: 'plainDeviceTokenNoPrefix77', // only removable as a literal
-  pageHost: 'node-c-host:4016',
+  pageHost: 'minih-host:4016',
 };
 
 const markup = `
@@ -39,7 +39,7 @@ describe('SC1 share capture masking — nothing planted survives', () => {
     const { markup: masked, hits } = maskShareMarkup(markup, literals);
     const survivors = Object.entries(PLANTED).filter(([, value]) => masked.includes(value)).map(([key]) => key);
     expect(survivors).toEqual([]);
-    for (const fragment of ['tail1a2b3c', 'FAKE', '102.103', 'user']) expect(masked).not.toContain(fragment);
+    for (const fragment of ['tail1a2b3c', 'FAKE', '102.103', 'joosung']) expect(masked).not.toContain(fragment);
     expect(masked).not.toContain('<script');
     expect(masked).toContain('<textarea></textarea>');
     expect(masked).toContain('value=""');

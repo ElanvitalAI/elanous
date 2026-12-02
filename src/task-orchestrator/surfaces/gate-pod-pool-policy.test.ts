@@ -15,8 +15,8 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
     let lookupCalls = 0;
     const lookup = () => { lookupCalls += 1; return { status: 1, stdout: '' }; };
     expect(resolveSshHostIdentity('MacStudioB1', lookup, 'linux', 'MacStudioB1', {
-      en0: [{ address: '100.64.0.4', internal: false }],
-    })).toBe('100.64.0.4');
+      en0: [{ address: '100.122.2.14', internal: false }],
+    })).toBe('100.122.2.14');
     expect(resolveSshHostIdentity('MacStudioB1', lookup, 'linux', 'MacStudioB1', {
       lo0: [{ address: '127.0.0.1', internal: true }, { address: 'fe80::1', internal: false }],
     })).toBeNull();
@@ -26,7 +26,7 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
   test('local machine hostname resolves through assigned addresses when the OS name is not in DNS', () => {
     const interfaces = {
       en0: [
-        { address: '100.64.0.4', internal: false },
+        { address: '100.122.2.14', internal: false },
         { address: '127.0.0.1', internal: true },
         { address: '169.254.1.2', internal: false },
         { address: 'fe80::1', internal: false },
@@ -34,18 +34,18 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
       ],
       lo0: [{ address: '::1', internal: true }],
     };
-    expect(resolveLocalHostIdentity('MacStudioB1', 'MacStudioB1', interfaces)).toBe('100.64.0.4');
-    expect(resolveLocalHostIdentity('node-b.tail.example', 'MacStudioB1', interfaces)).toBeNull();
+    expect(resolveLocalHostIdentity('MacStudioB1', 'MacStudioB1', interfaces)).toBe('100.122.2.14');
+    expect(resolveLocalHostIdentity('msb1.tail.example', 'MacStudioB1', interfaces)).toBeNull();
     expect(excludeGatePoolMembers('k3d-elanous-pool:50',
-      'pool-node-b@node-b.tail.example:4,pool-node-c@node-c.tail.example:3', gateTraffic, 'MacStudioB1',
+      'pool-msb1@msb1.tail.example:4,pool-minih@minih.tail.example:3', gateTraffic, 'MacStudioB1',
       (host) => host === 'MacStudioB1' ? resolveLocalHostIdentity(host, 'MacStudioB1', interfaces)
-        : host === 'node-b.tail.example' ? '100.64.0.4' : '100.109.189.62'))
+        : host === 'msb1.tail.example' ? '100.122.2.14' : '100.109.189.62'))
       .toMatchObject({ active: true, reason: 'task-pod-pool-has-no-host-outside-release-gate-pool' });
   });
 
   test('green traffic leaves task pools available without attempting host identity resolution', () => {
     let resolverCalls = 0;
-    expect(excludeGatePoolMembers('k3d-elanous-pool:50', 'pool-node-b@node-b.tail.example:4',
+    expect(excludeGatePoolMembers('k3d-elanous-pool:50', 'pool-msb1@msb1.tail.example:4',
       { global: 'green', podTarget: 0 }, 'MacStudioB1', () => { resolverCalls += 1; throw new Error('resolver must be bypassed'); }))
       .toEqual({ active: false, pool: 'k3d-elanous-pool:50' });
     expect(resolverCalls).toBe(0);
@@ -90,13 +90,13 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
     const resolver = ((host: string, runner?: unknown) => {
       if (runner !== undefined) return null;
       calls.push(host);
-      return host === 'node-b' || host === 'node-c' ? host : 'gcp1';
+      return host === 'msb1' || host === 'minih' ? host : 'gcp1';
     }) as HostIdentityResolver;
-    expect(excludeGatePoolMembers('pool-gcp@gcp1:12', 'pool-node-b@node-b:4,pool-node-c@node-c:3', gateTraffic, undefined, resolver))
+    expect(excludeGatePoolMembers('pool-gcp@gcp1:12', 'pool-msb1@msb1:4,pool-minih@minih:3', gateTraffic, undefined, resolver))
       .toMatchObject({ active: true, pool: 'pool-gcp@gcp1:12' });
-    expect(excludeGatePoolHosts([{ host: 'gcp1', cwd: '/repo' }], 'pool-node-b@node-b:4,pool-node-c@node-c:3', gateTraffic, undefined, resolver))
+    expect(excludeGatePoolHosts([{ host: 'gcp1', cwd: '/repo' }], 'pool-msb1@msb1:4,pool-minih@minih:3', gateTraffic, undefined, resolver))
       .toMatchObject({ active: true, targets: [{ host: 'gcp1', cwd: '/repo' }] });
-    expect(calls).toEqual(['node-b', 'node-c', 'gcp1', 'node-b', 'node-c', 'gcp1']);
+    expect(calls).toEqual(['msb1', 'minih', 'gcp1', 'msb1', 'minih', 'gcp1']);
   });
 
   test('SSH aliases and IP literals for one configured host are excluded as the same gate host', () => {
@@ -271,17 +271,17 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
 
   test('Linux SSH host identity canonicalizes a short hostname before checking DNS families', () => {
     const calls: string[] = [];
-    const canonical = 'host-e-wsl.tailnet-example.ts.net';
+    const canonical = 'elanainuc-wsl.tail42c899.ts.net';
     const run = (command: string, args: string[]) => {
       calls.push(`${command} ${args.join(' ')}`);
-      if (command === 'ssh') return { status: 0, stdout: 'hostname host-e-wsl\n' };
+      if (command === 'ssh') return { status: 0, stdout: 'hostname elanainuc-wsl\n' };
       if (args[0] === 'ahosts') return { status: 0, stdout: `100.73.167.122 STREAM ${canonical}\n` };
       if (args[0] === 'ahostsv6') return { status: 2, stdout: '' };
       if (command === 'dig') {
         const family = args.at(-2);
         const name = args.at(-1);
-        if (name === 'host-e-wsl') return { status: 0, stdout: family === 'A'
-          ? ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 2\nelanainuc-wsl.tailnet-example.ts.net. 0 IN CNAME host-e-wsl.tailnet-example.ts.net.\nelanainuc-wsl.tailnet-example.ts.net. 0 IN A 100.73.167.122\n'
+        if (name === 'elanainuc-wsl') return { status: 0, stdout: family === 'A'
+          ? ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 2\nelanainuc-wsl.tail42c899.ts.net. 0 IN CNAME elanainuc-wsl.tail42c899.ts.net.\nelanainuc-wsl.tail42c899.ts.net. 0 IN A 100.73.167.122\n'
           : ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 2\n;; flags: qr rd ra; QUERY: 1, ANSWER: 0\n' };
         return { status: 0, stdout: family === 'A'
           ? `;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 3\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1\n${canonical}. 0 IN A 100.73.167.122\n`
@@ -289,21 +289,21 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
       }
       return { status: 1, stdout: '' };
     };
-    expect(resolveSshHostIdentity('host-e-wsl', run, 'linux')).toBe('100.73.167.122');
+    expect(resolveSshHostIdentity('elanainuc-wsl', run, 'linux')).toBe('100.73.167.122');
     expect(calls).toContain(`dig +noall +comments +question +answer +authority +search A ${canonical}`);
     expect(calls).toContain(`dig +noall +comments +question +answer +authority +search AAAA ${canonical}`);
   });
 
   test('Linux SSH host identity rejects conflicting DNS answers for a short alias and its canonical name', () => {
-    const canonical = 'host-e-wsl.tailnet-example.ts.net';
+    const canonical = 'elanainuc-wsl.tail42c899.ts.net';
     const run = (command: string, args: string[]) => {
-      if (command === 'ssh') return { status: 0, stdout: 'hostname host-e-wsl\n' };
+      if (command === 'ssh') return { status: 0, stdout: 'hostname elanainuc-wsl\n' };
       if (args[0] === 'ahosts') return { status: 0, stdout: `100.73.167.122 STREAM ${canonical}\n` };
       if (args[0] === 'ahostsv6') return { status: 2, stdout: '' };
       if (command === 'dig') {
         const family = args.at(-2);
         const name = args.at(-1);
-        if (name === 'host-e-wsl') return { status: 0, stdout: family === 'A'
+        if (name === 'elanainuc-wsl') return { status: 0, stdout: family === 'A'
           ? ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 5\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1\nelanainuc-wsl. 60 IN A 100.73.167.123\n'
           : ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 6\n;; flags: qr rd ra; QUERY: 1, ANSWER: 0\n' };
         return { status: 0, stdout: family === 'A'
@@ -312,7 +312,7 @@ describe('release gate pool exclusivity for harness Pod dispatch', () => {
       }
       return { status: 1, stdout: '' };
     };
-    expect(resolveSshHostIdentity('host-e-wsl', run, 'linux')).toBeNull();
+    expect(resolveSshHostIdentity('elanainuc-wsl', run, 'linux')).toBeNull();
   });
 
   test('Linux SSH host identity does not replace a fully qualified SSH hostname with a different getent name', () => {

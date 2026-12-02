@@ -20,7 +20,7 @@
 //     --spec opus=anthropic:claude-opus-4-8 \
 //     --spec grok=grok:grok-4.3 \
 //     --spec gemma=local:mlx-community/gemma-4-26b-a4b-it@http://localhost:1234 \
-//     --spec ornith=local:ornith-1.0-9b@http://node-b:1234 \
+//     --spec ornith=local:ornith-1.0-9b@http://msb1:1234 \
 //     [--judge anthropic:claude-opus-4-8] [--timeout 900] [--boot 10]
 //
 // spec 문법:  <label>=<provider>:<model>[@<baseUrl>]   (baseUrl 은 local 전용).

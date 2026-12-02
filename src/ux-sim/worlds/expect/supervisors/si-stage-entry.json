@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SI-STAGE-ENTRY": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "SI-STAGE-ENTRY (W4 4a): --substrate pod without credentials exits needs-human; authenticated pod and local entries pass"
+    }
+  }
+}

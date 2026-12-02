@@ -23,19 +23,26 @@
  * Idempotent resume: a `landing` row without `landed` is resolved from the PR state on the next tick; a `landed` row
  * without `noticed` re-posts the notice. A PR is never landed twice (ledger + MERGED state both checked).
  *
+ * TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02): with a desk (live deps) the land command is a GATE-DESK job (kind
+ * land-run · src/land-graph/land-desk.ts) — the tick collects finished lands first, settles them (landed · refused · retry once),
+ * counts open jobs as held slots ⊕ files, then only submits. The lock no longer spans a 20–40 min land (12-02 실측: ticks of 30–46
+ * min past run_timeout 1800 s → the rail canary's false stall).
+ *
  * State: <stateRoot>/land-graph/{ledger.jsonl, holds.json, tick.lock}.
  */
 import { landExcluded, noteRepairWake } from '../kit/smart-merge/repair-lane.js';
 import { actualRow, appendHotRow, hitRate, landRow, matchRecordCell, readHotRows, type HotRow } from '../kit/feature-overlap/hot-record.js';
+import type { EarlyIntegrationTrigger } from '../kit/feature-overlap/claim-ops.js';
 import { debug } from '../debug/log.js';
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { isDocOnly, noFocusedStage as noFocusedStageOf, preexistingOnly as preexistingOnlyOf } from './receipt-rules.js';
 import { evaluateLandVetoes, landRefusalRecipient, type VetoKind, type VetoMark } from '../org/land-authority.js';
 import type { OrgDeps } from '../org/org-map.js';
 import type { CellMatch } from './cell-link.js';
+import { checkIncidentFreeze, readActiveIncident } from '../ops/incident-mode.js';
 import { agingCard, conflictEvidence, headAtOf, judgePrAging, type AgingStage, type HeadAtSource, type PrAgingPolicy } from '../kit/pr-aging/index.js';
 import { autofixesPerHour, finishKindFor, readBook, runFinisher, settle, stalePrs, writeBook, type FinishCand, type FinishDeps, type FinishOutcome } from './finisher.js';
 import {
@@ -51,7 +58,7 @@ import {
   type IncrementalDecideDeps,
   type IncrementalDecideStats,
 } from './incremental-decide.js';
-import { guardErrorClass, legacyGuardError, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, type NextAction } from './red-receipt.js';
+import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCause, legacyGuardError, legacyIsolationUnmeasured, legacyWaiverMisclassification, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, waiverCause, type NextAction, legacyRatchetUnmeasured, ratchetUnmeasured, ratchetUnmeasuredPolicy, ratchetUnmeasuredReason } from './red-receipt.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner, type IncidentPolicy, type IncidentTick, type Refusal } from './refusal-incident.js';
 import { checkDeclaredOrder } from './declared-order.js';
 
@@ -68,6 +75,8 @@ export interface PrInfo {
   createdAt?: string;
   /** ISO last-activity time (gh updatedAt) — PR-ZOMBIE-AGING's head-age fallback when the head commit is not local. */
   updatedAt?: string;
+  /** ISO merge completion time when state === 'MERGED' (used by crash-resume doneAt stamping). */
+  mergedAt?: string;
   /** PR body — LAND-CELL-LINK reads its «칸: ID» line. */
   body?: string;
   /** Label names — part of the refusal context (LAND10-RESTICKY-REFUSAL) when the lister fetches them. */
@@ -96,7 +105,12 @@ export interface Receipt {
 /** A baseline failure-name diff receipt (land-name-diff-check.py format) for this head: every head failure also fails on main. */
 export interface BaselineDiff { receipt: string; command: string; headPass: number; headFail: number }
 /** The Terra review of this exact head (review-results/pr-<PR>-<head12>.json). */
-export interface TerraReview { verdict: string; securityFindings: string[] }
+export interface TerraReview {
+  verdict: string;
+  securityFindings: string[];
+  /** Non-security functional must-fix findings (TC 3-axis separation · auto-waiver forbidden). */
+  mustFix?: string[];
+}
 /** Parsed bun summary of the focused raw · or `swept`: the raw is gone (pregate rawDir is a host temp dir) and only the receipt's step exit is left. */
 export type Focused = { pass: number; fail: number } | { swept: true; exit: number } | 'unreadable';
 export const focusedCounts = (f: Focused | null): { pass: number; fail: number } | null => (f && typeof f === 'object' && 'pass' in f ? f : null);
@@ -104,8 +118,54 @@ export const focusedCounts = (f: Focused | null): { pass: number; fail: number }
 export type RefusalClass =
   | 'no-receipt' | 'stale-head' | 'focused-unreadable' | 'baseline-failing-focused' | 'no-focused-stage'
   | 'isolation-gate' | 'test-interference' | 'ratchet-preflight' | 'tsc' | 'merge-conflict' | 'base-not-main' | 'review-disposition'
-  | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
-  | 'needs-finisher' | 'tsc-timeout' | 'pregate-red';
+  | 'review-must-fix' | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
+  | 'needs-finisher' | 'tsc-timeout' | 'pregate-red' | 'ratchet-unmeasured';
+
+/** TI-ATTRIBUTION (AUTOPSY-LAND-TEST-INTERFERENCE · 71 repeats): the test-interference ratchet scans the WHOLE repository
+ * on the merge result, but the historic prescription always told the AUTHOR to fix «changed test files». When the fresh
+ * violation lines name no file of this PR's diff (allowlist drift / a pattern another PR interleaved onto main), that
+ * prescription is unactionable and the refusal just re-fires every tick. Split the two: only a violation file inside the
+ * PR diff is the author's; everything else is allowlist drift → the steward tightens the allowlist, never the author. */
+export type TiAttribution = { authorFiles: string[]; driftFiles: string[] };
+const TI_VIOLATION_LINE = /^(?:RATCHET_TEST\s+\+\s+)?"?(\S+\.test\.tsx?):(\d+) \[(?:body-dynamic-import|chdir-without-restore|env-without-restore|bare-unmount-with-window|short-child-timeout)\]/gm;
+export function attributedTestInterference(rawText: string, changedFiles: readonly string[]): TiAttribution {
+  const changed = new Set(changedFiles.map((f) => f.replace(/^\.\//, '')));
+  const authorFiles = new Set<string>();
+  const driftFiles = new Set<string>();
+  for (const m of rawText.matchAll(TI_VIOLATION_LINE)) {
+    const file = m[1]!.replace(/^\.\//, '');
+    (changed.has(file) ? authorFiles : driftFiles).add(file);
+  }
+  return { authorFiles: [...authorFiles], driftFiles: [...driftFiles] };
+}
+
+export interface ReviewAxisClassification {
+  /** Axis 1: security-4 file path contact — triggers review only; never blocks as security by itself. */
+  readonly security4PathContact: readonly string[];
+  /** Axis 2: actual security-4 findings — binds as `refuse security-finding`, auto-waiver forbidden. */
+  readonly actualSecurity4Findings: readonly string[];
+  /** Axis 3: non-security functional `mustFix` on a `fail` review — distinct `review-must-fix`, auto-waiver forbidden. */
+  readonly functionalMustFix: readonly string[];
+  /** True only when both actual security-4 findings and functional `mustFix` are empty. */
+  readonly autoWaiverAllowed: boolean;
+}
+
+/** 3-axis review classifier separating path contact, actual security-4 findings, and non-security functional mustFix. */
+export function classifyReviewAxes(files: readonly string[], terra: TerraReview | null | undefined): ReviewAxisClassification {
+  const security4PathContact = security4Hits([...files]);
+  const actualSecurity4Findings = terra?.securityFindings.filter(Boolean) ?? [];
+  const functionalMustFix = actualSecurity4Findings.length === 0
+    && terra
+    && terra.verdict.toLowerCase() === 'fail'
+    ? (terra.mustFix ?? []).map(s => s.trim()).filter(Boolean)
+    : [];
+  return {
+    security4PathContact,
+    actualSecurity4Findings,
+    functionalMustFix,
+    autoWaiverAllowed: actualSecurity4Findings.length === 0 && functionalMustFix.length === 0,
+  };
+}
 
 /** Explicit, line-oriented landing dependencies in a PR body. */
 export function declaredAfter(body: string | null | undefined): number[] {
@@ -163,15 +223,22 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'focused-unreadable': return { to: 'GUARDIAN', fix: `focused raw of the receipt is unreadable (host down / ssh fail${extra ? ` · ${extra}` : ''}) — re-run pregate or restore the host` };
     case 'baseline-failing-focused': return { to: 'author', fix: `focused set has failing tests (${extra}) — if they already fail on main, re-scope focused to the changed files' tests; else fix them, push, re-run pregate` };
     case 'no-focused-stage': return { to: 'author', fix: 'receipt has no focused tests but the PR changes code — add the changed files\' tests to the focused set and re-run pregate' };
-    case 'isolation-gate': return { to: 'author', fix: 'isolation gate failed on the merge result — replace homedir()/~ hardcodes with effectiveInstanceRoot()/config-dir paths, push, re-run pregate' };
+    case 'isolation-gate': return { to: 'author', fix: `isolation gate failed on the merge result${extra ? ` (${extra})` : ''} — replace homedir()/~ hardcodes with effectiveInstanceRoot()/config-dir paths, push, re-run pregate` };
     // rc 6 of the land command = the always-ratchets preflight on the merge result (enqueue-ratchet-preflight):
     // separate true test-interference ratchet failures from generic ratchet-preflight failures (resource-facts / policy-constants / gh-door-spawn / rules-contract).
-    case 'test-interference': return { to: 'author', fix: `test-interference ratchet failed on the merge result${extra ? ` (${extra})` : ''} — run \`bun scripts/ratchets/test-interference-patterns.ts\` on changed test files, fix the named pattern, merge origin/main, push, re-run pregate` };
+    // TI-ATTRIBUTION: split author-fixable (a violation file inside this PR's diff) from allowlist drift (no violation file
+    // of the whole-repo scan is in the diff) — the drift case routes to the steward (OP), never the author.
+    case 'test-interference': {
+      const drift = /attribution: drift\b/.test(extra);
+      if (drift) return { to: 'OP', fix: `test-interference ratchet failed on the merge result, but NO named violation file is in this PR's diff (allowlist drift / interleaved main) — the steward tightens the allowlist: \`bun scripts/ratchets/test-interference-patterns.ts --update-allowlist\` on fresh main${extra ? ` (${extra})` : ''}; this PR re-runs pregate after that, the author has nothing to fix` };
+      return { to: 'author', fix: `test-interference ratchet failed on the merge result${extra ? ` (${extra})` : ''} — run \`bun scripts/ratchets/test-interference-patterns.ts\` on changed test files, fix the named pattern, merge origin/main, push, re-run pregate` };
+    }
     case 'ratchet-preflight': return { to: 'author', fix: `ratchet preflight failed on the merge result${extra ? ` (${extra})` : ''} — fix the named ratchet rows (move hardcoded host / seat / model / expiry / path / threshold literals to the policy or resource-facts kit; gh spawns to gh-cli), merge origin/main, push, re-run pregate` };
     case 'tsc': return { to: 'author', fix: `tsc preflight failed on the merge result${extra ? ` (${extra})` : ''} — \`git merge origin/main\`, fix type errors, push, re-run pregate` };
     case 'merge-conflict': return { to: 'author', fix: 'merge conflict / base moved — `git fetch && git merge origin/main`, resolve, push, re-run pregate' };
     case 'base-not-main': return { to: 'author', fix: `base is ${extra} (stacked PR) — land the base PR first or retarget to main` };
     case 'review-disposition': return { to: 'author', fix: 'Terra same-head findings lack dispositions — answer each finding (fixed-in-this-head / out-of-scope-followup …) in the waiver' };
+    case 'review-must-fix': return { to: 'author', fix: `non-security functional mustFix finding(s) open (auto-waiver forbidden): ${extra} — fix on a new head or obtain individual CLAUDE-OP/OP per-finding disposition` };
     case 'security-finding': return { to: 'author', fix: `Terra security-4 finding(s) open: ${extra} — fix them (these bind); other findings stay FU` };
     case 'review-required': return { to: 'author', fix: `security-4 path changed (${extra}) — needs a review PASS/WARN with no security finding on this head: \`elanous self review ${pr.number}\` (graphs/policies/review-mix.yaml picks terra | claude-acp)` };
     case 'held': return { to: 'OP', fix: `held: ${extra} — \`eln land unhold ${pr.number}\` when cleared` };
@@ -181,6 +248,7 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'gh-error': return { to: 'OP', fix: `GitHub API error (${extra}) — retried next tick` };
     case 'land-error': return { to: 'OP', fix: `land command failed (${extra}) — read the land log` };
     case 'tsc-timeout': return { to: 'GUARDIAN', fix: `tsc did not finish (timeout / unmeasured${extra ? ` · ${extra}` : ''}) — the land graph re-ran it on another host and it still did not finish; free a host or raise LAND_TSC_TIMEOUT` };
+    case 'ratchet-unmeasured': return { to: 'GUARDIAN', fix: `the ratchet preflight could not run on the lane host (unmeasured${extra ? ` · ${extra}` : ''}) — not a ratchet failure; the land graph retries on the lane, then waits ${ratchetUnmeasuredPolicy().backoffMin} min between tries. Free a gate host or fix the lane host (bundle copy / host allow list / ssh)` };
     case 'pregate-red': return { to: 'author', fix: `pregate RED at ${extra} — fix it, push, the graph re-pregates the new head` };
     case 'needs-finisher': return { to: 'author', fix: `the land graph could not finish this PR itself (${extra}) — resolve it by hand (merge origin/main, fix, push); the graph re-pregates the new head` };
   }
@@ -261,13 +329,22 @@ export function decide(f: Facts): Decision {
   // TSC-TIMEOUT: focused is fine but changed-tsc never finished on that host — the finisher re-runs pregate elsewhere.
   if (red?.tscTimeout) return { action: 'wait', cls: 'tsc-timeout', why: `pregate changed-tsc timeout on ${f.receipt.host} · ${focusedTxt}`, card: c('tsc-timeout', f.receipt.host) };
   if (f.security.length) return { action: 'refuse', cls: 'security-finding', why: f.security.join(','), card: c('security-finding', f.security.join(', ')) };
-  // Security-4 paths only: a Terra PASS/WARN on this head with no security finding. Everything else needs no review.
-  const sec4 = security4Hits(pr.files);
+  // 3-axis separation (AUTOPSY-LAND-REVIEW-DISPOSITION):
+  //   (1) security4PathContact: review trigger only (path contact alone never blocks as security);
+  //   (2) actualSecurity4Findings: binds as `refuse security-finding` (auto-waiver forbidden · JUD);
+  //   (3) functionalMustFix (non-security fail + mustFix > 0): distinct `refuse review-must-fix` (auto-waiver forbidden).
+  const t = f.terra ?? null;
+  const axes = classifyReviewAxes(pr.files, t);
   let terraTxt = '';
-  if (sec4.length) {
-    const t = f.terra ?? null;
-    const hit = sec4.slice(0, 3).join(', ');
-    if (t && t.securityFindings.length) return { action: 'refuse', cls: 'security-finding', why: `terra ${t.verdict}: ${t.securityFindings.join(',')}`.slice(0, 200), card: c('security-finding', t.securityFindings.join(', ')) };
+  if (axes.actualSecurity4Findings.length) {
+    return { action: 'refuse', cls: 'security-finding', why: `terra ${t!.verdict}: ${axes.actualSecurity4Findings.join(',')}`.slice(0, 200), card: c('security-finding', axes.actualSecurity4Findings.join(', ')) };
+  }
+  if (axes.functionalMustFix.length) {
+    const summary = axes.functionalMustFix.slice(0, 3).join('; ').slice(0, 180);
+    return { action: 'refuse', cls: 'review-must-fix', why: `functional mustFix (${axes.functionalMustFix.length} · non-security · auto-waiver forbidden): ${summary}`.slice(0, 220), card: c('review-must-fix', summary) };
+  }
+  if (axes.security4PathContact.length) {
+    const hit = axes.security4PathContact.slice(0, 3).join(', ');
     if (!t || !TERRA_CLEAR.includes(t.verdict.toLowerCase())) return { action: 'wait', cls: 'review-required', why: `security-4 ${hit} · terra ${t ? t.verdict : 'none'}`, card: c('review-required', hit) };
     terraTxt = ` · security-4 terra ${t.verdict.toLowerCase()}`;
   }
@@ -311,15 +388,19 @@ export function classifyLandExit(rc: number, rawText: string): RefusalClass | nu
   if (/STOP focused/.test(text)) return /[1-9]\d* fail/.test(text) ? 'baseline-failing-focused' : 'no-focused-stage';
   if (/baseline failure-name diff|baseline-name-diff/.test(text)) return 'baseline-failing-focused';
   if (tscUnmeasured(text)) return 'tsc-timeout';
+  // RATCHET-UNMEASURED: the ratchet preflight never ran (host not allowed · bundle copy · ssh · no result line) — not a ratchet failure.
+  if (ratchetUnmeasured(text)) return 'ratchet-unmeasured';
   switch (rc) {
     case 4: return /REFUSE base=/.test(text) ? 'base-not-main' : 'no-focused-stage';
-    case 5: return 'review-disposition';
+    case 5: return classifyWaiverExit(rawText);
     case 6: return isTestInterferencePreflight(rawText) ? 'test-interference' : 'ratchet-preflight';
     case 7: return 'merge-conflict';
     case 8: return 'baseline-failing-focused';
-    case 9: return 'isolation-gate';
+    case 9: return classifyIsolationExit(rawText);
     case 10: return 'tsc';
-    case 3: return 'merge-conflict';
+    // op-direct-land-v2.sh exits 3 on `git fetch -q origin main` / `git rev-parse origin/main` failure (lock contention / transient fetch),
+    // never on merge conflict (exit 7). Legacy coach-land.sh rc=3 ("STOP 같은 head ... pregate 영수 없음") is matched above switch(rc).
+    case 3: return 'gh-error';
     default: return 'land-error';
   }
 }
@@ -437,8 +518,8 @@ export interface LandDeps {
   /** LAND-TICK-CEILING: the reserved lands of one tick run in parallel (disjoint files · ≤ slots); each next start waits
    *  this long after the previous one (the land command's own `git fetch` in one shared checkout). Absent = 0. */
   landStaggerMs?: number;
-  /** `opts` = an INCIDENT request (kind request · deadlineAt = the clock · correlationId = the case id); absent = an info line. */
-  post(to: string, body: string, opts?: { kind: 'request'; deadlineAt: string; correlationId: string }): void;
+  /** `opts` = an INCIDENT mail (`kind: 'request'` + deadline when action-required · `kind: 'event'` for informational); absent = info line. */
+  post(to: string, body: string, opts?: { kind: 'request' | 'event'; deadlineAt?: string; correlationId: string; threadRef?: string }): void;
   /** INCIDENT-ONE-OWNER-CLOCK (src/land-graph/refusal-incident.ts · policies.yaml `incident:`): one refusal = one case with a
    *  named owner, a clock and an escalation ladder. Present → the refusal cards are recorded but not mailed (the case mail
    *  replaces them). Absent / null = cards exactly as before. */
@@ -503,9 +584,75 @@ export interface LandDeps {
   /** LAND-SMART-MERGE-NOT-REFUSE ③④ (kit/feature-overlap/hot-record): hot files ⊕ registries — present = the tick writes the
    *  overlap record's `actual` (open PR files) and `land` (smart-merge result · landed) rows and reports the hit rate. */
   hotFiles?(): { hot: readonly string[]; registries: readonly string[] };
+  /** FEATURE-OVERLAP-AT-CLAIM ③: early smart-merge refresh triggers for medium-to-strong overlapping PR pairs on push
+   *  (log-only, zero notification mail). Absent = disabled. */
+  earlyIntegrate?(): readonly EarlyIntegrationTrigger[];
   /** LAND-DECIDE-INCREMENTAL: re-evaluate only PRs whose head, metadata, receipts, holds, or main-touched files changed. */
   incremental?: IncrementalDecideDeps;
+  /** TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §10 2c): the land command runs as a GATE-DESK job
+   *  (kind land-run) — the tick submits it and never waits; the next tick collects the result and settles it (landed · refused ·
+   *  retry once). Absent = the land command runs inside the tick (tests · plan · synthetic without a desk). */
+  desk?: LandDesk | null;
+  /** TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x): a desk that refuses a land never sends it back inside the tick — the reservation
+   *  stays, the next try waits a backoff (train-manager agent.yaml desk_retry_backoff_*_ticks) and N failed tries in a row
+   *  (desk_fail_incident_after) raise one incident ⊕ OP card ⊕ run-doctor RECOVERY request (op-phase ledger). Absent = retry every
+   *  tick, no incident (tests · sims without the policy). */
+  deskOutage?: DeskOutagePolicy | null;
+  /** TRAIN-MANAGER v4: the tick's wall-clock budget (train-manager agent.yaml `tick_budget_sec`) — past it no new land is
+   *  submitted this tick (deferred · next tick) · reported in last-tick.json `budget`. Absent = no budget. */
+  tickBudgetSec?: number;
+  /** The clock the tick budget reads (tests drive it) · absent = Date.now. */
+  clock?(): number;
 }
+/** One land-run job of the gate desk as the tick sees it (src/land-graph/land-desk.ts is the live adapter). */
+export interface LandDeskJob {
+  readonly key: string; readonly pr: number; readonly head: string;
+  readonly status: 'queued' | 'running' | 'done' | 'failed' | 'lost' | 'cancelled';
+  /** the land command's exit code (null = it never ran to the end: lost · failed · cancelled) and its output (receipt). */
+  readonly rc: number | null; readonly text: string; readonly why?: string;
+  /** the decision text · refusal context · retry flag the job was submitted with (params). */
+  readonly decWhy: string; readonly ctx: string; readonly retry: boolean;
+}
+export interface LandDeskSubmit { readonly pr: PrInfo; readonly why: string; readonly ctx: string; readonly retry: boolean; readonly n: number; readonly lane?: Decision['lane']; readonly tscAttempt: number }
+export interface LandDesk {
+  /** submit (idempotent by launchKey = pr · head · n · retry) → the job key · reused = an open job of that key already existed. */
+  submit(s: LandDeskSubmit): { key: string; reused: boolean; terminal: boolean };
+  /** this requester's land-run jobs not yet terminal (they hold a land slot and their files). */
+  open(): ReadonlyArray<Pick<LandDeskJob, 'key' | 'pr' | 'head'>>;
+  /** this requester's terminal land-run jobs not yet collected (marked collected — a second collector gets none). */
+  collect(): LandDeskJob[];
+  /** why the desk cannot take lands now (its dispatch pass stopped firing · its ledger unreadable) · null = up. Absent = always up. */
+  health?(): string | null;
+}
+/** The op-phase cause a gate-desk outage raises (run doctor RECOVERY contract · kind land-run). */
+export const DESK_OUTAGE_CAUSE = 'land-run:gate-desk-down';
+export interface DeskOutagePolicy {
+  /** backoff after the k-th failed try in a row = min(base × 2^(k−1), max) ticks (1 = the very next tick). */
+  readonly backoffBaseTicks: number; readonly backoffMaxTicks: number;
+  /** failed tries in a row that raise the incident (once per outage). */
+  readonly incidentAfter: number;
+  /** one incident row ⊕ OP card ⊕ RECOVERY request (kit/op-phase requestRecovery) → a result line. */
+  raise(o: { cause: string; count: number; prs: readonly number[]; why: string }): string;
+  /** the outage is over (the desk took a land again) → the op-phase resolved row. */
+  resolve(cause: string, why: string): string;
+}
+/** A land the tick reserved but the desk refused — the reservation (ledger `landing` row) stays across ticks until it is submitted. */
+export interface PendingLand { readonly pr: number; readonly head: string; readonly n: number; readonly why: string; readonly ctx: string; readonly lane?: Decision['lane']; readonly tscAttempt: number; fails: number }
+/** <land-graph>/desk-outage.json — the desk outage book (tick counter · failed tries in a row · next try · open incident · pending). */
+export interface DeskOutageState { tick: number; streak: number; nextTry: number; since: string | null; incident: string | null; lastWhy: string | null; pending: PendingLand[] }
+const outagePath = (s: string) => join(landHome(s), 'desk-outage.json');
+export function readDeskOutage(stateRoot: string): DeskOutageState {
+  const empty: DeskOutageState = { tick: 0, streak: 0, nextTry: 0, since: null, incident: null, lastWhy: null, pending: [] };
+  try { const j = JSON.parse(readFileSync(outagePath(stateRoot), 'utf8')) as Partial<DeskOutageState>; return { ...empty, ...j, pending: Array.isArray(j.pending) ? j.pending : [] }; } catch { return empty; }
+}
+function writeDeskOutage(stateRoot: string, s: DeskOutageState): void {
+  mkdirSync(landHome(stateRoot), { recursive: true });
+  const tmp = `${outagePath(stateRoot)}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, outagePath(stateRoot));
+}
+/** backoff ticks after the k-th failed try in a row (k ≥ 1). */
+export const deskBackoffTicks = (p: Pick<DeskOutagePolicy, 'backoffBaseTicks' | 'backoffMaxTicks'>, k: number): number =>
+  Math.max(1, Math.min(p.backoffMaxTicks, p.backoffBaseTicks * 2 ** Math.max(0, k - 1)));
 /** Refusal classes that stay mail even under a terminal owner (policy: security-4 binds a human). */
 export const POLICY_MAIL_CLASSES: RefusalClass[] = ['security-finding', 'review-required'];
 
@@ -518,6 +665,8 @@ export interface TickResult {
   recordError?: string;
   /** «ready to land» count this tick: every gate passes for the head AND no gate refusal binds it (slot / overlap waits count). */
   ready?: number;
+  /** LAND-CAPACITY-AUTOSCALE ①: ready heads that neither took a slot this tick nor run as a land job · their ready age (min). */
+  backlog?: { count: number; ageP50Min: number | null; ageMaxMin: number | null };
   /** Heads every receipt gate passes but a sticky gate refusal (preflight · tsc · waiver …) blocks — counted apart from ready. */
   gateRefused?: number;
   /** INCIDENT-ONE-OWNER-CLOCK: this tick's case moves and the owner-action KPI (absent = no incident policy). */
@@ -534,10 +683,19 @@ export interface TickResult {
   /** LAND-TICK-CEILING: wall time of each tick phase (ms) — decide (resume · list · per-PR judgement) · land (the parallel lands) ·
    *  finisher · post (incidents · reap · aging) · and the longest of them (the status board's «가장 긴 단계»). */
   phases?: TickPhases;
+  /** FEATURE-OVERLAP-AT-CLAIM ③: trailing PR numbers queued for immediate early smart-merge refresh this tick. */
+  earlyIntegrated?: number[];
   /** LAND-ORDER-NO-PR-NUMBER ③: «이번 틱 순서 근거» — the top 3 of this tick's land order with each key value. */
   orderBasis?: string;
   /** LAND-DECIDE-INCREMENTAL: per-tick cache reuse vs re-evaluation counters. */
   incremental?: IncrementalDecideStats;
+  /** TRAIN-MANAGER v4: the desk this tick — collected results · submitted lands · jobs still in flight (they hold slots). */
+  desk?: { collected: number; submitted: number; reused: number; inFlight: number; settled: Array<{ pr: number; outcome: 'landed' | 'refused' | 'retry' | 'lost' }>;
+    /** TRAIN-DESK-NO-FALLBACK: the desk outage this tick — failed tries in a row · ticks to the next try · reservations held without a
+     *  job · why the desk is down · the incident cause in force (null = none) · lands never run inside the tick (always 0). */
+    outage?: { streak: number; nextTryInTicks: number; pending: number[]; down: string | null; incident: string | null; raised?: string; resolved?: string } };
+  /** TRAIN-MANAGER v4: wall-clock budget (agent.yaml tick_budget_sec) · lands deferred because it was spent. */
+  budget?: { limitSec: number; usedSec: number; deferredLands: number };
 }
 export interface TickPhases { decideMs: number; landMs: number; finisherMs: number; postMs: number; totalMs: number; longest: 'decide' | 'land' | 'finisher' | 'post' }
 /** The longest phase of a tick (ties → the earlier phase). */
@@ -553,8 +711,26 @@ export interface AgingRow {
 }
 
 const STALL_MIN = 30;
-const TRANSIENT: RefusalClass[] = ['head-moved', 'gh-error', 'main-moved-overlap', 'held', 'land-error', 'tsc-timeout'];
+const TRANSIENT: RefusalClass[] = ['head-moved', 'gh-error', 'main-moved-overlap', 'held', 'land-error', 'tsc-timeout', 'ratchet-unmeasured'];
 const tscTries = (rows: readonly LedgerRow[], pr: number, head: string) => rows.filter(x => x.pr === pr && x.head === head && x.event === 'refused' && x.cls === 'tsc-timeout').length;
+/** Ratchet-preflight «unmeasured» refusals of this head (the new class and the legacy `ratchet-preflight` rows of «STOP preflight rc=2»). */
+const ratchetUnmeasuredRows = (rows: readonly LedgerRow[], pr: number, head: string) => rows.filter(x => x.pr === pr && x.head === head && x.event === 'refused'
+  && (x.cls === 'ratchet-unmeasured' || legacyRatchetUnmeasured(x.cls, x.why)));
+
+/**
+ * RATCHET-UNMEASURED (12-02 · 108 refusals of 80 heads in 24 h: the guardian's lane opened gcp3 and the ratchet preflight
+ * refused it as host-not-allowed → «STOP preflight rc=2» stuck to each head as a `ratchet-preflight` author refusal). An
+ * unmeasured preflight never binds: the first `retries` tries run on the next ticks (the lane spreads them over its
+ * hosts), after that the head waits backoff_min between tries (land-steward policies.yaml `ratchet_unmeasured:`). Returns the wait
+ * reason or null (land now).
+ */
+export function ratchetUnmeasuredWait(rows: readonly LedgerRow[], pr: number, head: string, nowMs: number, policy = ratchetUnmeasuredPolicy()): string | null {
+  const tries = ratchetUnmeasuredRows(rows, pr, head);
+  if (tries.length < policy.retries) return null;
+  const last = Date.parse(tries[tries.length - 1]!.at);
+  const left = policy.backoffMin * 60_000 - (nowMs - last);
+  return Number.isFinite(last) && left > 0 ? `ratchet preflight unmeasured ${tries.length}× (not a ratchet failure) · retry in ${Math.ceil(left / 60_000)} min` : null;
+}
 
 /**
  * LAND10-RESTICKY-REFUSAL (11-27 #40516: refused stale-base-revert, the body then gained its «의도된 삭제» lines, and the
@@ -572,7 +748,8 @@ export function refusalContext(pr: Pick<PrInfo, 'body' | 'labels'>, receipt: Pic
 
 /** The refusal that still binds this head: non-transient, same context (or a legacy row without one), no HOLD change since. */
 export function stickyRefusal(rows: readonly LedgerRow[], pr: number, head: string, ctx: string): { binding?: LedgerRow; rejudged?: LedgerRow } {
-  const refusals = rows.filter(x => x.pr === pr && x.head === head && x.event === 'refused' && x.cls && !legacyGuardError(x.cls, x.why)
+  const refusals = rows.filter(x => x.pr === pr && x.head === head && x.event === 'refused' && x.cls
+    && !legacyGuardError(x.cls, x.why) && !legacyWaiverMisclassification(x.cls, x.why) && !legacyIsolationUnmeasured(x.cls, x.why) && !legacyRatchetUnmeasured(x.cls, x.why)
     && (!TRANSIENT.includes(x.cls) || (x.cls === 'tsc-timeout' && tscTries(rows, pr, head) >= TSC_LAND_RETRIES)));
   const holdAfter = (r: LedgerRow) => rows.some(x => x.pr === pr && x.head === head && x.event === 'decision' && x.action === 'hold' && x.at > r.at);
   const binds = (r: LedgerRow) => (r.ctx === undefined || r.ctx === ctx) && !holdAfter(r);
@@ -585,10 +762,24 @@ function lastFor(rows: LedgerRow[], pr: number, head: string, event: LedgerRow['
   return undefined;
 }
 
-/** The JUD veto on a PR: a holds.json mark by the veto owner, else a JUD HOLD verdict on file for this head. */
-function vetoFor(d: LandDeps, holds: Record<string, { reason: string; by: string }>, pr: PrInfo): string | null {
+/** Emergency incident freeze veto on land unless the PR resolves one of the incident's designated repair cells. */
+function incidentFreezeVeto(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<LandDeps, 'stateRoot' | 'cellLink'>>, pr: PrInfo): string | null {
+  if (d.stateRoot === undefined) return null;
+  const repairCell = (() => {
+    try { return d.cellLink?.(pr)?.id; }
+    catch { return undefined; }
+  })();
+  const freeze = checkIncidentFreeze(d.stateRoot, 'land', repairCell ? { emergencyRepairCell: repairCell } : {});
+  if (!freeze.frozen) return null;
+  return `incident freeze (${freeze.incidentId ?? 'active'} · commander ${freeze.commander ?? 'OP'}) — emergency repair cells only`;
+}
+
+/** The JUD veto on a PR: a holds.json mark by the veto owner, a JUD HOLD verdict, or an active incident land freeze. */
+export function vetoFor(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<LandDeps, 'stateRoot' | 'cellLink'>>, holds: Record<string, { reason: string; by: string }>, pr: PrInfo): string | null {
   const own = holdVerdict(holds[String(pr.number)], d.org).block;
   if (own) return own;
+  const incident = incidentFreezeVeto(d, pr);
+  if (incident) return incident;
   const jud = (() => { try { return d.judHold?.(pr.number, pr.head) ?? null; } catch { return null; } })();
   return jud ? holdVerdict(jud, d.org).block : null;
 }
@@ -624,7 +815,7 @@ export function landOrder(prs: readonly PrInfo[], rows: readonly LedgerRow[], no
 
 /** «Waiting to land» signals of a head: a land decision, or a wait the land line imposed on a landable head (slots full · same
  *  files landed this tick · a land or finisher already in flight). */
-const READY_WAIT = /^slots \d+ full$|^same files landed this tick$|^land in flight$|^finisher in flight/u;
+const READY_WAIT = /^slots \d+ full$|^same files landed this tick$|^land in flight$|^finisher in flight|^tick budget spent/u;
 const isReadyRow = (r: LedgerRow) => r.event === 'decision' && (r.action === 'land' || (r.action === 'wait' && READY_WAIT.test(r.why ?? '')));
 /** LAND-ORDER-NO-PR-NUMBER: PR → when its CURRENT head first became ready to land (ledger) · absent = not ready yet (createdAt is never it). */
 export function readySinceMap(prs: readonly PrInfo[], rows: readonly LedgerRow[]): Map<number, number> {
@@ -783,7 +974,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       for (const r of rows.filter(x => x.event === 'landing' && x.mode === 'live')) {
         if (lastFor(rows, r.pr, r.head, 'landed') || lastFor(rows, r.pr, r.head, 'refused')) continue;
         const p = await d.prNow(r.pr).catch(() => null);
-        if (p?.state === 'MERGED') { row({ pr: r.pr, head: r.head, event: 'landed', why: 'resumed: merged before crash' }); out.landed.push(r.pr); }
+        if (p?.state === 'MERGED') {
+          const doneAt = p.mergedAt && Number.isFinite(Date.parse(p.mergedAt)) ? p.mergedAt : d.now().toISOString();
+          row({ pr: r.pr, head: r.head, event: 'landed', why: 'resumed: merged before crash', doneAt });
+          out.landed.push(r.pr);
+        }
       }
       for (const r of rows.filter(x => x.event === 'landed' && x.mode === 'live')) {
         if (lastFor(rows, r.pr, r.head, 'noticed')) continue;
@@ -886,6 +1081,164 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     const finOut: FinishOutcome[] = [];
     const cells: NonNullable<TickResult['cells']> = [];
     const landJobs: Array<{ pr: number; head: string; run: () => Promise<void> }> = [];
+    /** The land command's result → the ledger: landed (notice) · refused (card · smart-merge refresh) · retry once on a base that
+     *  moved mid-merge (inline: run again now · desk: submit the retry job). One function for both paths. */
+    const afterLand = async (pr: PrInfo, decWhy: string, ctxNow: string, res0: { rc: number; text: string }, retry: { again?: () => Promise<{ rc: number; text: string }>; resubmit?: () => void }): Promise<'landed' | 'refused' | 'retry'> => {
+      let res = res0;
+      let cls = classifyLandExit(res.rc, res.text);
+      let after = await d.prNow(pr.number).catch(() => null);
+      // Base changed mid-merge → retry once on the new main (the land command re-merges), then refuse with a card.
+      // A JUD veto that arrived during the (long) land command stops the retry too.
+      const holdRetry = cls === 'merge-conflict' && after?.state !== 'MERGED' ? vetoFor(d, readHolds(d.stateRoot), pr) : null;
+      if (holdRetry) { row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'held', why: holdRetry, ctx: ctxNow }); return 'refused'; }
+      if (cls === 'merge-conflict' && after?.state !== 'MERGED' && after?.head === pr.head && (retry.again || retry.resubmit)) {
+        // When staleRevert confirms a real conflict against current origin/main, skip the full retry (it would re-run preflights only to stop at merge rc=1) and hand off to refresh.
+        const sr = (() => { try { return d.staleRevert ? d.staleRevert(after) : { ok: true }; } catch (e) { return { ok: false, why: `guard error: ${String(e).slice(0, 200)}` }; } })();
+        const confirmedConflict = !sr.ok && guardErrorClass(sr.why ?? '') !== 'gh-error';
+        if (!confirmedConflict) {
+          row({ pr: pr.number, head: pr.head, event: 'decision', action: 'land', why: 'base changed mid-merge · retry once' });
+          if (retry.resubmit) { retry.resubmit(); return 'retry'; }
+          res = await retry.again!();
+          cls = classifyLandExit(res.rc, res.text);
+          after = await d.prNow(pr.number).catch(() => null);
+        }
+      }
+      if (cls && after?.state !== 'MERGED') {
+        if (after?.head && after.head !== pr.head && (cls === 'review-disposition' || cls === 'land-error')) cls = 'head-moved';
+        const stop = res.text.split('\n').filter(l => /STOP|REFUSE/.test(l)).pop() ?? `rc=${res.rc}`;
+        const firstFailure = res.text.split(/\r?\n/u).find(line => /^\s*RATCHET_TEST\s+\(fail\)/u.test(line));
+        // TI-ATTRIBUTION: append the attribution marker so fixFor routes drift to the steward instead of the author.
+        const tiAttribution = cls === 'test-interference' ? attributedTestInterference(res.text, pr.files) : null;
+        const tiTxt = tiAttribution ? ` · attribution: ${tiAttribution.authorFiles.length ? 'author' : 'drift'}` : '';
+        const cause = cls === 'test-interference' || cls === 'ratchet-preflight'
+          ? `${ratchetCause(res.text)}${firstFailure ? ` · first failure: ${firstFailure.trim()}` : ''}${tiTxt}`
+          : cls === 'tsc'
+          ? tscCause(res.text)
+          : cls === 'isolation-gate'
+          ? isolationCause(res.text)
+          : res.rc === 5
+          ? waiverCause(res.text)
+          : '';
+        const auto = (cls === 'merge-conflict' || cls === 'stale-base-revert') && !!d.smartMerge && !!d.finisher && !pr.crossRepo && !!pr.headRef;
+        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}`, ctx: ctxNow, ...(auto ? { autoMerge: true } : {}) });
+        // SMART-MERGE: a land-time conflict with main is the finisher's — smart refresh this tick (resolved push or a
+        // needs-finisher card with the hunks), no author card.
+        if ((cls === 'merge-conflict' || cls === 'stale-base-revert') && d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef) {
+          if (!cands.some(c => c.pr.number === pr.number && (c.kind === 'refresh' || c.kind === 'rebuild'))) { const ph = parentHeads(); cands.push({ pr, kind: 'refresh', need: 'receipt', ...(ph ? { parentHeads: ph } : {}) }); }
+          return 'refused';
+        }
+        // TSC-TIMEOUT at land time: retried next tick on the next host; the RES card only once the retries are spent.
+        // RATCHET-UNMEASURED: no author card (nothing to fix in the PR) · one GUARDIAN card when the retries are spent.
+        if (cls === 'ratchet-unmeasured') {
+          if (ratchetUnmeasuredRows(rows, pr.number, pr.head).length === ratchetUnmeasuredPolicy().retries) sendCard(pr.number, pr.head, card(cls, pr, `rc=${res.rc} · ${ratchetUnmeasuredReason(res.text)}`, d.cardSeat, d.org), cls);
+          return 'refused';
+        }
+        if (cls !== 'tsc-timeout' || tscTries(rows, pr.number, pr.head) >= TSC_LAND_RETRIES) sendCard(pr.number, pr.head, card(cls, pr, `rc=${res.rc}${cause}`, d.cardSeat, d.org), cls);
+        return 'refused';
+      }
+      row({ pr: pr.number, head: pr.head, event: 'landed', why: decWhy, doneAt: d.now().toISOString() }); out.landed.push(pr.number);
+      hotNote(hr => landRow(hr, pr.number, 'landed', now));
+      notice(pr, decWhy);
+      return 'landed';
+    };
+    // TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT): the land command runs as a GATE-DESK job — collect first (this tick settles what the
+    // last ticks submitted), then the decide pass below only submits. Live only (plan · shadow · synthetic never land).
+    const useDesk = !!d.desk && d.mode === 'live' && !d.dry;
+    const budgetMs = typeof d.tickBudgetSec === 'number' && d.tickBudgetSec > 0 ? d.tickBudgetSec * 1000 : null;
+    const budgetClock = d.clock ?? Date.now; const budgetStart = budgetClock();
+    const overBudget = (): boolean => budgetMs !== null && budgetClock() - budgetStart >= budgetMs;
+    let deferredLands = 0;
+    const deskOut: NonNullable<TickResult['desk']> = { collected: 0, submitted: 0, reused: 0, inFlight: 0, settled: [] };
+    /** The latest `landing` row of this head has a `landed` / `refused` row after it (an older refusal of the same head does not count). */
+    const landingResolved = (pr: number, head: string): boolean => {
+      let i = rows.length - 1;
+      for (; i >= 0; i--) if (rows[i]!.pr === pr && rows[i]!.head === head && rows[i]!.event === 'landing') break;
+      if (i < 0) return true;
+      for (let k = i + 1; k < rows.length; k++) if (rows[k]!.pr === pr && rows[k]!.head === head && (rows[k]!.event === 'landed' || rows[k]!.event === 'refused')) return true;
+      return false;
+    };
+    const deskOpenPrs = new Set<number>();
+    // TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x «의뢰 실패 시 옛 방식 자동 복귀 → 수정»): the desk outage book. A tick whose try fails
+    // (a submit throws · the desk's health says down) counts one failure; the next try waits the backoff; nothing lands in the tick.
+    const outage: DeskOutageState = useDesk ? readDeskOutage(d.stateRoot) : { tick: 0, streak: 0, nextTry: 0, since: null, incident: null, lastWhy: null, pending: [] };
+    if (useDesk) outage.tick++;
+    let down: string | null = null; let tryNow = true; let deskTried = 0; let deskFailWhy: string | null = null;
+    const deskFail = (why: string) => { if (deskFailWhy === null) deskFailWhy = why.slice(0, 200); };
+    const deskFailed = () => deskFailWhy !== null;
+    /** new lands wait while the desk is down (its health) or in backoff — nothing reserved, nothing landed here. On a try tick every
+     *  land is offered (a refused one is held for the next try) — one refusal does not stop the others (an intermittent desk). */
+    const deskBlocked = (): string | null => !useDesk ? null
+      : down ? `gate desk down (${down}) · no land in the tick`
+      : !tryNow ? `gate desk backoff · next try in ${outage.nextTry - outage.tick} tick(s) (${outage.lastWhy ?? 'down'}) · no land in the tick`
+      : null;
+    if (useDesk) {
+      let got: LandDeskJob[] = [];
+      try { got = d.desk!.collect(); } catch { got = []; } // fail-open: the in-flight rows stay, the next tick collects
+      deskOut.collected = got.length;
+      for (const j of got) {
+        beat();
+        // only a job whose latest landing row is still unresolved settles it (a resumed / older result never writes twice)
+        if (landingResolved(j.pr, j.head)) continue;
+        const pr = currentPrs.get(j.pr) ?? (await d.prNow(j.pr).catch(() => null)) ?? { number: j.pr, head: j.head, base: 'main', draft: false, state: 'OPEN', title: '', author: '', files: [] };
+        const p: PrInfo = { ...pr, head: j.head };
+        if (j.rc === null) {
+          // lost · failed · cancelled: the land command never told us — the PR state does (merged = landed · else a transient land-error)
+          const now2 = await d.prNow(j.pr).catch(() => null);
+          if (now2?.state === 'MERGED') { row({ pr: j.pr, head: j.head, event: 'landed', why: `${j.decWhy} · desk ${j.status} after merge`, doneAt: d.now().toISOString() }); out.landed.push(j.pr); hotNote(hr => landRow(hr, j.pr, 'landed', now)); notice(p, j.decWhy); deskOut.settled.push({ pr: j.pr, outcome: 'landed' }); continue; }
+          row({ pr: j.pr, head: j.head, event: 'refused', cls: 'land-error', why: `desk job ${j.status}: ${(j.why ?? '').slice(0, 160)} · next tick re-decides` });
+          deskOut.settled.push({ pr: j.pr, outcome: 'lost' });
+          continue;
+        }
+        const nth = rows.filter(x => x.pr === j.pr && x.head === j.head && x.event === 'landing').length;
+        const outcome = await afterLand(p, j.decWhy, j.ctx, { rc: j.rc, text: j.text }, j.retry ? {} : {
+          resubmit: () => { try { d.desk!.submit({ pr: p, why: `${j.decWhy} · retry`, ctx: j.ctx, retry: true, n: Math.max(1, nth), tscAttempt: tscTries(rows, j.pr, j.head) }); } catch (e) { row({ pr: j.pr, head: j.head, event: 'refused', cls: 'land-error', why: `desk retry submit failed: ${String(e).slice(0, 160)}` }); } },
+        });
+        deskOut.settled.push({ pr: j.pr, outcome });
+      }
+      // the desk's open land jobs hold their slots and files across ticks (the lock no longer spans the land)
+      let open: ReadonlyArray<Pick<LandDeskJob, 'key' | 'pr' | 'head'>> = [];
+      try { open = d.desk!.open(); } catch { open = []; }
+      deskOut.inFlight = open.length;
+      used += open.length;
+      for (const j of open) { deskOpenPrs.add(j.pr); for (const f of currentPrs.get(j.pr)?.files ?? []) touched.add(f); }
+      // TRAIN-DESK-NO-FALLBACK: reservations the desk refused earlier hold their slot and files; on a try tick (backoff over) they are
+      // submitted again — never landed here. A PR that moved on / closed meanwhile releases its reservation (re-decided next tick).
+      try { down = d.desk!.health?.() ?? null; } catch (e) { down = `desk health unreadable: ${String(e).slice(0, 120)}`; }
+      tryNow = outage.tick >= outage.nextTry;
+      if (tryNow && down) deskFail(down);
+      for (const p of [...outage.pending]) {
+        const cur = currentPrs.get(p.pr);
+        if (!cur || cur.head !== p.head || landingResolved(p.pr, p.head)) {
+          outage.pending = outage.pending.filter(x => x !== p);
+          if (cur && !landingResolved(p.pr, p.head)) row({ pr: p.pr, head: p.head, event: 'refused', cls: 'land-error', why: 'reservation released: the head moved while the gate desk was refusing lands · next tick re-decides' });
+          continue;
+        }
+        used++; for (const f of cur.files) touched.add(f);
+        if (!tryNow || down) continue;
+        try {
+          const s = d.desk!.submit({ pr: cur, why: p.why, ctx: p.ctx, retry: false, n: p.n, ...(p.lane ? { lane: p.lane } : {}), tscAttempt: p.tscAttempt });
+          deskTried++; deskOut.submitted++; if (s.reused) deskOut.reused++;
+          outage.pending = outage.pending.filter(x => x !== p); deskOpenPrs.add(p.pr);
+          if (s.terminal) row({ pr: p.pr, head: p.head, event: 'refused', cls: 'land-error', why: `desk job ${s.key} already finished for this reservation · next tick re-decides` });
+        } catch (e) {
+          p.fails++; deskFail(String(e));
+          row({ pr: p.pr, head: p.head, event: 'decision', action: 'wait', why: `desk re-submit refused (${String(e).slice(0, 120)}) · reservation kept · try ${p.fails + 1} after backoff · no land in the tick` });
+        }
+      }
+      // A reservation with no desk job behind it (a crash between the `landing` row and the submit · a pre-v4 tick killed mid-land)
+      // would read «land in flight» forever: the PR state decides (the resume pass above took the merged ones) → a transient
+      // land-error, so the next tick re-decides it through every gate (never re-landed blind).
+      const seen = new Set<string>();
+      for (const r of [...rows].reverse()) {
+        if (r.event !== 'landing' || r.mode !== 'live' || r.synthetic) continue;
+        const k = `${r.pr}@${r.head}`;
+        if (seen.has(k)) continue; seen.add(k);
+        if (currentPrs.get(r.pr)?.head !== r.head) continue; // closed · merged · moved on — the decide pass never reads it again
+        if (deskOpenPrs.has(r.pr) || outage.pending.some(p => p.pr === r.pr && p.head === r.head) || landingResolved(r.pr, r.head)) continue;
+        row({ pr: r.pr, head: r.head, event: 'refused', cls: 'land-error', why: 'reservation without a desk job (crash between reservation and submit) · next tick re-decides' });
+        deskOut.settled.push({ pr: r.pr, outcome: 'lost' });
+      }
+    }
     // REPAIR-LANE ⑥: a head the repair lane judged rework (semantic) or unrepairable (max_failures) is off the land line — no
     // land slot, no finisher refresh, no churn re-record; the author's new head comes back on its own.
     const repairOff = (() => { try { return landExcluded(d.stateRoot, prs.filter(p => p.state === 'OPEN')); } catch { return new Map<number, string>(); } })();
@@ -931,7 +1284,10 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const metaHash = inc ? prMetaHash(pr) : '';
       const receiptFp = inc ? (() => { try { return inc.receiptFingerprint(pr.number, pr.head); } catch { return ''; } })() : '';
       const extHoldFp = inc?.holdFingerprint ? (() => { try { return inc.holdFingerprint!(pr.number, pr.head); } catch { return ''; } })() : '';
-      const holdFp = inc ? prHoldFingerprint(holds[String(pr.number)], extHoldFp) : '';
+      const activeIncident = readActiveIncident(d.stateRoot);
+      const incidentFp = activeIncident ? `${activeIncident.id}:${activeIncident.frozen.land}:${activeIncident.emergencyCells.join(',')}` : '';
+      const combinedExtHoldFp = extHoldFp && incidentFp ? `${extHoldFp}|${incidentFp}` : (extHoldFp || incidentFp);
+      const holdFp = inc ? prHoldFingerprint(holds[String(pr.number)], combinedExtHoldFp) : '';
       const dirtyReason = inc
         ? classifyPrDirtyReason({
           pr,
@@ -1027,14 +1383,20 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const inFlight = rows.some(x => x.pr === pr.number && x.head === pr.head && x.event === 'landing')
         && !rows.some(x => x.pr === pr.number && x.head === pr.head && (x.event === 'landed' || x.event === 'refused'));
       if (dec.action === 'land' && inFlight && d.mode === 'live') dec = { action: 'wait', why: 'land in flight' };
+      if (dec.action === 'land' && deskOpenPrs.has(pr.number)) dec = { action: 'wait', why: 'land in flight' }; // a desk job of this PR still runs
       if (dec.action === 'land' && activeFinisherPrs.has(pr.number)) dec = { action: 'wait', why: 'finisher in flight · retry after it settles' };
       if (dec.action === 'land' && gateRefusal) dec = { action: 'refuse', cls: gateRefusal.cls!, why: `gate refused this head: ${gateRefusal.why ?? ''}` };
+      { const w = dec.action === 'land' ? ratchetUnmeasuredWait(rows, pr.number, pr.head, now.getTime()) : null; if (w) dec = { action: 'wait', cls: 'ratchet-unmeasured', why: w }; }
       // OUTCOME-DONE-ALARMS: «ready to land» = every gate passes for this head and no gate refusal binds it (before slots /
       // overlap / in-flight waits). 11-29: «ready 19» counted sticky gate refusals too — they are their own number now.
       if (decidedLand && !gateRefusal) readyPrs.add(pr.number);
       else if (decidedLand) gateRefusedPrs.add(pr.number);
       if (dec.action === 'land' && pr.files.some(f => touched.has(f))) dec = { action: 'wait', cls: 'main-moved-overlap', why: 'same files landed this tick' };
       if (dec.action === 'land' && used >= d.slots) dec = { action: 'wait', why: `slots ${d.slots} full` };
+      // TRAIN-MANAGER v4: past the tick budget no new land is submitted (the next tick takes it · nothing is reserved).
+      if (dec.action === 'land' && useDesk && overBudget()) { deferredLands++; dec = { action: 'wait', why: 'tick budget spent · next tick' }; }
+      // TRAIN-DESK-NO-FALLBACK: the desk is refusing → the land waits (never runs here) · nothing reserved
+      { const blocked = dec.action === 'land' ? deskBlocked() : null; if (blocked) dec = { action: 'wait', why: blocked }; }
       if (dec.action === 'land') {
         const order = await checkDeclaredOrder(pr, n => d.prNow(n));
         if (order) dec = { action: order.includes('cycle') ? 'refuse' : 'wait', why: order };
@@ -1061,7 +1423,9 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         if (next && next.owner !== 'land-graph') addRefusal(pr, dec.cls, fixOf(pr, dec.cls, dec.why));
       }
       const prev = lastFor(rows, pr.number, pr.head, 'decision');
-      if (!prev || prev.action !== dec.action || prev.cls !== dec.cls || prev.next?.owner !== next?.owner || prev.next?.action !== next?.action) row({ pr: pr.number, head: pr.head, event: 'decision', action: dec.action, ...(dec.cls ? { cls: dec.cls } : {}), why: dec.why, ...(next ? { next } : {}) });
+      if (!prev || prev.action !== dec.action || prev.cls !== dec.cls || prev.next?.owner !== next?.owner || prev.next?.action !== next?.action) {
+        row({ pr: pr.number, head: pr.head, event: 'decision', action: dec.action, ...(dec.cls ? { cls: dec.cls } : {}), why: dec.why, ...(dec.action === 'refuse' && gateRefusal?.autoMerge ? { autoMerge: true } : {}), ...(next ? { next } : {}) });
+      }
       if (dec.card && dec.cls && !fk) sendCard(pr.number, pr.head, dec.card, dec.cls);
       // Stall: ready to land but not landed for 30 min → JUD + OP once.
       const firstReady = rows.find(x => x.pr === pr.number && x.head === pr.head && x.event === 'decision' && x.action === 'land');
@@ -1125,43 +1489,61 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       // pass, every reserved land at once — the reservation above already keeps them on disjoint files and ≤ slots, so a
       // tick costs one land, not slots × one land (11-30 실측: 3 lands in a row = a 14–24 min tick → ceiling 12.9/h).
       const decWhy = dec.why; const decLane = dec.lane;
+      const landCtx = { ...(decLane ? { lane: decLane } : {}), baselineDiff, tscAttempt: tscTries(rows, pr.number, pr.head) };
+      // TRAIN-MANAGER v4: the land command is a GATE-DESK job (submit · never wait · the next tick collects and settles it).
+      if (useDesk) {
+        const nth = rows.filter(x => x.pr === pr.number && x.head === pr.head && x.event === 'landing').length; // this landing row is the nth
+        try {
+          const s = d.desk!.submit({ pr, why: decWhy, ctx: ctxNow, retry: false, n: nth, ...(decLane ? { lane: decLane } : {}), tscAttempt: landCtx.tscAttempt });
+          deskTried++; deskOut.submitted++; if (s.reused) deskOut.reused++;
+          // the same reservation's job already ended and was collected (never re-run by the desk) → release it now, re-decided next tick
+          if (s.terminal) row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'land-error', why: `desk job ${s.key} already finished for this reservation · next tick re-decides` });
+        } catch (e) {
+          // TRAIN-DESK-NO-FALLBACK: the desk refused (kinds unreadable · ledger IO) — the reservation stays and goes to the desk again
+          // after the backoff; the land never runs inside the tick (12-01: in-tick lands = 30–46 min ticks · canary stalls · livelock).
+          deskFail(String(e));
+          outage.pending.push({ pr: pr.number, head: pr.head, n: nth, why: decWhy, ctx: ctxNow, ...(decLane ? { lane: decLane } : {}), tscAttempt: landCtx.tscAttempt, fails: 1 });
+          row({ pr: pr.number, head: pr.head, event: 'decision', action: 'wait', why: `desk submit failed (${String(e).slice(0, 120)}) · reservation kept · re-submit after backoff · no land in the tick` });
+        }
+        continue;
+      }
       landJobs.push({ pr: pr.number, head: pr.head, run: async () => {
-        const ctx = { ...(decLane ? { lane: decLane } : {}), baselineDiff, tscAttempt: tscTries(rows, pr.number, pr.head) };
-        let res = await d.land(pr, receipt!, decWhy, ctx).catch(e => ({ rc: 99, text: String(e) }));
-        let cls = classifyLandExit(res.rc, res.text);
-        let after = await d.prNow(pr.number).catch(() => null);
-        // Base changed mid-merge → retry once on the new main (the land command re-merges), then refuse with a card.
-        // A JUD veto that arrived during the (long) land command stops the retry too.
-        const holdRetry = cls === 'merge-conflict' && after?.state !== 'MERGED' ? vetoFor(d, readHolds(d.stateRoot), pr) : null;
-        if (holdRetry) { row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'held', why: holdRetry, ctx: ctxNow }); return; }
-        if (cls === 'merge-conflict' && after?.state !== 'MERGED' && after?.head === pr.head) {
-          row({ pr: pr.number, head: pr.head, event: 'decision', action: 'land', why: 'base changed mid-merge · retry once' });
-          res = await d.land(pr, receipt!, `${decWhy} · retry`, ctx).catch(e => ({ rc: 99, text: String(e) }));
-          cls = classifyLandExit(res.rc, res.text);
-          after = await d.prNow(pr.number).catch(() => null);
-        }
-        if (cls && after?.state !== 'MERGED') {
-          const stop = res.text.split('\n').filter(l => /STOP|REFUSE/.test(l)).pop() ?? `rc=${res.rc}`;
-          const firstFailure = res.text.split(/\r?\n/u).find(line => /^\s*RATCHET_TEST\s+\(fail\)/u.test(line));
-          const cause = cls === 'test-interference' || cls === 'ratchet-preflight'
-            ? `${ratchetCause(res.text)}${firstFailure ? ` · first failure: ${firstFailure.trim()}` : ''}`
-            : cls === 'tsc' ? tscCause(res.text) : '';
-          const auto = (cls === 'merge-conflict' || cls === 'stale-base-revert') && !!d.smartMerge && !!d.finisher && !pr.crossRepo && !!pr.headRef;
-          row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}`, ctx: ctxNow, ...(auto ? { autoMerge: true } : {}) });
-          // SMART-MERGE: a land-time conflict with main is the finisher's — smart refresh this tick (resolved push or a
-          // needs-finisher card with the hunks), no author card.
-          if ((cls === 'merge-conflict' || cls === 'stale-base-revert') && d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef) {
-            if (!cands.some(c => c.pr.number === pr.number && (c.kind === 'refresh' || c.kind === 'rebuild'))) { const ph = parentHeads(); cands.push({ pr, kind: 'refresh', need: 'receipt', ...(ph ? { parentHeads: ph } : {}) }); }
-            return;
-          }
-          // TSC-TIMEOUT at land time: retried next tick on the next host; the RES card only once the retries are spent.
-          if (cls !== 'tsc-timeout' || tscTries(rows, pr.number, pr.head) >= TSC_LAND_RETRIES) sendCard(pr.number, pr.head, card(cls, pr, `rc=${res.rc}${cause}`, d.cardSeat, d.org), cls);
-          return;
-        }
-        row({ pr: pr.number, head: pr.head, event: 'landed', why: decWhy, doneAt: d.now().toISOString() }); out.landed.push(pr.number);
-        hotNote(hr => landRow(hr, pr.number, 'landed', now));
-        notice(pr, decWhy);
+        const res = await d.land(pr, receipt!, decWhy, landCtx).catch(e => ({ rc: 99, text: String(e) }));
+        await afterLand(pr, decWhy, ctxNow, res, { again: () => d.land(pr, receipt!, `${decWhy} · retry`, landCtx).catch(e => ({ rc: 99, text: String(e) })) });
       } });
+    }
+    // TRAIN-DESK-NO-FALLBACK: settle the outage book — a try tick the desk refused outright (no submit taken) → streak + backoff
+    // (+ the incident once at incident_after) · a tick where the desk took a land (or a try tick with the desk up and nothing held)
+    // → the outage ends (its incident resolved); a land refused beside a taken one stays held and goes again next tick.
+    if (useDesk) {
+      const pol = d.deskOutage ?? null;
+      const o: NonNullable<NonNullable<TickResult['desk']>['outage']> = { streak: 0, nextTryInTicks: 0, pending: [], down, incident: null };
+      if (deskFailed() && deskTried === 0) {
+        outage.streak++; outage.lastWhy = deskFailWhy; outage.since ??= d.now().toISOString();
+        outage.nextTry = outage.tick + deskBackoffTicks(pol ?? { backoffBaseTicks: 1, backoffMaxTicks: 1 }, outage.streak);
+        if (pol && !outage.incident && outage.streak >= pol.incidentAfter) {
+          const prsHeld = outage.pending.map(p => p.pr);
+          try {
+            o.raised = pol.raise({ cause: DESK_OUTAGE_CAUSE, count: outage.streak, prs: prsHeld, why: `gate desk refused ${outage.streak} land tries in a row since ${outage.since} · ${deskFailWhy} · lands stopped (reservations held: ${prsHeld.length})` });
+            outage.incident = DESK_OUTAGE_CAUSE;
+          } catch (e) { o.raised = `incident raise failed: ${String(e).slice(0, 120)} · next failed try raises again`; }
+        }
+      } else if (deskTried > 0 || (tryNow && !deskFailed() && outage.pending.length === 0)) {
+        if (outage.incident && pol) { try { o.resolved = pol.resolve(outage.incident, `gate desk took lands again after ${outage.streak} failed tries (since ${outage.since})`); } catch (e) { o.resolved = `resolve failed: ${String(e).slice(0, 120)}`; } }
+        outage.streak = 0; outage.nextTry = 0; outage.since = null; outage.incident = null; outage.lastWhy = null;
+      }
+      o.streak = outage.streak; o.nextTryInTicks = Math.max(0, outage.nextTry - outage.tick); o.pending = outage.pending.map(p => p.pr); o.incident = outage.incident;
+      deskOut.outage = o;
+      try { writeDeskOutage(d.stateRoot, outage); } catch (e) { noteRecordErr(`desk-outage-write-failed: ${String(e).slice(0, 120)}`); }
+    }
+    // LAND-CAPACITY-AUTOSCALE ① (12-02 07:34Z: ready 124 · the guardian read «대기 0»): the landable backlog — ready heads that neither
+    // took a slot this tick nor run as a land job — and how long they have been ready (the ledger's first ready row of the head).
+    {
+      const reserved = new Set(rows.slice(firstNewRow).filter(r => r.event === 'landing').map(r => r.pr));
+      const since = readySinceMap(prs, rows);
+      const left = [...readyPrs].filter(n => !reserved.has(n) && !deskOpenPrs.has(n));
+      const ages = left.flatMap(n => { const t = since.get(n); return t === undefined ? [] : [Math.max(0, Math.round((now.getTime() - t) / 60_000))]; }).sort((a, b) => a - b); // not-policy: ms → min
+      out.backlog = { count: left.length, ageP50Min: ages.length ? ages[Math.floor((ages.length - 1) / 2)]! : null, ageMaxMin: ages.length ? ages[ages.length - 1]! : null };
     }
     const decidedAt = Date.now();
     beat();
@@ -1179,6 +1561,24 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     // and a row written only at the very end read as «no signal» to the allocator, which pinned the cap.
     if (!d.dry && !d.synthetic && d.stageSignal) { try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
     const signalCut = rows.length;
+    // FEATURE-OVERLAP-AT-CLAIM ③: medium-to-strong overlapping pairs trigger immediate smart-merge refresh onto the trailing
+    // PR on push (log-only; never waits for a land-time merge refusal).
+    if (d.earlyIntegrate && d.finisher) {
+      let triggers: readonly EarlyIntegrationTrigger[] = [];
+      try { triggers = d.earlyIntegrate(); } catch { triggers = []; }
+      const queuedEarly: number[] = [];
+      for (const tr of triggers) {
+        const pr = currentPrs.get(tr.trailingPr);
+        if (!pr || pr.state !== 'OPEN' || pr.draft || pr.crossRepo || !pr.headRef || pr.head !== tr.trailingHead) continue;
+        if (repairOff.has(pr.number) && !d.synthetic) continue;
+        if (out.landed.includes(pr.number) || activeFinisherPrs.has(pr.number)) continue;
+        if (cands.some(c => c.pr.number === pr.number && (c.kind === 'refresh' || c.kind === 'rebuild'))) continue;
+        const ph = parentHeads([tr.leadHead]);
+        cands.push({ pr, kind: 'refresh', need: 'receipt', ...(ph ? { parentHeads: ph } : {}) });
+        queuedEarly.push(pr.number);
+      }
+      if (queuedEarly.length) out.earlyIntegrated = queuedEarly;
+    }
     // Finisher pass: settle running pregates, then launch / refresh this tick's candidates (bounded · deduped by head).
     if (finBook && finDeps) {
       const book = finBook;
@@ -1234,7 +1634,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       out.incidents = reconcileIncidents({ stateRoot: d.stateRoot, policy: ip, now, refusals: refusals.filter(r => blocked.has(r.pr)),
         openPrs: new Map(prs.filter(p => p.state === 'OPEN').map(p => [p.number, p.head] as const)), stillBlocked: blocked,
         ...(d.synthetic ? { domain: 'land-refusal-synthetic' } : {}),
-        post: (to, body, opts) => { try { d.post(to, body, { kind: 'request', ...opts }); } catch { /* one failed mail must not stop the tick — the case row stands */ } } });
+        post: (to, body, opts) => { try { d.post(to, body, { ...opts, kind: opts.kind ?? 'event' }); } catch { /* one failed mail must not stop the tick — the case row stands */ } } });
     }
     // STALE-PR-24H: every open PR older than 24 h with its reason · reap only what is provably already in main.
     out.stale = stalePrs(prs, reasons, now.getTime());
@@ -1253,6 +1653,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       }
     }
     if (d.prAging) out.aging = ageZombies(d, prs, rows, row, now.getTime(), live);
+    if (useDesk) out.desk = deskOut;
+    if (budgetMs !== null) out.budget = { limitSec: Math.round(budgetMs / 1000), usedSec: Math.round((budgetClock() - budgetStart) / 1000), deferredLands };
     const endAt = Date.now();
     const ph = { decideMs: decidedAt - startedAt, landMs: landedAt - decidedAt, finisherMs: finishedAt - landedAt, postMs: endAt - finishedAt };
     out.phases = { ...ph, totalMs: endAt - startedAt, longest: longestPhase(ph) };
@@ -1284,8 +1686,15 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       try {
         writeFileSync(join(landHome(d.stateRoot), 'last-tick.json'), JSON.stringify({ at, mode: d.mode, decisions: out.decisions.length, landed: out.landed, slots: d.slots, phases: out.phases, orderBasis: out.orderBasis,
           ...(out.incremental ? { incremental: out.incremental } : {}),
+          ...(out.desk ? { desk: { collected: out.desk.collected, submitted: out.desk.submitted, reused: out.desk.reused, inFlight: out.desk.inFlight, ...(out.desk.outage ? { outage: out.desk.outage } : {}) } } : {}),
+          ...(out.budget ? { budget: out.budget } : {}),
           ...(hot ? { hotRecords: (() => { try { return hitRate(hotRows ?? readHotRows(d.stateRoot)).line; } catch { return null; } })() } : {}),
           ready: readyPrs.size, readyNotLanded: [...readyPrs].filter(pr => !out.landed.includes(pr)).length, gateRefused: gateRefusedPrs.size,
+          ...(out.backlog ? { backlog: out.backlog } : {}),
+          // LAND-CAPACITY-AUTOSCALE ① ⊕ PIPELINE-RNR §5 (pipeline-board@1): the land stage's demand row — the train manager's op-phase
+          // capacity reads it (graphs/loop-agents/train-manager/agent.yaml phase.capacity) · the guardian only reads the board.
+          ...(out.backlog ? { demand: { queue: out.backlog.count, queueAgeMin: out.backlog.ageMaxMin, running: out.desk ? out.desk.inFlight + out.desk.submitted - out.desk.reused : 0,
+            executed: out.desk?.settled.length ?? 0, failed: out.desk?.settled.filter(x => x.outcome !== 'landed').length ?? 0 } } : {}),
           ...(out.incidents ? { incidents: { open: out.incidents.open, overdue: out.incidents.overdue, opened: out.incidents.opened.length, escalated: out.incidents.escalated.length,
             deferred: out.incidents.deferred, ownerActedRatio: out.incidents.ownerActedRatio, acted: out.incidents.acted, expired: out.incidents.expired } } : {}),
           ...(out.aging ? { aging: { drafted: agingBy('drafted'), wouldDraft: agingBy('would-draft'), draftFailed: agingBy('draft-failed'), deferred: agingBy('deferred'),

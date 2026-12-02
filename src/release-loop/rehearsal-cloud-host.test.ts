@@ -112,14 +112,14 @@ describe('REHEARSAL-CLOUD-HOST lifecycle through fake-cloud-vm', () => {
   test('runs on aws1 only, keeps other resources unchanged, and stops only after final receipt', async () => {
     await withSimClock(EPOCH, async () => {
       const { fleet, port } = fixture();
-      fleet.createFromImage({ id: 'node-b-gate', imageDigest: IMAGE, hourlyCost: 0 });
-      const otherBefore = fleet.status('node-b-gate');
+      fleet.createFromImage({ id: 'msb1-gate', imageDigest: IMAGE, hourlyCost: 0 });
+      const otherBefore = fleet.status('msb1-gate');
       fleet.stop('aws1');
       const result = await runStep(base, port, async (host) => ({ value: host, outcome: 'ok', receiptPersisted: true }));
       expect(result).toMatchObject({ outcome: 'measured', measurementOutcome: 'ok', host: 'aws1', value: 'aws1', receiptPersisted: true, stopped: true });
       expect(fleet.status('aws1').state).toBe('parked');
       expect(fleet.events().some((event) => event.type === 'resume' && event.id === 'aws1')).toBe(true);
-      expect(fleet.status('node-b-gate')).toEqual(otherBefore);
+      expect(fleet.status('msb1-gate')).toEqual(otherBefore);
       expect(fleet.events().some((event) => event.type === 'forbidden-terminate')).toBe(false);
     });
   });

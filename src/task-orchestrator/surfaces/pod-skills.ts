@@ -25,7 +25,7 @@ const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
 /** 이미지로 가면 안 되는 것 — 비밀 ⊕ 재생성물 ⊕ «개인 데이터·상태». 이름(경로 조각) 기준.
  *  🔐 2026-09-27(🅞 짚음): 스킬 폴더의 `data/`(yt-vault 413MB · 구독·흡수 이력 DB) · `.elanous/`(스킬이 쓴 관측·상태) · DB 파일이
- *  이미지(→ node-b 레지스트리)에 구워질 뻔했다 — 코드만 이미지로, 데이터는 런이 산출 폴더로 받는다. */
+ *  이미지(→ msb1 레지스트리)에 구워질 뻔했다 — 코드만 이미지로, 데이터는 런이 산출 폴더로 받는다. */
 const EXCLUDED_NAME = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx)|auth[^/]*\.json|credentials[^/]*\.json|token[^/]*\.json|node_modules|\.venv|venv|__pycache__|\.cache|\.git|\.DS_Store|.*\.log|data|\.elanous|\.monad|.*\.(db|sqlite|sqlite3|db-wal|db-shm|sqlite-wal|sqlite-shm))$/iu;
 
 export function podSkillsListPath(configDir: string = getElanousConfigDir()): string {

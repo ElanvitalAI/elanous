@@ -266,12 +266,16 @@ export function pickWorkerByMix(
   claudeDispatchKinds: readonly string[],
   recentByKind: Readonly<Record<string, number>> = {},
   nowMs = Date.now(),
+  /** LLM-SUBSCRIPTION-PACING (mix.yaml payers × adjust × phases): the payer factor of a kind — multiplies its dispatch.yaml weight. */
+  kindFactor: (kind: string) => number = () => 1,
 ): { readonly seat: string; readonly kind: string; readonly tier: DifficultyTier; readonly why: string } | { readonly seat: null; readonly to: string; readonly tier: DifficultyTier; readonly why: string } {
   if (!policy.mix) return pickWorker(cell, idle, policy, claudeDispatchKinds, nowMs);
   const r = dispatchKindsFor(cell, policy, claudeDispatchKinds, nowMs);
   // a P0 row is strict order (대표 12-01 «medium P0 → Claude»): the first idle kind of the row, no mix
   if (r.p0) return pickWorker(cell, idle, policy, claudeDispatchKinds, nowMs);
-  const tierWeights = policy.mix.weights[r.tier];
+  const baseWeights = policy.mix.weights[r.tier];
+  const factorOf = (k: string): number => { try { const f = kindFactor(k); return Number.isFinite(f) && f >= 0 ? f : 1; } catch { return 1; } };
+  const tierWeights: Record<string, number> = Object.fromEntries(Object.entries(baseWeights).map(([k, w]) => [k, w * factorOf(k)]));
   const available = r.kinds.filter(kind => idle.some(w => w.kind === kind));
   if (!available.length) {
     return { seat: null, to: r.kinds.length ? policy.boundaries.workers_short : policy.boundaries.cells_short, tier: r.tier, why: r.kinds.length ? `${r.why} — no idle ${r.kinds.join(' / ')}` : r.why };

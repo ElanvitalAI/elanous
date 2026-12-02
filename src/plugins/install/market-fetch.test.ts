@@ -333,20 +333,20 @@ describe('signed market fetch', () => {
     }
   });
 
-  // node-b-opens-internal-market → mbp-discovers-signed-pack-metadata — a refutation scenario.
+  // msb1-opens-internal-market → mbp-discovers-signed-pack-metadata — a refutation scenario.
   // mbp discovers pack metadata only by fetching via ensureInternalMarketIndex with the market-bound key
   // and its allowed tenant; every alternative receive path is refuted below. The original ask's (b)
   // clause is truncated mid-sentence ("바깥 공…") and is deliberately not guessed: the refutation
   // boundary covers only the lines grounded in this repository — tenant allowlist, market-bound key,
   // and invisibility of the internal market to the public fetch path.
-  test('node-b internal market exposes signed pack metadata only to the bound key and allowed tenant', async () => {
+  test('msb1 internal market exposes signed pack metadata only to the bound key and allowed tenant', async () => {
     const opts = setup();
     const bound = generateIndexKeyPair();
     const global = generateIndexKeyPair();
     const indexObject = (enterpriseId: string) => ({ name: 'private', interface: { displayName: 'Private' }, sequence: 1, plugins: [],
       knowledgePacks: [{ name: 'sales', version: '1.0.0', visibility: 'internal', enterpriseId, artifact: { sha256: 'a'.repeat(64), bytes: 1, key: 'sales.tgz' } }] });
     const index = (enterpriseId: string) => Buffer.from(JSON.stringify(indexObject(enterpriseId)));
-    // node-b opens the internal market: the signing key is bound to the market and only tenant-a (mbp)
+    // msb1 opens the internal market: the signing key is bound to the market and only tenant-a (mbp)
     // is on the allowlist. The global plugin trust pool holds a different key that must never verify it.
     writeFileSync(opts.configPath, JSON.stringify({ market: { trustedKeys: [{ keyId: global.keyId, publicKey: global.publicKey }], internalMarkets: [
       { name: 'private', url: 'https://private.example.org/', enterpriseIds: ['tenant-a'], trustedKeys: [{ keyId: bound.keyId, publicKey: bound.publicKey }] },

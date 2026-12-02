@@ -185,7 +185,7 @@ test('remote train gate wrapper runs the receipt CLI marker writer and harvests 
         if (cmd === 'git' && args[0] === 'rev-parse' && args.at(-1)?.startsWith('origin/main'))
           return { rc: 0, stdout: `${base}\n`, stderr: '' };
         if (cmd === 'git' && args[0] === 'config')
-          return { rc: 0, stdout: 'git@github.com:ElanvitalAI/elanous.git\n', stderr: '' };
+          return { rc: 0, stdout: 'git@github.com:joosung80/elanous-agent.git\n', stderr: '' };
         if (cmd === 'git' && args[0] === 'push') return { rc: 0, stdout: '', stderr: '' };
         const result = spawnSync(cmd, args, { cwd: commandCwd, encoding: 'utf8' });
         return { rc: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '',
@@ -204,8 +204,8 @@ test('remote train gate wrapper runs the receipt CLI marker writer and harvests 
       },
     };
     const gate = await runTrainGateOnHost({ repo: cwd, commit: head, baseSha: base, changedFiles: ['src/a.test.ts'],
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'node-b', slotWaitSeconds: 0 } }, runner, { observe: () => {} });
-    expect(gate).toMatchObject({ outcome: 'pass', rc: 0, host: 'node-b' });
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'msb1', slotWaitSeconds: 0 } }, runner, { observe: () => {} });
+    expect(gate).toMatchObject({ outcome: 'pass', rc: 0, host: 'msb1' });
     expect(Object.values(loadGateReceipts(cutRegistry))).toEqual(expect.arrayContaining([
       expect.objectContaining({ headCommit: head, verdict: 'passed' }),
     ]));

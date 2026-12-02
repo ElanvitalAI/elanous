@@ -174,7 +174,7 @@ export interface DevCliOpts {
 
 export type DevCliExecutor =
   | { kind: 'self' }
-  | { kind: 'external'; backend: 'codex' | 'claude' | 'gemini' | 'grok'; transport: 'pty' | 'acp' };
+  | { kind: 'external'; backend: 'codex' | 'claude' | 'agy' | 'grok'; transport: 'pty' | 'acp' };
 
 export type DevChildExecution<T> =
   | { ok: true; result: T }

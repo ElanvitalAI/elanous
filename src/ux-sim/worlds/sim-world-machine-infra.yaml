@@ -35,3 +35,5 @@ scenarios:
   - { id: WT-EPHEMERAL-ELIGIBLE, module: src/ux-sim/sim-world/machine-infra/worktree-ephemeral.ts }
   - { id: WT-EPHEMERAL-ACTIVE-PTY, module: src/ux-sim/sim-world/machine-infra/worktree-ephemeral.ts }
   - { id: POD-JOB-ONE, module: src/ux-sim/sim-world/machine-infra/pod-job-one.ts }
+  - { id: KIT-HOST-EXEC-RECEIPTS, module: src/ux-sim/sim-world/machine-infra/kit-host-exec.ts }
+  - { id: CLOUD-VM-REMOTE-TAB, module: src/ux-sim/sim-world/machine-infra/cloud-vm-remote-tab.ts }

@@ -110,6 +110,13 @@ export async function superviseOpsRun(input: SuperviseInput): Promise<SuperviseR
   write({ phase: 'decided', change, verdict });
   if (verdict.disposition === 'refuse') return { failure, change, verdict };
   if (verdict.disposition === 'propose') { input.propose?.(header?.owner ?? 'OP', change, verdict); return { failure, change, verdict }; }
+  if (change.kind === 'add-node' || change.kind === 'remove-node' || change.kind === 'replan') {
+    // ops graphs have no node applier (the Elan graph has one · elan-graph.ts) — an allowed node change still goes to the owner as a card
+    const card: ArgVerdict = { disposition: 'propose', effectiveCap: verdict.effectiveCap, required: verdict.required, why: `${change.kind} on an ops graph: no node applier here — owner card` };
+    write({ phase: 'decided', change, verdict: card });
+    input.propose?.(header?.owner ?? 'OP', change, card);
+    return { failure, change, verdict: card };
+  }
   const reentry = rec(rec(rec(doc.ops).arg).reentry);
   const from = change.kind === 'bypass-edge' ? change.to! : typeof reentry[change.node] === 'string' ? String(reentry[change.node]) : change.node;
   const prior = rec(rec(state.input).__ops_params);

@@ -3,7 +3,7 @@ loop:
   title: 그래프 아나토미 매일 생성
   description: 설치본에서 그래프 아나토미를 내고 어제 대비 더해진·빠진 노드를 적는다
   trigger:
-    cron: '40 4 * * *'
+    cron: '40 1 * * *'
 version: 1
 entry_node: generate
 terminal_nodes: [done, failed]

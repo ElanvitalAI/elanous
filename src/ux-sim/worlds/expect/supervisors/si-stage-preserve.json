@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SI-STAGE-PRESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "SI-STAGE-PRESERVE (W3 3b): preserves child summary artifacts, pushes blocked branch or draft PR, and falls back to worktree preservation on push failure"
+    }
+  }
+}

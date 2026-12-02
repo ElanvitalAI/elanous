@@ -18,6 +18,10 @@ export interface ElsPaneSpawnReport {
   readonly goal: string | null;
   readonly host: string | null;
   readonly owner: string | null;
+  /** ELS-WORKER-LEDGER-LIVE: the parent worker id (a child pane opened by another pane's agent) — absent = no parent. */
+  readonly parent?: string | null;
+  /** ELS-WORKER-LEDGER-LIVE: the els pane that opened this one (server-set) — the live reporter turns it into `parent`. */
+  readonly parentPane?: string | null;
 }
 
 export interface ElsStateChangeReport {
@@ -91,6 +95,7 @@ export function reportWorkerSpawned(store: WorkerRegistryStore, report: ElsPaneS
     goal: report.goal ?? undefined,
     host: report.host ?? undefined,
     owner: report.owner ?? undefined,
+    ...(report.parent ? { parent: report.parent } : {}),
     paneId: report.paneId,
     eventId: report.eventId ?? undefined,
   });

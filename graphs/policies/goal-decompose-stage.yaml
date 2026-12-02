@@ -1,0 +1,5 @@
+# GOAL-DECOMPOSE-STAGE (0.4.12 P1 · src/self-implement/stages/decompose.ts)
+# Declarative bounds for W1 1c decompose stage & idempotent child launches.
+version: 1
+max_pieces: 16
+min_pieces_for_fanout: 1

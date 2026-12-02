@@ -42,3 +42,4 @@ scenarios:
   - { id: GRAPH-MAP-WF-ITERATION, module: src/ux-sim/sim-world/graph/graph-map-general.ts }
   - { id: GRAPH-MAP-CALL-DYNAMIC, module: src/ux-sim/sim-world/graph/graph-map-general.ts }
   - { id: GRAPH-MAP-FAIL, module: src/ux-sim/sim-world/graph/graph-map-general.ts }
+  - { id: GRAPH-CODE-NODE-SANDBOX, module: src/ux-sim/sim-world/graph/code-node-sandbox.ts }

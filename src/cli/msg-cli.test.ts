@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Command } from 'commander';
 import { MsgStore, type Message } from '../msg/msg-store.js';
+import { MIRROR_SUMMARY_INTERVAL_MS } from '../msg/msg-mirror-policy.js';
 import { readPostOffice, writePostOffice } from '../msg/msg-post-office.js';
 import { startMsgSseServer } from '../msg/msg-sse-server.js';
 import { formatMessage, registerMsgCommands, HOOK_STDIN_READ_LIMIT_MS, type MsgCliDeps } from './msg-cli.js';
@@ -423,7 +424,7 @@ test('address register writes one private central registry row with explicit wak
   const rebound = JSON.parse(readFileSync(registryPath, 'utf8')).seats.find((row: { address: string }) => row.address === 'NT-1');
   expect(rebound).toMatchObject({ target: 'wJ:p11', optIn: false });
   expect(readFileSync(join(seatStateRoot, 'OP', 'tools', 'seat-panes.tsv'), 'utf8')).toBe('NT-1\twJ:p11\n');
-  await f.run('address', 'register', 'NT-1', '--herdr-pane', 'wJ:p12', '--host', 'node-c', '--replace');
+  await f.run('address', 'register', 'NT-1', '--herdr-pane', 'wJ:p12', '--host', 'minih', '--replace');
   expect(readFileSync(join(seatStateRoot, 'OP', 'tools', 'seat-panes.tsv'), 'utf8')).toBe('');
 });
 
@@ -431,15 +432,15 @@ test('remote tmux registration revokes old pane consent and requires exact seat 
   const seatStateRoot = mkdtempSync(join(tmpdir(), 'msg-seat-tmux-'));
   dirs.push(seatStateRoot);
   const f = fixture('', () => ({ wakeDeps: { seatStateRoot, listPtys: () => [], listHerdrPanes: () => [] } }));
-  await f.run('address', 'register', 'TC-H-CX-15', '--herdr-pane', 'wJ:p10', '--host', 'node-b', '--wake');
-  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'node-b', '--replace', '--json');
+  await f.run('address', 'register', 'TC-H-CX-15', '--herdr-pane', 'wJ:p10', '--host', 'msb1', '--wake');
+  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'msb1', '--replace', '--json');
   const first = JSON.parse(f.stdout.at(-1)!);
   expect(first).toMatchObject({ address: 'TC-H-CX-15', paneId: 'seat-TC-H-CX-15', wakeEnabled: false });
   await f.run('route', 'TC-H-CX-15', '--json');
   expect(JSON.parse(f.stdout.at(-1)!)).toMatchObject({ wake: 'tmux', target: 'seat-TC-H-CX-15', optIn: false });
-  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'node-b', '--wake', '--json');
+  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'msb1', '--wake', '--json');
   expect(JSON.parse(f.stdout.at(-1)!)).toMatchObject({ changed: true, wakeEnabled: true });
-  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-OTHER', '--host', 'node-b', '--replace', '--wake');
+  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-OTHER', '--host', 'msb1', '--replace', '--wake');
   expect(f.exits.at(-1)).toBe(2);
   const row = JSON.parse(readFileSync(join(seatStateRoot, 'seat-registry.json'), 'utf8')).seats.find((entry: { address: string }) => entry.address === 'TC-H-CX-15');
   expect(row).toMatchObject({ target: 'seat-TC-H-CX-15', wake: 'tmux', optIn: true });
@@ -459,11 +460,11 @@ test('real msg post CLI wakes only the explicitly re-opted remote tmux seat', as
           + '%22|seat-OTHER|/Users/test/elanous-hq/seats/OTHER/work|0|codex\n' : '', stderr: '' };
     },
   } }));
-  await f.run('address', 'register', 'TC-H-CX-15', '--herdr-pane', 'wJ:p10', '--host', 'node-b', '--wake');
-  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'node-b', '--replace');
+  await f.run('address', 'register', 'TC-H-CX-15', '--herdr-pane', 'wJ:p10', '--host', 'msb1', '--wake');
+  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'msb1', '--replace');
   await f.run('post', '--no-coalesce', '--from', 'OP', '--to', 'TC-H-CX-15', 'before consent');
   expect(sent).toHaveLength(0);
-  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'node-b', '--wake');
+  await f.run('address', 'register', 'TC-H-CX-15', '--tmux-session', 'seat-TC-H-CX-15', '--host', 'msb1', '--wake');
   await f.run('post', '--no-coalesce', '--from', 'OP', '--to', 'TC-H-CX-15', 'after consent');
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain('%21');
@@ -1649,6 +1650,42 @@ test('msg serve --sse publishes its port for the restart path and clears it when
   expect(readPostOffice(dir)).toBeNull();
 });
 
+test('msg mirror CLI sends only production-real ledger events to its GitHub transport', async () => {
+  const comments: string[] = [];
+  let cursor = 0;
+  const target = { repo: 'owner/repo', issueNumber: 41 };
+  const summaryWindowEnd = new Date(Math.floor(Date.now() / MIRROR_SUMMARY_INTERVAL_MS) * MIRROR_SUMMARY_INTERVAL_MS).toISOString();
+  const f = fixture('', ({ path }) => ({
+    openReadStore: () => new MsgStore(path, { readOnly: true }),
+    mirrorTarget: target,
+    mirrorState: {
+      read: () => ({ version: 1, target, messageCursor: cursor, summaryWindowEnd }),
+      write: next => { cursor = next.messageCursor; },
+    },
+    mirrorTransport: {
+      countComments: () => 0, hasMarker: () => false,
+      postComment: (_target, body) => { comments.push(body); },
+      createNextChannel: current => current, linkAndCloseChannel: () => {},
+    },
+  }));
+  const store = f.store();
+  try {
+    store.post({ from: 'TC', to: 'OP', kind: 'incident', body: 'real event',
+      provenance: { universe: 'prod', source: 'real' } });
+    store.post({ from: 'TC', to: 'OP', kind: 'incident', body: 'sim event',
+      provenance: { universe: 'sim', source: 'sim', device: 'fake-msg', scenario: 'mirror-leak' } });
+    store.post({ from: 'TC', to: 'OP', kind: 'incident', body: 'unknown event' });
+  } finally { store.close(); }
+  await f.run('mirror', '--json');
+  expect(f.stderr).toEqual([]);
+  expect(JSON.parse(f.stdout.at(-1)!)).toMatchObject({ status: 'synced', scanned: 3, posted: 1, sourceCursor: 3 });
+  expect(comments).toHaveLength(1);
+  expect(comments[0]).toContain('real event');
+  expect(comments[0]).not.toContain('sim event');
+  expect(comments[0]).not.toContain('unknown event');
+  expect(cursor).toBe(3);
+});
+
 test('MSG-RECEIPTS-FOLLOWUP ① — positional and --through hand acks leave «seen» for acknowledged messages', async () => {
   const f = fixture();
   const writer = f.store();
@@ -1743,7 +1780,7 @@ test('route reads the registered remote host ELS ledger and does not use the loc
   const f = fixture('', () => ({ wakeDeps: {
     listHerdrPanes: () => [],
     readRegistry: () => ({ status: 'ready', registry: { version: 1, seats: [
-      { address: 'CX2', host: 'node-b', wake: 'herdr', target: 'wX:p2', replyBody: 'agent', optIn: false },
+      { address: 'CX2', host: 'msb1', wake: 'herdr', target: 'wX:p2', replyBody: 'agent', optIn: false },
     ] } }),
     elsRequestForHost: async (host, request) => {
       hosts.push(`${host}:${request.op}`);
@@ -1753,8 +1790,8 @@ test('route reads the registered remote host ELS ledger and does not use the loc
     },
   } }));
   await f.run('route', 'CX2', '--json');
-  expect(JSON.parse(f.stdout[0]!)).toMatchObject({ host: 'node-b', wake: 'els', target: 'els:w2/t2/p2', liveness: 'live', optIn: false });
-  expect(hosts).toEqual(['node-b:ls', 'node-b:status']);
+  expect(JSON.parse(f.stdout[0]!)).toMatchObject({ host: 'msb1', wake: 'els', target: 'els:w2/t2/p2', liveness: 'live', optIn: false });
+  expect(hosts).toEqual(['msb1:ls', 'msb1:status']);
 });
 
 test('route distinguishes an absent ELS seat from a failed server lookup', async () => {
@@ -1781,14 +1818,14 @@ test('remote tmux seat is live from its host ledger when ELS is unavailable', as
   const f = fixture('', () => ({ wakeDeps: {
     seatStateRoot, listHerdrPanes: () => [],
     readRegistry: () => ({ status: 'ready', registry: { version: 1, seats: [
-      { address: 'CX5', host: 'node-b', wake: 'herdr', target: 'w5:p5', replyBody: 'agent', optIn: false },
+      { address: 'CX5', host: 'msb1', wake: 'herdr', target: 'w5:p5', replyBody: 'agent', optIn: false },
     ] } }),
     elsRequestForHost: async () => ({ exitCode: 1, message: 'no ELS server' }),
     remoteSeatLiveness: async (host, seat) => { hosts.push(`${host}:${seat}`); return { state: 'live', ageMs: 0 }; },
   } }));
   await f.run('route', 'CX5', '--json');
-  expect(JSON.parse(f.stdout[0]!)).toMatchObject({ host: 'node-b', wake: 'herdr', liveness: 'live' });
-  expect(hosts).toEqual(['node-b:CX5']);
+  expect(JSON.parse(f.stdout[0]!)).toMatchObject({ host: 'msb1', wake: 'herdr', liveness: 'live' });
+  expect(hosts).toEqual(['msb1:CX5']);
 });
 
 test('route falls back to the federated Herdr host cwd when the ELS owner has no seat', async () => {
@@ -1939,14 +1976,91 @@ describe('MSG-FILTERS-RELAX — msg post accepts and stores instead of refusing'
     try { expect(store.list('OP').map((m) => m.body)).toEqual(['hello', 'decide?']); } finally { store.close(); }
   });
 
-  test('a --from that differs from the caller seat is stored with the caller in origin.seat', async () => {
-    const f = fixture('', () => ({ callerSeat: () => 'OP' }));
-    await f.run('post', 'on behalf', '--from', 'TC', '--to', 'UX', '--json');
-    expect(f.exits).toEqual([]);
-    const posted = JSON.parse(f.stdout.at(-1)!);
-    expect([posted.from, posted.origin]).toEqual(['TC', { kind: 'agent', seat: 'OP' }]);
-    const store = f.store();
-    try { expect(store.getMessage(posted.id)!.origin).toEqual({ kind: 'agent', seat: 'OP' }); } finally { store.close(); }
+  test('MSG-POST-FROM-MUST-MATCH-SEAT: mismatched --from is refused across callerSeat, ELANOUS_SEAT, cwd seat, and els pane owner (nothing stored)', async () => {
+    const cases: Array<{ label: string; overrides: () => Partial<NonNullable<Parameters<typeof registerMsgCommands>[1]>> }> = [
+      { label: 'callerSeat', overrides: () => ({ callerSeat: () => 'OP' }) },
+      { label: 'ELANOUS_SEAT', overrides: () => ({ callerSeat: undefined, env: { ELANOUS_SEAT: 'OP' }, cwd: () => '/tmp/plain-worktree' }) },
+      { label: 'cwd seat', overrides: () => ({ cwd: () => '/tmp/synth-hq/seats/OP' }) },
+      {
+        label: 'els pane owner',
+        overrides: () => ({
+          callerSeat: undefined,
+          env: { ELANOUS_ELS_PANE: 'p-op-1' },
+          cwd: () => '/tmp/plain-worktree',
+          elsRegistry: () => [{ address: 'OP', target: 'els:HQ/t1/p-op-1' }],
+        }),
+      },
+    ];
+    for (const c of cases) {
+      const f = fixture('', c.overrides);
+      await f.run('post', 'spoofed sender attempt', '--from', 'TC', '--to', 'UX', '--json');
+      expect(f.exits, c.label).toEqual([2]);
+      expect(f.stderr.at(-1), c.label).toContain('does not match caller seat OP');
+      const store = f.store();
+      try { expect(store.list('UX'), c.label).toEqual([]); } finally { store.close(); }
+    }
+
+    // Matching seat and sub-seat of caller succeed.
+    const okSeat = fixture('', () => ({ callerSeat: undefined, env: { ELANOUS_SEAT: 'MK' }, cwd: () => '/tmp/plain-worktree' }));
+    await okSeat.run('post', 'legitimate sub-seat message', '--from', 'mk/graphics', '--to', 'OP', '--json');
+    expect(okSeat.exits).toEqual([]);
+    expect(JSON.parse(okSeat.stdout.at(-1)!).from).toBe('MK/graphics');
+  });
+
+  test('MSG-POST-FROM-MUST-MATCH-SEAT: caller seat identity read failure fails closed and refuses --from without storing', async () => {
+    const failureCases: Array<{ label: string; expectedErr: string; overrides: () => Partial<NonNullable<Parameters<typeof registerMsgCommands>[1]>> }> = [
+      {
+        label: 'callerSeat read error',
+        expectedErr: 'caller seat identity read failed',
+        overrides: () => ({ callerSeat: () => { throw new Error('injected seat read EIO'); } }),
+      },
+      {
+        label: 'cwd read error',
+        expectedErr: 'caller cwd read failed',
+        overrides: () => ({ callerSeat: undefined, env: {}, cwd: () => { throw new Error('injected cwd ENOENT'); } }),
+      },
+      {
+        label: 'els pane registry read error',
+        expectedErr: 'els pane seat identity read failed',
+        overrides: () => ({
+          callerSeat: undefined,
+          env: { ELANOUS_ELS_PANE: 'p-op-9' },
+          cwd: () => '/tmp/plain-worktree',
+          elsRegistry: () => { throw new Error('injected registry corrupt'); },
+        }),
+      },
+    ];
+    for (const c of failureCases) {
+      const f = fixture('', c.overrides);
+      await f.run('post', 'unverified sender during identity read outage', '--from', 'TC', '--to', 'UX', '--json');
+      expect(f.exits, c.label).toEqual([2]);
+      expect(f.stderr.at(-1), c.label).toContain(c.expectedErr);
+      const store = f.store();
+      try { expect(store.list('UX'), c.label).toEqual([]); } finally { store.close(); }
+    }
+  });
+
+  test('MSG-POST-FROM-MUST-MATCH-SEAT: 1-2 char placeholder bodies («x», «ok», «응», padded «  x  ») are refused without storing', async () => {
+    for (const badBody of ['x', 'ok', '응', '  x  ']) {
+      const f = fixture();
+      await f.run('post', badBody, '--from', 'OP', '--to', 'TC', '--json');
+      expect(f.exits, JSON.stringify(badBody)).toEqual([2]);
+      expect(f.stderr.at(-1), JSON.stringify(badBody)).toContain('placeholder body too short');
+      const store = f.store();
+      try { expect(store.list('TC'), JSON.stringify(badBody)).toEqual([]); } finally { store.close(); }
+    }
+
+    // Even with --watch, a 1-char placeholder raw body is still refused.
+    const withWatch = fixture();
+    await withWatch.run('post', 'x', '--from', 'OP', '--to', 'TC', '--watch', 'seat-idle:TC', '--json');
+    expect(withWatch.exits).toEqual([2]);
+    expect(withWatch.stderr.at(-1)).toContain('placeholder body too short');
+
+    // 3+ char real body succeeds.
+    const ok = fixture();
+    await ok.run('post', '확인함', '--from', 'OP', '--to', 'TC', '--json');
+    expect(ok.exits).toEqual([]);
+    expect(JSON.parse(ok.stdout.at(-1)!).body).toBe('확인함');
   });
 
   test('--from defaults to the caller seat, then to the seat folder of the cwd', async () => {

@@ -78,7 +78,7 @@ export function seatMailOnArrived(deps: SeatMailOnArrivedDeps): (arrivals?: read
           ) ?? false;
         // N03-SEED7 (OP #140613) — 이벤트함이 접수한 건은 «접수 시점»에 원본 큐 노티스를 내놓는다: 배수 때까지
         // 큐에 남아 있으면 busy→idle 전환 뒤 큐 노크가 같은 msgId 로 턴을 하나 더 열어, 같은 우편이 두 모델
-        // 요청에 실린다(node-b c4 seed7 실측 «urgent mail missed its short turn» · urgent turns 2 · 2회 재현).
+        // 요청에 실린다(msb1 c4 seed7 실측 «urgent mail missed its short turn» · urgent turns 2 · 2회 재현).
         // 세션 1회 계약(머리 주석)을 enqueue 시점에 강제한다. 이벤트함 거부(false)만 원본 큐 폴백으로 남는다.
         if (accepted && deps.removeQueuedNotice !== undefined) {
           deps.removeQueuedNotice({ source: 'seat-mail', msgId: arrival.msgId });

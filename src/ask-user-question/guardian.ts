@@ -117,6 +117,11 @@ const RULES: Rule[] = [
   // Cloud / sudo escalation (severity: escalated — still gated)
   { re: /\bsudo\b/, severity: 'escalated', reason: 'sudo (root privileges)', scan: 'statement' },
   { re: /\bdoas\b/, severity: 'escalated', reason: 'doas (privilege escalation)', scan: 'statement' },
+
+  // Host / network exposure (APP-BUILD-DECLINE-NO-BYPASS-DEPLOY — require explicit approval; read-only status stays allowed)
+  { re: /\btailscale\s+(?:[^\n;|&]*\s)?serve\b(?![^\n;|&]*\bstatus\b)/i, severity: 'escalated', reason: 'tailscale serve (host exposure)', scan: 'statement' },
+  { re: /\btailscale\s+(?:[^\n;|&]*\s)?funnel\b(?![^\n;|&]*\bstatus\b)/i, severity: 'escalated', reason: 'tailscale funnel (public host exposure)', scan: 'statement' },
+  { re: /\b(?:ngrok|cloudflared\s+(?:[^\n;|&]*\s)?tunnel|localtunnel)\b/i, severity: 'escalated', reason: 'public tunnel (host exposure)', scan: 'statement' },
 ];
 
 // ── r7: 실행 위치 스캔 (OP #92652) ───────────────────────────────────

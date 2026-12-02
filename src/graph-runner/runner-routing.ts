@@ -1,6 +1,7 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { evaluateOverlayCondition, type OverlayConditionVerdict } from '../self-implement/graph-overlay-condition.js';
 import type { GraphEdgeSpec, GraphNodeSpec, GraphTemplateSpec } from '../self-implement/graph-yaml.js';
+import type { DecisionNodeEvaluation } from './decision-node.js';
 
 export type PlannedStep = { outcome?: string; to: string };
 
@@ -135,6 +136,34 @@ export function selectNextEdge(edges: readonly GraphEdgeSpec[], nodeId: string, 
 export function nextNode(edges: readonly GraphEdgeSpec[], nodeId: string, exitOutcome: 'ok' | 'fail', namedOutcome?: string,
   conditionState?: Readonly<Record<string, unknown>>): string | undefined {
   return selectNextEdge(edges, nodeId, exitOutcome, namedOutcome, conditionState).to;
+}
+
+/** Route a first-class decision node evaluation onto outgoing outcome/when edges (GRAPH-DECISION-NODE). */
+export function routeDecisionNode(
+  edges: readonly GraphEdgeSpec[],
+  nodeId: string,
+  decision: DecisionNodeEvaluation,
+  conditionState: Readonly<Record<string, unknown>> = {},
+): { readonly choice: GraphEdgeChoice; readonly nextNodeId: string | undefined; readonly outcome: string } {
+  const mergedState: Record<string, unknown> = {
+    ...conditionState,
+    decision_outcome: decision.outcome,
+    decision_confidence: decision.confidence,
+    decision_routed_hitl: decision.routedToHitl,
+    ...(decision.choice ? { decision_choice: decision.choice } : {}),
+  };
+  const edgeChoice = selectNextEdge(
+    edges,
+    nodeId,
+    decision.ok ? 'ok' : 'fail',
+    decision.outcome,
+    mergedState,
+  );
+  return {
+    choice: edgeChoice,
+    nextNodeId: edgeChoice.to,
+    outcome: decision.outcome,
+  };
 }
 
 export function releaseRouteReachesKnownIssues(edges: readonly GraphEdgeSpec[], startAt: string): boolean {

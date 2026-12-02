@@ -43,7 +43,8 @@ export async function armMessageFollowUp(message: Message, pr: number | undefine
   const commitment = ledger.add({ seat: message.from, sessionId: `msg:${message.id}`,
     text: isWatch ? `Watch ${condition} (message #${message.id} to ${message.to})` : `Follow up on message #${message.id} to ${message.to}`,
     evidence: `MsgPost #${message.id}`, source: 'explicit',
-    ...(isWatch || pr !== undefined ? { doneWhen: condition } : {}), checkAt, assignee: message.to }).entry;
+    // COS-LOOP-V4 PR-2 (commitment-hygiene contract): owner = the recipient · deadline = checkAt · close = the watched condition
+    ...(isWatch || pr !== undefined ? { doneWhen: condition } : { closeWhen: condition }), checkAt, assignee: message.to }).entry;
   // Only propagate an explicit, unambiguous causal identifier; PR/cell proximity is not causality.
   const causes = (message.refs ?? []).filter(ref => /^(?:causeRef|dedupKey):/i.test(ref));
   const cause = causes.length === 1 && /^causeRef:[^\s:][^\s]*$/i.test(causes[0]!)

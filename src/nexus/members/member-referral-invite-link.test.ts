@@ -90,7 +90,7 @@ test('one-time readable handle rejects duplicates while legacy public IDs and co
     expect(() => store.claimHandle(other.id, 'owner80')).toThrow('already taken');
     expect(() => store.claimHandle(owner.id, 'anotherid')).toThrow('cannot be changed');
     expect(() => store.claimHandle(other.id, 'Joosung80')).toThrow('invalid member ID');
-    expect(() => store.claimHandle(other.id, 'user-80')).toThrow('invalid member ID');
+    expect(() => store.claimHandle(other.id, 'joosung-80')).toThrow('invalid member ID');
     expect(() => store.claimHandle(other.id, 'em_guest')).toThrow('invalid member ID');
     store.revokeReferralCode(owner.id);
     expect(store.validateCode(owner.referralCode, 'referral').valid).toBe(false);

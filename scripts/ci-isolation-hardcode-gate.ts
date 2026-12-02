@@ -220,7 +220,9 @@ export function runIsolationHardcodeGate(io: IsolationGateIo = {}): number {
   }
 
   if (violations.length > 0) {
-    error('[isolation-gate] FAIL — 신규 homedir+.elanous 하드코딩 감지.');
+    error(changedFiles !== null
+      ? '[isolation-gate] FAIL (changed-files) — 변경 파일에서 신규 homedir+.elanous 하드코딩 감지.'
+      : '[isolation-gate] FAIL (whole-tree) — 트리 전체 기준선(isolation-hardcode-baseline.txt) 초과 부채 감지.');
     error('  격리 누출 근본(PLAN §0): 스토어 경로는 resolver(elanousStateRoot/memoryDbPath/');
     error('  getElanousConfigDir/instanceRoot)를 거쳐야 test↔prod 격리가 성립합니다.');
     error(violations.join('\n'));

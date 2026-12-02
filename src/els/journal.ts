@@ -71,6 +71,7 @@ export function validJournal(raw: unknown): SpaceJournal {
       || (pane.ownerSeat !== undefined && (typeof pane.ownerSeat !== 'string' || !pane.ownerSeat.trim()))
       || (pane.seatIdentity !== undefined && (typeof pane.seatIdentity !== 'string' || !/^[A-Z][A-Z0-9_-]{0,63}$/.test(pane.seatIdentity)))
       || (pane.parentPane !== undefined && (typeof pane.parentPane !== 'string' || !pane.parentPane.trim()))
+      || (pane.capsuleWorkerId !== undefined && (typeof pane.capsuleWorkerId !== 'string' || !pane.capsuleWorkerId.trim()))
       || (pane.cwdOsc7 !== undefined && pane.cwdOsc7 !== true)
       || (pane.cwdOscPending !== undefined && (!Array.isArray(pane.cwdOscPending) || pane.cwdOscPending.length > 65
         || !pane.cwdOscPending.every((path: unknown) => isString(path) && path.startsWith('/') && !path.includes('\0') && path.length <= 8192)))
@@ -97,6 +98,7 @@ export function validJournal(raw: unknown): SpaceJournal {
       ...(typeof pane.ownerSeat === 'string' ? { ownerSeat: pane.ownerSeat } : {}),
       ...(typeof pane.seatIdentity === 'string' ? { seatIdentity: pane.seatIdentity } : {}),
       ...(typeof pane.parentPane === 'string' ? { parentPane: pane.parentPane } : {}),
+      ...(typeof pane.capsuleWorkerId === 'string' ? { capsuleWorkerId: pane.capsuleWorkerId } : {}),
       ...(isRecord(pane.place) ? { place: pane.place as unknown as Pane['place'] } : {}),
       ...(Array.isArray(pane.inbox) ? { inbox: pane.inbox as unknown as Pane['inbox'] } : {}) };
   });

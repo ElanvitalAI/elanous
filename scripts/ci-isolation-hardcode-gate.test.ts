@@ -135,6 +135,33 @@ describe('changed-files 안전성', () => {
     expect(wrote).toBe(false);
     expect(errors.join('\n')).toContain('--changed-files 와 --update');
   });
+
+  test('실패 문구가 범위별(changed-files 신규 vs whole-tree 기준선 부채)로 서로 다르다', () => {
+    const changedErrors: string[] = [];
+    const wholeErrors: string[] = [];
+    const violating = new Map([['src/a.ts', entry(1)]]);
+    const zeroBaseline = new Map([['src/a.ts', 0]]);
+
+    expect(runIsolationHardcodeGate({
+      args: ['--changed-files', 'src/a.ts'],
+      scan: () => violating,
+      loadBaseline: () => zeroBaseline,
+      log: () => {},
+      error: (message) => changedErrors.push(message),
+    })).toBe(1);
+
+    expect(runIsolationHardcodeGate({
+      args: [],
+      scan: () => violating,
+      loadBaseline: () => zeroBaseline,
+      log: () => {},
+      error: (message) => wholeErrors.push(message),
+    })).toBe(1);
+
+    expect(changedErrors[0]).toContain('(changed-files)');
+    expect(wholeErrors[0]).toContain('(whole-tree)');
+    expect(changedErrors[0]).not.toBe(wholeErrors[0]);
+  });
 });
 
 describe('격리 래칫 — 「방향」 계약', () => {

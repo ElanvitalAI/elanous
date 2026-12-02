@@ -43,7 +43,7 @@ describe('WSL keepalive emitted PowerShell', () => {
       chmodSync(powershell, 0o755);
       const cases = [
         ['elangram-wsl', 'ElangramWslKeepalive'],
-        ['host-e-wsl', 'ElanainucWslKeepalive'],
+        ['elanainuc-wsl', 'ElanainucWslKeepalive'],
       ] as const;
       for (const [distro, task] of cases) {
         const mockOutput = [

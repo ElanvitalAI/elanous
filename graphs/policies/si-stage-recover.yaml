@@ -1,0 +1,10 @@
+version: 1
+description: Declarative policy for W4 4d recovery stage (SI-STAGE-RECOVER).
+allowed_failure_sources:
+  - release-run
+  - harness-run
+  - loop-tick
+  - cron
+skip_in_pod: true
+max_relaunch_attempts: 2
+exhausted_exit: needs-human

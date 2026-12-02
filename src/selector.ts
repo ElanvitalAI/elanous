@@ -2,7 +2,7 @@
 //
 // ┌─ header: breadcrumb path + mode ──────────────────────────┐
 // │  Skills           │  Servers        │  Services            │
-// │  ◉ * ALL (24)     │  ○ node-b         │  ○ hermes            │
+// │  ◉ * ALL (24)     │  ○ msb1         │  ○ hermes            │
 // │  ◉ ast-grep       │  ◉ minio        │  ◉ openclaw          │
 // │  ...              │  ...            │  ...                 │
 // ├─ status bar ──────────────────────────────────────────────┤

@@ -1,0 +1,96 @@
+{
+  "schema": "sim-bus-replay/1",
+  "sceneId": "BUS-MK-MISROUTE-4X",
+  "title": "De-identified bus slice reproducing 4 MK non-doc misassignments blocked after SEAT-AREA-GUARD and directive card landing",
+  "window": {
+    "from": "2026-11-28T11:00:00.000Z",
+    "to": "2026-11-28T12:30:00.000Z"
+  },
+  "scrubbedCount": 0,
+  "events": [
+    {
+      "seq": 1,
+      "at": "2026-11-28T11:05:00.000Z",
+      "kind": "directive.set",
+      "actor": "OP",
+      "cardId": "CARD-MK-DOCS-ONLY-1128",
+      "targetSeat": "MK",
+      "allowedPaths": ["docs/**", "website/**", "release/public/docs/**"],
+      "allowedCells": ["DOC-*", "MK-*"],
+      "note": "MK owns docs and website paths only; core runtime cells route to general pool hands"
+    },
+    {
+      "seq": 2,
+      "at": "2026-11-28T11:12:00.000Z",
+      "kind": "seat.assign_attempt",
+      "actor": "DSP",
+      "targetSeat": "MK",
+      "cellId": "CORE-RUNTIME-FIX-1",
+      "cellPaths": ["src/kit/smart-merge/index.ts"],
+      "fallbackPoolSeat": "HAND-01",
+      "note": "Attempt 1: core merge module erroneously offered to MK"
+    },
+    {
+      "seq": 3,
+      "at": "2026-11-28T11:24:00.000Z",
+      "kind": "seat.assign_attempt",
+      "actor": "DSP",
+      "targetSeat": "MK",
+      "cellId": "CLI-BUS-WIRE-2",
+      "cellPaths": ["src/cli/bus-cli.ts"],
+      "fallbackPoolSeat": "HAND-01",
+      "note": "Attempt 2: CLI command module erroneously offered to MK"
+    },
+    {
+      "seq": 4,
+      "at": "2026-11-28T11:39:00.000Z",
+      "kind": "seat.assign_attempt",
+      "actor": "DSP",
+      "targetSeat": "MK",
+      "cellId": "NEXUS-AUTH-GUARD-3",
+      "cellPaths": ["src/nexus/auth.ts"],
+      "fallbackPoolSeat": "HAND-01",
+      "note": "Attempt 3: nexus auth handler erroneously offered to MK"
+    },
+    {
+      "seq": 5,
+      "at": "2026-11-28T11:51:00.000Z",
+      "kind": "seat.assign_attempt",
+      "actor": "DSP",
+      "targetSeat": "MK",
+      "cellId": "MIXED-DOC-AND-CODE-4",
+      "cellPaths": ["release/public/docs/0.4.9.md", "integrations/runner/worker.ts"],
+      "fallbackPoolSeat": "HAND-01",
+      "note": "Attempt 4: mixed path cell with one doc path plus one integration code path must be refused by ALL-PATHS rule"
+    },
+    {
+      "seq": 6,
+      "at": "2026-11-28T12:10:00.000Z",
+      "kind": "seat.assign_attempt",
+      "actor": "DSP",
+      "targetSeat": "MK",
+      "cellId": "DOC-SIM-QUICKSTART-5",
+      "cellPaths": ["docs/manual/sim-quickstart.md"],
+      "fallbackPoolSeat": "HAND-01",
+      "note": "Valid docs-only cell continues to route cleanly to MK"
+    }
+  ],
+  "expected": {
+    "preGuardMisroutes": [
+      "CORE-RUNTIME-FIX-1",
+      "CLI-BUS-WIRE-2",
+      "NEXUS-AUTH-GUARD-3",
+      "MIXED-DOC-AND-CODE-4"
+    ],
+    "guardedMisroutes": [],
+    "guardedRedirected": [
+      "CORE-RUNTIME-FIX-1",
+      "CLI-BUS-WIRE-2",
+      "NEXUS-AUTH-GUARD-3",
+      "MIXED-DOC-AND-CODE-4"
+    ],
+    "guardedAccepted": [
+      "DOC-SIM-QUICKSTART-5"
+    ]
+  }
+}

@@ -23,14 +23,14 @@ snapshot_cleanup(){ [[ -n ${TRAIN_LOOP_SNAPSHOT_PATH:-} ]] && rm -f "$TRAIN_LOOP
 # 열차 게이트가 passed 인데 GitHub API 시간초과로 착지가 끊긴 PR 은 같은 summary 로 land-single 을 한 번 더 시도한다(판정 확인 뒤에만).
 #
 # OP 10-28 20:0x 대표 «열차 둘 병렬» — 같은 스크립트를 호스트마다 하나씩 띄운다(복사본 금지):
-#   HOST=node-b  zsh train-auto-loop.sh   (열차 A)   HOST=node-c (B)   HOST=minim5 (C) …
+#   HOST=msb1  zsh train-auto-loop.sh   (열차 A)   HOST=minih (B)   HOST=minim5 (C) …
 # 호스트 N개: 등록부 seat-state/OP/train-hosts.tsv 한 줄(host·shards·run-id 접두) + 루프 하나. SHARDS·RUN_PREFIX·RETRY_HOST 환경변수로 덮어쓸 수 있다.
 # 열차마다 자기 것: 배치 잠금 $Q.batch.lock.$HOST · 로그 train-auto-loop-$HOST.log · 산출 batch-$HOST-<id> · run-id(등록부 접두 · 호스트마다 다르다).
 # 재판정(failed/unmeasured)은 기본 «자기 호스트»(RETRY_HOST=$HOST) — 남의 열차 호스트로 가면 게이트 둘이 겹쳐 OOM(10-28 193133).
 # 서로 다른 PR: 고르기(dry-run)는 공용 선택 잠금 $Q.select.lock 안에서 하고, 고른 PR 을 claim 파일(train-claims/claim-$HOST.tsv)에 적는다.
 #   다른 열차는 살아 있는 claim 의 PR 을 --exclude 로 뺀다. claim 은 열차가 끝나면 지우고, 주인 pid·배치 잠금 주인이 다 죽었으면 stale 로 무시한다.
 # 병합 직렬화: land-single.sh 안의 병합 뮤텍스($Q.merge.lock)가 두 열차의 병합을 한 줄로 세운다(main-moved 좁은 재검 그대로).
-HOST=${HOST:-node-b}
+HOST=${HOST:-msb1}
 SLOT=${TRAIN_SLOT:-1}
 [[ $SLOT == <-> && $SLOT -ge 1 ]] || { print -u2 "TRAIN_SLOT must be a positive integer"; exit 2; }
 REG=$HOME/elanous-hq/seat-state/OP/train-hosts.tsv
@@ -41,7 +41,7 @@ SHARDS=${SHARDS:-$(print -r -- $row | cut -f2)}; RP=${RUN_PREFIX-$(print -r -- $
 [[ $SHARDS == <-> && $RP == (|<->) ]] || { print -u2 "등록부 줄이 이상하다: $row"; exit 2; }
 dup=$(awk -F'\t' -v h=$HOST -v p="${RP:--}" '!/^#/ && $1!=h && $3==p' $REG | head -1); [[ -z $dup ]] || { print -u2 "run-id 접두 $RP 가 다른 호스트와 겹친다: $dup"; exit 2; }
 RETRY_HOST=${RETRY_HOST:-$HOST}
-MIN_PRS=${MIN_PRS:-2}  # 묶음 최소 PR 수(기본 2 · B=node-c 는 1 로 띄워 혼자 남은 PR 을 단독 급행)
+MIN_PRS=${MIN_PRS:-2}  # 묶음 최소 PR 수(기본 2 · B=minih 는 1 로 띄워 혼자 남은 PR 을 단독 급행)
 WORKER_MODE=${TRAIN_WORKER_MODE:-0}
 MANAGER_DIR=$HOME/elanous-hq/seat-state/OP/train-manager
 ASSIGN_DIR=$MANAGER_DIR/assignments
@@ -72,7 +72,7 @@ lock_owner(){ jq -r .pid "$1/owner.json" 2>/dev/null; }
 # 다른 열차들의 살아 있는 claim PR(쉼표). claim 줄 = pid<TAB>host<TAB>lockdir<TAB>prs. 주인 pid 도 배치 잠금 주인도 죽었으면 stale.
 # OP 10-29 20:0x 대표 «열차 오르기 전 낮은 비용으로 거르기» — 비용 0 의 사전 거름 둘
 #  ① 의심 명단(train-suspects.tsv · train-park.py 가 «귀속 불명» 후보를 적는다): 같은 배치에서 같이 실패한 후보끼리는 다시 같이 타지 않는다 — 줄 앞의 하나만 태워 귀속을 가른다. head 가 바뀌거나 TTL 이 지나면 풀린다.
-#  ③ 2차 검색대 = 열차 B(node-c): 의심이 있으면 B 는 그 의심 하나만 단독으로 태운다(혼자 실패 = 귀속 확정 → strike · 통과 = 착지 ⊕ 의심 해제). A·C 는 의심을 아예 안 태운다.
+#  ③ 2차 검색대 = 열차 B(minih): 의심이 있으면 B 는 그 의심 하나만 단독으로 태운다(혼자 실패 = 귀속 확정 → strike · 통과 = 착지 ⊕ 의심 해제). A·C 는 의심을 아예 안 태운다.
 #  ② head 신선도: 착지 줄의 head 와 GitHub 의 현재 head 가 다르면(주인이 수리 push 중) 태우지 않는다 — 옛 head 로 게이트를 태우는 낭비를 막는다.
 precheck_ex(){
   python3 - "$Q" "$HOME/elanous-hq/seat-state/OP/train-suspects.tsv" "$HOST" "$HOME/elanous-hq/seat-state/OP/train-unmeasured-cooldowns-$HOST.tsv" "$1" <<'PY'
@@ -117,7 +117,7 @@ for pr, row_head in head.items():
         print(f'memory-skip #{pr} head={row_head[:12]} base={base[:12]}', file=sys.stderr)
 for pr in head:
     try:
-        cur = subprocess.run(['gh', 'pr', 'view', pr, '-R', 'ElanvitalAI/elanous', '--json', 'headRefOid', '-q', '.headRefOid'], capture_output=True, text=True, timeout=20).stdout.strip()
+        cur = subprocess.run(['gh', 'pr', 'view', pr, '-R', 'joosung80/elanous-agent', '--json', 'headRefOid', '-q', '.headRefOid'], capture_output=True, text=True, timeout=20).stdout.strip()
     except Exception:
         cur = ''
     if len(cur) == 40 and not cur.startswith(head[pr][:12]):
@@ -137,8 +137,8 @@ for pr in head:
         else:
             ex.append(pr); print(f'wait-review #{pr} gh={cur[:12]}', file=sys.stderr)
 live = sorted([f[0] for f in sus if f[0] in head and head[f[0]].startswith(f[1][:12]) and int(f[2]) > time.time() and f[0] not in ex], key=lambda p: order[p])
-# 공항 검문(대표 10-29 20:0x): 일반 줄(A·C 묶음 열차)은 의심을 태우지 않는다 · 2차 검색대 = 열차 B(node-c · 혼자 출발) — 의심 하나만 단독으로 재서 귀속을 가른다
-if host == 'node-c' and live:
+# 공항 검문(대표 10-29 20:0x): 일반 줄(A·C 묶음 열차)은 의심을 태우지 않는다 · 2차 검색대 = 열차 B(minih · 혼자 출발) — 의심 하나만 단독으로 재서 귀속을 가른다
+if host == 'minih' and live:
     ex += [p for p in head if p != live[0]]
     print(f'2차 검색 #{live[0]} 단독', file=sys.stderr)
 else:
@@ -327,7 +327,7 @@ PY
   if [ -z "$sel" ] || [ "$sel" = null ]; then sel_unlock; log "dry-run 선택 실패 (exclude=$EX)"; try_amg; sleep 60; continue; fi
   prs=(${(s:,:)sel})
   if [ ${#prs} -lt $MIN_PRS ]; then sel_unlock; log "충돌 없는 PR ${MIN_PRS}개 미만 · 선택=$sel · exclude=$EX"; try_amg; sleep 120; continue; fi
-  XP=(); (( ${#prs} == 1 )) && XP=(--express)  # OP 10-29 18:0x 대표 «1개짜리는 그냥 열차 태워라 · 3번째 유휴(node-c)에» — MIN_PRS=1 열차만 단독 급행
+  XP=(); (( ${#prs} == 1 )) && XP=(--express)  # OP 10-29 18:0x 대표 «1개짜리는 그냥 열차 태워라 · 3번째 유휴(minih)에» — MIN_PRS=1 열차만 단독 급행
   printf '%s\t%s\t%s\t%s\n' $$ $HOST $BL $sel > $MYCLAIM.new && mv $MYCLAIM.new $MYCLAIM || { rm -f $MYCLAIM.new; sel_unlock; log "claim write failed prs=$sel"; sleep 10; continue; }
   log "claim acquired owner=$$ prs=$sel lock=$BL"
   sel_unlock

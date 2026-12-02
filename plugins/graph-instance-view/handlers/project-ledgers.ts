@@ -116,7 +116,7 @@ export function projectHarnessRun(runId: string, entries: readonly RunLedgerEntr
     logs, statusLine: `${runId} · ${state}`, readState: ids.length ? 'ok' : 'partial' };
 }
 
-const fleet = ['mbp', 'node-b', 'node-c', 'minim5', 'mshq', 'aws1', 'aws2', 'gcp1', 'gcp2', 'azure'];
+const fleet = ['mbp', 'msb1', 'minih', 'minim5', 'mshq', 'aws1', 'aws2', 'gcp1', 'gcp2', 'azure'];
 const taskKind = (lane: string): 'gate' | 'train' | 'pod' | 'seat' => lane === 'gate' ? 'gate' : lane === 'train' ? 'train' : lane === 'ta' ? 'seat' : 'pod';
 export function projectResources(events: readonly ResourceLedgerEvent[], hosts: readonly string[], observedAt: string,
   local?: { host: string; cpuCores: number; loadavg: readonly [number, number, number]; memory: { usedBytes: number; totalBytes: number } },
@@ -212,7 +212,7 @@ export const liveLedgers: ViewLedgers = {
   },
   localHost: () => {
     const name = hostname().toLowerCase();
-    return name === 'macstudiob1' ? 'node-b' : name === 'macbookpro' ? 'mbp' : name;
+    return name === 'macstudiob1' ? 'msb1' : name === 'macbookpro' ? 'mbp' : name;
   },
   localMetrics: () => ({ cpuCores: cpus().length, loadavg: loadavg() as [number, number, number],
     memory: { usedBytes: totalmem() - freemem(), totalBytes: totalmem() } }),

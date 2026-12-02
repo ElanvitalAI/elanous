@@ -123,7 +123,7 @@ describe('readMultiLlmHint (DM-1)', () => {
           targets: [
             { id: 'a1', provider: 'codex', kind: 'agent', backend: 'codex-app-server' },
             { id: 'a2', provider: 'claude', kind: 'agent', backend: 'claude' },
-            { id: 'a3', provider: 'gemini', kind: 'agent', backend: 'gemini' },
+            { id: 'a3', provider: 'gemini', kind: 'agent', backend: 'gemini' }, // retired ACP backend → chat
             { id: 'c1', provider: 'claude' }, // chat (no kind)
           ],
         },
@@ -131,6 +131,8 @@ describe('readMultiLlmHint (DM-1)', () => {
     });
     expect(hint).not.toBeNull();
     expect(hint!.targets).toHaveLength(4);
+    expect(hint!.targets[2]!.kind).toBeUndefined();
+    expect(hint!.targets[2]!.backend).toBeUndefined();
     expect(hint!.targets[0]!.kind).toBe('agent');
     expect(hint!.targets[0]!.backend).toBe('codex-app-server');
     expect(hint!.targets[3]!.kind).toBeUndefined();

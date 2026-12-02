@@ -386,7 +386,7 @@ function sshBatchFor(host: string): Map<string, boolean> | null {
   }).join('; ');
   try {
     // ⛔⭐ 원격의 stderr 를 «흘리지 않는다» — `bash -lc` 는 그 기계의 프로파일 오류를 뱉는다
-    //   (실측: node-b 의 `~/.profile` 이 없는 경로를 참조해 매번 한 줄을 낸다).
+    //   (실측: msb1 의 `~/.profile` 이 없는 경로를 참조해 매번 한 줄을 낸다).
     //   🩸 그것이 우리 stderr 로 새어 ***시험의 JSON 파싱을 깨뜨렸다.***
     //     ⇒ 남의 기계 사정이 «우리 산출»을 더럽히면 안 된다.
     const out = execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host,

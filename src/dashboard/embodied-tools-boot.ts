@@ -14,7 +14,6 @@ export interface DashboardEmbodiedToolsBootDeps {
   router: ChannelRouter;
   codexChannelHook: () => AdapterHook;
   claudeChannelHook: () => AdapterHook;
-  geminiChannelHook: () => AdapterHook;
   initTtySnapshotTools: (lookup: SessionLookup) => void;
   initAgentHandoffTool: (lookup: HandoffLookup) => void;
   findSessionById: (id: string) => LiveSessionEntryLike | null | undefined;
@@ -27,7 +26,6 @@ export function bootDashboardEmbodiedTools(
   deps.registerDefaultPatterns(deps.router);
   deps.router.registerAdapterHook('codex-pty', deps.codexChannelHook());
   deps.router.registerAdapterHook('claude-pty', deps.claudeChannelHook());
-  deps.router.registerAdapterHook('gemini-pty', deps.geminiChannelHook());
   deps.initTtySnapshotTools({
     findSession: (id) => {
       const entry = deps.findSessionById(id);

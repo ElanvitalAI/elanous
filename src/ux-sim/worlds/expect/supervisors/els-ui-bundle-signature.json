@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UI-BUNDLE-SIGNATURE": {
+      "expect": "green",
+      "greenSince": "ELS-UI-BUNDLE-SIGNATURE (this PR)",
+      "reason": "Ed25519 marketplace UI bundle signature gate installs valid signed bundles and refuses tampered and unsigned bundles fail-closed with one-line reasons across 5 seeds on legacy+graph engines"
+    }
+  }
+}

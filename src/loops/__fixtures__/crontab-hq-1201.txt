@@ -6,7 +6,7 @@
 */2 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs --config-dir /home/op/.elanous harness queue tick >> /home/op/.elanous/logs/harness-queue-tick.log 2>&1'
 30 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs graph run graphs/context/nightly-condense.yaml >> /tmp/elanous-loop-nightly-condense.log 2>&1'
 */2 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs away tick >> /tmp/elanous-away.log 2>&1'
-15 0,6,12,18 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh host-e-wsl --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+15 0,6,12,18 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh elanainuc-wsl --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
 25 1,7,13,19 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hostd --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
 35 2,8,14,20 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hostc --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
 45 3,9,15,21 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hosta --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'

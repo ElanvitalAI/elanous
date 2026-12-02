@@ -13,6 +13,9 @@
 //   SUP-REVIEW-BOTH-BLOCKED: no Claude account ⊕ agy at its limit ⊕ codex L3 → grok (usage under cap) · grok over cap → one 판정국 delta-waiver card to
 //                            OP (the L0 since the JUD tabs retired 12-01 · one per head · no review) · GLM 0
 //   SUP-REVIEW-NO-RESULT:    a review with no result for no_result_min → stopped (exact pid) and retried once · again → incident key
+//   SUP-REVIEW-ADOPT-STALE:  (REVIEW-LOOP-CLEAR-STALE) a same-head FAIL result no run of this loop owns (another host's capsule) →
+//                            settled on the first tick (triage file → the land graph reads warn) · no review spawned for it · once only ·
+//                            a PR whose only result is for its OLD head → reviewed on the new head, the old result never applied
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -193,9 +196,40 @@ async function noResultScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   return { ok: true };
 }
 
+async function adoptStaleScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const a = 45001 + ctx.seed * 2; const b = a + 1; // odd → gemini-acp · even → claude-acp
+  const w = world(ctx, { prs: [a, b], cap: 2, codex: 'L0', claude: true, grok: true, outcome: () => ({ kind: 'result', verdict: 'PASS' }) });
+  const oldHead = `${b.toString(16).padStart(8, '0')}${'cd'.repeat(16)}`;
+  const policy = loadReviewMixPolicy(); const gm = reviewerModel('gemini-acp', policy); const cm = reviewerModel('claude-acp', policy);
+  // results that no run of this loop owns: #a on its current head (FAIL · no security finding) · #b only on its OLD head
+  writeFileSync(join(w.results, `pr-${a}-${headOf(a).slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: 'FAIL', headCommit: headOf(a), reviewer: 'gemini-acp', model: gm, respondedModel: gm, mustFix: ['변수 이름'], shouldFix: [] }));
+  writeFileSync(join(w.results, `pr-${b}-${oldHead.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: 'FAIL', headCommit: oldHead, reviewer: 'claude-acp', model: cm, respondedModel: `claude-${cm}`, mustFix: ['x'], shouldFix: [] }));
+  const r1 = await w.tick(0); const r2 = await w.tick(5); const r3 = await w.tick(10);
+  const s = w.state(); const k = (pr: number) => `${pr}@${headOf(pr).slice(0, 12)}`;
+  const land = (pr: number, head: string) => { const t = readTerraReview(w.results, pr, head); return t ? `${t.verdict.toLowerCase()}:${t.securityFindings.length}` : 'none'; };
+  const obs = {
+    acted: [acted(r1), acted(r2), acted(r3)].map(x => x.sort()),
+    spawned: w.spawned.map(x => `${x.pr - a}:${x.reviewer}`),
+    settled: [a, b].map(pr => `${s.settled[k(pr)]?.verdict ?? '-'}:${s.settled[k(pr)]?.disposition ?? '-'}:${s.settled[k(pr)]?.reviewer ?? '-'}`),
+    land: [land(a, headOf(a)), land(b, headOf(b)), land(b, oldHead)],
+    kpi: [r1.kpi, r2.kpi, r3.kpi], held: w.held.size, glm: glmPicks(w.spawned), mails: w.mails.length,
+  };
+  ctx.recorder.event('sup:review-adopt-stale', obs);
+  const want = {
+    acted: [[`review:${k(b)}`, `settle:${k(a)}`], [`settle:${k(b)}`], []],
+    spawned: ['1:claude-acp'],
+    settled: ['FAIL:clear:gemini-acp', 'PASS:clear:claude-acp'],
+    land: ['warn:0', 'pass:0', 'fail:0'],
+    kpi: [0, 0, 0], held: 0, glm: 0, mails: 0,
+  };
+  if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('adopt-stale', obs);
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SUP-REVIEW-MIX-CAP', title: 'review-loop (review-loop.observe): review-required 4 · cap 2 → 2 at once · reviewer by PR number (Claude ACP : Gemini ACP) · FAIL without security → clear (rejected with reason · land graph reads warn) · security → author card · REVIEW-1 mail 0 · GLM 0', run: mixCapScene },
   { id: 'SUP-REVIEW-OVERLOAD', title: 'review-loop: Claude ACP overloads twice on the same PR → the third run goes to Gemini ACP (agy)', run: overloadScene },
   { id: 'SUP-REVIEW-BOTH-BLOCKED', title: 'review-loop: no Claude account ⊕ agy limit ⊕ codex L3 → grok under cap · grok over cap → one 판정국 delta-waiver card to OP (L0 · JUD 탭 은퇴 12-01) · GLM 0', run: bothBlockedScene },
   { id: 'SUP-REVIEW-NO-RESULT', title: 'review-loop: no result for no_result_min → stop (exact pid) ⊕ retry once → again → incident', run: noResultScene },
+  { id: 'SUP-REVIEW-ADOPT-STALE', title: 'review-loop: a same-head result no run owns (another host) → settled once (triage → land reads warn) · no review for it · an OLD-head result never applied to the new head', run: adoptStaleScene },
 ];

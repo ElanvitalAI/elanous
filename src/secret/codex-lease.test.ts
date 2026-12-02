@@ -49,7 +49,7 @@ function fakeDeps(clock: { t: number }, over: Partial<CodexLeaseDeps> = {}): Cod
     ownerStorePath: () => ownerStore,
     stateRoot: () => stateRoot,
     allowedRoots: () => [join(root, 'universes')],
-    allowedHosts: () => ['node-b', 'node-c'],
+    allowedHosts: () => ['msb1', 'minih'],
     refreshOwnerAccount: async () => { throw new Error('unexpected refresh'); },
     ssh: () => { throw new Error('unexpected ssh'); },
     newLeaseId: () => `lease-fake-${++n}`,
@@ -311,10 +311,10 @@ describe('remote host seam (fake ssh)', () => {
     writeOwnerStore({ 'openai-codex': ownerEntry(clock.t + 8 * HOUR) });
     const calls: Array<{ host: string; script: string; stdin?: string }> = [];
     const ssh: LeaseSshRunner = (host, script, _t, stdin) => { calls.push({ host, script, stdin }); return { status: 0, stdout: '', stderr: '' }; };
-    const result = await issueCodexLease({ to: 'node-b' }, fakeDeps(clock, { ssh }));
-    expect(result.target).toBe('node-b:~/.elanous/remote-parent-credentials/cli-mirror');
+    const result = await issueCodexLease({ to: 'msb1' }, fakeDeps(clock, { ssh }));
+    expect(result.target).toBe('msb1:~/.elanous/remote-parent-credentials/cli-mirror');
     expect(calls.length).toBe(1);
-    expect(calls[0]!.host).toBe('node-b');
+    expect(calls[0]!.host).toBe('msb1');
     expect(calls[0]!.script).not.toContain(ACCESS);
     expect(calls[0]!.script).not.toContain(REFRESH);
     expect(calls[0]!.stdin).toContain(ACCESS);
@@ -326,11 +326,11 @@ describe('remote host seam (fake ssh)', () => {
     writeOwnerStore({ 'openai-codex': ownerEntry(clock.t + 8 * HOUR) });
     const ssh: LeaseSshRunner = () => ({ status: 6, stdout: '', stderr: 'VAULTV2-REMOTE-STDERR' });
     let caught: unknown;
-    try { await issueCodexLease({ to: 'node-c' }, fakeDeps(clock, { ssh })); } catch (error) { caught = error; }
+    try { await issueCodexLease({ to: 'minih' }, fakeDeps(clock, { ssh })); } catch (error) { caught = error; }
     expect((caught as CodexLeaseRefusedError).reason).toBe('target-holds-refresh');
     expect((caught as Error).message).not.toContain('VAULTV2-REMOTE-STDERR');
     caught = undefined;
-    try { await issueCodexLease({ to: 'node-b' }, fakeDeps(clock, { ownerHost: () => 'node-b' })); } catch (error) { caught = error; }
+    try { await issueCodexLease({ to: 'msb1' }, fakeDeps(clock, { ownerHost: () => 'msb1' })); } catch (error) { caught = error; }
     expect((caught as CodexLeaseRefusedError).reason).toBe('target-is-owner-store');
   });
 
@@ -344,7 +344,7 @@ describe('remote host seam (fake ssh)', () => {
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     };
     const deps = fakeDeps(clock, { ssh });
-    const lease = await issueCodexLease({ to: 'node-b' }, deps);
+    const lease = await issueCodexLease({ to: 'msb1' }, deps);
     const remoteFile = join(fakeHome, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
     expect(statSync(remoteFile).mode & 0o777).toBe(0o600);
     expect(readFileSync(remoteFile, 'utf8')).not.toContain(REFRESH);

@@ -17,7 +17,7 @@ describe('definition loader', () => {
     expect(result.value).toBeDefined();
   });
   test('unknown agent key and literal host have source lines', () => {
-    const result = loadDefinition(fixture('apiVersion: elanous/loop-agent@3\nunknown_key: 1\nhost: node-b\n'));
+    const result = loadDefinition(fixture('apiVersion: elanous/loop-agent@3\nunknown_key: 1\nhost: msb1\n'));
     expect(result.errors).toContainEqual({ line: 2, message: 'unknown agent key unknown_key' });
     expect(result.errors).toContainEqual({ line: 3, message: 'literal host name is not portable' });
     expect(result.value).toBeUndefined();

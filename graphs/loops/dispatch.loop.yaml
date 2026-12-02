@@ -1,0 +1,41 @@
+apiVersion: elanous.dev/loop/v1
+id: 'loop:dispatch@1'
+card:
+  title: Dispatch Loop
+  supervises: [dsp-agent, hand-pool, idle-with-work-wake]
+  role: primary
+  extensions: [elanous.dev/arg]
+trigger:
+  cron: '*/5 * * * *'
+  events: [cell.ready, hand.idle, hand.blocked]
+authority: [assign-cell, wake-hand, reassign-blocked, escalate-budget, hitl]
+policy:
+  scope: run
+  d1: [assign-cell, wake-hand]
+  d2: [reassign-blocked, escalate-budget]
+  d3: [hitl]
+  proposal: validate-before-apply
+  verificationFailure: rollback
+  approval: { resultType: input_required, requestState: required }
+knowledgePacks:
+  - ../loop-agents/_shared/knowhow.md
+  - ../loop-agents/dsp/knowhow.md
+supervisionGraph: ../triggers/dsp-agent.yaml
+supervisor:
+  apiVersion: elanous.dev/supervisor/v1
+  kind: supervisor
+  ref: 'loop:dispatch@1'
+  role: primary
+  supervises: [dsp-agent, hand-pool, idle-with-work-wake]
+  signals:
+    - { signal: cell.ready, actor: final }
+    - { signal: hand.idle, actor: final }
+    - { signal: hand.blocked, actor: final }
+  authority: [assign-cell, wake-hand, reassign-blocked, escalate-budget, hitl]
+  reportsTo: 'loop:coordinator@1'
+  escalation: { to: 'loop:coordinator@1', silenceAfter: PT10M }
+  memory:
+    instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+    template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+    global: { read: card-bound-only, write: none, promote: none }
+    provenance: required

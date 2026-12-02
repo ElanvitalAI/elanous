@@ -133,7 +133,13 @@ scenarios:
   - { id: SUP-CANARY-HEALTHY, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
   - { id: SUP-CANARY-FLAP, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
   - { id: SUP-CANARY-HOLD, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-TIMEOUT, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-TIMEOUT-RETRY, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-DROP, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
   - { id: SUP-CANARY-FALSE, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-PREINSTALL-STALL, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-RESTART-HEALS, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-BAD-TARGET, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
   - { id: SUP-ADMIN-LEDGER, module: src/ux-sim/sim-world/supervisors/admin-obligations.ts }
   - { id: SUP-ADMIN-CALENDAR, module: src/ux-sim/sim-world/supervisors/admin-obligations.ts }
   - { id: SUP-ADMIN-NO-LEDGER, module: src/ux-sim/sim-world/supervisors/admin-obligations.ts }
@@ -141,6 +147,7 @@ scenarios:
   - { id: SUP-REVIEW-OVERLOAD, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   - { id: SUP-REVIEW-BOTH-BLOCKED, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   - { id: SUP-REVIEW-NO-RESULT, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-ADOPT-STALE, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): security-4 judgment ⊕ veto by the judge butler ⊕ the review loop (independent model)
   - { id: JK-SEC-LOOP, module: src/ux-sim/sim-world/supervisors/jud-kingdom-loop.ts }
   - { id: SUP-PLATFORM-KITS-TICK-LOCK, module: src/ux-sim/sim-world/supervisors/platform-kits-consolidate.ts }
@@ -256,6 +263,7 @@ scenarios:
   - { id: SUP-BLOCK-RUNNER-STATUS, module: src/ux-sim/sim-world/supervisors/block-runner-status.ts }
   - { id: SUP-STEWARDS-LIVE, module: src/ux-sim/sim-world/supervisors/stewards-live.ts }
   - { id: SUP-FEATURE-OVERLAP, module: src/ux-sim/sim-world/supervisors/feature-overlap.ts }
+  - { id: SUP-FEATURE-OVERLAP-AT-CLAIM, module: src/ux-sim/sim-world/supervisors/feature-overlap-at-claim.ts }
   - { id: INCIDENT-MERGE-CLOCK, module: src/ux-sim/sim-world/supervisors/incident-kit.ts }
   - { id: INCIDENT-READBACK, module: src/ux-sim/sim-world/supervisors/incident-kit.ts }
   - { id: INCIDENT-FLOOD-OWNERLESS, module: src/ux-sim/sim-world/supervisors/incident-kit.ts }
@@ -316,13 +324,21 @@ scenarios:
   # HQ-MOVE-VIA-FEDERATION (0.4.2 P1) — OP-approved Guardian HQ move A->B via federation export + WAL transfer + federation up + readonly retire + rollback
   - { id: HQ-MOVE-FEDERATION-REHEARSAL, module: src/ux-sim/sim-world/supervisors/hq-move-via-federation.ts }
   - { id: HQ-MOVE-FEDERATION-FAULTS, module: src/ux-sim/sim-world/supervisors/hq-move-via-federation.ts }
+  # SUPPLY-READY-ONE-DEF (0.4.2 P1) — single ledger ready projection across work next READY, green-triage supply, pulse ready cells, and DSP idle (umbrellas excluded)
+  - { id: SUP-SUPPLY-READY-ONE-DEF, module: src/ux-sim/sim-world/supervisors/supply-ready-one-def.ts }
+  # BUS-EVENT-SOURCED-MEMORY (0.4.6 P0) — YAML bus->memory projection, byte-identical replay, bi-temporal valid_to, seat digest delta
+  - { id: SUP-BUS-EVENT-SOURCED-MEMORY, module: src/ux-sim/sim-world/supervisors/bus-event-sourced-memory.ts }
   # YAML-RELEASE-CADENCE-DEF (0.4.3 P1) — release cadence YAML SSOT (cut · rehearsal · hard rehearsal T-4h · waiver · auto-surgery)
   - { id: YAML-RELEASE-CADENCE-CLOCK, module: src/ux-sim/sim-world/supervisors/yaml-release-cadence.ts }
   - { id: YAML-RELEASE-CADENCE-FAULTS, module: src/ux-sim/sim-world/supervisors/yaml-release-cadence.ts }
+  # LLM-SPEND-LEASE-ISSUE (0.4.6 P1) — values-free vault lease observer for codex/credit rows + spend-settle ledger enforcement
+  - { id: SUP-LLM-SPEND-LEASE-ISSUE, module: src/ux-sim/sim-world/supervisors/llm-spend-lease-issue.ts }
   # MEMORY-BACKFILL-CROWN (0.4.6 P0) — OP/TC/UX/MK gap measurement, 4-source directive backfill, dedup, superseded marking, active-only pin, 5/5 isolated recall
   - { id: SUP-MEMORY-BACKFILL-CROWN, module: src/ux-sim/sim-world/supervisors/memory-backfill-crown.ts }
   - { id: RES-READY-POOL-LIFECYCLE, module: src/ux-sim/sim-world/supervisors/res-ready-pool.ts }
   - { id: RES-READY-POOL-FAULTS, module: src/ux-sim/sim-world/supervisors/res-ready-pool.ts }
+  # LOOP-LIST-BY-SUPERVISOR (0.4.2 P1) — SUP loop list grouped by accountable top supervisor (collapsed tree + red unowned top + read fail / empty)
+  - { id: SUP-LOOP-LIST-TREE, module: src/ux-sim/sim-world/supervisors/loop-list-by-supervisor.ts }
   # OPS-SCRIPTS-TO-GRAPHS (#41316 · 대표 12-01 13:4x) — the real graphs/ops rail · direct-land · codex-mirror on the real runner ⊕ generic node (fake shell) · census on the real incident kit
   - { id: OPS-GRAPH-NORMAL, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
   - { id: OPS-GRAPH-ARG, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
@@ -355,5 +371,61 @@ scenarios:
   - { id: GATE-DESK-S6, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
   # LAND-DECIDE-INCREMENTAL (0.4.3 P0) — incremental decide cache + immediate single-PR re-decide on smart-merge push
   - { id: LAND-DECIDE-INCREMENTAL, module: src/ux-sim/sim-world/supervisors/land-decide-incremental.ts }
+  # TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT 2c) — the land tick submits land-run jobs to the gate desk and never waits (edges ⊕ throughput)
+  - { id: TRAIN-DESK-E1, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E2, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E3, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E4, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E5, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E6, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E7, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E8, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E9, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-E10, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  # TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x) — a refused desk submit never lands inside the tick (backoff · incident ⊕ RECOVERY)
+  - { id: TRAIN-DESK-S1, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-S2, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-S3, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  - { id: TRAIN-DESK-T1, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
+  # LAND-CAPACITY-AUTOSCALE (0.4.4 P0 · GUARDIAN · 대표 12-02 16:4x) — GitHub merge race → merge-only retry · its guards · backlog 120
+  - { id: LAND-CAP-R1, module: src/ux-sim/sim-world/supervisors/land-capacity.ts }
+  - { id: LAND-CAP-R2, module: src/ux-sim/sim-world/supervisors/land-capacity.ts }
+  - { id: LAND-CAP-T1, module: src/ux-sim/sim-world/supervisors/land-capacity.ts }
   # HAND-USAGE-WINDOW (0.4.2 P1) — per-instance usage windows, earliest-reset selection, auto-resume
   - { id: SUP-HAND-USAGE-WINDOW, module: src/ux-sim/sim-world/supervisors/hand-usage-window.ts }
+  # COS-MAIL-TICK-V4 (LOOP-AGENT-V4 · 대표 12-01 «COS 도 v4») — the COS mail tick's ten edges (budget · per-tick cap · wait age · stale info)
+  - { id: COS-V4-E1, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E2, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E3, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E4, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E5, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E6, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E7, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E8, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E9, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: COS-V4-E10, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: JUD-LOOP-E4-FIVE-CELLS, module: src/ux-sim/sim-world/supervisors/jud-loop-e4.ts }
+  - { id: JUD-LOOP-E4-FAULTS, module: src/ux-sim/sim-world/supervisors/jud-loop-e4.ts }
+  # COS-LOOP-V4 (0.4.4 P0 · 대표 12-02 16:4x «메시지 처리 + 연방 용량 결정 동시에») — threads: a day of 1000+ mails ⊕ hourly calibration ·
+  # COS stop (first-class only to OP · held · run doctor) · thread backlog → incident
+  - { id: COS-LOOP-V4-S1, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S2, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S3, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S8, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S4, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S5, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S6, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S7, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S9, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S10, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S11, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S12, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  - { id: COS-LOOP-V4-S13, module: src/ux-sim/sim-world/supervisors/cos-loop-v4.ts }
+  # RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x · A = COS) — opens on the KPI-drop incident after two low samples · one snapshot ·
+  # seven coordinators asked once (무응답 marked) · observe-only dry-run (guard refuses push) · merge · recovery close · noise · release window
+  - { id: RISK-PHASE-R1, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
+  - { id: RISK-PHASE-R2, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
+  - { id: RISK-PHASE-R3, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
+  - { id: RISK-PHASE-R4, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
+  - { id: RISK-PHASE-R5, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
+  - { id: RISK-PHASE-R6, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }

@@ -6,6 +6,12 @@ import { tmpdir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { validateAppSimulationResult, type AppSimulationResult } from './app-simulation.js';
+import {
+  checkRecordedAppApiCalls,
+  type AppApiCheckReceipt,
+  type RecordedAppApiCall,
+} from './app-api-contract-check.js';
+import type { AppManifest } from './app-contract.js';
 import { renderAppScreen } from './app-screen-render.js';
 import { terminateTree } from '../../shell-primitive/terminate-tree.js';
 
@@ -38,6 +44,8 @@ export interface AppSimulationScenarioEvidence {
   readonly screenStatus?: 'measured' | 'unmeasured';
   readonly screenUnmeasuredReason?: string;
   readonly browserDeniedUrls?: readonly string[];
+  /** Captured simulated app API calls to validate against `contractManifest`. */
+  readonly apiCalls?: readonly RecordedAppApiCall[];
 }
 
 export interface AppSimulationScenarioExecution {
@@ -59,6 +67,7 @@ export interface AppSimulationScenarioRun {
   readonly unmeasuredCount: number;
   readonly externalNetworkEvents: readonly { readonly url: string; readonly blocked: true }[];
   readonly evidence: AppSimulationScenarioEvidence;
+  readonly apiContractCheck?: AppApiCheckReceipt;
   readonly result: AppSimulationResult;
 }
 
@@ -127,6 +136,8 @@ export async function runAppSimulation(input: {
   readonly appSlug: string;
   readonly scenarios: readonly AppSimulationScenarioDeclaration[];
   readonly scenarioName?: string;
+  /** Optional implementation manifest; when provided with recorded API calls (or explicitly required), validates them via `checkRecordedAppApiCalls`. */
+  readonly contractManifest?: AppManifest;
 }, execute: AppSimulationScenarioExecutor): Promise<AppSimulationRun> {
   if (!input.scenarios.length) throw new Error('app simulation requires at least one declared scenario');
   const names = input.scenarios.map((scenario) => scenario.name);
@@ -158,6 +169,14 @@ export async function runAppSimulation(input: {
     } else if (networkEventsValid && networkEvents.length > [].length) failedExpectations.unshift('executor recorded blocked external network attempts');
     if (execution.runtimePassed === false) failedExpectations.unshift('simulation runtime reported failure');
     if (result.receipts.some((receipt) => receipt.outcome === 'failed')) failedExpectations.unshift('executor returned a failed receipt');
+    let apiContractCheck: AppApiCheckReceipt | undefined;
+    if (input.contractManifest && execution.evidence.apiCalls !== undefined) {
+      apiContractCheck = checkRecordedAppApiCalls(input.contractManifest, execution.evidence.apiCalls);
+      if (!apiContractCheck.ok) {
+        const detail = apiContractCheck.mismatches.map((m) => `${m.reason}@${m.path}`).join(',');
+        failedExpectations.push(`api-contract-mismatch:${detail}`);
+      }
+    }
     const passed = !failedExpectations.length;
     const outcome = passed ? 'passed' as const : 'failed' as const;
     const summary = passed ? undefined : `Failed expectations: ${failedExpectations.join(', ')}`.slice(0, 240);
@@ -171,7 +190,9 @@ export async function runAppSimulation(input: {
     scenarios.push({ name: scenario.name, passed, failedExpectations, networkSandboxEstablished,
       externalNetworkAttempts: networkEvidenceMeasured ? 0 : null,
       blockedNetworkAttempts: networkEventsValid ? networkEvents.length : null,
-      unmeasuredCount, externalNetworkEvents: networkEvents, evidence: execution.evidence, result: verifiedResult });
+      unmeasuredCount, externalNetworkEvents: networkEvents, evidence: execution.evidence,
+      ...(apiContractCheck ? { apiContractCheck } : {}),
+      result: verifiedResult });
   }
   const networkEvidenceComplete = scenarios.every((scenario) => scenario.externalNetworkAttempts !== null
     && scenario.blockedNetworkAttempts !== null && scenario.networkSandboxEstablished);
@@ -343,7 +364,15 @@ export async function runDeclaredAppSimulation(input: {
   const simulate = input.manifest.simulate as { scenarios?: AppSimulationScenarioDeclaration[] } | undefined;
   const scenarios = simulate?.scenarios;
   if (!Array.isArray(scenarios)) throw new Error('app simulation manifest requires declared scenarios');
-  return runAppSimulation({ appSlug: input.manifest.slug, scenarios, ...(input.scenarioName ? { scenarioName: input.scenarioName } : {}) }, async (scenario) => {
+  const contractManifest = (input.manifest.rpc || input.manifest.actions)
+    ? input.manifest as unknown as AppManifest
+    : undefined;
+  return runAppSimulation({
+    appSlug: input.manifest.slug,
+    scenarios,
+    ...(input.scenarioName ? { scenarioName: input.scenarioName } : {}),
+    ...(contractManifest ? { contractManifest } : {}),
+  }, async (scenario) => {
     const scratch = mkdtempSync(join(tmpdir(), 'declared-app-simulation-'));
     const worldId = `app-sim-${randomUUID()}`;
     let createdWorld = false;
@@ -368,6 +397,7 @@ export async function runDeclaredAppSimulation(input: {
         : { status: 'unmeasured' as const, reason: 'static export directory unavailable', blockedUrls: [], browserDeniedUrls: [] };
       const evidence = { events: rawEvidence?.events, tableRows: rawEvidence?.tableRows, screenText: screen.status === 'measured' ? screen.screenText : '',
         screenStatus: screen.status, browserDeniedUrls: screen.browserDeniedUrls,
+        ...(Array.isArray(rawEvidence?.apiCalls) ? { apiCalls: rawEvidence.apiCalls } : {}),
         ...(screen.status === 'unmeasured' ? { screenUnmeasuredReason: screen.reason } : {}) } as AppSimulationScenarioEvidence;
       const externalNetworkEvents = parsed.externalNetworkEvents;
       const devices = parsed.devices;

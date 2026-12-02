@@ -1,0 +1,9 @@
+schema: 1
+policyId: host-cost-per-hour
+cellId: HOST-COST-PER-HOUR
+idleAlertDurationMs: 1800000
+idleAlertCostUsd: 0.5
+dailyCostWarnUsd: 25
+rejectNegativeRate: true
+failClosedOnUnknownRate: true
+defaultAlertRecipient: OP

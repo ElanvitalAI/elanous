@@ -35,7 +35,6 @@ export function delegateBackendToSlashKey(backend: string): string | null {
   const b = backend.toLowerCase();
   if (b.startsWith('claude')) return 'claude';
   if (b.startsWith('codex') || b === 'cas' || b === 'cx') return 'codex';
-  if (b.startsWith('gemini') || b === 'gem') return 'gemini';
   return null; // grok etc. have no slash-continue path — leave to the brain
 }
 

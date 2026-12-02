@@ -3,7 +3,7 @@
 export * from './types.js';
 export { resourceFacts, resolveFacts, resetResourceFactsCache, policyPath, expiryOf, capOf, acceptReviewModel, acceptReviewRecord, reviewMixFacts, FACTS_TTL_MS } from './facts.js';
 export type { ReviewMixFacts } from './facts.js';
-export { pickHost, hostsFor, hostAllowed, filterRoutable, paidHostsFor, localHosts, hqHosts, eligibility, leaseFullHosts, ROUTE_PURPOSES, PURPOSE_ROLE, isRoutePurpose, type RoutePurpose, type PickResult, type PickOptions } from './route.js';
+export { pickHost, pulseProbeHosts, hostsFor, hostAllowed, filterRoutable, paidHostsFor, localHosts, hqHosts, eligibility, leaseFullHosts, ROUTE_PURPOSES, PURPOSE_ROLE, isRoutePurpose, type RoutePurpose, type PickResult, type PickOptions } from './route.js';
 export {
   hostSpreadPolicyPath, parseHostSpreadPolicy, liveHostSpreadPolicy, isReviewHandPriorityHost,
   pickHostWithSpread, hostDispatchLedgerPath, recordHostDispatch, readRecentDispatchCounts, liveHostSpreadState,
@@ -12,4 +12,4 @@ export {
 export { factGet, formatFact } from './get.js';
 // LLM-ACCOUNT-POLICY-YAML — the account policy pack and the ONE decision (pack ⊕ level/phase ⊕ overrides).
 export { loadLlmAccountPack, lintPack, packPath, overlayPath, resetLlmAccountPackCache, type LlmAccountPack, type LoadedPack, type Level, type LevelAction } from './llm-accounts.js';
-export { llmAccountDecision, decideLlmAccounts, explainLines, staleConsumers, type LlmAccountDecision, type AccountDecision } from './llm-decide.js';
+export { llmAccountDecision, decideLlmAccounts, decidedPodAccountPolicy, podAccountPolicyFromDecision, explainLines, staleConsumers, type LlmAccountDecision, type AccountDecision, type DecidedPodAccountPolicy } from './llm-decide.js';

@@ -45,7 +45,7 @@ const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'wi
 const originalDateNow = Date.now;
 const MOCKED_MODULES = [
   'react/jsx-dev-runtime', 'react/jsx-runtime',
-  '@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links', '@xterm/addon-unicode11', '@xterm/addon-serialize',
+  '@/components/terminal/ghostty/terminal',
   '@/lib/debug', '@/lib/elanous-term-envelope', '@/lib/peer-id', '@/lib/snapshot',
   '@/lib/xterm-resize-controller', '@/lib/xterm-capability-filter',
 ] as const;
@@ -109,10 +109,10 @@ class Terminal {
   clear(): void { this.clearCount += 1; }
   cols = 80;
   rows = 24;
-  unicode = { activeVersion: '' };
   buffer = { active: { viewportY: 0, type: 'normal' } };
-  loadAddon(): void {}
   open(): void {}
+  fitCount = 0;
+  fit(): void { this.fitCount += 1; }
   writes: string[] = [];
   write(data: string): void { this.writes.push(data); }
   onData(callback: (data: string) => void): { dispose(): void } {
@@ -123,11 +123,7 @@ class Terminal {
   dispose(): void {}
 }
 
-mock.module('@xterm/xterm', () => ({ Terminal }));
-mock.module('@xterm/addon-fit', () => ({ FitAddon: class { fit(): void {} } }));
-mock.module('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
-mock.module('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }));
-mock.module('@xterm/addon-serialize', () => ({ SerializeAddon: class { serialize(): string { return ''; } } }));
+mock.module('@/components/terminal/ghostty/terminal', () => ({ GhosttyTerminal: Terminal }));
 mock.module('@/lib/debug', () => ({ debugLog: (event: string, details: unknown) => { logs.push({ event, details }); } }));
 const actualTermEnvelope = await import('@/lib/elanous-term-envelope');
 mock.module('@/lib/elanous-term-envelope', () => actualTermEnvelope);
@@ -244,8 +240,7 @@ describe('XtermView pinch events', () => {
       harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1' }));
       const term = terminals.at(-1)!;
       term.buffer.active.type = 'alternate';
-      Object.assign(term, { modes: { mouseTrackingMode: 'none' }, element: {
-        querySelector: () => ({ getBoundingClientRect: () => ({ height: 240 }) }),
+      Object.assign(term, { modes: { mouseTrackingMode: 'none' }, screenElement: { getBoundingClientRect: () => ({ height: 240 }) }, element: {
         dispatchEvent: (event: unknown) => { wheels.push(event); return true; },
       } });
       const a = { identifier: 1, clientX: 0, clientY: 0 };
@@ -274,8 +269,7 @@ describe('XtermView pinch events', () => {
       render();
       const term = terminals.at(-1)!;
       const scrolled: number[] = [];
-      Object.assign(term, { modes: { mouseTrackingMode: 'none' }, scrollLines: (lines: number) => scrolled.push(lines), element: {
-        querySelector: () => ({ getBoundingClientRect: () => ({ height: 240 }) }),
+      Object.assign(term, { modes: { mouseTrackingMode: 'none' }, scrollLines: (lines: number) => scrolled.push(lines), screenElement: { getBoundingClientRect: () => ({ height: 240 }) }, element: {
       } });
       const a = { identifier: 1, clientX: 0, clientY: 0 };
       const b = { identifier: 2, clientX: 100, clientY: 0 };
@@ -318,8 +312,7 @@ describe('XtermView pinch events', () => {
       render();
       const term = terminals.at(-1)!;
       term.buffer.active.type = 'alternate';
-      Object.assign(term, { modes: { mouseTrackingMode: 'none' }, element: {
-        querySelector: () => ({ getBoundingClientRect: () => ({ height: 240 }) }),
+      Object.assign(term, { modes: { mouseTrackingMode: 'none' }, screenElement: { getBoundingClientRect: () => ({ height: 240 }) }, element: {
         dispatchEvent: (event: unknown) => { wheels.push(event); return true; },
       } });
       const a = { identifier: 1, clientX: 0, clientY: 0 };
@@ -344,8 +337,7 @@ describe('XtermView pinch events', () => {
     render();
     const term = terminals.at(-1)!;
     const scrolled: number[] = [];
-    Object.assign(term, { modes: { mouseTrackingMode: 'none' }, scrollLines: (lines: number) => scrolled.push(lines), element: {
-      querySelector: () => ({ getBoundingClientRect: () => ({ height: 240 }) }),
+    Object.assign(term, { modes: { mouseTrackingMode: 'none' }, scrollLines: (lines: number) => scrolled.push(lines), screenElement: { getBoundingClientRect: () => ({ height: 240 }) }, element: {
     } });
     const a = { identifier: 1, clientX: 0, clientY: 0, target: 'own-pane' };
     const other = { identifier: 2, clientX: 100, clientY: 0, target: 'other-pane' };
@@ -676,12 +668,11 @@ describe('XtermView font zoom resize isolation', () => {
     resetState();
     // Clear the shared in-memory fallback left by the blocked-storage test.
     publishTermFontSize(13);
-    const FitAddon = (require('@xterm/addon-fit') as { FitAddon: { prototype: { fit: () => void } } }).FitAddon;
-    const oldFit = FitAddon.prototype.fit;
+    const oldFit = Terminal.prototype.fit;
     const oldResize = Terminal.prototype.onResize;
     let resize: ((size: { cols: number; rows: number }) => void) | undefined;
     let fits = 0;
-    FitAddon.prototype.fit = function () {
+    Terminal.prototype.fit = function () {
       fits++;
       const term = terminals.at(-1)!;
       const cols = term.options.fontSize === 14 ? 74 : 80;
@@ -708,7 +699,7 @@ describe('XtermView font zoom resize isolation', () => {
       expect(sends.filter((method) => method === 'terminal/input')).toEqual([]);
     } finally {
       harness.unmount();
-      FitAddon.prototype.fit = oldFit;
+      Terminal.prototype.fit = oldFit;
       Terminal.prototype.onResize = oldResize;
     }
   });
@@ -998,9 +989,9 @@ describe('XtermView terminal replay and output', () => {
 });
 
 describe('XtermView local clear', () => {
-  test('clears only its xterm once per changed request and never sends shell input', async () => {
+  test('clears only its terminal once per changed request and never sends shell input', async () => {
     if (!process.env.ELANOUS_XTERM_CLEAR_ISOLATED) {
-      const run = Bun.spawnSync(['bun', 'test', import.meta.path, '-t', 'clears only its xterm once per changed request and never sends shell input'], {
+      const run = Bun.spawnSync(['bun', 'test', import.meta.path, '-t', 'clears only its terminal once per changed request and never sends shell input'], {
         cwd: process.cwd(),
         env: { ...process.env, ELANOUS_XTERM_CLEAR_ISOLATED: '1' },
         stdout: 'pipe', stderr: 'pipe',
@@ -1147,5 +1138,34 @@ describe('XtermView ACP status surface', () => {
     const secondCleanup = mount('terminal-b');
     expect(textOf(render('terminal-b'))).toContain('ACP: 연결 중 · 0초 · terminal-b · http://127.0.0.1:4242');
     secondCleanup();
+  });
+});
+
+describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () => {
+  test('a dropped daemon shows the failure state, then the same terminal re-attaches and redraws from the daemon replay', async () => {
+    resetState();
+    spawnResponse = { status: 'attached', snapshot: '$ before' };
+    const cleanup = mount('terminal-a');
+    await harness.settle();
+    expect(terminals).toHaveLength(1);
+    expect(terminals[0]!.writes.join('')).toContain('$ before');
+
+    // Daemon stops: the socket fails with a transport error (not an auth refusal).
+    spawnResponse = { status: 'attached', snapshot: '$ after-restart' };
+    sends = [];
+    listeners.forEach((listener) => listener('FAILED', new Error('connect ECONNREFUSED 127.0.0.1:4242')));
+    expect(textOf(render('terminal-a'))).toContain('ACP: 연결 실패 · 곧 다시 붙습니다');
+
+    // Daemon is back: the first back-off (1 s) reconnects the same terminal id on the same route.
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    await harness.settle();
+    render('terminal-a');
+    await harness.settle();
+    expect(terminals).toHaveLength(2);
+    expect(sends.filter((method) => method === 'terminal/spawn')).toEqual(['terminal/spawn']);
+    expect(terminals[1]!.writes.join('')).toContain('\x1b[2J\x1b[H$ after-restart');
+    listeners.forEach((listener) => listener('OPEN'));
+    expect(textOf(render('terminal-a'))).toContain('ACP: 연결됨');
+    cleanup();
   });
 });

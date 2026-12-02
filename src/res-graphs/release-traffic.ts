@@ -5,14 +5,14 @@
  * The trigger fires on the compound condition (T−2h ∧ rehearsal scheduled/started/passed/failed · publish-confirmed ·
  * lease/host facts · timeout); this node CONVERGES the pregate-slot policy to the phase the facts say, so a re-fire,
  * a duplicate fire or a restart mid-window is a no-op:
- *   reserve  (now ≥ min(cutAt − 2h, rehearsalAt − 15m), not published) → node-b slots 1 · aws1 slots 5 (absorb) ·
+ *   reserve  (now ≥ min(cutAt − 2h, rehearsalAt − 15m), not published) → msb1 slots 1 · aws1 slots 5 (absorb) ·
  *            absorb capacity checked; a missing live lease → `eln res lease request`-equivalent (planCapacity, local
  *            first; cloud only when RES policy budget already allows it, else a CEO card — never a paid start here)
  *   hold     T−0 through publish; publish slipping past publishAt + 30m → one card, hold until publishAt + 2h
- *   restore  publish confirmed → node-b back to its baseline (5 if the window was adopted) · update-all once (skipped when
+ *   restore  publish confirmed → msb1 back to its baseline (5 if the window was adopted) · update-all once (skipped when
  *            the release graph's own update-all step already ran) · aws1 back only if we changed it
  *   abort    release hard-stop + 30m, or publishAt + 2h without publish → restore + card
- * Adopts the current state (node-b = 1 / aws1 = 5 set by hand) instead of fighting it. At restore, a value changed by
+ * Adopts the current state (msb1 = 1 / aws1 = 5 set by hand) instead of fighting it. At restore, a value changed by
  * hand since our write is LEFT and carded. Every change = one audit row with its undo command. Single-flight lock.
  *
  * 세 얼굴: 관측 = audit.jsonl + one JSON line per run + the registry fire log / 판단 근거 = release.* facts
@@ -26,9 +26,9 @@ import { join } from 'node:path';
 import { resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { liveFacts, type Facts } from '../loops/trigger-facts.js';
 
-export const RESERVE: Record<string, number> = { 'node-b': 1, 'aws1': 5 };
-/** Restore value when the window was adopted (baseline unknown) — CEO 11-25 «restore node-b=5». 'aws1': left as is. */
-export const RESTORE_DEFAULT: Record<string, number> = { 'node-b': 5 };
+export const RESERVE: Record<string, number> = { 'msb1': 1, 'aws1': 5 };
+/** Restore value when the window was adopted (baseline unknown) — CEO 11-25 «restore msb1=5». 'aws1': left as is. */
+export const RESTORE_DEFAULT: Record<string, number> = { 'msb1': 5 };
 export const RESERVE_LEAD_MIN = 120;
 export const REHEARSAL_LEAD_MIN = 15;
 export const SLIP_CARD_MIN = 30;
@@ -36,7 +36,7 @@ export const PUBLISH_TIMEOUT_MIN = 120;
 export const ABORT_RESTORE_MIN = 30;
 export const LOCK_STALE_MS = 10 * 60_000;
 const ABSORB_HOST = 'aws1';
-const RELEASE_HOST = 'node-b';
+const RELEASE_HOST = 'msb1';
 
 export type Phase = 'idle' | 'reserve' | 'restore' | 'abort';
 export interface TrafficState {

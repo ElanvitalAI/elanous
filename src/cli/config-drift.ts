@@ -4,8 +4,8 @@
 //
 // S: 집(운영 `~/.elanous`)과 파생 시험 우주(`<트리>/.elanous-test` · 10-06 실측 161)가 각자
 //    `config.json` 사본을 «물질화»해 갖는다. 운영 키를 바꿔도 사본은 그대로다.
-// C: 10-08 밤 — 운영 `harness.podPool` 에서 node-c 를 뺐는데 자리·작업 트리의 시험 우주 사본 36개가
-//    옛 podPool(node-c 포함)을 들고 있어, 그 트리에서 쏜 발사가 계속 node-c 에 Pod 를 놓았다.
+// C: 10-08 밤 — 운영 `harness.podPool` 에서 minih 를 뺐는데 자리·작업 트리의 시험 우주 사본 36개가
+//    옛 podPool(minih 포함)을 들고 있어, 그 트리에서 쏜 발사가 계속 minih 에 Pod 를 놓았다.
 // Q: 「어느 키가 어느 우주에서 운영과 다른가」를 한 명령으로 볼 수 있나.
 // A: `elanous config drift` · `elanous config explain <key>` — 이 모듈이 그 계산이다.
 //

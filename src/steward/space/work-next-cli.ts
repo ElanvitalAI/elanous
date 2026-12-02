@@ -1,5 +1,6 @@
 // `eln work next [--scope <space>] [--seat <seat>] [--json]` — live wiring for work-next.ts (ledger · ladder · activity clock).
 import { liveSeatFit, liveSeatRoles, seatRuleOf } from '../../kit/seat-area/index.js';
+import { extractDataPointer, formatDataPointerLine } from '../../kit/cell-data-pointer/index.js';
 import { bindRestrictionRequest } from '../../kit/restriction-policy/restrictions.js';
 import { workScopeOf } from '../../kit/seat-area/contract.js';
 import { fileLearningStore } from '../../kit/work-pull/stimulus-learning.js';
@@ -11,10 +12,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { readActiveIncident } from '../../ops/incident-mode.js';
 import { loadFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { livePullRequiresDoneWhen } from '../../seat/seat-assign-wip1.js';
 import { listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
+import { acquireLease, fileLeaseStore, sweepSilent, writerLeaseSilenceMin } from '../../nexus/cell-writer-lease.js';
 import type { WorkingVersion } from '../../release-loop/working-version.js';
 import { cellWaitOf, prDoneTodo, prNamesCell, type AuthorTree, type CellLanes, type CellWait } from './cell-wait.js';
 import { autoParkOf, type AutoPark } from '../../kit/work-pull/autopark.js';
@@ -37,6 +40,22 @@ const claimModelDirective = (...a: Parameters<typeof import('../../seat/model-by
 // BLOCK-CHURN-AT-DOOR — the PR writer policy (land-steward pack), read once per process.
 let writerPolicyMemo: { p: ReturnType<typeof liveWriterPolicy> } | undefined;
 const writerPolicy = (): ReturnType<typeof liveWriterPolicy> => (writerPolicyMemo ??= { p: liveWriterPolicy() }).p;
+
+/** CELL-WRITER-LEASE-LEDGER — one nexus row per claim (seat · worktree · head · start). A second live seat refuses the claim. */
+function noteCellWriterLease(version: string, cell: string, seat: string): { ok: true } | { ok: false; holder: string } {
+  const root = join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl');
+  const store = fileLeaseStore(root);
+  const nowMs = Date.now();
+  try { sweepSilent(store, nowMs, writerLeaseSilenceMin()); } catch { /* a sweep miss only delays the return */ }
+  const worktree = process.env.ELANOUS_WORKTREE?.trim() || process.cwd();
+  let head = 'unknown';
+  try {
+    const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8', timeout: 5_000 });
+    if (git.status === 0 && git.stdout.trim()) head = git.stdout.trim();
+  } catch { /* head unknown still records the seat and worktree */ }
+  const got = acquireLease(store, { version, cell, seat, worktree, head, nowMs });
+  return got.ok ? { ok: true } : { ok: false, holder: got.holder.seat };
+}
 
 /** Sender of the block exception mail — the steward's own address (tick.ts STEWARD_SENDER). */
 const BLOCK_MAIL_SENDER = 'ORCHESTRATOR';
@@ -113,7 +132,7 @@ export const WORK_NEXT_CHILD_TIMEOUT_MS = 8_000;
  * (seat-work-pull.ts · KNOCK-USES-WORK-NEXT 11-25): ledger · ladder · activity clock · waits · blocks · priorityOrder.
  * `ctx` = the shared reads of a multi-board / multi-seat pull (absent = a fresh one for this call).
  */
-export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?: number; ctx?: WorkNextContext } = {}): WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } {
+export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?: number; ctx?: WorkNextContext; stateRoot?: string } = {}): WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } {
   const seat = seatRaw.trim().toUpperCase();
   const ctx = opts.ctx ?? liveWorkNextContext(opts.now ?? Date.now());
   const now = ctx.now;
@@ -166,6 +185,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     policy: () => pull.policy,
     rosterRank: () => rosterRank(ctx.roster(), version),
     setWriter: (id, input) => setWriterIf(version, id, input),
+    noteLease: (cell, hand) => noteCellWriterLease(version, cell.id, hand),
     prUpdatedMs,
     prProtected: (cell) => {
       try {
@@ -211,9 +231,61 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
         return { seatRoles: sr, ...(th ? { seatThresholds: th } : {}) };
       } catch { return {}; }
     })(),
+    // FEATURE-OVERLAP-AT-CLAIM ①② — read live overlap map + featureContext once lazily (fail-open if unreadable):
+    // bundle same-seat overlaps, gate cross-seat overlaps as predecessors, demote over-WIP hot areas.
+    overlapAtClaim: (() => {
+      let cached: {
+        map: import('../../kit/feature-overlap/index.js').OverlapMap;
+        policy: import('../../kit/feature-overlap/index.js').OverlapPolicy;
+        ops: import('../../kit/feature-overlap/claim-ops.js').OverlapOpsPolicy;
+        featureContextOf: (pr: number) => import('../../kit/feature-map/index.js').FeatureContext | null;
+      } | null | undefined;
+      return (claimSeat: string, cell: BoardCell) => {
+        try {
+          if (cached === undefined) {
+            const fo = require('../../kit/feature-overlap/index.js') as typeof import('../../kit/feature-overlap/index.js');
+            const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
+            const co = require('../../kit/feature-overlap/claim-ops.js') as typeof import('../../kit/feature-overlap/claim-ops.js');
+            const fm = require('../../kit/feature-map/index.js') as typeof import('../../kit/feature-map/index.js');
+            const policy = fo.loadOverlapPolicy();
+            const ops = co.loadOverlapOpsPolicy();
+            // WORK-NEXT-GIT-SINGLE-FLIGHT — the claim-time map is git-free (snapshot files · ledgers · cached commit times):
+            // per-PR diff / rev-parse / worktree reads ran on mshq for every remote hand's poll (12-02 load 150) · shared
+            // per process for share_ttl_ms (FED-SNAPSHOT-SINGLE-FLIGHT · every walked board and every peeked seat).
+            const { map } = live.sharedLiveOverlapMap(effectiveInstanceRoot(), now, policy.shareTtlMs ?? 0, () => live.liveOverlapMap({ stateRoot: effectiveInstanceRoot(), nowMs: now, policy, fetch: false, gitFree: true }));
+            const fmDeps = fm.liveFeatureDeps();
+            const ctxCache = new Map<number, import('../../kit/feature-map/index.js').FeatureContext | null>();
+            cached = {
+              map,
+              policy,
+              ops,
+              featureContextOf: (pr) => {
+                if (!ctxCache.has(pr)) {
+                  try { ctxCache.set(pr, fm.featureContext(pr, fmDeps, fo.overlapPeersOf(map, pr))); } catch { ctxCache.set(pr, null); }
+                }
+                return ctxCache.get(pr) ?? null;
+              },
+            };
+          }
+          if (!cached) return undefined;
+          const co = require('../../kit/feature-overlap/claim-ops.js') as typeof import('../../kit/feature-overlap/claim-ops.js');
+          return co.assessClaimOverlap({
+            cell: { id: cell.id, title: cell.title, doneCriterion: cell.doneCriterion ?? null, body: cell.body ?? null, ...(cell.refs ? { refs: cell.refs } : {}) },
+            seat: claimSeat,
+            map: cached.map,
+            policy: cached.policy,
+            ops: cached.ops,
+            featureContextOf: cached.featureContextOf,
+          });
+        } catch {
+          cached = null;
+          return undefined;
+        }
+      };
+    })(),
     stimulusCompletions: (s, area) => fileLearningStore(effectiveInstanceRoot()).count(s, area),
     isJudge: (s) => isJudgeRole(s, { parentOf: (x) => ladder.parentOf(x), roleOf: (x) => roles[x.toUpperCase()] }),
-    priorityOrder: () => ctx.priority().order,
+    priorityOrder: () => prependEmergencyIncidentCells(ctx.priority().order, opts.stateRoot ?? effectiveInstanceRoot()),
     hintOf: (cell) => { const h = (ctx.priority().hints ?? {})[cell.id]; return h && Date.parse(h.until) > now ? h.seat : undefined; },
     lend: (row) => debug.log('pool', 'lend', row),
     blockOf,
@@ -269,9 +341,11 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   // MODEL-BY-DIFFICULTY: a claim sets the hand's model for the cell (applied at its next turn start · same tab) — written by the
   // claim row (HAND-MODEL-MIX · every door); here only its line, computed now if this result is not a fresh claim row.
   const modelLine: string | null = result.code === 0 ? claimModelDirective(seat, result.cell.id, result.cell, { root: effectiveInstanceRoot() })?.line ?? null : null;
+  const pointerLine: string | null = result.code === 0 ? formatDataPointerLine(extractDataPointer(result.cell)) : null;
   if (opts.json) console.log(JSON.stringify(result));
   else {
     console.log(result.line);
+    if (pointerLine) console.log(pointerLine);
     if (result.versionLine) console.log(`(${result.versionLine})`);
     if (result.tried.length > 1 && result.code !== 3) console.log(`(board ${result.version} — ${result.versionReason ?? 'fallthrough'})`);
     if (modelLine) console.log(modelLine);
@@ -290,6 +364,14 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
 // PR-DONE — the author's local worktree of a PR branch (pregate's AUTHOR_TREE_DIRTY lookup: repo.git worktree list).
 let worktrees: Map<string, string> | null = null;
 function authorTreeOf(branch: string): AuthorTree | null {
+  // WORK-NEXT-GIT-SINGLE-FLIGHT — worktree list ⊕ status ⊕ rev-list per PR-done cell ran in every hand's poll: one shared
+  // read per branch per TTL (kit/git-read-cache · author_tree).
+  try {
+    const kit = require('../../kit/git-read-cache/index.js') as typeof import('../../kit/git-read-cache/index.js');
+    return kit.sharedRead(`author-tree:${branch}`, { ttlMs: kit.gitReadTtlMs('author_tree') }, () => authorTreeRead(branch));
+  } catch { return authorTreeRead(branch); }
+}
+function authorTreeRead(branch: string): AuthorTree | null {
   const repo = join(homedir(), 'elanous-hq', 'repo.git');
   if (!worktrees) {
     worktrees = new Map();
@@ -311,6 +393,22 @@ function authorTreeOf(branch: string): AuthorTree | null {
 // ── federation.priorityOrder — the OP pulse's ranking of pool P0 work (demo P0 · main red · landing bottleneck …) ──
 // A small ledger the OP pulse rewrites each pulse; `eln work next` reads it on every call. Unreadable/absent = [] (P0 by
 // version then age) — a broken ledger never blocks a claim.
+function prependEmergencyIncidentCells(order: readonly string[], stateRoot: string): string[] {
+  let active: ReturnType<typeof readActiveIncident> = null;
+  try { active = readActiveIncident(stateRoot); }
+  catch { active = null; }
+  if (!active || active.emergencyCells.length === 0) return [...order];
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const id of [...active.emergencyCells, ...order]) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
 export const priorityOrderPath = (root: string): string => join(root, 'steward', 'priority-order.json');
 
 export interface PullHint { readonly seat: string; readonly until: string; readonly by?: string }

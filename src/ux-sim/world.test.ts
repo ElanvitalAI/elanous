@@ -288,9 +288,9 @@ test('world assembly resolves devices by catalog id and rejects unknown device n
     const world = await createWorld(worldPath);
     const assembled = assembleWorld({ ...world, spec: { ...world.spec,
       devices: ['fake-kubectl', 'fake-gh', 'fake-llm', 'fake-clock', 'mail'] } });
-    expect([...assembled.devices.keys()]).toEqual(['fake-kubectl:node-b', 'fake-kubectl:gcp2', 'fake-gh', 'fake-llm', 'fake-clock', 'mail']);
-    const kubectl = assembled.devices.get('fake-kubectl:node-b') as { kubectl(args: string[]): { status: number } };
-    expect(kubectl.kubectl(['config', 'get-contexts', 'night-train-node-b-context']).status).toBe(0);
+    expect([...assembled.devices.keys()]).toEqual(['fake-kubectl:msb1', 'fake-kubectl:gcp2', 'fake-gh', 'fake-llm', 'fake-clock', 'mail']);
+    const kubectl = assembled.devices.get('fake-kubectl:msb1') as { kubectl(args: string[]): { status: number } };
+    expect(kubectl.kubectl(['config', 'get-contexts', 'night-train-msb1-context']).status).toBe(0);
     expect((assembled.devices.get('fake-gh') as { prs: unknown[] }).prs).toHaveLength(2);
     expect(await (assembled.devices.get('fake-llm') as { response(): Promise<string> }).response()).toContain('test-fake-llm');
     const clock = assembled.devices.get('fake-clock') as { withClock: typeof withSimClock };
@@ -725,7 +725,7 @@ test('night-train executes the real readiness path twice under the declared fake
         { event: 'dead-pid-lock', verdict: 'ready' },
       ]);
       expect(second).toEqual(first);
-      expect(first.devices).toEqual(['fake-kubectl:node-b', 'fake-kubectl:gcp2', 'fake-llm', 'fake-gh', 'fake-clock', 'mail']);
+      expect(first.devices).toEqual(['fake-kubectl:msb1', 'fake-kubectl:gcp2', 'fake-llm', 'fake-gh', 'fake-clock', 'mail']);
       expect(readdirSync(world.root).filter((name) => name.startsWith('.run-'))).toHaveLength(2);
     } finally {
       if (previous === undefined) delete process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED;
@@ -749,11 +749,11 @@ test('HQ move world executes the production host-transfer path with simulated re
         { event: 'lease', verdict: 'MacStudioB1@8' },
         { event: 'source-fence', verdict: 'retired' },
         { event: 'target-fence', verdict: 'allowed' },
-        { event: 'pool-reallocation', verdict: 'node-b' },
-        { event: 'fake-ssh-configured-hosts', verdict: 'mbp,node-b' },
+        { event: 'pool-reallocation', verdict: 'msb1' },
+        { event: 'fake-ssh-configured-hosts', verdict: 'mbp,msb1' },
         { event: 'world-clock', verdict: '2026-11-08T21:01:00.000Z' },
       ]));
-      expect(result.devices).toEqual(expect.arrayContaining(['fake-ssh:mbp', 'fake-ssh:node-b', 'fake-clock']));
+      expect(result.devices).toEqual(expect.arrayContaining(['fake-ssh:mbp', 'fake-ssh:msb1', 'fake-clock']));
     } finally {
       if (previous === undefined) delete process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED;
       else process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED = previous;
@@ -769,21 +769,21 @@ test('world.yaml disaster hands off its explicitly designated headquarters proce
 seed: 19
 clock: { start: "2026-11-05T00:00:00Z", speed: 60 }
 hosts:
-  - { name: node-b, arch: arm64, cpu: 32, pools: [gate], egress: true }
+  - { name: msb1, arch: arm64, cpu: 32, pools: [gate], egress: true }
   - { name: gcp2, arch: amd64, cpu: 8, pools: [gate], egress: true }
 processes:
-  - { id: background, host: node-b, releaseVersion: '0.3.5', fingerprint: fp_hq_background, lane: hand, mission: background-work }
-  - { id: headquarters, host: node-b, releaseVersion: '0.3.5', role: headquarters, fingerprint: fp_hq_headquarters, lane: hand, mission: hq-handoff }
+  - { id: background, host: msb1, releaseVersion: '0.3.5', fingerprint: fp_hq_background, lane: hand, mission: background-work }
+  - { id: headquarters, host: msb1, releaseVersion: '0.3.5', role: headquarters, fingerprint: fp_hq_headquarters, lane: hand, mission: hq-handoff }
 devices: [fake-clock]
 events:
   - { at: '+10m', id: EV-0042 }
 chaos:
-  - { at: '+1m', disaster: { host: node-b, down: true } }
+  - { at: '+1m', disaster: { host: msb1, down: true } }
 expect:
   recovers: { within: '+1s', hitl: 0, lostLedger: 0 }
 `);
     const world = await createWorld(disasterWorldPath);
-    const priorLease = beginResourceLease({ fp: 'fp_hq_headquarters', host: 'node-b', lane: 'hand',
+    const priorLease = beginResourceLease({ fp: 'fp_hq_headquarters', host: 'msb1', lane: 'hand',
       resources: { cpu: 2, memoryBytes: 8_192 }, mission: { goalId: 'hq-handoff' }, ttlMs: 300_000,
       now: new Date('2026-11-05T00:00:00.000Z') }, join(world.root, 'resource-ledger', 'events.jsonl'));
     const scenario = join(root, 'disaster-handoff-scenario.yaml');
@@ -826,7 +826,7 @@ expect:
         recoveredAtMs: 61_000, recoveryMs: 1_000,
         recoveryVerdict: 'headquarters handoff to gcp2; handoff leases=1 findings=0',
         metrics: { hitlCount: 0, lostLedgerRows: 0 } }]);
-      expect(result.recovery?.timeline).toContainEqual({ atMs: 61_000, kind: 'fault-recovery', target: 'node-b' });
+      expect(result.recovery?.timeline).toContainEqual({ atMs: 61_000, kind: 'fault-recovery', target: 'msb1' });
       expect(result.recovery?.evaluation).toMatchObject({ pass: true, failures: [], unmeasured: [] });
       expect(activeResourceLeases(readResourceLedger(join(world.root, 'resource-ledger', 'events.jsonl'))))
         .toMatchObject([{ id: priorLease.id, fp: 'fp_hq_headquarters', host: 'gcp2', lane: 'hand',
@@ -845,7 +845,7 @@ expect:
 test('HQ move world fails visibly when its declared fake SSH target is changed', async () => {
   await withWorldRoot(async (root) => {
     const changedWorldPath = join(root, 'sim-hq-move-world-changed.yaml');
-    writeFileSync(changedWorldPath, readFileSync(hqMoveWorldPath, 'utf8').replace('name: node-b', 'name: studio'));
+    writeFileSync(changedWorldPath, readFileSync(hqMoveWorldPath, 'utf8').replace('name: msb1', 'name: studio'));
     const world = await createWorld(changedWorldPath);
     const previous = process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED;
     process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED = '1';
@@ -948,7 +948,7 @@ test.skipIf(process.platform !== 'darwin')('night-train injects a dead-pid run l
       expect(observed.events.map(({ event, verdict }) => ({ event, verdict }))).toEqual(result.observations);
       expect(observed.events.every((row) => row.runId.startsWith('run-'))).toBe(true);
       expect(observed.events.map((row) => row.sequence)).toEqual([1, 2]);
-      expect(result.devices).toEqual(['fake-kubectl:node-b', 'fake-kubectl:gcp2', 'fake-llm', 'fake-gh', 'fake-clock', 'mail']);
+      expect(result.devices).toEqual(['fake-kubectl:msb1', 'fake-kubectl:gcp2', 'fake-llm', 'fake-gh', 'fake-clock', 'mail']);
       expect(world.networkEvents).toEqual([]);
       expect((await runWorldScenario(world, scenarioPath)).pass).toBe(true);
       expect(readdirSync(world.root).filter((name) => name.startsWith('.run-'))).toHaveLength(2);
@@ -1072,7 +1072,7 @@ test('world.yaml orders fault and injection rows on one timeline through the pro
 seed: 42
 clock: { start: "2026-11-01T18:00:00+09:00", speed: 600 }
 hosts:
-  - { name: node-b, arch: arm64, cpu: 32, pools: [gate], egress: false }
+  - { name: msb1, arch: arm64, cpu: 32, pools: [gate], egress: false }
   - { name: gcp2, arch: amd64, cpu: 8, pools: [gate], egress: false }
 processes:
   - { id: train-auto-loop, host: gcp2, releaseVersion: '0.2.45' }
@@ -1145,7 +1145,7 @@ test('world.yaml gorilla recovery uses the declared shared-clock duration and se
 seed: 9
 clock: { start: "2026-11-05T00:00:00Z", speed: 60 }
 hosts:
-  - { name: node-b, arch: arm64, cpu: 32, pools: [gate], egress: true }
+  - { name: msb1, arch: arm64, cpu: 32, pools: [gate], egress: true }
   - { name: gcp2, arch: amd64, cpu: 8, pools: [gate], egress: true }
 processes:
   - { id: worker-a, host: gcp2, releaseVersion: '0.3.5', fingerprint: declared-a }
@@ -1178,7 +1178,7 @@ expect:
     try {
       const result = await executeWorldScenario(world, chaosScenarioPath);
       expect(result.recovery?.observations).toMatchObject([{ kind: 'gorilla', faultAtMs: 60_000,
-        recoveredAtMs: 360_000, recoveryMs: 300_000, recoveryVerdict: expect.stringContaining('surviving host node-b'),
+        recoveredAtMs: 360_000, recoveryMs: 300_000, recoveryVerdict: expect.stringContaining('surviving host msb1'),
         metrics: { hitlCount: 0 } }]);
       expect(result.recovery?.timeline).toContainEqual({ atMs: 360_000, kind: 'fault-recovery', target: 'gcp2' });
       expect(result.recovery?.evaluation).toMatchObject({ pass: true, failures: [], unmeasured: [] });

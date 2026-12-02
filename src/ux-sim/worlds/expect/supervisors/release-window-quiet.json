@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-RELEASE-WINDOW-QUIET": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RELEASE-WINDOW-QUIET (this PR)",
+      "reason": "Quiet 03:00-06:30 release window: night chain -> 00:30, backup -> 02:20, internal-dist -> install event, Mon 06:00 pair -> 07:30/07:45, 35-38 :00 jobs spread across non-:00 offsets, runtime quiet-window guard, and fail-closed hold on schedule/map read errors (5 seeds · legacy+graph)"
+    }
+  }
+}

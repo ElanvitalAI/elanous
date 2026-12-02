@@ -41,7 +41,7 @@ export const DEMO_WORLD = {
   calmTarget: 8,
   burstTarget: 20,
   handsPerVm: 4,
-  caps: { 'mshq': 14, 'minim5': 4, 'node-b': 5, 'node-c': 2, 'gcp3': 2, 'aws1': 2 } as Record<string, number>,
+  caps: { 'mshq': 14, 'minim5': 4, 'msb1': 5, 'minih': 2, 'gcp3': 2, 'aws1': 2 } as Record<string, number>,
 } as const;
 
 type Stage = 'review' | 'pregate' | 'judge' | 'land';
@@ -77,16 +77,16 @@ function placement(w: World): HostMeasure[] {
   const remote = lvl(w, 'remote');
   const pregate = lvl(w, 'pregate');
   const vm = lvl(w, 'vm');
-  const lanAPregate = Math.min(c['node-b']!, pregate);
-  const lanARemote = Math.min(c['node-b']! - lanAPregate, remote);
-  const lanBRemote = Math.min(c['node-c']!, remote - lanARemote);
+  const lanAPregate = Math.min(c['msb1']!, pregate);
+  const lanARemote = Math.min(c['msb1']! - lanAPregate, remote);
+  const lanBRemote = Math.min(c['minih']!, remote - lanARemote);
   const card = w.cardSince !== null && vm === 0 && w.exitAt === null;
   const mshq = DEMO_WORLD.base.hands + hands;
   return [
     { host: 'mshq', kind: 'local', used: mshq, cap: c['mshq']!, load: 4 + mshq * 0.8, role: `hands ${mshq}` },
     { host: 'minim5', kind: 'lan', used: DEMO_WORLD.base.pregate, cap: c['minim5']!, load: 9, role: `pregate ${DEMO_WORLD.base.pregate}` },
-    { host: 'node-b', kind: 'lan', used: lanAPregate + lanARemote, cap: c['node-b']!, load: 1 + (lanAPregate + lanARemote) * 1.1, role: `pregate ${lanAPregate} · hands ${lanARemote}` },
-    { host: 'node-c', kind: 'lan', used: lanBRemote, cap: c['node-c']!, ...(lanBRemote ? { load: 2.5 } : {}), role: lanBRemote ? `hands ${lanBRemote}` : 'idle' },
+    { host: 'msb1', kind: 'lan', used: lanAPregate + lanARemote, cap: c['msb1']!, load: 1 + (lanAPregate + lanARemote) * 1.1, role: `pregate ${lanAPregate} · hands ${lanARemote}` },
+    { host: 'minih', kind: 'lan', used: lanBRemote, cap: c['minih']!, ...(lanBRemote ? { load: 2.5 } : {}), role: lanBRemote ? `hands ${lanBRemote}` : 'idle' },
     { host: 'gcp3', kind: 'cloud', used: vm, cap: c['gcp3']!, sim: true, ...(card ? { card: true } : vm === 0 ? { off: true } : { load: 3, role: `hands ${vm * DEMO_WORLD.handsPerVm}` }) },
     { host: 'aws1', kind: 'cloud', used: 0, cap: c['aws1']!, sim: true, off: true },
   ];

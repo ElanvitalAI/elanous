@@ -18,7 +18,7 @@
  *          through the registry's retry ladder; missing graph file → deferred to the next tick.
  */
 import type { Database } from 'bun:sqlite';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
@@ -176,37 +176,150 @@ export async function spawnRunLaunch(pinned: string, stateRoot: string, runId: s
   return { pid, pidStartedAt: new Date(started ?? Date.now()).toISOString() };
 }
 
-/** Stop exactly the recorded runner (its process group) after re-checking its start time — a reused PID is never touched. */
-export function stopLaunch(pid: number, pidStartedAt: string, startMs: (pid: number) => number | null, toleranceMs: number,
-  kill: (pid: number, signal: NodeJS.Signals) => void = (p, s) => process.kill(p, s)): string {
-  if (!launchAlive(pid, pidStartedAt, startMs, toleranceMs)) return `pid ${pid} already gone`;
-  try { kill(-pid, 'SIGTERM'); return `SIGTERM process group ${pid}`; }
-  catch {
-    try { kill(pid, 'SIGTERM'); return `SIGTERM pid ${pid}`; }
-    catch (error) { return `stop pid ${pid} failed: ${error instanceof Error ? error.message : String(error)}`; }
+export interface StopLaunchContext {
+  readonly stateRoot: string;
+  readonly graphId: string;
+  readonly runId: string;
+  /** Optional SIGTERM->SIGKILL grace override for tests (default 5000ms, matching runner NODE_KILL_GRACE_MS). */
+  readonly killGraceMs?: number;
+}
+
+export interface ActiveGraphNodeRef {
+  readonly nodeId: string;
+  readonly pid: number;
+  readonly pidStartedAt: string;
+}
+
+function safeRunSegment(segment: string): string {
+  return segment.replace(/[^a-zA-Z0-9._-]/gu, '_');
+}
+
+/** Read active detached shell node PID recorded in `<stateRoot>/graph-runs/<graphId>/<runId>.json` (fail-closed on symlink/corrupt/unverified). */
+export function readActiveGraphNode(stateRoot: string, graphId: string, runId: string): ActiveGraphNodeRef | null {
+  try {
+    const runsDir = join(stateRoot, 'graph-runs');
+    const graphDir = join(runsDir, safeRunSegment(graphId));
+    const file = join(graphDir, `${safeRunSegment(runId)}.json`);
+    if (!existsSync(file)) return null;
+    if (lstatSync(runsDir).isSymbolicLink() || lstatSync(graphDir).isSymbolicLink() || lstatSync(file).isSymbolicLink()) return null;
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { activeNode?: { nodeId?: unknown; pid?: unknown; pidStartedAt?: unknown } };
+    const node = parsed?.activeNode;
+    if (!node || typeof node.pid !== 'number' || !Number.isSafeInteger(node.pid) || node.pid <= 1) return null;
+    if (typeof node.pidStartedAt !== 'string' || !node.pidStartedAt || node.pidStartedAt === 'unverified') return null;
+    return { nodeId: typeof node.nodeId === 'string' ? node.nodeId : 'unknown', pid: node.pid, pidStartedAt: node.pidStartedAt };
+  } catch {
+    return null;
   }
+}
+
+/** Stop the detached cmd-node process group recorded in the graph-run ledger (identity-verified; reused PID is never signaled). */
+export function stopActiveGraphNode(
+  stateRoot: string,
+  graphId: string,
+  runId: string,
+  startMs: (pid: number) => number | null,
+  toleranceMs: number,
+  kill: (pid: number, signal: NodeJS.Signals) => void = (p, s) => process.kill(p, s),
+  killGraceMs = 5_000, // 출처: src/graph-runner/runner.ts NODE_KILL_GRACE_MS (SIGTERM -> SIGKILL grace)
+): { readonly signaled: boolean; readonly pid?: number; readonly detail: string | null } {
+  const node = readActiveGraphNode(stateRoot, graphId, runId);
+  if (!node) return { signaled: false, detail: null };
+  if (!launchAlive(node.pid, node.pidStartedAt, startMs, toleranceMs)) {
+    return { signaled: false, pid: node.pid, detail: `active node pid ${node.pid} already gone` };
+  }
+  const sendGroup = (sig: NodeJS.Signals): string => {
+    try { kill(-node.pid, sig); return `${sig} active node group ${node.pid}`; }
+    catch {
+      try { kill(node.pid, sig); return `${sig} active node pid ${node.pid}`; }
+      catch (error) { return `stop active node pid ${node.pid} failed: ${error instanceof Error ? error.message : String(error)}`; }
+    }
+  };
+  const detail = sendGroup('SIGTERM');
+  if (killGraceMs > 0) {
+    const timer = setTimeout(() => {
+      if (launchAlive(node.pid, node.pidStartedAt, startMs, toleranceMs)) {
+        sendGroup('SIGKILL');
+      }
+    }, killGraceMs);
+    timer.unref?.();
+  }
+  return { signaled: true, pid: node.pid, detail };
+}
+
+/**
+ * Stop exactly the recorded runner AND (TRIGGER-TIMEOUT-KILL-REACH) any detached graph cmd-node
+ * process group it spawned, after re-checking each PID's start time so a reused PID is never touched.
+ */
+export function stopLaunch(
+  pid: number,
+  pidStartedAt: string,
+  startMs: (pid: number) => number | null,
+  toleranceMs: number,
+  kill: (pid: number, signal: NodeJS.Signals) => void = (p, s) => process.kill(p, s),
+  context?: StopLaunchContext,
+): string {
+  const parts: string[] = [];
+  const active = context
+    ? stopActiveGraphNode(context.stateRoot, context.graphId, context.runId, startMs, toleranceMs, kill, context.killGraceMs)
+    : null;
+  if (launchAlive(pid, pidStartedAt, startMs, toleranceMs)) {
+    try { kill(-pid, 'SIGTERM'); parts.push(`SIGTERM process group ${pid}`); }
+    catch {
+      try { kill(pid, 'SIGTERM'); parts.push(`SIGTERM pid ${pid}`); }
+      catch (error) { parts.push(`stop pid ${pid} failed: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+  } else {
+    parts.push(`pid ${pid} already gone`);
+  }
+  if (active?.signaled && active.detail && active.pid !== pid) {
+    parts.push(active.detail);
+  }
+  return parts.join(' + ');
 }
 
 // ── child body ───────────────────────────────────────────────────────────────────────────────────────────────────────
 /**
  * `eln loop trigger run-launch <runId>`: read the launch row, run the graph in this process, report done/failed on the row.
  * The tick that launched it is long gone; the next tick reads the row (collect).
+ * TRIGGER-TIMEOUT-KILL-REACH: catches SIGTERM/SIGINT and aborts the graph AbortController so detached bash cmd nodes
+ * (which lead their own process groups) receive SIGTERM -> SIGKILL via realRunBash's stopGroup instead of surviving orphaned.
  */
-export async function runLaunchChild(db: Database, runId: string, stateRoot: string,
-  run?: (graphPath: string, input: unknown, runId: string) => Promise<{ status: string; error?: string }>): Promise<{ status: string; error?: string }> {
+export async function runLaunchChild(
+  db: Database,
+  runId: string,
+  stateRoot: string,
+  run?: (graphPath: string, input: unknown, runId: string, signal?: AbortSignal) => Promise<{ status: string; error?: string }>,
+): Promise<{ status: string; error?: string }> {
   const launch = readLaunch(db, runId);
   if (!launch) throw new Error(`no launch row for run ${runId}`);
   if (launch.status !== 'running') return { status: launch.status, ...(launch.error ? { error: launch.error } : {}) };
+  const controller = new AbortController();
+  const onSignal = (sig: NodeJS.Signals): void => {
+    if (!controller.signal.aborted) controller.abort(sig);
+  };
+  process.on('SIGTERM', onSignal);
+  process.on('SIGINT', onSignal);
   let result: { status: string; error?: string };
   try {
     if (!existsSync(launch.graphPath)) throw new Error(`graph file missing: ${launch.graphPath}`);
     const input = JSON.parse(launch.inputJson) as unknown;
-    result = await (run ?? (async (graphPath, inp, id) => {
+    result = await (run ?? (async (graphPath, inp, id, signal) => {
       const { runGraph } = await import('../graph-runner/runner.js');
-      const state = await runGraph(graphPath, { input: inp as Record<string, unknown>, runId: id, quiet: true, deps: { root: stateRoot } });
+      const state = await runGraph(graphPath, {
+        input: inp as Record<string, unknown>,
+        runId: id,
+        quiet: true,
+        ...(signal ? { signal } : {}),
+        deps: { root: stateRoot },
+      });
       return { status: state.status, ...(state.status === 'done' ? {} : { error: state.reason ?? `ended at ${state.path.at(-1) ?? '?'}` }) };
-    }))(launch.graphPath, input, runId);
-  } catch (error) { result = { status: 'failed', error: error instanceof Error ? error.message : String(error) }; }
+    }))(launch.graphPath, input, runId, controller.signal);
+  } catch (error) {
+    result = { status: 'failed', error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
+  }
   finishLaunch(db, runId, result.status === 'done' ? 'done' : 'failed', new Date().toISOString(), result.error ?? null);
   return result;
 }

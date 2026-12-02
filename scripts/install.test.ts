@@ -641,7 +641,7 @@ exec /usr/bin/stat "$@"
     expect(profile.match(/^# <<< elanous installer PATH <<<$/gm)).toHaveLength(1);
   }, 120_000);
 
-  // 🩸 2026-09-28 node-b: zsh 도 ~/.zshrc 는 대화형만 읽는다 ⇒ `ssh host elanous`(비대화형)가 못 찾았다.
+  // 🩸 2026-09-28 msb1: zsh 도 ~/.zshrc 는 대화형만 읽는다 ⇒ `ssh host elanous`(비대화형)가 못 찾았다.
   test('a zsh user without an override gets the PATH block in ~/.zshenv too (non-interactive ssh)', () => {
     const { home, result } = run([], setup(), process.env.PATH ?? '', repoRoot, { ELANOUS_SHELL_STARTUP: '', SHELL: '/bin/zsh' });
     expect(result.status, result.stderr).toBe(0);

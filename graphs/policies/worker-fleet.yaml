@@ -1,0 +1,88 @@
+# WORKER-UNIFY-V2 core — one worker contract over hand tabs and TA (대표 12-02 «TA 와 워커 통합 작업 시작» · «TA 와 손탭 공존 · 손탭 자동 기동»).
+# Read by src/worker/fleet.ts (loadWorkerFleetPolicy). A supervisor (loop agent · OP · graph) calls the six contract
+# operations — spawn · observe · send · steer · collect · stop — on a worker id and never on a kind; this file says which
+# driver answers which operation, what it registers in the ONE nexus worker registry, and why an operation is refused.
+# Which driver a cell goes to under `kind: auto` is the selector's policy (graphs/policies/worker-selector.yaml ·
+# WORKER-SELECTOR-TA-VS-HAND) — the fleet takes the selector's answer as a port and holds no routing rule of its own.
+version: 1
+
+# CAPSULE-LADDER-RAM-PER-RESULT (12-02 21:0x · WORKER-UNIFY §18): cheapest first. Among the candidates the selector
+# allows for a job, the fleet takes the first on this ladder unless a later one has a lower MEASURED rss (both known).
+ladder: [subagent, hand, child-harness, ta, elan]
+
+drivers:
+  subagent:
+    label: subagent (an Agent inside this eln process)
+    contract_kind: inline-agent
+    receives: [cli]
+    operations: [spawn, observe, steer, collect, stop]
+    collect_tail_lines: 40
+    # cost table — rss_mb / minutes per capsule; null = not measured yet (pilot values land here, never in code).
+    cost: { rss_mb: 0, minutes: null, source: 'in-process — no new process (12-02 cell: extra RAM ~0)' }
+  hand:
+    label: hand tab (els pane · eln · codex · claude · agy)
+    # registry kind of the pane row — els itself registers every pty pane as worker-<pane> (ELS-WORKER-LEDGER-LIVE);
+    # the fleet adopts that row and never writes a second one for the same tab.
+    contract_kind: pane-agent
+    receives: [els-control, msg-store, pty]   # registry binding words (src/nexus/worker-registry/types.ts BINDING_KINDS)
+    operations: [spawn, observe, send, steer, collect, stop]
+    # spawn opens the tab with this runtime's argv, then queues the goal as the first message (els `do` waits for idle).
+    default_runtime: eln
+    runtimes:
+      eln: [eln]
+      codex: [codex, -p, seat]
+      claude: [claude]
+      agy: [agy]
+    # collect returns this many last screen lines as the tab's interim answer (a hand tab is a conversation, not a job).
+    collect_tail_lines: 40
+    cost: { rss_mb: 350, minutes: null, source: 'eln hand tab ~350MB · codex ~100MB (measured 12-02 · TA-POD-MEMORY-DIET)' }
+  child-harness:
+    label: child harness (one process in its own worktree over the shared object store)
+    contract_kind: pane-agent
+    receives: [cli]
+    operations: [spawn, observe, collect, stop]
+    # one-shot argv; {goal} is replaced by the goal. Runs with cwd = the capsule worktree.
+    default_runtime: eln
+    runtimes:
+      eln: [eln, agent, --json, '{goal}']
+    collect_tail_lines: 40
+    # capsule worktrees and salvage patches live under the repo (shared read-only base = its object store · write layer = the worktree).
+    workspace_dir: .worktrees/capsule
+    salvage_dir: .worktrees/capsule-salvage
+    cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
+  ta:
+    label: TA graph run (graph runner · its nodes may be Pod harness jobs)
+    # same registry kind as HARNESS-AS-WORKER graph runs (src/turn-capsule/harness-worker.ts) — one supervisor reading.
+    contract_kind: pane-agent
+    receives: [msg-store]
+    operations: [spawn, observe, collect, stop]
+    collect_tail_lines: 40
+    cost: { rss_mb: 32768, minutes: null, source: 'TA Pod 2~32GiB — worst seen (12-02 · TA-POD-MEMORY-DIET target ≤2GiB)' }
+
+  elan:
+    label: Elan (a task template instance with its own body — LOOP-AGENT-V5-TASK-MODE · src/worker/fleet-elan.ts)
+    # the Elan's own row (`elan:<instance>`) — its core runs in this process; the organs it grows (subagent · hand · child-harness ·
+    # ta) are fleet rows whose parent is this row. Last on the ladder: an Elan is named (params.template), never a cost pick.
+    contract_kind: elan
+    receives: [cli, msg-store]
+    operations: [spawn, observe, send, steer, collect, stop]
+    collect_tail_lines: 40
+    cost: { rss_mb: null, minutes: null, source: 'dormant 0 · active = its core in this process ⊕ the organs it grew (their own rows)' }
+
+refusals:
+  # an operation a driver does not declare is refused with this line (never silently ignored · WORKER-UNIFY §4-2).
+  unsupported: '{driver} worker does not take {op} — declared operations: {ops}'
+  ta-steer: 'a TA graph run takes no mid-run input — stop it and spawn again with the corrected goal'
+  ta-send: 'a TA graph run has no mailbox — its answer is the result envelope; stop and respawn to change the task'
+  auto-without-selector: 'kind:auto needs the worker selector (WORKER-SELECTOR-TA-VS-HAND) — none is bound to this fleet'
+  unknown-driver: 'no driver {driver} in graphs/policies/worker-fleet.yaml'
+  unknown-worker: 'worker {id} was not spawned or adopted by this fleet'
+  terminal: 'worker {id} already ended ({state}) — {op} refused'
+  subagent-send: 'a subagent has no mailbox — steer it (queued before its next model call)'
+  child-harness-steer: 'a child harness is one process with one goal — stop it and spawn again'
+  child-harness-send: 'a child harness has no mailbox — its answer is its final reply'
+  no-candidate: 'the selector offered no driver on the ladder ({offered})'
+
+observe:
+  # one observe call returns at most this many contract events (older ones stay in the watch ledger).
+  max_events: 200

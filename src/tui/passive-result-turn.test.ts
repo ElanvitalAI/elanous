@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { stripQueueModelContext, withInterruptedOnPurposeContext } from '../chat/interjection.js';
+import {
+  PASSIVE_RESULT_LINE_MAX,
+  formatPassiveResultLine,
+  stripQueueModelContext,
+  withInterruptedOnPurposeContext,
+} from '../chat/interjection.js';
 import { createChildNoticeProducers } from './core/notice-producers.js';
 import { createNextTuiQueue } from './core/queue.js';
 import { preparePassiveResultCarry } from './passive-result-turn.js';
@@ -34,4 +39,35 @@ test('a capsule completion appended after carry snapshot remains queued after co
   expect(queue.items[0]?.capsuleCount).toBe(1);
   expect(queue.items[0]?.capsuleFailed).toBe(1);
   expect(queue.items[0]?.text).toContain('second');
+});
+
+test('SEAT-STEER-RESULT-TRUNC-FU: truncating long sidetab/harness/capsule results preserves status and source path/id line', () => {
+  const queue = createNextTuiQueue({ log: () => {}, turnLifeLog: () => {} });
+  const notices = createChildNoticeProducers(queue);
+  const longMission = 'm-'.repeat(180);
+  const resultPath = '/seat-state/HAND-AGY-4/results/sidetab-mission-9981.json';
+  const longGoal = 'g-'.repeat(180);
+  const longSummary = 's-'.repeat(180);
+
+  notices.sidetabResult({ mission: longMission, status: 'failed', resultPath });
+  notices.harnessChildFinished({ goal: longGoal, outcome: 'blocked' });
+  notices.capsuleDone({ capsuleId: 'cap-7741', kind: 'agent', status: 'ok', summary: longSummary });
+
+  const carry = preparePassiveResultCarry(queue, 'follow-up user request');
+  expect(carry.count).toBe(3);
+
+  // Even after truncation past 300 chars and consuming the queue rows, status & original path/id are preserved.
+  expect(carry.text).toContain(`원문 위치: failed · 결과 ${resultPath}`);
+  expect(carry.text).toContain('원문 위치: blocked');
+  expect(carry.text).toContain('원문 위치: ok · capsule:cap-7741');
+
+  // Public history stripping still removes the entire multi-line passive-results header cleanly.
+  expect(stripQueueModelContext(carry.text)).toBe('follow-up user request');
+  expect(carry.commit()).toBe(3);
+  expect(queue.count).toBe(0);
+
+  // Short lines under PASSIVE_RESULT_LINE_MAX remain untouched (no extra location line).
+  const shortLine = '사이드탭 미션 완료: short — done · 결과 /tmp/short.json';
+  expect(shortLine.length).toBeLessThan(PASSIVE_RESULT_LINE_MAX);
+  expect(formatPassiveResultLine(shortLine)).toBe(shortLine);
 });

@@ -64,11 +64,11 @@ describe('TASK-AGENT-SHADOW — 멈춤 확정 → 판단부 → 실행부(shadow
         trafficPath,
         run: async (command: string, args: string[]) => {
           probeCommands.push([command, ...args]);
-          if (command === 'git' && args[0] === 'remote') return { stdout: 'git@github.com:ElanvitalAI/elanous.git\n' };
+          if (command === 'git' && args[0] === 'remote') return { stdout: 'git@github.com:joosung80/elanous-agent.git\n' };
           if (command === 'git' && args[0] === 'rev-parse') return { stdout: `${mainSha}\n` };
           if (command === 'git' && args[0] === 'ls-remote') return { stdout: `${mainSha}\trefs/heads/main\n` };
           if (command === 'git' && args[0] === 'merge-base') return { stdout: '' };
-          if (command === 'gh') return { stdout: JSON.stringify({ number: 4242, state: 'MERGED', mergeCommit: { oid: mergeSha }, url: 'https://github.com/ElanvitalAI/elanous/pull/4242' }) };
+          if (command === 'gh') return { stdout: JSON.stringify({ number: 4242, state: 'MERGED', mergeCommit: { oid: mergeSha }, url: 'https://github.com/joosung80/elanous-agent/pull/4242' }) };
           throw new Error(`unexpected probe ${command} ${args.join(' ')}`);
         },
       };

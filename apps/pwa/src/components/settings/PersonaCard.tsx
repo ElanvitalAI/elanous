@@ -233,7 +233,7 @@ export function PersonaCard() {
       <p className="text-[10px] text-muted-foreground">
         Note: ⚗ Auto describer 와 orchestrator routing 은{' '}
         <a
-          href="https://github.com/ElanvitalAI/elanous/blob/main/docs/research/RESEARCH-hermes-pr27572-triage-orchestrator-deferred-2026-05-19.md"
+          href="https://github.com/joosung80/elanous-agent/blob/main/docs/research/RESEARCH-hermes-pr27572-triage-orchestrator-deferred-2026-05-19.md"
           target="_blank"
           rel="noopener noreferrer"
           className="underline"

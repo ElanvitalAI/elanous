@@ -39,7 +39,7 @@ const FED_80 = `Federation Board · 0.3.37
 Landed/h    Green/h     Seats                  Hands open
 14 / 20 !   11 / 10 ✓   6 working · 2 idle !   2 !
 Landings ███████████░░░░░│░░░░░░░ 14/30 /h · under 20
-Load node-b ██████████████░│░░░░░░░░ 38/64 · under 40
+Load msb1 ██████████████░│░░░░░░░░ 38/64 · under 40
 ✓ Rehearse · 14:00 hard rehearsal passed
 ▸ Cut · 16:00
 ○ Publish · 18:00`;
@@ -50,7 +50,7 @@ Landed/h    Green/h
 Seats                  Hands open
 6 working · 2 idle !   2 !
 Landings █████░░│░░░ 14/30 /h · under 20
-Load node-b ████████│░░░░ 38/64 · under 40
+Load msb1 ████████│░░░░ 38/64 · under 40
 ✓ Rehearse · 14:00 hard rehearsal passed
 ▸ Cut · 16:00
 ○ Publish · 18:00`;

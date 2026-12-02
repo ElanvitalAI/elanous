@@ -31,7 +31,7 @@ test('M2 executes current E1–E4 and E6 seeds through the production graph runn
   });
   expect(result.invariantEvidence.E1).toMatchObject({ savedCommit: 'a'.repeat(40), completedCommit: 'a'.repeat(40), attemptCount: 2 }); // 출처: #35989 E1 records the completed run and one retry
   expect(result.invariantEvidence.E2).toMatchObject({ reused: ['src/b.test.ts'], measured: ['src/a.test.ts'] });
-  expect(result.invariantEvidence.E3).toMatchObject({ override: { gateExecutor: 'host', gateRemote: 'ubuntu@node-b' }, unset: [] });
+  expect(result.invariantEvidence.E3).toMatchObject({ override: { gateExecutor: 'host', gateRemote: 'ubuntu@msb1' }, unset: [] });
   expect(result.invariantEvidence.E4).toMatchObject({ receiptValid: true, receiptFiles: 2, verdict: 'regression' }); // 출처: #35989 E4 has two shard receipts in its fixture
   expect(result.invariantEvidence.E6).toMatchObject({ exitCode: 2, refusalReason: 'pod-gate-missing-run-scope' }); // 출처: #35989 gate CLI refusal exit contract
 

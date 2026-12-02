@@ -53,7 +53,7 @@ function fakeSsh(calls: string[], slowMs: number): RemoteRunner {
   return (host, script) => {
     calls.push(`${host} ${script.split('\n')[0]}`);
     if (host === 'down') return Promise.resolve({ code: 255, stdout: Buffer.alloc(0), stderr: 'ssh: connect to host down port 22: Operation timed out\r\n', timedOut: false });
-    if (host === 'login') return Promise.resolve({ code: 255, stdout: Buffer.alloc(0), stderr: 'user@login: Permission denied (publickey,password).\r\n', timedOut: false });
+    if (host === 'login') return Promise.resolve({ code: 255, stdout: Buffer.alloc(0), stderr: 'joosung@login: Permission denied (publickey,password).\r\n', timedOut: false });
     if (host === 'slow') return new Promise((done) => setTimeout(() => done({ code: null, stdout: Buffer.alloc(0), stderr: '', timedOut: true }), slowMs));
     return new Promise((done) => {
       const child = spawn('sh', ['-s'], { cwd: home, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'en_US.UTF-8' } });

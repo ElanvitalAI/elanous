@@ -36,7 +36,7 @@ test('receipt baseline radius proof reaches dispatch and rejects mixed receipt h
   const actions = planGateShardDispatch({
     head40: currentCommit, base40, shards: proof.shards, receipts,
     invalidatedShardIds: proof.invalidatedShardIds, radiusUnchangedShardIds: proof.unchangedShardIds,
-    hosts: [{ id: 'node-b', platform: 'linux', available: true, reserved: false }],
+    hosts: [{ id: 'msb1', platform: 'linux', available: true, reserved: false }],
     graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json',
     recipeTimeoutMs: 14400000, environmentIdentity: { ...runtimeIdentity, imageDigest }, lockfileHash,
     testedFileHashesByShard: Object.fromEntries(tests.map((file, index) => [`pod-${index}`, { [file]: String(index + 1).repeat(64) }])),
@@ -167,18 +167,18 @@ test('dispatch reuses when runtime tuple and tested files match despite image di
   const runtime = { bunVersion: '1.4.2', platform: 'linux', architecture: 'x64', envFingerprint: fingerprint, baseImageDigest: 'sha256:' + 'f'.repeat(64) };
   const receipt: GateShardReceipt = { id: 'pod-0', files: ['src/a.test.ts'], version: '1.0.1', head40: '9'.repeat(40), base40,
     graphSha: '1'.repeat(64), recipeSha: '2'.repeat(64), graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000,
-    host: 'node-c', envKey: gateShardRuntimeIdentityKey(runtime, lockfileHash)!, envFingerprint: fingerprint, imageDigest: priorImage, runtimeIdentity: runtime,
+    host: 'minih', envKey: gateShardRuntimeIdentityKey(runtime, lockfileHash)!, envFingerprint: fingerprint, imageDigest: priorImage, runtimeIdentity: runtime,
     lockfileHash, testedFileHashes,
-    executions: [{ branch: '', attemptId: 'attempt-0', host: 'node-c', imageDigest: priorImage, runtimeIdentity: runtime }],
+    executions: [{ branch: '', attemptId: 'attempt-0', host: 'minih', imageDigest: priorImage, runtimeIdentity: runtime }],
     status: 'complete', failureIds: [], errorIds: [], evidencePath: 'pod-0.json', evidenceSha256: 'a'.repeat(64), measuredAt: '2026-11-03T00:00:00.000Z', attempt: 1 };
   const actions = planGateShardDispatch({ head40, base40, shards: [{ id: 'pod-0', files: ['src/a.test.ts'] }], receipts: [receipt],
-    radiusUnchangedShardIds: ['pod-0'], hosts: [{ id: 'node-c', platform: 'linux', available: true, reserved: false }],
+    radiusUnchangedShardIds: ['pod-0'], hosts: [{ id: 'minih', platform: 'linux', available: true, reserved: false }],
     graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000,
     lockfileHash, testedFileHashesByShard: { 'pod-0': testedFileHashes },
     environmentIdentity: { ...runtime, imageDigest: currentImage } });
   expect(actions).toMatchObject([{ kind: 'reuse', reason: expect.stringContaining('unchanged-radius') }]);
   const unmeasuredImage = planGateShardDispatch({ head40, base40, shards: [{ id: 'pod-0', files: ['src/a.test.ts'] }], receipts: [receipt],
-    radiusUnchangedShardIds: ['pod-0'], hosts: [{ id: 'node-c', platform: 'linux', available: true, reserved: false }],
+    radiusUnchangedShardIds: ['pod-0'], hosts: [{ id: 'minih', platform: 'linux', available: true, reserved: false }],
     graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000,
     environmentIdentity: runtime, lockfileHash, testedFileHashesByShard: { 'pod-0': testedFileHashes } });
   expect(unmeasuredImage).toMatchObject([{ kind: 'run' }]);
@@ -186,15 +186,15 @@ test('dispatch reuses when runtime tuple and tested files match despite image di
 
 test('gate progress summary counts settled serial groups and records the active host group duration', () => {
   expect(summarizeGateProgress({ executor: 'host', nowMs: 65_000, groups: [
-    { id: 'src-cli', state: 'done', host: 'node-c', startedAtMs: 10_000, endedAtMs: 30_000 },
-    { id: 'src-rest', state: 'running', host: 'node-c', startedAtMs: 40_000 },
-    { id: 'test', state: 'pending', host: 'node-c' },
+    { id: 'src-cli', state: 'done', host: 'minih', startedAtMs: 10_000, endedAtMs: 30_000 },
+    { id: 'src-rest', state: 'running', host: 'minih', startedAtMs: 40_000 },
+    { id: 'test', state: 'pending', host: 'minih' },
   ] })).toEqual({
-    executor: 'host', host: 'node-c', completed: 1, total: 3, failed: 0,
+    executor: 'host', host: 'minih', completed: 1, total: 3, failed: 0,
     groups: [
-      { id: 'src-cli', state: 'done', host: 'node-c', elapsedMs: 20_000 },
-      { id: 'src-rest', state: 'running', host: 'node-c', elapsedMs: 25_000 },
-      { id: 'test', state: 'pending', host: 'node-c', elapsedMs: null },
+      { id: 'src-cli', state: 'done', host: 'minih', elapsedMs: 20_000 },
+      { id: 'src-rest', state: 'running', host: 'minih', elapsedMs: 25_000 },
+      { id: 'test', state: 'pending', host: 'minih', elapsedMs: null },
     ],
   });
 });

@@ -204,7 +204,7 @@ export interface SessionRuntimeDispatchDeps {
   // 본 PR 에서 정식 폐기.
   getToolRuntime(name: string): ToolRuntime<Record<string, unknown>, ToolRunResult> | undefined;
   dispatchToolRuntime(name: string, args: Record<string, unknown>, toolCallId?: string): Promise<unknown>;
-  dispatchPluginTool(name: string, args: Record<string, unknown>): Promise<
+  dispatchPluginTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<
     { ok: true; result: unknown } | { ok: false; error: string }
   >;
   dispatchNativeTool?(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
@@ -2286,7 +2286,7 @@ export async function dispatchSessionRuntimeTool(
     }
   }
 
-  const res = await deps.dispatchPluginTool(name, normalizedArgs);
+  const res = await deps.dispatchPluginTool(name, normalizedArgs, deps.signal);
   if (!res.ok) {
     // Keep structured failure fields (e.g. APP_BUILD_DECLINED code · instruction) for the model.
     const { ok: _ok, ...failure } = res;

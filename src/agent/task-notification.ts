@@ -84,6 +84,8 @@ export class TaskNotificationQueue {
    *  listens to both runner events and a separate `onTaskDone` hook.
    *  Keyed by taskId. */
   private seen = new Set<string>();
+  /** Task IDs drained by this instance so shared-file merges never resurrect them. */
+  private drained = new Set<string>();
   /** Wake listeners — fired once per REAL enqueue (not on seen-dup).
    *  TUI-SEAT-READY ③ first shard: one completion event = one wake
    *  signal so an idle parent can open the next turn. Opening the turn
@@ -113,6 +115,7 @@ export class TaskNotificationQueue {
   }
 
   enqueue(n: PendingTaskNotification): void {
+    this.syncFromDisk();
     if (this.seen.has(n.taskId)) return;
     let pending = n;
     if (n.output.length > TASK_NOTIFICATION_OUTPUT_CAP) {
@@ -169,9 +172,11 @@ export class TaskNotificationQueue {
   }
 
   private drainMatching(matches: (item: PendingTaskNotification) => boolean): PendingTaskNotification[] {
+    this.syncFromDisk();
     const out = this.queue.filter(matches);
     if (out.length === 0) return out;
     const drained = new Set(out);
+    for (const item of out) this.drained.add(item.taskId);
     this.queue = this.queue.filter((item) => !drained.has(item));
     this.persist();
     // NOTE: we keep `seen` populated so a listener firing a second
@@ -203,6 +208,7 @@ export class TaskNotificationQueue {
   /** AGENT-STEER — a resumed task finishes a second time; let that completion through once more. */
   rearm(taskId: string): void {
     this.seen.delete(taskId);
+    this.drained.delete(taskId);
   }
 
   /** Forget everything — tests use this for isolation. Listeners are
@@ -210,29 +216,67 @@ export class TaskNotificationQueue {
   clear(): void {
     this.queue = [];
     this.seen.clear();
-    this.persist();
+    this.drained.clear();
+    this.persist(true);
   }
 
-  private restore(): void {
+  private readDiskSnapshot(): { queue: PendingTaskNotification[]; seen: Set<string> } | null {
+    if (!this.persistencePath) return null;
     try {
       const value: unknown = JSON.parse(readFileSync(this.persistencePath, 'utf8'));
       if (!value || typeof value !== 'object') throw new Error('invalid task notification snapshot');
       const snapshot = value as { version?: number; queue?: PendingTaskNotification[]; seen?: string[] };
-      if (snapshot.version !== 1 || !Array.isArray(snapshot.queue) || !Array.isArray(snapshot.seen)) throw new Error('invalid task notification snapshot');
-      this.queue = snapshot.queue;
-      this.seen = new Set(snapshot.seen);
+      if (snapshot.version !== 1 || !Array.isArray(snapshot.queue) || !Array.isArray(snapshot.seen)) {
+        throw new Error('invalid task notification snapshot');
+      }
+      return { queue: snapshot.queue, seen: new Set(snapshot.seen) };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       debug.log('agent.task-notification', 'restore-failed', { path: this.persistencePath, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+      return null;
     }
   }
 
-  private persist(): void {
+  private syncFromDisk(): void {
+    const disk = this.readDiskSnapshot();
+    if (!disk) return;
+    const diskQueueIds = new Set(disk.queue.map((item) => item.taskId));
+    // Drop entries that a sibling process sharing the same file already drained.
+    this.queue = this.queue.filter((item) => !(disk.seen.has(item.taskId) && !diskQueueIds.has(item.taskId)));
+    const localQueueIds = new Set(this.queue.map((item) => item.taskId));
+    for (const item of disk.queue) {
+      if (!localQueueIds.has(item.taskId) && !this.seen.has(item.taskId) && !this.drained.has(item.taskId)) {
+        this.queue.push(item);
+        localQueueIds.add(item.taskId);
+      }
+    }
+    for (const id of disk.seen) this.seen.add(id);
+  }
+
+  private restore(): void {
+    const disk = this.readDiskSnapshot();
+    if (!disk) return;
+    this.queue = disk.queue;
+    this.seen = disk.seen;
+  }
+
+  private persist(replace = false): void {
     if (!this.persistencePath) return;
     try {
+      let mergedQueue = this.queue;
+      let mergedSeen = this.seen;
+      if (!replace) {
+        const disk = this.readDiskSnapshot();
+        if (disk) {
+          const localQueueIds = new Set(this.queue.map((item) => item.taskId));
+          const extraFromDisk = disk.queue.filter((item) => !localQueueIds.has(item.taskId) && !this.drained.has(item.taskId));
+          mergedQueue = [...extraFromDisk, ...this.queue];
+          mergedSeen = new Set([...disk.seen, ...this.seen]);
+        }
+      }
       mkdirSync(dirname(this.persistencePath), { recursive: true });
       const temp = `${this.persistencePath}.${randomUUID()}.tmp`;
-      writeFileSync(temp, `${JSON.stringify({ version: 1, queue: this.queue, seen: [...this.seen] })}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      writeFileSync(temp, `${JSON.stringify({ version: 1, queue: mergedQueue, seen: [...mergedSeen] })}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       renameSync(temp, this.persistencePath);
     } catch (error) {
       debug.log('agent.task-notification', 'persist-failed', { path: this.persistencePath, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
@@ -252,12 +296,13 @@ export const globalTaskNotificationQueue = new TaskNotificationQueue(
 
 /** Wake a parent as soon as a SelfImplement run records its terminal stop, even if post-stop cleanup stalls. */
 export function enqueueSelfImplementRunStopNotification(
-  input: { runId: string; taskId: string; feature: string; stop: RunStopRecord },
+  input: { runId: string; taskId: string; feature: string; stop: RunStopRecord; parentSessionId?: string },
   queue: TaskNotificationQueue = globalTaskNotificationQueue,
 ): void {
-  const { runId, taskId, feature, stop } = input;
+  const { runId, taskId, feature, stop, parentSessionId } = input;
   queue.enqueue({
     taskId: `self-implement-stop:${runId}:${taskId}`,
+    ...(parentSessionId ? { parentSessionId } : {}),
     agentName: 'SelfImplement',
     label: feature.slice(0, 80),
     state: 'error',
@@ -266,6 +311,33 @@ export function enqueueSelfImplementRunStopNotification(
     errorMessage: stop.cause,
     durationMs: 0,
     finishedAt: Date.now(),
+  });
+}
+
+/** Notify the owning session when a managed SelfImplement run completes successfully. */
+export function enqueueSelfImplementRunDoneNotification(
+  input: {
+    runId: string;
+    taskId: string;
+    feature: string;
+    output: string;
+    parentSessionId?: string;
+    durationMs?: number;
+    finishedAt?: number;
+  },
+  queue: TaskNotificationQueue = globalTaskNotificationQueue,
+): void {
+  const { runId, taskId, feature, output, parentSessionId } = input;
+  queue.enqueue({
+    taskId,
+    ...(parentSessionId ? { parentSessionId } : {}),
+    agentName: 'self-implement',
+    label: `SelfImplement ${feature.slice(0, 80)}`,
+    state: 'done',
+    output: output || `SelfImplement run ${runId} completed`,
+    truncated: false,
+    durationMs: input.durationMs ?? 0,
+    finishedAt: input.finishedAt ?? Date.now(),
   });
 }
 

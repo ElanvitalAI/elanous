@@ -66,12 +66,12 @@ describe('seed 3 — the cut window reserve (KST 03:00–06:30)', () => {
     expect(day.mode).toBe('granted');
   });
   test('host: work queues behind the reserve, the cut is granted', () => {
-    writePolicy({ hostSlots: { 'node-b': 10 }, hostOrder: ['node-b'] });
-    grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'node-b', cpuSlots: 6 } }, deps('REL', CUT, snap(10)));
-    const work = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'node-b', cpuSlots: 2 } }, deps('TC', CUT, snap(10)));
-    expect([work.status, work.reason]).toEqual(['queued', 'node-b 6+2 > 7 슬롯 (work)']);
-    const cut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'node-b', cpuSlots: 2 } }, deps('REL', CUT, snap(10)));
-    expect([cut.status, cut.mode, cut.reason]).toEqual(['granted', 'granted', 'node-b 8/10 슬롯']);
+    writePolicy({ hostSlots: { 'msb1': 10 }, hostOrder: ['msb1'] });
+    grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: 6 } }, deps('REL', CUT, snap(10)));
+    const work = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'msb1', cpuSlots: 2 } }, deps('TC', CUT, snap(10)));
+    expect([work.status, work.reason]).toEqual(['queued', 'msb1 6+2 > 7 슬롯 (work)']);
+    const cut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: 2 } }, deps('REL', CUT, snap(10)));
+    expect([cut.status, cut.mode, cut.reason]).toEqual(['granted', 'granted', 'msb1 8/10 슬롯']);
   });
 });
 
@@ -102,21 +102,21 @@ describe('budget advisor seeds', () => {
   });
 
   test('idle local host + full queue → no VM; every local host saturated → VM card for the CEO with cost', () => {
-    const idle = adviseBudget({ ...base(snap(30)), hosts: [host('nuc1', 2, 18), host('node-b', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues });
+    const idle = adviseBudget({ ...base(snap(30)), hosts: [host('nuc1', 2, 18), host('msb1', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues });
     expect(idle.filter(x => x.kind === 'vm')).toEqual([]);
     const policy = { ...DEFAULT_ALLOC_POLICY, vmHourlyUsd: { 'aws1': 0.5 } };
-    const sat = adviseBudget({ ...base(snap(30), policy), hosts: [host('nuc1', 20, 18), host('node-b', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues });
+    const sat = adviseBudget({ ...base(snap(30), policy), hosts: [host('nuc1', 20, 18), host('msb1', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues });
     const vm = sat.find(x => x.kind === 'vm')!;
-    expect([vm.id, vm.route, vm.costUsd, vm.why]).toEqual(['vm:aws1', 'ceo', 1, '로컬 nuc1 1.1 · node-b 1.3 포화 · 대기 9 (준비 5 · 착지 4)']);
+    expect([vm.id, vm.route, vm.costUsd, vm.why]).toEqual(['vm:aws1', 'ceo', 1, '로컬 nuc1 1.1 · msb1 1.3 포화 · 대기 9 (준비 5 · 착지 4)']);
     const card = proposalCard(vm, '2026-11-27');
     expect([card.category, card.refs, card.recommendation.option]).toEqual(['money', ['alloc-advice:vm:aws1:2026-11-27'], 'a']);
   });
 
   test('broken route / unreachable host / errored account → repair proposals with owner and action', () => {
     const s = snap(30, 893, [{ provider: 'zai', account: 'glm', usedPercent: null, status: 'error' }]);
-    const p = adviseBudget({ ...base(s), hosts: [host('nuc1', 2, 18), host('node-c', 0, 0, { reachable: false, why: 'ssh timeout' })], queues: null,
+    const p = adviseBudget({ ...base(s), hosts: [host('nuc1', 2, 18), host('minih', 0, 0, { reachable: false, why: 'ssh timeout' })], queues: null,
       routes: [{ id: 'judge-butler', healthy: false, owner: 'JUD', why: 'supervisor dead' }], accounts: s.accounts });
-    expect(p.map(x => [x.id, x.route])).toEqual([['repair:host:node-c', 'guardian'], ['repair:account:zai:glm', 'guardian'], ['repair:route:judge-butler', 'guardian']]);
+    expect(p.map(x => [x.id, x.route])).toEqual([['repair:host:minih', 'guardian'], ['repair:account:zai:glm', 'guardian'], ['repair:route:judge-butler', 'guardian']]);
     expect(p[2]!.effect).toBe('judge-butler 로 가는 할당 정상화 (주인 JUD)');
   });
 

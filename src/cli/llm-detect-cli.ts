@@ -178,6 +178,21 @@ export function registerLlmDetectCommand(program: Command): void {
       const result = await runLlmDetect(opts);
       if (result.error) process.exitCode = 2;
     });
+  // LLM-PICK-RESOLVER (대표 12-02 16:3x «고정 값밖에 처리 못 하는 구조») — 쓰임·호스트별 계정·CODEX_HOME·모델 판정 한 곳.
+  // 운영 셸은 값을 들고 있지 않고 이것만 부른다(src/kit/resource-facts/llm-pick.ts). 거절 = exit 4 ⊕ why.
+  llmCommand.command('pick').description('Which account · CODEX_HOME · model may run this use now, and why — roles order ⊕ the llm-accounts decision ⊕ account homes ⊕ quota signal age (unknown → subscription first) · exit 4 = refused')
+    .requiredOption('--use <use>', 'implement | hand | review | author')
+    .option('--tier <tier>', 'hand tier: hard | medium | easy (default medium)')
+    .option('--provider <provider>', 'only this provider (e.g. openai-codex for a codex CLI launch)')
+    .option('--account <account>', 'pin one account (still judged)')
+    .option('--host <host>', 'a remote host → its CLI-mirror home (default: this machine)')
+    .option('--json', 'one JSON line')
+    .action(async (opts: { use: string; tier?: string; provider?: string; account?: string; host?: string; json?: boolean }) => {
+      const pick = await import('../kit/resource-facts/llm-pick.js');
+      if (!(pick.PICK_USES as readonly string[]).includes(opts.use)) { console.error(`--use must be one of ${pick.PICK_USES.join(' | ')}`); process.exitCode = 2; return; }
+      if (opts.tier !== undefined && !(pick.PICK_TIERS as readonly string[]).includes(opts.tier)) { console.error(`--tier must be one of ${pick.PICK_TIERS.join(' | ')}`); process.exitCode = 2; return; }
+      process.exitCode = pick.runLlmPick({ use: opts.use as never, ...(opts.tier ? { tier: opts.tier as never } : {}), provider: opts.provider ?? null, account: opts.account ?? null, host: opts.host ?? null, json: Boolean(opts.json) });
+    });
   // LLM 지출 정책 한 장(ONE-SHOT) — 조회만. 쓰기는 «패널» 칸(넥서스 편집 API · owner 인증)이 맡는다.
   const policyCommand = llmCommand.command('policy').description('LLM 지출 정책 한 장 — 적용 값 전부(코드 기본+저장 덮어씀) · 각 값 출처(default/yaml) · 공급자 상태는 주입된 실측만(없으면 unmeasured)')
     .option('--json', 'JSON 출력(패널·시험용)')

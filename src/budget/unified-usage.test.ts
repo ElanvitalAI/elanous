@@ -6,7 +6,7 @@ import { Command } from 'commander';
 import { visibleWidth } from '../tui.js';
 import { grokUsageToSnapshot } from './fetchers/grok.js';
 import { grokQuotaFromUsageSnapshot } from '../oauth/fallback-chain.js';
-import { collectUnifiedUsage, formatUnifiedUsage, formatUsageCompact, resetClaudeUsageCacheForTest } from './unified-usage.js';
+import { collectUnifiedUsage, formatCodexHomeSignals, formatUnifiedUsage, formatUsageCompact, resetClaudeUsageCacheForTest } from './unified-usage.js';
 import { registerUsageCommand } from '../cli/usage-cli.js';
 import { executeUsageSlash } from '../skills/tools/usage-slash.js';
 import { parseGrokBilling } from '../grok/usage.js';
@@ -939,5 +939,19 @@ describe('collectUnifiedUsage — 공급자별 실패 격리 (CREDIT-READOUT)', 
     const zai = report.rows.filter((r) => r.provider === 'zai');
     expect(zai).toHaveLength(1);
     expect(zai[0]!.credits.status).toBe('error');
+  });
+});
+
+describe('GUARDIAN-STATE-STALE-CREDITS — per-home signal age column', () => {
+  it('names every home of the account with its used % and age · a stale / reset-passed signal is marked unknown', () => {
+    expect(formatCodexHomeSignals([
+      { home: '~/.codex-new', usedPercent: 0, ageMin: 1, state: 'fresh' },
+      { home: '~/.codex-team-owner', usedPercent: 100, ageMin: 1879, state: 'stale' },
+      { home: '~/.codex-third-owner', usedPercent: 42, ageMin: 14749, state: 'reset-passed' },
+    ])).toBe('  · 신호 ~/.codex-new 0% 1분 · ~/.codex-team-owner 100% 31h 낡음(=모름) · ~/.codex-third-owner 42% 246h 리셋 지남(=모름)');
+  });
+  it('no signals → nothing (the row stays byte-identical)', () => {
+    expect(formatCodexHomeSignals(undefined)).toBe('');
+    expect(formatCodexHomeSignals([])).toBe('');
   });
 });

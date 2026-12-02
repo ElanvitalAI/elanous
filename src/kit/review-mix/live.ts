@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { accountHome, fuelSampleFromEvent, loadClaudeHandsPolicy, reviewAccounts, type ClaudeHandsPolicy, type FuelSample } from '../claude-hands/index.js';
-import { decideReviewer, loadReviewMixPolicy, pickClaudeAccount, type ClaudeAccountState, type CodexLevel, type ReviewDecision, type ReviewMixPolicy } from './index.js';
+import { decideReviewer, loadReviewMixPolicy, pickClaudeAccount, reviewFailureStreaks, type ClaudeAccountState, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type Reviewer } from './index.js';
 
 export const claudeFuelPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel.json');
 
@@ -59,6 +59,26 @@ export interface LiveSignalDeps {
   readonly codexLevel?: () => CodexLevel | null;
   readonly grokUsable?: () => boolean;
   readonly geminiBlocked?: () => string | null;
+  /** LAND-CAPACITY-AUTOSCALE ⑤: reviewers out on a failure streak · default = the review stage ledger's results. */
+  readonly failing?: () => Partial<Record<Reviewer, string>>;
+}
+
+/** LAND-CAPACITY-AUTOSCALE ⑤: the review stage ledger's result rows (`stage-ledger/review.jsonl` · REVIEW-STAGE-ONE-LEDGER) → the
+ *  reviewers out on a failure streak (policy blocked.failure_streak) · unreadable ledger / no rule → none (fail-open: the mix as is). */
+function liveReviewFailing(stateRoot: string, policy: ReviewMixPolicy, now = Date.now()): Partial<Record<Reviewer, string>> {
+  if (!policy.failureStreak) return {};
+  try {
+    const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
+    const read = fileReviewLedgerStore(stateRoot).read();
+    if (!read.ok) return {};
+    const results = read.rows.flatMap((r) => {
+      const row = r as unknown as { phase?: string; at?: string; meta?: { reviewer?: unknown; failed?: unknown; overload?: unknown } };
+      if (row.phase !== 'result' || typeof row.meta?.reviewer !== 'string') return [];
+      const at = Date.parse(row.at ?? '');
+      return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, failed: row.meta.failed === true, overload: row.meta.overload === true }] : [];
+    });
+    return reviewFailureStreaks(results, policy.failureStreak, now);
+  } catch { return {}; }
 }
 
 export const geminiBlockPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'gemini-block.json');
@@ -139,5 +159,6 @@ export function liveReviewDecision(pr: number, deps: LiveSignalDeps & { readonly
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
   return decideReviewer({ pr, policy, defaultHome: accountHome('default', hands), ...(deps.authorFamilies !== undefined ? { authorFamilies: deps.authorFamilies } : {}),
     signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)(),
-      geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))() } });
+      geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))(),
+      failing: (deps.failing ?? (() => liveReviewFailing(deps.stateRoot, policy, now)))() } });
 }

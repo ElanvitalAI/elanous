@@ -74,6 +74,25 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+  # TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02 «착지 틱 30~46분»): the land body's tick decides and hands out only — the land
+  # command is a GATE-DESK land-run job (graphs/policies/job-kinds.yaml) collected by the next tick. Past this budget the tick submits
+  # no new land (deferred · next tick) — well inside the land-graph recipe's run_timeout (1800 s) and the rail canary's land-tick-age.
+  tick_budget_sec: 600
+  # TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x «의뢰 실패 시 옛 방식 자동 복귀 → 수정»): a desk that refuses a land (submit throws ·
+  # its dispatch pass stopped firing) never sends the land back inside the tick — the reservation stays, the next try waits
+  # min(base × 2^(k−1), max) ticks (1 · 2 · 4 · 4 …) and this many failed tries in a row raise ONE incident ⊕ OP card ⊕ run-doctor
+  # RECOVERY request (op-phase ledger · cause land-run:gate-desk-down · kind land-run) · the first try the desk takes resolves it.
+  desk_retry_backoff_base_ticks: 1
+  desk_retry_backoff_max_ticks: 4
+  desk_fail_incident_after: 3
+  desk_stale_min: 10   # land-run jobs queued this long while the desk's last dispatch pass is older than this = the desk is down
+  # LAND-CAPACITY-AUTOSCALE ② (대표 12-02 16:4x «랜딩이 병목이면 꾸준히 용량을 늘려야»): parallel lands reach GitHub's merge within seconds
+  # of each other and all but the first get «Base branch was modified» (12-02: 28 of 84 land-runs · 33 %) — a merge-only retry inside
+  # the same land-run (src/land-graph/merge-race.ts): one at a time under the HQ merge lock, the k-th after k × gap seconds, only when
+  # main moved on none of the PR's files since its preflight and no veto arrived. Spent / overlap → rc 7 as before (the tick re-runs).
+  land_merge_race_retries: 3
+  land_merge_race_gap_sec: 10    # GitHub recomputes mergeability a few seconds after the base moves
+  land_merge_lock_wait_sec: 600  # a batch of 16 serialised merges ≈ 16 × (gap ⊕ fetch ⊕ merge) — inside land-run timeout_min 45
 
 # OP-PHASE-LEDGER (대표 12-01 21:0x): the train follows the OP phase (graphs/policies/op-phase.yaml · `eln phase show`) — knobs = own
 # policy keys per phase (a phase not named = the policies: number) · the v3 tick runs with them (kit/op-phase overlay) and leaves one
@@ -86,9 +105,16 @@ phase:
   capacity:
     rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands] }
     room:       { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }
-    queue:      { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, kpi, waitP50] }
+    # LAND-CAPACITY-AUTOSCALE ① (PIPELINE-RNR §5 · the stage's demand is its A's own row — never the guardian's echo): the land
+    # graph's landable backlog (ready heads that took no slot and run no land job) and the oldest one's ready age (last-tick.json demand)
+    queue:         { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queue] }
+    queue_age_min: { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queueAgeMin] }
 kpis:
   - { name: hot_file_churn_refusals, at_most: $policies.hot_file_churn_refusals_max, unit: "건/60분" }
+# LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
+# 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
+# «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (land.scheduled | land.refused).
+receptors: [pr.ready]
 done_when:
   - "hot_file_churn_refusals == 0 for one tick"
   - "충돌이 난 핫파일 줄마다 핀이 걸려 있다(정책 팩 또는 런타임 핀)"
@@ -165,7 +191,7 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
 authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — the pin is applied, not proposed; TC gets an FYI line only
   executes: [apply-pin, serialize-pair]   # the clash card · abandon hand-off · settle are card rights (medium pairs: recorded only, no mail) (mail / the node's own door)
   undo: { apply-pin: release-pin, serialize-pair: release-pin }
-  limits: [pin_ttl_min, pins_active_max, max_per_tick, cooldown_min]
+  limits: [pin_ttl_min, pins_active_max, max_per_tick, cooldown_min, tick_budget_sec]
   respect_hold: true   # an active wildcard HOLD (eln hold) → no pin this tick (journal «held»)
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
   channel: loop:train-manager
@@ -182,3 +208,6 @@ levels:
 
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
 space: SUP
+# PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): the land stage A of the ONE pipeline contract (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`)
+# — its KPI lands_per_hour stays on the land-graph supervision (liaison-map actors.TRAIN-MANAGER kpis) · the demand source = LAND-CAPACITY-AUTOSCALE.
+contract: { file: graphs/contracts/pipeline.yaml, stage: land }

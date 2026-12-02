@@ -28,7 +28,7 @@ function repo() {
 
 describe('PATCHID-1127 receipt reuse', () => {
   const { dir, h1, h2, h3 } = repo();
-  const r1: Receipt = { dir: `/r/9-${h1.slice(0, 12)}-node-b`, head: h1, host: 'node-b', focused: ['a.test.ts'], rawDir: '', focusedExit: 0 };
+  const r1: Receipt = { dir: `/r/9-${h1.slice(0, 12)}-msb1`, head: h1, host: 'msb1', focused: ['a.test.ts'], rawDir: '', focusedExit: 0 };
   test('a head that only merged main keeps the patch-id · an author edit changes it', () => {
     expect(patchIdOf(dir, h1)).toMatch(/^[0-9a-f]{40}$/);
     expect(patchIdOf(dir, h2)).toBe(patchIdOf(dir, h1));

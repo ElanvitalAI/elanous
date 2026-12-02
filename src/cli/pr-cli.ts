@@ -120,7 +120,7 @@ export interface PrLandOpts {
   allowPublicLeak?: boolean;
   /** Pinned landing only: JSON evidence (rebased · re-gated · reviewed head) that replaces the unavailable non-interactive overlap approval. */
   overlapEvidence?: string;
-  /** Pinned landing opt-in: run the heavy changed-file gate on node-b at the reviewed head and current main tip. */
+  /** Pinned landing opt-in: run the heavy changed-file gate on msb1 at the reviewed head and current main tip. */
   heavyRemote?: boolean;
   /** Opt-in comparison of the heavy remote verdict with a Pod Job; the remote verdict still decides landing. */
   heavyOnPodShadow?: boolean;
@@ -646,6 +646,15 @@ export function runPrLandIsolationGate(
   const root = top.status === 0 && String(top.stdout ?? '').trim() ? String(top.stdout).trim() : cwd;
   const args = changedFiles && changedFiles.length > 0 ? ['--changed-files', ...changedFiles] : [];
   return gate({ args, cwd: root, log: out.log, error: out.error }) === 0;
+}
+
+/** PR-LAND-ISOLATION-GATE-WHOLE-TREE — split refusal text by actual scan scope so whole-tree
+ *  baseline debt is never falsely reported as "changed files introduce". */
+export function prLandIsolationGateFailureMessage(changedFiles?: readonly string[]): string {
+  if (changedFiles && changedFiles.length > 0) {
+    return '✗ isolation-gate: scripts/ci-isolation-hardcode-gate.ts blocked pr land because changed files introduce new homedir+.elanous hardcoding.';
+  }
+  return '✗ isolation-gate: scripts/ci-isolation-hardcode-gate.ts blocked pr land because whole-tree scan found baseline debt exceeding scripts/isolation-hardcode-baseline.txt (changed files unavailable or empty).';
 }
 
 /** ⭐ 2026-09-24 — 공개 유출 래칫은 «경고만» 낸다(착지를 막지 않는다 · 막는 것은 공개 결정 뒤 · 채널 합의).
@@ -2237,14 +2246,43 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     }
   }
 
-  const deletionDominant = deletionDominantFiles(run, cwd);
-  if (deletionDominant && deletionDominant.length > 0) {
-    const detail = deletionDominant.map(({ path, added, deleted }) => `${path} (+${added}/-${deleted})`).join('; ');
-    record('deletion-dominant-files', true, {
-      count: deletionDominant.length,
-      files: deletionDominant,
-    });
-    out.error(`⚠ deletion-dominant-files: 삭제가 추가보다 많은 파일 ${deletionDominant.length}개 — ${detail}.`);
+  const rawDeletionDominant = deletionDominantFiles(run, cwd);
+  if (rawDeletionDominant && rawDeletionDominant.length > 0) {
+    let deletionDominant = rawDeletionDominant;
+    const vb = require('./pr-land-version-bump.js') as typeof import('./pr-land-version-bump.js');
+    const vbPolicy = vb.loadVersionBumpPolicy(cwd) ?? vb.loadVersionBumpPolicy();
+    const exemptCandidates = vbPolicy?.landExemptions?.deletionDominantFiles ?? [];
+    if (vbPolicy && exemptCandidates.length > 0 && rawDeletionDominant.some(({ path }) => exemptCandidates.includes(path))) {
+      const worktreeDiff = run('git', ['diff', '-U0', 'HEAD'], { cwd });
+      const diffText = worktreeDiff.ok && worktreeDiff.out.trim()
+        ? worktreeDiff.out
+        : (() => { const d = run('git', ['diff', '-U0', `${base}...HEAD`], { cwd }); return d.ok ? d.out : ''; })();
+      const candidateTitle = title?.trim() || commitMessage?.trim().split('\n', 1)[0]?.trim() || undefined;
+      const verdict = vb.isReleaseDevBumpPrIdentity({ diff: diffText, branch, title: candidateTitle }, vbPolicy);
+      if (verdict.ok && verdict.exemptDeletionDominantFiles.length > 0) {
+        const exemptSet = new Set(verdict.exemptDeletionDominantFiles);
+        const exempted = rawDeletionDominant.filter(({ path }) => exemptSet.has(path));
+        deletionDominant = rawDeletionDominant.filter(({ path }) => !exemptSet.has(path));
+        if (exempted.length > 0) {
+          const exemptDetail = exempted.map(({ path, added, deleted }) => `${path} (+${added}/-${deleted})`).join('; ');
+          record('deletion-dominant-files', true, {
+            count: deletionDominant.length,
+            files: deletionDominant,
+            exempted: exempted.map(({ path }) => path),
+            policy: 'graphs/policies/review-exempt.yaml',
+          });
+          out.log(`✓ deletion-dominant-files: version-dev-bump PR 신원 면제 — ${exemptDetail} (graphs/policies/review-exempt.yaml).`);
+        }
+      }
+    }
+    if (deletionDominant.length > 0) {
+      const detail = deletionDominant.map(({ path, added, deleted }) => `${path} (+${added}/-${deleted})`).join('; ');
+      record('deletion-dominant-files', true, {
+        count: deletionDominant.length,
+        files: deletionDominant,
+      });
+      out.error(`⚠ deletion-dominant-files: 삭제가 추가보다 많은 파일 ${deletionDominant.length}개 — ${detail}.`);
+    }
   }
 
   // ⛔⭐ 제목 기본값은 «이 브랜치가 «더한» 마지막 커밋»에서만 온다.
@@ -2650,25 +2688,31 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     return 1;
   }
   out.log(opts.heavyRemote
-    ? '✓ typecheck: node-b exact-head heavy gate PASS — changed files have no new type errors.'
+    ? '✓ typecheck: msb1 exact-head heavy gate PASS — changed files have no new type errors.'
     : typecheck.source === 'receipt'
       ? `✓ typecheck: exact PR/head/base receipt reused — changed-tsc, TSC and ratchet PASS (${receiptInput!.base.slice(0, 12)}).`
       : '✓ typecheck: scripts/ci-typecheck-changed.ts PASS — changed files have no new type errors.');
 
   if (shouldRefusePrLandLocalHeavySteps(process.env, hostName, cwd, opts.heavyRemote === true)) {
-    out.error(`✗ HQ-HEAVY-LOCAL-GUARD: pr land stopped before local test-suite/PWA heavy gates on HQ. Use pinned --heavy-remote; typecheck remote defaults to ${process.env.ELANOUS_TYPECHECK_REMOTE?.trim() || 'node-b'}.`);
+    out.error(`✗ HQ-HEAVY-LOCAL-GUARD: pr land stopped before local test-suite/PWA heavy gates on HQ. Use pinned --heavy-remote; typecheck remote defaults to ${process.env.ELANOUS_TYPECHECK_REMOTE?.trim() || 'msb1'}.`);
     return 1;
   }
 
-  const isolation = gateVerdict('isolation-gate', deps.runIsolationGate ?? ((o) => runPrLandIsolationGate(o, cwd, runIsolationHardcodeGate, changedPaths)), out);
+  const isolationChangedPaths = pinned ? changedPaths : currentChangePaths(run, cwd, staged, base, out);
+  const isolation = gateVerdict('isolation-gate', deps.runIsolationGate ?? ((o) => runPrLandIsolationGate(o, cwd, runIsolationHardcodeGate, isolationChangedPaths)), out);
   // ⭐ 관측에 «잰 것»과 «못 잰 것»을 다른 값으로 남긴다 — 둘이 같은 모양이면 그 자는 거짓을 낸다.
-  record('isolation-gate', isolation.ok, { measured: isolation.measured });
+  record('isolation-gate', isolation.ok, {
+    measured: isolation.measured,
+    scope: isolationChangedPaths.length > 0 ? 'changed-files' : 'whole-tree',
+  });
   if (!isolation.ok) {
-    out.error('✗ isolation-gate: scripts/ci-isolation-hardcode-gate.ts blocked pr land because changed files introduce new homedir+.elanous hardcoding.');
+    out.error(prLandIsolationGateFailureMessage(isolationChangedPaths));
     return 1;
   }
   if (isolation.measured) {
-    out.log('✓ isolation-gate: scripts/ci-isolation-hardcode-gate.ts PASS — no new homedir+.elanous hardcoding.');
+    out.log(isolationChangedPaths.length > 0
+      ? '✓ isolation-gate: scripts/ci-isolation-hardcode-gate.ts PASS — no new homedir+.elanous hardcoding in changed files.'
+      : '✓ isolation-gate: scripts/ci-isolation-hardcode-gate.ts PASS — whole-tree scan matches scripts/isolation-hardcode-baseline.txt.');
   }
 
   const mockModuleRestore = gateVerdict('mock-module-restore-gate', deps.runMockModuleRestoreGate ?? ((o) => runPrLandMockModuleRestoreGate(o, cwd)), out);
@@ -2734,7 +2778,7 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     'land-global-checks',
     deps.runLandGlobalChecks
       ? (o) => deps.runLandGlobalChecks!(o, changedPaths)
-      : (o) => runLandGlobalChecksGate({ changedFiles: changedPaths, cwd, log: o.log, error: o.error }),
+      : (o) => runLandGlobalChecksGate({ changedFiles: changedPaths, cwd, log: o.log, error: o.error, prIdentity: { branch, title, base } }),
     out,
   );
   record('land-global-checks', landGlobal.ok, { measured: landGlobal.measured, ...(opts.heavyRemote ? { host: heavyGateHost ?? null } : {}) });
@@ -3424,7 +3468,7 @@ export function registerPrCommands(program: Command, deps: PrLandDeps = {}, queu
           const candidate = JSON.parse(readFileSync(opts.opApprovalFile, 'utf8')) as HotspotApproval;
           const commentId = hotspotApprovalCommentId(candidate.commentUrl);
           if (commentId !== null) {
-            const fetched = prToolRun('gh', ['api', `repos/ElanvitalAI/elanous/issues/comments/${commentId}`]);
+            const fetched = prToolRun('gh', ['api', `repos/joosung80/elanous-agent/issues/comments/${commentId}`]);
             if (fetched.ok) {
               const comment = JSON.parse(fetched.out) as { id?: unknown; user?: { login?: unknown }; body?: unknown };
               if (typeof comment.id === 'number' && typeof comment.user?.login === 'string' && typeof comment.body === 'string') {

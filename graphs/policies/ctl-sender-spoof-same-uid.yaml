@@ -1,0 +1,13 @@
+schemaVersion: 1
+policyId: ctl-sender-spoof-same-uid
+rateLimitWindowMs: 60000
+maxStopsPerSeatPerMinute: 3
+forceAllowedSenders:
+  - OP
+  - RES-INFRA
+requireForceHumanConfirmation: true
+notifyTargetSeat: true
+notifyOpSeat: true
+opSeatId: OP
+auditSubdir: seat-control
+auditLogFilename: seat-stop-audit.jsonl

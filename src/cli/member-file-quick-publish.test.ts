@@ -294,11 +294,11 @@ describe('publishMemberFile', () => {
     expect(puts3.length).toBe(0);
   });
 
-  test('⑤ handle 경로 조작 거부(../user · 슬래시 · 대문자 · 점)', async () => {
+  test('⑤ handle 경로 조작 거부(../joosung · 슬래시 · 대문자 · 점)', async () => {
     const configDir = tempConfigDir({ memberFilePublish: { testHandles: ['demo'] } });
     const { path } = writeSample(configDir, 'note.txt', 'n');
     const { store, puts } = fakeStore();
-    for (const handle of ['../user', 'user/x', 'demo/../../etc', '..', 'Demo', 'de mo', 'x']) {
+    for (const handle of ['../joosung', 'joosung/x', 'demo/../../etc', '..', 'Demo', 'de mo', 'x']) {
       await expectPublishRejects(publishMemberFile({ configDir, filePath: path, handle, deps: { resEvidencePubkeySha256: RES_PUBKEY_SHA256, resEvidencePublicKeyPath: PUBKEY, env: {}, store } }));
     }
     expect(puts.length).toBe(0);
@@ -414,14 +414,14 @@ describe('JUD-B #39393 hold(11:52) mustFix — ① 실제 바이트 상한 · �
     expect(puts.length).toBe(0);
   });
 
-  test('⑫ 내부데이터 사전 스캔 — elanous-hq · seat-state · ~/.elanous · gs://elanous · /Users/user · .monad-agent 전부 거부(txt/md·바이너리 예외 없음)', async () => {
+  test('⑫ 내부데이터 사전 스캔 — elanous-hq · seat-state · ~/.elanous · gs://elanous · /Users/joosung · .monad-agent 전부 거부(txt/md·바이너리 예외 없음)', async () => {
     const leaks: Array<[string, Uint8Array]> = [
       ['a.txt', enc.encode('look at ~/elanous-hq/seat-state/RES/evidence/report.md')],
       // 홈 절대 경로는 소스에 리터럴로 두지 않는다(PUBLIC-EXPORT absolute-home-path 표지 — 게이트가 문다).
       // 런타임 homedir() 로 실제 절대 경로를 만들어 내부 스캔 거부 시험을 그대로 유지한다.
       ['b.md', enc.encode(`config: ${homedir()}/.elanous/config.json`)],
       ['c.txt', enc.encode('bucket: gs://elanous-demo-reports-1121/x')],
-      // /home/user 절대 경로도 소스 리터럴 금지(absolute-home-path) — 런타임 구성으로 같은 거부를 시험한다.
+      // /home/joosung 절대 경로도 소스 리터럴 금지(absolute-home-path) — 런타임 구성으로 같은 거부를 시험한다.
       ['d.md', enc.encode(`audit trail: ${homedir()}/../elanous-hq/x`)],
       ['e.txt', enc.encode('ledger ~/.monad-agent/audit/shell-x.ndjson copied')],
     ];

@@ -15,9 +15,10 @@ test('core catalog shares the parser vocabulary, is idempotent and graph-scoped'
   expect(WORKFLOW_CORE_KINDS).toHaveLength(24);
   expect(WORKFLOW_CORE_KINDS).toContain('knowledge');
   expect(WORKFLOW_CORE_KINDS).toContain('subworkflow');
-  // 출처: #36722(memory 코어 종류 추가) 기준 HARNESS_CORE_KINDS 11종.
-  expect(HARNESS_CORE_KINDS).toHaveLength(11);
+  // 출처: GRAPH-DECISION-NODE (decision 코어 종류 추가) 기준 HARNESS_CORE_KINDS 12종.
+  expect(HARNESS_CORE_KINDS).toHaveLength(12);
   expect(hasNodeKind('harness', 'memory')).toBe(true);
+  expect(hasNodeKind('harness', 'decision')).toBe(true);
   expect(hasNodeKind('harness', 'prompt')).toBe(true);
   expect(hasNodeKind('harness', 'classify')).toBe(true);
   expect(hasNodeKind('harness', 'capability')).toBe(true);

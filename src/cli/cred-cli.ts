@@ -1,6 +1,12 @@
 import type { Command } from 'commander';
 import { SERVICE_KEY_CATALOG, type ServiceKeyCatalogEntry } from '../setup/service-key-catalog.js';
 import { verifyServiceKey, type ServiceKeyVerification } from '../setup/service-keys.js';
+import {
+  declareCredentialSlot,
+  listDeclaredCredentialSlots,
+  type DeclareCredentialSlotInput,
+  type DeclaredCredentialSlot,
+} from '../nexus/config/secrets/cred-slot-registry.js';
 
 export interface CredentialInventoryRow {
   id: string;
@@ -57,7 +63,33 @@ export function buildCredentialInventory(
       verification: entry.verification,
     };
   });
-  const knownStoredIds = new Set(catalog.flatMap((entry) => [entry.id, ...entry.envNames, ...(entry.storeIds ?? [])]));
+  const declaredSlots = listDeclaredCredentialSlots();
+  const catalogKeySet = new Set(catalog.flatMap((entry) => [entry.id, ...entry.envNames, ...(entry.storeIds ?? [])]));
+  const declaredRows: CredentialInventoryRow[] = declaredSlots
+    .filter((slot) => !catalogKeySet.has(slot.id))
+    .map((slot): CredentialInventoryRow => {
+      const hasEnv = Object.prototype.hasOwnProperty.call(environment, slot.env);
+      const hasSecret = stored.has(slot.id);
+      const source = [
+        ...(hasEnv ? [`env:${slot.env}`] : []),
+        ...(hasSecret ? [`eln-secret:${slot.id}`] : []),
+      ];
+      return {
+        id: slot.id,
+        service: slot.label,
+        type: slot.type,
+        status: source.length ? 'present' : 'missing',
+        source,
+        transfer: slot.transfer === 'none'
+          ? 'none'
+          : (hasSecret ? 'encrypted-bundle' : 'store-before-transfer'),
+        verification: slot.verify,
+      };
+    });
+  const knownStoredIds = new Set([
+    ...catalogKeySet,
+    ...declaredSlots.flatMap((slot) => [slot.id, slot.env]),
+  ]);
   const unmappedRows: CredentialInventoryRow[] = storedIds
     .filter((id) => !knownStoredIds.has(id))
     .map((id) => ({
@@ -69,13 +101,14 @@ export function buildCredentialInventory(
       transfer: 'manual-review',
       verification: 'not configured',
     }));
-  return [...catalogRows, ...unmappedRows];
+  return [...catalogRows, ...declaredRows, ...unmappedRows];
 }
 
 export interface CredCliDeps {
   listSecrets: () => Promise<string[]>;
   getSecret: (id: string) => Promise<string | undefined>;
   verifySecret?: (serviceId: string, value: string) => Promise<{ result: ServiceKeyVerification; httpStatus?: number }>;
+  declareSlot?: (input: DeclareCredentialSlotInput) => DeclaredCredentialSlot;
   storageBackend: () => string;
   initializeBackend: () => void;
   environment?: Readonly<Record<string, string | undefined>>;
@@ -137,6 +170,32 @@ export function registerCredCommands(program: Command, deps: CredCliDeps): Comma
         setExitCode(result.result === 'verified' ? 0 : 1);
       } catch {
         output.error('credential check failed');
+        setExitCode(1);
+      }
+    });
+  cred.command('declare <id>')
+    .description('Declare a user-defined credential slot (built-in + declared registry) without storing a value.')
+    .requiredOption('--type <type>', 'Credential slot type (static-key)')
+    .requiredOption('--env <ENV>', 'Environment variable name bound to this slot')
+    .option('--verify <spec>', 'Verification request spec or none', 'none')
+    .option('--transfer <policy>', 'Transfer policy: encrypted-bundle | none', 'encrypted-bundle')
+    .option('--label <label>', 'Human-readable service label')
+    .allowExcessArguments(false)
+    .action((id: string, options: { type: string; env: string; verify?: string; transfer?: string; label?: string }) => {
+      try {
+        const slot = (deps.declareSlot ?? declareCredentialSlot)({
+          id,
+          type: options.type,
+          env: options.env,
+          verify: options.verify,
+          transfer: options.transfer,
+          label: options.label,
+        });
+        output.log(`declared ${slot.id} · type=${slot.type} · env=${slot.env} · transfer=${slot.transfer} · verify=${slot.verify}`);
+        setExitCode(0);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'invalid credential slot declaration';
+        output.error(`credential slot declaration failed: ${reason}`);
         setExitCode(1);
       }
     });

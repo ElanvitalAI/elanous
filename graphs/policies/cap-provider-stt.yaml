@@ -1,0 +1,24 @@
+# CAP-PROVIDER-STT (0.4.12 P2 · GAP row 6 · src/graph-runner/capability-providers/stt.ts)
+# Declarative policy for the graph capability provider `stt.transcribe@1`.
+version: 1
+contract_id: stt.transcribe@1
+provider_id: stt-transcribe
+tier: byok
+# Maximum accepted raw audio payload size in bytes (25 MiB ceiling aligned with media-store).
+max_payload_bytes: 26214400
+# Maximum priming prompt length in characters.
+max_prompt_chars: 1000
+# Valid sampling temperature bounds.
+min_temperature: 0
+max_temperature: 1
+# Strict MIME allowlist for speech-to-text audio inputs; inputs outside this set fail closed.
+allowed_mime_types:
+  - audio/pcm
+  - audio/wav
+  - audio/x-wav
+  - audio/webm
+  - audio/ogg
+  - audio/mpeg
+  - audio/mp4
+  - audio/flac
+default_mime_type: audio/pcm

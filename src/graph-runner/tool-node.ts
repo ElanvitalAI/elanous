@@ -687,6 +687,15 @@ export async function executeGraphToolNode(input: ExecuteGraphToolNodeInput): Pr
       });
     }
 
+    if ('code' in entry.run) {
+      return scrubResult({
+        ok: false,
+        outcome: 'fail',
+        error: 'code tool node must execute via code-node-sandbox',
+        evidence: { executor: 'code', kind: entry.kind },
+      });
+    }
+
     // cft executor
     const spec = entry.run.cft;
     if (!deps?.runCft) {

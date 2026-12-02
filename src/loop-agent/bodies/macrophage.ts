@@ -29,6 +29,11 @@ export interface MacrophageDeps {
   lock<T>(fn: () => T): T;
   /** report-only scrap readers (launchd one-shots · past cron · stale worktrees · old stashes) — absent = not observed */
   scrap?: ScrapDeps | null;
+  /** ELS-EXITED-PANE-REAP: shared exited-pane reap path (els core + worker registry) — absent = not wired. */
+  exitedPanes?: {
+    listAged(nowMs: number): ReadonlyArray<{ readonly id: string; readonly title: string; readonly ageMin: number }>;
+    reap(paneId: string): { readonly ok: boolean; readonly archivePath?: string; readonly message: string };
+  } | null;
 }
 
 const key = (host: string, pid: number): string => `${host}:${pid}`;
@@ -48,11 +53,15 @@ export function createBody(env: BodyEnv, deps: MacrophageDeps = liveDeps(env.sta
       const { list, unread } = candidates(ctx.now);
       const recent = deps.recentReaps(ctx.now.getTime());
       const open = list.filter(x => !recent.has(key(x.host, x.c.pid)));
+      const agedPanes = deps.exitedPanes ? deps.exitedPanes.listAged(ctx.now.getTime()) : [];
       return {
         // any unreadable host = KPI unknown (Terra #40447 must-fix 5): a count from the readable hosts would read the unseen one as clean
-        kpi: unread.length ? null : open.length,
-        subjects: open.map(x => ({ id: key(x.host, x.c.pid), kind: 'orphan', summary: `${x.c.why} · ${x.c.command.slice(0, 80)}`, ageMin: x.c.ageMs / 60_000 })),
-        facts: [`reaper plan ${list.length} · already reaped ${list.length - open.length}${unread.length ? ` · unreadable ${unread.join(',')} → KPI 모름` : ''} · body = guardian reaper`,
+        kpi: unread.length ? null : open.length + agedPanes.length,
+        subjects: [
+          ...open.map(x => ({ id: key(x.host, x.c.pid), kind: 'orphan', summary: `${x.c.why} · ${x.c.command.slice(0, 80)}`, ageMin: x.c.ageMs / 60_000 })),
+          ...agedPanes.map(p => ({ id: `exited-pane:${p.id}`, kind: 'exited-pane', summary: `exited pane ${p.id} (${p.title}) past retention`, ageMin: p.ageMin })),
+        ],
+        facts: [`reaper plan ${list.length} · already reaped ${list.length - open.length}${agedPanes.length ? ` · exited panes ${agedPanes.length}` : ''}${unread.length ? ` · unreadable ${unread.join(',')} → KPI 모름` : ''} · body = guardian reaper`,
           ...(deps.scrap ? scrapFacts(deps.scrap, ctx.now.getTime()) : [])],
         patterns: open.length >= 3 ? [{ key: `orphans@${open[0]!.host}`, lesson: `${open[0]!.host} 에서 고아 ${open.length} — 띄운 쪽(시험 우주 런처)이 reaper 등록(registerTestUniverse)을 하는지 본다.` }] : [],
       };
@@ -62,6 +71,16 @@ export function createBody(env: BodyEnv, deps: MacrophageDeps = liveDeps(env.sta
       reap: {
         describe: '수호자 reaper 로 고아 하나를 정확 PID 로 거둔다(명령 재확인 · 감사 한 줄) · 되돌림 = 원 명령 재실행',
         run(target, ctx) {
+          if (target.startsWith('exited-pane:')) {
+            const paneId = target.slice('exited-pane:'.length);
+            if (!deps.exitedPanes) return { ok: false, line: `${target} exited-pane 경로 미연결` };
+            return deps.lock(() => {
+              const r = deps.exitedPanes!.reap(paneId);
+              if (!r.ok) return { ok: false, line: r.message };
+              deps.audit({ at: ctx.now.toISOString(), kind: 'exited-pane', paneId, archivePath: r.archivePath ?? null, by: env.card.address });
+              return { ok: true, line: r.message, ref: `reap-pane:${paneId}` };
+            });
+          }
           const [host, pidText] = [target.slice(0, target.lastIndexOf(':')), target.slice(target.lastIndexOf(':') + 1)];
           const pid = Number(pidText);
           // one reaper action per target: the guardian takes the same lock around its kill ⊕ audit

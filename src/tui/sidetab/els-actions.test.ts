@@ -15,7 +15,7 @@ const deps = (doAnswer: ElsResult | Error, readAnswer: ElsResult | Error = { exi
 test('only an els pane row has an address; a «down» host line, other kinds and an empty id have none', () => {
   expect(elsAddressOfRow({ id: 'els:Mac:w1/t2/p3', kind: 'els' })).toBe('Mac:w1/t2/p3');
   expect(elsAddressOfRow({ id: 'els:herdr:w1/t2/p2', kind: 'els' })).toBe('herdr:w1/t2/p2');
-  expect(elsAddressOfRow({ id: 'els-host:node-b', kind: 'els' })).toBeUndefined();
+  expect(elsAddressOfRow({ id: 'els-host:msb1', kind: 'els' })).toBeUndefined();
   expect(elsAddressOfRow({ id: 'els:', kind: 'els' })).toBeUndefined();
   expect(elsAddressOfRow({ id: 'els:Mac:w1/t2/p3', kind: 'tui' })).toBeUndefined();
   expect(elsAddressOfRow(undefined)).toBeUndefined();

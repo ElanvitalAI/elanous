@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { debug } from '../../debug/log.js';
 import { applyHandPoolPlan } from './apply.js';
-import { liveHandPoolDoors, measureHandPool, writeHandPoolSnapshot } from './live.js';
+import { liveHandPoolDoors, measureHandPool, recordImplStageSignal, writeHandPoolSnapshot } from './live.js';
 
 function stageOf(): string {
   try {
@@ -18,7 +18,12 @@ function stageOf(): string {
 
 export async function handPoolTick(stage: string): Promise<Record<string, unknown>> {
   const tick = await measureHandPool();
-  const actions = stage === 'live' ? await applyHandPoolPlan(tick, await liveHandPoolDoors()) : [];
+  const applyNow = Date.now();
+  const actions = stage === 'live' ? await applyHandPoolPlan(tick, await liveHandPoolDoors(), { now: applyNow }) : [];
+  if (stage === 'live') {
+    const signalNow = Math.max(applyNow, Date.parse(tick.usage.at), Date.now());
+    recordImplStageSignal(tick, actions, { now: signalNow });
+  }
   const wrote = writeHandPoolSnapshot(tick, { stage, actions });
   // HAND-POOL-DOOR-OBSERVED — the decision and what the door did are in `eln logs` (11-30 05:3x: 6 h of «늘림 0/4» lived
   // only in hand-pool.json — `eln logs --grep hand-pool` showed nothing). One line per tick that decided or did something.

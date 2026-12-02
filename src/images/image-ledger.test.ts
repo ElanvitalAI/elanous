@@ -95,8 +95,8 @@ describe('image ls', () => {
     appendImageLedgerEvent(baselinePinEvent(A, { now: at('2026-10-10T01:00:00Z'), host: 'mbp' }), path);
     const seen: Array<{ port: string; sshHost?: string }> = [];
     const lines: string[] = [];
-    const r = imageLs({ json: true, ssh: 'node-b' }, { ledgerPath: path, env: { ELANOUS_FLEET_REGISTRY_PORT: '5050' }, out: (l) => lines.push(l), readRegistry: (o) => { seen.push(o); return { ok: true, tags: ['aaaaaaaaaaaa', 'dddddddddddd', 'latest'] }; } });
-    expect(seen).toEqual([{ port: '5050', sshHost: 'node-b' }]);
+    const r = imageLs({ json: true, ssh: 'msb1' }, { ledgerPath: path, env: { ELANOUS_FLEET_REGISTRY_PORT: '5050' }, out: (l) => lines.push(l), readRegistry: (o) => { seen.push(o); return { ok: true, tags: ['aaaaaaaaaaaa', 'dddddddddddd', 'latest'] }; } });
+    expect(seen).toEqual([{ port: '5050', sshHost: 'msb1' }]);
     expect(r.counts).toEqual({ baseline: 1, transient: 1, ledgered: 1 });
     expect(JSON.parse(lines.join('\n')).registry).toMatchObject({ read: true, tags: 3 });
   });
@@ -126,7 +126,7 @@ describe('registry read', () => {
     expect(readRegistryTags({ port: '5050', run: () => ({ status: 0, stdout: '{"name":"elanous-harness","tags":["a"]}' }) })).toEqual({ ok: true, tags: ['a'] });
     expect(readRegistryTags({ port: '5050', run: () => ({ status: 0, stdout: '{"tags":null}' }) })).toEqual({ ok: true, tags: [] });
     const calls: string[][] = [];
-    const r = readRegistryTags({ port: '5050', sshHost: 'node-b', run: (cmd, args) => { calls.push([cmd, ...args]); return { status: 255, stdout: '', stderr: 'ssh: connect timed out' }; } });
+    const r = readRegistryTags({ port: '5050', sshHost: 'msb1', run: (cmd, args) => { calls.push([cmd, ...args]); return { status: 255, stdout: '', stderr: 'ssh: connect timed out' }; } });
     expect(r).toEqual({ ok: false, reason: 'registry read failed (exit 255): ssh: connect timed out' });
     expect(calls[0]!.slice(0, 1).concat(calls[0]!.slice(-1))).toEqual(['ssh', 'curl -fsS --max-time 15 http://localhost:5050/v2/elanous-harness/tags/list']);
   });

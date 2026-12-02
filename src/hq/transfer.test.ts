@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decideAcquire, fileLeaseStore, parseLease, serializeLease, sshLeaseStore, type SshRunner } from './lease.js';
 import { hqLease } from './hq.js';
-import { transferHq, type TransferDeps } from './transfer.js';
+import { returnInstallScript, returnSnapshotScript, TIER1_PATHS, transferHq, type TransferDeps } from './transfer.js';
 
-// HQ-LEASE-DRIVES-SERVICES evidence run (2026-12-01 node-b): each drill spawns real bun fence subprocesses — promote+handback took >5 s
-// under load and bun's default 5 s timeout killed them mid-transfer (halt «node-b: exit=null»). The evidence-run allow-list refuses
+// HQ-LEASE-DRIVES-SERVICES evidence run (2026-12-01 msb1): each drill spawns real bun fence subprocesses — promote+handback took >5 s
+// under load and bun's default 5 s timeout killed them mid-transfer (halt «msb1: exit=null»). The evidence-run allow-list refuses
 // `--timeout`, so the budget lives here.
 setDefaultTimeout(30_000); // 출처: src/hq/lease-drives-services.test.ts:219 — same 30 s budget for the same subprocess drills
 
@@ -33,7 +33,7 @@ process.exit(hqFenceRun('cron', process.argv.slice(7), {
   seenPath: join(root, host + '.seen'), now: () => 100, log: () => {},
 }));
 `);
-  const hosts = [['mbp', 'MacBookProM5'], ['node-b', 'MacStudioB1']] as const;
+  const hosts = [['mbp', 'MacBookProM5'], ['msb1', 'MacStudioB1']] as const;
   const legacyHome = hosts[0][0]; // this drill keeps the pre-11-11 home alias; production defaults to the current HQ
   for (const [host, name] of hosts) writeFileSync(join(dir, `${host}.host`), `${name}\n`);
   const shim = join(dir, 'elanous');
@@ -94,7 +94,7 @@ test('one promote and one handback move lease, increase generation and switch cr
     expect(promote.ok, JSON.stringify(promote.steps)).toBe(true);
     expect(parseLease(f.store.read().raw)).toMatchObject({ holder: 'MacStudioB1', generation: 8 });
     expect(f.fenceOutputs.slice(0, 4).map(({ host, stdout }) => [host, stdout.trim()])).toEqual([
-      ['mbp', 'HQ_FENCE_ALLOWED:7'], ['node-b', ''], ['mbp', ''], ['node-b', 'HQ_FENCE_ALLOWED:8'],
+      ['mbp', 'HQ_FENCE_ALLOWED:7'], ['msb1', ''], ['mbp', ''], ['msb1', 'HQ_FENCE_ALLOWED:8'],
     ]);
     expect(f.fenceOutputs.filter(({ stdout }) => !stdout).every(({ stderr }) => stderr.includes('hq fence: skip'))).toBe(true);
     expect(promote.steps.find(s => s.step === '⑨ final fence')).toMatchObject({ status: 'done', measurement: 'source=skipped target=allowed generation=8' });
@@ -106,7 +106,7 @@ test('one promote and one handback move lease, increase generation and switch cr
     expect(handback.ok, JSON.stringify(handback.steps)).toBe(true);
     expect(parseLease(f.store.read().raw)).toMatchObject({ holder: 'MacBookProM5', generation: 9 });
     expect(f.fenceOutputs.slice(4).map(({ host, stdout }) => [host, stdout.trim()])).toEqual([
-      ['node-b', 'HQ_FENCE_ALLOWED:8'], ['mbp', ''], ['node-b', ''], ['mbp', 'HQ_FENCE_ALLOWED:9'],
+      ['msb1', 'HQ_FENCE_ALLOWED:8'], ['mbp', ''], ['msb1', ''], ['mbp', 'HQ_FENCE_ALLOWED:9'],
     ]);
     expect(handback.steps.at(-1)).toMatchObject({ step: '⑨ final fence', measurement: 'source=skipped target=allowed generation=9' });
     expect(readFileSync(handback.journal!, 'utf8')).toContain('"direction":"handback"');
@@ -116,7 +116,7 @@ test('one promote and one handback move lease, increase generation and switch cr
     expect(f.returnSyncs).toEqual([[handback.from, handback.to, 'released']]);
     expect(handback.steps.map(s => s.step).indexOf('⑥ return sync')).toBe(handback.steps.map(s => s.step).indexOf('⑥ release old lease') + 1);
   } finally { f.cleanup(); }
-});
+}, 30_000); // Promote and handback exercise multiple subprocess fences under load.
 
 test('release CAS refuses a new generation acquired by the same host after the transfer precheck', () => {
   const f = drill();
@@ -230,4 +230,25 @@ test('unfenced cron and lease race fail closed before release; failed acquisitio
     expect(g.promotions).toBe(0);
     expect(readFileSync(failed.journal!, 'utf8')).toContain('refused');
   } finally { g.cleanup(); }
+});
+
+test('tier 1 return sync carries the release board pointer, gate verdict, trust root and preauth (snapshot -> install)', () => {
+  for (const p of ['release/current-board.json', 'release/current-board.jsonl', 'release/gate-verdict.json', 'release/trust-root.json', 'release/preauth']) {
+    expect(TIER1_PATHS).toContain(p);
+  }
+  expect(returnSnapshotScript).toContain('msg/diverted release/current-board.json release/current-board.jsonl release/gate-verdict.json release/trust-root.json release/preauth; do');
+  expect(returnInstallScript).toContain('msg/diverted release/current-board.json release/current-board.jsonl release/gate-verdict.json release/trust-root.json release/preauth; do');
+  const home = mkdtempSync(join(tmpdir(), 'hq-tier1-release-'));
+  try {
+    const state = join(home, '.elanous-hqstate');
+    mkdirSync(join(state, 'release', 'preauth'), { recursive: true });
+    writeFileSync(join(state, 'release', 'current-board.json'), '{"version":"0.4.3"}\n');
+    writeFileSync(join(state, 'release', 'preauth', 'a.json'), '{}\n');
+    const snap = spawnSync('bash', ['-c', returnSnapshotScript], { encoding: 'utf8', env: { ...process.env, HOME: home, HQ_RETURN_TS: '20261203-060000' } });
+    expect(snap.status).toBe(0);
+    expect(snap.stdout).toContain('return-snapshot=20261203-060000 dbs=0 paths=2');
+    const out = join(home, '.elanous-hqstate-return', '20261203-060000');
+    expect(readFileSync(join(out, 'release', 'current-board.json'), 'utf8')).toBe('{"version":"0.4.3"}\n');
+    expect(readFileSync(join(out, 'release', 'preauth', 'a.json'), 'utf8')).toBe('{}\n');
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

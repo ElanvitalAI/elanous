@@ -151,14 +151,14 @@ describe('open design client', () => {
   test('configured url reads one token line and never logs it', () => {
     const seen: string[] = [];
     const loaded = openDesignConfig({
-      config: { design: { openDesign: { url: 'http://100.64.0.4:7456/', tokenFile: '/tmp/node-b-api-token' } } },
+      config: { design: { openDesign: { url: 'http://100.122.2.14:7456/', tokenFile: '/tmp/msb1-api-token' } } },
       readFile: (path) => {
         seen.push(path);
         return `\n${TOKEN}\n`;
       },
     });
-    expect(seen).toEqual(['/tmp/node-b-api-token']);
-    expect(loaded).toEqual({ url: 'http://100.64.0.4:7456', token: TOKEN });
+    expect(seen).toEqual(['/tmp/msb1-api-token']);
+    expect(loaded).toEqual({ url: 'http://100.122.2.14:7456', token: TOKEN });
     expect(JSON.stringify({ url: loaded?.url })).not.toContain(TOKEN);
   });
 });

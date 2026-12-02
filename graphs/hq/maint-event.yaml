@@ -2,6 +2,7 @@ graph_id: hq-maint-event
 loop:
   title: HQ Maintenance & Unhealthy Event Graph
   owner: GUARDIAN
+  scope: host
   description: >-
     Event-driven HQ transfer, maintenance, and handback graph (HQ-MAINT-EVENT-TRIGGER ·
     topic hq.unhealthy · scope host · supervisor GUARDIAN). Routes maint-drill markers directly
@@ -13,6 +14,14 @@ loop:
         event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: hq.unhealthy } }
       cooldown_min: 5
     events: [manual]
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/hq-maint-event.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
 version: 1
 entry_node: classify-event
 terminal_nodes: [done, failed]

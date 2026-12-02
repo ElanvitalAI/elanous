@@ -36,10 +36,11 @@ export async function runLlmPackShow(o: { json?: boolean; now?: Date } = {}): Pr
   const disp = await dispatchInput(raw);
   const r = await routes();
   const roles = rolesInput();
-  const lint = lintLlmPack(raw, { ...(disp.input ? { dispatch: disp.input } : {}), ...(r ? { routes: r } : {}), ...roles });
+  const lint = [...lintLlmPack(raw, { ...(disp.input ? { dispatch: disp.input } : {}), ...(r ? { routes: r } : {}), ...roles }), ...mixLint(raw, dir)];
   const phase = raw.roles ? currentSubscriptionPhase(raw) : null;
   if (o.json) { console.log(JSON.stringify({ dir, revision: llmPackRevision(raw), lint, phase, pack: raw, mixWeights: disp.mix })); return lint.length === 0; }
   for (const line of llmPolicyShowLines(raw, { dir, lint, mixWeights: disp.mix, nowMs: (o.now ?? new Date()).getTime(), ...(r ? { routes: r } : {}), phase, actors: roles.actors ?? [] })) console.log(line);
+  for (const line of mixLines((o.now ?? new Date()).getTime())) console.log(line);
   return lint.length === 0;
 }
 
@@ -48,9 +49,23 @@ export async function runLlmPackLint(): Promise<boolean> {
   if (!raw) { console.error(`llm policy pack unreadable — ${errors.join(' · ')}`); process.exitCode = 1; return false; }
   const disp = await dispatchInput(raw);
   const r = await routes();
-  const lint = lintLlmPack(raw, { ...(disp.input ? { dispatch: disp.input } : {}), ...(r ? { routes: r } : {}), ...rolesInput() });
+  const lint = [...lintLlmPack(raw, { ...(disp.input ? { dispatch: disp.input } : {}), ...(r ? { routes: r } : {}), ...rolesInput() }), ...mixLint(raw, dir)];
   if (!lint.length) { console.log(`llm policy pack ${dir} rev ${llmPackRevision(raw)} — lint clean`); return true; }
   for (const e of lint) console.log(`✗ ${e}`);
   process.exitCode = 1;
   return false;
+}
+
+/** LLM-SUBSCRIPTION-PACING: mix.yaml lint (same directory as the pack). */
+function mixLint(raw: LlmPackRaw, dir: string): string[] {
+  try { return (require('./llm-mix.js') as typeof import('./llm-mix.js')).lintMixFile(raw, dir); } catch (e) { return [`mix.yaml: ${String(e).slice(0, 160)}`]; }
+}
+/** LLM-SUBSCRIPTION-PACING: base → effective mix now ⊕ the pace table ⊕ burn order (live snapshot · eln phase). */
+function mixLines(nowMs: number): string[] {
+  try {
+    const m = require('./llm-mix.js') as typeof import('./llm-mix.js');
+    const lp = m.livePacing(nowMs);
+    if (!lp) return [];
+    return ['', ...m.mixShowLines(lp.policy, lp.phase, lp.factors, lp.opPhase), ...m.paceUsageLines(lp.rows, lp.order)];
+  } catch { return []; }
 }

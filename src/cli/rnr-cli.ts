@@ -7,7 +7,9 @@ import type { LiaisonMap } from '../kit/liaison/index.js';
 
 export interface RnrCliIo { readonly log: (s: string) => void; readonly error: (s: string) => void; readonly setExit?: (c: number) => void;
   /** The map to read (sim/test seam) — default the live graphs/policies/liaison-map.yaml. */
-  readonly load?: () => LiaisonMap | null }
+  readonly load?: () => LiaisonMap | null;
+  /** Optional RNR-A-EXECUTION-KPI provider (sim/test seam or live reader). */
+  readonly loadExecutionKpi?: () => import('../kit/liaison/index.js').AExecutionKpiSummary | null }
 export function registerRnrCommands(program: Command, out: RnrCliIo = { log: s => console.log(s), error: s => console.error(s) }): void {
   const setExit = out.setExit ?? ((c: number) => { process.exitCode = c; });
   const rnr = program.command('rnr').description('R&R map (책임 지도) — A·R·D·C·I per domain, from graphs/policies/liaison-map.yaml rnr');
@@ -22,5 +24,19 @@ export function registerRnrCommands(program: Command, out: RnrCliIo = { log: s =
       const lines = k.rnrCard(map, target ?? null);
       if (!lines) { out.error(`rnr: «${target}» is neither a domain (${[...map.rnr.domains.keys()].join(' · ')}) nor an actor/group`); setExit(2); return; }
       for (const l of lines) out.log(l);
+    });
+  rnr.command('execution-kpi')
+    .description('RNR-A-EXECUTION-KPI: show 1-hour accountable-actor directive execution rate & non-execution reasons (situation or --retro / --json)')
+    .option('--retro', 'format as hourly retro markdown section')
+    .option('--json', 'output structured JSON')
+    .action(async (opts: { retro?: boolean; json?: boolean }) => {
+      const k = await import('../kit/liaison/index.js');
+      const kpi = out.loadExecutionKpi ? out.loadExecutionKpi() : null;
+      if (!kpi) {
+        out.log('책임자 이행률 관측불명(사건 원천 미연결)');
+        return;
+      }
+      if (opts.json) { out.log(JSON.stringify(kpi, null, 2)); return; }
+      out.log(opts.retro ? k.formatAExecutionRetroSection(kpi) : k.aExecutionSituationLine(kpi));
     });
 }

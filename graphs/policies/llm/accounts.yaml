@@ -32,7 +32,9 @@ providers:
   #   uses                      what it may serve (implementation · review · judge · chat · authoring) — absent = everything ·
   #                             a use set to `credits_first` = that use PAYS only with credits here (AUTHORING-PAYS-CREDITS ↓)
   #   homes                     KEYS-PROACTIVE-REFRESH: CLI credential homes (CODEX_HOME) holding this account's login — the
-  #                             guardian 열쇠지기 refreshes each before its access token expires (HQ lists them in the overlay)
+  #                             guardian 열쇠지기 refreshes each before its access token expires (HQ lists them in the overlay) ·
+  #                             LLM-PICK-RESOLVER: `eln llm pick` launches on the FIRST listed home that holds a login of this
+  #                             account (then the account store's home) — homes of one login are one account (account tag)
   # per provider: order (who is used first) · credit_order (by_balance_desc = most credit left first · listed = order)
   openai-codex:                      # unit: codex credits
     order: [team, third, default]
@@ -68,6 +70,11 @@ fallback: [codex-credits, openrouter]
 levels:
   # A resource stays at least this long in a level before it may move again (no flapping around a watermark).
   dwell_min: 15
+  # GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): the guardian rewrites its llm-state at least every 30 min and probes it every
+  # pulse tick — a state older than this is UNKNOWN, not «exhausted»: consumers read its subscription levels as L0 (subscription
+  # first · credits only on a confirmed exhaustion), drop its phase, keep the credit safety stops, and ONE incident
+  # (guardian-llm-state-stale · owner RUN-DOCTOR · P0) is raised (src/kit/resource-facts/llm-state-watch.ts).
+  state_max_age_min: 45
   # Watermarks on the REMAINING share of the subscription window (cap − used). Enter a level when remaining drops
   # below `below`; leave it only once remaining is back at or above `exit_at` (exit_at > below = hysteresis).
   # L3 = exhausted (remaining ≤ 0 or the provider said quota reached).
@@ -105,6 +112,12 @@ phases:
     when: ['openai-codex:team>=L3', 'openai-codex:third>=L3']
     set: {}
     why: team and third full — default carries codex work on its subscription
+  # FUEL-BUDGET-ENFORCE (0.4.2 P0): OpenRouter spend per hour over 2× (daily budget / 24) → the guardian demotes OR hands to the
+  # low-cost engine and enters budget-tight. This phase is bounded by YAML (credits off on the prepaid account), so it needs no CEO.
+  - name: budget-tight
+    when: ['openrouter:default:credits:pace>=L1']
+    set: { credits: { 'openrouter:default': false } }
+    why: 시간당 소비 > 하루 상한 ÷ 24 × 2 — OR 손을 저가 엔진으로 강등하고 신규 OR 유료 지출을 멈춘다
 overrides:
   # An override without `until` expires after this many hours (or at its `until_event`, e.g. reset:openai-codex:team).
   default_hours: 24

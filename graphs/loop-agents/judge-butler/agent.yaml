@@ -19,7 +19,7 @@ manifest:
     facts: []
   provides:
     agent: judge-butler
-    kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, hand_answer_sla, live_wait_cells]
+    kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, hand_answer_sla, live_wait_cells, capsule_success_ratio]
 identity:
   id: judge-butler
   address: JUDGE-BUTLER
@@ -34,6 +34,9 @@ supervisor:
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the butler's loop row and view tab live in SUP (the guardian's
 # form) instead of the L0 seat's JUD space.
 space: SUP
+# PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): this agent is a stage A of the ONE pipeline contract — A · hand-off ledgers · SLA · KPI · capacity
+# knob · exception ladder live there (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`) · eln federation lint checks both sides.
+contract: { file: graphs/contracts/pipeline.yaml, stage: judge }
 goal: Every yellow cell that meets done-when is green; no registered HOLD freezes hands without an owner deciding.
 policies:
   greens_per_hour_min: 10           # mirrors goal.yaml kpi (the body still reads goal.yaml)
@@ -64,11 +67,34 @@ policies:
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40
+  # OP-PHASE (구독 확장): the sign pass runs at most this often (0 = every tick) — MAINT · BUDGET-TIGHT stretch it (fewer criterion
+  # LLM calls); the trigger cadence (wake cooldown_min · max_wait_min) stays the floor in every phase
+  sign_every_min: 0
   # LOOP-AGENT-SCALE-OUT: horizontal capsule scale-out for judging bursts (candidates · E4 · security reviews)
   scale_queue_age_target_min: 10
   scale_max_parallel: 8
   scale_per_host: 4
   scale_lease_ttl_min: 2
+  # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): capsule success over the last contract capsule.success_window receipts
+  capsule_success_ratio_min: 0.8
+# OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6 · 대표 12-01 «가속 → 국면 · OP 조율»): the butler ticks with these per phase
+# (kit/op-phase overlays · observed ⊕ capacity rows · YAML only). e4_runs_per_tick is not a knob — with the desk (v4) the butler
+# runs nothing in its tick; the submit cap is the lever. RECOVERY payload: the cause's cells / PRs are not signed (view.recovery).
+phase:
+  knobs:
+    desk_submit_per_tick: { NORMAL: 40, ACCEL: 60, SURGE: 80, MAINT: 10, BUDGET-TIGHT: 20, RECOVERY: 20 }   # 의뢰 상한 (E4 · scene submits per tick)
+    sign_every_min:       { NORMAL: 0,  ACCEL: 0,  SURGE: 0,  MAINT: 10, BUDGET-TIGHT: 5,  RECOVERY: 0 }    # 서명 틱 간격 (0 = every tick)
+    # PIPELINE-RNR-ONE-STREAM: the judge stage's capacity knob (graphs/contracts/pipeline.yaml judge · COS raises it inside the signed cap)
+    scale_max_parallel:   { NORMAL: 8,  ACCEL: 12, SURGE: 16, MAINT: 4,  BUDGET-TIGHT: 4,  RECOVERY: 8 }
+  capacity:
+    rate_per_h:    { file: '{stateRoot}/loop-agents/judge-butler/last-tick.json', path: [kpi, greensLastHour] }
+    queue:         { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [queued] }
+    queue_age_min: { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [oldestQueueAgeMin] }
+    ceiling:       { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [maxParallel] }
+    # PIPELINE-RNR-ONE-STREAM: saturation vs failure on the board (graphs/contracts/pipeline.yaml balance)
+    running:       { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [capsules] }
+    executed:      { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [executed] }
+    failed:        { file: '{stateRoot}/loop-agents/judge-butler/last-scale.json', path: [failed] }
 scale:
   queue_age_target_min: $policies.scale_queue_age_target_min
   max_parallel: $policies.scale_max_parallel
@@ -77,10 +103,11 @@ scale:
   lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
   - { name: greens_per_hour, at_least: $policies.greens_per_hour_min, unit: /h, from: kpi.greensLastHour }
-  - { name: judge_queue_median_wait, at_most: $policies.judge_queue_median_wait_max_min, unit: min }
+  - { name: judge_queue_median_wait, at_most: $policies.judge_queue_median_wait_max_min, unit: min, from: kpi.judgeQueueMedianWaitMin }   # PIPELINE-RNR: 판정 단계 KPI 측정
   - { name: frozen_hands, at_most: $policies.frozen_hands_max, from: frozenHands }
   - { name: hand_answer_sla, at_most: $policies.hand_answer_sla_min, unit: min }
   - { name: live_wait_cells, at_most: $policies.live_wait_cells_max, from: kpi.liveWaitCells }   # src/kit/principles-lint liveWaitCellCount
+  - { name: capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
 # JUD-LOOP-STANDARDS (대표 11-30 18:4x): the JUD coordinator tab's judgments = graphs/policies/judge-standards.yaml (criteria ·
 # HOLD · veto · objections) — the butler executes that table; outside it = ONE card to the ladder's L0 (OP) · 대표 only via OP.
 never_auto: &never
@@ -100,13 +127,17 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan (LLM judgm
     - "HOLD 에 멈춘 손 자리"
     - "OP (초록 처리량)"
 # supervises (LOOP-AGENT-DEMOTE · D18) — the fleet audit is a judgment, owned outside the audited fleet's own roots
+# LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
+# 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
+# «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (judge.result).
+receptors: [evidence.ready]
 supervises:
   - { graph: supervisor-auditor-agent, kpis: [watch_only_agents] }
   - { graph: dev-review-post-impl, kpis: [greens_per_hour] }   # KPI-OWNERS · 구현 후 검토 — 판정 줄
   - { graph: org-change-notify, kpis: [org_change_unseen] }   # ORG-CHANGE-ALWAYS-TO-OP · 보직·배치 변경 → OP (body speaks as AUD · the same owner as AUD's audit graph)
 wake:
   registered_as: judge-butler
-  owner: OP                         # the trigger's exception-card owner = the L0 (OP since the JUD tab closed 12-01)
+  owner: TC                         # PIPELINE-RNR-ONE-STREAM: the trigger's exception card (this loop did not tick) = contract exceptions.agent_down loop-exception → TC
   trigger:
     condition:
       predicate:
@@ -156,7 +187,7 @@ authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11
   executes: [sign-green, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
   undo: { sign-green: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
           hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }
-  limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick]
+  limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick, sign_every_min]
   respect_hold: true                # a registered HOLD naming the cell → not signed (JUD's)
 voice:
   channel: loop:judge-butler

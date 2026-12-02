@@ -223,7 +223,7 @@ export function observeHosts(hosts: readonly HostLike[]): Observation[] {
   }));
 }
 
-/** Host keys are host-registry names (mshq · node-b …); els and ps report machine names — fold them onto the key. */
+/** Host keys are host-registry names (mshq · msb1 …); els and ps report machine names — fold them onto the key. */
 export function normalizeHost(name: string | undefined | null, hosts: readonly HostLike[]): string | null {
   if (!name) return null;
   const lc = name.toLowerCase(); const shortLc = lc.split('.')[0]!;

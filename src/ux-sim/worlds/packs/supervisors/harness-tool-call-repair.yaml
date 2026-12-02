@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-HARNESS-TOOL-CALL-REPAIR, module: src/ux-sim/sim-world/supervisors/harness-tool-call-repair.ts }

@@ -2,14 +2,14 @@
  * ☸️ Pod 풀 — 여러 k8s 클러스터(k3d)를 «우선순위 ⊕ 노드별 상한»으로 묶는다 (대표 2026-09-25).
  *
  * 스펙: `ELANOUS_POD_POOL` 또는 `--pod-pool` = `컨텍스트[@ssh호스트][:상한][#레지스트리주소]` 을 쉼표로, «앞이 우선».
- *   예) `pool-node-b@node-b:8#k3d-elanous-registry:5051,pool-node-c@node-c:2#k3d-elanous-registry:5052`
- *   ⭐ 운영 권장(대표 2026-09-25): M3 Ultra(node-b) «전용» — Pod 한 개가 6Gi 를 넘겨(OOM) 한도를 12Gi 로 올렸고, node-c(OrbStack VM 16GB)는 그 한 개도 빠듯해 기본 풀에서 뺀다(필요할 때만 명시) ·
+ *   예) `pool-msb1@msb1:8#k3d-elanous-registry:5051,pool-minih@minih:2#k3d-elanous-registry:5052`
+ *   ⭐ 운영 권장(대표 2026-09-25): M3 Ultra(msb1) «전용» — Pod 한 개가 6Gi 를 넘겨(OOM) 한도를 12Gi 로 올렸고, minih(OrbStack VM 16GB)는 그 한 개도 빠듯해 기본 풀에서 뺀다(필요할 때만 명시) ·
  *      이 맥(mbp)은 브라우저·편집 프로그램으로 메모리가 모자라기 쉬워 «기본 풀에서 뺀다»(필요할 때만 `k3d-elanous-h1:1` 을 명시).
  *   - 컨텍스트  kubectl 컨텍스트 이름(이 맥의 kubeconfig)
  *   - @ssh호스트 원격 클러스터면 그 기계 — 이미지 판 대조·반입(`docker load` ⊕ `k3d image import`)에 쓴다
  *   - 상한      이 노드에 동시에 둘 Job 수(기본 2)
  * Job 마다 «빈 자리 비율»이 가장 큰 노드를 고른다(동률은 앞 순위 · 측정 실패 노드는 측정된 노드가 다 찼을 때만). 다 차면 자리가 날 때까지 기다린다.
- *   POOL-LITE(10-07): 골 종류를 주면 lite·문서·측정 골은 상한이 가장 작은 노드(node-c), 구현 골은 가장 큰 노드(node-b)를 먼저 쓰고,
+ *   POOL-LITE(10-07): 골 종류를 주면 lite·문서·측정 골은 상한이 가장 작은 노드(minih), 구현 골은 가장 큰 노드(msb1)를 먼저 쓰고,
  *   그 노드가 차면 빈 자리 비율로 넘친다. 상한 0 노드는 «꺼짐» — 해석에서 빠지고 절대 고르지 않는다.
  * 노드 선택의 진행 중 수는 로컬 프로세스 기준이다. 발사 허가는 별도의 lease 측정으로
  * 다른 호스트의 Running/Pending 및 메모리 예약까지 고려한다.
@@ -194,10 +194,24 @@ export function registryImageLabelsMatch(member: PodPoolMember, image: string, c
   return opts.localSkillsDigest == null || labels.skills === opts.localSkillsDigest;
 }
 
-/** IMAGE-ONE-SOURCE: 이 멤버의 노드에 레지스트리 컨테이너가 있나(syncPoolImages 의 판정과 같은 명령). 로컬 멤버는 false. */
+/**
+ * IMAGE-ONE-SOURCE: 이 멤버의 노드에 레지스트리가 있나 — syncPoolImages 의 판정과 같은 명령.
+ * TA-POD-REGISTRY-NAME-DETECT — 1차 k3d 명명 계약(레지스트리 컨테이너가 `k3d-<name>` 이면 docker inspect 0),
+ * 2차 이름 무관 HTTP 탐침: aws1 처럼 podman 위에서 컨테이너명이 다른(예: `elanous-registry-5050`) 멤버는
+ * 레지스트리 HTTP 엔드포인트(localhost:<port>/v2/) 응답 자체가 계약이므로 그걸로 판정한다.
+ * memberHasRegistry 와 probePoolImageFreshness 가 이 한 판정을 공유해 «같은 판정» 을 보장한다.
+ */
+export function memberRegistryReachable(member: PodPoolMember, run: RemoteRun): boolean {
+  const host = member.sshHost;
+  if (!host) return false;
+  if (run(host, `docker inspect ${memberRegistry(member).split(':')[0]} >/dev/null 2>&1`).status === 0) return true;
+  return run(host, `curl -fsS --max-time 5 http://localhost:${memberRegistryPort(member)}/v2/ >/dev/null 2>&1`).status === 0;
+}
+
+/** IMAGE-ONE-SOURCE: 이 멤버의 노드에 레지스트리가 있나 — `memberRegistryReachable` 의 판정을 그대로 쓴다. 로컬 멤버는 false. */
 export function memberHasRegistry(member: PodPoolMember, run: RemoteRun = defaultRemoteRun): boolean {
   if (!member.sshHost) return false;
-  return run(member.sshHost, `docker inspect ${memberRegistry(member).split(':')[0]} >/dev/null 2>&1`).status === 0;
+  return memberRegistryReachable(member, run);
 }
 
 /** 노드 이미지의 스킬 해시 라벨(`elanous.pod-skills`). */
@@ -298,7 +312,7 @@ export function decideMinihDrain(location: MinihLocation, runningPods: number, p
   availableSlots: number;
 } {
   if (![runningPods, pendingPods].every((count) => Number.isSafeInteger(count) && count >= 0)) {
-    throw new RangeError('node-c occupancy must be non-negative whole Pods');
+    throw new RangeError('minih occupancy must be non-negative whole Pods');
   }
   const capacity = minihStandardCapacity(location);
   const occupied = runningPods + pendingPods;
@@ -660,17 +674,17 @@ export class PodPoolScheduler {
   }
   /**
    * MINIH-MODE — withhold NEW standard-Job admission while the declared location has no free standard slot.
-   * Occupancy = the measured node-c Pods (Running ⊕ Pending; a Pending Pod already holds a slot) ⊕ this process's
-   * node-c inflight slots. Nothing here deletes, evicts or re-schedules a Pod: an excess above the location's capacity
+   * Occupancy = the measured minih Pods (Running ⊕ Pending; a Pending Pod already holds a slot) ⊕ this process's
+   * minih inflight slots. Nothing here deletes, evicts or re-schedules a Pod: an excess above the location's capacity
    * leaves only as those Pods finish, and until then new admissions wait. `lite` Jobs are not the standard
    * admission this policy gates, and no declared location keeps the configured member capacities.
    */
   private minihHold(kind: PodPlacementKind | null, location: MinihLocation | null, reading: Record<string, MemberOccupancy>): { capacity: number; occupied: number; draining: boolean } | null {
     if (!location || kind === 'lite') return null;
-    // A launch pool can contain node-b and WSL beside node-c. Their Pods do not occupy node-c's physical slots.
-    const minihMembers = this.members.filter((m) => m.capacity > 0 && (m.sshHost === 'node-c' || m.context === 'pool-node-c'));
+    // A launch pool can contain msb1 and WSL beside minih. Their Pods do not occupy minih's physical slots.
+    const minihMembers = this.members.filter((m) => m.capacity > 0 && (m.sshHost === 'minih' || m.context === 'pool-minih'));
     if (minihMembers.length === 0) return null;
-    // Lite Jobs also hold a physical node-c slot while running, even though this policy never blocks their admission.
+    // Lite Jobs also hold a physical minih slot while running, even though this policy never blocks their admission.
     const inflight = minihMembers.reduce((count, m) => count + (this.inflight.get(m.context) ?? 0), 0);
     // The measurement reports Running and Pending as one occupied count, and decideMinihDrain judges only their sum.
     const occupied = minihMembers
@@ -680,7 +694,7 @@ export class PodPoolScheduler {
   }
   /**
    * Pick the member with the largest free share: (capacity − measured cluster occupancy − this process's inflight) / capacity.
-   * POOL-SPREAD (10-06): comparing absolute free slots always picked the big member (node-b 25 vs node-c 4), so the small
+   * POOL-SPREAD (10-06): comparing absolute free slots always picked the big member (msb1 25 vs minih 4), so the small
    * member idled until the big one was full. Comparing the free share fills members in proportion to their capacity.
    * A member whose occupancy could not be read falls back to inflight-only (never treated as zero occupied).
    * `selfCapped` (POOLGLOBAL-REG 10-07): a caller with its own concurrency cap (the release gate) counts only its own Jobs
@@ -718,7 +732,7 @@ export class PodPoolScheduler {
     }
     // A caller may abandon a slow occupancy read. Never acquire its lease after cancellation.
     if (mode.signal?.aborted) { cleanupWaiter(); throw mode.signal.reason ?? new Error('pod pool acquisition aborted'); }
-    // MINIH-MODE: only node-c candidates are held. Other pool members retain their own configured capacity.
+    // MINIH-MODE: only minih candidates are held. Other pool members retain their own configured capacity.
     // Running/Pending Pods already in the pool stay exactly as they are.
     const minihHeld = this.minihHold(kind, minihLocation, reading);
     const free: Record<string, number> = {};
@@ -736,7 +750,7 @@ export class PodPoolScheduler {
       if (m.capacity <= 0) continue;
       // Federation gate hosts are reserved before scoring; legacy pools without roles keep their behavior.
       if (mode.gate ? (this.members.some((item) => item.federationRole === 'gate') && m.federationRole !== 'gate') : m.federationRole === 'gate') continue;
-      if (minihHeld && (m.sshHost === 'node-c' || m.context === 'pool-node-c')) {
+      if (minihHeld && (m.sshHost === 'minih' || m.context === 'pool-minih')) {
         free[m.context] = 0;
         continue;
       }
@@ -755,12 +769,12 @@ export class PodPoolScheduler {
     }
     if (!best) {
       if (minihHeld) {
-        const reason = `node-c 드레인: ${minihLocation} 표준 상한 ${minihHeld.capacity} · 점유 ${minihHeld.occupied}${minihHeld.draining
+        const reason = `minih 드레인: ${minihLocation} 표준 상한 ${minihHeld.capacity} · 점유 ${minihHeld.occupied}${minihHeld.draining
           ? ' — 초과분이 빠질 때까지 새 입장 보류(기존 Pod 유지)' : ' — 상한이 찼다'}`;
-        debug.log('pod.pool', 'node-c-drain-hold', { location: minihLocation, capacity: minihHeld.capacity, occupied: minihHeld.occupied, draining: minihHeld.draining, kind });
+        debug.log('pod.pool', 'minih-drain-hold', { location: minihLocation, capacity: minihHeld.capacity, occupied: minihHeld.occupied, draining: minihHeld.draining, kind });
         onEmpty?.(reason);
       } else onEmpty?.(`no free slot · free=${JSON.stringify(free)} · measured=${JSON.stringify(measured)}${selfCapped ? ' · selfCapped' : ''}${skip?.size ? ` · skipped=${[...skip].join(',')}` : ''}${kind ? ` · kind=${kind}` : ''}`);
-      const reason = minihHeld ? `node-c drain or cap · occupied=${minihHeld.occupied}` : 'no free pool slot';
+      const reason = minihHeld ? `minih drain or cap · occupied=${minihHeld.occupied}` : 'no free pool slot';
       if (mode.waiterId && !mode.signal?.aborted) this.waitingRequestIds.add(mode.waiterId);
       if (this.cloudStarvationHandler && this.waitingRequestIds.size > 0) {
         try {
@@ -1049,7 +1063,7 @@ interface PoolImageFreshnessProbe {
   readonly skillsSame: boolean;
 }
 
-function probePoolImageFreshness(member: PodPoolMember, image: string, localCommit: string | null,
+export function probePoolImageFreshness(member: PodPoolMember, image: string, localCommit: string | null,
   deps: { run: RemoteRun; localSkillsDigest?: string | null }): PoolImageFreshnessProbe {
   const run = deps.run;
   if (!member.sshHost) return { fresh: { kind: 'commit', detail: 'this machine' }, before: null, refBefore: null,
@@ -1062,7 +1076,7 @@ function probePoolImageFreshness(member: PodPoolMember, image: string, localComm
   }
   const before = remoteImageCommit(member, image, run);
   const refBefore = registryImageRef(member, localCommit, run, image);
-  const hasRegistry = run(member.sshHost, `docker inspect ${memberRegistry(member).split(':')[0]} >/dev/null 2>&1`).status === 0;
+  const hasRegistry = memberRegistryReachable(member, run);
   const skillsNow = deps.localSkillsDigest;
   const registrySkillsSame = (ref: string) => skillsNow == null
     || remoteImageSkillsDigest(member, `localhost:${memberRegistry(member).split(':')[1]}/${ref.slice(ref.indexOf('/') + 1)}`, run) === skillsNow;
@@ -1154,7 +1168,7 @@ export function runBuildScript(script: string, env: NodeJS.ProcessEnv): Promise<
 
 /**
  * 🩸 2026-10-06: 멤버마다 build.sh 가 같은 트리에서 `bun pm pack` 을 «동시에» 돌렸다 — prepack 이 트리에 쓰는
- * src/version/packed-revision.json 을 다른 쪽 postpack 이 지워 한쪽이 «⛔ pack» 으로 죽었다(node-c 가 매 발사 빠졌다).
+ * src/version/packed-revision.json 을 다른 쪽 postpack 이 지워 한쪽이 «⛔ pack» 으로 죽었다(minih 가 매 발사 빠졌다).
  * ⇒ 원격 멤버가 둘 이상이면 pack 은 여기서 한 번만 하고 그 tgz 를 나눠 준다.
  */
 function defaultPoolPack(script: string): PoolPack {

@@ -458,7 +458,7 @@ for (const engine of ['legacy', 'graph'] as const) {
         expect(refused.reason).toBe('approval-required');
         expect(u.hosts.get('hq-b')!.activeHq).toBe(false);
 
-        // 5. OP/CROWN approval card -> Tier-1 Warm Standby Promotion (node-b role)
+        // 5. OP/CROWN approval card -> Tier-1 Warm Standby Promotion (msb1 role)
         const tier1 = await promoteStandbyHq(
           {
             previousHqHost: 'hq-a', targetHost: 'hq-b', targetAddress: 'ssh://hq-b.sim',

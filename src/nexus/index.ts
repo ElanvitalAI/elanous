@@ -211,6 +211,7 @@ import {
 } from '../hitl/audit-log.js';
 import { createPwaConfirmChannel, createPwaQuestionChannel } from './api/hitl-pwa-channel.js';
 import { registerDefaultQuestionChannels, requestQuestion } from '../hitl/question.js';
+import { approvalCardDir } from '../hitl/store.js';
 import {
   getAskUserQuestionResolver,
   setAskUserQuestionResolver,
@@ -1898,7 +1899,9 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       }));
     }
     if (!opts.skipTelegramChannel) {
-      const tgOpts = opts.telegramHitlOpts ?? readNexusTelegramHitlOptsFromEnv();
+      // APPROVAL-ONE-CARD-MANY-SURFACES: the env-configured bot also relays this host's approval cards (tests pass their own opts).
+      const envTgOpts = opts.telegramHitlOpts ? null : readNexusTelegramHitlOptsFromEnv();
+      const tgOpts = opts.telegramHitlOpts ?? (envTgOpts ? { ...envTgOpts, cardDir: approvalCardDir(elanousStateRoot()) } : null);
       if (tgOpts) {
         const handle = createNexusTelegramHitlHandle(tgOpts);
         if (handle) {

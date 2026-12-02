@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { readBoardPointer, readRawConfig, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
 import { debug } from '../debug/log.js';
 import { assignItem, listChecklist, swapOwnerIf } from '../release-loop/checklist.js';
-import { declaredFederationSeats } from '../msg/seat-mail-trust.js';
+import { declaredFederationSeats, isDeclaredDynamicHandSeat } from '../msg/seat-mail-trust.js';
 import { loadFederationLadder } from '../msg/hand-raise-ladder.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { resolveSeatStateRoot, wakeRecipient } from '../loops/msg-wake.js';
@@ -150,6 +150,7 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
       return { hq: ladder.hq, spaces: [], isCoordinator: seat => { const depth = ladder.depthOf(seat); return depth === 1 || depth === 2; } };
     },
     federationSeats: () => declaredFederationSeats({ stateRoot: resolveSeatStateRoot() }),
+    isDynamicHand: seat => isDeclaredDynamicHandSeat(seat),
     findCell: liveFindCell,
     writers: paths => liveWriters(paths),
     assign: (version, cellId, seat, options) => { const done = assignItem(version, cellId, seat, options); return { from: done.from, outcome: done.outcome }; },
@@ -251,6 +252,7 @@ export function liveSeatVetoDeps(): SeatVetoDeps {
     findCell: liveFindCell,
     liveStewardScope,
     federationSeats: () => declaredFederationSeats({ stateRoot: resolveSeatStateRoot() }),
+    isDynamicHand: seat => isDeclaredDynamicHandSeat(seat),
     swapOwner: (version, cellId, input) => swapOwnerIf(version, cellId, input),
     post: mail => {
       const store = openMsgStore();

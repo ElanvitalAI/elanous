@@ -51,7 +51,7 @@ export function runBurstWorld(opts: BurstWorldOptions): BurstWorldFrame[] {
   const hosts: Host[] = [
     { name: 'mshq', kind: 'local', cap: edges.has('hands-60') ? 40 : 8, down: false, on: true },
     { name: 'minim5', kind: 'lan', cap: 4, down: false, on: true },
-    { name: 'node-b', kind: 'lan', cap: edges.has('hands-60') ? 20 : 5, down: false, on: true },
+    { name: 'msb1', kind: 'lan', cap: edges.has('hands-60') ? 20 : 5, down: false, on: true },
     { name: edges.has('long-ids') ? 'gcp3-very-long-cloud-host-name-東京' : 'gcp3', kind: 'cloud', cap: edges.has('hands-60') ? 8 : 2, down: false, on: false },
   ];
   const baseHands = edges.has('zero-hands') ? 0 : 3;
@@ -94,7 +94,7 @@ export function runBurstWorld(opts: BurstWorldOptions): BurstWorldFrame[] {
       if (card === 'pending' && edges.has('card-withdrawn') && t > tAllIn + 20) { card = 'withdrawn'; say('cloud card withdrawn'); }
       else if (card === 'pending' && !edges.has('card-withdrawn') && t > tAllIn + 18) { card = 'approved'; hosts[3]!.on = true; say('cloud card approved'); }
       if (reviewQ > 6 && review < 4) { review += 2; say('review +2'); }
-      if (edges.has('host-down') && t === tAllIn + 12) { hosts[2]!.down = true; hands = Math.min(hands, capTotal - hosts[2]!.cap); say('node-b down → hands rebalanced'); }
+      if (edges.has('host-down') && t === tAllIn + 12) { hosts[2]!.down = true; hands = Math.min(hands, capTotal - hosts[2]!.cap); say('msb1 down → hands rebalanced'); }
     }
     // flow: hands produce PRs into review, review drains at its capacity
     const produced = Math.min(backlog, Math.ceil(hands / 3));

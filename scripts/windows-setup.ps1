@@ -1,0 +1,536 @@
+# Elanous Windows lab setup kit - prepares a Windows PC before a class, using only Microsoft-signed tools
+# (wsl.exe, winget, built-in PowerShell), so Smart App Control never sees an unsigned program of ours.
+# ASCII only: Windows PowerShell 5.1 reads a BOM-less script in the system ANSI code page.
+#
+# Setup (administrator PowerShell, once; Windows restarts once and setup continues by itself after sign-in):
+#   irm https://raw.githubusercontent.com/ElanvitalAI/elanous/main/scripts/windows-setup.ps1 | iex
+#   (from CMD or PowerShell alike: powershell -NoProfile -ExecutionPolicy Bypass -Command "irm <url> | iex")
+# Check only (any PowerShell or CMD, no administrator needed - the class-day step):
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm <url>))) check"
+#
+# What it does, every step idempotent (it measures first, then acts only on what is missing):
+#   1 preflight     Windows build, CPU virtualization, WSL policy, administrator rights (only when WSL is missing)
+#   2 wsl           wsl --install --no-distribution (admin) -> one restart -> a sign-in task resumes this script
+#   3 ubuntu        wsl --install -d Ubuntu --no-launch (registered for the signed-in user, root only)
+#   4 linux-user    a Linux user named after the Windows user, passwordless sudo, systemd, default user
+#   5 base-tools    as root inside Ubuntu: git curl build-essential python3-venv unzip, Node.js latest LTS (NodeSource setup_lts.x)
+#   6 codex-cli     npm install -g @openai/codex inside Ubuntu
+#   7 elanous       install.sh -> elanous setup --yes -> eln nexus install --systemd-user
+#   8 check         three lines (Elanous / Codex / Claude) plus the base, and one line to send to IT when blocked
+# Codex and Claude desktop apps are installed by the person from the official pages (the class guide); this kit
+# only checks them. The `apps` argument (or ELANOUS_KIT_INSTALL_APPS=1) also installs them with winget - measured
+# 12-02 on a bare Windows 11: Git.Git and Anthropic.Claude from the winget source, Codex (9PLM9XGG6VKS) from msstore
+# after `winget settings --enable BypassCertificatePinningForMicrosoftStore` (the fresh msstore source failed pinning).
+#
+# Environment knobs: ELANOUS_KIT_MODE (setup|check) - ELANOUS_KIT_URL (where the resume task re-downloads this script)
+# ELANOUS_WSL_DISTRO (default Ubuntu) - ELANOUS_KIT_NO_RESTART=1 (do not restart; print the instruction instead)
+# ELANOUS_KIT_SKIP_ELANOUS=1 (common base only) - ELANOUS_KIT_INSTALL_APPS=1
+
+function Invoke-ElanousWindowsSetup([string] $Mode) {
+  $ErrorActionPreference = 'Continue'
+  $ProgressPreference = 'SilentlyContinue'
+  $kitUrl = if ($env:ELANOUS_KIT_URL) { $env:ELANOUS_KIT_URL } else { 'https://raw.githubusercontent.com/ElanvitalAI/elanous/main/scripts/windows-setup.ps1' }
+  $installShUrl = 'https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh'
+  $distro = if ($env:ELANOUS_WSL_DISTRO) { $env:ELANOUS_WSL_DISTRO } else { 'Ubuntu' }
+  $mode = if ($Mode -eq 'check' -or $env:ELANOUS_KIT_MODE -eq 'check') { 'check' } else { 'setup' }
+  # `... ))) apps` = setup that also installs Git for Windows and the Codex and Claude desktop apps with winget.
+  if ($Mode -eq 'apps') { $env:ELANOUS_KIT_INSTALL_APPS = '1' }
+  $taskName = 'ElanousSetupResume'
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $isSystem = $identity.IsSystem
+  $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  $stateRoot = if ($isSystem) { $env:ProgramData } elseif ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
+  $stateDir = Join-Path $stateRoot 'Elanous\setup-kit'
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  $logPath = Join-Path $stateDir 'setup.log'
+  # wsl.exe prints UTF-16 by default; UTF-8 keeps the captured text readable.
+  $env:WSL_UTF8 = '1'
+
+  function Log([string] $Text) {
+    $line = '{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Text
+    Add-Content -LiteralPath $logPath -Value $line -ErrorAction SilentlyContinue
+  }
+  function Say([string] $Text) { Write-Host $Text; Log $Text }
+  function Step([string] $Text) { Write-Host ''; Write-Host ('== ' + $Text) -ForegroundColor Cyan; Log ('== ' + $Text) }
+
+  # Run a native program with a timeout; stdout and stderr are captured to files (no PowerShell quoting of output).
+  # -Console keeps this window's stdin: `wsl --install` given an empty stdin only turned the features on and never
+  # installed the WSL package, so every restart found WSL missing again (12-02 bare VM restart loop).
+  function Run([string] $File, [string[]] $Arguments, [int] $TimeoutSec = 600, [switch] $Console) {
+    $out = Join-Path $stateDir 'last.out'
+    $err = Join-Path $stateDir 'last.err'
+    # An empty stdin: the WSL stub on a fresh Windows otherwise waits for "press any key".
+    $in = Join-Path $stateDir 'empty.in'
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $in)) { Set-Content -LiteralPath $in -Value '' -NoNewline }
+    Log ("run: {0} {1}" -f $File, ($Arguments -join ' '))
+    try {
+      $quoted = @($Arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } })
+      $process = if ($Console) {
+        Start-Process -FilePath $File -ArgumentList $quoted -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+      } else {
+        Start-Process -FilePath $File -ArgumentList $quoted -NoNewWindow -PassThru -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError $err
+      }
+      # Windows PowerShell 5.1 reports no ExitCode for a Start-Process object unless its handle was read while it ran.
+      $null = $process.Handle
+    } catch {
+      Log "  cannot start: $($_.Exception.Message)"
+      return [pscustomobject]@{ Code = $null; Out = ''; Err = $_.Exception.Message }
+    }
+    if (-not $process.WaitForExit($TimeoutSec * 1000)) {
+      try { $process.Kill() } catch { }
+      Log "  timeout after $TimeoutSec s"
+      return [pscustomobject]@{ Code = -1; Out = (Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue); Err = "timed out after $TimeoutSec seconds" }
+    }
+    $process.WaitForExit()
+    $o = [string](Get-Content -LiteralPath $out -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $e = [string](Get-Content -LiteralPath $err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $o = $o -replace "`0", ''
+    $e = $e -replace "`0", ''
+    Log ("  exit {0}" -f $process.ExitCode)
+    if ($o.Trim()) { Log ('  out: ' + ($o.Trim() -replace '\s+', ' ')) }
+    if ($e.Trim()) { Log ('  err: ' + ($e.Trim() -replace '\s+', ' ')) }
+    return [pscustomobject]@{ Code = $process.ExitCode; Out = $o; Err = $e }
+  }
+
+  # A bash script travels as base64 so no quote or newline ever goes through Windows argument parsing.
+  function Bash([string] $User, [string] $Script, [int] $TimeoutSec = 1800) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Script -replace "`r", '')))
+    return Run 'wsl.exe' @('-d', $distro, '-u', $User, '--exec', 'bash', '-c', "echo $encoded | base64 -d | bash") $TimeoutSec
+  }
+
+  function Short([object] $Result) {
+    $text = ('{0} {1}' -f $Result.Err, $Result.Out).Trim() -replace '\s+', ' '
+    if ($text.Length -gt 240) { $text = $text.Substring($text.Length - 240) }
+    return $text
+  }
+
+  function VirtualizationBlocked([string] $Text) {
+    return $Text -match 'HCS_E_HYPERV_NOT_INSTALLED|0x80370102|virtualization|Virtual Machine Platform'
+  }
+
+  $it = @{
+    admin = 'Please let me run the Elanous lab setup as a local administrator once (or run it for me in an administrator PowerShell): irm https://raw.githubusercontent.com/ElanvitalAI/elanous/main/scripts/windows-setup.ps1 | iex'
+    virtualization = 'Please turn on CPU virtualization (Intel VT-x / AMD-V or SVM) in this PC''s BIOS/UEFI so WSL 2 can run.'
+    policy = 'Please allow WSL on this PC: the policy HKLM\SOFTWARE\Policies\WSL\AllowWSL is set to 0.'
+    build = 'Please update this PC to Windows 11 (or Windows 10 version 2004, build 19041, or later) so WSL 2 can be installed.'
+    network = 'Please allow this PC to reach github.com, raw.githubusercontent.com, deb.nodesource.com, registry.npmjs.org and archive.ubuntu.com over HTTPS.'
+  }
+
+  # ---- probes -------------------------------------------------------------------------------------------------
+  function Get-WslReady {
+    $version = Run 'wsl.exe' @('--version') 60
+    return ($version.Code -eq 0)
+  }
+  function Get-Distros {
+    $list = Run 'wsl.exe' @('-l', '-v') 60
+    $rows = @()
+    if ($list.Code -ne 0) { return $rows }
+    foreach ($line in ($list.Out -split "`r?`n" | Select-Object -Skip 1)) {
+      $isDefault = $line.TrimStart().StartsWith('*')
+      $fields = @(($line.Trim() -replace '^\*\s*', '') -split '\s{2,}|\s+' | Where-Object { $_ })
+      if ($fields.Count -lt 3) { continue }
+      $name = $fields[0]; $version = $fields[$fields.Count - 1]
+      if ($name -like 'docker-desktop*' -or $version -notmatch '^[12]$') { continue }
+      $rows += [pscustomobject]@{ Name = $name; Default = $isDefault; Version = [int]$version }
+    }
+    return $rows
+  }
+  function Find-Distro {
+    return @(Get-Distros | Where-Object { $_.Name -ieq $distro }) | Select-Object -First 1
+  }
+  # Windows reports a pending restart here after the WSL features are turned on. It is read only right after this
+  # script enabled them, or when WSL fails to start - so an unrelated pending Windows Update never loops restarts.
+  function Get-RebootPending {
+    return (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+  }
+  function Get-LinuxUserName {
+    $name = ([string]$env:USERNAME).ToLowerInvariant() -replace '[^a-z0-9_-]', ''
+    if ($name -notmatch '^[a-z_][a-z0-9_-]{0,31}$' -or $name -eq 'root') { $name = 'student' }
+    return $name
+  }
+
+  function Test-Winget {
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) { return $true }
+    # A fresh Windows 11 registers App Installer (winget) only after the first sign-in finishes; ask for it now.
+    try { Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop } catch { }
+    return [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
+  }
+
+  # ---- Windows desktop apps (checked; installed only with ELANOUS_KIT_INSTALL_APPS=1) ---------------------------
+  function Find-App([string[]] $Patterns) {
+    foreach ($pattern in $Patterns) {
+      $package = Get-AppxPackage -Name $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($package) { return ('{0} {1}' -f $package.Name, $package.Version) }
+    }
+    $uninstallRoots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    foreach ($pattern in $Patterns) {
+      $entry = Get-ItemProperty $uninstallRoots -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like $pattern } | Select-Object -First 1
+      if ($entry) { return ('{0} {1}' -f $entry.DisplayName, $entry.DisplayVersion) }
+    }
+    return $null
+  }
+  function Find-CodexApp { return Find-App @('OpenAI.Codex*', '*OpenAI.ChatGPT*', 'OpenAI.*', 'Codex*', 'ChatGPT*') }
+  function Find-ClaudeApp {
+    $found = Find-App @('Claude*', 'AnthropicPBC.Claude*', '*Anthropic*Claude*')
+    if ($found) { return $found }
+    # The Claude installer returns before it registers itself (12-02: "Successfully installed", then not in the list 2 s later).
+    $exe = Join-Path $env:LOCALAPPDATA 'AnthropicClaude\claude.exe'
+    if (Test-Path -LiteralPath $exe) { return "Claude ($exe)" }
+    return $null
+  }
+  function Find-GitForWindows {
+    foreach ($candidate in @("$env:ProgramFiles\Git\cmd\git.exe", "$env:LOCALAPPDATA\Programs\Git\cmd\git.exe")) {
+      if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    $onPath = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    return $null
+  }
+  function Install-WithWinget([string] $Id, [string[]] $Extra) {
+    if (-not (Test-Winget)) { return 'winget is not available yet' }
+    # A fresh Windows has never opened the winget sources: "Failed when opening source(s)" until they are refreshed (12-02).
+    if (-not $script:ElanousKitWingetReady) {
+      $refresh = Run 'winget.exe' @('source', 'update', '--disable-interactivity') 600
+      if ($refresh.Code -ne 0) { Run 'winget.exe' @('source', 'reset', '--force', '--disable-interactivity') 600 | Out-Null; Run 'winget.exe' @('source', 'update', '--disable-interactivity') 600 | Out-Null }
+      # 12-02 bare VM: the msstore source failed certificate pinning (0x8a15005e) on a fresh Windows 11.
+      if ($isAdmin) { Run 'winget.exe' @('settings', '--enable', 'BypassCertificatePinningForMicrosoftStore') 120 | Out-Null }
+      $script:ElanousKitWingetReady = $true
+    }
+    $result = Run 'winget.exe' (@('install', '--id', $Id, '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') + $Extra) 1800
+    if ($result.Code -eq 0) { return $null }
+    return "winget exit $($result.Code)"
+  }
+
+  # ---- check ----------------------------------------------------------------------------------------------------
+  function Invoke-Check {
+    Step 'Check'
+    $rows = [ordered]@{}
+    $base = @()
+    $itLines = @()
+    $found = Find-Distro
+    $linux = $null
+    if (-not (Get-WslReady)) {
+      $base += 'WSL 2: missing'
+    } elseif (-not $found) {
+      $base += "WSL 2: ready, $distro missing"
+    } else {
+      $probe = Bash 'root' @'
+u=$(awk -F= '/^[[:space:]]*default[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' /etc/wsl.conf 2>/dev/null | tail -n 1)
+[ -n "$u" ] || u=$(getent passwd 1000 | cut -d: -f1)
+echo "user=${u:-root}"
+echo "git=$(git --version 2>/dev/null | awk '{print $3}')"
+echo "node=$(node --version 2>/dev/null)"
+echo "npm=$(npm --version 2>/dev/null)"
+echo "venv=$(python3 -c 'import venv, ensurepip; print("ok")' 2>/dev/null)"
+echo "codex=$(su - "${u:-root}" -c 'codex --version' 2>/dev/null | head -n 1)"
+echo "systemd=$(systemctl is-system-running 2>/dev/null)"
+'@ 180
+      $linux = @{}
+      foreach ($line in ($probe.Out -split "`r?`n")) { if ($line -match '^(\w+)=(.*)$') { $linux[$Matches[1]] = $Matches[2].Trim() } }
+      $base += ('WSL 2: {0} (WSL {1}), Linux user {2}, systemd {3}' -f $found.Name, $found.Version, $linux.user, $linux.systemd)
+      $base += ('git {0} - node {1} - npm {2} - python3-venv {3} - codex CLI {4}' -f (
+        $(if ($linux.git) { $linux.git } else { 'MISSING' }), $(if ($linux.node) { $linux.node } else { 'MISSING' }),
+        $(if ($linux.npm) { $linux.npm } else { 'MISSING' }), $(if ($linux.venv) { 'ok' } else { 'MISSING' }),
+        $(if ($linux.codex) { $linux.codex } else { 'MISSING' })))
+    }
+    $gitWindows = Find-GitForWindows
+    $base += ('Git for Windows: {0}' -f $(if ($gitWindows) { $gitWindows } else { 'not installed (optional: Codex review panel, Claude worktree sessions)' }))
+
+    # Elanous: the Nexus inside WSL answers its health document.
+    if ($env:ELANOUS_KIT_SKIP_ELANOUS -eq '1') {
+      $rows.Elanous = @('SKIP', 'skipped by ELANOUS_KIT_SKIP_ELANOUS=1')
+    } elseif (-not $found -or -not $linux -or $linux.user -eq 'root') {
+      $rows.Elanous = @('FAIL', 'Ubuntu in WSL is not ready yet - run the setup line again')
+    } else {
+      $health = Bash $linux.user @'
+export PATH="$HOME/.local/share/elanous/bin:$PATH"
+cd ~
+command -v eln >/dev/null 2>&1 || { echo "state=not-installed"; exit 0; }
+url=$(eln nexus show --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(((d.get("urls") or {}).get("rest") or {}).get("loopback") or "")' 2>/dev/null)
+if [ -z "$url" ]; then systemctl --user start elanous-nexus.service 2>/dev/null; sleep 5; url=$(eln nexus show --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(((d.get("urls") or {}).get("rest") or {}).get("loopback") or "")' 2>/dev/null); fi
+[ -n "$url" ] || { echo "state=not-running"; exit 0; }
+body=$(curl -fsS --max-time 5 "${url%/}/health" 2>/dev/null || curl -fsS --max-time 5 "${url%/v1/}/v1/health" 2>/dev/null)
+ver=$(printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("nexusVersion","") if d.get("ok") else "")' 2>/dev/null)
+echo "url=$url"
+echo "version=$ver"
+'@ 120
+      $h = @{}
+      foreach ($line in ($health.Out -split "`r?`n")) { if ($line -match '^(\w+)=(.*)$') { $h[$Matches[1]] = $Matches[2].Trim() } }
+      if ($h.version) { $rows.Elanous = @('OK', ('Nexus {0} answers at {1}' -f $h.version, $h.url)) }
+      elseif ($h.state -eq 'not-installed') { $rows.Elanous = @('FAIL', 'Elanous is not installed in WSL - run the setup line again') }
+      else { $rows.Elanous = @('FAIL', ('Elanous is installed but its service does not answer ({0}) - see {1}' -f $(if ($h.state) { $h.state } else { 'no health' }), $logPath)) }
+    }
+
+    $codexApp = Find-CodexApp
+    $rows.Codex = if ($codexApp) { @('OK', "Codex app installed ($codexApp) - sign in with the company account") } else { @('FAIL', 'Codex app not installed - install it from https://developers.openai.com/codex/app/windows (Microsoft Store)') }
+    $claudeApp = Find-ClaudeApp
+    $rows.Claude = if ($claudeApp) { @('OK', "Claude app installed ($claudeApp) - sign in with the company account") } else { @('FAIL', 'Claude app not installed - install it from https://claude.ai/download') }
+
+    if ($script:ElanousKitBlocked) { $itLines += $script:ElanousKitBlocked }
+
+    Write-Host ''
+    Write-Host 'Elanous lab check' -ForegroundColor Cyan
+    foreach ($name in $rows.Keys) {
+      $status = $rows[$name][0]
+      $mark = switch ($status) { 'OK' { '[OK]  ' } 'SKIP' { '[SKIP]' } default { '[X]   ' } }
+      $color = switch ($status) { 'OK' { 'Green' } 'SKIP' { 'Yellow' } default { 'Red' } }
+      Write-Host ('{0} {1,-8} {2}' -f $mark, $name, $rows[$name][1]) -ForegroundColor $color
+      Log ('check {0} {1} {2}' -f $name, $status, $rows[$name][1])
+    }
+    Write-Host 'Base:'
+    foreach ($line in $base) { Write-Host ('  ' + $line); Log ('base ' + $line) }
+    if ($itLines.Count -gt 0) {
+      Write-Host ''
+      Write-Host 'Send this line to your IT team:' -ForegroundColor Yellow
+      foreach ($line in ($itLines | Select-Object -Unique)) { Write-Host ('  ' + $line) -ForegroundColor Yellow }
+    }
+    Write-Host ''
+    Write-Host "Log: $logPath"
+    $summary = [ordered]@{ checkedAt = (Get-Date).ToString('o'); rows = $rows; base = $base; it = $itLines }
+    $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stateDir 'check.json') -Encoding UTF8
+  }
+
+  function Remove-ResumeTask {
+    if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) { return }
+    if ($env:ELANOUS_KIT_FROM_TASK -eq '1') {
+      # Unregistering the task this window runs in would kill the window (measured 12-02): disable it; the next run removes it.
+      Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+      Log 'resume task disabled'
+    } else {
+      Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+      Log 'resume task removed'
+    }
+  }
+
+  function Register-ResumeTask {
+    # The resume carries the same choices as the first run (the `apps` argument was lost across the restart - 12-02 run 3).
+    $apps = if ($env:ELANOUS_KIT_INSTALL_APPS -eq '1') { "`$env:ELANOUS_KIT_INSTALL_APPS='1'; " } else { '' }
+    $command = "`$env:ELANOUS_KIT_FROM_TASK='1'; $apps`$env:ELANOUS_KIT_URL='$kitUrl'; `$env:ELANOUS_WSL_DISTRO='$distro'; irm '$kitUrl' | iex"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -NoExit -EncodedCommand $encoded"
+    if ($isSystem) {
+      # Enterprise deployment as SYSTEM: the remaining steps belong to whoever signs in next (no admin needed after WSL).
+      $trigger = New-ScheduledTaskTrigger -AtLogOn
+      $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+    } else {
+      $user = '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME
+      $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+      $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+    }
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 8)
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    Log 'resume task registered'
+  }
+
+  function Request-Restart {
+    $countPath = Join-Path $stateDir 'restarts.txt'
+    $count = 0
+    try { $count = [int](Get-Content -LiteralPath $countPath -Raw -ErrorAction Stop) } catch { }
+    if ($count -ge 2) {
+      # Two restarts did not finish WSL: stop instead of restarting forever, and say where it stopped.
+      Say 'WSL is still not ready after two restarts - stopping here instead of restarting again.'
+      $script:ElanousKitBlocked += 'Please check that WSL can be installed on this PC (wsl --install, then wsl --version) - it stayed missing after two restarts.'
+      Remove-ResumeTask
+      Remove-Item -LiteralPath $countPath -Force -ErrorAction SilentlyContinue
+      Invoke-Check
+      return
+    }
+    Set-Content -LiteralPath $countPath -Value ($count + 1)
+    try { Register-ResumeTask } catch {
+      Say "Could not register the automatic resume ($($_.Exception.Message)). After the restart, paste the same line again."
+    }
+    if ($env:ELANOUS_KIT_NO_RESTART -eq '1' -or $isSystem) {
+      Say 'WSL is installed. Restart Windows; setup continues by itself after you sign in.'
+    } else {
+      Say 'WSL is installed. Windows restarts in 60 seconds; setup continues by itself after you sign in.'
+      Say '(To restart later instead: shutdown /a - setup still continues after your next sign-in.)'
+      Run 'shutdown.exe' @('/r', '/t', '60', '/c', 'Elanous lab setup: restarting to finish WSL. Setup continues after you sign in.') 30 | Out-Null
+    }
+  }
+
+  # ---- setup ----------------------------------------------------------------------------------------------------
+  $script:ElanousKitBlocked = @()
+  if ($mode -eq 'check') { Invoke-Check; return }
+
+  Say "Elanous lab setup - log: $logPath"
+  Step '1/7 Windows and WSL'
+  $wslReady = Get-WslReady
+  if (-not $wslReady) {
+    $build = [Environment]::OSVersion.Version.Build
+    if ($build -lt 19041) { $script:ElanousKitBlocked += $it.build; Say "Windows build $build is too old for WSL 2."; Invoke-Check; return }
+    $policy = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\WSL' -Name AllowWSL -ErrorAction SilentlyContinue).AllowWSL
+    if ($policy -eq 0) { $script:ElanousKitBlocked += $it.policy; Say 'WSL is turned off by a company policy.'; Invoke-Check; return }
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not ($cs.HypervisorPresent -or $cpu.VirtualizationFirmwareEnabled)) {
+      $script:ElanousKitBlocked += $it.virtualization; Say 'CPU virtualization is off in the BIOS/UEFI.'; Invoke-Check; return
+    }
+    if (-not ($isAdmin -or $isSystem)) {
+      $script:ElanousKitBlocked += $it.admin
+      Say 'WSL is not installed yet, and installing it needs an administrator PowerShell (right-click Start > Terminal (Admin)).'
+      Invoke-Check; return
+    }
+    Say 'Installing WSL (Windows Subsystem for Linux)... this can take a few minutes.'
+    $install = Run 'wsl.exe' @('--install', '--no-distribution') 1800 -Console
+    # 3010 = installed, restart required (measured 12-02 once the exit code was read correctly).
+    if ($install.Code -ne 0 -and $install.Code -ne 3010) {
+      # Older inbox wsl.exe without --no-distribution: turn the two Windows features on directly.
+      Say 'Turning on the WSL Windows features...'
+      Run 'dism.exe' @('/online', '/enable-feature', '/featurename:Microsoft-Windows-Subsystem-Linux', '/all', '/norestart') 1800 | Out-Null
+      Run 'dism.exe' @('/online', '/enable-feature', '/featurename:VirtualMachinePlatform', '/all', '/norestart') 1800 | Out-Null
+    }
+    if ($install.Code -ne 3010 -and -not (Get-RebootPending) -and -not (Get-WslReady)) {
+      # Features are on but the WSL package itself is missing: install it from Microsoft directly.
+      Say 'Installing the WSL package...'
+      Run 'wsl.exe' @('--update') 1800 -Console | Out-Null
+    }
+    if ($install.Code -eq 3010 -or -not (Get-WslReady) -or (Get-RebootPending)) {
+      if (-not $isSystem -and -not (Find-GitForWindows) -and $env:ELANOUS_KIT_INSTALL_APPS -eq '1') {
+        $gitProblem = Install-WithWinget 'Git.Git' @('-s', 'winget', '--scope', 'machine')
+        if ($gitProblem) { Log "git for windows: $gitProblem" }
+      }
+      Request-Restart
+      return
+    }
+  }
+  Say 'WSL is ready.'
+  Remove-Item -LiteralPath (Join-Path $stateDir 'restarts.txt') -Force -ErrorAction SilentlyContinue
+  if ($isSystem) { Say 'Running as SYSTEM: the Ubuntu and Elanous steps run at the next user sign-in.'; try { Register-ResumeTask } catch { }; return }
+
+  Step "2/7 $distro"
+  $found = Find-Distro
+  if (-not $found) {
+    Say "Installing $distro... this downloads about 1 GB."
+    $install = Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch') 3600
+    $found = Find-Distro
+    if (-not $found) {
+      # Store-packaged distributions register on first launch; `install --root` registers without asking for a user.
+      $launcher = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps') -Filter "$($distro.ToLowerInvariant())*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($launcher) { Run $launcher.FullName @('install', '--root') 1800 | Out-Null }
+      $found = Find-Distro
+    }
+    if (-not $found -and (Get-RebootPending) -and ($isAdmin -or $isSystem)) { Say 'Windows still has to restart to finish WSL.'; Request-Restart; return }
+    if (-not $found) {
+      $why = Short $install
+      if (VirtualizationBlocked $why) { $script:ElanousKitBlocked += $it.virtualization }
+      elseif ($why -match 'network|0x80072ee|download|resolve') { $script:ElanousKitBlocked += $it.network }
+      Say "$distro could not be installed: $why"
+      Invoke-Check; return
+    }
+  }
+  if ($found.Version -ne 2) {
+    Say "Converting $distro to WSL 2..."
+    Run 'wsl.exe' @('--set-version', $distro, '2') 1800 | Out-Null
+  }
+  Run 'wsl.exe' @('--set-default', $distro) 60 | Out-Null
+  $boot = Run 'wsl.exe' @('-d', $distro, '-u', 'root', '--exec', '/bin/true') 600
+  if ($boot.Code -ne 0 -and (Get-RebootPending) -and ($isAdmin -or $isSystem)) { Say 'Windows still has to restart to finish WSL.'; Request-Restart; return }
+  if ($boot.Code -ne 0) {
+    $why = Short $boot
+    if (VirtualizationBlocked $why) { $script:ElanousKitBlocked += $it.virtualization }
+    Say "$distro does not start: $why"
+    Invoke-Check; return
+  }
+  Say "$distro is ready."
+
+  Step '3/7 Linux user'
+  # The distribution's own default user wins (Ubuntu's first-run user is kept in the registry, not in wsl.conf).
+  $existing = ((Run 'wsl.exe' @('-d', $distro, '--exec', 'id', '-un') 120).Out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+  if ($existing) { $existing = $existing.Trim() }
+  $linuxUser = if ($existing -and $existing -ne 'root' -and $existing -match '^[a-z_][a-z0-9_-]{0,31}$') { $existing } else { Get-LinuxUserName }
+  $userScript = @'
+set -e
+u=__USER__
+if ! id -u "$u" >/dev/null 2>&1; then
+  # A user this kit creates has no password and passwordless sudo; an existing user keeps its own password.
+  useradd --create-home --shell /bin/bash "$u"
+  passwd -d "$u" >/dev/null 2>&1 || true
+  printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$u" > "/etc/sudoers.d/90-elanous-$u"
+  chmod 0440 "/etc/sudoers.d/90-elanous-$u"
+fi
+usermod -aG sudo "$u" 2>/dev/null || true
+touch /etc/wsl.conf
+awk -v u="$u" '
+  function flush() { if (sec == "boot" && !b) { print "systemd=true"; b = 1 } if (sec == "user" && !d) { print "default=" u; d = 1 } }
+  /^[[:space:]]*\[/ { flush(); sec = tolower($0); gsub(/[][[:space:]]/, "", sec); print; next }
+  sec == "boot" && /^[[:space:]]*systemd[[:space:]]*=/ { next }
+  sec == "user" && /^[[:space:]]*default[[:space:]]*=/ { next }
+  { print }
+  END { flush(); if (!b) { print "[boot]"; print "systemd=true" } if (!d) { print "[user]"; print "default=" u } }
+' /etc/wsl.conf > /etc/wsl.conf.elanous && mv /etc/wsl.conf.elanous /etc/wsl.conf
+loginctl enable-linger "$u" 2>/dev/null || mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$u"
+echo "user-ready $u"
+'@
+  $made = Bash 'root' ($userScript -replace '__USER__', $linuxUser) 300
+  if ($made.Code -ne 0) { Say "The Linux user could not be created: $(Short $made)"; Invoke-Check; return }
+  Run 'wsl.exe' @('--terminate', $distro) 120 | Out-Null
+  $who = (Run 'wsl.exe' @('-d', $distro, '--exec', 'id', '-un') 300).Out.Trim()
+  if ($who -ne $linuxUser) { Say "Default Linux user is '$who', expected '$linuxUser'." } else { Say "Linux user '$linuxUser' is ready." }
+
+  Step '4/7 Base tools in Ubuntu (git, curl, build tools, Python venv, Node.js LTS)'
+  $baseScript = @'
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=600 update -q
+apt-get -o DPkg::Lock::Timeout=600 install -y -q git curl ca-certificates build-essential python3 python3-venv unzip xz-utils ripgrep
+major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+if [ "$major" -lt 20 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -
+  apt-get -o DPkg::Lock::Timeout=600 install -y -q nodejs
+fi
+echo "git $(git --version | awk '{print $3}') - node $(node --version) - npm $(npm --version)"
+'@
+  $baseResult = Bash 'root' $baseScript 3600
+  if ($baseResult.Code -ne 0) {
+    $why = Short $baseResult
+    if ($why -match 'Could not resolve|Temporary failure|Failed to fetch|curl: \(6\)|curl: \(7\)') { $script:ElanousKitBlocked += $it.network }
+    Say "Base tools failed: $why"
+    Invoke-Check; return
+  }
+  Say ($baseResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1)
+
+  Step '5/7 Codex CLI in Ubuntu'
+  $codexResult = Bash 'root' 'command -v codex >/dev/null 2>&1 || npm install -g @openai/codex; codex --version' 1800
+  if ($codexResult.Code -eq 0) { Say ('Codex CLI ' + ($codexResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1)) } else { Say "Codex CLI install failed: $(Short $codexResult)" }
+
+  Step '6/7 Elanous in Ubuntu'
+  if ($env:ELANOUS_KIT_SKIP_ELANOUS -eq '1') {
+    Say 'Skipped (ELANOUS_KIT_SKIP_ELANOUS=1).'
+  } else {
+    $elanousScript = @'
+set -e
+cd ~
+export PATH="$HOME/.local/share/elanous/bin:$PATH"
+if ! command -v elanous >/dev/null 2>&1; then
+  curl -fsSL __INSTALL_SH__ | bash -s -- --yes --no-setup
+fi
+elanous setup --yes </dev/null || echo "setup-incomplete"
+# This user has passwordless sudo (step 3), so doctor may run its own sudo install lines too.
+elanous doctor --fix --yes --sudo </dev/null >/dev/null 2>&1 || echo "doctor-left-items"
+eln nexus install --systemd-user </dev/null
+echo "elanous-ready $(elanous --version 2>/dev/null | head -n 1)"
+'@
+    $elanousResult = Bash $linuxUser ($elanousScript -replace '__INSTALL_SH__', $installShUrl) 3600
+    if ($elanousResult.Code -eq 0) { Say ($elanousResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1) } else { Say "Elanous step failed (the common base above is still complete): $(Short $elanousResult)" }
+  }
+
+  Step '7/7 Desktop apps'
+  if ($env:ELANOUS_KIT_INSTALL_APPS -eq '1') {
+    if (-not (Find-GitForWindows)) { $p = Install-WithWinget 'Git.Git' @('-s', 'winget'); if ($p) { Say "Git for Windows: $p" } }
+    if (-not (Find-CodexApp)) { $p = Install-WithWinget '9PLM9XGG6VKS' @('-s', 'msstore'); if ($p) { Say "Codex app: $p - install it from https://developers.openai.com/codex/app/windows" } }
+    if (-not (Find-ClaudeApp)) {
+      $p = Install-WithWinget 'Anthropic.Claude' @('-s', 'winget')
+      if ($p) { Say "Claude app: $p - install it from https://claude.ai/download" }
+      else { for ($i = 0; $i -lt 30 -and -not (Find-ClaudeApp); $i++) { Start-Sleep -Seconds 2 } }
+    }
+  } else {
+    Say 'Codex and Claude desktop apps: install them from the official pages in your class guide (checked below).'
+  }
+
+  Remove-ResumeTask
+  Invoke-Check
+}
+
+# `& ([scriptblock]::Create((irm <url>))) check` passes 'check' here; a plain `irm <url> | iex` passes nothing.
+Invoke-ElanousWindowsSetup $(if ($args -contains 'check') { 'check' } elseif ($args -contains 'apps') { 'apps' } else { '' })

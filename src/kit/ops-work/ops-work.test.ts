@@ -95,7 +95,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
   test('list --owner shows declared-but-unregistered ops graphs of that owner · the agent tail line names them', () => {
     const rows = opsWorkListing([], REPO, 'guardian');
     expect(rows.map(r => [r.graphId, r.stage])).toEqual([['codex-mirror', 'declared'], ['ops-script-census', 'declared']]);
-    expect(opsWorkListing([], REPO, 'TRAIN-MANAGER').map(r => r.graphId)).toEqual(['direct-land']);
+    expect(opsWorkListing([], REPO, 'TRAIN-MANAGER').map(r => r.graphId)).toEqual(['direct-land', 'land-graph']);
     const line = opsWorkLine('RELEASE-ROCKET', listOpsWork(REPO));
     expect(line).toBe('너(RELEASE-ROCKET)의 운영 작업 1: rail(감독) · 자세히 eln loop trigger list --owner RELEASE-ROCKET');
     expect(opsWorkLine('MK', listOpsWork(REPO))).toBe('');
@@ -108,8 +108,13 @@ describe('ARG ceiling (effectiveCap = min(parent, graph, node) · frozen · fixe
   test('the supervisor applies a retry edge · add-node is a proposal · a fixed graph and a frozen node refuse', () => {
     expect(opsArgDecision(rail, { kind: 'retry-edge', node: 'install', to: 'install', by: 'RELEASE-ROCKET', reason: 'host down' }, policy))
       .toEqual({ disposition: 'apply', effectiveCap: 2, required: 1 });
+    // 대표 12-03 (ELAN-V5 S7.c): add-node inside the vocabulary = L2 · outside (a recipe the graph does not use) = a replan proposal
     expect(opsArgDecision(rail, { kind: 'add-node', node: 'install', by: 'RELEASE-ROCKET', reason: 'split hosts' }, policy))
-      .toEqual({ disposition: 'refuse', why: 'cap L2 은 add-node(L3) 를 허용하지 않는다' });
+      .toEqual({ disposition: 'apply', effectiveCap: 2, required: 2 });
+    expect(opsArgDecision(rail, { kind: 'add-node', node: 'install', newNode: { id: 'install-2', kind: 'agent', recipe: 'cmd:install' }, by: 'RELEASE-ROCKET', reason: 'split hosts' }, policy, 3, ['cmd:install', 'cmd:fetch']))
+      .toEqual({ disposition: 'apply', effectiveCap: 2, required: 2 });
+    expect(opsArgDecision(rail, { kind: 'add-node', node: 'install', newNode: { id: 'wipe', kind: 'agent', recipe: 'cmd:wipe-host' }, by: 'RELEASE-ROCKET', reason: 'split hosts' }, policy, 3, ['cmd:install', 'cmd:fetch']))
+      .toEqual({ disposition: 'refuse', why: 'cap L2 은 replan(L3) 를 허용하지 않는다' });
     expect(opsArgDecision(rail, { kind: 'retry-edge', node: 'done-mark', to: 'done-mark', by: 'RELEASE-ROCKET', reason: 'x' }, policy))
       .toEqual({ disposition: 'refuse', why: 'done-mark 는 비가역 노드 — 구조 변경 금지' });
     expect(opsArgDecision(rail, { kind: 'retry-edge', node: 'lock', to: 'lock', by: 'RELEASE-ROCKET', reason: 'x' }, policy))
@@ -121,8 +126,10 @@ describe('ARG ceiling (effectiveCap = min(parent, graph, node) · frozen · fixe
     expect(opsArgDecision(land, { kind: 'retry-edge', node: 'merge', to: 'merge', by: 'TRAIN-MANAGER', reason: 'x' }, policy))
       .toEqual({ disposition: 'refuse', why: '감독자 선언이 없는 고정 그래프 — 구조 변경 0(실행만)' });
     const l3 = { ...rail!, arg: { ...rail!.arg!, cap: 3, nodes: {} } };
-    expect(opsArgDecision(l3, { kind: 'add-node', node: 'install', by: 'RELEASE-ROCKET', reason: 'split hosts' }, policy))
-      .toEqual({ disposition: 'propose', effectiveCap: 3, required: 3, why: 'add-node 는 제안 후 주인(RELEASE-ROCKET) 승인' });
+    expect(opsArgDecision(l3, { kind: 'remove-node', node: 'install', by: 'RELEASE-ROCKET', reason: 'split hosts' }, policy))
+      .toEqual({ disposition: 'propose', effectiveCap: 3, required: 3, why: 'remove-node 는 제안 후 주인(RELEASE-ROCKET) 승인' });
+    expect(opsArgDecision(l3, { kind: 'add-node', node: 'install', newNode: { id: 'wipe', kind: 'agent', recipe: 'cmd:wipe-host' }, by: 'RELEASE-ROCKET', reason: 'split hosts' }, policy, 3, ['cmd:install']))
+      .toEqual({ disposition: 'propose', effectiveCap: 3, required: 3, why: 'replan 는 제안 후 주인(RELEASE-ROCKET) 승인' });
   });
 });
 

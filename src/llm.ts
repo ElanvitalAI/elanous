@@ -4,6 +4,7 @@
 
 import { modelOrchestrationCore } from './model-tier/model-orchestration.js';
 import type { LLMToolSpec } from './llm/tool-spec.js';
+import { resolveToolCallRepair } from './core-turn/tool-call-repair.js';
 import { textOnly } from './llm/stream-text.js';
 import { createSideEffectBudget, createStationarityTracker, retractedTargetOf, sideEffectFallbackSummary, sideEffectSummaryPrompt, takeDriveContinuation, toolFreshnessToken, stationarityFallbackSummary, stationarityNudgeNote, stationaritySummaryPrompt } from './llm/seat-action-stationarity.js';
 import { resolveModelProfile, type ModelProfile } from './llm-model-profiles.js';
@@ -388,6 +389,47 @@ class RequestSizeLimitError extends Error {
     super(`Codex request remains over the ${maxChars}-character limit after compaction (${requestChars}; ${reason})`);
     this.name = 'RequestSizeLimitError';
   }
+}
+
+/** Structured request-size attribution for compact/blocked observations. Keep
+ * counts on the same UTF-16 JSON-char basis as the wire guard. */
+function requestSizeContributions(messages: readonly LLMMessage[], keepTail = 2): Record<string, number> {
+  let currentUserIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== 'user' || (message as LLMMessage & { speaker?: string }).speaker === 'system') continue;
+    const hasText = typeof message.content === 'string' ? message.content.length > 0
+      : message.content.some(block => block.type === 'text' && block.text.length > 0);
+    const isToolResultOnly = typeof message.content !== 'string' && message.content.length > 0
+      && message.content.every(block => block.type === 'tool_result');
+    if (hasText && !isToolResultOnly) { currentUserIndex = i; break; }
+  }
+  let systemChars = 0, currentUserChars = 0, toolUseChars = 0, toolResultChars = 0;
+  let archivedStubCount = 0;
+  const useAt = new Map<string, number>(); const resultAt = new Map<string, number>();
+  messages.forEach((message, index) => {
+    if (message.role === 'system') systemChars += JSON.stringify(message.content).length;
+    if (index === currentUserIndex) currentUserChars += JSON.stringify(message.content).length;
+    if (!Array.isArray(message.content)) return;
+    for (const block of message.content) {
+      if (block.type === 'tool_use') { toolUseChars += JSON.stringify(block).length; useAt.set(block.id, index); }
+      if (block.type === 'tool_result') {
+        toolResultChars += JSON.stringify(block).length; resultAt.set(block.tool_use_id, index);
+        const content = typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
+        if (/saved to:|held back|Full output \(/i.test(content)) archivedStubCount++;
+      }
+    }
+  });
+  const middleEnd = Math.max(currentUserIndex + 1, messages.length - keepTail);
+  let middlePairCount = 0;
+  for (const [id, useIndex] of useAt) {
+    const resultIndex = resultAt.get(id);
+    if (resultIndex !== undefined && currentUserIndex < useIndex && useIndex < middleEnd && currentUserIndex < resultIndex && resultIndex < middleEnd) middlePairCount++;
+  }
+  return {
+    systemChars, currentUserChars, toolUseChars, toolResultChars, archivedStubCount,
+    middlePairCount, keepTailChars: JSON.stringify(messages.slice(-keepTail)).length, historyLen: messages.length,
+  };
 }
 
 export interface LLMOpts {
@@ -11412,29 +11454,38 @@ export async function streamLLMWithTools(
         // summon→re-summon→give-up loop this arc fixes.
         const knownToolNames = activeTools.map(t => t.name);
         if (knownToolNames.length > 0 && !knownToolNames.includes(call.name)) {
-          const lower = call.name.toLowerCase();
-          const repaired = knownToolNames.find(n => n.toLowerCase() === lower);
-          if (repaired) {
-            // ⛔⭐⭐⭐ 여기도 셀프힐 «사건»이다 — 모델이 «틀린 도구 이름»을 냈고 우리가 «고쳤다».
-            //   ⇒ 게이트 밖. 이 값이 없으면 「어느 모델이 어떤 이름을 자주 틀리나」를 영영 못 센다.
-            //   ⭐ 비용 없음 — 이 블록은 `repaired` 가 «실제로 잡혔을 때»만 돈다.
+          const repair = resolveToolCallRepair(call.name, knownToolNames);
+          if (repair.kind === 'repaired') {
             debug.log('llm.router', 'tool-loop.tool-name.repaired', {
               turn,
-              original: call.name,
-              repaired,
+              original: repair.originalName,
+              repaired: repair.repairedName,
+              strategy: repair.strategy,
+              distance: repair.distance,
             });
-            call = { ...call, name: repaired };
-          } else {
-            // BACKLOG #2 — closest-match top-3 hint so the model can
-            // self-recover within the same turn budget instead of
-            // re-scanning the catalog. Empty when nothing is within
-            // editDistance ≤ 4 (helper's default), in which case we
-            // fall back to the catalog sample alone.
-            const suggestions = closestMatches(call.name, knownToolNames, 3);
+            debug.log('tool', 'tool.name.repaired', {
+              turn,
+              originalName: repair.originalName,
+              repairedName: repair.repairedName,
+              strategy: repair.strategy,
+              distance: repair.distance,
+            });
+            call = { ...call, name: repair.repairedName };
+          } else if (repair.kind !== 'exact') {
+            const suggestions = repair.candidates.length > 0
+              ? [...repair.candidates]
+              : closestMatches(call.name, knownToolNames, 3);
+            debug.log('tool', 'tool.name.repair-refused', {
+              turn,
+              originalName: call.name,
+              kind: repair.kind,
+              candidates: suggestions,
+            }, { level: 'warn' });
             if (debug.enabled) {
               debug.log('llm.router', 'tool-loop.tool-name.invalid', {
                 turn,
                 attempted: call.name,
+                kind: repair.kind,
                 suggestions,
                 available: knownToolNames.slice(0, 30),
                 availableCount: knownToolNames.length,
@@ -11444,8 +11495,12 @@ export async function streamLLMWithTools(
             const didYouMean = suggestions.length > 0
               ? `Did you mean: ${suggestions.join(', ')}? `
               : '';
+            const sensitiveHint = repair.kind === 'blocked-sensitive'
+              ? 'Auto-repair is disabled for destructive or credential tools. '
+              : '';
             const stub =
               `INVALID TOOL — "${call.name}" is not a registered tool name. ` +
+              sensitiveHint +
               didYouMean +
               `Re-issue your call with one of the available tool names exactly ` +
               `(case-sensitive). Example available tools: ${sample}` +
@@ -13543,6 +13598,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
             maxChars: requestGuard.maxChars,
             compacted: requestCompacted,
             reason: requestCompactReason,
+            ...requestSizeContributions(messages),
           });
           // REQUEST-SIZE-FLOOR (11-27): still over the cap after compaction → stub the largest old tool outputs / texts
           // (never the last two items) instead of throwing the turn away.
@@ -13561,6 +13617,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
             debug.log('llm.request', 'request-size-limit-blocked', {
               provider: 'openai-codex', requestChars, maxChars: requestGuard.maxChars,
               compacted: requestCompacted, reason: requestCompactReason,
+              ...requestSizeContributions(messages),
             }, { level: 'error' });
             throw new RequestSizeLimitError(requestChars, requestGuard.maxChars, requestCompactReason);
           }

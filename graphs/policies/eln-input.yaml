@@ -1,0 +1,20 @@
+# ELN-INPUT-API (대표 12-02 17:0x «eln input 에 API 나 기타 입력 방법이 있어야 첨부나 기타 행위를 쉘 작업대에서 전달할 수 있지 않나요?
+# 멀티 파일 참조나 paste 등등»). The eln TUI input socket's rules (src/tui/input-api/policy.ts). A malformed pack throws, naming
+# the field — the TUI then opens no input socket (it never runs on silent defaults). Design: 내부 문서 `ELN-INPUT-API` §2.
+version: 1
+eln_input:
+  # A paste longer than this (UTF-8 bytes) is written to a file and attached as a chip instead of typed into the line.
+  paste_inline_max_bytes: 4096
+  # The person typed within this long (or an approval / ask panel is open) → machine input waits in a queue and is applied
+  # in arrival order once quiet (person first · 대표 P0 사람 > 기계).
+  typing_quiet_ms: 2000
+  # At most this many machine requests wait; the next one answers queue-full.
+  queue_max: 20
+  # One request line (JSON) is at most this many bytes — it bounds every string in it, a paste body included.
+  request_max_bytes: 8388608
+  # Paste files go to <elanous state root>/<paste_dir>/<pane>/paste-<yyyymmdd-hhmmss>.txt (relative to the state root).
+  paste_dir: eln-input
+  # The els side (src/els/eln-input.ts): one request names at most this many paths, and a paste/draft text above this many
+  # bytes is refused there (write a file and attach it) — the TUI's own request cap above stays the last guard.
+  attach_max_paths: 50
+  text_max_bytes: 1048576

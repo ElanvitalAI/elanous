@@ -69,8 +69,8 @@ describe('PTY 벽 의도 띠 — oauth 줄 없이 판단 줄만 올 때(🅞 09-
 describe('host names (🅞 00:18 · TZ4 take showed a MSB1 node)', () => {
   test('Pod pool machines and tailnet hosts become stable aliases', () => {
     const masked = maskRowsForPublic([
-      row('harness.substrate', 'dispatch', { pool: 'pool-node-b@node-b:8', note: 'ran on MSB1' }),
-      row('pod.pool', 'slot', { pool: 'pool-msb2@msb2:8', url: 'https://mbp.tailnet-example.ts.net:31415/app/' }),
+      row('harness.substrate', 'dispatch', { pool: 'pool-msb1@msb1:8', note: 'ran on MSB1' }),
+      row('pod.pool', 'slot', { pool: 'pool-msb2@msb2:8', url: 'https://mbp.tail42c899.ts.net:31415/app/' }),
     ]);
     const text = JSON.stringify(masked);
     expect(text).not.toMatch(/msb\d/i);

@@ -383,7 +383,7 @@ if [ "$MODIFY_PATH" -eq 1 ]; then
   # bash 는 로그인 셸이 ~/.profile 을 읽고, ~/.bashrc 는 «비대화형이면 맨 앞에서 return» 한다(Debian 기본).
   # 🩸 2026-09-25 빈 debian:12 컨테이너: `bash -lc elanous`(= ssh 원격 명령·스크립트) → command not found. 그래서 ~/.profile 에도 쓴다.
   # zsh 도 같다: ~/.zshrc 는 «대화형» 만 읽고 `ssh host cmd`(비대화형)는 ~/.zshenv 만 읽는다.
-  # 🩸 2026-09-28 node-b: ssh 원격 명령이 설치본을 못 찾아 🅣 의 원격 실행 태스크가 not-done 이 됐다. 그래서 ~/.zshenv 에도 쓴다.
+  # 🩸 2026-09-28 msb1: ssh 원격 명령이 설치본을 못 찾아 🅣 의 원격 실행 태스크가 not-done 이 됐다. 그래서 ~/.zshenv 에도 쓴다.
   LOGIN_STARTUP=""
   if [ -z "${ELANOUS_SHELL_STARTUP:-}" ] && [ "$STARTUP" = "$HOME/.zshrc" ]; then
     LOGIN_STARTUP="$HOME/.zshenv"
@@ -831,7 +831,7 @@ if [ "$START_SETUP" -eq 1 ]; then
     *) echo "  $(t "(new shells will find elanous on PATH; this window uses $PREFIX/bin/elanous)" "(새 셸에서는 PATH 로 elanous 를 찾습니다 · 이 창은 $PREFIX/bin/elanous 를 씁니다)")" ;;
   esac
   if [ "$INTERACTIVE" -eq 1 ]; then
-    # INST3 (10-01 · node-c tmux): pass the actual tty device, not a fresh /dev/tty open.
+    # INST3 (10-01 · minih tmux): pass the actual tty device, not a fresh /dev/tty open.
     SETUP_TTY=/dev/tty
     REAL_TTY="$(ps -o tty= -p $$ 2>/dev/null | tr -d ' ')"
     case "$REAL_TTY" in

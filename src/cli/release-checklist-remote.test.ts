@@ -24,7 +24,7 @@ test('nineteen remote tabs read the same authenticated HQ snapshot without local
     return Response.json(snapshot);
   };
   const results = await Promise.all(Array.from({ length: 19 }, () => readRemoteChecklist('0.3.10', {
-    url: 'https://mbp.tailnet-example.ts.net:31415', tokenFile, fetch: fakeFetch,
+    url: 'https://mbp.tail42c899.ts.net:31415', tokenFile, fetch: fakeFetch,
   })));
   expect(results.every(result => result?.items.length === snapshot.items.length)).toBe(true);
   expect(calls).toHaveLength(19);
@@ -68,7 +68,7 @@ test('release checklist status renders the remote board when the local host has 
   chmodSync(tokenFile, 0o600);
   const oldUrl = process.env.ELANOUS_NEXUS_URL;
   const oldFile = process.env.ELANOUS_NEXUS_TOKEN_FILE;
-  process.env.ELANOUS_NEXUS_URL = 'https://mbp.tailnet-example.ts.net:31415';
+  process.env.ELANOUS_NEXUS_URL = 'https://mbp.tail42c899.ts.net:31415';
   process.env.ELANOUS_NEXUS_TOKEN_FILE = tokenFile;
   const device = createFakeFetchDevice([{ url: '/v1/release/checklist', response: Response.json(snapshot) }]);
   const lines: string[] = [];

@@ -150,6 +150,10 @@ import {
   tryHandleAdminDevProxy,
   type DevProxyRuntimeRef,
 } from "./admin-dev-proxy.js";
+import {
+  guardAdminNexusHostRequest,
+  isAdminNexusHostRequest,
+} from "./admin-host-guard.js";
 import { handleDevProxyHttpRequest, pathMatchesDevProxy } from "./dev-proxy.js";
 import { OPENAI_RELAY_PATH, tryHandleOpenAiRelay } from "./openai-relay.js";
 import { handleHealth, type HealthSetupContext } from "./health.js";
@@ -313,6 +317,7 @@ import { handleLlmModels } from "./llm-models.js";
 import { handleLlmHostsConfig } from "./llm-hosts-config.js";
 import { handleLlmRotationGet, handleLlmRotationNext } from "./llm-rotation.js";
 import { handleLlmPolicyGet, handleLlmPolicyPut } from "./llm-policy-panel.js";
+import type { PluginReadinessRouteOptions } from "./plugin-readiness-route.js";
 import { handleSetupClaim } from "./setup-claim.js";
 import {
   handleCredentialRegistrationClaim,
@@ -405,7 +410,10 @@ import {
   DESIGN_SYSTEM_PATH,
   IPA_PATH_PREFIX,
   MANIFEST_PATH,
+  SPACE_GOALS_PATH,
 } from "./rest-route-paths.js";
+import { handleSpaceGoals } from "./space-goals.js";
+import type { GoalTabStore } from "../../market/goal-tab-store.js";
 import { handleMergeApprovals } from "./merge-approvals.js";
 import {
   GRAPH_APPROVALS_PATH,
@@ -516,6 +524,7 @@ import { handleIntakePipelineCommitPost } from "./intake-pipeline-commit.js";
 import { handleIntakeRoutePost } from "./intake-route.js";
 import { corsPreflight, jsonResponse } from "./json-response.js";
 import { projectRemoteElsHosts } from "../worker-registry/els-projection.js";
+import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH, elsAgentsRoute } from "./els-agents-route.js";
 import type { WorkerRegistrySnapshot } from "../worker-registry/types.js";
 import { isPublicRoute } from "./public-routes.js";
 import { handleSchedulesActionPost } from "./schedules-action.js";
@@ -1923,6 +1932,7 @@ export interface NexusHttpServerOpts {
   graphRuns?: Pick<GraphRunsRouteDeps, "host">;
   skillExec?: SkillExecJobs;
   execRequests?: ExecRequestRunner;
+  spaceGoals?: GoalTabStore;
   seatRequests?: SeatRequestsDeps;
   consultRequests?: ConsultRequestsDeps;
   state: NexusState;
@@ -2178,6 +2188,8 @@ export interface NexusHttpServerOpts {
       hostedUi: { enabled: boolean; requiresBearer: boolean };
     } | null;
   };
+  /** PLUGIN-READINESS-STATUS: optional root/signals override for GET /v1/plugins/readiness[/:name]. */
+  pluginReadiness?: PluginReadinessRouteOptions;
 }
 
 export interface NexusHttpServer {
@@ -2961,6 +2973,13 @@ export async function routeRequest(
   // wireRelayHostChannelMember 로 decideAuth 의 emt_ 신뢰채널 갈래에 회원 토큰
   // 검증기를 주입한다(라우팅 첫 checkAuth 전).
   wireRelayHostChannelMember(opts);
+  // ADMIN-ELANOUS-AI-HQ-NEXUS (0.4.12 P0) — pin admin.elanous.ai as default-deny
+  // operator-only HQ Nexus before appHost or any unauthenticated /app or /v1 route.
+  const adminNexusHost = isAdminNexusHostRequest(req);
+  if (adminNexusHost) {
+    const adminDecision = guardAdminNexusHostRequest(req, opts.metaApi);
+    if (adminDecision) return adminDecision;
+  }
   // NEXUS-APP-HOST-S1 — app host is a separate hostname/origin from the PWA.
   // Handle it before owner API routing; an app-host request must never reach /v1.
   // 출처: #39009 — 릴레이에서 넘어온 bare `<handle>.elanous.app` 원점은 앱 호스트가
@@ -2969,7 +2988,9 @@ export async function routeRequest(
   // 절대 도달하지 못한다 — bare 원점은 앱 호스트 처리를 건너뛴다.
   const bareOriginHandle = bareWebChatOriginHandle(new URL(req.url).hostname);
   const appResponse =
-    bareOriginHandle !== undefined ? undefined : opts.appHost?.handle(req);
+    bareOriginHandle !== undefined || adminNexusHost
+      ? undefined
+      : opts.appHost?.handle(req);
   const resolvedAppResponse =
     appResponse instanceof Promise ? await appResponse : appResponse;
   if (resolvedAppResponse) return resolvedAppResponse;
@@ -3813,6 +3834,47 @@ retry.addEventListener('click',async()=>{
       debug.log("nexus.auth", "ingest-token", { name, pathname });
     }
   }
+  // DESKTOP-AGENTS-ROUTE — the desktop Agents list (slice 1 model over the federated els ls) and its stop door.
+  // GET passed the /v1 default gate above; stop also needs the operator (the els door allows a seatless caller).
+  if (pathname === ELS_AGENTS_PATH) {
+    if (method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
+    const answer = await elsAgentsRoute().list();
+    return jsonResponse(answer.body, answer.status);
+  }
+  if (pathname === ELS_AGENTS_STOP_PATH) {
+    if (method !== "POST") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    const signal = operatorSignal(req, opts.metaApi);
+    const credential = bearerCredential(req, opts.metaApi);
+    if (!signal.operator || (signal.operatorSource !== "op-proxy" && credential !== "bearer-match" && credential !== "temp-token"))
+      return jsonResponse({ error: "forbidden" }, 403);
+    if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return jsonResponse({ error: "json-required" }, 415);
+    let stopBody: unknown;
+    try {
+      stopBody = JSON.parse(await req.text()); // body size: the server-wide maxRequestBodySize (FIELD_SERVER_MAX_BODY_BYTES)
+    } catch { return jsonResponse({ error: "invalid-json" }, 400); }
+    const answer = await elsAgentsRoute().stop(stopBody);
+    return jsonResponse(answer.body, answer.status);
+  }
+  // DESKTOP-AGENTS-ANSWER — one answer to a pane's approval card (APPROVAL-ONE-CARD-MANY-SURFACES). The same operator gate as
+  // stop: the card store records the operator source as the human attestation (`desktop:<source>`).
+  if (pathname === ELS_AGENTS_ANSWER_PATH) {
+    if (method !== "POST") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    const signal = operatorSignal(req, opts.metaApi);
+    const credential = bearerCredential(req, opts.metaApi);
+    if (!signal.operator || (signal.operatorSource !== "op-proxy" && credential !== "bearer-match" && credential !== "temp-token"))
+      return jsonResponse({ error: "forbidden" }, 403);
+    if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return jsonResponse({ error: "json-required" }, 415);
+    let answerBody: unknown;
+    try {
+      answerBody = JSON.parse(await req.text()); // body size: the server-wide maxRequestBodySize (FIELD_SERVER_MAX_BODY_BYTES)
+    } catch { return jsonResponse({ error: "invalid-json" }, 400); }
+    const answer = await elsAgentsRoute().answer(answerBody, signal.operatorSource === "op-proxy" ? "op-proxy" : credential ?? "operator");
+    return jsonResponse(answer.body, answer.status);
+  }
   if (orgMarketRoute && opts.orgMarketApi) {
     const response = await opts.orgMarketApi.handle(req);
     if (response) return response;
@@ -4147,6 +4209,15 @@ retry.addEventListener('click',async()=>{
         return jsonResponse({ error: "unauthorized" }, 401);
     }
     return handleExecRequests(req, opts.execRequests ?? execRequestRunner());
+  }
+
+  if (
+    pathname === SPACE_GOALS_PATH ||
+    pathname.startsWith(`${SPACE_GOALS_PATH}/`)
+  ) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return handleSpaceGoals(req, opts.spaceGoals);
   }
 
   if (
@@ -4673,6 +4744,21 @@ retry.addEventListener('click',async()=>{
     );
   }
 
+  // HQ-QUERY-GATE (대표 12-02 «조회 관문을 둬서 캐시가 쓰이도록») — remote hands' read queries (work next · msg list) answered
+  // from one shared read model instead of `ssh <hq> eln …` per call. Outside `/v1/`: the ops-board peer rule (a tailnet or
+  // loopback peer AND Host) is the allow-list; anything the gate does not answer → the wrapper's ssh path.
+  if (pathname === "/hq/q" || pathname === "/hq/q/stats") {
+    const peerAddress = (
+      server as BunServerLike & {
+        requestIP?: (request: Request) => { address: string } | null;
+      }
+    ).requestIP?.(req)?.address;
+    const { tailnetOrLoopback } = await import("../../kit/hq-query-gate/index.js");
+    if (!tailnetOrLoopback(peerAddress, req.headers.get("host") ?? new URL(req.url).host))
+      return jsonResponse({ error: "forbidden" }, 403);
+    const { handleHqQuery } = await import("../../kit/hq-query-gate/serve.js");
+    return handleHqQuery(req);
+  }
   if (pathname === OPS_BOARD_PATH && (method === "GET" || method === "POST")) {
     const peerAddress = (
       server as BunServerLike & {
@@ -4834,6 +4920,24 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi || !checkAuth(req, opts.metaApi))
       return jsonResponse({ error: "unauthorized" }, 401);
     return dispatchPersonaRoute(req, pathname) as Promise<Response>;
+  }
+
+  // PLUGIN-READINESS-STATUS: secret-free installed plugin readiness checklist (GET /v1/plugins/readiness[/:name]).
+  if (
+    method === "GET" &&
+    (pathname === "/v1/plugins/readiness" ||
+      pathname.startsWith("/v1/plugins/readiness/"))
+  ) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    const { handlePluginReadinessRequest } = await import(
+      "./plugin-readiness-route.js"
+    );
+    const readinessRes = await handlePluginReadinessRequest(
+      req,
+      opts.pluginReadiness,
+    );
+    if (readinessRes) return readinessRes;
   }
 
   // Mutation routes (PR ι) — POST/PATCH/DELETE on /v1/nexus/tabs[/:id[/action]].
@@ -5968,6 +6072,23 @@ retry.addEventListener('click',async()=>{
         return jsonResponse({ error: "meta-api-not-wired" }, 503);
       const { handleShareCaptures } = await import("./share-captures.js");
       return handleShareCaptures(req, opts.metaApi);
+    }
+    // PLUGIN-READINESS-STATUS: runtime signal recording (POST /v1/plugins/readiness/:name/signals).
+    if (
+      method === "POST" &&
+      pathname.startsWith("/v1/plugins/readiness/") &&
+      pathname.endsWith("/signals")
+    ) {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+        return jsonResponse({ error: "unauthorized" }, 401);
+      const { handlePluginReadinessRequest } = await import(
+        "./plugin-readiness-route.js"
+      );
+      const readinessRes = await handlePluginReadinessRequest(
+        req,
+        opts.pluginReadiness,
+      );
+      if (readinessRes) return readinessRes;
     }
     if (pathname === "/v1/skills/route" && method === "POST") {
       if (!opts.metaApi)

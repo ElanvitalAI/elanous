@@ -168,9 +168,9 @@ export function sameGateTestedFileHashes(a?: Record<string, string>, b?: Record<
     const receipts: GateShardReceipt[] = replayShards.map((shard, index) => ({
       ...shard, version: '0.3.6', head40: priorCommit, base40, graphSha: '1'.repeat(64), recipeSha: '2'.repeat(64),
       graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14_400_000,
-      host: 'node-b', envKey: gateShardRuntimeIdentityKey(runtimeIdentity, lockfileHash)!, envFingerprint: fingerprint,
+      host: 'msb1', envKey: gateShardRuntimeIdentityKey(runtimeIdentity, lockfileHash)!, envFingerprint: fingerprint,
       imageDigest, runtimeIdentity, lockfileHash, testedFileHashes: Object.fromEntries(shard.files.map((file) => [file, `${(index % 9) + 1}`.repeat(64)])),
-      executions: [{ branch: '', attemptId: `cut-replay-${index}`, host: 'node-b', imageDigest, runtimeIdentity }],
+      executions: [{ branch: '', attemptId: `cut-replay-${index}`, host: 'msb1', imageDigest, runtimeIdentity }],
       status: 'complete', failureIds: [], errorIds: [], evidencePath: `${shard.id}.result.json`, evidenceSha256: 'f'.repeat(64),
       measuredAt: '2026-11-07T00:00:00.000Z', attempt: 1,
     }));

@@ -13,13 +13,13 @@
 //     returns success when the registered trigger has no `auth`, so an
 //     unauthenticated POST can still dispatch a workflow.
 
-export type PublicRouteMatch = 'exact' | 'prefix' | 'grant-id' | 'approval-id';
+export type PublicRouteMatch = 'exact' | 'prefix' | 'grant-id' | 'approval-id' | 'scrap-id';
 
 export interface PublicRoute {
   method: string;
   match: PublicRouteMatch;
   path: string;
-  suffix?: '/poll' | '/approve';
+  suffix?: '/poll' | '/approve' | '/folder' | '/class-date';
   why: string;
   /** The handler verifies its own credential (not the nexus bearer) and may answer 401 itself. */
   selfVerified?: true;
@@ -99,6 +99,26 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
   {
     method: 'POST', match: 'exact', path: '/v1/scraps', selfVerified: true,
     why: 'scrap writes ignore request memberId and resolve owner from the server-verified member session',
+  },
+  {
+    method: 'GET', match: 'exact', path: '/v1/scrap-folders', selfVerified: true,
+    why: 'scrap folder listing verifies the member session and scopes strictly to that member',
+  },
+  {
+    method: 'POST', match: 'exact', path: '/v1/scrap-folders', selfVerified: true,
+    why: 'scrap folder creation verifies the member session and rejects cross-member parent folders',
+  },
+  {
+    method: 'PATCH', match: 'grant-id', path: '/v1/scrap-folders/', selfVerified: true,
+    why: 'scrap folder rename/move verifies the member session and rejects folders owned by other members',
+  },
+  {
+    method: 'PATCH', match: 'scrap-id', path: '/v1/scraps/', suffix: '/folder', selfVerified: true,
+    why: 'moving a scrap into a folder verifies the member session and ownership of both scrap and target folder',
+  },
+  {
+    method: 'PATCH', match: 'scrap-id', path: '/v1/scraps/', suffix: '/class-date', selfVerified: true,
+    why: 'updating a scrap class date verifies the member session and ownership of the scrap',
   },
   {
     method: 'POST', match: 'exact', path: '/v1/telegram/member-enrollment', selfVerified: true,
@@ -298,6 +318,10 @@ export function isPublicRoute(
     } else if (route.match === 'approval-id') {
       if (pathname.startsWith(route.path)
         && new RegExp(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}${route.suffix ?? ''}$`)
+          .test(pathname.slice(route.path.length))) return true;
+    } else if (route.match === 'scrap-id') {
+      if (pathname.startsWith(route.path)
+        && new RegExp(`^[a-f0-9]{16}${route.suffix ?? ''}$`)
           .test(pathname.slice(route.path.length))) return true;
     } else if (pathname === route.path || pathname.startsWith(route.path)) {
       return true;

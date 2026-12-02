@@ -45,13 +45,13 @@ test('open cell PR enumeration pins the repo, avoids search indexing, and fails 
       body: '    Cell ID: SEAT-CLAIM-GUARD-OPEN-PR-OWNER\n\nExample only.' })];
   const found = listOpenCellPullRequests('SEAT-CLAIM-GUARD-OPEN-PR-OWNER', '/repo', (command, args, cwd) => {
     calls.push({ command, args, cwd });
-    if (command === 'git') return { status: 0, stdout: 'https://github.com/ElanvitalAI/elanous.git\n' };
+    if (command === 'git') return { status: 0, stdout: 'https://github.com/joosung80/elanous-agent.git\n' };
     return { status: 0, stdout: JSON.stringify(rows) };
   });
   expect(found.map((row) => row.number)).toEqual([42]);
   expect(calls[0]).toMatchObject({ command: 'git', args: ['config', '--get', 'remote.origin.url'], cwd: '/repo' });
   expect(calls[1]).toMatchObject({ command: 'gh', cwd: '/repo' });
-  expect(calls[1]?.args).toContain('ElanvitalAI/elanous');
+  expect(calls[1]?.args).toContain('joosung80/elanous-agent');
   expect(calls[1]?.args).toContain('1000');
   expect(calls[1]?.args).not.toContain('SEAT-CLAIM-GUARD-OPEN-PR-OWNER in:title,body');
   expect(() => listOpenCellPullRequests('CELL', '/repo', () => ({ status: 1, stdout: '' })))

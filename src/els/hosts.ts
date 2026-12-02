@@ -10,7 +10,7 @@ import { parseWorkspaceConfig, type WorkspaceConfig } from './workspace-config.j
 
 export interface FederatedHost {
   readonly name: string;
-  /** tailnet origin, e.g. http://node-b.tail1234.ts.net:8790 (for a herdr host: the marker `herdr:`, never fetched) */
+  /** tailnet origin, e.g. http://msb1.tail1234.ts.net:8790 (for a herdr host: the marker `herdr:`, never fetched) */
   readonly baseUrl: string;
   /** `herdr` = the herdr panes of this machine, answered by `src/els/herdr-host.ts` instead of an HTTP read window. */
   readonly kind?: 'herdr';

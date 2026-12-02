@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CAP-PROVIDER-CLOUD-RESOURCE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "CAP-PROVIDER-CLOUD-RESOURCE: verifies cloud-resource.execute@1 dispatch, no-delete/cost/HITL/TTL guards, and source attribution across 5 seeds"
+    }
+  }
+}

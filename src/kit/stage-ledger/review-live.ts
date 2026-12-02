@@ -1,7 +1,7 @@
 // kit/stage-ledger/review-live — live wiring for REVIEW-STAGE-ONE-LEDGER (stage-ledger/review.jsonl).
 // Connects the ONE review stage ledger to land-graph-cli, guardian stage-slots, liaison situation board,
 // review-loop, and direct `eln self review` (slot + ledger door). Fail-open for read-only consumers when no ledger exists yet.
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { hostname, homedir } from 'node:os';
 import { join } from 'node:path';
 import { stageLedgerPath } from './index.js';
@@ -32,12 +32,28 @@ export function liveReviewIo(stateRoot: string, opts: { resultsDir?: string } = 
   };
 }
 
-/** Land graph live read from `<stateRoot>/stage-ledger/review.jsonl` (null when no ledger or no completed entry for PR×head). */
-export function readLandReviewLive(stateRoot: string, pr: number, head: string): { readonly verdict: string; readonly securityFindings: readonly string[] } | null {
-  if (!existsSync(stageLedgerPath(stateRoot, REVIEW_STAGE))) return null;
+// LAND-CAPACITY-AUTOSCALE ③: the land tick reads the review of every security-4 PR and fingerprints every PR's review per tick —
+// one read ⊕ projection per ledger version (path · mtime · size), not one ~1 MB parse per PR.
+let landProjection: { key: string; proj: ReturnType<typeof projectReviewLedger> } | null = null;
+function landProjectionLive(stateRoot: string): ReturnType<typeof projectReviewLedger> | null {
+  const path = stageLedgerPath(stateRoot, REVIEW_STAGE);
+  let key: string;
+  try { const st = statSync(path); key = `${path}:${st.mtimeMs}:${st.size}`; } catch { return null; }
+  if (landProjection?.key === key) return landProjection.proj;
   const read = fileReviewLedgerStore(stateRoot).read();
   if (!read.ok) return null;
-  return readLandReview(projectReviewLedger(read.rows), pr, head);
+  landProjection = { key, proj: projectReviewLedger(read.rows) };
+  return landProjection.proj;
+}
+
+/** Land graph live read from `<stateRoot>/stage-ledger/review.jsonl` (null when no ledger or no completed entry for PR×head). */
+export function readLandReviewLive(
+  stateRoot: string,
+  pr: number,
+  head: string,
+): { readonly verdict: string; readonly securityFindings: readonly string[]; readonly mustFix?: readonly string[] } | null {
+  const proj = landProjectionLive(stateRoot);
+  return proj ? readLandReview(proj, pr, head) : null;
 }
 
 /** Guardian stage-slots live read from `<stateRoot>/stage-ledger/review.jsonl` (null when no ledger exists yet). */

@@ -1,4 +1,5 @@
-// Expectation table + verdict rule (SIM-WORLD §4 · 대표 quality bar 11-18). Pure: no fs, no clock.
+// Expectation table + verdict rule (SIM-WORLD §4 · 대표 quality bar 11-18). Verdict logic is pure;
+// parseSimWorldExpectTable validates world prefixes against directory-discovered packs (or opts.knownWorlds).
 // Rule 14 (seat-state/OPS/OPS-RULES.md §14): every input splits three ways first — absent → UNMEASURED,
 // malformed → FAIL, value → judged — and a known-bad verdict is returned before an unknown one.
 //   actual infra-error                          → infra-error        (known bad: kernel/device/module failure)
@@ -16,6 +17,7 @@
 //   expected red   · passes · promote           → promoted
 // «expected» is the BASE table row (main); «promote» = base red and head green; «previously green» = base greenSince.
 import type { SimWorldActual, SimWorldEngine, SimWorldExpectEntry, SimWorldExpectTable, SimWorldExpectation, SimWorldScenarioOutcome, SimWorldVerdict } from './types.js';
+import { discoverSimWorldIds, isValidSimWorldId } from './world-registry.js';
 
 export const SIM_WORLD_RED_VERDICTS: readonly SimWorldVerdict[] = ['promote-required', 'regression', 'ratchet-violation', 'infra-error', 'unlisted',
   'wrong-reason-red', 'unmeasured', 'malformed', 'contract-violation'];
@@ -61,18 +63,28 @@ export function classifySimWorldOutcome(raw: unknown):
   return { actual: 'fail', diff: outcome.diff, reason: outcome.reason?.trim() ? outcome.reason : null };
 }
 
-const KEY = /^(memory|ta|graph|supervisors|seat-mail|capsule-events|seat-mail-roundtrip|worker|op-channel|router-cost|toolbatch|els|els-remote|member-journey|machine-infra|fed-org|llm-route|smart-merge|alloc-budget|guardian|judging)\/[A-Za-z0-9][A-Za-z0-9_-]*(@(legacy|graph))?$/u;
+const KEY = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/[A-Za-z0-9][A-Za-z0-9_-]*(?:@(legacy|graph))?$/u;
 
-/** Parse and validate sim-world-expect.json; throws with the offending key so a bad table is loud. */
-export function parseSimWorldExpectTable(text: string): SimWorldExpectTable {
+export interface ParseSimWorldExpectOptions {
+  /** Allowed world prefixes. Omit to validate against directory-discovered packs; pass `null` to validate syntax only. */
+  readonly knownWorlds?: Iterable<string> | null;
+}
+
+/** Parse and validate sim-world expectation JSON; throws with the offending key so a bad table is loud. */
+export function parseSimWorldExpectTable(text: string, opts?: ParseSimWorldExpectOptions): SimWorldExpectTable {
   const value = JSON.parse(text) as unknown;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('sim-world expect table must be an object');
   const table = value as { schema?: unknown; entries?: unknown };
   if (table.schema !== 1) throw new Error('sim-world expect table must declare schema: 1');
   if (!table.entries || typeof table.entries !== 'object' || Array.isArray(table.entries)) throw new Error('sim-world expect table requires entries');
+  const allowedWorlds = opts?.knownWorlds === null ? null : new Set(opts?.knownWorlds ?? discoverSimWorldIds());
   const entries: Record<string, SimWorldExpectEntry> = {};
   for (const [key, raw] of Object.entries(table.entries as Record<string, unknown>)) {
-    if (!KEY.test(key)) throw new Error(`sim-world expect key is invalid: ${key}`);
+    const match = KEY.exec(key);
+    const world = match?.[1];
+    if (!world || !isValidSimWorldId(world) || (allowedWorlds !== null && !allowedWorlds.has(world))) {
+      throw new Error(`sim-world expect key is invalid: ${key}`);
+    }
     const row = raw as Partial<SimWorldExpectEntry> | null;
     if (!row || (row.expect !== 'red' && row.expect !== 'green')) throw new Error(`sim-world expect row needs expect red|green: ${key}`);
     if (typeof row.reason !== 'string' || !row.reason.trim()) throw new Error(`sim-world expect row needs a reason: ${key}`);

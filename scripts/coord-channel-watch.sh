@@ -76,9 +76,9 @@ resolve_pr() {
   head -40 "$CANON" | awk '
     /^> ## / && /마지막 채널/ {
       count++
-      if ($0 !~ /^> ## .*마지막 채널 = \[PR #[0-9]+\]\(https:\/\/github\.com\/ElanvitalAI\/elanous-agent\/pull\/[0-9]+\)/) { bad=1; next }
+      if ($0 !~ /^> ## .*마지막 채널 = \[PR #[0-9]+\]\(https:\/\/github\.com\/joosung80\/elanous-agent\/pull\/[0-9]+\)/) { bad=1; next }
       id=$0; sub(/^.*마지막 채널 = \[PR #/, "", id); sub(/\].*$/, "", id)
-      url=$0; sub(/^.*\]\(https:\/\/github\.com\/ElanvitalAI\/elanous-agent\/pull\//, "", url); sub(/\).*$/, "", url)
+      url=$0; sub(/^.*\]\(https:\/\/github\.com\/joosung80\/elanous-agent\/pull\//, "", url); sub(/\).*$/, "", url)
       if (id != url) bad=1
     }
     END { if (count == 1 && !bad) print id; else exit 3 }
@@ -91,8 +91,8 @@ if ! [[ "$PR_NUM" =~ ^[0-9]+$ ]]; then
 fi
 #   📏 이력: #5730 → #8328 → #12577 → #16815 → #20798 → #23032 → #24694 → #26146 → #27708.
 #   수명은 판마다 달랐다. 2,300코멘트에 닿으면 다음 채널을 준비한다.
-#   🩹 발신이 rc=1 이면 먼저 세라: gh api repos/ElanvitalAI/elanous/issues/<n> --jq .comments
-REPO="${CH_REPO:-ElanvitalAI/elanous}"
+#   🩹 발신이 rc=1 이면 먼저 세라: gh api repos/joosung80/elanous-agent/issues/<n> --jq .comments
+REPO="${CH_REPO:-joosung80/elanous-agent}"
 INTERVAL="${CH_INTERVAL:-60}"
 BODY_CHARS="${CH_BODY_CHARS:-1500}"
 # ⛔⭐⭐⭐ PR «본문» 감시 (2026-08-08 [T] 60차) — 종전엔 «대화 코멘트»만 봤다.

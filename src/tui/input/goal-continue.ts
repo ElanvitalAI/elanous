@@ -345,8 +345,8 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
   const blockedFor = (reason: BlockReason, detail: string, text?: string, cause?: HandCause): void => { try { deps.onBlocked?.(reason, detail, text, cause); } catch { /* reporting cannot break a turn end */ } };
   const unblocked = (info?: GoalContinueUnblockedInfo): void => { try { deps.onUnblocked?.(info); } catch { /* reporting cannot break a turn end */ } };
   let activeBlock: ActiveBlockedBanner | null = null;
-  const recordBlockedBanner = (reasonCode: BlockReason, detail: string, reasonText: string, bannerLine: string, cause?: HandCause): void => {
-    activeBlock = createActiveBlockedBanner({ reasonCode, detail, reasonText, bannerLine, ...(cause ? { cause } : {}) });
+  const recordBlockedBanner = (reasonCode: BlockReason, detail: string, reasonText: string, bannerLine: string, cause?: HandCause, rows?: readonly ProgressRow[]): void => {
+    activeBlock = createActiveBlockedBanner({ reasonCode, detail, reasonText, bannerLine, rows, toolSucceeded: toolResultSucceeded, ...(cause ? { cause } : {}) });
     log('tui.blocked-banner', 'shown', {
       causeKey: activeBlock.causeKey,
       detail: activeBlock.detail,
@@ -726,7 +726,7 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
           const reasonText = planOutcome.reason || planOutcome.step;
           const bannerLine = `⏸ Blocked: ${reasonText} — a person is needed · any key resumes`;
           deps.notify?.(bannerLine);
-          recordBlockedBanner(planOutcome.code ?? 'HUMAN_DECISION', 'plan-blocked', reasonText, bannerLine, planOutcome.cause);
+          recordBlockedBanner(planOutcome.code ?? 'HUMAN_DECISION', 'plan-blocked', reasonText, bannerLine, planOutcome.cause, end.rows);
           blockedFor(planOutcome.code ?? 'HUMAN_DECISION', 'plan-blocked', reasonText, planOutcome.cause);
         }
         else if (planOutcome.kind === 'waiting') deps.notify?.(`⏳ Waiting for ${planOutcome.wake.kind} ${planOutcome.wake.target}`);

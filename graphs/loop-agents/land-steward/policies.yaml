@@ -32,6 +32,12 @@ lane_order:
 #   skip           = classes that never open a case (the graph's own retries)
 #   fix            = the prescription for the top 5 classes ({pr} {head} {extra}) · any other class = refusal text + fixFor
 #   supervisor     = the loop agent that owns the KPI owner_action_ratio (train-manager supervises land-graph · #40808)
+# RATCHET-UNMEASURED (12-02): a land-time ratchet preflight that never ran (STOP preflight rc=2 · host not allowed · bundle copy ·
+# ssh) is not a ratchet failure. retries = tries per head on the next ticks · backoff_min = minutes between tries after that
+# (wait, never a sticky refusal). 출처: 12-02 gcp1 실측 108 refusals / 80 heads in 24 h · tsc unmeasured uses 2 tries (TSC_LAND_RETRIES).
+ratchet_unmeasured:
+  retries: 2
+  backoff_min: 15
 incident:
   supervisor: train-manager
   clock_min: 120
@@ -42,7 +48,19 @@ incident:
   # AUTHOR-RESOLVE (12-01): the refusal owner chain = PR body «작성:» → branch_owners → the PR's cell writer → its owner → this seat.
   # Was coordinator_default (TC): 150 of 222 cases on 11-30/12-01 fell there — every hand branch matched no rule.
   owner_fallback: DSP
-  skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout]
+  skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout, ratchet-unmeasured]
+  # INCIDENT-MAIL-KIND-EVENT (0.4.3 P0): refusal classes where the owner hand must fix/push code go as `request` (+ deadline clock);
+  # all other refusal notifications (e.g. review-required, awaiting-pregate, land-wait, informational alerts) go as `event`.
+  action_required_classes:
+    - pregate-red
+    - merge-conflict
+    - needs-finisher
+    - test-interference
+    - ratchet-preflight
+    - baseline-failing-focused
+    - base-not-main
+    - content-vanished
+    - stale-base-revert
   branch_owners:
     - { match: '^(tc|op|ux|mk|jud|res|rel)-h-(cx|cc|pool)-(\d+)/', seat: '$1-H-$2-$3' }
     # pool hands (AUTHOR-RESOLVE): hand-agy-3/… · hand-cc-1/… → HAND-AGY-3 · HAND-CC-1 · hand10/… · hand-06/… · hand10-x/… → HAND-10 · HAND-06

@@ -319,7 +319,7 @@ PY
         rg -Fq "$HOST 따라감" "$rail" && rg -Fq 'wsl2_follow ${want}' "$rail" &&
         rg -Fq 'wsl2_pin $c' "$rail" || return 10;;
     b8b)
-      rg -q "for h in mbp node-b node-c host-e-wsl $HOST; do" "$HOME/elanous-hq/seat-state/OP/tools/autopsy-watch.sh" || return 10
+      rg -q "for h in mbp msb1 minih elanainuc-wsl $HOST; do" "$HOME/elanous-hq/seat-state/OP/tools/autopsy-watch.sh" || return 10
       ssh -o BatchMode=yes "$HOST" '~/.local/share/elanous/bin/elanous self run-ledger --help >/dev/null' || return 10;;
   esac
 }
@@ -379,9 +379,9 @@ if 'wsl2_follow()' not in s:
         raise SystemExit('rail anchor missing/ambiguous; no edit')
     start=s.index('wsl_follow() {'); middle=s.index('\nwsl_pin() {',start); end=s.index('\n# 10-09 20:5x',middle)
     original=s[start:end]
-    if original.count('host-e-wsl')<3: raise SystemExit('rail WSL host references missing; no edit')
-    block=original.replace('wsl_follow()', 'wsl2_follow()').replace('wsl_pin()', 'wsl2_pin()').replace('host-e-wsl',h)
-    if 'host-e-wsl' in block or block.count(h)<3: raise SystemExit('new rail host references incomplete; no edit')
+    if original.count('elanainuc-wsl')<3: raise SystemExit('rail WSL host references missing; no edit')
+    block=original.replace('wsl_follow()', 'wsl2_follow()').replace('wsl_pin()', 'wsl2_pin()').replace('elanainuc-wsl',h)
+    if 'elanainuc-wsl' in block or block.count(h)<3: raise SystemExit('new rail host references incomplete; no edit')
     s=s[:end]+'\n# second WSL worker installed by wsl-node-setup.sh\n'+block+'\n'+s[end:]
     s=s.replace('  wsl_pin $c\n','  wsl_pin $c\n  wsl2_pin $c\n',1)
     s=s.replace('wsl_follow ${want}; image_pin ${want}', 'wsl_follow ${want}; wsl2_follow ${want}; image_pin ${want}',1)
@@ -397,7 +397,7 @@ PY
 from pathlib import Path
 import sys,time
 h=sys.argv[1]; p=Path.home()/'elanous-hq/seat-state/OP/tools/autopsy-watch.sh'; s=p.read_text()
-old='for h in mbp node-b node-c host-e-wsl; do'; new=f'for h in mbp node-b node-c host-e-wsl {h}; do'
+old='for h in mbp msb1 minih elanainuc-wsl; do'; new=f'for h in mbp msb1 minih elanainuc-wsl {h}; do'
 if new not in s:
     if s.count(old)!=1: raise SystemExit('autopsy host anchor missing/ambiguous')
     backup=p.with_name(p.name+'.bak-wsl-'+time.strftime('%Y%m%d%H%M%S')); backup.write_text(s)

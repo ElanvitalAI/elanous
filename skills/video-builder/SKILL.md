@@ -203,10 +203,10 @@ bun scripts/video-pipeline.ts walk --graph <graph_id> --state <state.json> [--to
 
 ## 2g. 🆓 소재가 «없을» 때 — 무료로 «만들어서» 납품까지 `video-full-line`
 
-> 소재·나레이션·음악을 ***node-b 의 로컬 모델로 생성***(크레딧 0)하고, 그대로 무료 라인(합성·렌더·검수·납품)까지 잇는다.
+> 소재·나레이션·음악을 ***msb1 의 로컬 모델로 생성***(크레딧 0)하고, 그대로 무료 라인(합성·렌더·검수·납품)까지 잇는다.
 
 ```bash
-bun scripts/video-full-line.ts --scene-file <장면.json> [--host node-b] [--out D] [--no-assemble]
+bun scripts/video-full-line.ts --scene-file <장면.json> [--host msb1] [--out D] [--no-assemble]
 #   장면.json 본보기 = graphs/video/scenes/elanvital-selfheal.json (title · voiceInstruct · scenes[{prompt,caption}] · music)
 ```
 - 종료코드 = 조립 라인의 것(0 delivered · 1 · 2 못 쟀다) · 준비 실패 3. ⛔ 호스트가 안 붙으면 **2(못 물어봤다)** — 실패로 말하지 않는다.

@@ -3,8 +3,9 @@ import type { TuiMemberSessionFileState } from './member-session-contract.js';
 
 // 출처: src/nexus/apps/app-auth.ts DEFAULT_SESSION_TTL_MS — 회원 aps_ 세션은 60분이고, 회원 API 에는
 // 갱신 경로가 없다(src/nexus/api/public-routes.ts `/v1/members*` 목록 · members-api.ts 에 refresh/renew 없음).
-// 그래서 빌드 중 갱신 대신 «시작 전에 거절»한다. 재연결은 새 토큰이라 app-build-run-authority 봉인
-// (sessionHash)을 무효로 만든다 — 빌드 도중 재연결로 이어 붙일 수 없다.
+// 그래서 시작(reserve)은 미리 거절해 불필요한 중단을 막고, 빌드 중 만료돼 승인 단계에서 멈춘 경우에는
+// 같은 앱으로 재연결(elanous member connect)하면 2시간 빌드 봉인(app-build-run-authority · #39411)이
+// 새 세션으로 재결속되어 빌드를 다시 시작하지 않고 승인부터 재개할 수 있다.
 export const MEMBER_APP_SESSION_TTL_MS = 60 * 60_000;
 // 출처: src/graph-runner/app-build/cli-publish-approval-provider.ts trustedWindow 4분 ·
 // src/graph-runner/capability-providers/app-build-publish-approval.ts pendingExpiresAt ≤ 5분 → 5분 + 소유자 확인 여유 1분.
@@ -34,7 +35,7 @@ export class MemberSessionExpiringError extends Error {
     this.name = 'MemberSessionExpiringError';
     this.userMessage = stage === 'reserve'
       ? `세션 잔여 ${remainingMinutes}분 < 빌드 예상 ${requiredMinutes}분 · 재연결 필요 (elanous member disconnect → elanous member connect 뒤 빌드를 시작하세요)`
-      : `세션 잔여 ${remainingMinutes}분 < 승인 예상 ${requiredMinutes}분 · 재연결 필요 (재연결하면 이 빌드는 다시 시작해야 합니다)`;
+      : `세션 잔여 ${remainingMinutes}분 < 승인 예상 ${requiredMinutes}분 · 재연결 필요 (같은 앱으로 elanous member connect 뒤 승인을 재개하면 이 빌드는 유지됩니다)`;
   }
 }
 

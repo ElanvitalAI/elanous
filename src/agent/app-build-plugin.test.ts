@@ -165,7 +165,7 @@ test('the route delegate decline and needs_connection cards translate verbatim',
 test('a member slot restored from the server receipt reaches the graph', async () => {
   let seen: Record<string, unknown> | undefined;
   const out = await runAppBuild('app_build', { ask: ASK }, { surface: 'tui', verifiedOwner: { id: 'member-2' },
-    appDeploymentOwner: { appSlug: 'yongpyong-ski', memberId: 'member-2', userSlug: 'user',
+    appDeploymentOwner: { appSlug: 'yongpyong-ski', memberId: 'member-2', userSlug: 'joosung',
       plan: 'free', entitlements: {} } }, {
     requestConfirmation: async () => true,
     dispatchGraph: async (_pluginId, _graphId, _graphFile, graphArgs) => {

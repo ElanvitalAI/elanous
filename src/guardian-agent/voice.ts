@@ -8,22 +8,24 @@ import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, type GuardianView } from './body.js';
 import { ratio } from './hosts.js';
 import { denyCards, profilePrompt, runProfileCommand } from '../kit/agent-rights/profile.js';
+import { escalationOwner, foldTarget, loadDecisionRouting } from '../kit/decision-routing/index.js';
 
 export interface GuardianCommands {
   reap(host: string | null, apply: boolean): string;
   route(): string;
   proposeHands(): string;
-  escalate(to: 'OP', why: string, msg: VoiceMessage): string;   // KPI-OWNERS 11-29: RES has no reader — escalation goes to OP
+  /** KPI-OWNERS 11-29: RES has no reader — escalation goes to OP · DECISION-TIERS (대표 12-02): a coordinator's kind goes to its owner. */
+  escalate(to: string, why: string, msg: VoiceMessage): string;
   demote(to: string, by: string): string;
   /** DENY-TO-DECIDER: one mail to any address (a deny card to its decider · the L0 as I) — absent = escalate('OP'). */
   notify?(to: string, body: string, kind: 'request' | 'info'): string;
 }
 
 const RIGHTS = `혼자 할 수 있는 행동(이 JSON 명령만):
-- {"cmd":"reap","host":"node-b|minim5|node-c|mbp|mshq|null","apply":true|false} — 만료·고아 시험 우주를 정확한 PID 로 정리(apply=false 는 목록만)
+- {"cmd":"reap","host":"msb1|minim5|minih|mbp|mshq|null","apply":true|false} — 만료·고아 시험 우주를 정확한 PID 로 정리(apply=false 는 목록만)
 - {"cmd":"route"} — 지금 가장 한가한 로컬 호스트
 - {"cmd":"propose-hands"} — 준비 칸 대비 손 늘리기/줄이기 제안(OP 에)
-- {"cmd":"escalate","to":"OP","why":"…"} — 유료 VM·정책·돈 = 권한 밖
+- {"cmd":"escalate","to":"OP","why":"…"} — 정책·돈·월 예산 밖 = 권한 밖(OP) · 기술 막힘이면 "to":"TC" · 배정이면 "DSP" · 판정이면 "JUDGE-BUTLER" · 착지·pregate 면 "TRAIN-MANAGER" (결정 라우팅 표의 주인)
 - {"cmd":"demote","to":"L1|shadow|off|live"} — 보낸 이가 RES·OP·CLAUDE-OP·CEO 일 때만
 하지 않는 것: 유료 VM 켜기 · 사람 세션/브라우저 종료 · 패턴 밖 프로세스 종료`;
 /** Without a rights profile the voice runs no commands at all; with one, «프로필 밖 명령» is the line (never both). */
@@ -48,8 +50,10 @@ export async function guardianVoiceTurn(msg: VoiceMessage, view: GuardianView, d
   else if (level !== 'live' || !deps.llm || !deps.budgetOk) {
     folded = true;
     const why = level !== 'live' ? `수준 ${level}` : !deps.llm ? 'LLM 없음' : (deps.foldWhy ?? '중복');
-    reply = `[수호자 · 목소리 접힘: ${why}]\n${facts}\n판단이 필요한 부분은 OP 로 올렸다 — ${deps.cmds.escalate('OP', `수호자 목소리 접힘(${why}) — ${msg.from} #${msg.id}: ${msg.body.slice(0, 160)}`, msg)}`;
-    actions.push(actionToken('escalate', 'OP'));
+    // DECISION-TIERS-COORDINATOR-OWN: a folded voice is loop health (RUN-DOCTOR) / LLM supply — not an OP decision
+    const to = foldTarget(why, GUARDIAN_SEAT, 'OP').to;
+    reply = `[수호자 · 목소리 접힘: ${why}]\n${facts}\n판단이 필요한 부분은 ${to} 로 올렸다 — ${deps.cmds.escalate(to, `수호자 목소리 접힘(${why}) — ${msg.from} #${msg.id}: ${msg.body.slice(0, 160)}`, msg)}`;
+    actions.push(actionToken('escalate', to));
   } else {
     const rightsText = deps.profile ? `${RIGHTS}${PROFILE_ONLY}\n${profilePrompt(deps.profile.rights)}` : `${RIGHTS}${NO_SHELL}`;
     const system = `${deps.soulText.trim()}\n\n## 목표 카드\n${deps.goalText.trim()}\n\n## 권한\n${rightsText}\n\n## 답 형식\n오직 JSON: {"reply":"<한국어 · 수호자로서 · 호스트·PID·우편 번호 근거 · 5줄 이하>","actions":[…]}. 사실은 «지금» 절에 있는 것만.`;
@@ -62,7 +66,7 @@ export async function guardianVoiceTurn(msg: VoiceMessage, view: GuardianView, d
         if (cmd === 'reap') { lines.push(deps.cmds.reap(typeof a.host === 'string' ? a.host : null, a.apply === true)); actions.push(actionToken(a.apply === true ? 'reap-apply' : 'reap-dry', typeof a.host === 'string' ? a.host : 'all')); }
         else if (cmd === 'route') { lines.push(deps.cmds.route()); actions.push('route'); }
         else if (cmd === 'propose-hands') { lines.push(deps.cmds.proposeHands()); actions.push('propose-hands'); }
-        else if (cmd === 'escalate') { const to = 'OP' as const; lines.push(deps.cmds.escalate(to, String(a.why ?? '판단 요청').slice(0, 300), msg)); actions.push(actionToken('escalate', to)); }
+        else if (cmd === 'escalate') { const to = escalationOwner(loadDecisionRouting(), a.to, GUARDIAN_SEAT) ?? 'OP'; lines.push(deps.cmds.escalate(to, String(a.why ?? '판단 요청').slice(0, 300), msg)); actions.push(actionToken('escalate', to)); }
         else if (cmd === 'demote') { lines.push(deps.cmds.demote(String(a.to), msg.from)); actions.push(actionToken('demote', String(a.to))); }
         else if (deps.profile && await (async () => {
           // COORDINATOR-RIGHTS-PROFILE: a command the profile allows runs (ssh to a federation host · launchctl · crontab · eln …) · deny → one OP card
@@ -102,8 +106,10 @@ export async function guardianVoiceTurn(msg: VoiceMessage, view: GuardianView, d
       reply = [parsed.reply || '(빈 답)', ...(lines.length ? [`— 행동: ${lines.join(' · ')}`] : [])].join('\n');
     } catch (e) {
       folded = true;
-      reply = `[수호자 · 목소리 접힘: LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}]\n${facts}\n${deps.cmds.escalate('OP', `LLM 오류 — ${msg.from} #${msg.id}`, msg)}`;
-      actions.push(actionToken('escalate', 'OP'));
+      const why = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;
+      const to = foldTarget(why, GUARDIAN_SEAT, 'OP').to;
+      reply = `[수호자 · 목소리 접힘: ${why}]\n${facts}\n${deps.cmds.escalate(to, `LLM 오류 — ${msg.from} #${msg.id}`, msg)}`;
+      actions.push(actionToken('escalate', to));
     }
   }
   reply = `${reply}\n— 근거: ${refs.join(' ')} · 수호자(${GUARDIAN_SEAT} · L0 ${GUARDIAN_SUPERVISOR})`;

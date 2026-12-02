@@ -13,6 +13,7 @@ import type { UpdateAllDeps, UpdatePane, UpdateSeatRow } from './update-all.js';
 import { updateAllIncidentOwner } from './update-all-incident.js';
 import { renderUpdateAllWave, runUpdateAllStep, type BatonPort, type RailPort, type UpdateAllGraphInput, type UpdateAllStep } from './update-all-graph.js';
 import { fileWaveIo, type UpdateWave } from './update-all-wave.js';
+import { readSeatUpdateHold, writeSeatUpdateHold, type SeatUpdateHold } from './seat-update-hold.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const GRAPH = join(ROOT, 'graphs/triggers/els-update-all.yaml');
@@ -49,7 +50,7 @@ function railPort(w: World): RailPort {
 }
 
 /** Walk the real YAML: entry → step → its outcome edge → … until a terminal. Returns the visited nodes with outcomes. */
-async function walk(w: World, runId: string, input: UpdateAllGraphInput, deps: () => UpdateAllDeps, liveActor: { actor: string; basis: string } | null = null, baton?: BatonPort): Promise<string[]> {
+async function walk(w: World, runId: string, input: UpdateAllGraphInput, deps: () => UpdateAllDeps, liveActor: { actor: string; basis: string } | null = null, baton?: BatonPort, hold?: () => SeatUpdateHold | null): Promise<string[]> {
   const trail: string[] = [];
   let node = graph.entry_node;
   while (!graph.terminal_nodes.includes(node)) {
@@ -61,6 +62,7 @@ async function walk(w: World, runId: string, input: UpdateAllGraphInput, deps: (
         listOpenKeys: () => readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key) },
       sliceMs: 5_000,
       ...(baton ? { baton } : {}),
+      ...(hold ? { hold } : {}),
     }).catch((): { outcome: string } => ({ outcome: 'error' }));
     trail.push(`${node}:${r.outcome}`);
     const edge = graph.edges.find(e => e.from === node)!;
@@ -275,5 +277,51 @@ test('baton: OP still old → the lease is kept (no premature return); a manual 
     lease = { owner: 'OP', acting: 'MK' };
     await walk(w, 'run-bm', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, () => deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, DESIRED), row('OP', 31, DESIRED, Date.parse('2026-12-01T10:00:00Z'))] }), null, baton);
     expect(returned).toEqual([]);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+// SEAT-UPDATE-HOLD-KNOB — the graph's own migrate step honours the hold ledger: zero moves while
+// held, the carried seats survive the hold, and the deadline passing auto-releases so the very
+// same tick machinery finishes the wave.
+test('(seat-update-hold) a held tick moves nothing and preserves the carries; the deadline passing auto-releases and the tick finishes', async () => {
+  const w = world();
+  try {
+    let restarted = false;
+    const seats = () => [row('TC', 10, DESIRED), restarted ? row('UX', 21, DESIRED, 2) : row('UX', 20, OLD)];
+    const d = () => deps(w, { panes: [pane('TC', 10), pane('UX', 20)], seats });
+    const first = await walk(w, 'run-h1', { launch: 'cli', sender: 'OP', actor: 'OP', actorBasis: 'caller', expectedDesired: DESIRED }, d);
+    expect(first).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:waiting', 'baton:ok', 'report:waiting', 'done']);
+    expect(w.migrated).toEqual(['UX']);                       // UX asked to restart at its boundary; carried for verification
+    // The knob goes on mid-flight (a broken build landed) with a deadline two minutes out.
+    writeSeatUpdateHold(w.root, { reason: '깨진 판 회피 — 터미널 부팅 결함', until: new Date(w.clock + 2 * 60_000).toISOString(), owner: 'OP' }, new Date(w.clock));
+    w.clock += 30_000;
+    const held = await walk(w, 'run-h2', { launch: 'tick' }, d, null, undefined, () => readSeatUpdateHold(w.root, new Date(w.clock)));
+    expect(held).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:waiting', 'baton:ok', 'report:waiting', 'done']);
+    expect(w.migrated).toEqual(['UX']);                      // zero new moves while held
+    let wave = fileWaveIo(w.root).read()!;
+    expect(wave.phase).toBe('waiting');                      // the carry survived the hold
+    expect(Object.keys(wave.waits)).toEqual(['UX']);
+    // The deadline passes; the hold reads as released; the tick finishes the wave.
+    w.clock += 2 * 60_000;
+    restarted = true;
+    const done = await walk(w, 'run-h3', { launch: 'tick' }, d, null, undefined, () => readSeatUpdateHold(w.root, new Date(w.clock)));
+    expect(done).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:ok', 'baton:ok', 'report:ok', 'done']);
+    wave = fileWaveIo(w.root).read()!;
+    expect(wave.phase).toBe('done');
+    expect(wave.rc).toBe(0);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(seat-update-hold) a held migrate step never moves — a direct step drive into an empty wave fails without a single migrate call', async () => {
+  const w = world();
+  try {
+    writeSeatUpdateHold(w.root, { reason: '전면 점검', until: new Date(w.clock + 60_000).toISOString(), owner: 'OP' }, new Date(w.clock));
+    const d = () => deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, OLD)] });
+    const trail = await walk(w, 'run-h4', { launch: 'cli', sender: 'OP', actor: 'OP', actorBasis: 'caller', expectedDesired: DESIRED }, d, null, undefined, () => readSeatUpdateHold(w.root, new Date(w.clock)));
+    expect(trail).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:waiting', 'baton:ok', 'report:fail', 'failed']);
+    expect(w.migrated).toEqual([]);                          // moves 0 — the pane never got a restart request
+    const wave = fileWaveIo(w.root).read()!;
+    expect(wave.phase).toBe('failed');
+    expect(wave.rc).toBe(1);
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 });

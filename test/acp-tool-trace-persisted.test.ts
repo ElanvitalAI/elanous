@@ -167,7 +167,7 @@ describe('TUI-OBS-TRACE-PERSIST — 원장에 아직 없는 세션의 흔적', (
     rmSync(root, { recursive: true, force: true });
   };
 
-  const runShellArgs = { command: ['bash', '-lc', "ssh node-c 'bun test test/x.test.ts'"], cwd: '/tmp/seat' };
+  const runShellArgs = { command: ['bash', '-lc', "ssh minih 'bun test test/x.test.ts'"], cwd: '/tmp/seat' };
 
   it('defers instead of failing, then lands exactly one trace row once the turn-end adopt creates the session', async () => {
     await beforeEachFn();
@@ -200,7 +200,7 @@ describe('TUI-OBS-TRACE-PERSIST — 원장에 아직 없는 세션의 흔적', (
       const toolRows = loaded.messages.filter((m) => m.role === 'tool');
       expect(toolRows).toHaveLength(1);
       expect(toolRows[0]!.toolName).toBe('RunShell');
-      expect(String(toolRows[0]!.toolArgs)).toContain('ssh node-c');
+      expect(String(toolRows[0]!.toolArgs)).toContain('ssh minih');
       expect(pendingAcpToolTraceCount(sid)).toBe(0);
       expect(events.map(([e]) => e)).toEqual(['trace-persist-deferred', 'trace-persist-flushed']);
       expect(events[1]![1]).toEqual({ sessionId: sid, flushed: 1, failed: 0 });

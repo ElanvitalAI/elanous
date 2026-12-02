@@ -1,5 +1,5 @@
 import { withCapabilityDiscoveryDescription } from './capability-discovery.js';
-import { APP_BUILD_PLUGIN_ID, appBuildDeclinedFailure } from './app-build-decline-guard.js';
+import { APP_BUILD_PLUGIN_ID, appBuildDeclinedFailure, isAppBuildDeclined } from './app-build-decline-guard.js';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -76,6 +76,20 @@ export function createPluginRouteAdapter(options: {
   const tools = loadNativeRouteTools(options.pluginRoot);
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   let shadowedNames = new Set<string>();
+  const normalizeAppBuildDecline = (
+    tool: NativePluginRouteTool,
+    result: { ok: true; result: unknown } | { ok: false; error: string; code?: string },
+  ) => {
+    // APP-BUILD-DECLINE-NO-BYPASS-DEPLOY: a declined or unanswered app_build confirmation is an
+    // owner decision; the model gets an explicit structured result across both dispatch() and hostTools().
+    if (!result.ok && tool.pluginId === APP_BUILD_PLUGIN_ID && tool.route.requiresConfirm
+      && (result.error === `confirmation declined for ${tool.name}`
+        || result.error.startsWith(`confirmation failed closed for ${tool.name}:`))) {
+      return appBuildDeclinedFailure(tool.name,
+        result.error.startsWith('confirmation failed closed') ? 'confirmation-failed' : 'declined');
+    }
+    return result;
+  };
   const asToolDef = (tool: NativePluginRouteTool): LLMToolDef => ({
     name: tool.name,
     description: tool.description,
@@ -83,8 +97,13 @@ export function createPluginRouteAdapter(options: {
     // Route-only manifests use symbolic handlers. The TUI adapter resolves those at dispatch time.
     handler: async (args) => {
       const context = await options.getDispatchContext?.() as ToolRuntimeContext | undefined;
-      const result = await dispatch(tool, args as Record<string, unknown>, false, context);
-      return result.ok ? result.result : { error: result.error, ...(result.code ? { code: result.code } : {}) };
+      const result = normalizeAppBuildDecline(tool, await dispatch(tool, args as Record<string, unknown>, false, context));
+      if (result.ok) return result.result;
+      if (isAppBuildDeclined(result)) {
+        const { ok: _ok, ...structured } = result;
+        return structured;
+      }
+      return { error: result.error, ...(result.code ? { code: result.code } : {}) };
     },
     pluginId: tool.pluginId,
     route: tool.route,
@@ -202,16 +221,7 @@ export function createPluginRouteAdapter(options: {
       const tool = byName.get(name);
       if (!tool) return null;
       const result = await dispatch(tool, args, confirmed, context);
-      // APP-BUILD-DECLINE-NO-BYPASS-DEPLOY: a declined or unanswered app_build confirmation is an
-      // owner decision; the model gets an explicit structured result, not a bare error string.
-      if (!result.ok && tool.pluginId === APP_BUILD_PLUGIN_ID && tool.route.requiresConfirm
-        && (result.error === `confirmation declined for ${tool.name}`
-          || result.error.startsWith(`confirmation failed closed for ${tool.name}:`))) {
-        const declined = appBuildDeclinedFailure(tool.name,
-          result.error.startsWith('confirmation failed closed') ? 'confirmation-failed' : 'declined');
-        return declined;
-      }
-      return result;
+      return normalizeAppBuildDecline(tool, result);
     },
   };
 }

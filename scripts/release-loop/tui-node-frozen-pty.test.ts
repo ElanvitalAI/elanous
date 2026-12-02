@@ -7,7 +7,7 @@ import { tuiChecks } from './tui-node-checks';
 
 // OP #129723 / JUD-C #129739 mustFix regression (esc-alive): a SIGSTOPed (frozen) TUI redraws
 // nothing, so the old help-closes screen-remainder check passed vacuously on the already-seen
-// /help frame (node-b isolation probe: frozen 2/2 → help-closes=true, marker never shown; live
+// /help frame (msb1 isolation probe: frozen 2/2 → help-closes=true, marker never shown; live
 // control 2/2 → marker shown). esc-alive types a unique marker after Esc: a live session echoes
 // it on the ❯ input line with the footer still «Turn idle»; a frozen screen shows no fresh
 // frame (afterMarker == afterEsc) and must fail. Real PTY — macOS hosts only (the gate runs here).

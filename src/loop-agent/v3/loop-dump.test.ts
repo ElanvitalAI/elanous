@@ -1,17 +1,18 @@
 // LOOP-DUMP — the pure judgement and rendering over a fake ledger of three agents (normal · retry-wait · rights denied) ⊕ one seat.
 // Expectations are independent literals (never built from the product's renderers).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildAgentDump, buildSeatDump, indexRows, loadLoopDumpPolicy, maskDeep, parseLoopDumpPolicy, parseSinceMin, readJsonlTail, renderAgentMd, renderIndexMd,
-  type AgentFacts, type LoopDumpPolicy,
+  buildAgentDump, buildSeatDump, childRunFactFromJob, lastTickOf, indexRows, loadLoopDumpPolicy, maskDeep, parseLoopDumpPolicy, parseSinceMin, readJsonlTail, renderAgentMd, renderIndexMd,
+  type AgentFacts, type ChildRunFact, type LoopDumpPolicy,
 } from './loop-dump.js';
+import { runLoopDump } from './loop-dump-cli.js';
 
 const NOW = new Date('2026-12-01T08:00:00.000Z');
 const policy: LoopDumpPolicy = {
-  sinceDefaultMin: 120, timelineRows: 50, mailRows: 3, fireRows: 3, tailBytes: 100000, stallSuspectMin: 45, unreadOldMin: 30, voiceWindowMin: 60,
+  sinceDefaultMin: 120, timelineRows: 50, mailRows: 3, fireRows: 3, childJobRows: 20, tailBytes: 100000, stallSuspectMin: 45, unreadOldMin: 30, voiceWindowMin: 60,
   excerptChars: 200, logRows: 5, logsTimeoutSec: 5, remoteTimeoutSec: 5, mask: ['sk-[A-Za-z0-9]{8,}'], remoteCommand: ['dump-cmd'],
 };
 
@@ -152,9 +153,72 @@ describe('loop dump — policy · window · ledger tail', () => {
   });
   test('JSONL tail drops the cut first line and torn lines', () => {
     const dir = mkdtempSync(join(tmpdir(), 'loop-dump-'));
+    try {
     const p = join(dir, 'x.jsonl');
     writeFileSync(p, '{"n":1,"pad":"aaaaaaaaaaaaaaaaaaaa"}\n{"n":2}\nnot json\n{"n":3}\n');
     expect(readJsonlTail<{ n: number }>(p, 30).map(r => r.n)).toEqual([2, 3]);
     expect(readJsonlTail(join(dir, 'absent.jsonl'), 30)).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('v4 child runs', () => {
+  test('policy requires a positive child_job_rows', () => {
+    const yaml = readFileSync(join(process.cwd(), 'graphs/policies/loop-dump.yaml'), 'utf8');
+    expect(parseLoopDumpPolicy(yaml).childJobRows).toBe(20);
+    expect(() => parseLoopDumpPolicy(yaml.replace(/^\s*child_job_rows:.*$/mu, ''))).toThrow('child_job_rows');
+    expect(() => parseLoopDumpPolicy(yaml.replace(/child_job_rows: 20/u, 'child_job_rows: 0'))).toThrow('child_job_rows');
+  });
+  test('tick optional fields validate all numbers independently', () => {
+    const budget = { usedSec: 12, limitSec: 30, deferredRuns: 2 }; // 출처: R-TST36 테스트 픽스처 (틱 예산 표시 검증용 입력)
+    const desk = { submitted: 3, done: 2, stale: 1, resubmitted: 1, failed: 0 };
+    expect(lastTickOf({ budget, desk })?.budget).toEqual(budget);
+    expect(lastTickOf({ budget, desk })?.desk).toEqual(desk);
+    expect(Object.hasOwn(lastTickOf({})!, 'budget')).toBe(false);
+    expect(Object.hasOwn(lastTickOf({ budget: { ...budget, usedSec: NaN }, desk: { ...desk, done: Infinity } })!, 'budget')).toBe(false);
+    expect(Object.hasOwn(lastTickOf({ budget: { ...budget, usedSec: NaN }, desk: { ...desk, done: Infinity } })!, 'desk')).toBe(false);
+  });
+  test('sort, window, cap, masking, rendering and unknown', () => {
+    const mk = (over: Partial<ChildRunFact>): ChildRunFact => ({ key: 'k', kind: 'sim-scene', by: 'ALPHA', cell: 'SL', head: 'e'.repeat(40), host: 'vm1', status: 'running', attempt: 1, queuedAt: '2026-12-01T07:40:00Z', startedAt: '2026-12-01T07:50:00Z', endedAt: null, updatedAt: '2026-12-01T07:55:00Z', rc: null, why: null, receiptPath: null, ...over });
+    const children = [mk({ key: 'old', status: 'done', endedAt: '2026-12-01T04:00:00Z' }), mk({ key: 'done', status: 'failed', endedAt: '2026-12-01T07:52:00Z', why: 'sk-SECRET9999 | bad' }), mk({ key: 'queued', status: 'queued', updatedAt: '2026-12-01T07:59:00Z' }), mk({ key: 'b' }), mk({ key: 'a' })];
+    const tick = lastTickOf({ budget: { usedSec: 12, limitSec: 30, deferredRuns: 2 }, desk: { submitted: 3, done: 2, stale: 1, resubmitted: 1, failed: 0 } }); // 출처: R-TST36 테스트 픽스처 (틱 예산 표시 검증용 입력)
+    const dump = buildAgentDump(base({ childRuns: children, lastTick: tick }), NOW, policy, 120);
+    expect(dump.childRuns?.map(x => x.launchKey)).toEqual(['a', 'b', 'queued', 'done']);
+    expect(dump.childRuns?.[0]?.ageMin).toBe(10);
+    expect(buildAgentDump(base({ childRuns: children }), NOW, { ...policy, childJobRows: 2 }, 120).childRuns?.map(x => x.launchKey)).toEqual(['a', 'b']);
+    const md = renderAgentMd(dump, policy);
+    expect(md).toContain('틱 예산: 12/30s · 미룸 2 · 접수처 의뢰 3 · 완료 2 · 옛head 1 · 재의뢰 1 · 실패 0');
+    expect(md).toContain('| a | sim-scene | SL | eeeeeeeeeeee | vm1 | running |');
+    expect(md).toContain('«masked» ¦ bad');
+    expect(md).not.toContain('sk-SECRET9999');
+    expect(renderAgentMd(buildAgentDump(base({ childRuns: null }), NOW, policy, 120), policy)).toContain('- 모름(게이트 접수처 원장 읽기 실패)');
+    expect(renderAgentMd(buildAgentDump(base({ childRuns: [] }), NOW, policy, 120), policy)).toContain('- (자식 런 없음)');
+    expect(buildAgentDump(base({ childRuns: undefined }), NOW, policy, 120).childRuns).toEqual([]);
+  });
+  test('runLoopDump reads jobs without creating desk locks or directories', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'loop-dump-desk-'));
+    try {
+      const opts = { agent: 'judge-butler', write: false, logs: false, seats: false, since: '120m' };
+      const missing = join(root, 'missing'); mkdirSync(missing);
+      const a = await runLoopDump({ ...opts, stateRoot: missing });
+      expect(a.loops.length).toBe(1);
+      expect(a.loops[0]!.childRuns).toEqual([]);
+      expect(existsSync(join(missing, 'gate-desk'))).toBe(false);
+      const state = join(root, 'valid'); const jobs = join(state, 'gate-desk', 'jobs'); mkdirSync(jobs, { recursive: true });
+      const at = new Date().toISOString();
+      const job = { key: 'launch-key', kind: 'sim-scene' as const, by: 'judge-butler', params: { cell: 'SL', head: 'e'.repeat(40) }, status: 'running' as const, attempt: 1, host: 'vm1', queuedAt: at, updatedAt: at };
+      writeFileSync(join(jobs, 'job.json'), JSON.stringify(job));
+      expect(childRunFactFromJob(job).cell).toBe('SL');
+      const b = await runLoopDump({ ...opts, stateRoot: state });
+      expect(b.loops[0]!.childRuns?.map(x => x.launchKey)).toEqual(['launch-key']);
+      expect(readdirSync(join(state, 'gate-desk'))).toEqual(['jobs']);
+      expect(readdirSync(jobs)).toEqual(['job.json']);
+      writeFileSync(join(jobs, 'broken.json'), '{bad');
+      const c = await runLoopDump({ ...opts, stateRoot: state });
+      expect(c.loops[0]!.childRuns).toBeNull();
+      expect(c.loops[0]!.unreadable).toContain('게이트 접수처 원장');
+      expect(readdirSync(join(state, 'gate-desk'))).toEqual(['jobs']);
+      expect(readdirSync(jobs).sort()).toEqual(['broken.json', 'job.json']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

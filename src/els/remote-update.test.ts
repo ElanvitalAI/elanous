@@ -25,23 +25,23 @@ test('remote runtime remains optional for old receipts but rejects malformed val
 
 test('remote progress rejects split UTF-8 and control characters in arbitrary stderr', () => {
   const output: string[] = [];
-  const lines = remoteProgressLines('node-b', line => output.push(line));
+  const lines = remoteProgressLines('msb1', line => output.push(line));
   const data = Buffer.from('남은 자리 2\nELS_UPDATE_PROGRESS remaining=2 eta=3\x1b[31m\nELS_UPDATE_PROGRESS remaining=1 eta=2\n');
   lines.write(data.subarray(0, 2));
   expect(output).toEqual([]);
   for (let i = 2; i < data.length; i++) lines.write(data.subarray(i, i + 1));
   lines.end();
-  expect(output).toEqual(['[node-b] Remaining seats: 1 · 2s remaining']);
+  expect(output).toEqual(['[msb1] Remaining seats: 1 · 2s remaining']);
 });
 
 test('remote progress accepts only complete numeric records, never arbitrary stderr or split secrets', () => {
   const output: string[] = [];
-  const lines = remoteProgressLines('node-b', line => output.push(line));
+  const lines = remoteProgressLines('msb1', line => output.push(line));
   const data = Buffer.from('token=secret-value /private/path\nELS_UPDATE_PROGRESS remaining=2 eta=35\nELS_UPDATE_PROGRESS remaining=3 eta=4 token=secret-value\n' + 'x'.repeat(200) + 'ELS_UPDATE_PROGRESS remaining=7 eta=8\n');
   for (let i = 0; i < data.length; i += 3) lines.write(data.subarray(i, i + 3));
   lines.write(Buffer.from('unfinished token=secret-value /private/path'));
   lines.end();
-  expect(output).toEqual(['[node-b] Remaining seats: 2 · 35s remaining']);
+  expect(output).toEqual(['[msb1] Remaining seats: 2 · 35s remaining']);
 });
 
 test('registered remote update requires a URL-matched SSH target and a pinned known_hosts file', () => {
@@ -117,7 +117,7 @@ test('a seatless remote pane may come back named by its own folder only', () => 
 
 test('a seatless remote pane in a seats/OP folder is OP: refused before any SSH child', async () => {
   const host = { name: 'hostb', baseUrl: 'http://100.64.0.7:8790',
-    update: { sshTarget: 'user@100.64.0.7', knownHostsFile: '/missing', catchUpSeat: 'TC' as const } };
+    update: { sshTarget: 'joosung@100.64.0.7', knownHostsFile: '/missing', catchUpSeat: 'TC' as const } };
   await expect(runRemoteUpdate(host, [{ address: 'hostb:w/t/p', host: 'hostb', reach: 'up', seat: null, state: 'working', cwd: '/Users/x/hq/seats/OP' }], 'a'.repeat(40)))
     .rejects.toThrow('remote OP seat requires');
 });
@@ -128,7 +128,7 @@ test('the remote before-step writes the HQ desired sha on a follower host whatev
   writeFileSync(known, '100.64.0.7 ssh-ed25519 AAAA\n', { mode: 0o600 });
   const desired = 'c'.repeat(40);
   const { script } = remoteUpdateCommand({ name: 'hostb', baseUrl: 'http://100.64.0.7:8790',
-    update: { sshTarget: 'user@100.64.0.7', knownHostsFile: known, catchUpSeat: 'TC' } }, desired);
+    update: { sshTarget: 'joosung@100.64.0.7', knownHostsFile: known, catchUpSeat: 'TC' } }, desired);
   // the first two lines are `set -eu` and the before-step; run them for real in a temp HOME
   const before = script.split('\n').slice(0, 2).join('\n');
   const home = join(dir, 'home');
@@ -176,7 +176,7 @@ test('the parent names the refusing step from fixed-shape lines only, never arbi
   expect(remoteRefusal('', 'ELS_UPDATE_ALL_REFUSED=../../etc secret')).toBe('remote output omitted');
 });
 
-// UPDATE-ALL-REMOTE-ACTOR (12-01 01:49): «catch-up: rail ledger refused: no actor» on minim5·node-b — the SSH child had no actor.
+// UPDATE-ALL-REMOTE-ACTOR (12-01 01:49): «catch-up: rail ledger refused: no actor» on minim5·msb1 — the SSH child had no actor.
 test('remote actor: ELANOUS_ACTOR, then ELANOUS_TRACK, then els-update-all:<seat>; an unshaped value falls through', () => {
   expect(remoteUpdateActor({ ELANOUS_ACTOR: 'cron:rail-regular-2h', ELANOUS_TRACK: 'OP' }, 'OP')).toBe('cron:rail-regular-2h');
   expect(remoteUpdateActor({ ELANOUS_TRACK: 'OP' }, 'RES-INFRA')).toBe('OP');
@@ -189,7 +189,7 @@ test('the remote catch-up and update-all lines both carry the caller actor; no a
   const dir = mkdtempSync(join(tmpdir(), 'els-remote-actor-'));
   const known = join(dir, 'known_hosts');
   writeFileSync(known, '100.64.0.7 ssh-ed25519 AAAA\n', { mode: 0o600 });
-  const host: FederatedHost = { name: 'hostb', baseUrl: 'http://100.64.0.7:8790', update: { sshTarget: 'user@100.64.0.7', knownHostsFile: known, catchUpSeat: 'TC' } };
+  const host: FederatedHost = { name: 'hostb', baseUrl: 'http://100.64.0.7:8790', update: { sshTarget: 'joosung@100.64.0.7', knownHostsFile: known, catchUpSeat: 'TC' } };
   const lines = remoteUpdateCommand(host, 'c'.repeat(40), 'OP').script.split('\n');
   expect(lines.filter(line => line.includes(' self-update --catch-up '))).toEqual([
     `env COORD_ID=RES-INFRA ELANOUS_ACTOR='OP' 'eln' self-update --catch-up --seat TC --json --expected-desired '${'c'.repeat(40)}'`]);

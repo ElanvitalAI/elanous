@@ -59,6 +59,38 @@ const silent = { a: '{"outcome":"ok"}', b: '{"outcome":"ok"}', c: '{"outcome":"o
 
 // ── (c) USD budget ───────────────────────────────────────────────────────────
 
+test('C1b in-process nodes meter their costUsd (field or evidence) and stop before the next node — ELAN-V5 S6.a', async () => {
+  const dir = tempDir('graph-usd-inproc-');
+  const path = join(dir, 'graph.yaml');
+  writeFileSync(path, `graph_id: usd-inproc
+version: 1
+entry_node: a
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: a, kind: agent, recipe: 'handler:usd-a', max_visits: ${fixtureMaxVisits} }
+  - { node_id: b, kind: agent, recipe: 'handler:usd-b', max_visits: ${fixtureMaxVisits} }
+  - { node_id: c, kind: agent, recipe: 'handler:usd-c', max_visits: ${fixtureMaxVisits} }
+  - { node_id: done, kind: gate, recipe: none, max_visits: ${fixtureMaxVisits} }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: ${fixtureMaxVisits} }
+edges:
+  - { from: a, to: b }
+  - { from: b, to: c }
+  - { from: c, to: done }
+`);
+  writeFileSync(join(dir, 'recipes.yaml'), '{}\n');
+  const ran: string[] = [];
+  const handlers = {
+    'usd-a': () => { ran.push('a'); return { ok: true, outcome: 'ok', costUsd: 0.4 }; },
+    'usd-b': () => { ran.push('b'); return { ok: true, outcome: 'ok', evidence: { costUsd: 0.7 } }; },
+    'usd-c': () => { ran.push('c'); return { ok: true, outcome: 'ok', costUsd: 0.1 }; },
+  };
+  const run = await runGraph(path, { budgetUsd: 1, quiet: true, deps: { root: join(dir, 'state'), inProcessHandlers: handlers, runBash: async () => { throw new Error('no shell'); } } });
+  expect(run.status).toBe('paused');
+  expect(run.reason).toBe('usd-budget-exceeded');
+  expect(ran).toEqual(['a', 'b']);
+  expect(run.usdBudget).toEqual({ budgetUsd: 1, measuredUsd: 1.1, measuredNodes: 2, unmeasuredNodes: [] });
+});
+
 test('C1 measured cost reaching the budget pauses before the next node with an event', async () => {
   const { path, root, runBash, calls } = chain(costly);
   const run = await runGraph(path, { budgetUsd: 1, quiet: true, deps: { root, runBash } }); // Source: #38422 case table (C-cells; fixture costs 0.6 per node)

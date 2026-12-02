@@ -16,6 +16,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { relaxHold } from '../../shell-primitive/relax-hold.js';
+import { parseLedgerBoundPolicy, resolveLedgerWait, type HandLedgerFacts, type LedgerBoundPolicy, type ResolvedLedgerWait } from './wait-ledger.js';
+export type { HandLedgerFacts, LedgerBoundPolicy, LedgerCellWhoFact, LedgerReceiptFact, LedgerReplyFact, ResolvedLedgerWait, ResolvedLedgerWaitKind } from './wait-ledger.js';
+export { extractAwaitedCell, extractAwaitedPr, parseLedgerBoundPolicy, resolveLedgerWait, retargetTextFor } from './wait-ledger.js';
 
 export const HAND_STALL_KINDS = ['working', 'approval', 'pregate', 'landing', 'judge', 'decision', 'dependency', 'silent', 'idle'] as const;
 export type HandStallKind = typeof HAND_STALL_KINDS[number];
@@ -35,6 +38,7 @@ export interface HandStallPolicy {
   readonly ladder: Readonly<Partial<Record<HandStallKind, LadderStep>>>;
   readonly retargetText: string;
   readonly escalateTo: string;
+  readonly ledgerBound: LedgerBoundPolicy;
   readonly safe: { readonly allowReasons: readonly string[]; readonly denyLiterals: readonly string[]; readonly tempPrefixes: readonly string[]; readonly lookbackMin: number };
 }
 
@@ -75,7 +79,7 @@ export function parseHandStallPolicy(text: string): HandStallPolicy {
     ownerKinds: (Array.isArray(o.owner_kinds) ? o.owner_kinds : []).map((r, i) => { const x = obj(r); if (typeof x.prefix !== 'string' || !x.prefix) throw new Error(`hand-stall.yaml: owner_kinds[${i}].prefix missing`); return { prefix: x.prefix.toUpperCase(), kind: kind(x.kind, `owner_kinds[${i}].kind`) }; }),
     ownerDefault: kind(o.owner_default, 'owner_default'),
     hintTailLines: num(hintsRaw.tail_lines, 'screen_hints.tail_lines'), hints, ladder,
-    retargetText: o.retarget_text, escalateTo: o.escalate_to,
+    retargetText: o.retarget_text, escalateTo: o.escalate_to, ledgerBound: parseLedgerBoundPolicy(o.ledger_bound),
     safe: { allowReasons: strs(safe.allow_reasons), denyLiterals: strs(safe.deny_literals), tempPrefixes: strs(safe.temp_prefixes), lookbackMin: num(safe.lookback_min, 'safe_approval.lookback_min') },
   };
 }
@@ -99,9 +103,11 @@ export interface HandView {
   /** The screen (plain) — undefined = not read. Only the policy's literal fragments are looked for, in its last lines. */
   readonly screen?: string;
   /** The newest open ✋ this hand raised: its receiver (current rung) is the decision owner. */
-  readonly hand?: { readonly id: number; readonly owner: string; readonly sinceMs: number; readonly reason?: string };
+  readonly hand?: { readonly id: number; readonly owner: string; readonly sinceMs: number; readonly reason?: string; readonly refs?: readonly string[] };
   /** The newest open work block this hand holds. */
-  readonly block?: { readonly cell: string; readonly on: string; readonly kind?: string; readonly sinceMs: number };
+  readonly block?: { readonly cell: string; readonly on: string; readonly kind?: string; readonly sinceMs: number; readonly refs?: readonly string[]; readonly dependsOn?: string };
+  /** Live HQ ledger facts bound to this hand's wait (HAND-WAIT-LEDGER-BOUND). */
+  readonly ledger?: HandLedgerFacts;
   /** The newest pending approval request of this seat. */
   readonly approval?: ApprovalRequest;
   /** Ready work for this hand: true · false · undefined = not known. */
@@ -123,6 +129,10 @@ export interface HandStall {
   readonly why: string;
   readonly hasWork?: boolean;
   readonly approval?: ApprovalRequest;
+  /** Ledger proof that the current wait has already resolved. */
+  readonly resolvedWait?: ResolvedLedgerWait;
+  /** HQ-board WIP held by this hand; overrides remote local NO_WORK. */
+  readonly heldCells?: readonly string[];
 }
 
 const up = (s: string | undefined): string => (s ?? '').trim().toUpperCase();
@@ -146,8 +156,10 @@ export function classifyHand(v: HandView, nowMs: number, policy: HandStallPolicy
   const activity = (v.activity ?? '').toLowerCase();
   if (state === 'EXITED' || activity === 'exited') return null;
   const base = { seat: v.seat, address: v.address, host: v.host ?? '' };
-  const make = (kind: HandStallKind, sinceMs: number, source: HandStall['source'], why: string, owner?: string, extra: Partial<HandStall> = {}): HandStall =>
-    ({ ...base, kind, sinceMs, minutes: minutesSince(nowMs, sinceMs), source, why: why.slice(0, 160), ...(owner ? { owner } : {}), ...extra });
+  const make = (kind: HandStallKind, sinceMs: number, source: HandStall['source'], why: string, owner?: string, extra: Partial<HandStall> = {}): HandStall => {
+    const resolvedWait = resolveLedgerWait({ kind, sinceMs, seat: v.seat }, v.ledger, policy.ledgerBound);
+    return ({ ...base, kind, sinceMs, minutes: minutesSince(nowMs, sinceMs), source, why: why.slice(0, 160), ...(owner ? { owner } : {}), ...extra, ...(resolvedWait ? { resolvedWait } : {}), ...(v.ledger?.heldCells?.length ? { heldCells: v.ledger.heldCells, ...(kind === 'idle' ? { hasWork: true } : {}) } : {}) });
+  };
   const statusSince = v.status?.since ?? nowMs;
   // ① the approval window — the status code says so, or the seat has a pending request and is not reported working
   if (state === 'WAITING_APPROVAL') return make('approval', v.approval?.atMs ?? statusSince, 'status', `${state}${v.status?.reason ? ` ${v.status.reason}` : ''}`, policy.ladder.approval?.owner ?? 'OP', v.approval ? { approval: v.approval } : {});
@@ -265,6 +277,8 @@ export function stallStep(s: HandStall, nowMs: number, policy: HandStallPolicy, 
   if (!step || s.kind === 'working') return null;
   const done = (a: StallAction): boolean => marks[stallMarkKey(s, a)] !== undefined;
   const owner = s.owner ?? step.owner;
+  // Ledger facts outrank elapsed-time ladders: an answer/receipt/owner change already happened, so free the hand now.
+  if (s.resolvedWait && s.minutes >= policy.ledgerBound.unblockMin && !done('retarget-hand')) return { action: 'retarget-hand', why: `${s.seat} ${s.resolvedWait.summary} — 원장 사실로 대기 해제` };
   if (s.kind === 'approval') {
     if (step.safe_approve && s.approval && !done('safe-approve')) {
       const v = approvalVerdict(s.approval.command, s.approval.reason, policy);
@@ -274,7 +288,8 @@ export function stallStep(s: HandStall, nowMs: number, policy: HandStallPolicy, 
     return null;
   }
   if (s.kind === 'idle') {
-    if (s.hasWork === true && s.minutes >= (step.retarget_min ?? 0) && !done('retarget-hand')) return { action: 'retarget-hand', why: `${s.seat} 유휴인데 일감 있음` };
+    const minWait = s.heldCells?.length ? policy.ledgerBound.remoteIdleRetargetMin : (step.retarget_min ?? 0);
+    if (s.hasWork === true && s.minutes >= minWait && !done('retarget-hand')) return { action: 'retarget-hand', why: s.heldCells?.length ? `${s.seat} 원격 유휴/NO_WORK 이지만 본부 WIP 보유(${s.heldCells.join(', ')})` : `${s.seat} 유휴인데 일감 있음` };
     return null;
   }
   if (step.retarget_min !== undefined && s.minutes >= step.retarget_min && !done('retarget-hand')) return { action: 'retarget-hand', why: `${s.seat} ${s.kind} 대기 ${s.minutes}분 — 같은 손에 다른 일` };

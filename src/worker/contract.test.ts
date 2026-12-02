@@ -8,11 +8,13 @@ import type {
 } from './contract';
 import {
   BINDING_KINDS,
+  BROWSER_WORKER_CAPABILITY,
   ENVELOPE_KINDS,
   ENVELOPE_PRIORITIES,
   WORKER_CONTRACT_VERSION,
   WORKER_ISOLATIONS,
   WORKER_KINDS,
+  WORKER_OPERATIONS,
   WORKER_STATES,
   WORKER_TERMINAL_STATES,
   isWorkerState,
@@ -58,9 +60,15 @@ describe('WORKER-CONTRACT v1 리터럴', () => {
     expect(isWorkerState('exited')).toBe(false);
   });
 
-  test('§5 kind 다섯 · isolation 셋', () => {
-    expect([...WORKER_KINDS]).toEqual(['shell', 'inline-agent', 'pane-agent', 'cli', 'auto']);
+  test('§5 kind 여덟(browser · elan 포함) · isolation 셋 · 6 동작 능력 선언', () => {
+    expect([...WORKER_KINDS]).toEqual(['shell', 'script', 'inline-agent', 'pane-agent', 'cli', 'browser', 'elan', 'auto']);
     expect([...WORKER_ISOLATIONS]).toEqual(['inline-isolated', 'isolated-session', 'session']);
+    expect([...WORKER_OPERATIONS]).toEqual(['spawn', 'observe', 'send', 'steer', 'collect', 'stop']);
+    expect(BROWSER_WORKER_CAPABILITY.kind).toBe('browser');
+    expect(BROWSER_WORKER_CAPABILITY.ptyBytes).toBe(0);
+    expect([...BROWSER_WORKER_CAPABILITY.operations]).toEqual([...WORKER_OPERATIONS]);
+    expect([...BROWSER_WORKER_CAPABILITY.observeKinds]).toEqual(['screenshot', 'text', 'state']);
+    expect(BROWSER_WORKER_CAPABILITY.sendVia).toBe('aside-exec');
   });
 
   test('§7 봉투 kind 다섯 · 우선순위 셋(사람 입력 > urgent > high > normal)', () => {

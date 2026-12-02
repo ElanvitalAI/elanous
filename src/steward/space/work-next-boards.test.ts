@@ -38,8 +38,8 @@ describe('pullBoards — the boards one pull walks (schedule rows = the ledger)'
   test('working board first, then the next N scheduled boards in numeric version order', () => {
     expect(pullBoards('0.3.40', ['0.4.10', '0.4.2', '0.3.39', '0.4.1', '0.4.11', '0.3.40'], 3)).toEqual(['0.3.40', '0.4.1', '0.4.2', '0.4.10']);
   });
-  test('an unscheduled archive board (0.4.12) is never walked', () => {
-    expect(pullBoards('0.4.11', ['0.4.10', '0.4.11', '0.4.13', '0.4.14'], 2)).toEqual(['0.4.11', '0.4.13', '0.4.14']);
+  test('an unscheduled archive board (archive-0412) is never walked', () => {
+    expect(pullBoards('0.4.11', ['0.4.10', '0.4.11', '0.4.12', '0.4.13', 'archive-0412'], 2)).toEqual(['0.4.11', '0.4.12', '0.4.13']);
   });
   test('next_boards 0 = the working board only', () => {
     expect(pullBoards('0.3.40', ['0.4.1', '0.4.2'], 0)).toEqual(['0.3.40']);

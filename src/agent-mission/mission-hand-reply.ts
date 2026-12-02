@@ -3,6 +3,10 @@ import { createMissionOutStore, type MissionReplyMessageFields } from './mission
 import { postMissionLineEvent } from './mission-line.js';
 import { sanitizeForPtyInput } from './provision.js';
 import { requestRemotePtyControl } from '../pty-shell/pty-control-ipc.js';
+import {
+  applyHeadlessMissionCorrection,
+  type HeadlessCorrectionApplyDeps,
+} from './headless-correction.js';
 
 export interface MissionHandReplyTarget {
   missionId: string;
@@ -16,25 +20,45 @@ export interface MissionHandReplyTarget {
 
 export type MissionHandReplyResult =
   | { ok: true; recorded: true; delivered: true; delivery: 'pty-arbiter'; lineId: string }
+  | { ok: true; recorded: true; delivered: true; delivery: 'headless-apply'; lineId: string; stopped: boolean; state: string }
   | { ok: true; recorded: true; delivered: false; delivery: 'ask-ledger' | 'record-only'; lineId: string }
   | { ok: false; recorded: boolean; delivered: false; reason: string; lineId?: string };
 
-/** Persist headless answers/corrections for the waiting mission worker; never write to a PTY. */
+/** Persist headless answers/corrections for the waiting mission worker; never write to a PTY.
+ *  When `headlessApply` is provided for `kind: 'correct'`, durably applies the correction
+ *  (correction ledger + worker event + optional stop) instead of record-only. */
 export async function recordHeadlessMissionHandReply(input: {
   missionId: string;
   kind: 'answer' | 'correct';
   text: string;
-  replyTo: number;
+  replyTo?: number;
   scope?: string;
   stop?: boolean;
   priority?: string;
-}, store: ReturnType<typeof createMissionOutStore>): Promise<MissionHandReplyResult> {
+  actor?: 'agent' | 'human';
+}, store: ReturnType<typeof createMissionOutStore>, headlessApply?: ({ stateRoot: string } & HeadlessCorrectionApplyDeps)): Promise<MissionHandReplyResult> {
+  if (input.kind === 'correct' && headlessApply) {
+    return applyHeadlessMissionCorrection(
+      {
+        stateRoot: headlessApply.stateRoot,
+        missionId: input.missionId,
+        text: input.text,
+        scope: input.scope ?? '',
+        stop: input.stop as boolean,
+        priority: input.priority ?? '',
+        ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+        ...(input.actor ? { actor: input.actor } : {}),
+      },
+      store,
+      headlessApply,
+    );
+  }
   const record = store.read(input.missionId);
   if (!record) return { ok: false, recorded: false, delivered: false, reason: 'mission not found' };
   if (record.status !== 'running') return { ok: false, recorded: false, delivered: false, reason: `mission is ${record.status}` };
   const lineId = randomUUID();
   const fields: MissionReplyMessageFields = {
-    lineId, kind: input.kind, replyTo: input.replyTo, source: 'parent-hand-reply',
+    lineId, kind: input.kind, ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}), source: 'parent-hand-reply',
     ...(input.kind === 'correct' ? {
       state: 'correct 미적용(headless record-only)',
       ...(input.scope ? { scope: input.scope } : {}),
@@ -49,6 +73,72 @@ export async function recordHeadlessMissionHandReply(input: {
     return { ok: false, recorded: false, delivered: false, reason: error instanceof Error ? error.message : String(error), lineId };
   }
 }
+
+export interface ParentMissionCorrectionInput {
+  readonly stateRoot: string;
+  readonly missionId: string;
+  readonly text: string;
+  readonly scope: string;
+  readonly stop: boolean;
+  readonly priority: string;
+  readonly actor?: 'agent' | 'human';
+  readonly replyTo?: number;
+  readonly runId?: string;
+  /** Optional PTY-backed target; when omitted (or lacking ptyId/runId), uses headless apply. */
+  readonly target?: MissionHandReplyTarget;
+}
+
+/**
+ * Parent->child correction caller outside classic dashboard.
+ * Routes PTY-bound external missions through the PTY arbiter (`recordAndDeliverMissionHandReply`),
+ * and routes headless external missions through durable headless apply (`applyHeadlessMissionCorrection`).
+ */
+export async function dispatchParentMissionCorrection(
+  input: ParentMissionCorrectionInput,
+  deps: {
+    store?: ReturnType<typeof createMissionOutStore>;
+    postLine?: typeof postMissionLineEvent;
+    control?: typeof requestRemotePtyControl;
+  } & HeadlessCorrectionApplyDeps = {},
+): Promise<MissionHandReplyResult> {
+  const actor = input.actor ?? 'agent';
+  if (input.target && input.target.ptyId && input.target.runId) {
+    return recordAndDeliverMissionHandReply(
+      {
+        target: input.target,
+        kind: 'correct',
+        text: input.text,
+        actor,
+        replyTo: input.replyTo ?? 1,
+        ...(input.runId ? { runId: input.runId } : {}),
+        scope: input.scope,
+        stop: input.stop,
+        priority: input.priority,
+      },
+      {
+        ...(deps.postLine ? { postLine: deps.postLine } : {}),
+        ...(deps.control ? { control: deps.control } : {}),
+      },
+    );
+  }
+  const store = deps.store ?? createMissionOutStore(input.stateRoot);
+  return applyHeadlessMissionCorrection(
+    {
+      stateRoot: input.stateRoot,
+      missionId: input.missionId,
+      text: input.text,
+      scope: input.scope,
+      stop: input.stop,
+      priority: input.priority,
+      actor,
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+    },
+    store,
+    deps,
+  );
+}
+
+export { applyHeadlessMissionCorrection };
 
 /** Record a parent answer/correction on the scoped mission line before routing it through the PTY arbiter. */
 export async function recordAndDeliverMissionHandReply(input: {

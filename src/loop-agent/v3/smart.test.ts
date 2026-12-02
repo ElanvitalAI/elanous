@@ -87,7 +87,7 @@ test('lint: repo land body card (absorbed land-steward) and judge-butler agent.y
   expect(smartConfig(jb.compiled!)!.actions.map(a => a.id)).toEqual(['mail', 'escalate-l0', 'fold-digest', 'accept-handoff', 'take-cell', 'cell-note', 'hold-add', 'hold-lift', 'request-review', 'return-rework', 'dispose']);
   expect(smartConfig(ls.compiled!)!.llmPerHour).toBe(0); // budget.llm_turns_per_hour 0 wins over plan_llm_per_hour
   const goal = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', 'judge-butler', 'goal.yaml'), 'utf8')) as { kpi: Record<string, number> };
-  expect(jb.compiled!.kpis.map(k => k.target)).toEqual([goal.kpi.greens_per_hour_min, goal.kpi.judge_queue_median_wait_max_min, goal.kpi.frozen_hands_max, goal.kpi.hand_answer_sla_min, goal.kpi.live_wait_cells_max]);
+  expect(jb.compiled!.kpis.map(k => k.target)).toEqual([goal.kpi.greens_per_hour_min, goal.kpi.judge_queue_median_wait_max_min, goal.kpi.frozen_hands_max, goal.kpi.hand_answer_sla_min, goal.kpi.live_wait_cells_max, goal.kpi.capsule_success_ratio_min]);
 });
 
 test('lint: a hook without its policy · plan without actions · two defaults · unknown KPI in serves → refused', () => {

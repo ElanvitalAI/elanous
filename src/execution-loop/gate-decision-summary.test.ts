@@ -13,10 +13,10 @@ describe('summarizeGateDecision', () => {
 
   test('placement reports substrate, pool, memory limit and unknown input names, not other fields', () => {
     const summary = summarizeGateDecision('placement', { decision: {
-      substrate: 'pod', pool: 'node-b', memory: { limit: '8Gi', tier: marker, source: 'goal' },
+      substrate: 'pod', pool: 'msb1', memory: { limit: '8Gi', tier: marker, source: 'goal' },
       unknownInputs: ['needsBrowser', 'localFiles'], localReasons: [marker], poolReachability: 'unknown', source: 'flag',
     }, explanation: marker });
-    expect(summary).toBe('substrate=pod · pool=node-b · memory=8Gi · unknown=needsBrowser,localFiles');
+    expect(summary).toBe('substrate=pod · pool=msb1 · memory=8Gi · unknown=needsBrowser,localFiles');
     expect(summarizeGateDecision('placement', { decision: {
       substrate: 'unknown', pool: null, unknownInputs: [], localReasons: [], poolReachability: 'unknown', source: 'unknown',
     }, explanation: '' })).toBe('substrate=unknown · pool=none · unknown=');

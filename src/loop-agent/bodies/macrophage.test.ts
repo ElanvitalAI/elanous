@@ -79,9 +79,9 @@ describe('macrophage → guardian reaper (delegated body)', () => {
 describe('macrophage observation parity (Terra #40447 must-fix 4 · 5)', () => {
   test('one unreadable host = KPI unknown, even when another host has candidates', async () => {
     const w = world(); const h = harness(w);
-    w.deps.hosts = () => ['mbp', 'node-b'];
+    w.deps.hosts = () => ['mbp', 'msb1'];
     const procs = w.deps.procs;
-    w.deps.procs = host => (host === 'node-b' ? null : procs(host));
+    w.deps.procs = host => (host === 'msb1' ? null : procs(host));
     const r = await tickAgent(h.card, h.body, h.ports, T0);
     expect(r.kpi).toBeNull();
     expect(r.acted).toEqual(['reap:mbp:4101']); // the readable host is still worked

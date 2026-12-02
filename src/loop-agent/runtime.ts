@@ -23,6 +23,7 @@ import { raise as raiseIncident, readback as incidentReadback, resolve as resolv
 import { errorLine, loadReadIncidentPolicy, readFailureBusLine, readFailureKey, readFailureOwner } from '../kit/incident/read-failure.js';
 import { importanceBatches, loadMailImportance, noteVoiceSeen, type ImportanceVerdict } from '../kit/mail-importance/index.js';
 import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts, type OutcomePorts } from '../kit/outcome-check/index.js';
+import { escalationOwner, loadDecisionRouting, ownersPrimer, routeDecisionLive } from '../kit/decision-routing/index.js';
 import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, readPendingVoiceDigest, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall, type VoiceDigestEntry } from './memory.js';
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
@@ -31,7 +32,7 @@ export interface Observation {
   readonly kpi: number | null;
   readonly subjects: readonly Subject[];
   readonly facts: readonly string[];
-  /** Outcome patterns seen this tick (e.g. `tsc-timeout@node-b`) — 3× in a week → candidate lesson. */
+  /** Outcome patterns seen this tick (e.g. `tsc-timeout@msb1`) — 3× in a week → candidate lesson. */
   readonly patterns?: readonly { readonly key: string; readonly lesson: string }[];
   /** Faults the body names this tick → kit/incident raise by the shell (key = the fault · owner = one seat). */
   readonly incidents?: readonly { readonly key: string; readonly owner: string; readonly detail: string; readonly severity?: string; readonly refs?: readonly string[] }[];
@@ -236,8 +237,10 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
     const cur = streaks[key]; const n = (cur?.n ?? 0) + 1; const since = cur?.since ?? at;
     streaks[key] = { n, since, last: r.line.slice(0, 200), ...(n >= PARK_AFTER_FAILS ? { parkedAt: at } : {}) };
     if (n >= PARK_AFTER_FAILS && !cur?.parkedAt) {
-      const id = ports.post(`act-parked:${card.id}:${key}:${since}`, card.supervisor,
-        `[${card.name} → L0 ${card.supervisor}] ${key} 가 ${n}번 연속 실패 — 같은 대상 재시도를 멈춘다(${PARK_RETRY_H}h 뒤 한 번 다시) · 마지막: ${r.line.slice(0, 200)} · 판단: @loop:${card.id} 또는 eln loop agent ${card.id} status`, 'request');
+      // DECISION-TIERS-COORDINATOR-OWN (대표 12-02): an action failing in a row is a run failure (RUN-DOCTOR) — not the L0's decision
+      const parkTo = routeDecisionLive({ kind: 'act-parked', from: card.address, fallback: card.supervisor }).to;
+      const id = ports.post(`act-parked:${card.id}:${key}:${since}`, parkTo,
+        `[${card.name} → ${parkTo === card.supervisor ? `L0 ${parkTo}` : parkTo}] ${key} 가 ${n}번 연속 실패 — 같은 대상 재시도를 멈춘다(${PARK_RETRY_H}h 뒤 한 번 다시) · 마지막: ${r.line.slice(0, 200)} · 판단: @loop:${card.id} 또는 eln loop agent ${card.id} status`, 'request');
       mem.appendCase({ at, kind: 'act-parked', subject: key, why: `${n}번 연속 실패 — ${r.line.slice(0, 160)}`, ...(id !== null ? { refs: [`msg:${id}`] } : {}), decidedBy: by, supervisedBy: card.supervisor });
     }
   }
@@ -573,7 +576,7 @@ export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: bool
 
 export type VoiceCmd =
   | { cmd: 'act'; action: string; target: string; why?: string }
-  | { cmd: 'escalate'; why: string }
+  | { cmd: 'escalate'; why: string; to?: string }
   | { cmd: 'set-level'; to: string; why?: string }
   | { cmd: 'set-policy'; key: string; value: unknown; why?: string }
   | { cmd: 'lesson'; text: string }
@@ -594,7 +597,7 @@ export function voiceRights(card: AgentCard, body: AgentBody, profile: import('.
 function voiceRightsClosed(card: AgentCard, body: AgentBody): string {
   const acts = card.rights.actions.map(a => `  - {"cmd":"act","action":"${a}","target":"<대상 id>","why":"…"} — ${body.actions[a]?.describe ?? '(몸에 없음)'}`).join('\n');
   return [`할 수 있는 명령(이 JSON 만 · 다른 것은 실행되지 않는다):`, acts,
-    `  - {"cmd":"escalate","why":"…"} — 권한 밖·판단 필요 → L0 ${card.supervisor}`,
+    `  - {"cmd":"escalate","why":"…"} — 권한 밖·판단 필요 → L0 ${card.supervisor} · 조율자 몫이면 "to":"<주인>" (${ownersPrimer(loadDecisionRouting()) || '결정 라우팅 표'}) · L0 는 조직·KPI·연락·국면·예산 초과만`,
     `  - {"cmd":"set-level","to":"live|L1|shadow|off"} · {"cmd":"set-policy","key":"<kpi.target|wake.max_wait_min|rights.max_per_tick|rights.cooldown_min|voice.per_hour_max|escalate_after_min|rights.disable|rights.enable|focus>","value":…} · {"cmd":"lesson","text":"…"} · {"cmd":"lesson-decide","id":"L-n","approve":true|false} — 보낸 이가 ${[...policySeats(card)].join('·')} 일 때만(그 밖이면 거절된다)`,
     `하지 않는 것: ${card.rights.neverAuto.join(' · ') || '권한 밖 행동'} · 셸 실행 · 권한 넓히기.`,
     ...(body.rights ? [body.rights.text] : [])].join('\n');
@@ -809,9 +812,13 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   if (lane.verdict === 'immediate') lane.record?.();
   const lines: string[] = []; const refs: string[] = []; const tokens: string[] = []; let escalated = false;
   const from = msg.from.trim().toUpperCase(); const mayPolicy = policySeats(card).has(from);
-  const escalate = (why2: string): void => {
-    const id = ports.post(`voice-esc:${card.id}:${msg.channel}:${msg.id}`, card.supervisor, `[${card.name} → L0 ${card.supervisor}] ${msg.from} ${msg.channel}#${msg.id}: ${why2.slice(0, 300)}`, 'request');
-    lines.push(`→ L0 ${card.supervisor}${id !== null ? ` #${id}` : ' (이미 올림)'}`); if (id !== null) refs.push(`msg:${id}`); tokens.push(actionToken('escalate', card.supervisor)); escalated = true;
+  // DECISION-TIERS-COORDINATOR-OWN (대표 12-02): the voice may name the decision's owner («to» = an owner of decision-routing.yaml ·
+  // 기술 막힘 → TC · 배정 → DSP …) — the card goes there, not to the L0 · unknown / absent / itself → the L0 as before.
+  const escalate = (why2: string, toAsked?: unknown): void => {
+    const to = escalationOwner(loadDecisionRouting(), toAsked, card.address) ?? card.supervisor;
+    const label = to === card.supervisor ? `L0 ${to}` : to;
+    const id = ports.post(`voice-esc:${card.id}:${msg.channel}:${msg.id}`, to, `[${card.name} → ${label}] ${msg.from} ${msg.channel}#${msg.id}: ${why2.slice(0, 300)}`, 'request');
+    lines.push(`→ ${label}${id !== null ? ` #${id}` : ' (이미 올림)'}`); if (id !== null) refs.push(`msg:${id}`); tokens.push(actionToken('escalate', to)); escalated = true;
   };
   for (const a of parsed.actions.slice(0, 6)) {
     switch (a.cmd) {
@@ -821,7 +828,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
         if (r.journal) { try { appendJournal(mem.root, [r.journal]); } catch { /* fail-soft */ } }
         lines.push(r.line); if (r.ref) refs.push(r.ref); tokens.push(actionToken(r.status === 'acted' ? 'act' : `act-${r.status}`, `${a.action}:${a.target}`)); break;
       }
-      case 'escalate': escalate(String(a.why ?? '판단 요청')); break;
+      case 'escalate': escalate(String(a.why ?? '판단 요청'), a.to); break;
       case 'set-level': {
         const to = String(a.to ?? '');
         if (!mayPolicy) { lines.push(`수준 변경 거절 — ${from} 는 L0·HQ 가 아니다`); tokens.push(actionToken('set-level-refused', to)); break; }
@@ -854,8 +861,42 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
         if (profile && ports.profile) {
           const { runProfileCommand } = require('../kit/agent-rights/profile.js') as typeof import('../kit/agent-rights/profile.js');
           const cmd = String((a as { cmd?: unknown }).cmd);
+          const profilePorts = ports.profile;
+          const tablePorts = profile.tables.length
+            ? {
+                record(kind: string, subject: string, why: string) {
+                  mem.appendCase({ at, kind, subject, why: `${why} · voice ${msg.channel}#${msg.id}`, decidedBy: `${card.address}<-${from}`, supervisedBy: card.supervisor });
+                  return `case:${card.id}:${at}`;
+                },
+                receipt() { return false; },
+                mail(to: string, body: string, kind: string): number | null {
+                  const posted = ports.post(`voice-right:${card.id}:${msg.channel}:${msg.id}:${to}:${cmd}`, to, body, kind === 'info' ? 'info' : 'request');
+                  return typeof posted === 'number' ? posted : null;
+                },
+                eln(argv: readonly string[]) {
+                  const full = ['eln', ...argv];
+                  const t0 = Date.now();
+                  let r: { rc: number | null; out: string };
+                  try { r = profilePorts.exec(full, profile.profile.timeoutSec * 1000); }
+                  catch (e) { r = { rc: null, out: e instanceof Error ? e.message : String(e) }; }
+                  const rowAt = (profilePorts.now?.() ?? now).toISOString();
+                  try {
+                    profilePorts.ledger(
+                      { at: rowAt, agent: card.address, by: from, profile: profile.profile.id, unit: `table:${cmd}`, argv: full, rc: r.rc, ms: Date.now() - t0, why: `${msg.channel}#${msg.id}`, backup: null, undo: null, out: (r.out ?? '').slice(-profile.profile.outputMax), ref: `rights:${card.address}:${rowAt}` },
+                      profile.profile.ledger,
+                    );
+                  } catch { /* ledger write is fail-soft */ }
+                  return { ok: r.rc === 0, out: r.out ?? '' };
+                },
+                guard(name: string, value: string): boolean {
+                  if (!profilePorts.guard) return false;
+                  const verdict = profilePorts.guard(name, value);
+                  return typeof verdict === 'boolean' ? verdict : verdict.deny;
+                },
+              }
+            : undefined;
           let d: Awaited<ReturnType<typeof runProfileCommand>> = null;
-          try { d = await runProfileCommand(profile, a as unknown as Record<string, unknown>, ports.profile, { agent: card.address, by: from, why: `${msg.channel}#${msg.id}` }); } catch { d = null; }
+          try { d = await runProfileCommand(profile, a as unknown as Record<string, unknown>, profilePorts, { agent: card.address, by: from, why: `${msg.channel}#${msg.id}` }, tablePorts); } catch { d = null; }
           if (d) {
             lines.push(d.line); refs.push(...d.refs);
             if (d.status === 'denied') {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-RES-LOOP-ALERT-BATCH
+    module: src/ux-sim/sim-world/supervisors/res-loop-alert-batch.ts

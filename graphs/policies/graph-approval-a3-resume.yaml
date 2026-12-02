@@ -1,0 +1,10 @@
+# GRAPH-APPROVAL-A3-RESUME (0.4.12 P1 · src/graph-runner/graph-approval-card.ts)
+# Declarative bounds for DecisionLedger approval reminders, A3 resume classification, and start/query-only tool boundary.
+version: 1
+reminder_interval_ms: 900000
+max_reminders: 3
+stale_approval_ms: 86400000
+allowed_tool_verbs:
+  - start
+  - status
+  - query

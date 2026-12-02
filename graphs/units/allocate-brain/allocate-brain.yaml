@@ -1,0 +1,38 @@
+graph_id: allocate-brain
+version: 1
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, rework, needs-human, failed]
+entry_node: inspect-quota
+terminal_nodes: [done, rework, needs-human, failed]
+nodes:
+  - node_id: inspect-quota
+    group: allocate-brain
+    journey_stage: allocate
+    kind: observe
+    recipe: 'cmd:allocator-brain-quota'
+    max_visits: 2
+    terminal_stages: []
+    contract:
+      inputs: [ask, tier, context]
+      tools: read-only
+      outputs: [quota_snapshot, candidate_routes, result, evidence]
+  - node_id: select-brain
+    group: allocate-brain
+    journey_stage: allocate
+    kind: gate
+    recipe: 'cmd:allocator-brain-select'
+    max_visits: 2
+    terminal_stages: []
+    contract:
+      inputs: [quota_snapshot, candidate_routes, tier]
+      tools: read-only
+      outputs: [brain_lease, result, evidence]
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - { from: inspect-quota, on: outcome, map: { done: select-brain, rework: rework, needs-human: needs-human, failed: failed } }
+  - { from: select-brain, on: outcome, map: { done: done, rework: rework, needs-human: needs-human, failed: failed } }

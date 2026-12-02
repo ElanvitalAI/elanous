@@ -12,7 +12,7 @@ import {
   type InterferenceForm,
 } from './test-interference-patterns';
 
-// 전수 스캔은 실측 ≈3s(node-c · 시험 파일 ≈6,000) — 차가운 게이트 Pod 여유를 둔다.
+// 전수 스캔은 실측 ≈3s(minih · 시험 파일 ≈6,000) — 차가운 게이트 Pod 여유를 둔다.
 setDefaultTimeout(120_000);
 
 const forms = (src: string, file = 'fake/sample.test.ts') => scanSource(src, file).map((v) => v.form);

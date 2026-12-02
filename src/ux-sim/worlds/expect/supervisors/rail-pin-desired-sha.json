@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-PIN-DESIRED-SHA": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RAIL-PIN-DESIRED-SHA (PR #41241)",
+      "reason": "rail-now pins exact DESIRED.json SHA across local and remote hosts with env forwarding, O_EXCL concurrent rail lock, fail-closed DESIRED.prev.json backup (DESIRED untouched on fault), host SHA mismatch verification, and DESIRED.prev rollback (5 seeds · legacy+graph)"
+    }
+  }
+}

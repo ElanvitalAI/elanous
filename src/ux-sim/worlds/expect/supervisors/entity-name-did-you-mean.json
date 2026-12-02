@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-ENTITY-NAME-DID-YOU-MEAN": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Unknown seat/cell/model/plugin/PR CLI entity names are refused fail-closed with ranked did-you-mean suggestions and zero auto-execution"
+    }
+  }
+}

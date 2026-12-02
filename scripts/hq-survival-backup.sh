@@ -1,0 +1,249 @@
+#!/bin/bash
+# HQ-MOVE-TOOLING-FIXES — portable HQ survival backup & standby mirror sync script.
+# Fixes from 12-01 rehearsal:
+#   1. `full` runs t2 FIRST (updating graph-trigger-registry.db & standby tools) and THEN t1 with
+#      FORCE_APPLY_MIRROR=1 so the mirror's trigger registry row count always equals HQ (never 1 cycle stale).
+#   2. Safe standby trigger tools sync (seat-state tools) is included in mirror sync while strictly excluding
+#      HQ-only / destructive scripts (hq-survival-backup.sh, rail-*, cloud-golden-image*, image-bake*) and secrets.
+#   3. Fully parameterized via env (HQ_BACKUP_SRC, HQ_BACKUP_HQ, HQ_BACKUP_PEER, HQ_BACKUP_STANDBY_ROOT,
+#      HQ_BACKUP_MIRROR, HQ_BACKUP_WORK, HQ_BACKUP_LOCAL_MODE) so it works identically in production and test universes.
+set -u
+
+CMD="${1:-}"
+shift || true
+EVENT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --event) EVENT="${2:-manual}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+SRC="${HQ_BACKUP_SRC:-$HOME/.elanous}"
+HQ="${HQ_BACKUP_HQ:-$HOME/elanous-hq}"
+PEER="${HQ_BACKUP_PEER:-}"
+LOCAL_MODE="${HQ_BACKUP_LOCAL_MODE:-0}"
+RROOT="${HQ_BACKUP_STANDBY_ROOT:-$HOME/elanous-hq-standby}"
+MIRROR="${HQ_BACKUP_MIRROR:-$HOME/.elanous-hqstate-mirror}"
+WORK="${HQ_BACKUP_WORK:-$HOME/.elanous-hq-survival-stage}"
+STATE="$WORK/state"
+LEDGER="${HQ_BACKUP_LEDGER:-$WORK/LEDGER.tsv}"
+FORCE_APPLY_MIRROR="${HQ_FORCE_APPLY_MIRROR:-0}"
+
+T1_SQLITE="release/features.sqlite msg/messages.db msg/wake-claims.db msg/work-claims.db claims/claims.sqlite"
+T1_PATHS="federation.yaml federation stage-ledger decisions decision-bus hold-ledger crown-directives hitl-log.jsonl commitments msg/inbox msg/diverted"
+T2_SQLITE="schedules.db graph-trigger-registry.db tasks/tasks.db task-cards/index.db steward/wake-ledger.sqlite directives/directives.db memory/knowledge.db memory/surface_events.db"
+T2_PATHS="loop-agents loops land-graph land-steward seat-control seat-requests seat-loop resource-ledger op-world org op-context-bus fed-state msg/clear-receipts msg/proxy-acks.jsonl els/hosts.json els/loop-view-tabs.json els/overlays.json els/ui.json"
+SECRET_EX=(
+  --exclude='auth.json*' --exclude='*token*' --exclude='*secret*' --exclude='*credential*' --exclude='*password*'
+  --exclude='*.key' --exclude='*.pem' --exclude='*.p8' --exclude='*.env' --exclude='acp-token*'
+  --exclude='*.sock' --exclude='*-wal' --exclude='*-shm' --exclude='*.lock' --exclude='*.db' --exclude='*.sqlite'
+)
+STANDBY_TOOL_EX=(
+  --exclude='hq-survival-backup.sh'
+  --exclude='rail-*'
+  --exclude='cloud-golden-image*'
+  --exclude='image-bake*'
+  --exclude='auth.json*' --exclude='*token*' --exclude='*secret*' --exclude='*credential*' --exclude='*password*'
+  --exclude='*.key' --exclude='*.pem' --exclude='*.env' --exclude='*.log'
+)
+
+TS="${HQ_BACKUP_TAG:-$(date +%Y%m%d-%H%M%S)-$$}"
+NOW=$(date +%s)
+T0=$NOW
+SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
+mkdir -p "$(dirname "$LEDGER")" "$WORK" "$STATE"
+[ -f "$LEDGER" ] || printf 'ts\tcmd\tmode\tresult\tseconds\tdbs_ok\tdetail\n' > "$LEDGER"
+
+ledger() {
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$TS" "$CMD" "$1" "$2" "$(( $(date +%s) - T0 ))" "$3" "$4" >> "$LEDGER"
+}
+getst() { cat "$STATE/$1" 2>/dev/null || echo "${2:-}"; }
+setst() { printf '%s\n' "$2" > "$STATE/$1"; }
+
+sqlite_snap() {
+  local rel="$1" out_root="$2"
+  local out="$out_root/elanous/$rel"
+  [ -f "$SRC/$rel" ] || return 0
+  mkdir -p "$(dirname "$out")"
+  { sqlite3 "$SRC/$rel" ".timeout 20000" ".backup '$out'" 2>/dev/null \
+    || { rm -f "$out"; sqlite3 "$SRC/$rel" ".timeout 20000" "VACUUM INTO '$out'" 2>/dev/null; }; } \
+    && sqlite3 "$out" "pragma journal_mode=DELETE;" >/dev/null 2>&1
+}
+
+stage_files() {
+  local paths="$1" out_root="$2"
+  (cd "$SRC" && for p in $paths; do [ -e "$p" ] && echo "$p"; done) > "$out_root/.paths"
+  [ -s "$out_root/.paths" ] || return 0
+  rsync -a --relative "${SECRET_EX[@]}" $(sed "s|^|$SRC/./|" "$out_root/.paths") "$out_root/elanous/" 2>>"$out_root/.err"
+}
+
+stage_standby_tools() {
+  local out_root="$1"
+  [ -d "$HQ/seat-state" ] || return 0
+  mkdir -p "$out_root/seat-state"
+  (cd "$HQ/seat-state" && find . -maxdepth 3 -type f \( -path '*/tools/*' -o -name '*.py' -o -name '*.sh' -o -name '*.ts' \) -size -5M 2>/dev/null) \
+    | sed 's|^\./||' \
+    | grep -v -E '(^|/)hq-survival-backup\.sh$|(^|/)rail-|(^|/)cloud-golden-image|(^|/)image-bake|token|secret|credential|password|auth\.json|\.key$|\.pem$|\.env$|\.log$|node_modules/|\.git/' \
+    > "$out_root/.standby-tools" || true
+  [ -s "$out_root/.standby-tools" ] || return 0
+  rsync -a "${STANDBY_TOOL_EX[@]}" --files-from="$out_root/.standby-tools" "$HQ/seat-state/" "$out_root/seat-state/" 2>>"$out_root/.err"
+}
+
+push_tier_local() {
+  local tier="$1" stage="$2"
+  mkdir -p "$RROOT/$tier/$TS"
+  rsync -a --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/$TS/"
+  (cd "$RROOT/$tier" && ln -sfn "$TS" latest && ln -sfn "$tier/$TS" "../latest-$tier")
+}
+
+push_tier_remote() {
+  local tier="$1" stage="$2" prev ld=""
+  [ -n "$PEER" ] || { echo "HQ_BACKUP_PEER is required when HQ_BACKUP_LOCAL_MODE=0" >&2; return 1; }
+  prev=$($SSH "$PEER" "mkdir -p '$RROOT/$tier' && readlink '$RROOT/$tier/latest' 2>/dev/null")
+  [ -n "$prev" ] && ld="--link-dest=../$prev"
+  rsync -a $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$RROOT/$tier/$TS/" 2>>"$stage/.err" || return 1
+  $SSH "$PEER" "cd '$RROOT/$tier' && ln -sfn '$TS' latest && ln -sfn '$tier/$TS' '../latest-$tier'"
+}
+
+apply_mirror_body() {
+  local tag="$1" base_root="$2" mirror_dir="$3" standby_seat_state="${4:-}"
+  local next_dir="${mirror_dir}.new-${tag}"
+  rm -rf "$next_dir"
+  mkdir -p "$next_dir"
+  [ -d "$base_root/t2/latest/elanous" ] && cp -R "$base_root/t2/latest/elanous/." "$next_dir/"
+  [ -d "$base_root/t1/latest/elanous" ] && cp -R "$base_root/t1/latest/elanous/." "$next_dir/"
+  if command -v zstd >/dev/null 2>&1; then
+    find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
+  fi
+  local ok=0 n=0 f
+  for f in $(cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) | sort); do
+    n=$((n + 1))
+    if [ "$(sqlite3 "file:$next_dir/$f?mode=ro" 'pragma quick_check' 2>&1 | head -1)" = "ok" ]; then
+      ok=$((ok + 1))
+    fi
+  done
+  if [ "$ok" -eq "$n" ]; then
+    printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
+    if [ -d "$base_root/t2/latest/seat-state" ]; then
+      mkdir -p "$next_dir/seat-state-tools"
+      rsync -a "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$next_dir/seat-state-tools/"
+      if [ -n "$standby_seat_state" ]; then
+        mkdir -p "$standby_seat_state"
+        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
+      fi
+    fi
+    [ -d "$mirror_dir" ] && mv "$mirror_dir" "${mirror_dir}.old-${tag}"
+    mv "$next_dir" "$mirror_dir"
+    rm -rf "${mirror_dir}.old-${tag}"
+    echo "mirror=applied dbs=$ok/$n"
+  else
+    rm -rf "$next_dir"
+    echo "mirror=REFUSED dbs=$ok/$n"
+    return 1
+  fi
+}
+
+apply_mirror() {
+  if [ "$LOCAL_MODE" = "1" ]; then
+    apply_mirror_body "$TS" "$RROOT" "$MIRROR" "${HQ_BACKUP_STANDBY_SEAT_STATE:-}"
+  else
+    [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
+    $SSH "$PEER" "bash -s" -- "$TS" "$RROOT" "$MIRROR" "${HQ_BACKUP_STANDBY_SEAT_STATE:-}" <<'AM'
+set -u
+tag="$1"; base_root="$2"; mirror_dir="$3"; standby_seat_state="${4:-}"
+next_dir="${mirror_dir}.new-${tag}"
+rm -rf "$next_dir"; mkdir -p "$next_dir"
+[ -d "$base_root/t2/latest/elanous" ] && cp -R "$base_root/t2/latest/elanous/." "$next_dir/"
+[ -d "$base_root/t1/latest/elanous" ] && cp -R "$base_root/t1/latest/elanous/." "$next_dir/"
+command -v zstd >/dev/null 2>&1 && find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
+ok=0; n=0
+for f in $(cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) | sort); do
+  n=$((n + 1))
+  [ "$(sqlite3 "file:$next_dir/$f?mode=ro" 'pragma quick_check' 2>&1 | head -1)" = "ok" ] && ok=$((ok + 1))
+done
+if [ "$ok" -eq "$n" ]; then
+  printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
+  if [ -d "$base_root/t2/latest/seat-state" ] && [ -n "$standby_seat_state" ]; then
+    mkdir -p "$standby_seat_state"
+    rsync -a --backup --suffix=.pre-hqmove --exclude='hq-survival-backup.sh' --exclude='rail-*' --exclude='cloud-golden-image*' --exclude='image-bake*' "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
+  fi
+  [ -d "$mirror_dir" ] && mv "$mirror_dir" "${mirror_dir}.old-${tag}"
+  mv "$next_dir" "$mirror_dir"
+  rm -rf "${mirror_dir}.old-${tag}"
+  echo "mirror=applied dbs=$ok/$n"
+else
+  rm -rf "$next_dir"
+  echo "mirror=REFUSED dbs=$ok/$n"
+  exit 1
+fi
+AM
+  fi
+}
+
+run_t2() {
+  local st="$WORK/t2-$TS" f fail=0
+  mkdir -p "$st/elanous"
+  for f in $T2_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
+  stage_files "$T2_PATHS" "$st" || fail=$((fail + 1))
+  stage_standby_tools "$st" || fail=$((fail + 1))
+  if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t2 "$st" || fail=$((fail + 1))
+  else push_tier_remote t2 "$st" || fail=$((fail + 1)); fi
+  local res="OK"
+  [ "$fail" -eq 0 ] || res="FAIL"
+  ledger t2 "$res" "-" "event=${EVENT:--} stage_fail=$fail"
+  rm -rf "$st"
+  echo "t2 $res"
+  [ "$res" = "OK" ]
+}
+
+run_t1() {
+  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped"
+  mkdir -p "$st/elanous"
+  for f in $T1_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
+  stage_files "$T1_PATHS" "$st" || fail=$((fail + 1))
+  h=$(cd "$st" && find elanous -type f | sort | xargs shasum 2>/dev/null | shasum | cut -c1-16)
+  lasth=$(getst t1.hash "")
+  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ]; then
+    if [ "$FORCE_APPLY_MIRROR" = "1" ]; then
+      mir=$(apply_mirror) || fail=$((fail + 1))
+      ledger t1 SAME-CONTENT-APPLIED "-" "event=${EVENT:--} hash=$h $mir"
+      rm -rf "$st"
+      echo "t1 SAME-CONTENT-APPLIED · $mir"
+      return "$fail"
+    fi
+    ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h"
+    rm -rf "$st"
+    echo "t1 SAME-CONTENT"
+    return 0
+  fi
+  if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t1 "$st" || fail=$((fail + 1))
+  else push_tier_remote t1 "$st" || fail=$((fail + 1)); fi
+  if [ "$fail" -eq 0 ]; then
+    mir=$(apply_mirror) || fail=$((fail + 1))
+  fi
+  local res="OK"
+  [ "$fail" -eq 0 ] || res="FAIL"
+  [ "$res" = "OK" ] && setst t1.hash "$h"
+  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h $mir"
+  rm -rf "$st"
+  echo "t1 $res · $mir"
+  [ "$res" = "OK" ]
+}
+
+case "$CMD" in
+  t1) run_t1 ;;
+  t2) run_t2 ;;
+  full)
+    # HQ-MOVE-TOOLING-FIXES: run t2 FIRST so graph-trigger-registry.db & standby trigger tools are fresh
+    # before t1 calls apply_mirror (and force apply_mirror even when t1 content hash is unchanged).
+    EVENT="${EVENT:-full}"
+    run_t2 || exit 1
+    T0=$(date +%s)
+    FORCE_APPLY_MIRROR=1 run_t1
+    ;;
+  *)
+    echo "usage: $0 <t1|t2|full> [--event <name>]" >&2
+    exit 2
+    ;;
+esac

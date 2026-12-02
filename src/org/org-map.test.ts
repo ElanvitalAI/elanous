@@ -38,7 +38,7 @@ describe('org map defaults = today', () => {
     expect(DEFAULT_ORG.duties['surface-owner:messenger']).toBe('UX');
     expect(DEFAULT_ORG.duties['surface-contract']).toBe('UX');
     expect(validateOrg(DEFAULT_ORG)).toEqual([]);
-    expect(orgParentOf(DEFAULT_ORG, 'TC-ADV')).toBe('TC');
+    expect(DEFAULT_ORG.seats['TC-ADV']).toBeUndefined(); // TC-ADV 은퇴(11-30 · federation.yaml TC-ADV: null) — LIAISON org seat lint 0
     expect(orgParentOf(DEFAULT_ORG, 'TC')).toBe('OP');
     expect(orgParentOf(DEFAULT_ORG, 'OP')).toBe('CEO');
     // AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): AUD leads the sup space · no duty · its parent is OP (OP decides)
@@ -136,7 +136,7 @@ describe('sim: org changes mid-run', () => {
     expect(await c.run('org', 'remove-space', 'tc')).toBe(0);
     expect(loadOrgMap({ cwd: root, home: join(root, 'home') }).org.spaces.tc).toBeUndefined();
     expect(await c.run('org', 'rollback')).toBe(0);
-    expect(loadOrgMap({ cwd: root, home: join(root, 'home') }).org.spaces.tc).toEqual({ leader: 'TC', advisor: 'TC-ADV' });
+    expect(loadOrgMap({ cwd: root, home: join(root, 'home') }).org.spaces.tc).toEqual({ leader: 'TC', workspace: 'OP' });
   });
 
   test('advisor added to an existing space hangs under its leader on the live ✋ ladder', () => {
@@ -169,9 +169,10 @@ describe('sim: org changes mid-run', () => {
     await c.run('org', 'show', '--json');
     const j = JSON.parse(c.outs.at(-1)!);
     expect(j.duties.brand).toBe('MK');
-    expect(j.parents['TC-ADV']).toBe('TC');
+    expect(j.parents['TC']).toBe('OP');
+    expect(j.parents['TC-ADV']).toBeUndefined();
     await c.run('org', 'show', '--status-row');
-    expect(c.outs.at(-1)!.startsWith('org · 13 seats · 11 spaces · 19 duties · default')).toBe(true); // DSP-DISPATCHER + AUD-SUP-REPRESENTATIVE (AUD · sup) + RNR 착지 A (TRAIN-MANAGER · landing)
+    expect(c.outs.at(-1)!.startsWith('org · 12 seats · 11 spaces · 19 duties · default')).toBe(true); // DSP-DISPATCHER + AUD-SUP-REPRESENTATIVE (AUD · sup) + RNR 착지 A (TRAIN-MANAGER · landing) − TC-ADV 은퇴(11-30)
     expect(existsSync(join(root, 'state'))).toBe(false);
   });
 });

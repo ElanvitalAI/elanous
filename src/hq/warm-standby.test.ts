@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseWorkspaceConfig } from '../els/workspace-config.js';
 import {
   retargetFederationForHost,
@@ -13,6 +13,8 @@ import {
   computeBundleChecksum,
   detectHqSilence,
   failbackToPrimary,
+  isSecretPath,
+  planStandbyMirrorEntries,
   promoteStandbyHq,
   replicateToStandby,
   validatePromotionApproval,
@@ -20,7 +22,6 @@ import {
   type StandbyStateBundle,
   type WarmStandbyPorts,
 } from './warm-standby.js';
-import { isSecretPath, planSnapshot } from '../../scripts/hq/standby-snapshot.js';
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -150,7 +151,7 @@ describe('federation.yaml HQ address, standby, and retargeting', () => {
     expect(parsed.config?.hq?.address).toBe('ssh://hq-b.internal');
   });
 
-  test('standby-snapshot plans federation.yaml, nexus, land, stage, and seat-state while excluding secrets', () => {
+  test('standby mirror planner covers federation.yaml, nexus, land, stage, and seat-state while excluding secrets from survival', () => {
     const root = mkdtempSync(join(tmpdir(), 'hq-standby-plan-'));
     tmpDirs.push(root);
     const write = (rel: string, body: string) => {
@@ -164,7 +165,7 @@ describe('federation.yaml HQ address, standby, and retargeting', () => {
     write('seat-state/OP/state.json', '{}');
     write('seat-state/secrets/key.pem', 'secret');
 
-    const planned = planSnapshot(root, 'core');
+    const planned = planStandbyMirrorEntries(root);
     const rels = planned.map(i => i.rel);
     expect(rels).toContain('federation.yaml');
     expect(rels).toContain('nexus/ledger.jsonl');
@@ -172,6 +173,24 @@ describe('federation.yaml HQ address, standby, and retargeting', () => {
     expect(rels).toContain('stage/ledger.jsonl');
     expect(rels).toContain('seat-state/OP/state.json');
     expect(planned.filter(i => i.survival).some(i => isSecretPath(i.rel))).toBe(false);
+    expect(isSecretPath('seat-state/secrets/key.pem')).toBe(true);
+    expect(isSecretPath('secret_api')).toBe(true);
+    expect(isSecretPath('auth.json.bak')).toBe(true);
+    expect(isSecretPath('oauth-token.json')).toBe(true);
+    expect(isSecretPath('seat-state/OP/state.json')).toBe(false);
+  });
+
+  test('retired ~/.elanous-standby scripts are removed so standby promotion uses one mirror path only', () => {
+    const repoRoot = resolve(import.meta.dir, '../..');
+    for (const retired of [
+      'scripts/hq/hq-standby.sh',
+      'scripts/hq/standby-promote.ts',
+      'scripts/hq/standby-snapshot.ts',
+      'scripts/hq/standby-verify.ts',
+      'scripts/hq/standby-role.ts',
+    ]) {
+      expect(existsSync(join(repoRoot, retired))).toBe(false);
+    }
   });
 });
 

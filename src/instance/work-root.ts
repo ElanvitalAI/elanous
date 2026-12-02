@@ -3,24 +3,56 @@
  *
  * Prevents hand tabs and harness children from running in `~`, `/tmp`, or `<hqRoot>` and leaking
  * `mktemp -d <hqRoot>/<SEAT>-<purpose>-XXXXXX` full-tree copies outside allowed directories:
- * - Worktree root: `<hqRoot>/work/<SEAT>` (`ELANOUS_WORK_ROOT`)
- * - Scratch root : `<hqRoot>/tmp/<SEAT>`  (`ELANOUS_SCRATCH_ROOT`, also injected as `TMPDIR`)
+ * - Worktree root: `<handRoot>/<SEAT>/work` (`ELANOUS_WORK_ROOT`)
+ * - Scratch root : `<handRoot>/<SEAT>/tmp`  (`ELANOUS_SCRATCH_ROOT`, also injected as `TMPDIR`)
+ * HAND-WORKSPACE (대표 12-02): the layout and the only folder maker live in src/kit/hand-workspace (policy
+ * graphs/policies/hand-workspace.yaml · one hand root per host). `ensureDirs` makes them through that kit — a resolver that
+ * moves a child's cwd into a folder nobody made was the 12-02 ENOENT (81 GATE-DESK launches · VM hands' first turn).
+ * Legacy `<hqRoot>/work/<SEAT>` · `<hqRoot>/tmp/<SEAT>` stay allowed for in-progress trees (migration = its own cell).
+ * WORKSPACE-BY-NEED (대표 12-02 13:3x «작업 공간이 반드시 다들 있어야 하는가»): «who» (ELANOUS_TRACK · attribution) and «where»
+ * (a work folder) are two things. Only a seat whose seat-roles rule declares `workspace: worktree` (the hands) gets the hand
+ * folder, cwd move and TMPDIR here; any other identity — a loop, a coordinator, a GATE-DESK job requester, a CLI query — gets
+ * nothing (null: cwd and TMPDIR untouched · no folder made). A folder that cannot be made never fails a launch: the child keeps
+ * its own existing cwd or drops to the OS temp folder, and `ensureError` says why.
  */
-import { mkdirSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
+import { ensureHandWorkspace, handWorkspacePaths, loadHandWorkspacePolicy, type HandKind } from '../kit/hand-workspace/index.js';
 
 export const WORK_ROOT_ENV = 'ELANOUS_WORK_ROOT';
+
+/** WORKSPACE-BY-NEED: does this seat declare a lasting hand folder (seat-roles.yaml `workspace: worktree`)? Lazy read — the
+ *  seat-roles reader pulls the checklist module, and this file sits under every spawn. Unreadable = no (no folder · no move). */
+export function seatNeedsHandWorkspace(seat: string): boolean {
+  try {
+    const sa = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
+    return sa.liveSeatWorkspace(seat) === 'worktree';
+  } catch { return false; }
+}
+
+const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
+/** The folder a child drops to when its hand folder cannot be made: the OS temp folder when it exists, else /tmp. */
+function fallbackTmp(): string { const t = tmpdir(); return isDir(t) ? t : '/tmp'; }
 export const SCRATCH_ROOT_ENV = 'ELANOUS_SCRATCH_ROOT';
 
 const hqDirName = DEFAULT_SEAT_STATE_SEGMENTS[0]!;
 const seatNameRe = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const cwdSeatRe = /^(.*)\/(?:seats|work|tmp)\/([A-Za-z][A-Za-z0-9_-]{0,63})(?:\/|$)/;
+/** `<hq>/<handRoot>/<SEAT>/…` — matched first and non-greedy: the hand tree has its own `work`/`tmp` folders below the seat. */
+function handCwdMatch(normalized: string): { hq: string; seat: string } | null {
+  let root: string;
+  try { root = loadHandWorkspacePolicy().root; } catch { return null; }
+  if (root.startsWith('/')) return null;
+  const m = new RegExp(`^(.*?)/${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([A-Za-z][A-Za-z0-9_-]{0,63})(?:/|$)`).exec(normalized);
+  return m?.[1] && m[2] ? { hq: m[1], seat: m[2] } : null;
+}
 const forbiddenHomeScratchRe = /^(?:\.?(?:cc|cx|hand|tchcc)\d+[-._]|tmp-|.*[-.][A-Za-z0-9]{6,8}$)/i;
 
 const allowedHqTopLevel = new Set([
   'seats', 'work', 'worktrees', 'repo.git', 'repo-fresh.git', 'seat-state', 'tmp', 'bin', 'tools', 'receipts', 'evidence',
+  ...(() => { try { const r = loadHandWorkspacePolicy().root; return r.startsWith('/') ? [] : [r]; } catch { return []; } })(),
 ]);
 
 export function normalizeSeatId(raw: string | null | undefined): string | null {
@@ -39,6 +71,8 @@ export function inferSeatFromCwdOrEnv(
   if (fromEnv) return fromEnv;
   if (cwd) {
     const normalized = cwd.replace(/\\/g, '/');
+    const h = handCwdMatch(normalized);
+    if (h) return normalizeSeatId(h.seat);
     const m = cwdSeatRe.exec(normalized);
     if (m?.[2]) return normalizeSeatId(m[2]);
   }
@@ -49,6 +83,8 @@ export function inferSeatFromCwdOrEnv(
 export function inferHqRoot(cwd?: string, homeDir = homedir()): string {
   if (cwd) {
     const normalized = cwd.replace(/\\/g, '/');
+    const h = handCwdMatch(normalized);
+    if (h) return h.hq;
     const m = cwdSeatRe.exec(normalized);
     if (m?.[1]) return m[1];
   }
@@ -58,13 +94,13 @@ export function inferHqRoot(cwd?: string, homeDir = homedir()): string {
 export function workRootForSeat(seat: string, hqRoot: string): string {
   const s = normalizeSeatId(seat);
   if (!s) throw new Error(`invalid seat id for work root: ${seat}`);
-  return join(hqRoot, 'work', s);
+  return handWorkspacePaths(s, { hqRoot }).workDir;
 }
 
 export function scratchRootForSeat(seat: string, hqRoot: string): string {
   const s = normalizeSeatId(seat);
   if (!s) throw new Error(`invalid seat id for scratch root: ${seat}`);
-  return join(hqRoot, 'tmp', s);
+  return handWorkspacePaths(s, { hqRoot }).tmpDir;
 }
 
 function isWithin(target: string, root: string): boolean {
@@ -113,13 +149,15 @@ export function isForbiddenRootScratchPath(targetPath: string, hqRoot: string, h
   return false;
 }
 
-/** True only when `targetPath` stays strictly inside `<hqRoot>/work/<SEAT>`, `<hqRoot>/tmp/<SEAT>`, or `<hqRoot>/seats/<SEAT>`. */
+/** True only when `targetPath` stays strictly inside the seat's hand folder `<handRoot>/<SEAT>`, `<hqRoot>/seats/<SEAT>`,
+ *  or the legacy `<hqRoot>/work/<SEAT>` · `<hqRoot>/tmp/<SEAT>` (in-progress trees before the hand root). */
 export function isAllowedHandWorkspacePath(targetPath: string, seat: string, hqRoot: string): boolean {
   const s = normalizeSeatId(seat);
   if (!s) return false;
   return (
-    isWithin(targetPath, workRootForSeat(s, hqRoot))
-    || isWithin(targetPath, scratchRootForSeat(s, hqRoot))
+    isWithin(targetPath, handWorkspacePaths(s, { hqRoot }).seatDir)
+    || isWithin(targetPath, join(hqRoot, 'work', s))
+    || isWithin(targetPath, join(hqRoot, 'tmp', s))
     || isWithin(targetPath, join(hqRoot, 'seats', s))
   );
 }
@@ -130,7 +168,12 @@ export interface ResolveHandWorkRootsOpts {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly hqRoot?: string;
   readonly homeDir?: string;
+  /** Make the folders through kit hand-workspace (throws HandWorkspaceError with a clear reason: disk-low · not-writable …). */
   readonly ensureDirs?: boolean;
+  /** Which hand is being born (policy `kinds`) — default `job`. */
+  readonly kind?: HandKind;
+  /** WORKSPACE-BY-NEED: does the seat need a hand folder? Default = its seat-roles rule (`workspace: worktree`). */
+  readonly needsWorkspace?: (seat: string) => boolean;
 }
 
 export interface HandWorkRoots {
@@ -138,7 +181,11 @@ export interface HandWorkRoots {
   readonly hqRoot: string;
   readonly workRoot: string;
   readonly scratchRoot: string;
+  readonly logsRoot: string;
+  readonly worktreesRoot: string;
   readonly effectiveCwd: string;
+  /** The hand folders could not be made: the child keeps its own existing cwd or drops to the OS temp folder (it starts; this says why). */
+  readonly ensureError?: string;
   readonly env: {
     readonly ELANOUS_WORK_ROOT: string;
     readonly ELANOUS_SCRATCH_ROOT: string;
@@ -148,41 +195,61 @@ export interface HandWorkRoots {
 
 /**
  * Resolve worktree root, scratch root, effective cwd, and injected env for a hand tab or harness child.
- * Returns `null` when no seat identity is known (non-seat callers stay untouched).
+ * Returns `null` when no seat identity is known, or the seat declares no hand folder (WORKSPACE-BY-NEED: loops · coordinators ·
+ * job requesters · CLI queries) — those callers stay untouched (no folder · no cwd move · no TMPDIR).
  */
 export function resolveHandWorkRoots(opts: ResolveHandWorkRootsOpts): HandWorkRoots | null {
   const env = opts.env ?? {};
   const seat = normalizeSeatId(opts.seat) ?? inferSeatFromCwdOrEnv(opts.cwd, env);
   if (!seat) return null;
+  if (!(opts.needsWorkspace ?? seatNeedsHandWorkspace)(seat)) return null;
 
   const homeDir = opts.homeDir ?? homedir();
   const hqRoot = opts.hqRoot ?? inferHqRoot(opts.cwd, homeDir);
-  const defaultWork = workRootForSeat(seat, hqRoot);
-  const defaultScratch = scratchRootForSeat(seat, hqRoot);
+  const paths = handWorkspacePaths(seat, { hqRoot, homeDir });
+  const defaultWork = paths.workDir;
+  const defaultScratch = paths.tmpDir;
 
-  const envWork = env[WORK_ROOT_ENV]?.trim();
-  const envScratch = env[SCRATCH_ROOT_ENV]?.trim();
-  const workRoot = envWork && !isForbiddenRootScratchPath(envWork, hqRoot, homeDir) ? envWork : defaultWork;
-  const scratchRoot = envScratch && !isForbiddenRootScratchPath(envScratch, hqRoot, homeDir) ? envScratch : defaultScratch;
+  // An inherited env root is kept only when it already exists or sits inside this seat's hand folder: a parent's stale
+  // legacy root that is gone must not become a child cwd nobody makes (12-02 ENOENT).
+  const keep = (v: string | undefined): string | null => {
+    const t = v?.trim();
+    if (!t || isForbiddenRootScratchPath(t, hqRoot, homeDir)) return null;
+    return isWithin(t, paths.seatDir) || existsSync(t) ? t : null;
+  };
+  const workRoot = keep(env[WORK_ROOT_ENV]) ?? defaultWork;
+  const scratchRoot = keep(env[SCRATCH_ROOT_ENV]) ?? defaultScratch;
 
   const requestedCwd = opts.cwd?.trim();
-  const effectiveCwd = !requestedCwd || isUnsafeRootCwd(requestedCwd, hqRoot, homeDir) ? workRoot : requestedCwd;
+  let effectiveCwd = !requestedCwd || isUnsafeRootCwd(requestedCwd, hqRoot, homeDir) ? workRoot : requestedCwd;
+  let tmpRoot = scratchRoot;
 
+  // The folders are made through the kit. A refusal (disk-low · not-writable …) never fails the launch (WORKSPACE-BY-NEED ③):
+  // a child whose cwd was moved into the hand folder keeps its own existing cwd, else drops to the OS temp folder — and so does
+  // its TMPDIR — with the reason in `ensureError`.
+  let ensureError: string | undefined;
   if (opts.ensureDirs) {
-    try { mkdirSync(workRoot, { recursive: true }); } catch { /* fail-soft */ }
-    try { mkdirSync(scratchRoot, { recursive: true }); } catch { /* fail-soft */ }
+    try { ensureHandWorkspace({ seat, kind: opts.kind ?? 'job', hqRoot, homeDir }); }
+    catch (error) {
+      ensureError = error instanceof Error ? error.message : String(error);
+      if (effectiveCwd !== requestedCwd) effectiveCwd = requestedCwd && isDir(requestedCwd) ? requestedCwd : fallbackTmp();
+      if (!isDir(tmpRoot)) tmpRoot = fallbackTmp();
+    }
   }
 
   return {
     seat,
     hqRoot,
     workRoot,
-    scratchRoot,
+    scratchRoot: tmpRoot,
+    logsRoot: paths.logsDir,
+    worktreesRoot: paths.worktreesDir,
     effectiveCwd,
+    ...(ensureError ? { ensureError } : {}),
     env: {
       ELANOUS_WORK_ROOT: workRoot,
-      ELANOUS_SCRATCH_ROOT: scratchRoot,
-      TMPDIR: scratchRoot,
+      ELANOUS_SCRATCH_ROOT: tmpRoot,
+      TMPDIR: tmpRoot,
     },
   };
 }
@@ -190,7 +257,7 @@ export function resolveHandWorkRoots(opts: ResolveHandWorkRootsOpts): HandWorkRo
 /** Concise 1-line preamble rule for hand seats naming `$ELANOUS_WORK_ROOT`, `$ELANOUS_SCRATCH_ROOT`, and worktree-only discipline. */
 export function handWorkRootPreamble(cwd: string, env: Readonly<Record<string, string | undefined>> = process.env): string {
   const roots = resolveHandWorkRoots({ cwd, env });
-  const workHint = roots ? roots.workRoot : `~/${hqDirName}/work/<SEAT>`;
-  const scratchHint = roots ? roots.scratchRoot : `~/${hqDirName}/tmp/<SEAT>`;
+  const workHint = roots ? roots.workRoot : `~/${hqDirName}/hands/<SEAT>/work`;
+  const scratchHint = roots ? roots.scratchRoot : `~/${hqDirName}/hands/<SEAT>/tmp`;
   return `Work & scratch roots (HAND-CWD-UNDER-WORK-ROOT): create git worktrees under $ELANOUS_WORK_ROOT (${workHint}) and scratch files under $ELANOUS_SCRATCH_ROOT / $TMPDIR (${scratchHint}). Never run mktemp -d ~/${hqDirName}/<SEAT>-* or copy full non-git repo trees into ~ or ~/${hqDirName} root — always use git worktree.`;
 }

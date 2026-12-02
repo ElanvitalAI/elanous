@@ -1,0 +1,18 @@
+schema: 1
+policy_id: allocator-supervisor
+title: "Pre-TA Brain and Resource Allocator Supervisor Policy"
+owner: TC
+brain:
+  require_within_quota: true
+  require_registered_route: true
+  allow_credit_overflow_only_when_explicit: true
+  use_by_tier:
+    hard: "hand-hard"
+    medium: "hand-medium"
+    easy: "hand-easy"
+resource:
+  require_substrate_admitted: true
+  prefer_pod_when_pool_ready: true
+  allow_local_fallback_only_when_memory_blocked_and_spare: true
+  forbid_hq_heavy_host: true
+  require_pool_member_ready: true

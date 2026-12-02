@@ -21,6 +21,15 @@ export interface SubscriptionWindow {
   readonly resetsAtMs?: number;
 }
 
+/** 근거 있는 구독 플랜 가격표 — 출처(source) 없는 가격은 거부(합성 금지 · SUBSCRIPTION-ADVISOR-SAVINGS-FU). */
+export interface SubscriptionPlanPricing {
+  readonly currentMonthlyUsd: number;
+  readonly lowerTierMonthlyUsd?: number;
+  readonly higherTierMonthlyUsd?: number;
+  /** 가격 출처(예: operator-config · provider-pricing-table). 비면 미근거로 취급. */
+  readonly source: string;
+}
+
 /** 사용량 — 주간(7일)·월간(30일) 창 소진 패턴. 시간은 epoch ms. */
 export interface SubscriptionUsage {
   readonly provider: string;
@@ -33,6 +42,12 @@ export interface SubscriptionUsage {
   readonly monthlyPriceUsd: number | null;
   /** 이 구독 경유 호출 수(최근 30일). */
   readonly monthlyCalls: number;
+  /** #39502 비용 원장에서 실측된 최근 30일 비용 합계(USD). 실측 0건이면 null/undefined. */
+  readonly measuredMonthlyApiUsd?: number | null;
+  /** #39502 비용 원장에서 cost=unknown 으로 기록된 최근 30일 호출 수. */
+  readonly unpricedMonthlyCalls?: number;
+  /** 근거 있는 플랜 가격표(주입 시에만 월 절감액 산출). */
+  readonly pricing?: SubscriptionPlanPricing;
 }
 
 export type SubscriptionAction = 'add' | 'upgrade' | 'downgrade' | 'cancel' | 'keep';
@@ -46,9 +61,15 @@ export interface SubscriptionRecommendation {
     readonly weeklyWindowExhaustions: number | null;
     readonly monthlyWindowExhaustions: number | null;
     readonly remaining: number | null;
+    readonly measuredMonthlyApiUsd?: number | null;
+    readonly unpricedMonthlyCalls?: number;
   };
   /** 예상 월 절감 비율(0~1 · add/upgrade 는 추가 구독 대비). 실측 데이터 없으면 null. */
   readonly estMonthlySavingsRatio: number | null;
+  /** 근거 있는 플랜 가격표가 주어졌을 때만 산출한 예상 월 절감액(USD). 미근거면 null. */
+  readonly estMonthlySavingsUsd?: number | null;
+  /** 월 절감액 산출 근거(출처). 미근거면 undefined. */
+  readonly savingsBasis?: string;
   readonly reason: string;
 }
 
@@ -65,6 +86,8 @@ export interface SubscriptionAdvisorReport {
   readonly unknownWindowSubscriptions: number;
   /** 사용량 행이 없어 제안에서 뺀 구독 수 — 0으로 합성하지 않는다(JUD-B #125712). */
   readonly missingUsageSubscriptions: number;
+  /** 근거 있는 월 절감액 합계(USD). 근거 있는 가격표가 하나도 없으면 undefined. */
+  readonly groundedMonthlySavingsUsd?: number | null;
   /** 주 1회 요약 마크다운(창 소진 패턴 표 + 제안). */
   readonly weeklySummaryMd: string;
 }
@@ -78,11 +101,59 @@ export const WEEKLY_EXHAUSTION_ADD_THRESHOLD = 2;
 /** 월 0회 소진·호출 미미 = 하향·해지 후보. */
 export const MONTHLY_CALLS_IDLE_THRESHOLD = 10;
 
+function isFiniteNonNegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function roundUsd(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function roundRatio(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+/**
+ * SUBSCRIPTION-ADVISOR-SAVINGS-FU: compute grounded monthly savings ONLY from an explicit,
+ * cited plan pricing table (never synthesize prices from heuristics).
+ */
+export function computeGroundedMonthlySavings(
+  action: SubscriptionAction,
+  pricing: SubscriptionPlanPricing | undefined,
+): { estMonthlySavingsUsd: number | null; estMonthlySavingsRatio: number | null; savingsBasis?: string } {
+  const defaultRatio = action === 'cancel' ? 1 : null;
+  if (!pricing || typeof pricing.source !== 'string' || !pricing.source.trim()) {
+    return { estMonthlySavingsUsd: null, estMonthlySavingsRatio: defaultRatio };
+  }
+  const source = pricing.source.trim();
+  const current = pricing.currentMonthlyUsd;
+  if (!isFiniteNonNegative(current) || current <= 0) {
+    return { estMonthlySavingsUsd: null, estMonthlySavingsRatio: defaultRatio };
+  }
+  if (action === 'cancel') {
+    return { estMonthlySavingsUsd: roundUsd(current), estMonthlySavingsRatio: 1, savingsBasis: `pricing:${source}` };
+  }
+  if (action === 'downgrade' && isFiniteNonNegative(pricing.lowerTierMonthlyUsd) && pricing.lowerTierMonthlyUsd < current) {
+    const saved = roundUsd(current - pricing.lowerTierMonthlyUsd);
+    return { estMonthlySavingsUsd: saved, estMonthlySavingsRatio: roundRatio(saved / current), savingsBasis: `pricing:${source}` };
+  }
+  if (action === 'add' && isFiniteNonNegative(pricing.higherTierMonthlyUsd) && pricing.higherTierMonthlyUsd > current * 2) {
+    const saved = roundUsd(pricing.higherTierMonthlyUsd - current * 2);
+    return { estMonthlySavingsUsd: saved, estMonthlySavingsRatio: roundRatio(saved / pricing.higherTierMonthlyUsd), savingsBasis: `pricing:${source}` };
+  }
+  if (action === 'upgrade' && isFiniteNonNegative(pricing.higherTierMonthlyUsd) && pricing.higherTierMonthlyUsd > 0 && pricing.higherTierMonthlyUsd < current * 2) {
+    const saved = roundUsd(current * 2 - pricing.higherTierMonthlyUsd);
+    return { estMonthlySavingsUsd: saved, estMonthlySavingsRatio: roundRatio(saved / (current * 2)), savingsBasis: `pricing:${source}` };
+  }
+  return { estMonthlySavingsUsd: null, estMonthlySavingsRatio: defaultRatio };
+}
+
 export function adviseSubscriptions(input: SubscriptionAdvisorInput): SubscriptionAdvisorReport {
   const nowMs = (input.now ?? Date.now)();
   const recommendations: SubscriptionRecommendation[] = [];
   let unknown = 0;
   let missingUsage = 0;
+  let hasGroundedPricing = false;
   const usageBy = new Map<string, SubscriptionUsage>();
   for (const row of input.usage) {
     usageBy.set(`${row.provider}|${row.account ?? ''}`, row);
@@ -115,27 +186,40 @@ export function adviseSubscriptions(input: SubscriptionAdvisorInput): Subscripti
     const weekly = exactMatch ? usage.weeklyWindowExhaustions : null;
     const monthly = exactMatch ? usage.monthlyWindowExhaustions : null;
     const calls = usage.monthlyCalls;
-    const evidence = { weeklyWindowExhaustions: weekly, monthlyWindowExhaustions: monthly, remaining };
-    // 월 절감 비율은 근거 있는 경우만: add/upgrade/downgrade = null(등급간 가격표 비공개 · 근거 없는 가격 비교 제거 JUD-B #125712).
-    const estRatio: number | null = null;
+    const evidence = {
+      weeklyWindowExhaustions: weekly,
+      monthlyWindowExhaustions: monthly,
+      remaining,
+      ...(usage.measuredMonthlyApiUsd !== undefined ? { measuredMonthlyApiUsd: usage.measuredMonthlyApiUsd } : {}),
+      ...(usage.unpricedMonthlyCalls !== undefined ? { unpricedMonthlyCalls: usage.unpricedMonthlyCalls } : {}),
+    };
 
     if (weekly !== null && weekly >= WEEKLY_EXHAUSTION_ADD_THRESHOLD && remaining <= WINDOW_LOW_REMAINING) {
+      const savings = computeGroundedMonthlySavings('add', usage.pricing);
+      if (savings.estMonthlySavingsUsd !== null) hasGroundedPricing = true;
       recommendations.push({
         provider: w.provider, account: w.account, action: 'add', evidence,
-        estMonthlySavingsRatio: estRatio,
+        estMonthlySavingsRatio: savings.estMonthlySavingsRatio,
+        ...(usage.pricing ? { estMonthlySavingsUsd: savings.estMonthlySavingsUsd, ...(savings.savingsBasis ? { savingsBasis: savings.savingsBasis } : {}) } : {}),
         reason: `주 ${weekly}회 창 소진 + 남은 창 ${(remaining * 100).toFixed(0)}% — 같은 등급 구독 추가로 창 병렬화하면 상향보다 저렴${unattributedSuffix(unattributed)}`,
       });
     } else if (monthly !== null && monthly >= WEEKLY_EXHAUSTION_ADD_THRESHOLD * 2) {
+      const savings = computeGroundedMonthlySavings('upgrade', usage.pricing);
+      if (savings.estMonthlySavingsUsd !== null) hasGroundedPricing = true;
       recommendations.push({
         provider: w.provider, account: w.account, action: 'upgrade', evidence,
-        estMonthlySavingsRatio: estRatio,
+        estMonthlySavingsRatio: savings.estMonthlySavingsRatio,
+        ...(usage.pricing ? { estMonthlySavingsUsd: savings.estMonthlySavingsUsd, ...(savings.savingsBasis ? { savingsBasis: savings.savingsBasis } : {}) } : {}),
         reason: `월 ${monthly}회 창 소진 — 상위 등급(더 큰 창)이 추가 구독보다 저렴한 구간${unattributedSuffix(unattributed)}`,
       });
     } else if (calls <= MONTHLY_CALLS_IDLE_THRESHOLD && (monthly === 0 || monthly === null)) {
+      const savings = computeGroundedMonthlySavings('downgrade', usage.pricing);
+      if (savings.estMonthlySavingsUsd !== null) hasGroundedPricing = true;
       // monthly === null = 미귀속 폴백 행 — 소진은 미측정이지만 호출 수는 실측이므로 하향 제안 가능(미측정 표지 필수).
       recommendations.push({
         provider: w.provider, account: w.account, action: 'downgrade', evidence,
-        estMonthlySavingsRatio: estRatio,
+        estMonthlySavingsRatio: savings.estMonthlySavingsRatio,
+        ...(usage.pricing ? { estMonthlySavingsUsd: savings.estMonthlySavingsUsd, ...(savings.savingsBasis ? { savingsBasis: savings.savingsBasis } : {}) } : {}),
         reason: monthly === null
           ? `월 ${calls}호출·창 소진 미측정(계정 미구분 관측) — 하위 등급 후보, 소진 수는 계정 귀속 후 재판정(«해지»는 30일 호출 0일 때만)${unattributedSuffix(unattributed)}`
           : `월 ${calls}호출·창 소진 0 — 하위 등급으로 월 구독가 비율 절감(«해지»는 30일 호출 0일 때만)${unattributedSuffix(unattributed)}`,
@@ -146,15 +230,27 @@ export function adviseSubscriptions(input: SubscriptionAdvisorInput): Subscripti
   for (const u of input.usage) {
     const hasWindow = input.windows.some(w => w.provider === u.provider && w.account === u.account);
     if (!hasWindow && u.monthlyCalls === 0) {
+      const savings = computeGroundedMonthlySavings('cancel', u.pricing);
+      if (savings.estMonthlySavingsUsd !== null) hasGroundedPricing = true;
       recommendations.push({
         provider: u.provider, account: u.account, action: 'cancel', evidence: {
           weeklyWindowExhaustions: u.weeklyWindowExhaustions, monthlyWindowExhaustions: u.monthlyWindowExhaustions, remaining: null,
+          ...(u.measuredMonthlyApiUsd !== undefined ? { measuredMonthlyApiUsd: u.measuredMonthlyApiUsd } : {}),
+          ...(u.unpricedMonthlyCalls !== undefined ? { unpricedMonthlyCalls: u.unpricedMonthlyCalls } : {}),
         },
-        estMonthlySavingsRatio: 1,
+        estMonthlySavingsRatio: savings.estMonthlySavingsRatio,
+        ...(u.pricing ? { estMonthlySavingsUsd: savings.estMonthlySavingsUsd, ...(savings.savingsBasis ? { savingsBasis: savings.savingsBasis } : {}) } : {}),
         reason: '30일 호출 0 + 창 스냅숏 부재 — 구독 해지가 월 구독가 전액 절감',
       });
     }
   }
+
+  const groundedSavingsList = recommendations
+    .map((r) => r.estMonthlySavingsUsd)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const groundedMonthlySavingsUsd = hasGroundedPricing && groundedSavingsList.length > 0
+    ? roundUsd(groundedSavingsList.reduce((acc, v) => acc + v, 0))
+    : undefined;
 
   const lines: string[] = [
     '# 구독 조언자 — 주간 요약 (SUBSCRIPTION-ADVISOR-PROACTIVE)',
@@ -166,11 +262,24 @@ export function adviseSubscriptions(input: SubscriptionAdvisorInput): Subscripti
     '|---|---|---|---|---|---|',
   ];
   for (const r of recommendations) {
-    lines.push(`| ${r.provider}${r.account ? `:${r.account}` : ''} | ${actionLabel(r.action)} | ${r.evidence.weeklyWindowExhaustions ?? '—'} | ${r.evidence.monthlyWindowExhaustions ?? '—'} | ${r.evidence.remaining === null ? '—' : `${(r.evidence.remaining * 100).toFixed(0)}%`} | ${r.reason} |`);
+    const savingsNote = typeof r.estMonthlySavingsUsd === 'number' && r.savingsBasis
+      ? ` · 예상 월 절감 ${r.estMonthlySavingsUsd.toFixed(2)} USD (${r.savingsBasis})`
+      : '';
+    lines.push(`| ${r.provider}${r.account ? `:${r.account}` : ''} | ${actionLabel(r.action)} | ${r.evidence.weeklyWindowExhaustions ?? '—'} | ${r.evidence.monthlyWindowExhaustions ?? '—'} | ${r.evidence.remaining === null ? '—' : `${(r.evidence.remaining * 100).toFixed(0)}%`} | ${r.reason}${savingsNote} |`);
   }
   if (recommendations.length === 0) lines.push('| — | 유지 | — | — | — | 제안 없음(모든 구독이 패턴 임계 미충족) |');
-  lines.push('', '⛔ 금액·단가 비공개 — 절감은 비율로만 표기 · 창 미측정 구독은 합성 없이 제외.');
-  return { recommendations, unknownWindowSubscriptions: unknown, missingUsageSubscriptions: missingUsage, weeklySummaryMd: lines.join('\n') + '\n' };
+  if (groundedMonthlySavingsUsd !== undefined) {
+    lines.push('', `근거 있는 월 절감액 합계: ${groundedMonthlySavingsUsd.toFixed(2)} USD/월 (명시된 가격표 기준 · 미근거 항목 제외) · 창 미측정 구독은 합성 없이 제외.`);
+  } else {
+    lines.push('', '⛔ 금액·단가 비공개 — 절감은 비율로만 표기 · 창 미측정 구독은 합성 없이 제외.');
+  }
+  return {
+    recommendations,
+    unknownWindowSubscriptions: unknown,
+    missingUsageSubscriptions: missingUsage,
+    ...(groundedMonthlySavingsUsd !== undefined ? { groundedMonthlySavingsUsd } : {}),
+    weeklySummaryMd: lines.join('\n') + '\n',
+  };
 }
 
 function actionLabel(action: SubscriptionAction): string {

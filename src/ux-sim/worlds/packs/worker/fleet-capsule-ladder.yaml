@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: W-FLEET-CAPSULE-LADDER
+    module: src/ux-sim/sim-world/worker/fleet-capsule-ladder.ts

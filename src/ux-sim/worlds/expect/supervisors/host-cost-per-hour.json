@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-HOST-COST-PER-HOUR": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Per-host hourly cost ledger accrues uptime * rate, alerts on idle burn and unpriced running VMs, and produces deterministic digests"
+    }
+  }
+}

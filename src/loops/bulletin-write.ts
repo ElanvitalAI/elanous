@@ -55,6 +55,8 @@ export interface BulletinDeps {
   enqueueTurn?: (entry: DivertedEntry) => void;
   /** Coordinators to mail when the node input names none. */
   recipients?: () => string[];
+  /** OP-TURN-KPI-FIRST ② — the fixed first line (kit/kpi-drop kpiHeadLine over the throughput ledger) · absent = live. */
+  kpiHead?: (stateRoot: string) => string;
 }
 
 export const BULLETIN_KIND = 'bulletin';
@@ -175,7 +177,12 @@ export async function bulletinWrite(ctx: BulletinNodeContext, deps: BulletinDeps
 
   const already = existsSync(file) && readFileSync(file, 'utf8').includes(`<!-- ${marker} -->`);
   let factsBlock: string[] = [];
+  let kpiLine = '';
   if (!already) {
+    // OP-TURN-KPI-FIRST ② (대표 12-02 21:4x) — the FIRST line is the KPI-tree root (착지/h · 초록/h vs throughput-targets.yaml · trend ·
+    // the largest cause · its owner), written by code so a turn cannot leave it out. A failed read still writes the line with «?».
+    try { kpiLine = (deps.kpiHead ?? ((root: string) => (require('../kit/kpi-drop/live.js') as typeof import('../kit/kpi-drop/live.js')).liveKpiHeadLine(root)))(stateRoot); }
+    catch (error) { kpiLine = `KPI ${fail(error instanceof Error ? error.message.slice(0, 120) : 'kpi-drop')}`; }
     let facts: BulletinFacts;
     try { facts = await (deps.facts ?? defaultFacts)(stateRoot); }
     catch { facts = { phase: null, landedTotal: null, idleSeats: null, handsUp: null }; }
@@ -198,6 +205,7 @@ export async function bulletinWrite(ctx: BulletinNodeContext, deps: BulletinDeps
     ];
     const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
     const text = [
+      kpiLine,
       `# 연방 공보 · ${clock} (graph ${ctx.graphId ?? '?'} · ${input.stage ?? 'manual'})`, `<!-- ${marker} -->`, '',
       '## 실측 (그래프가 잰 것)', ...factsBlock, '',
       '## OP 판단 (OP 가 한 줄씩)', `${JUDGE_BOTTLENECK} `, `${JUDGE_ORDER} `, '',
@@ -219,10 +227,12 @@ export async function bulletinWrite(ctx: BulletinNodeContext, deps: BulletinDeps
     const start = body.indexOf('## 실측');
     const end = body.indexOf('## OP 판단');
     factsBlock = start >= 0 && end > start ? body.slice(start, end).split('\n').slice(1).filter((l) => l.trim()) : [];
+    const first = body.split('\n')[0] ?? '';
+    kpiLine = first.startsWith('KPI ') ? first : '';
   }
 
   const recipients = strList(node.to) ?? (deps.recipients ?? defaultRecipients)();
-  const mailBody = [`[연방 공보 · graph · window ${window}] 사실 부분(OP 판단 2줄은 곧 덧붙임) — 전문: ${file}`, ...factsBlock].join('\n');
+  const mailBody = [`[연방 공보 · graph · window ${window}] 사실 부분(OP 판단 2줄은 곧 덧붙임) — 전문: ${file}`, ...(kpiLine ? [kpiLine] : []), ...factsBlock].join('\n');
   const turn: DivertedEntry = { seat: from, from: `graph:${ctx.graphId ?? 'op-bulletin'}`, kind: BULLETIN_KIND, body: bulletinTurnPrompt(file, marker), at: now.toISOString(), refs: [window] };
 
   if (!live) {

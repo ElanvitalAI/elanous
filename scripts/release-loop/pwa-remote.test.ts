@@ -102,15 +102,15 @@ test('PWA node entrypoint passes default, valid override, and invalid-value fall
 
 test('remote run: ssh → push → one ssh run; the host JSON is the node output (executor host)', async () => {
   await withFakeBins({ ssh: { stdout: `[pwa-node] build ${SHA}\n${HOST_JSON}\n`, stderr: 'remote progress\n' }, git: fakeGitPush }, (bins) => {
-    const result = runPwaRemote({ host: 'node-b', commit: SHA, withCostly: true, reruns: 2, repo: REPO });
+    const result = runPwaRemote({ host: 'msb1', commit: SHA, withCostly: true, reruns: 2, repo: REPO });
     expect(result.exitCode).toBe(0);
-    expect(result.output).toMatchObject({ verdict: 'flaky', executor: 'host', host: 'node-b', commit: SHA });
+    expect(result.output).toMatchObject({ verdict: 'flaky', executor: 'host', host: 'msb1', commit: SHA });
     expect((result.output.cells as Array<{ id: string }>).map((c) => c.id)).toEqual(['T1b', 'N5a']);
     const calls = bins.calls();
     expect(calls.map((c) => `${c.name} ${c.argv[0]}`)).toEqual(['ssh --', 'git push', 'ssh --']);
-    expect(calls[0]!.argv[1]).toBe('node-b');
-    expect(calls[1]!.argv.slice(3, 5)).toEqual(['--', 'node-b:mirror/elanous-agent.git']);
-    expect(calls[1]!.argv).toContain('node-b:mirror/elanous-agent.git');
+    expect(calls[0]!.argv[1]).toBe('msb1');
+    expect(calls[1]!.argv.slice(3, 5)).toEqual(['--', 'msb1:mirror/elanous-agent.git']);
+    expect(calls[1]!.argv).toContain('msb1:mirror/elanous-agent.git');
     expect(calls[1]!.argv).toContain(`${SHA}:refs/elanous/pwa/${SHA}`);
     const script = calls[2]!.argv[2]!;
     expect(script).toContain('pwa-scenarios-node.ts');
@@ -120,11 +120,11 @@ test('remote run: ssh → push → one ssh run; the host JSON is the node output
 });
 
 test('unreachable host: error with the ssh words, exit 2, nothing pushed, no local fallback', async () => {
-  const sshWords = 'ssh: connect to host node-b port 22: Operation timed out';
+  const sshWords = 'ssh: connect to host msb1 port 22: Operation timed out';
   await withFakeBins({ ssh: { stderr: `${sshWords}\n`, exitCode: 255 }, git: fakeGitPush, bun: { stdout: 'LOCAL FALLBACK' } }, (bins) => {
-    const result = runPwaRemote({ host: 'node-b', commit: SHA, withCostly: false, reruns: 2, repo: REPO });
+    const result = runPwaRemote({ host: 'msb1', commit: SHA, withCostly: false, reruns: 2, repo: REPO });
     expect(result.exitCode).toBe(2);
-    expect(result.output).toMatchObject({ verdict: 'error', executor: 'host', host: 'node-b', cells: [], remote: { stage: 'mirror', rc: 255 } });
+    expect(result.output).toMatchObject({ verdict: 'error', executor: 'host', host: 'msb1', cells: [], remote: { stage: 'mirror', rc: 255 } });
     expect(String(result.output.error)).toContain(sshWords);
     expect(String(result.output.error)).toContain('폴백하지 않는다');
     expect(bins.calls().map((c) => c.name)).toEqual(['ssh']);
@@ -137,26 +137,26 @@ test('remote run stage failure keeps stage and tail; a remote fail verdict is ex
     seen.push(`${cmd} ${args[1]}`);
     return cmd === 'ssh' && seen.filter((s) => s.startsWith('ssh')).length === 2 ? run : { rc: 0, stdout: '', stderr: '' };
   };
-  const broken = runPwaRemote({ host: 'node-b', commit: SHA, withCostly: false, reruns: 2, repo: REPO },
+  const broken = runPwaRemote({ host: 'msb1', commit: SHA, withCostly: false, reruns: 2, repo: REPO },
     spawnWith({ rc: 2, stdout: '', stderr: 'error: lockfile had changes, but lockfile is frozen' }));
   expect(broken.exitCode).toBe(2);
   expect(broken.output).toMatchObject({ verdict: 'error', remote: { stage: 'run', rc: 2 } });
   expect(String(broken.output.error)).toContain('lockfile is frozen');
 
   seen.length = 0;
-  const failed = runPwaRemote({ host: 'node-b', commit: SHA, withCostly: false, reruns: 2, repo: REPO },
+  const failed = runPwaRemote({ host: 'msb1', commit: SHA, withCostly: false, reruns: 2, repo: REPO },
     spawnWith({ rc: 1, stdout: `${JSON.stringify({ verdict: 'fail', cells: [{ id: 'T1b', first: 'fail', reruns: ['fail', 'fail'], final: 'fail' }] })}\n`, stderr: '' }));
   expect(failed.exitCode).toBe(1);
-  expect(failed.output).toMatchObject({ verdict: 'fail', host: 'node-b', executor: 'host' });
+  expect(failed.output).toMatchObject({ verdict: 'fail', host: 'msb1', executor: 'host' });
 });
 
 test('entry point: `pwa-scenarios-node.ts --remote` prints the host verdict as its last JSON line', async () => {
   await withFakeBins({ ssh: { stdout: `${HOST_JSON}\n` }, git: fakeGitPush }, (bins) => {
-    const run = spawnSync('bun', ['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--with-costly', '--json', '--remote', 'node-b'],
+    const run = spawnSync('bun', ['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--with-costly', '--json', '--remote', 'msb1'],
       { cwd: REPO, env: bins.env, encoding: 'utf8', timeout: 90_000 });
     expect(run.status).toBe(0);
     const last = JSON.parse(run.stdout.trim().split('\n').at(-1)!) as Record<string, unknown>;
-    expect(last).toMatchObject({ verdict: 'flaky', executor: 'host', host: 'node-b' });
+    expect(last).toMatchObject({ verdict: 'flaky', executor: 'host', host: 'msb1' });
     expect(bins.calls().filter((c) => c.name === 'ssh')).toHaveLength(2);
   });
 }, 120_000);
@@ -164,27 +164,27 @@ test('entry point: `pwa-scenarios-node.ts --remote` prints the host verdict as i
 test('release.loop.pwaRemote is the one setting: absent = today argv, set = --remote', () => {
   expect(pwaNodeArgs(SHA, {})).toEqual(['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--json']);
   expect(pwaNodeArgs(SHA, { pwaWithCostly: true })).toEqual(['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--with-costly', '--json']);
-  expect(pwaNodeArgs(SHA, { pwaRemote: ' node-b ' })).toEqual(['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--json', '--remote', 'node-b']);
+  expect(pwaNodeArgs(SHA, { pwaRemote: ' msb1 ' })).toEqual(['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--json', '--remote', 'msb1']);
   expect(() => pwaNodeArgs(SHA, { pwaRemote: '' })).toThrow('release.loop.pwaRemote');
 });
 
 test('host and mirror are validated before anything spawns', () => {
-  expect(() => checkPwaRemote('node-b; rm -rf /', undefined)).toThrow('invalid pwa remote host');
+  expect(() => checkPwaRemote('msb1; rm -rf /', undefined)).toThrow('invalid pwa remote host');
   // option injection: ssh/git would read these as options
   expect(() => checkPwaRemote('-v', undefined)).toThrow('leading «-»');
   expect(() => checkPwaRemote('-oProxyCommand=x', undefined)).toThrow('leading «-»');
   expect(() => parseArgs(['--commit', SHA, '--remote', '-oProxyCommand=x'])).toThrow('leading «-»');
-  expect(() => checkPwaRemote('node-b', '~/../etc')).toThrow('invalid pwa remote mirror');
+  expect(() => checkPwaRemote('msb1', '~/../etc')).toThrow('invalid pwa remote mirror');
   expect(() => parseArgs(['--commit', SHA, '--remote-mirror', '/m.git'])).toThrow('--remote-mirror requires --remote');
-  expect(parseArgs(['--commit', SHA, '--remote', 'user@node-b'])).toMatchObject({ remote: 'user@node-b' });
+  expect(parseArgs(['--commit', SHA, '--remote', 'user@msb1'])).toMatchObject({ remote: 'user@msb1' });
   expect(remoteRunScript({ commit: SHA, mirror: '/srv/m.git', withCostly: false, reruns: 0 })).toContain('git clone --quiet --shared --no-checkout');
 });
 
 test('commit must be a full 40-hex sha: anything else is an input error before any spawn', () => {
   const spawned: string[] = [];
-  const result = runPwaRemote({ host: 'node-b', commit: 'abcdef1', withCostly: false, reruns: 2, repo: REPO }, (cmd) => { spawned.push(cmd); return { rc: 0, stdout: '', stderr: '' }; });
+  const result = runPwaRemote({ host: 'msb1', commit: 'abcdef1', withCostly: false, reruns: 2, repo: REPO }, (cmd) => { spawned.push(cmd); return { rc: 0, stdout: '', stderr: '' }; });
   expect(result.exitCode).toBe(2);
-  expect(result.output).toMatchObject({ verdict: 'error', executor: 'host', host: 'node-b', remote: { stage: 'input' } });
+  expect(result.output).toMatchObject({ verdict: 'error', executor: 'host', host: 'msb1', remote: { stage: 'input' } });
   expect(String(result.output.error)).toContain('40-hex');
   expect(spawned).toEqual([]);
 });
@@ -265,9 +265,9 @@ test('config → argv: buildReleaseRunInput({ pwaRemote }) reaches pwaNodeArgs a
   try {
     mkdirSync(join(ledger, 'release', '0.2.35'), { recursive: true });
     writeFileSync(join(ledger, 'release', '0.2.35', 'release.json'), JSON.stringify({ version: '0.2.35', publishedAt: '2026-10-20T06:00:00Z' }));
-    const input = buildReleaseRunInput('0.2.36', { ledgerRoot: ledger, config: { gatePodPool: 'k3d-elanous-pool:4', pwaRemote: 'node-b' } });
-    expect(input.pwaRemote).toBe('node-b');
-    expect(pwaNodeArgs(SHA, input as unknown as Record<string, unknown>)).toEqual(['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--json', '--remote', 'node-b']);
+    const input = buildReleaseRunInput('0.2.36', { ledgerRoot: ledger, config: { gatePodPool: 'k3d-elanous-pool:4', pwaRemote: 'msb1' } });
+    expect(input.pwaRemote).toBe('msb1');
+    expect(pwaNodeArgs(SHA, input as unknown as Record<string, unknown>)).toEqual(['scripts/release-loop/pwa-scenarios-node.ts', '--commit', SHA, '--json', '--remote', 'msb1']);
     const without = buildReleaseRunInput('0.2.36', { ledgerRoot: ledger, config: { gatePodPool: 'k3d-elanous-pool:4' } });
     expect(pwaNodeArgs(SHA, without as unknown as Record<string, unknown>)).not.toContain('--remote');
   } finally { rmSync(ledger, { recursive: true, force: true }); }

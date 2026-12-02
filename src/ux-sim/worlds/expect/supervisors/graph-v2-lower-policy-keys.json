@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-V2-LOWER-POLICY-KEYS": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-V2-LOWER-POLICY-KEYS: lowers v2 allow/forbid/policy keys into v1 graphManifests and enforces allow/forbid boundaries via v1 enforcer across 5 seeds"
+    }
+  }
+}

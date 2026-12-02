@@ -73,7 +73,7 @@ describe('TA-OOM-SELF-HEAL(ROSTER-0334 칸 문면)', () => {
     const root = ledger();
     events(root, [
       { at: `${HOUR}:00:00.000Z`, event: 'pod-oom', pod: 'ta-pod-a', tier: 'small' },       // 1회째 → 한 단계 위
-      { at: `${HOUR}:10:00.000Z`, event: 'host-readiness-heartbeat', host: 'node-b' },        // 무해 사건 — 무시(음성)
+      { at: `${HOUR}:10:00.000Z`, event: 'host-readiness-heartbeat', host: 'msb1' },        // 무해 사건 — 무시(음성)
       { at: `${HOUR}:30:00.000Z`, event: 'pod-sigkill', pod: 'ta-pod-a', tier: 'medium' },  // 2회째 → needs-op
       { at: `${HOUR}:45:00.000Z`, event: 'pod-oom', pod: 'ta-pod-b', tier: 'medium' },      // 1회째 → 한 단계 위
     ]);

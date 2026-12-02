@@ -7,6 +7,8 @@
 //   4. Failback to original primary (reverse replication -> fence temporary HQ -> federation up -> zero-loss verification).
 //   5. Remote-hand auto-reconnection by reading the authoritative HQ address from `federation.yaml`.
 import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseWorkspaceConfig, type WorkspaceConfig } from '../els/workspace-config.js';
 import type { UpResult } from '../federation/up.js';
 import {
@@ -162,7 +164,79 @@ export interface FailbackResult {
   readonly events: readonly StandbyAuditEvent[];
 }
 
-const SECRET_KEY_RE = /(?:^|\/)(?:secrets?|auth\.json|backup-key|acp-token)|\.(?:p8|pem|key|env)$/i;
+const SECRET_KEY_RE = /(?:^|\/)(?:secrets?|auth\.json|backup-key|acp-token)|\.(?:p8|pem|key|env)$|(?:token|credential|password|session)[^/]*$/i;
+
+/** Secrets never leave the host pair through a replicated state bundle or survival copy. */
+export function isSecretPath(rel: string): boolean {
+  return SECRET_KEY_RE.test(rel.toLowerCase());
+}
+
+export interface MirrorPlanItem {
+  readonly rel: string;
+  readonly kind: 'sqlite' | 'file';
+  readonly survival: boolean;
+}
+
+const MIRROR_CORE_FILES: readonly (readonly [string, boolean])[] = [
+  ['release/features.sqlite', true],
+  ['schedules.db', true],
+  ['tasks/tasks.db', false],
+  ['directives/directives.db', true],
+  ['msg/messages.db', false],
+  ['scheduler/scheduler.db', false],
+  ['task-cards/index.db', false],
+  ['knowledge.db', false],
+  ['memory/knowledge.db', false],
+  ['federation.yaml', true],
+  ['config.json', false],
+];
+
+const MIRROR_CORE_DIRS: readonly (readonly [string, boolean])[] = [
+  ['decisions', true],
+  ['budget', false],
+  ['seat-loop', false],
+  ['seat-requests', false],
+  ['test-diet', false],
+  ['consult-requests', false],
+  ['outputs', false],
+  ['nexus', false],
+  ['land', false],
+  ['stage', false],
+  ['seat-state', false],
+  ['hq-drill', false],
+];
+
+function walkMirrorFiles(root: string, dir: string): string[] {
+  if (!existsSync(join(root, dir))) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(join(root, dir))) {
+    const rel = join(dir, name);
+    const st = lstatSync(join(root, rel));
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) out.push(...walkMirrorFiles(root, rel));
+    else if (st.isFile() && !/\.(tmp|lock)$|-wal$|-shm$|-journal$/.test(name)) out.push(rel);
+  }
+  return out;
+}
+
+/** Plan canonical HQ files to replicate into the single standby mirror (`~/.elanous-hqstate-mirror`). */
+export function planStandbyMirrorEntries(root: string): MirrorPlanItem[] {
+  const isSqlite = (rel: string) => /\.(db|sqlite|sqlite3)$/.test(rel);
+  const items: MirrorPlanItem[] = [];
+  const add = (rel: string, survival: boolean) => {
+    if (!existsSync(join(root, rel))) return;
+    items.push({ rel, kind: isSqlite(rel) ? 'sqlite' : 'file', survival: survival && !isSecretPath(rel) });
+  };
+  for (const [rel, survival] of MIRROR_CORE_FILES) add(rel, survival);
+  for (const [dir, survival] of MIRROR_CORE_DIRS) for (const rel of walkMirrorFiles(root, dir)) add(rel, survival);
+  for (const rel of walkMirrorFiles(root, 'conatus')) if (isSqlite(rel)) add(rel, false);
+  if (existsSync(join(root, 'release'))) {
+    for (const version of readdirSync(join(root, 'release'))) {
+      for (const name of ['checklist.json', 'manifest.json']) add(join('release', version, name), true);
+    }
+  }
+  return items;
+}
 
 /** Canonical deterministic SHA-256 checksum over all replicated HQ ledgers. */
 export function computeBundleChecksum(bundle: StandbyStateBundle): string {
@@ -180,7 +254,7 @@ export function computeBundleChecksum(bundle: StandbyStateBundle): string {
 }
 
 function hasSecretSeatStateKey(seatState: Readonly<Record<string, string>>): string | undefined {
-  return Object.keys(seatState).find(key => SECRET_KEY_RE.test(key));
+  return Object.keys(seatState).find(key => isSecretPath(key));
 }
 
 function formatGenerationId(atMs: number, seq: number): string {

@@ -70,7 +70,7 @@ describe('track courier', () => {
 
     const result = await trackAlive('T', { config, now, ghApi: async (args) => { argsSeen.push(args); return stdout; } });
 
-    expect(argsSeen).toEqual([['api', '--paginate', `repos/ElanvitalAI/elanous/issues/20798/comments?since=${encodeURIComponent(new Date(now - 120 * 60_000).toISOString())}`]]);
+    expect(argsSeen).toEqual([['api', '--paginate', `repos/joosung80/elanous-agent/issues/20798/comments?since=${encodeURIComponent(new Date(now - 120 * 60_000).toISOString())}`]]);
     expect(argsSeen[0]).not.toContain('--slurp');
     expect(result).toEqual({ alive: true, lastPostAt: recentAt, reason: 'recent-post' });
   });

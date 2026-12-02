@@ -54,7 +54,7 @@ test('next TUI leaves at least one tui.input-lag measured line after typing in a
       rows: 24,
       cols: 100,
       env: { ELANOUS_SESSION_ROOT: join(root, 'sessions') },
-      ready: { label: 'ready', timeoutMs: 30_000, until: screen => screen.includes('❯ ') && screen.includes('Ctrl+Q') }, // 출처: #39583 부트 마커 대기 상한(ms) — node-b/minim5 실측 부팅 ~1s, 여유분
+      ready: { label: 'ready', timeoutMs: 30_000, until: screen => screen.includes('❯ ') && screen.includes('Ctrl+Q') }, // 출처: #39583 부트 마커 대기 상한(ms) — msb1/minim5 실측 부팅 ~1s, 여유분
       steps: [{
         label: 'typed-echo',
         text: TYPED,

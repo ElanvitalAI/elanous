@@ -148,7 +148,7 @@ test('queueFullTextView: real newlines break lines, long lines hard-wrap by term
   expect(queueFullTextView(items, { id: 'q2', scroll: 0 }, 40, 4)?.title).toBe('Queue · queued full text 2/5');
 });
 
-// OP #128451 (JUD-B #128446 · node-b real-PTY repro at 60 columns): a wide line wraps by CELLS so the whole
+// OP #128451 (JUD-B #128446 · msb1 real-PTY repro at 60 columns): a wide line wraps by CELLS so the whole
 // text — end marker included — stays on screen. Code-point wrap left one 97-cell line the render cut (RED).
 test('queueFullTextView: wide syllables wrap by cells — the end marker survives (OP #128451)', () => {
   const wide = item('w', 1, { delivery: 'steer', text: `QW-A ${'가나다라마바사아자차카타파하'.repeat(3)}-TAILEND` });

@@ -75,7 +75,7 @@ test('GOAL-SLOT-REMEASURE-ABANDON · 실측 PASS 로그 두 건은 baseline 미�
   const path = join(directory, 'goal.txt');
   const original = '## 불변식\n- UNVERIFIABLE\n\n## 판정 신호\n- UNVERIFIABLE\n';
   const check = defaultSeams().independentlyCheckGoalSlots!;
-  // node-b 자식 run-8bd05c9d 및 run-01e1f72b의 gate.log 첫 PASS 행.
+  // msb1 자식 run-8bd05c9d 및 run-01e1f72b의 gate.log 첫 PASS 행.
   const passLines = [
     '[test] PASS bun test scripts/dead-code/report.test.ts —  0 fail |  13 expect() calls | Ran 3 tests across 1 file. [548.00ms]',
     '[test] PASS bun test src/task-agent/green-sweep.test.ts —  0 fail |  104 expect() calls | Ran 14 tests across 1 file. [628.00ms]',

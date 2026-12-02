@@ -65,6 +65,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 (ELS-SEAT-MIGRATE-ONE-COMMAND)",
       "reason": "Authenticated seat migration succeeds for codex and eln test-universe seats plus a non-core hand hybrid run (identity-bound stop + OS absence, runtime/model pin ignoring global llm.model, footer model check, priority-1 HANDOFF ahead of 16 queued items, LIVE 1-turn + mail roundtrip receipt, zero leaked secret values) and fails closed on PID reuse, footer mismatch, and missing pin across seeds 1-5 on both legacy and graph engines."
+    },
+    "els/E-EXITED-PANE-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (ELS-EXITED-PANE-REAP)",
+      "reason": "Loads graphs/policies/els-exited-pane-reap.yaml (30 min retention); injects 2 owner-dead exited panes + 1 live pane into real els core + Nexus WorkerRegistryStore; live pane reap attempt refused (1) with 0 archive; after 30 min macrophage invokes the exact same core.reapPane path -> 2 archived screen JSON files, 2 exited panes reaped, worker registry updated to done for both while live pane stays working (seeds 1-5, legacy + graph)."
     }
   }
 }

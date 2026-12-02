@@ -58,13 +58,25 @@ export function pulseCommand(entryCommand: string): string {
   return entryCommand.replace(/\s--if-stale(?:\s+|=)\d+(?=\s|$)/u, '');
 }
 
-/** The last full-pass `trigger-tick` beat (null = never · undefined = ledger unreadable). */
+/** The last full-pass `trigger-tick` beat's start time (fall back to `at` when `last` is absent or non-ISO).
+ *  Using the max start time stops an ancient slow tick finishing late from making `--if-stale` skip fresh ticks
+ *  and stalling overdue `retry-wait` rows (LOOP-RETRY-WAIT-STUCK). */
 export function lastTriggerTickBeat(stateRoot: string): string | null | undefined {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const hb = require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js');
     const beats = hb.readBeats(hb.beatLedgerPath(stateRoot)).filter(b => b.name === 'trigger-tick' && b.kind !== 'loop-signal');
-    return beats.length ? beats[beats.length - 1]!.at : null;
+    if (!beats.length) return null;
+    let bestIso: string | null = null;
+    let bestMs = -Infinity;
+    for (const b of beats) {
+      const lastMs = b.last ? Date.parse(b.last) : Number.NaN;
+      const atMs = Date.parse(b.at);
+      const iso = Number.isFinite(lastMs) ? b.last! : b.at;
+      const ms = Number.isFinite(lastMs) ? lastMs : atMs;
+      if (Number.isFinite(ms) && ms >= bestMs) { bestMs = ms; bestIso = iso; }
+    }
+    return bestIso ?? beats[beats.length - 1]!.at;
   } catch { return undefined; }
 }
 

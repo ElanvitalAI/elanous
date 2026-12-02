@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REL-RIGHTS-RAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 REL-RIGHTS-RAIL",
+      "reason": "RELEASE-ROCKET executes P0 rail-now, update-seat, turn-boundary els-restart, and rail-ledger with ledger rc=0 and 0 OP cards while denying publish/merge/money into an OP card (5 seeds · legacy+graph)"
+    }
+  }
+}

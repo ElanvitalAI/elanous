@@ -34,6 +34,11 @@ import {
   type BusQosMaskPolicy,
   type BusQosPolicy,
 } from './qos.js';
+import {
+  diffProjectionSince,
+  type BusMemoryProjectionPolicy,
+  type ProjectionDelta,
+} from './memory-projection.js';
 
 /** One bus-driven wake per seat per this window (CEO 11:1x) — the bus wake window — the default of the shared mail-route policy (KIT mail-route · one cadence for every fold). */
 export const BUS_WAKE_WINDOW_MS = MAIL_ROUTE_POLICY_DEFAULTS.windowMs;
@@ -110,6 +115,8 @@ export interface SeatDigestOptions {
   readonly policy?: BusQosPolicy;
   readonly policyPath?: string;
   readonly overrideMask?: Partial<BusQosMaskPolicy>;
+  /** BUS-EVENT-SOURCED-MEMORY: when supplied, includes only changed memory projections since cursor. */
+  readonly projectionPolicy?: BusMemoryProjectionPolicy | null;
 }
 
 export interface SeatDigest {
@@ -118,6 +125,8 @@ export interface SeatDigest {
   /** Ack through this id after the turn completes (null = nothing new). Every fresh item is shown or counted. */
   readonly ackTo: string | null;
   readonly counts: { readonly todo: number; readonly raw: number; readonly handled: number; readonly other: number; readonly stale: number };
+  /** Changed memory projections since the cursor (present when `projectionPolicy` is provided). */
+  readonly projectionDelta?: ProjectionDelta;
 }
 
 /** Pure: the seat's digest over the full log `items` and its `acks`-derived cursor. */
@@ -132,7 +141,8 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
   const seat = up(opts.seat);
   const coordinator = opts.view ? opts.view === 'full' : seat === BUS_COORDINATOR_SEAT;
   const disp = dispositions(items);
-  const fresh = busSince(items, opts.sinceId !== undefined ? opts.sinceId : cursor);
+  const effectiveCursor = opts.sinceId !== undefined ? opts.sinceId : cursor;
+  const fresh = busSince(items, effectiveCursor);
   const newest = (a: BusItem, b: BusItem) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 
   const todo = fresh
@@ -155,7 +165,16 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
   const otherTotal = otherPlan.entries.length + otherPlan.overflowCount;
   const counts = { todo: todo.length, raw: raw.length, handled: handled.length, other: otherTotal, stale };
   const ackTo = fresh.length ? fresh.reduce((m, i) => (i.id > m ? i.id : m), fresh[0]!.id) : null;
-  if (todo.length + raw.length + handled.length + otherTotal === 0 && stale === 0) return { text: null, ackTo, counts };
+  const projectionDelta = opts.projectionPolicy && opts.projectionPolicy.digest.includeChangedProjections
+    ? diffProjectionSince(items, effectiveCursor, opts.projectionPolicy, seat, {
+      coordinator,
+      asOf: new Date(opts.now).toISOString(),
+    })
+    : undefined;
+  const changedProjectionCount = projectionDelta ? projectionDelta.added.length + projectionDelta.invalidated.length : 0;
+  if (todo.length + raw.length + handled.length + otherTotal === 0 && stale === 0 && changedProjectionCount === 0) {
+    return projectionDelta ? { text: null, ackTo, counts, projectionDelta } : { text: null, ackTo, counts };
+  }
 
   const max = opts.maxChars ?? 2400;
   const lines: string[] = [`<op_context_bus space="${space}" seat="${seat}" new="${fresh.length}">`];
@@ -187,11 +206,21 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
     }
     lines.push(...more(shownOther.length, otherTotal));
   }
+  if (projectionDelta && changedProjectionCount > 0) {
+    const cap = opts.projectionPolicy!.digest.maxProjectionLines;
+    lines.push('바뀐 투영:');
+    const projLines: string[] = [
+      ...projectionDelta.added.map((c) => `- + ${c.cardId} [${c.cardKind}/${c.seat}] valid_to=${c.validTo}: ${oneLine(c.body, 120)}`),
+      ...projectionDelta.invalidated.map((c) => `- ✕ ${c.cardId} [${c.cardKind}/${c.seat}] valid_to=${c.validTo} (superseded by ${c.supersededBy})`),
+    ];
+    lines.push(...projLines.slice(0, cap));
+    lines.push(...more(cap, projLines.length));
+  }
   if (stale) lines.push(`미소화 CEO 발화 ${stale}건 (20분+ 처분 없음 · 지시 아님 · eln bus search / eln bus since)`);
   lines.push('</op_context_bus>');
   // Bound: drop body lines from the end of the middle (head, tail and the first section header stay).
   while (lines.join('\n').length > max && lines.length > 4) lines.splice(lines.length - 3, 1);
-  return { text: lines.join('\n'), ackTo, counts };
+  return projectionDelta ? { text: lines.join('\n'), ackTo, counts, projectionDelta } : { text: lines.join('\n'), ackTo, counts };
 }
 
 /** Impure: read the bus and build this seat's digest. Fail-open (null text). */

@@ -64,6 +64,9 @@ export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
     // This adapter pins @agentclientprotocol/sdk@1.5.0; match our SDK pin.
     npmVersion: '0.81.2',
   },
+  // ✕ Gemini CLI — retired (HAND-GEMINI-RETIRE · personal service ended 2026-06-18).
+  //   Its successor, Antigravity CLI (`agy`), does not speak ACP here; its structured
+  //   path is `eln mission run --agent agy` (PTY backend in agent-mission/driver.ts).
   'codex-app-server': {
     id: 'codex-app-server',
     label: 'OpenAI Codex (app-server RPC)',
@@ -87,7 +90,7 @@ export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
     id: 'grok',
     label: 'xAI Grok (Build CLI · ACP)',
     // xAI 의 공식 Grok Build CLI · `grok agent stdio` subcommand 가
-    // 표준 ACP transport. claude/gemini 와 동일 path — 단 npm 이 아닌
+    // 표준 ACP transport. claude 와 동일 path — 단 npm 이 아닌
     // xAI install.sh 로 install (`curl -fsSL https://x.ai/cli/install.sh
     // | bash` → `~/.grok/bin/grok` · PATH 통해 resolve).
     command: 'grok',
@@ -96,7 +99,7 @@ export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
     // init` (future · plan G2) 의 install 안내가 별도 처리한다.
     npmPackage: '',
     npmVersion: '0.1.210+',
-    // Standard ACP transport (claude/gemini 와 동일) — codex-app-server
+    // Standard ACP transport (claude 와 동일) — codex-app-server
     // 같은 custom transport 아니다.
     transport: 'acp',
     // grok 의 auth 는 두 source 중 하나 충족: (1) `XAI_API_KEY` /

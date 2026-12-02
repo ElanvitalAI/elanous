@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SUPERVISOR-LIVENESS-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Read-only supervisor liveness board classifies alive, stale, dead, unmeasured, and retired loops deterministically with Markdown and TSV views"
+    }
+  }
+}

@@ -4,6 +4,9 @@
 //   - `els supervisor off` stops it and remembers (no automatic reinstall until `els supervisor on`),
 //   - install fails (no launchctl, not macOS, write error) → the server is started directly instead, and an event is recorded,
 //   - a state dir other than the default (tests, isolated worlds) NEVER touches launchd: the server is started directly.
+//   - Linux with the systemd user unit `dev.elanous.els.service` (cloud HQ gcp1): the unit owns the server — `els` starts the
+//     unit, never a second server beside it (ELS-LINUX-RESTART-KEEPS-PANES: a direct server took the socket and the unit
+//     crash-looped 864 times on the old gcp1). The unit itself is the host's (runbook) — this file only reads it.
 // "Only one server" still holds: the socket decides (src/els/server.ts); the supervisor is just the one who restarts it.
 
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,9 +14,12 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const SUPERVISOR_LABEL = 'dev.elanous.els';
+export const SYSTEMD_UNIT = `${SUPERVISOR_LABEL}.service`;
 
 export interface SupervisorPaths {
   readonly plist: string;
+  /** Linux: the systemd user unit that owns the server when it exists. */
+  readonly systemdUnit: string;
   readonly offMarker: string;
   readonly events: string;
   readonly log: string;
@@ -22,6 +28,7 @@ export interface SupervisorPaths {
 export function supervisorPaths(stateRoot: string, home: string = homedir()): SupervisorPaths {
   return {
     plist: join(home, 'Library', 'LaunchAgents', `${SUPERVISOR_LABEL}.plist`),
+    systemdUnit: join(home, '.config', 'systemd', 'user', SYSTEMD_UNIT),
     offMarker: join(stateRoot, 'els', 'supervisor-off'),
     events: join(stateRoot, 'els', 'events.jsonl'),
     log: join(stateRoot, 'els', 'serve.log'),
@@ -76,6 +83,8 @@ export interface SupervisorDeps {
   readonly pathEnv: string;
   /** Run launchctl with these args; resolves to its exit code and output. */
   readonly launchctl: (args: readonly string[]) => Promise<{ code: number; output: string }>;
+  /** Run `systemctl --user` with these args (Linux). Absent = no systemd door (the server starts directly as before). */
+  readonly systemctl?: (args: readonly string[]) => Promise<{ code: number; output: string }>;
   readonly uid: number;
   /** Start `serveCommand` detached (no supervisor). Throws when it cannot even be started. */
   readonly spawnDetached: (command: readonly string[], logPath: string) => void;
@@ -132,6 +141,16 @@ export async function ensureServer(deps: SupervisorDeps): Promise<EnsureResult> 
     return { ok: false, message: 'els: no server is running and the supervisor is off — start it with `els supervisor on` (or `els serve`)' };
   }
   let why = deps.isDefaultState ? '' : 'isolated state dir (no launchd agent)';
+  if (deps.isDefaultState && deps.platform === 'linux' && deps.systemctl && existsSync(deps.paths.systemdUnit)) {
+    // The unit owns the socket: start it (a no-op while it is already starting or restarting) and wait. Never a direct server
+    // beside it — that one would hold the socket and the unit would fail-restart forever.
+    const started = await deps.systemctl(['start', SYSTEMD_UNIT]).catch((error: unknown) => ({ code: 127, output: String(error) }));
+    if (started.code === 0 && await waitForServer(deps)) return { ok: true, how: 'supervisor' };
+    const reason = started.code === 0 ? `${SYSTEMD_UNIT} started but no server answered in time`
+      : `systemctl --user start ${SYSTEMD_UNIT} failed (${started.code}): ${started.output.trim().slice(0, 200)}`;
+    recordEvent(deps, { event: 'supervisor-failed', reason });
+    return { ok: false, message: `els: ${reason} — the unit owns the server here (journalctl --user -u ${SYSTEMD_UNIT})` };
+  }
   if (deps.isDefaultState) {
     const installed = existsSync(deps.paths.plist);
     const result = installed
@@ -179,7 +198,8 @@ export async function supervisorOn(deps: SupervisorDeps): Promise<string> {
 }
 
 export function supervisorStatus(deps: SupervisorDeps, server: 'live' | 'dead' | 'none'): string {
-  const agent = existsSync(deps.paths.plist) ? 'installed' : 'not installed';
+  const agent = existsSync(deps.paths.plist) ? 'installed'
+    : deps.platform === 'linux' && existsSync(deps.paths.systemdUnit) ? `systemd user unit ${SYSTEMD_UNIT}` : 'not installed';
   const off = existsSync(deps.paths.offMarker) ? ' · OFF (marker present)' : '';
   return `els supervisor: ${agent}${off} · server ${server === 'live' ? 'answering' : 'not answering'} · ${deps.isDefaultState ? 'default state' : 'isolated state (never uses launchd)'}`;
 }

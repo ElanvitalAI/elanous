@@ -45,17 +45,17 @@ test('합성 종단(실HTTP · 기계 토큰): 원격 송신 → 중앙 hosts li
   const root = tempDir(); const remote = tempDir();
   const ledgerPath = join(root, 'central-host-registry.json');
   const queuePath = join(remote, 'host-heartbeat-queue.jsonl');
-  const token = issueMemberToken('node-b', root);
+  const token = issueMemberToken('msb1', root);
   const seen: Array<{ heartbeat: { host: string; installedSha: string; at: string } }> = [];
   const server = centralServer(root, ledgerPath, () => SHA_B, seen);
   try {
     const result = await sendHostHeartbeatCentral(
-      { host: 'node-b', installedSha: SHA_A, seat: 'TC-H-CC-1', channel: 'dev', at: NEW_ISO },
+      { host: 'msb1', installedSha: SHA_A, seat: 'TC-H-CC-1', channel: 'dev', at: NEW_ISO },
       { baseUrl: `http://127.0.0.1:${server.port}`, bearerToken: token, queuePath });
-    expect(result).toMatchObject({ outcome: 'sent', host: 'node-b', state: 'behind', drained: { sent: 0, kept: 0 } });
+    expect(result).toMatchObject({ outcome: 'sent', host: 'msb1', state: 'behind', drained: { sent: 0, kept: 0 } });
     const central = readHostLedgerStrict(ledgerPath);
-    expect(central?.hosts['node-b']).toMatchObject({
-      host: 'node-b', installedSha: SHA_A, seat: 'TC-H-CC-1', channel: 'dev', lastHeartbeatMs: Date.parse(NEW_ISO),
+    expect(central?.hosts['msb1']).toMatchObject({
+      host: 'msb1', installedSha: SHA_A, seat: 'TC-H-CC-1', channel: 'dev', lastHeartbeatMs: Date.parse(NEW_ISO),
     });
     expect(existsSync(queuePath)).toBe(false);
   } finally { server.stop(true); rmSync(root, { recursive: true, force: true }); rmSync(remote, { recursive: true, force: true }); }
@@ -65,30 +65,30 @@ test('오프라인 재전송: 중앙 장애 → 로컬 큐 적체 → 회복 후
   const root = tempDir(); const remote = tempDir();
   const ledgerPath = join(root, 'central-host-registry.json');
   const queuePath = join(remote, 'host-heartbeat-queue.jsonl');
-  const token = issueMemberToken('node-c', root);
+  const token = issueMemberToken('minih', root);
   const seen: Array<{ heartbeat: { host: string; installedSha: string; at: string } }> = [];
 
   const down = await sendHostHeartbeatCentral(
-    { host: 'node-c', installedSha: SHA_A, channel: 'release', at: OLD_ISO },
+    { host: 'minih', installedSha: SHA_A, channel: 'release', at: OLD_ISO },
     { baseUrl: 'http://127.0.0.1:1', bearerToken: token, queuePath });
   expect(down).toMatchObject({ outcome: 'queued', reason: 'endpoint-unavailable', queued: 1 });
-  expect(readHostHeartbeatQueue(queuePath)).toEqual([{ host: 'node-c', installedSha: SHA_A, channel: 'release', at: OLD_ISO }]);
+  expect(readHostHeartbeatQueue(queuePath)).toEqual([{ host: 'minih', installedSha: SHA_A, channel: 'release', at: OLD_ISO }]);
 
   const server = centralServer(root, ledgerPath, () => SHA_A, seen);
   try {
     const recovered = await sendHostHeartbeatCentral(
-      { host: 'node-c', installedSha: SHA_B, channel: 'release', at: NEW_ISO },
+      { host: 'minih', installedSha: SHA_B, channel: 'release', at: NEW_ISO },
       { baseUrl: `http://127.0.0.1:${server.port}`, bearerToken: token, queuePath });
     expect(recovered).toMatchObject({ outcome: 'sent', drained: { sent: 1, kept: 0 } });
     expect(readHostHeartbeatQueue(queuePath)).toEqual([]);
     expect(seen.map((s) => [s.heartbeat.at, s.heartbeat.installedSha])).toEqual([[OLD_ISO, SHA_A], [NEW_ISO, SHA_B]]);
     const central = readHostLedgerStrict(ledgerPath);
-    expect(central?.hosts['node-c']).toMatchObject({ installedSha: SHA_B, channel: 'release', lastHeartbeatMs: Date.parse(NEW_ISO) });
+    expect(central?.hosts['minih']).toMatchObject({ installedSha: SHA_B, channel: 'release', lastHeartbeatMs: Date.parse(NEW_ISO) });
   } finally { server.stop(true); rmSync(root, { recursive: true, force: true }); rmSync(remote, { recursive: true, force: true }); }
 });
 
 test('postHostHeartbeat: base URL 검증 · 오류 사상 · 성공 파싱', async () => {
-  const entry: HostHeartbeatEntry = { host: 'node-c', installedSha: SHA_A, at: OLD_ISO };
+  const entry: HostHeartbeatEntry = { host: 'minih', installedSha: SHA_A, at: OLD_ISO };
   const seam = (status: number, body: unknown) => ((async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch);
   expect(await reasonOf(postHostHeartbeat('ftp://nexus.test', entry, { bearerToken: 'tok', fetch: seam(201, {}) }))).toBe('invalid-nexus-url');
   expect(await reasonOf(postHostHeartbeat('http://user:pass@nexus.test', entry, { bearerToken: 'tok', fetch: seam(201, {}) }))).toBe('invalid-nexus-url');
@@ -106,14 +106,14 @@ test('postHostHeartbeat: base URL 검증 · 오류 사상 · 성공 파싱', asy
         url: String(input), method: init?.method, headers: init?.headers as Record<string, string>,
         body: init?.body as string,
       };
-      return (seam(201, { ok: true, host: 'node-c', state: 'behind' }) as unknown as () => Promise<Response>)();
+      return (seam(201, { ok: true, host: 'minih', state: 'behind' }) as unknown as () => Promise<Response>)();
     }) as typeof fetch,
   });
-  expect(ok).toEqual({ ok: true, host: 'node-c', state: 'behind' });
+  expect(ok).toEqual({ ok: true, host: 'minih', state: 'behind' });
   expect(captured.url).toBe('http://nexus.test/v1/hosts/heartbeat');
   expect(captured.method).toBe('POST');
   expect(captured.headers?.authorization).toBe('Bearer tok');
-  expect(JSON.parse(captured.body ?? '{}')).toEqual({ heartbeat: { host: 'node-c', installedSha: SHA_A, at: OLD_ISO } });
+  expect(JSON.parse(captured.body ?? '{}')).toEqual({ heartbeat: { host: 'minih', installedSha: SHA_A, at: OLD_ISO } });
 });
 
 test('drain: 실패 항목은 순서 보존 재적체 · 깨진 줄은 버림 · 빈 큐 드레인은 파일을 만들지 않는다', async () => {

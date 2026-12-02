@@ -41,15 +41,15 @@ LOG = ROOT / 'train-manager.log'
 CLOSED_QUEUE_EVENTS = MANAGER_DIR / 'closed-queue-removals.jsonl'
 AMG = TOOLS / 'train-conflict-resolve.sh'
 AMG_LOCK = ROOT / 'train-conflict-resolve.lock'
-ACTIVE_HOSTS = ('aws1', 'aws2', 'aws3', 'host-e-wsl', 'gcp1', 'gcp2', 'minim5', 'node-c', 'mshq', 'node-b')  # elangram-wsl draining after SSH timeout; exclude new assignments.
-SHARDS = {'aws1': 16, 'aws2': 16, 'aws3': 16, 'gcp1': 16, 'minim5': 12, 'node-c': 8, 'gcp2': 8, 'node-b': 16, 'host-e-wsl': 8, 'mshq': 16, 'elangram-wsl': 12}
+ACTIVE_HOSTS = ('aws1', 'aws2', 'aws3', 'elanainuc-wsl', 'gcp1', 'gcp2', 'minim5', 'minih', 'mshq', 'msb1')  # elangram-wsl draining after SSH timeout; exclude new assignments.
+SHARDS = {'aws1': 16, 'aws2': 16, 'aws3': 16, 'gcp1': 16, 'minim5': 12, 'minih': 8, 'gcp2': 8, 'msb1': 16, 'elanainuc-wsl': 8, 'mshq': 16, 'elangram-wsl': 12}
 # 03:5x OP load rebalance: caps affect new assignments only; in-flight slot workers drain normally.
 HOST_CAPS = {'aws1': 3, 'aws3': 0,  # OP 11-05 07:5x aws1 재합류
-             'aws2': 0, 'gcp1': 0, 'minim5': 2,  # OP 11-04 22:2x 대표 «aws1 일 끝나면 stop · minim5·node-b·wsl 로»
-             'node-c': 0, 'gcp2': 0,  # OP 22:0x 1시간 점검: aws1 16/16·gcp2 8/8 = 100% → −1  # OP 11-03 20:1x 대표 «기차 소화량을 늘려라» · 원격 부하 40%↓ → +1
-             'host-e-wsl': 2, 'mshq': 1, 'node-b': 3}  # OP 11-05 03:35 wsl 2칸(#35036 wsl 묶음 shards 2·primary-art 보존 통과) · mshq 122% → 1 · OP 11-05 03:3x wsl 1칸으로 되돌림(UX: #35035 묶음은 no-tests·shards 0 — 측정·rsync 미증명) · OP 11-05 02:58 wsl 2칸 복귀(#35035 wsl 묶음 착지) · OP 11-05 02:5x wsl 1칸 시험 복귀(#35035 preflight 통과) · OP 11-05 01:3x mshq 83% → 3→2 · OP 11-04 23:4x wsl 드레인: aggregate gate unmeasured rc=1 ~10 · rsync primary-art code 23 ~6  # OP 07:5x rebalance: GCP slots by load; gcp2/mshq +1, node-c/minim5/gcp1 reduced; node-b normal.
+             'aws2': 0, 'gcp1': 0, 'minim5': 2,  # OP 11-04 22:2x 대표 «aws1 일 끝나면 stop · minim5·msb1·wsl 로»
+             'minih': 0, 'gcp2': 0,  # OP 22:0x 1시간 점검: aws1 16/16·gcp2 8/8 = 100% → −1  # OP 11-03 20:1x 대표 «기차 소화량을 늘려라» · 원격 부하 40%↓ → +1
+             'elanainuc-wsl': 2, 'mshq': 1, 'msb1': 3}  # OP 11-05 03:35 wsl 2칸(#35036 wsl 묶음 shards 2·primary-art 보존 통과) · mshq 122% → 1 · OP 11-05 03:3x wsl 1칸으로 되돌림(UX: #35035 묶음은 no-tests·shards 0 — 측정·rsync 미증명) · OP 11-05 02:58 wsl 2칸 복귀(#35035 wsl 묶음 착지) · OP 11-05 02:5x wsl 1칸 시험 복귀(#35035 preflight 통과) · OP 11-05 01:3x mshq 83% → 3→2 · OP 11-04 23:4x wsl 드레인: aggregate gate unmeasured rc=1 ~10 · rsync primary-art code 23 ~6  # OP 07:5x rebalance: GCP slots by load; gcp2/mshq +1, minih/minim5/gcp1 reduced; msb1 normal.
 SLOT_PREFIX = {'aws1': (5, 15, 25, 35, 45, 55, 65), 'aws2': (4, 14, 24, 34, 44), 'aws3': (10, 20, 30, 40), 'gcp1': (9, 19, 29),
-               'minim5': (8, 18, 28, 38), 'node-c': (7,), 'gcp2': (6, 16, 26), 'host-e-wsl': (1, 11, 21, 31, 41, 51), 'mshq': (3, 13, 23, 73, 33, 83, 93), 'elangram-wsl': (33, 43), 'node-b': (2, 12, 22, 32, 42, 52, 62)}
+               'minim5': (8, 18, 28, 38), 'minih': (7,), 'gcp2': (6, 16, 26), 'elanainuc-wsl': (1, 11, 21, 31, 41, 51), 'mshq': (3, 13, 23, 73, 33, 83, 93), 'elangram-wsl': (33, 43), 'msb1': (2, 12, 22, 32, 42, 52, 62)}
 # OP: 0.3.8 cut 04:30 KST; every host drains at T-1h.
 STOP_AT = {host: '202611100330' for host in ACTIVE_HOSTS}
 ALWAYS_RATCHET_PROFILE = 'train-always-ratchets-v1'
@@ -72,8 +72,8 @@ MUST_0246_ORDER = ('34374', '34246', '34472', '34460', '34461', '34473', '34465'
                    '34466', '34433', '34422', '34411', '34450', '34462', '34468')
 OP_EXPRESS_GROUPS = (('34454', '34449'),)
 OP_EXPRESS_FIRST = ('34505', '34551')
-HELD_NEW_ASSIGNMENT_SLOTS = {('aws1', 4), ('aws2', 4), ('gcp1', 4), ('host-e-wsl', 4)}  # 03:00 load rebalance: retain in-flight; lower gcp1/aws2 after completion; node-b slots reopened through 05:15.
-OP_EXPRESS_HOST_PREFER = {'34505': ('node-b',), '34646': ('minim5', 'node-c')}
+HELD_NEW_ASSIGNMENT_SLOTS = {('aws1', 4), ('aws2', 4), ('gcp1', 4), ('elanainuc-wsl', 4)}  # 03:00 load rebalance: retain in-flight; lower gcp1/aws2 after completion; msb1 slots reopened through 05:15.
+OP_EXPRESS_HOST_PREFER = {'34505': ('msb1',), '34646': ('minim5', 'minih')}
 TYPECHECK_HOLDS = MANAGER_DIR / 'typecheck-author-holds.json'
 TYPECHECK_HOLD_THRESHOLD = 2
 MANUAL_TYPECHECK_REPAIR_WAITS = {
@@ -319,7 +319,7 @@ def passed_gate_receipt(row, base, event):
 def docs_only_files(row):
     """Allow release Markdown and the static website page index JSON only."""
     try:
-        result = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+        result = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
                                  '--json', 'headRefOid,files'], capture_output=True, text=True, timeout=30)
         if result.returncode:
             return None, f'GitHub file list unavailable rc={result.returncode}'
@@ -423,7 +423,7 @@ def light_land_docs_only(rows, base):
             output = (result.stdout or '') + (result.stderr or '')
             match = re.search(r'REPORT_PENDING batch=\d+ pr=\d+ head=([0-9a-f]{12})', output)
             if result.returncode == 0 and match:
-                status = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+                status = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
                                          '--json', 'mergeCommit'], capture_output=True, text=True, timeout=30)
                 merged_sha = json.loads(status.stdout).get('mergeCommit', {}).get('oid', '') if status.returncode == 0 else ''
                 append_memory(row, base, 'docs-only-light-land', 'passed', runId=run_id,
@@ -453,7 +453,7 @@ def light_land_gate_tier_t0(rows, base):
             log(f'T0 direct lane fallback #{row.pr}: remote-test receipt is for another base')
             continue
         try:
-            live = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'ElanvitalAI/elanous',
+            live = subprocess.run(['gh', 'pr', 'view', str(row.pr), '-R', 'joosung80/elanous-agent',
                                    '--json', 'headRefOid,baseRefName,files'], capture_output=True, text=True, timeout=30)
             data = json.loads(live.stdout) if live.returncode == 0 else {}
             live_head = str(data.get('headRefOid', '')).lower()
@@ -558,7 +558,7 @@ def discover_gate_regression_express(rows, order):
     queue_heads = {str(row.pr): row.head.lower() for row in rows}
     try:
         result = subprocess.run(
-            ['gh', 'pr', 'list', '-R', 'ElanvitalAI/elanous', '--state', 'open',
+            ['gh', 'pr', 'list', '-R', 'joosung80/elanous-agent', '--state', 'open',
              '--limit', '1000', '--json', 'number,title,headRefOid,baseRefName'],
             capture_output=True, text=True, timeout=20)
         if result.returncode:
@@ -648,7 +648,7 @@ def prune_closed_queue_rows(rows, protected_prs=()):
         if pr in OPEN_PR_CACHE or pr in protected:
             continue
         try:
-            result = subprocess.run(['gh', 'pr', 'view', pr, '-R', 'ElanvitalAI/elanous',
+            result = subprocess.run(['gh', 'pr', 'view', pr, '-R', 'joosung80/elanous-agent',
                                      '--json', 'state,headRefOid,mergedAt'],
                                     capture_output=True, text=True, timeout=20)
             if result.returncode:
@@ -868,11 +868,11 @@ def worker_slots():
         if capacity > len(prefixes):
             log(f'host capacity exceeds run-id prefixes host={host} cap={capacity} prefixes={len(prefixes)}; clamped')
         slots = tuple(range(1, min(capacity, len(prefixes)) + 1))
-        if host == 'node-b' and now >= '202611030513':
+        if host == 'msb1' and now >= '202611030513':
             slots = slots[:6]  # temporary seventh slot closes before the 05:30 gate-protection window
         memory_gib = int(hosts[host][8]) if len(hosts[host]) > 8 and hosts[host][8].isdigit() else None
         if memory_gib is not None:
-            slots = slots[:max(memory_gib // 16, 3) if host == 'host-e-wsl' else memory_gib // 16]
+            slots = slots[:max(memory_gib // 16, 3) if host == 'elanainuc-wsl' else memory_gib // 16]
         for slot in slots:
             if (host, slot) in HELD_NEW_ASSIGNMENT_SLOTS:
                 continue

@@ -1,6 +1,7 @@
 import { isRecord } from '../../primitives/guards.js';
 import { isMap, isScalar, parseDocument } from 'yaml';
 import { validateAppSimulation } from './app-simulate.js';
+import { isValidAppVersion, validateAppPermissions, type AppPermissionDeclaration } from './app-permission-tiers.js';
 
 export interface AppContractIssue {
   /** `/rpc/@entry:N` and `/actions/@entry:N` identify the Nth YAML map entry; map keys are never emitted. */
@@ -12,6 +13,8 @@ export interface AppManifest {
   readonly apiVersion: 'elanous.app/v0';
   readonly slug: string;
   readonly title: string;
+  readonly version?: string;
+  readonly permissions?: AppPermissionDeclaration;
   readonly storage?: AppStorageDeclaration;
   readonly [key: string]: unknown;
 }
@@ -35,7 +38,7 @@ type RecordValue = Record<string, unknown>;
 type SqlToken = { readonly type: 'word' | 'param' | 'string' | 'symbol'; readonly value: string };
 
 const TOP_LEVEL_KEYS = new Set([
-  'apiVersion', 'slug', 'title', 'template', 'design', 'frontend', 'tables', 'roles',
+  'apiVersion', 'slug', 'title', 'version', 'permissions', 'template', 'design', 'frontend', 'tables', 'roles',
   'rpc', 'actions', 'storage', 'credentials', 'origin',
   'simulate',
 ]);
@@ -338,6 +341,10 @@ function validateManifest(
     }
   }
   if (!nonEmptyString(doc.title)) push(errors, '/title', 'title 이 비어 있거나 문자열이 아니다');
+  if (doc.version !== undefined && !isValidAppVersion(doc.version)) {
+    push(errors, '/version', 'version 은 영숫자·점·하이픈으로 된 1~64자 버전 문자열이어야 한다');
+  }
+  for (const issue of validateAppPermissions(doc.permissions)) push(errors, issue.path, issue.reason);
 
   if (!isRecord(doc.frontend)) push(errors, '/frontend', 'frontend 맵이 필요하다');
   else if (doc.frontend.kind !== 'static-export') push(errors, '/frontend/kind', 'static-export 만 지원한다');

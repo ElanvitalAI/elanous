@@ -88,7 +88,7 @@ describe('scope: hq share moves with the lease in one tick · host share keeps r
 
   test('unconfigured HQ = run all; configured = the fence decision', () => {
     expect(tickGateFrom(undefined, () => { throw new Error('never asked'); })).toEqual({ run: true, reason: 'hq-unconfigured' });
-    expect(tickGateFrom({ arbiter: 'cloud-vm' }, () => ({ run: false, reason: 'not-holder', holder: 'hosth', generation: 3 })))
+    expect(tickGateFrom({ arbiter: 'gcp-dream' }, () => ({ run: false, reason: 'not-holder', holder: 'hosth', generation: 3 })))
       .toEqual({ run: false, reason: 'not-holder', holder: 'hosth', generation: 3 });
   });
 

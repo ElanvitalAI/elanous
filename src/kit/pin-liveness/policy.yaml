@@ -31,7 +31,10 @@ kinds:
   #   work-block   — evidence: the block row · the blocked hand touching the cell · expire = work-pull block.clock.release_min
   #   cell-lease   — evidence: claim · cell change · activity · PR update · expire = LEASE_MINUTES (steward/space/model.ts)
   #   registry-row — evidence: last seen · expire = HAND_POOL_IDLE_CLOSE_HOURS 6 h strictly after (seat/hand-pool.ts)
+  #   raised-hand  — evidence: the ✋ raise · the asker's own activity · expire = ESCALATION_LOOKBACK_MS 24 h (msg/hand-escalation-step.ts:
+  #                  an open ✋ older than the ladder's lookback is no longer escalated) · dispose: hand-close (non-destructive)
   draft-pr:              { grace_min: 360,  half_life_min: 540,  suspect_below: 0.25, unknown_weight: 1 }
   work-block:            { grace_min: 45,   half_life_min: 45,   suspect_below: 0.25, unknown_weight: 1, expire_min: 90 }
   cell-lease:            { grace_min: 45,   half_life_min: 45,   suspect_below: 0.25, unknown_weight: 1, expire_min: 45 }
   registry-row:          { grace_min: 360,  half_life_min: 360,  suspect_below: 0.25, unknown_weight: 1, expire_min: 360, expire_strict: true }
+  raised-hand:           { grace_min: 1440, half_life_min: 1440, suspect_below: 0.25, unknown_weight: 1, expire_min: 1440 }

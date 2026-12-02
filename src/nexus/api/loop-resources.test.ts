@@ -58,13 +58,13 @@ test('Nexus default view reads the same ledger that the real control API writes'
   } } });
   try {
     const tokens = ensureControlTokens(root);
-    const host = issueMemberToken('node-c', root);
-    const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' };
+    const host = issueMemberToken('minih', root);
+    const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' };
     const post = (path: string, token: string, body: unknown) => fetch(`${control.url}${path}`, {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
-    expect((await post('/v1/workers/pod', host, { workerId: 'worker-1', machine: 'node-c', podUid: 'pod-uid-1', key, ttlMs: 30_000 })).status).toBe(200);
-    const leased = await post('/v1/leases/pod-worker', tokens.member, { machine: 'node-c', key, runId: 'run', attemptId: 'attempt', ttlMs: 10_000 });
+    expect((await post('/v1/workers/pod', host, { workerId: 'worker-1', machine: 'minih', podUid: 'pod-uid-1', key, ttlMs: 30_000 })).status).toBe(200);
+    const leased = await post('/v1/leases/pod-worker', tokens.member, { machine: 'minih', key, runId: 'run', attemptId: 'attempt', ttlMs: 10_000 });
     expect(leased.status).toBe(200);
     const lease = await leased.json() as { attrs: { leaseId: string } };
     const response = handleLoopResourcesGet(() => result);
@@ -80,14 +80,14 @@ test('Nexus default view reads the same ledger that the real control API writes'
 
 test('Nexus resource view exposes the existing warm worker lease state without its lease token', async () => {
   const response = handleLoopResourcesGet(() => result, () => [{
-    id: 'pod-worker-lease:worker-1', kind: 'pod-worker-lease', machine: 'node-c', name: 'worker-1', owner: 'owner',
-    attrs: { key: { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' },
+    id: 'pod-worker-lease:worker-1', kind: 'pod-worker-lease', machine: 'minih', name: 'worker-1', owner: 'owner',
+    attrs: { key: { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' },
       state: 'leased', generation: 2, leaseId: 'secret-lease', leaseOwner: 'secret-owner' },
     observedAt: 100, ttlMs: 1000, ageMs: 5, expired: false,
   }]);
   const body = await response.json() as { podWorkers: Array<Record<string, unknown>> };
-  expect(body.podWorkers).toEqual([{ id: 'pod-worker-lease:worker-1', machine: 'node-c', workerId: 'worker-1',
-    key: { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' },
+  expect(body.podWorkers).toEqual([{ id: 'pod-worker-lease:worker-1', machine: 'minih', workerId: 'worker-1',
+    key: { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' },
     state: 'leased', generation: 2, ageMs: 5, expired: false }]);
   expect(JSON.stringify(body)).not.toContain('secret-lease');
 });

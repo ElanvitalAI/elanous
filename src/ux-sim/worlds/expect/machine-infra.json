@@ -64,7 +64,7 @@
     "machine-infra/RF-UNHEALTHY": {
       "expect": "green",
       "greenSince": "2026-11-27 (RESOURCE-FACTS-FROM-LEDGER)",
-      "reason": "the guardian marks node-b unhealthy → every caller (kit ⊕ migrated call sites) stops picking it; healthy again → back"
+      "reason": "the guardian marks msb1 unhealthy → every caller (kit ⊕ migrated call sites) stops picking it; healthy again → back"
     },
     "machine-infra/RF-MAINTENANCE": {
       "expect": "green",
@@ -160,6 +160,16 @@
       "expect": "green",
       "greenSince": "2026-12-01 (POD-JOB-ONE)",
       "reason": "both self-implement-pod and pod-command-job produce byte-identical batch/v1 Job manifests through one shared generator (buildPodJobManifest) on fake kube and register UnifiedWorkerRegistry entries with place.runtime=pod"
+    },
+    "machine-infra/KIT-HOST-EXEC-RECEIPTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (KIT-HOST-EXEC)",
+      "reason": "5 seeds x both engines: kit/host-exec distinguishes timeout, connect-failed, ok, and HQ host-refused into structured receipts via resource-facts routing with zero host literals"
+    },
+    "machine-infra/CLOUD-VM-REMOTE-TAB": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (ELS-REMOTE-TAB-CLOUD-VM@0.4.4; fake VM only)",
+      "reason": "fake gcp-iap tunnel starts one approved parked VM under pressure, registers its host heartbeat, forwards via relay, then idle-stops without terminate or long-lived key output"
     }
   }
 }

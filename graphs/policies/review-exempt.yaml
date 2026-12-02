@@ -6,8 +6,20 @@ version_bump_only:
   # 이 파일들에서는 바뀐 줄이 전부 버전 줄이어야 한다 · package.json 은 반드시 포함
   version_files: [package.json, server.json, integrations/acp-registry/elanous/agent.json]
   version_line: '^\s*"version"\s*:\s*"[0-9A-Za-z.+-]+"\s*,?\s*$'
+  # RELEASE-NEXT-MD-CLEAR (0.4.3 12-02): dev-bump 는 agent.json 의 npx 배포 줄
+  # `"package": "elanous@<target>"` 도 같이 다시 쓴다 — 이 줄이 version_line 과 안 맞아
+  # 면제가 조용히 실패하고 B11 이 dev-bump 착지를 죽였다(main 이 0.4.2-dev.0 에 갇힘).
+  agent_package_line: '^\s*"package"\s*:\s*"elanous@[0-9A-Za-z.+-]+"\s*,?\s*$'
   # 이 파일들에서는 지우기만 허용(dev-bump 가 나간 줄을 비운다)
   removal_only_files: [release/next.md]
   # RELEASE-NEXT-MD-CLEAR: dev-bump 가 새로 만드는 다음 판 초안 스켈레톤(신규 파일 ⊕ 스켈레톤 헤딩/빈 줄만 허용)
   new_draft_file: '^release/(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-draft\.md$'
   new_draft_line: '^(?:# Elanous (?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)|## (?:What you get|Feat|Fix|Security|Known issues)|)$'
+  # RELEASE-DEVBUMP-NEXTMD-CHECK-FU (a901a630): 발행 후 version-dev-bump PR 의 release/next.md 비우기는 정상 동작이므로
+  # 발행 파이프 PR 신원(release-version-dev-bump-* 브랜치 / version: X.Y.Z-dev.N 제목 ⊕ version_bump_only diff)에서
+  # deletion-dominant-files(release/next.md) 와 land-global-checks 의 next.md B11(기존 `## 알려진 문제` 등)을 면제한다.
+  dev_bump_branch: '^release-version-dev-bump-\d+-\d+$'
+  dev_bump_title: '^version:\s*(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-dev\.\d+$'
+  land_exemptions:
+    deletion_dominant_files: [release/next.md]
+    skip_next_md_b11: true

@@ -202,7 +202,7 @@ const baseLookupRun = (cmd: string, args: readonly string[]) =>
 // those literals, or whose script is not exactly one of the four phase shapes or the cleanup shape, throws with the
 // script shown — so a product that sends wrong values is refused here instead of being echoed back as "verified".
 const remoteExpect: { head: string; mains: string[]; hosts: string[]; receipt: Record<string, unknown> } = {
-  head: 'a'.repeat(40), mains: [], hosts: ['node-b', 'node-c'], receipt: {},
+  head: 'a'.repeat(40), mains: [], hosts: ['msb1', 'minih'], receipt: {},
 };
 const resetRemoteExpect = (): void => {
   remoteExpect.head = 'a'.repeat(40);
@@ -283,7 +283,7 @@ const registerPrCommands = (program: Command, deps: PrLandDeps = {}) => realRegi
 const baseDeps = {
   get prodFreezeRoot() { return prodFreezeRoot; },
   // Exercise legacy local gate paths as a remote worker; HQ placement has its own guard tests.
-  hostName: () => 'node-b',
+  hostName: () => 'msb1',
   currentBranch: () => 'feat/land', resolveBase: () => 'origin/main', run: baseLookupRun, listUnfinishedRuns: () => [] as const,
   queryRunningRuns: () => runningRuns([]), runTypecheckGate: () => true, runIsolationGate: () => true, runMockModuleRestoreGate: () => true, runModelHardcodeGate: () => true, runDaemonPortGate: () => true,
   runPublicLeakGate: () => 0,
@@ -841,6 +841,55 @@ describe('elanous pr land', () => {
     expect(sink.logs.join('\n')).not.toContain('local HEAD does not contain the landed result');
   });
 
+  it('RELEASE-DEVBUMP-NEXTMD-CHECK-FU: exempts release/next.md (+0/-15) deletion-dominant warning on version-dev-bump PR identity while keeping it on regular branches', async () => {
+    const removed15 = Array.from({ length: 15 }, (_, i) => `-- shipped entry ${i + 1}`); // 출처: #39519 a901a630 +0/-15 reproduction
+    const devBumpDiff = [
+      'diff --git a/package.json b/package.json',
+      '--- a/package.json',
+      '+++ b/package.json',
+      '@@ -3 +3 @@',
+      '-  "version": "0.4.5",',
+      '+  "version": "0.4.6-dev.0",',
+      'diff --git a/release/next.md b/release/next.md',
+      '--- a/release/next.md',
+      '+++ b/release/next.md',
+      '@@ -5,15 +4,0 @@',
+      ...removed15,
+    ].join('\n');
+    const makeRun = (): typeof baseLookupRun => {
+      const baseNumstat = numstatRun('1\t1\tpackage.json\n0\t15\trelease/next.md\n', ' M package.json\0 M release/next.md\0');
+      return (cmd, args) => {
+        if (cmd === 'git' && args.join(' ') === 'diff -U0 HEAD') return { ok: true, out: devBumpDiff };
+        return baseNumstat(cmd, args);
+      };
+    };
+
+    // 1) Release-pipeline version-dev-bump PR identity → exempted with policy audit log, zero warning
+    const devBumpSink = output();
+    expect(await runPrLand({ dryRun: true, title: 'version: 0.4.6-dev.0', commitMessage: 'version: 0.4.6-dev.0' }, {
+      ...baseDeps,
+      currentBranch: () => 'release-version-dev-bump-1763790000000-4242',
+      run: makeRun(),
+      manager: fakeManager().manager,
+      out: devBumpSink.out,
+    })).toBe(0);
+    expect(devBumpSink.errors).toEqual([]);
+    expect(devBumpSink.logs.join('\n')).toContain('✓ deletion-dominant-files: version-dev-bump PR 신원 면제 — release/next.md (+0/-15)');
+
+    // 2) Regular feature branch → NOT exempted, still warns on release/next.md (+0/-15)
+    const regularSink = output();
+    expect(await runPrLand({ dryRun: true, title: 'chore: edit next notes', commitMessage: 'chore: edit next notes' }, {
+      ...baseDeps,
+      currentBranch: () => 'feat/edit-next-notes',
+      run: makeRun(),
+      manager: fakeManager().manager,
+      out: regularSink.out,
+    })).toBe(0);
+    expect(regularSink.errors).toEqual([
+      '⚠ deletion-dominant-files: 삭제가 추가보다 많은 파일 1개 — release/next.md (+0/-15).',
+    ]);
+  });
+
   it('names sibling PR numbers and branches without changing the exit code', async () => {
     const { manager, calls } = fakeManager();
     const withSiblings = output();
@@ -1244,7 +1293,7 @@ describe('elanous pr land', () => {
         manager: populatedManager.manager,
         out: populated.out,
         // Same as baseDeps: run as a remote worker, so the HQ-only local-heavy guard does not depend on the host running the test.
-        hostName: () => 'node-b',
+        hostName: () => 'msb1',
         run: baseLookupRun,
         listUnfinishedRuns: () => [],
         queryRunningRuns: () => runningRuns([]),
@@ -1685,7 +1734,7 @@ describe('elanous pr land', () => {
             if (command === 'git rev-parse --verify origin/main') return { ok: true, out: `${TIP}\n` };
             return run(cmd, args);
           },
-          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
+          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
           runTypecheckGate: () => { localTypecheckCalls += 1; return true; },
         })).toBe(1);
         expect(sink.errors.join('\n')).toContain('ancestor-auto-not-ancestor:');
@@ -1719,7 +1768,7 @@ describe('elanous pr land', () => {
             : cmd === 'git' && args[0] === 'log' && args.includes('--name-only') && heavyCalls >= 1
             ? { ok: true, out: `${overlapLog}\n${newLanding}` }
             : inner(cmd, args),
-          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
+          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
         })).toBe(1);
         expect(heavyCalls).toBe(1);
         expect(sink.errors.join('\n')).toContain('ancestor-auto-not-ancestor:');
@@ -2001,7 +2050,7 @@ describe('elanous pr land', () => {
             if (main === firstMain) {
               setRemoteMain(repo, remote, laterMain);
             }
-            return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/virtual-late-heavy.json' };
+            return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/virtual-late-heavy.json' };
           },
         });
         if (code !== 0) throw new Error(`landing refused: ${sink.errors.join(' | ')} / ${sink.logs.join(' | ')}`);
@@ -2148,7 +2197,7 @@ describe('elanous pr land', () => {
             : inner(cmd, args),
           runHeavyRemote: ({ head, main }) => {
             pairs.push({ head, main });
-            return { ok: true, host: 'node-c', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json', interferenceMeasured: false,
+            return { ok: true, host: 'minih', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json', interferenceMeasured: false,
               rootPlan: { mode: 'affected', roots: 4, promoted: false, reason: null } };
           },
           runLandingPodShadow: async ({ head, main }) => {
@@ -2176,15 +2225,15 @@ describe('elanous pr land', () => {
           && (call[2] as { agree?: boolean; pod?: { job?: string } }).agree === false
           && (call[2] as { pod?: { job?: string } }).pod?.job === 'shadow-pod')).toBe(true);
         expect(calls).toContain('merge');
-        expect(sink.errors.join('\n')).toContain('node-c 검사 미측정');
-        expect(sink.logs.join('\n')).toContain('heavy-remote: host=node-c');
+        expect(sink.errors.join('\n')).toContain('minih 검사 미측정');
+        expect(sink.logs.join('\n')).toContain('heavy-remote: host=minih');
         expect(loads.some((call) => Array.isArray(call) && call[0] === 'pr.land' && call[1] === 'step'
           && (call[2] as { step?: string; measured?: boolean }).step === 'test-interference-gate'
           && (call[2] as { measured?: boolean }).measured === false)).toBe(true);
         const observed = loads.filter((call) => Array.isArray(call) && call[0] === 'pr.land' && call[1] === 'heavy-remote-load').map((call) => (call as unknown[])[2]);
         expect(observed).toEqual([
-          expect.objectContaining({ phase: 'initial', main: TIP, host: 'node-c', mbpLoad1Before: 1.25, mbpLoad5Before: 0.5, mbpLoad1After: 1.5, mbpLoad5After: 0.75, ok: true }),
-          expect.objectContaining({ phase: 'late-recheck', main: WINDOW_A, host: 'node-c', mbpLoad1Before: 2.25, mbpLoad5Before: 1.1, mbpLoad1After: 2.5, mbpLoad5After: 1.2, ok: true }),
+          expect.objectContaining({ phase: 'initial', main: TIP, host: 'minih', mbpLoad1Before: 1.25, mbpLoad5Before: 0.5, mbpLoad1After: 1.5, mbpLoad5After: 0.75, ok: true }),
+          expect.objectContaining({ phase: 'late-recheck', main: WINDOW_A, host: 'minih', mbpLoad1Before: 2.25, mbpLoad5Before: 1.1, mbpLoad1After: 2.5, mbpLoad5After: 1.2, ok: true }),
         ]);
         expect(observed.every((row) => typeof (row as { elapsedMs?: unknown }).elapsedMs === 'number')).toBe(true);
         const timings = loads.filter((call) => Array.isArray(call) && call[0] === 'pr.land' && call[1] === 'stage-timing')
@@ -2225,7 +2274,7 @@ describe('elanous pr land', () => {
             heavyCalls += 1;
             phases.push(main);
             return main === TIP
-              ? { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
+              ? { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
               : { ok: false, source: 'unmeasured', reason: 'ssh-down', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
           },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
@@ -2235,7 +2284,7 @@ describe('elanous pr land', () => {
         expect(heavyCalls).toBe(2);
         expect(calls).not.toContain('merge');
         expect(sink.errors.join('\n')).toContain('병합 직전');
-        expect(sink.errors.join('\n')).toContain('node-b 검사 상태 미상');
+        expect(sink.errors.join('\n')).toContain('msb1 검사 상태 미상');
         expect(loads.some((call) => Array.isArray(call) && call[0] === 'pr.land' && call[1] === 'step'
           && (call[2] as { step?: string; measured?: boolean | null }).step === 'test-interference-gate'
           && (call[2] as { measured?: boolean | null }).measured === null)).toBe(true);
@@ -2275,7 +2324,7 @@ describe('elanous pr land', () => {
             : inner(cmd, args),
           runHeavyRemote: ({ main }) => {
             pairs.push(main);
-            return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 7, evidencePath: '/tmp/injected-heavy.json' };
+            return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 7, evidencePath: '/tmp/injected-heavy.json' };
           },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
           runPwaGate: () => { throw new Error('local PWA build ran'); },
@@ -2285,7 +2334,7 @@ describe('elanous pr land', () => {
         expect(sink.logs.join('\n')).toContain(`post-merge gate required: verified=${TIP.slice(0, 12)} mergedOnto=${raced.slice(0, 12)} (merged-base-mismatch)`);
         expect(sink.logs.join('\n')).toContain('✓ merge: squash');
         const required = loads.filter((call) => Array.isArray(call) && call[0] === 'pr.land' && call[1] === 'post-merge-gate-required').map((call) => (call as unknown[])[2]);
-        expect(required).toEqual([expect.objectContaining({ verifiedBase: TIP, mergedOnto: raced, mergeCommit: squash, verifiedHost: 'node-b', reason: 'merged-base-mismatch' })]);
+        expect(required).toEqual([expect.objectContaining({ verifiedBase: TIP, mergedOnto: raced, mergeCommit: squash, verifiedHost: 'msb1', reason: 'merged-base-mismatch' })]);
         const observed = loads.filter((call) => Array.isArray(call) && call[0] === 'pr.land' && call[1] === 'heavy-remote-load').map((call) => (call as unknown[])[2]);
         expect(observed).toEqual([
           expect.objectContaining({ phase: 'initial', main: TIP, mbpLoad1Before: 1, mbpLoad5Before: 0.4, mbpLoad1After: 1.1, mbpLoad5After: 0.45 }),
@@ -2316,7 +2365,7 @@ describe('elanous pr land', () => {
             phases.push(main);
             return main === moved
               ? { ok: false, source: 'unmeasured', reason: 'ssh-down', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
-              : { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
+              : { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
           },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
           runPwaGate: () => { throw new Error('local PWA build ran'); },
@@ -2343,7 +2392,7 @@ describe('elanous pr land', () => {
             : inner(cmd, args),
           runHeavyRemote: () => {
             heavy += 1;
-            return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
+            return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
           },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
           runPwaGate: () => { throw new Error('local PWA build ran'); },
@@ -2369,7 +2418,7 @@ describe('elanous pr land', () => {
           run: (cmd, args) => cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('headRefOid,headRefName,baseRefName,state,isDraft,url')
             ? { ok: true, out: JSON.stringify({ headRefOid: HEAD, headRefName: 'feat/land', baseRefName: 'release', state: 'OPEN', isDraft: false, url: URL }) }
             : inner(cmd, args),
-          runHeavyRemote: () => { heavy += 1; return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }; },
+          runHeavyRemote: () => { heavy += 1; return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }; },
         })).toBe(1);
         expect(heavy).toBe(0);
         expect(calls).not.toContain('merge');
@@ -2411,7 +2460,7 @@ describe('elanous pr land', () => {
       try {
         expect(await runPrLand({ pr: '51', expectedHead: HEAD, overlapEvidence: evidence, heavyRemote: true }, {
           ...baseDeps, reviewResultsDir: join(dir, 'review-results'), run, manager, out: sink.out,
-          runHeavyRemote: () => ({ ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }),
+          runHeavyRemote: () => ({ ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }),
         })).toBe(1);
         expect(sink.errors.join('\n')).toContain('✗ remote-git:');
         expect(sink.logs.join('\n')).not.toContain('✓ remote-git');
@@ -2444,7 +2493,7 @@ describe('elanous pr land', () => {
             : cmd === 'git' && args[0] === 'rev-parse' && args.includes('origin/main') ? (sink.logs.push(`REV-MISS ${JSON.stringify(args)}`), { ok: false, out: '' })
             : cmd === 'gh' && args.includes('mergeable') ? { ok: true, out: 'UNKNOWN\n' }
             : inner(cmd, args),
-          runHeavyRemote: () => ({ ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }),
+          runHeavyRemote: () => ({ ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }),
         })).toBe(1);
         expect(slept).toBe(1);
         expect(merges).toEqual(['merge']);
@@ -2482,7 +2531,7 @@ describe('elanous pr land', () => {
           runHeavyRemote: ({ main }) => {
             phases.push(main);
             return main === TIP
-              ? { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
+              ? { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
               : { ok: false, source: 'unmeasured', reason: 'ssh-down', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
           },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
@@ -2519,7 +2568,7 @@ describe('elanous pr land', () => {
             ? { ok: true, out: `${overlapLog}\ncommit ${WINDOW_B}\nsrc/land.ts\n` }
             : cmd === 'gh' && args.includes('mergeable') ? { ok: true, out: 'UNKNOWN\n' }
             : inner(cmd, args),
-          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
+          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
         })).toBe(1);
         expect(slept).toBe(1);
         expect(merges).toEqual(['merge']);
@@ -2545,7 +2594,7 @@ describe('elanous pr land', () => {
             : inner(cmd, args),
           runHeavyRemote: ({ main }) => {
             phases.push(main);
-            return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
+            return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
           },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
           runPwaGate: () => { throw new Error('local PWA build ran'); },
@@ -2575,7 +2624,7 @@ describe('elanous pr land', () => {
             : inner(cmd, args),
           runHeavyRemote: ({ main }) => {
             pairs.push(main);
-            return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
+            return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' };
           },
         })).toBe(1);
         expect(calls).toContain('merge');
@@ -2619,7 +2668,7 @@ describe('elanous pr land', () => {
             : cmd === 'git' && args.join(' ') === `rev-parse --verify ${squash}^1` ? { ok: true, out: `${raced}\n` }
             : inner(cmd, args),
           runHeavyRemote: ({ main }) => main === TIP
-            ? { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
+            ? { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
             : { ok: false, source: 'unmeasured', reason: 'ssh-down', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' },
         })).toBe(1);
         expect(calls).toContain('merge');
@@ -2710,7 +2759,7 @@ describe('elanous pr land', () => {
             : isMainRead(cmd, args)
             ? { ok: true, out: `${mainReads++ === 0 ? TIP : WINDOW_A}\n` } : inner(cmd, args),
           runHeavyRemote: ({ main }) => main === TIP
-            ? { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
+            ? { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
             : { ok: false, source: 'unmeasured', reason: 'ssh-down', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' },
           runTypecheckGate: () => { throw new Error('local tsc ran'); },
           runPwaGate: () => { throw new Error('local PWA build ran'); },
@@ -2752,7 +2801,7 @@ describe('elanous pr land', () => {
           ...baseDeps, reviewResultsDir: join(dir, 'review-results'), run, manager, out: sink.out,
           runTypecheckGate: () => { typecheckCalls += 1; return true; },
           runIsolationGate: () => { isolationCalls += 1; return true; },
-          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
+          runHeavyRemote: () => { heavyCalls += 1; return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
         })).toBe(1);
         expect(typecheckCalls).toBe(0);
         expect(isolationCalls).toBe(0);
@@ -2792,7 +2841,7 @@ describe('elanous pr land', () => {
             ...baseDeps, run, manager, out: sink.out, reviewResultsDir: join(dir, 'review-results'),
             runTypecheckGate: () => { gateCalls.push('typecheck'); return true; },
             runIsolationGate: () => { gateCalls.push('isolation'); return true; },
-            runHeavyRemote: () => { gateCalls.push('heavy-remote'); return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
+            runHeavyRemote: () => { gateCalls.push('heavy-remote'); return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
           })).toBe(1);
           expect(sink.errors.join('\n')).toContain(`✗ overlap-evidence: ${reason}`);
           expect(gateCalls).toEqual([]);
@@ -2813,7 +2862,7 @@ describe('elanous pr land', () => {
           : inner(cmd, args),
         runTypecheckGate: () => { gateCalls.push('typecheck'); return true; },
         runIsolationGate: () => { gateCalls.push('isolation'); return true; },
-        runHeavyRemote: () => { gateCalls.push('heavy-remote'); return { ok: true, host: 'node-b', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
+        runHeavyRemote: () => { gateCalls.push('heavy-remote'); return { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/unused.json' }; },
       })).toBe(1);
       expect(sink.errors.join('\n')).toContain('✗ overlap-preflight: PR 변경 파일을 읽지 못했다');
       expect(gateCalls).toEqual([]);

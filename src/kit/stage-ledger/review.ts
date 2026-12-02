@@ -698,15 +698,24 @@ export async function runSelfReviewThroughDoor(
 // ── four read-only consumer projections (ALL read from the SAME ReviewLedgerProjection) ─────────────────────────
 
 /** 1. Land graph reader (same contract as land-graph-cli readTerraReview). */
-export function readLandReview(proj: ReviewLedgerProjection, pr: number, head: string): { readonly verdict: string; readonly securityFindings: readonly string[] } | null {
+export function readLandReview(
+  proj: ReviewLedgerProjection,
+  pr: number,
+  head: string,
+): { readonly verdict: string; readonly securityFindings: readonly string[]; readonly mustFix?: readonly string[] } | null {
   const entry = proj.entries.get(reviewSubject(pr, head));
   if (!entry || !entry.reviewed || !entry.verdict) return null;
   if (entry.state !== 'result' && entry.state !== 'consumed') return null;
   if (!acceptReviewRecord({ respondedModel: entry.model, model: entry.reviewer }).ok) return null;
-  if (entry.securityFindings.length === 0 && entry.disposition === 'clear' && !['pass', 'warn'].includes(entry.verdict.toLowerCase())) {
+  // Auto-clear applies ONLY when both securityFindings and functional mustFix are empty.
+  if (entry.securityFindings.length === 0 && entry.must.length === 0 && entry.disposition === 'clear' && !['pass', 'warn'].includes(entry.verdict.toLowerCase())) {
     return { verdict: 'warn', securityFindings: [] };
   }
-  return { verdict: entry.verdict, securityFindings: [...entry.securityFindings] };
+  return {
+    verdict: entry.verdict,
+    securityFindings: [...entry.securityFindings],
+    ...(entry.securityFindings.length === 0 && entry.must.length ? { mustFix: [...entry.must] } : {}),
+  };
 }
 
 /** 2. Judge butler reader (verdict · triage disposition · security findings · consumption). */

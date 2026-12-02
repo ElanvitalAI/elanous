@@ -81,7 +81,7 @@ test('pool declaration client posts owner bearer without exposing response bodie
     calls.push(new Request(input, init));
     return Response.json({ ok: true, created: calls.length === 1 }, { status: calls.length === 1 ? 201 : 200 });
   }) as unknown as typeof fetch;
-  const pool = { purpose: 'gate' as const, members: [{ host: 'node-c', count: 1, digest: 'sha256:' + 'a'.repeat(64), role: 'both' as const }],
+  const pool = { purpose: 'gate' as const, members: [{ host: 'minih', count: 1, digest: 'sha256:' + 'a'.repeat(64), role: 'both' as const }],
     fanoutGroupId: 'gate-v1', fanoutGroup: { shard: { kind: 'gate' as const, input: 'in', result: 'out', fingerprint: 'fp' } },
     fingerprint: { runtime: 'bun', environment: 'linux', skillPacks: [] }, cleanup: { procedure: 'delete', verify: 'absent' } };
   expect(await postResourcePoolDeclaration(pool, { baseUrl: 'https://nexus.example', bearerToken: 'owner-sentinel-token', fetch: fetcher })).toBe(true);

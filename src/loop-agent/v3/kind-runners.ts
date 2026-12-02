@@ -64,12 +64,19 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
     const { cardsDir } = await import('../../judge-butler/cards.js');
     const { lintAgentDir } = await import('./agent-yaml.js');
     const dir = cardsDir();
-    const policies = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled?.policies ?? {};
+    const basePolicies = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled?.policies ?? {};
+    // OP-PHASE (구독 확장): the butler ticks with its phase knobs (desk_submit_per_tick · sign_every_min) and leaves one observed ⊕
+    // capacity row · RECOVERY → the cause's cells / PRs are not signed this tick (view.recovery) · fail-open (base · no hold)
+    const opPhase = await import('../../kit/op-phase/live.js');
+    const phase = process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.phaseTickBegin('JUDGE-BUTLER', basePolicies as Record<string, number>, { stateRoot });
+    const policies = phase?.sub ? phase.policies : basePolicies;
+    const view = { ...ctx.view, recovery: process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.liveRecoveryHold(stateRoot) };
     const smartIn = await butlerSmart(ctx, llm);
     // LOOP-TAB-PARITY step 2: the butler's own mail goes through the SAME pass as every loop agent (own-inbox-pass.ts — bus read ·
     // delivered → seen · questions first, newest first · one line ⊕ 근거 msg · bus decision/commitment · ✋ outcome · backlog fold),
     // not its private oldest-first inbox (11-30: 21 of 131 questions answered, 0 inside 15 min, 0 receipts). Same voice turn (voiceOnce).
-    const res = await withPolicies(policies, () => wakeButler({ view: ctx.view, ports: ctx.ports, inbox: null, llm, cards, smart: smartIn }));
+    const res = await withPolicies(policies, () => wakeButler({ view, ports: ctx.ports, inbox: null, llm, cards, smart: smartIn }));
+    phase?.finish();
     const { voiceOnce } = await import('../../judge-butler/agent.js');
     const { liveOwnInboxPass } = await import('../own-inbox-pass.js');
     const { BUTLER_SEAT } = await import('../../judge-butler/memory.js');
@@ -226,8 +233,40 @@ const gateDeskScale: KindRunner = async ({ stateRoot, agentId }) => {
   return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
 };
 
+/** shadow-agreement.observe — generic read-only canonical-ledger observer; only writes its own agent-home evidence/KPI files. */
+const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {
+  if (!agentId) throw new Error('shadow-agreement.observe needs the agent id (run it through runAgentBody)');
+  const { cardsRoot } = await import('../card.js');
+  const { lintAgentDir } = await import('./agent-yaml.js');
+  const compiled = lintAgentDir(join(cardsRoot(), agentId), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
+  if (!compiled?.shadowAgreement) throw new Error(`${agentId}: valid shadow_agreement: config is required`);
+  const { openMsgStoreReadOnly, defaultMsgStorePath } = await import('../../msg/msg-store.js');
+  const { agentVoiceLlm, loopVoicePolicy } = await import('../role-llm.js');
+  const store = openMsgStoreReadOnly(defaultMsgStorePath());
+  try {
+    const voice = agentVoiceLlm(
+      { id: compiled.id, voice: { role: compiled.card?.voiceRole ?? 'coordinator', model: compiled.voice.model ?? null } },
+      { site: 'loop-agent:shadow-agreement', maxTokens: 900 },
+      undefined,
+      loopVoicePolicy(),
+    );
+    if (!voice.llm) throw new Error('shadow-agreement.observe: coordinator voice route unavailable');
+    const { shadowAgreementObserve: observe } = await import('./shadow-agreement-observe.js');
+    const home = join(stateRoot, 'loop-agents', agentId);
+    const r = await observe({ stateRoot, home, targetSeat: compiled.shadowAgreement.targetSeat, spec: compiled.shadowAgreement, mailDb: store.db, llm: voice.llm });
+    return { summary: { ...r.report, observed: r.observed, skipped: r.skipped, model: r.model },
+      text: `${agentId} shadow agreement ${r.report.matched}/${r.report.inScopeTotal} (${r.report.agreementPct.toFixed(1)}%) · excluded ${JSON.stringify(r.report.excludedByOwner)} · observed ${r.observed} · model ${r.model}` };
+  } finally { store.close(); }
+};
+
 /** node kind → runner. A kind not here runs only through its own door (KIND_DOORS). */
-export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = { 'judge-butler.tick': judgeButlerTick, 'land-graph.tick': landGraphTick, 'loop-scale-out.dispatch': scaleOutDispatch, 'gate-desk.scale': gateDeskScale };
+export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
+  'judge-butler.tick': judgeButlerTick,
+  'land-graph.tick': landGraphTick,
+  'loop-scale-out.dispatch': scaleOutDispatch,
+  'shadow-agreement.observe': shadowAgreementObserve,
+  'gate-desk.scale': gateDeskScale,
+};
 
 export interface BodyNodeRun { readonly node: string; readonly kind: string; readonly outcome: 'ok' | 'error' | 'skip'; readonly summary?: unknown; readonly text?: string; readonly error?: string }
 

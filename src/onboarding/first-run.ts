@@ -249,7 +249,7 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
         provider: 'openrouter', model: selectedModel,
       }])) } as UserConfig['roleLlm'];
     }
-    if (!configured && provider === 'openai-codex') {
+    if ((!configured || providerSetUpInPlace) && provider === 'openai-codex') {
       return { ...cfg.roleLlm, ...Object.fromEntries(MODEL_ROLES.map((role) => [role, cfg.roleLlm?.[role] ?? {
         provider,
         ...(selectedModel ? { model: selectedModel } : {}),
@@ -322,10 +322,12 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
     }
   }
   await selectModel();
+  const resetProviderFields = provider !== cfg.llm.provider
+    || (providerSetUpInPlace && provider === 'openai-codex');
   (deps.saveConfig ?? saveUserConfig)({
     ...cfg,
     llm: { ...cfg.llm, provider,
-      ...(provider !== cfg.llm.provider ? {
+      ...(resetProviderFields ? {
         apiKey: credential?.source === 'rotation' ? credential.apiKey : undefined,
         baseUrl: credential?.baseUrl,
         model: selectedModel,

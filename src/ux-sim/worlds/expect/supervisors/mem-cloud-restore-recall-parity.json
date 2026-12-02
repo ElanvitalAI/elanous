@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MEM-CLOUD-RESTORE-RECALL-PARITY": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "MEM-CLOUD-RESTORE-RECALL-PARITY: verifies client-side encrypted memory backup, clean-VM restore, deterministic 5-query recall parity receipt, and fail-closed controls across 5 seeds."
+    }
+  }
+}

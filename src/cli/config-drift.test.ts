@@ -3,7 +3,7 @@
  *
  * 전부 temp 픽스처 뿌리 — 실 ~/.elanous 미접촉. 핵심 계약:
  *   1. 반증: 운영 llm.codexQuotaPolicy=credits · 파생 우주에 그 키가 없다 → 드리프트 «한 줄»
- *   2. podPool 드리프트(10-08 밤 사건): 자리 트리 사본이 옛 풀(node-c 포함)을 들고 있으면 보인다
+ *   2. podPool 드리프트(10-08 밤 사건): 자리 트리 사본이 옛 풀(minih 포함)을 들고 있으면 보인다
  *   3. 비밀 값은 어떤 출력에도 안 찍힌다(경로 마디 ⊕ 배열 속 객체 키)
  *   4. 못 읽은 config 는 «못 읽음»으로 — 같다고 보지 않는다
  *   5. 레지스트리를 읽기만 한다(prune 쓰기 없음)
@@ -60,12 +60,12 @@ describe('config drift (CFG-STORE1)', () => {
     expect(computeDrift(discoverUniverses({ prodRoot: f.prodRoot, registryPath: f.registryPath, treeScanRoots: [] })).rows).toHaveLength(0);
   });
 
-  it('podPool — 자리·작업 트리 사본이 옛 풀(node-c)을 들고 있으면 우주 수·예시 경로로 보인다', () => {
+  it('podPool — 자리·작업 트리 사본이 옛 풀(minih)을 들고 있으면 우주 수·예시 경로로 보인다', () => {
     const f = fixture();
-    f.writeCfg(f.prodRoot, { harness: { podPool: 'pool-node-b@node-b:40' } });
-    f.writeCfg(join(f.seats, 'MK', '.elanous-test'), { harness: { podPool: 'pool-node-b@node-b:25,pool-node-c@node-c:6' } });
-    f.writeCfg(join(f.work, 'MK-x', '.elanous-test'), { harness: { podPool: 'pool-node-b@node-b:25,pool-node-c@node-c:6' } });
-    f.writeCfg(join(f.seats, 'UX', '.elanous-test'), { harness: { podPool: 'pool-node-b@node-b:40' } });
+    f.writeCfg(f.prodRoot, { harness: { podPool: 'pool-msb1@msb1:40' } });
+    f.writeCfg(join(f.seats, 'MK', '.elanous-test'), { harness: { podPool: 'pool-msb1@msb1:25,pool-minih@minih:6' } });
+    f.writeCfg(join(f.work, 'MK-x', '.elanous-test'), { harness: { podPool: 'pool-msb1@msb1:25,pool-minih@minih:6' } });
+    f.writeCfg(join(f.seats, 'UX', '.elanous-test'), { harness: { podPool: 'pool-msb1@msb1:40' } });
     mkdirSync(join(f.seats, 'TC', '.elanous-test'), { recursive: true }); // config 없음 — 비교 제외·수는 낸다
 
     const d = discoverUniverses({ prodRoot: f.prodRoot, registryPath: null, treeScanRoots: [f.seats, f.work] });
@@ -76,12 +76,12 @@ describe('config drift (CFG-STORE1)', () => {
     const row = report.rows[0]!;
     expect(row).toMatchObject({ key: 'harness.podPool', differing: 2, valueDiffers: 2 });
     expect(row.groups).toHaveLength(1);
-    expect(row.groups[0]!.value).toContain('node-c');
+    expect(row.groups[0]!.value).toContain('minih');
     expect(row.groups[0]!.count).toBe(2);
     expect(renderDrift(report)).toContain('harness.podPool  2/3 우주 다름');
 
     const explain = computeExplain(d, 'harness.podPool', { codeDefaults: () => ({ harness: {} }) });
-    expect(explain.prod).toMatchObject({ layer: 'prod-file', value: '"pool-node-b@node-b:40"' });
+    expect(explain.prod).toMatchObject({ layer: 'prod-file', value: '"pool-msb1@msb1:40"' });
     expect(explain.groups.find((g) => !g.sameAsProd)!.count).toBe(2);
     expect(explain.groups.find((g) => g.sameAsProd)!.count).toBe(1);
     expect(renderExplain(explain)).toContain('운영과 다른 우주 2/3');

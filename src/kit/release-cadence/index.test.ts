@@ -286,4 +286,33 @@ describe('graphs/policies/release-cadence.yaml', () => {
     expect(replaced.text).toContain('graphs/policies/release-cadence.yaml');
     expect(replaced.text).toContain('- 일반 규칙은 유지한다.');
   });
+
+  test('OPS-RULES detector catches daily / publish-night clock lists by structure and leaves decision-history lines alone', () => {
+    const sample = [
+      '- 12 (\u{1F451} 11-18 07:4x): 발행 4시간 전 «하드 예행» — 실제 release run 경로를 publish 직전까지 · 드라이런으로 갈음 금지.',
+      '- **일일 판 기본 시각**(판마다 scheduled.tsv 에 줄로): 01:00 트래픽 컨트롤 + VM 켜기 · 02:00 하드 예행 · 04:30 트래픽 컨트롤 + VM 갱신 · 05:15 착지 마감 · 05:30 컷·실 런 · 07:00 발행 · ~08:30 VM 끄기.',
+      '**발행 밤** 01:00 T-1h 트래픽 컨트롤 + VM 4h · 02:00 하드 예행 · 04:30 트래픽 컨트롤 · 05:15 착지 마감 · 05:30 컷 · 07:00 발행 · 07:00 직후 데모 호스트 전환·스모크.',
+      '- 새 판 시각: 03:00 트래픽 컨트롤 · 03:30 하드 예행 · 06:00 컷 · 08:00 발행.',
+      '- 11-12 07:58 \u{1F451}: 0.3.11 = 01:00 트래픽 컨트롤 · 02:00 하드 예행 · 05:30 컷 · 09:00 상한보다 해결 우선',
+      '- (\u{1F451} 11-12 10:00) 0.3.12 = 긴급 외과 판 11:00 발행 · 원래 판은 06:00 시각표 그대로.',
+      '- 국면 기준(0.3.34 밤): ~02:00 구현 → 02:00~04:00 수확 → 04:00~04:30 컷 준비 → 06:00 발행 → 안정화.',
+      '- 매일 03:10 OP 하루 회고 → 07:00 아침 보고.',
+    ].join('\n');
+
+    const found = detectOpsRulesProseCadence(sample);
+    expect(found.map(m => [m.line, m.pattern])).toEqual([
+      [1, 'hard-rehearsal-t-minus-4h'],
+      [2, 'daily-default-clock-list'],
+      [3, 'publish-night-clock-list'],
+      [4, 'cadence-clock-list'],
+    ]);
+    const replaced = replaceOpsRulesProseCadence(sample);
+    expect(replaced.replacedLines).toEqual([1, 2, 3, 4]);
+    expect(detectOpsRulesProseCadence(replaced.text)).toEqual([]);
+    const before = sample.split('\n');
+    const after = replaced.text.split('\n');
+    expect(after.length).toBe(8);
+    expect(after.slice(4)).toEqual(before.slice(4));
+    expect(after[1]).toBe('- 로직(daily-default-clock-list): `graphs/policies/release-cadence.yaml` (발행 주기 정본 · 산문 시각 삭제)');
+  });
 });

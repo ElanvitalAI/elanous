@@ -1,5 +1,73 @@
 /** Release-loop macrophage: evidence-driven cleanup planning. Live mode emits decisions; mutations stay simulation-only. */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { pickAutohealActionForState, type AutohealLadder } from '../self-implement/stop-autoheal.js';
+
+export interface MacrophageRlaOnlyPolicy {
+  readonly version: number;
+  readonly allowedRequesters: readonly string[];
+  readonly rlaCleanupEvent: string;
+  readonly mutatingActions: readonly MacrophageAction[];
+  readonly denyUnrequestedAction: MacrophageAction;
+}
+
+export interface MacrophageRlaRequest {
+  readonly requester: string;
+  readonly requestId: string;
+  readonly reason?: string;
+}
+
+const DEFAULT_RLA_ONLY_POLICY_PATH = resolve(
+  import.meta.dir,
+  '../../graphs/policies/macrophage-rla-only.yaml',
+);
+
+export function parseMacrophageRlaOnlyPolicy(raw: unknown): MacrophageRlaOnlyPolicy {
+  const doc = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : undefined;
+  if (
+    !doc
+    || typeof doc.version !== 'number' || !Number.isInteger(doc.version) || doc.version <= 0
+    || !Array.isArray(doc.allowed_requesters) || doc.allowed_requesters.length === 0
+    || !doc.allowed_requesters.every((r) => typeof r === 'string' && r.trim().length > 0)
+    || typeof doc.rla_cleanup_event !== 'string' || !doc.rla_cleanup_event.trim()
+    || !Array.isArray(doc.mutating_actions) || doc.mutating_actions.length === 0
+    || !doc.mutating_actions.every((a) => typeof a === 'string' && a.trim().length > 0)
+    || typeof doc.deny_unrequested_action !== 'string' || !doc.deny_unrequested_action.trim()
+  ) {
+    throw new Error('macrophage-rla-only policy invalid');
+  }
+  return Object.freeze({
+    version: doc.version,
+    allowedRequesters: Object.freeze((doc.allowed_requesters as string[]).map((r) => r.trim().toLowerCase())),
+    rlaCleanupEvent: doc.rla_cleanup_event.trim(),
+    mutatingActions: Object.freeze((doc.mutating_actions as string[]).map((a) => a.trim()) as MacrophageAction[]),
+    denyUnrequestedAction: doc.deny_unrequested_action.trim() as MacrophageAction,
+  });
+}
+
+let cachedRlaOnlyPolicy: MacrophageRlaOnlyPolicy | undefined;
+
+export function loadMacrophageRlaOnlyPolicy(
+  policyPath: string = DEFAULT_RLA_ONLY_POLICY_PATH,
+): MacrophageRlaOnlyPolicy {
+  if (policyPath === DEFAULT_RLA_ONLY_POLICY_PATH && cachedRlaOnlyPolicy) return cachedRlaOnlyPolicy;
+  const parsed = parseMacrophageRlaOnlyPolicy(parseYaml(readFileSync(policyPath, 'utf8')));
+  if (policyPath === DEFAULT_RLA_ONLY_POLICY_PATH) cachedRlaOnlyPolicy = parsed;
+  return parsed;
+}
+
+/** S4 gate: mutating macrophage cleanup is authorized ONLY with an explicit RLA request. */
+export function isAuthorizedRlaCleanupRequest(
+  request: MacrophageRlaRequest | undefined,
+  policy: MacrophageRlaOnlyPolicy = loadMacrophageRlaOnlyPolicy(),
+): boolean {
+  if (!request || typeof request.requester !== 'string' || typeof request.requestId !== 'string') return false;
+  if (!request.requestId.trim()) return false;
+  return policy.allowedRequesters.includes(request.requester.trim().toLowerCase());
+}
 
 export interface MacrophageFailurePromotion {
   mode: 'live' | 'shadow';
@@ -105,6 +173,8 @@ export interface MacrophageEvent {
   promotionReason?: string;
   rollbackReason?: string;
   promotionOverlayId?: string;
+  rlaRequestId?: string;
+  rlaBlockedReason?: string;
 }
 
 export interface MacrophageHealInput {
@@ -118,6 +188,10 @@ export interface MacrophageHealInput {
   /** Explicit setting: the number of consecutive release failures that creates a repair cell. */
   consecutiveFailureLimit: number;
   inventory: readonly MacrophageScrap[];
+  /** MACROPHAGE-RLA-ONLY (S4): when true, mutating cleanup actions require an authorized RLA request. */
+  rlaOnly?: boolean;
+  rlaRequest?: MacrophageRlaRequest;
+  rlaOnlyPolicy?: MacrophageRlaOnlyPolicy;
 }
 
 export interface MacrophageHealResult {
@@ -214,8 +288,21 @@ export function runMacrophageHeal(input: MacrophageHealInput): MacrophageHealRes
     ids.add(scrap.id);
   }
   if (input.phase === 'active') return { status: 'deferred', events: [], remaining: input.inventory.map((scrap) => scrap.id) };
+  const rlaPolicy = input.rlaOnly ? (input.rlaOnlyPolicy ?? loadMacrophageRlaOnlyPolicy()) : undefined;
+  const rlaAuthorized = input.rlaOnly ? isAuthorizedRlaCleanupRequest(input.rlaRequest, rlaPolicy) : true;
   const events = input.inventory.map((scrap) => {
-    const decision = decide(scrap, input);
+    const rawDecision = decide(scrap, input);
+    const blockedByRla = Boolean(
+      input.rlaOnly
+      && !rlaAuthorized
+      && rlaPolicy?.mutatingActions.includes(rawDecision.action),
+    );
+    const decision = blockedByRla
+      ? {
+          action: rlaPolicy!.denyUnrequestedAction,
+          evidence: `${rawDecision.evidence}; blocked: rla-request-required (original=${rawDecision.action})`,
+        }
+      : rawDecision;
     const promotion = scrap.kind === 'release-node-failure'
       ? resolveMacrophageFailurePromotion(scrap.evidence.failureSignature, {
         loadLadder: input.promotionLadder,
@@ -223,11 +310,15 @@ export function runMacrophageHeal(input: MacrophageHealInput): MacrophageHealRes
         policyAction: decision.action,
       })
       : undefined;
-    const applied = mode === 'simulation' && mutatingActions.has(decision.action);
-    const result = mode === 'simulation'
+    const applied = mode === 'simulation' && !blockedByRla && mutatingActions.has(decision.action);
+    const result = blockedByRla
+      ? 'blocked by MACROPHAGE-RLA-ONLY; explicit RLA cleanup request required'
+      : mode === 'simulation'
       ? applied ? `simulated ${decision.action}` : `simulated recommendation ${decision.action}`
       : `planned ${decision.action}; no cleanup applied`;
     return { id: scrap.id, kind: scrap.kind, evidence: decision.evidence, result, action: decision.action, applied,
+      ...(input.rlaOnly && rlaAuthorized && input.rlaRequest?.requestId ? { rlaRequestId: input.rlaRequest.requestId } : {}),
+      ...(blockedByRla ? { rlaBlockedReason: 'rla-request-required' } : {}),
       ...(promotion ? { promotionMode: promotion.mode, promotionReason: promotion.reason, rollbackReason: promotion.rollbackReason,
         ...(promotion.overlayId ? { promotionOverlayId: promotion.overlayId } : {}) } : {}),
       ...(scrap.kind === 'release-node-failure' ? { sourceNodeId: scrap.evidence.nodeId, failureSignature: scrap.evidence.failureSignature ?? 'unknown' } : {}) };

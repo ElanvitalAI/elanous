@@ -29,11 +29,11 @@ describe('resolveUnprivilegedLauncher', () => {
   it('skips a strategy whose tool is absent (probe returns null) and keeps going', () => {
     const launcher = resolveUnprivilegedLauncher({
       getuid: () => 0,
-      env: { SUDO_USER: 'user', SUDO_UID: '501', SUDO_GID: '20' },
+      env: { SUDO_USER: 'joosung', SUDO_UID: '501', SUDO_GID: '20' },
       probeUid: (argv) => (argv[0] === 'setpriv' ? 501 : null),
     });
     expect(launcher!.via).toBe('setpriv');
-    expect(launcher!.user).toBe('user');
+    expect(launcher!.user).toBe('joosung');
     expect(launcher!.wrap(['bun', 'x.ts'])).toEqual(['setpriv', '--reuid=501', '--regid=20', '--clear-groups', '--', 'bun', 'x.ts']);
   });
 
@@ -43,10 +43,10 @@ describe('resolveUnprivilegedLauncher', () => {
   });
 
   it('prefers the sudo invoker over the generic accounts and never targets root', () => {
-    expect(unprivilegedCandidates({ SUDO_USER: 'user', SUDO_UID: '501', SUDO_GID: '20' }).map((c) => c.name)).toEqual(['user', 'nobody', 'daemon']);
+    expect(unprivilegedCandidates({ SUDO_USER: 'joosung', SUDO_UID: '501', SUDO_GID: '20' }).map((c) => c.name)).toEqual(['joosung', 'nobody', 'daemon']);
     expect(unprivilegedCandidates({ SUDO_USER: 'root' }).map((c) => c.name)).toEqual(['nobody', 'daemon']);
     // 숫자가 아닌 SUDO_UID 는 setpriv 후보에서 «조용히 0 으로 접히지 않는다» (root 로 낮추는 사고 방지).
-    expect(unprivilegedCandidates({ SUDO_USER: 'user', SUDO_UID: 'nope', SUDO_GID: '20' })[0]!.uid).toBeNull();
+    expect(unprivilegedCandidates({ SUDO_USER: 'joosung', SUDO_UID: 'nope', SUDO_GID: '20' })[0]!.uid).toBeNull();
   });
 
   // ⛔⭐ 실측 사고를 못 박는다 — uid 는 내려갔는데 `~/.bun/bin/bun`(홈 0700)을 «실행조차 못 한» 경우가 있다.
@@ -59,12 +59,12 @@ describe('resolveUnprivilegedLauncher', () => {
     const seen: string[][] = [];
     const launcher = resolveUnprivilegedLauncher({
       getuid: () => 0,
-      env: { SUDO_USER: 'user', SUDO_UID: '501', SUDO_GID: '20' },
+      env: { SUDO_USER: 'joosung', SUDO_UID: '501', SUDO_GID: '20' },
       requires: { executable: ['/opt/bun'] },
       // `nobody` 는 런타임에 못 닿아 `test -x` 에서 끊기고(null), 스위트를 부른 사람은 닿는다.
-      probeUid: (argv) => { seen.push([...argv]); return argv.includes('user') ? 501 : null; },
+      probeUid: (argv) => { seen.push([...argv]); return argv.includes('joosung') ? 501 : null; },
     });
-    expect(launcher!.user).toBe('user');
+    expect(launcher!.user).toBe('joosung');
     expect(seen[0]).toContain("test -x '/opt/bun' && id -u");
   });
 

@@ -1,0 +1,44 @@
+# 일급 결정 레인 — OP-FIRST-CLASS-DECISION-LANE (0.4.4 P0 · 대표 12-02 14:3x «우선순위가 바뀌어서라도 해야 하는 결정들 ·
+# eln OP 메시지 처리 및 태스크 큐 우선순위도 확인»).
+# Read by src/kit/first-class-lane/index.ts — every door below asks this one rule:
+#   · the eln TUI seat-mail producer (src/tui/core/notice-producers.ts) — class P0 · rank 0 · never a digest row
+#   · the OP pulse batch (src/tui/queue-finish-first.ts decideOpBatch) — a first-class mail starts at the next turn boundary,
+#     before the pulse / starvation / overflow release, in its own turn (no pulse digest glued on)
+#   · the seat-mail adapter (src/tui/turn-events/mail-adapter.ts) — a failed turn never «gives up» a first-class mail
+#   · the CLAUDE-OP proxy lane (src/kit/mail-importance · src/msg/post-gate.ts) — never batched into the next-turn digest
+#
+# S: 12-02 eln OP — «Pulse digest · needs action 473» · «📩 1 held in TUI queue» · COS calibration (a capacity decision) reached OP 0
+#    times · after the 08:00 auth failure the held mail waited for a person's key · proxy posts «batched into next-turn digest» ·
+#    questions 90%+ unanswered while turns went to low-value work.
+# C: a first-class decision decided only by structured fields (never the body — standing rule 11-20 · b5c5c3b3: the sender NAME grants
+#    nothing). The running turn is never cut: a first-class mail joins at the next boundary (steer at the next tool result, or the
+#    next idle boundary).
+# Q: which mail is a first-class decision?
+# A: any one of these (first match names the reason):
+#    crown     — a verified crown directive · origin human · crown delegation
+#    incident  — ledger priority ≥ priority_min (p0 1 · urgent 2) · kind on incident_kinds
+#    card      — a decision card: a ref with one of card_ref_prefixes (the COS calibration card `incident:op-phase-calibration:` ·
+#                an explicit `lane:first-class` stamp) · kind on card_kinds · intent on card_intents (a decision someone waits on —
+#                12-02 measured: 38 request×decision mails to OP in 14 h, every one held as P2 by the pulse batch, p95 5.2 min,
+#                COS «결정 대기 6건» #268875 never rode a turn in 29.9 min)
+#    deadline  — a decision (kind or intent on decision_kinds) that carries a deadline (`--deadline`)
+#    A plain question / request / consult without a deadline stays in the ordinary lanes (steward-mail.yaml).
+version: 1
+
+priority_min: 1
+incident_kinds: [incident, alert, release-stop, urgent, interrupt]
+card_ref_prefixes: ['lane:first-class', 'incident:op-phase-calibration:', 'decision-card:', 'phase-calibration:', 'calibration:']
+card_kinds: [decision-card, phase-calibration]
+card_intents: [decision]
+decision_kinds: [decision, consult]
+
+# OP-TURN-KPI-FIRST ① (대표 12-02 21:4x «대표 원문·KPI 하락 사건·국면 사건이 개별 손 질문·정보 우편보다 먼저»): the order first-class
+# items start in — arrival order only inside one reason. 12-02 measured: a hand's decision question (card · intent decision) arriving
+# before a P0 KPI incident started first; with 20 of them the incident waited behind all 20. A person's own line is never a notice and
+# stays ahead of all of these (queue.ts deliveryOrder rule 1 · 11-30 P0).
+reason_order: [crown, incident, card, deadline]
+
+# 처리 기한 — a first-class mail not handled (no reply · no ack) within this many minutes of arrival (or by its own deadline,
+# whichever comes first) is overdue: the TUI logs `tui.queue first-class-overdue` once per mail and the overdue verdict is the
+# hook the COS card path (COS-CALIBRATE-AUTO-ADOPT · 대표 escalation card) reads. Absent / unreadable file = the kit defaults.
+handle_within_minutes: 15

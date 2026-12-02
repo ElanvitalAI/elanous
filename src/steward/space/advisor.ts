@@ -95,7 +95,7 @@ export interface Precedent {
 export const SEED_PRECEDENTS: readonly Precedent[] = [
   { id: 'writer-check-2min-rule', cause: 'writer-handover', keys: {}, answer: '{seat}: check the cell writer once (eln work next shows it); if the writer was idle ≥2 min take the cell with a handover note, else pick the next cell', owner: '{seat}', deadlineMin: 15, next: 'eln work next', source: 'feedback-memory', at: '2026-11-25T00:00:00.000Z' },
   { id: 'worktree-under-claude-wt', cause: 'worktree-path', keys: {}, answer: '{seat}: use repo.git/.claude/wt/<branch> (git worktree add from origin/main) — never the seat dir', owner: '{seat}', deadlineMin: 15, next: 'continue the cell', source: 'feedback-memory', at: '2026-11-25T00:00:00.000Z' },
-  { id: 'slot-config-dir', cause: 'slot-isolation', keys: {}, answer: '{seat}: run tests on node-b (pregate --light) with --config-dir <scratch>; local slot stays free', owner: '{seat}', deadlineMin: 20, next: 'pregate --light --host node-b', source: 'feedback-memory', at: '2026-11-25T00:00:00.000Z' },
+  { id: 'slot-config-dir', cause: 'slot-isolation', keys: {}, answer: '{seat}: run tests on msb1 (pregate --light) with --config-dir <scratch>; local slot stays free', owner: '{seat}', deadlineMin: 20, next: 'pregate --light --host msb1', source: 'feedback-memory', at: '2026-11-25T00:00:00.000Z' },
 ];
 
 /** First run: an absent ledger starts from the seed (the coordinator's feedback memories). */

@@ -74,26 +74,26 @@ describe('GUARD-ONE-a shadow tick', () => {
   test('Grok expiry alert starts at four hours and contains host/time without credential material', async () => {
     const now = kst(14);
     const expiresAt = new Date(now.getTime() + GROK_EXPIRY_ALERT_WINDOW_MS).toISOString();
-    const line = grokExpiryAlertLine({ now, expiresAt, host: 'node-c' });
-    expect(line).toContain('host=node-c');
+    const line = grokExpiryAlertLine({ now, expiresAt, host: 'minih' });
+    expect(line).toContain('host=minih');
     expect(line).toContain('remaining=4h00m');
     expect(line).toContain('device-auth=https://accounts.x.ai/oauth2/device');
     expect(line).toContain('코드 생성/Allow는 OP(grok login --device-auth)');
     expect(grokExpiryAlertLine({ now, expiresAt: new Date(now.getTime() + GROK_EXPIRY_ALERT_WINDOW_MS + 1).toISOString() })).toBeNull();
     expect(grokExpiryAlertLine({ now, expiresAt: null })).toBeNull();
-    expect(grokExpiryStatusLine({ now, expiresAt, host: 'node-c' })).toContain('4h-alert=active');
-    expect(grokExpiryStatusLine({ now, expiresAt: new Date(now.getTime() + GROK_EXPIRY_ALERT_WINDOW_MS + 1).toISOString(), host: 'node-c' }))
+    expect(grokExpiryStatusLine({ now, expiresAt, host: 'minih' })).toContain('4h-alert=active');
+    expect(grokExpiryStatusLine({ now, expiresAt: new Date(now.getTime() + GROK_EXPIRY_ALERT_WINDOW_MS + 1).toISOString(), host: 'minih' }))
       .toContain('4h-alert=in 1m');
-    expect(grokExpiryStatusLine({ now, expiresAt: null, host: 'node-c' })).toContain('expires=unknown');
+    expect(grokExpiryStatusLine({ now, expiresAt: null, host: 'minih' })).toContain('expires=unknown');
 
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       const result = await guardianTick(now, { ...plan, jobs: [] }, {
-        grokExpiry: () => expiresAt, hostName: 'node-c',
+        grokExpiry: () => expiresAt, hostName: 'minih',
       });
       expect(result.credentialAlert === line).toBe(true);
       expect(log.mock.calls.some(([category, event, data]) => category === 'guardian.credential-expiry'
-        && event === 'warning' && JSON.stringify(data).includes('host=node-c'))).toBe(true);
+        && event === 'warning' && JSON.stringify(data).includes('host=minih'))).toBe(true);
     } finally { log.mockRestore(); }
   });
 

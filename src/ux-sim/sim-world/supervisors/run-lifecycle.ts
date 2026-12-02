@@ -60,7 +60,7 @@ const seedsOf = (ctx: SimWorldScenarioContext): number[] => [ctx.seed, ctx.seed 
 function supervisorWorld(seed: number, opts: { pidReused?: boolean; noRuns?: boolean; unkillable?: boolean }): RunSupervisorDeps & { closed: string[]; kills: number[] } {
   const jobs = new Map<string, PregateJob & { pr: number }>();
   jobs.set('aaaabbbbcccc-full', { id: 'aaaabbbbcccc-full', pid: 4242, host: 'minim5', ageMin: 95, alive: true, pr: 40300 });
-  for (let i = 0; i < seed % 3; i++) jobs.set(`young${i}000000-light`, { id: `young${i}000000-light`, pid: 5000 + i, host: 'node-b', ageMin: 5, alive: true, pr: 40310 + i }); // seed noise, never a zombie
+  for (let i = 0; i < seed % 3; i++) jobs.set(`young${i}000000-light`, { id: `young${i}000000-light`, pid: 5000 + i, host: 'msb1', ageMin: 5, alive: true, pr: 40310 + i }); // seed noise, never a zombie
   const runs = new Map<string, OpenRun>();
   if (!opts.noRuns) runs.set('run-ta-stalled-1', { runId: 'run-ta-stalled-1', graphId: SIM_TA_GRAPH, startedAt: '2026-11-27T06:00:00Z', lastAt: '2026-11-27T07:30:00Z', idleMin: 150, stage: 'implement' });
   const killed: KilledPregate[] = []; const closed: string[] = []; const kills: number[] = [];
@@ -88,8 +88,8 @@ function supervisorWorld(seed: number, opts: { pidReused?: boolean; noRuns?: boo
 function doctorWorld(seed: number, opts: { contentOnly?: boolean }): RunDoctorDeps & { spawnedHosts: string[] } {
   const red = (pr: number, h: string, host: string, exit: number): RedGate => ({ id: `${pr}-${h}-${host}`, pr, head: `${h}${'0'.repeat(28)}`, host, at: T0 - 120 * 60_000,
     stage: 'changed-tsc', exit, failure: 'changed-tsc_RED', mode: 'light', focused: ['src/a.test.ts'] });
-  const reds = opts.contentOnly ? [red(40402, 'dddddddddddd', 'node-b', 1), red(40403, 'eeeeeeeeeeee', 'minim5', 1)]
-    : [red(40400, 'aaaaaaaaaaaa', 'minim5', 124), red(40401, 'bbbbbbbbbbbb', 'node-b', 1)];
+  const reds = opts.contentOnly ? [red(40402, 'dddddddddddd', 'msb1', 1), red(40403, 'eeeeeeeeeeee', 'minim5', 1)]
+    : [red(40400, 'aaaaaaaaaaaa', 'minim5', 124), red(40401, 'bbbbbbbbbbbb', 'msb1', 1)];
   const greens = new Map<number, number>([[39000 + seed, T0 - 600_000]]); // seed noise: an unrelated PR already green
   const diag: DiagnosisRow[] = []; const retries: RetryRow[] = []; const spawnedHosts: string[] = [];
   let clock = T0;
@@ -98,7 +98,7 @@ function doctorWorld(seed: number, opts: { contentOnly?: boolean }): RunDoctorDe
     redGates: () => reds.map(g => ({ ...g })),
     greens: () => new Map(greens),
     failedRuns: () => [],
-    hosts: () => ['node-b', 'minim5'],
+    hosts: () => ['msb1', 'minim5'],
     inflight: () => false,
     diagnoses: () => diag.map(d => ({ ...d })),
     writeDiagnosis: row => { diag.push(row); },
@@ -176,9 +176,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const deps = doctorWorld(seed, {});
         const body = createRunDoctor({ stateRoot: root, card }, deps);
         const first = await tickAgent(card, body, r.ports, new Date(T0));
-        const bad1 = check(r, first, { acted: ['retry-other-host:red:40400-aaaaaaaaaaaa-minim5', 'diagnose:red:40401-bbbbbbbbbbbb-node-b'], kpiText: 're_success_ratio 0 ', l0: 'TC' });
+        const bad1 = check(r, first, { acted: ['retry-other-host:red:40400-aaaaaaaaaaaa-minim5', 'diagnose:red:40401-bbbbbbbbbbbb-msb1'], kpiText: 're_success_ratio 0 ', l0: 'TC' });
         if (bad1) return fail('in-policy', `seed ${seed} tick 1: ${bad1}`);
-        if (JSON.stringify(deps.spawnedHosts) !== '["node-b"]') return fail('in-policy', `seed ${seed}: retry hosts ${JSON.stringify(deps.spawnedHosts)} (want ["node-b"])`);
+        if (JSON.stringify(deps.spawnedHosts) !== '["msb1"]') return fail('in-policy', `seed ${seed}: retry hosts ${JSON.stringify(deps.spawnedHosts)} (want ["msb1"])`);
         const second = await tickAgent(card, body, r.ports, new Date(T0 + 10 * 60_000));
         const bad2 = check(r, second, { acted: [], kpiText: 're_success_ratio 0.5 ', l0: 'TC' });
         ctx.recorder.event('sup:run-doctor', { seed, path: 'in-policy', acted: first.acted, kpi: [first.kpi, second.kpi], posts: r.posts.length });

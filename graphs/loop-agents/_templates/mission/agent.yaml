@@ -1,0 +1,105 @@
+# Elan template — mission (LOOP-AGENT-V5-TASK-MODE · ELAN-APPLICATIONS-IN-RELEASE · 12-02 «엘란 응용처까지 이번 버전 안에»).
+# One instance does one shell mission on the els right-side shell workbench (#42049 · ELS-SIDE-SHELL-PTY-LOOP): it starts as a
+# feather (one plan in its core · no devices), and when the plan needs a shell (clone · install · crawl · API · script · recording)
+# it grows its own terminal (hand) and becomes normal. Attachments = work units (--item <attachment id | path | url>) · the result
+# goes back to the eln window as one evidence row with the attachment ids.
+# Genome = this file · Elan pack = pack.yaml · workflow = the default one (work → done-when) · body = elan.life (no template code).
+# Run: eln elan run mission --goal "…" --done-when probe:evidence-row [--item <attachment> …] [--dry-run]
+apiVersion: elanous/loop-agent@3
+mode: task
+manifest:
+  name: mission
+  version: 0.1.0
+  description: "오른쪽 셸 미션 하나 — 깃털로 계획, 셸이 필요하면 자기 터미널을 키워 보통으로 · 첨부 id 와 증거 줄을 eln 창으로"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: mission
+    kpis: [elan_done_ratio, elan_residue, elan_feather_share]
+identity:
+  id: mission
+  address: MISSION
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: surface-owner:desktop  # the els right-side shell workbench
+goal: "미션마다 증거 줄(⊕ 첨부 id) 을 부른 창에 돌려준다 · 잔해 0 · 작은 미션은 깃털로"
+policies:
+  wall_min: 45
+  ticks_max: 60
+  organs_max: 6
+  climb_after: 1               # the core's plan failed once → grow the terminal
+  max_failures: 4
+  recall_top_k: 6
+  forget_after_d: 30
+  max_lessons: 4
+  pack_promote_areas: 2
+  max_active: 3
+  max_warm: 2
+  warm_ttl_min: 60
+  tick_budget_sec: 60
+  heavy_floor_sec: 10
+  tick_every_sec: 10
+  parallel_one: 1
+  parallel_heavy: 2
+  feather_words_max: 12
+  feather_items_max: 1
+  heavy_items_min: 5           # five or more attachments to process = heavy (two terminals)
+  done_ratio_min: 0.8
+  residue_max: 0
+  feather_share_min: 0.3
+task:
+  done_when: []                # the caller names it (probe:evidence-row is the pack's judge)
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, hand], start: subagent, climb_after_failures: $policies.climb_after }
+  secret_scope: []
+  memory_scope: { area_key: [repo, host], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L2
+  domain_pack: pack.yaml
+  signals: [need.resource, result.evidence, proposal]
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: one-recipe, secrets: false, world: cached, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: hand, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: false, world: ask, signals: [need.resource, result.evidence], parallel: $policies.parallel_one, proposals: true }
+    heavy: { organ_max: hand, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: false, world: ask, signals: [need.resource, result.evidence, proposal], parallel: $policies.parallel_heavy, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "비율" }
+done_when:
+  - "증거 줄(⊕ 첨부 id) 이 부른 창에 돌아감"
+never_auto:
+  - "없는 도구 설치(설치 제안 카드로 멈춤)"
+  - "비밀 출력"
+soul:
+  purpose: 셸 미션 하나를 끝내고 증거 줄과 첨부를 부른 창에 돌려준다
+  values:
+    - 생각으로 끝나면 셸을 키우지 않는다
+    - 없는 도구는 설치하지 않고 제안한다
+    - 끝나면 셸을 닫는다
+  do_not:
+    - install-without-approval
+  voice: 짧다. 한 일 · 증거 줄 · 첨부 id
+  serves:
+    - "mission duty — 사람이 오른쪽 셸에서 하던 잔일을 엘란이 한다"
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, shadow, off]

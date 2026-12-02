@@ -7,17 +7,24 @@
  * Ctrl+Q stays the last rung of the ladder (command migrate/quit → command force → key) and does not pass here.
  */
 import type { SeatControlMode } from '../seat/seat-control.js';
+import type { SeatForceConfirmRequest, SeatStopProvenance } from './seat-stop-guard.js';
 
 export interface SeatStopRequest {
   readonly requestId: string;
   readonly mode: SeatControlMode;
+  readonly claimedSender?: string;
+  readonly targetSeat?: string;
+  readonly provenance?: SeatStopProvenance;
 }
 
 export type SeatStopResult = 'waiting' | 'accepted' | 'missing-session' | 'already-requested' | 'no-tui' | 'failed';
+export type SeatForceConfirmResult = 'confirmed' | 'declined' | 'no-confirm-handler';
 
 type Handler = (request: SeatStopRequest) => Promise<SeatStopResult>;
+type ForceConfirmHandler = (request: SeatForceConfirmRequest) => Promise<boolean> | boolean;
 
 let handler: Handler | null = null;
+let forceConfirmHandler: ForceConfirmHandler | null = null;
 
 /** The running TUI registers itself; the returned function unregisters (only if it is still the registered one). */
 export function setSeatStopHandler(next: Handler): () => void {
@@ -25,11 +32,52 @@ export function setSeatStopHandler(next: Handler): () => void {
   return () => { if (handler === next) handler = null; };
 }
 
+/**
+ * CTL-SENDER-SPOOF-SAME-UID mitigation ③: the running TUI registers its human-screen
+ * confirmation prompt for force-mode seat stops. Without a registered handler, force fails closed.
+ */
+export function setSeatForceConfirmHandler(next: ForceConfirmHandler): () => void {
+  forceConfirmHandler = next;
+  return () => { if (forceConfirmHandler === next) forceConfirmHandler = null; };
+}
+
+export async function confirmSeatForceStop(request: SeatForceConfirmRequest): Promise<SeatForceConfirmResult> {
+  const current = forceConfirmHandler;
+  if (!current) return 'no-confirm-handler';
+  try {
+    return (await current(request)) ? 'confirmed' : 'declined';
+  } catch {
+    return 'declined';
+  }
+}
+
 export async function requestSeatStop(request: SeatStopRequest): Promise<SeatStopResult> {
   const current = handler;
   if (!current) return 'no-tui';
   try { return await current(request); } catch { return 'failed'; }
 }
+
+export {
+  loadSeatStopGuardPolicy,
+  inferSeatFromCwd,
+  isSpoofSuspected,
+  isForceSenderAllowed,
+  checkSeatStopRateLimit,
+  recordSeatStopRateHit,
+  recordSeatStopAuditAndNotify,
+  readSeatStopAudits,
+  seatStopAuditLogPath,
+  setSeatStopNotifier,
+  setSeatStopAuditSink,
+  resetSeatStopGuardForTesting,
+  type SeatStopGuardPolicy,
+  type SeatStopProvenance,
+  type SeatStopAuditRecord,
+  type SeatStopNotice,
+  type SeatForceConfirmRequest,
+  type SeatStopNotifier,
+  type SeatStopAuditSink,
+} from './seat-stop-guard.js';
 
 /** The slice of `createSeatControl` the driver needs (CX-12 #38638). */
 export interface SeatControlLike {

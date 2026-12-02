@@ -6,7 +6,7 @@ import { applyCoreSplit, behaviorGroups, loadGoalRubric, moduleOf, parseGoalRubr
 const FIX = join(import.meta.dir, 'fixtures', 'goal-rubric');
 const ask = (name: string): string => readFileSync(join(FIX, name), 'utf8');
 
-// The pre-launch decomposer's pieces recorded in today's canary goal docs (11-27 · node-c) — the LLM judgment node's evidence.
+// The pre-launch decomposer's pieces recorded in today's canary goal docs (11-27 · minih) — the LLM judgment node's evidence.
 const HARD_PIECES = [
   '정보성 notice에만 «할 일 없으면 조용히 종결» 안내를 추가한다.\n대상 경로: src/chat/interjection.ts',
   '정보성 notice 턴에서만 notify=false 신호를 판정하고 한 줄 영수만 남긴다.\n대상 경로: src/core-turn/run-core-turn.ts · src/tui/core/queue.ts · src/core-turn/notice-quiet-close.test.ts',

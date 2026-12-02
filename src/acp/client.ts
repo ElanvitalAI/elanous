@@ -21,7 +21,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { getSessionCwd } from '../session/working-dir.js';
 import { NESTED_AGENT_ENV_BLOCKLIST } from '../agent/nested-agent-env.js';
-import { claudeBackend, geminiBackend, grokBackend } from '../agent-mission/driver.js';
+import { agyBackend, claudeBackend, grokBackend } from '../agent-mission/driver.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import {
   ClientSideConnection,
@@ -313,9 +313,8 @@ interface AcpBillingEnvScrubObservation {
 function acpBillingEnvByBackend(): Readonly<Record<string, readonly string[]>> {
   return {
     claude: claudeBackend.scrubEnv ?? [],
-    gemini: geminiBackend.scrubEnv ?? [],
-    // agy acp hand (acp-hand-runner) — same executable as the gemini PTY backend.
-    agy: geminiBackend.scrubEnv ?? [],
+    // agy acp hand (acp-hand-runner) — same executable as the agy PTY backend.
+    agy: agyBackend.scrubEnv ?? [],
     grok: grokBackend.scrubEnv ?? [],
   };
 }

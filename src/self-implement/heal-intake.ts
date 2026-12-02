@@ -9,6 +9,10 @@ import { psProcessStartMs, START_TOLERANCE_MS } from '../harness/harness-stop.js
 import { appendRunLedgerEntry, runLedgerDir } from './run-ledger.js';
 import { parseGraphTemplateYaml } from './graph-yaml.js';
 import { inspectRecipesAgainstCatalog, loadNodeCatalog } from './graph-catalog.js';
+import type { StageContext } from './stages/context.js';
+import type { StageOutput, StagePrior } from './stages/envelope.js';
+import { runRecoverStage, type RecoverStageAsk, type RecoverStageResult } from './stages/recover.js';
+import { emitSignal, failureEventToSignalInput } from '../kit/supervision/signals.js';
 
 export type FailureSource = 'release-run' | 'harness-run' | 'loop-tick' | 'cron';
 
@@ -311,6 +315,12 @@ export function recordFailureEvent(event: FailureEvent, root = effectiveInstance
     return false;
   });
   debug.log('heal.intake', 'recorded', { source: event.source, kind: event.kind, ref: event.ref, folded });
+  // SUPERVISOR-SIGNAL-V1: adapt legacy FailureEvent intake into canonical sig/v1 ledger & signal.* logs.
+  try {
+    emitSignal(failureEventToSignalInput(event), { stateRoot: root, foldWindowMs: FOLD_WINDOW_MS });
+  } catch (error) {
+    debug.log('heal.intake', 'signal-emit-failed', { source: event.source, kind: event.kind, ref: event.ref, error: String(error) }, { level: 'warn' });
+  }
   // HARNESS-FULL-GRAPH — 하니스 런 실패 사건의 접수가 그래프 노드 heal 이다(출구: started | folded).
   if (event.source === 'harness-run') passJourneyNode('heal', { provenance: 'heal-intake', outcome: folded ? 'folded' : 'started', data: { kind: event.kind, ref: event.ref } });
   if (!folded) {
@@ -327,4 +337,14 @@ export function readFailureInbox({ since }: { since?: string } = {}, root = effe
   const threshold = since === undefined ? -Infinity : Date.parse(since);
   if (Number.isNaN(threshold)) throw new Error('invalid heal inbox since');
   return readInbox(inboxPath(root)).filter(event => Date.parse(event.at) >= threshold);
+}
+
+/** W4 4d recovery stage bridge wired to heal-intake (`SI-STAGE-RECOVER`). */
+export async function executeHealRecoverStage(
+  ask: RecoverStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<RecoverStageResult>> {
+  const recordFailure = ask.recordFailure ?? ((event: FailureEvent, root: string) => recordFailureEvent(event, root, async () => undefined));
+  return runRecoverStage({ ask: { ...ask, recordFailure }, context, prior });
 }

@@ -46,6 +46,8 @@ import type {
   SeatLoopConfig, HqFenceRole, HqConfig, VoiceTelegramReplyMode, LspLanguageConfig, AcpHopCapConfig,
   RotationEntry, ReasoningLevel, MaxTurnsBudget, MissionRoutingConfig, LlmRoutePolicyConfig, AutoRouteConfig,
 } from "./user-config/types.js";
+import { parseUiGraphViewSetting } from "./graph-view/surface.js";
+export type { GraphViewConfigSetting } from "./graph-view/surface.js";
 export type {
   SkillRouterConfig, LLMProviderName, ReasoningLevel, LLMConfig, AutoRouteConfig, MissionRoutingConfig,
   LlmRoutePolicyConfig, RotationEntry, SkillSetName, SkillSourceKind, SkillSource, SkillsConfig,
@@ -2207,7 +2209,7 @@ function defaultConfig(): UserConfig {
     coo: { linearProject: '외부 행정·큰 일 (COO)' },
     decisions: { linearProjection: { enabled: false }, requireCrossCheck: false,
       crossCheckNeighbor: { OP: 'TC', TC: 'OP', MK: 'OP', UX: 'OP' }, crossCheckWaitMinutes: 120 },
-    loops: { owners: {}, defaultOwner: 'OP', orchestrator: parseOrchestratorLoopConfig(undefined), steward: { mode: 'shadow' }, seat: { mode: 'shadow', questions: 'shadow', seats: ['MK'], podPool: 'pool-node-b@node-b:8' }, persona: { enabled: false } },
+    loops: { owners: {}, defaultOwner: 'OP', orchestrator: parseOrchestratorLoopConfig(undefined), steward: { mode: 'shadow' }, seat: { mode: 'shadow', questions: 'shadow', seats: ['MK'], podPool: 'pool-msb1@msb1:8' }, persona: { enabled: false } },
     skillRouter: { ...SR_DEFAULTS },
     llm: { ...LLM_DEFAULTS },
     skills: skillsDefaults(),
@@ -2615,7 +2617,7 @@ function parseLoopOwners(input: unknown): { owners: Record<string, EventSeat>; d
 }
 
 function parseSeatLoopsConfig(input: unknown): SeatLoopConfig {
-  const defaults: SeatLoopConfig = { mode: 'shadow', questions: 'shadow', seats: ['MK'], podPool: 'pool-node-b@node-b:8' };
+  const defaults: SeatLoopConfig = { mode: 'shadow', questions: 'shadow', seats: ['MK'], podPool: 'pool-msb1@msb1:8' };
   if (!input || typeof input !== 'object' || Array.isArray(input)) return defaults;
   const seat = (input as Record<string, unknown>).seat;
   if (!seat || typeof seat !== 'object' || Array.isArray(seat)) return defaults;
@@ -2865,6 +2867,9 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
   const rawTuiNext = rawTui.next && typeof rawTui.next === 'object' && !Array.isArray(rawTui.next)
     ? rawTui.next as Record<string, unknown> : {};
   const compactHeight = rawTuiNext.compactHeight;
+  const rawUi = rawObj.ui && typeof rawObj.ui === 'object' && !Array.isArray(rawObj.ui)
+    ? rawObj.ui as Record<string, unknown> : {};
+  const graphViewSetting = parseUiGraphViewSetting(rawUi.graphView);
   const gateRemoteConfig = parseGateRemoteConfig(rawObj.gateRemote);
   const projects = parseProjectsConfig(rawObj.projects);
   const outboundConfig = parseOutboundConfig(rawObj.outbound);
@@ -2873,6 +2878,7 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
     tui: { sidetab: 'collapsed',
       ...(typeof compactHeight === 'number' && Number.isInteger(compactHeight) && compactHeight >= 8 && compactHeight <= 100
         ? { next: { compactHeight } } : {}) },
+    ...(graphViewSetting ? { ui: { graphView: graphViewSetting } } : {}),
     ...(projects ? { projects } : {}),
     ...(rawObj.starter && typeof rawObj.starter === 'object' && !Array.isArray(rawObj.starter)
       && Array.isArray((rawObj.starter as Record<string, unknown>).topics)

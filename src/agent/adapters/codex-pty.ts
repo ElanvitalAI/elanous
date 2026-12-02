@@ -8,7 +8,7 @@
 // attach to the same session via `EmbodiedAgentSession.transports[]`.
 //
 // H5 P3 · launch + wrap logic lives in `pty-adapter-factory.ts` now
-// so claude-pty / gemini-pty can reuse the same recipe without
+// so claude-pty / local-llm-pty can reuse the same recipe without
 // duplicating ~100 LOC per brand.
 
 import type { AgentAdapter } from '../embodiment.js';

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AppSimulationResult, AppSimulationSnapshot } from './app-simulation.js';
 import type { AppSimulationStore } from './app-simulation-db.js';
+import { createAppLifecycleMutationWriters, type AppLifecycleWriterStore } from './app-lifecycle-ledger.js';
 import { parseAppManifest, type AppManifest } from './app-contract.js';
 import { runDeclaredAppSimulation, runRegisteredAppSimulation, type AppSimulationRun } from './app-simulation-runner.js';
 import { buildConceptProofReceipt, currentSimDeviceCatalogVersion } from '../../ux-sim/sim-receipt.js';
@@ -21,6 +22,8 @@ function flattenDeclaredRun(run: AppSimulationRun): AppSimulationResult {
 
 export function createAppSimulationRoute(input: {
   readonly store: AppSimulationStore;
+  /** Optional lifecycle ledger wired to record committed simulation & receipt-issued events. */
+  readonly lifecycle?: AppLifecycleWriterStore;
   readonly authorize: (request: Request, appSlug: string) => boolean | Promise<boolean>;
   readonly publish: (event: { kind: 'app.sim.step'; detail: Record<string, unknown> }) => void;
   readonly hasApp: (appSlug: string) => boolean;
@@ -88,6 +91,20 @@ export function createAppSimulationRoute(input: {
           }));
         } else {
           input.store.record(result);
+        }
+        if (input.lifecycle) {
+          const writers = createAppLifecycleMutationWriters(input.lifecycle);
+          const allPassed = result.receipts.every(receipt => receipt.outcome === 'passed');
+          const primaryReceipt = result.receipts.find(receipt => receipt.outcome === 'passed') ?? result.receipts[0];
+          const catalogVersion = declaredRun ? currentSimDeviceCatalogVersion() : null;
+          writers.recordSimulationReceipt({
+            appId: appSlug,
+            runId: result.runId,
+            outcome: allPassed ? 'succeeded' : 'failed',
+            ...(allPassed && primaryReceipt ? { receiptId: primaryReceipt.id } : {}),
+            ...(beforeFingerprint !== undefined ? { appFingerprint: beforeFingerprint } : {}),
+            ...(typeof catalogVersion === 'number' ? { deviceCatalogVersion: catalogVersion } : {}),
+          });
         }
         for (const event of result.events.filter(row => row.appId === appSlug)) {
           input.publish({ kind: event.kind, detail: { appId: event.appId, runId: event.runId, ts: event.ts, data: event.data } });

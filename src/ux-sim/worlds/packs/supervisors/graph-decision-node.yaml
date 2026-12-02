@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-GRAPH-DECISION-NODE, module: src/ux-sim/sim-world/supervisors/graph-decision-node.ts }

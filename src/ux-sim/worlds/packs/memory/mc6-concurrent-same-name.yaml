@@ -1,0 +1,4 @@
+schema: 1
+world: memory
+scenarios:
+  - { id: MC6-CONCURRENT-SAME-NAME, module: src/ux-sim/sim-world/memory/mc6-concurrent-same-name.ts }

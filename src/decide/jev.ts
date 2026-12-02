@@ -39,6 +39,7 @@ export interface JevResponse {
 }
 
 export const JEV_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
+export const TYPESAFE_CREDENTIAL_SLOT_ID = 'cred:typesafe.api_key';
 
 /** 요청을 보낼 곳과 자격 — 로컬 Jev 호환 서버(Laya `laya-serve` 등 `/v1/systemone`)로 바꿀 수 있다. */
 export interface JevAccess {
@@ -46,6 +47,7 @@ export interface JevAccess {
   endpointSource: 'config' | 'env' | 'default';
   /** Typesafe 는 필수 · 다른 서버는 선택(bearer 를 요구할 때만). */
   key?: string;
+  keySource?: 'env' | 'eln-secret' | 'cache' | 'keyFile';
   model?: string;
 }
 
@@ -53,13 +55,14 @@ const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v
 
 /**
  * 순서: 설정 `decide.endpoint` > 환경 `ELANOUS_JEV_ENDPOINT` > Typesafe.
- * 기본(Typesafe)이면 키가 반드시 있어야 한다(환경 `TYPESAFE_API_KEY` > 캐시 파일).
+ * 기본(Typesafe)이면 키가 반드시 있어야 한다(환경 `TYPESAFE_API_KEY` > `eln-secret` (`cred:typesafe.api_key`) > 캐시 파일).
  * 다른 서버면 키는 설정 `decide.keyFile` 파일 > 환경 `ELANOUS_JEV_KEY` 이고 없어도 된다.
  */
 export function resolveJevAccess(input: {
   config?: { endpoint?: unknown; keyFile?: unknown; model?: unknown };
   env: NodeJS.ProcessEnv;
   readFile: (path: string) => string | undefined;
+  readSecret?: () => string | undefined;
   typesafeCachePath: string;
 }): { ok: true; access: JevAccess } | { ok: false; message: string } {
   const configEndpoint = nonEmpty(input.config?.endpoint);
@@ -68,26 +71,36 @@ export function resolveJevAccess(input: {
   const endpointSource = configEndpoint ? 'config' : envEndpoint ? 'env' : 'default';
   const model = nonEmpty(input.config?.model);
   if (endpointSource === 'default') {
-    const key = nonEmpty(input.env.TYPESAFE_API_KEY) ?? nonEmpty(input.readFile(input.typesafeCachePath));
+    const fromEnv = nonEmpty(input.env.TYPESAFE_API_KEY);
+    const fromSecret = fromEnv ? undefined : nonEmpty(input.readSecret?.());
+    const fromCache = fromEnv || fromSecret ? undefined : nonEmpty(input.readFile(input.typesafeCachePath));
+    const key = fromEnv ?? fromSecret ?? fromCache;
+    const keySource = fromEnv ? 'env' : fromSecret ? 'eln-secret' : fromCache ? 'cache' : undefined;
     if (!key) {
-      return { ok: false, message: `TYPESAFE_API_KEY 가 없습니다.  export TYPESAFE_API_KEY=<키>  또는  ${input.typesafeCachePath} (0600) — 로컬 Jev 호환 서버를 쓰려면 설정 decide.endpoint 를 준다` };
+      return { ok: false, message: `TYPESAFE_API_KEY 가 없습니다.  export TYPESAFE_API_KEY=<키>  또는  eln cred declare ${TYPESAFE_CREDENTIAL_SLOT_ID} --type static-key --env TYPESAFE_API_KEY && eln secret set ${TYPESAFE_CREDENTIAL_SLOT_ID}  또는  ${input.typesafeCachePath} (0600) — 로컬 Jev 호환 서버를 쓰려면 설정 decide.endpoint 를 준다` };
     }
-    return { ok: true, access: { endpoint, endpointSource, key, ...(model ? { model } : {}) } };
+    return { ok: true, access: { endpoint, endpointSource, key, ...(keySource ? { keySource } : {}), ...(model ? { model } : {}) } };
   }
   const keyFile = nonEmpty(input.config?.keyFile);
-  const key = (keyFile ? nonEmpty(input.readFile(keyFile)) : undefined) ?? nonEmpty(input.env.ELANOUS_JEV_KEY);
-  return { ok: true, access: { endpoint, endpointSource, ...(key ? { key } : {}), ...(model ? { model } : {}) } };
+  const fromFile = keyFile ? nonEmpty(input.readFile(keyFile)) : undefined;
+  const fromEnv = fromFile ? undefined : nonEmpty(input.env.ELANOUS_JEV_KEY);
+  const key = fromFile ?? fromEnv;
+  const keySource = fromFile ? 'keyFile' : fromEnv ? 'env' : undefined;
+  return { ok: true, access: { endpoint, endpointSource, ...(key ? { key } : {}), ...(keySource ? { keySource } : {}), ...(model ? { model } : {}) } };
 }
 
 /** ⛔ 값을 «돌려주지 않는다» — 존재와 길이만. 키를 로그·산출에 흘리지 않기 위해서다. */
-export interface KeyProbe { present: boolean; length: number; source: 'env' | 'cache' | 'none' }
+export interface KeyProbe { present: boolean; length: number; source: 'env' | 'eln-secret' | 'cache' | 'none' }
 
 export function probeKey(
   env: NodeJS.ProcessEnv,
   readCache: () => string | undefined,
+  readSecret?: () => string | undefined,
 ): KeyProbe {
   const fromEnv = env.TYPESAFE_API_KEY?.trim();
   if (fromEnv) return { present: true, length: fromEnv.length, source: 'env' };
+  const fromSecret = readSecret?.()?.trim();
+  if (fromSecret) return { present: true, length: fromSecret.length, source: 'eln-secret' };
   const cached = readCache()?.trim();
   if (cached) return { present: true, length: cached.length, source: 'cache' };
   return { present: false, length: 0, source: 'none' };

@@ -5,35 +5,35 @@ import { poolCapSweep, renderPoolCap, simPoolCap } from './fault-pool-cap.js';
 
 describe('simPoolCap — 결함 주입 «풀 상한 없음»', () => {
   test('an uncapped spec admits two and then stops with limitedBy=pool-cap (not the generic capacity)', () => {
-    expect(simPoolCap({ spec: 'pool-node-b@node-b', running: { 'pool-node-b': 0 } }).recommendation).toMatchObject({ recommended: 2, limitedBy: 'capacity' });
-    const full = simPoolCap({ spec: 'pool-node-b@node-b', running: { 'pool-node-b': 2 } });
+    expect(simPoolCap({ spec: 'pool-msb1@msb1', running: { 'pool-msb1': 0 } }).recommendation).toMatchObject({ recommended: 2, limitedBy: 'capacity' });
+    const full = simPoolCap({ spec: 'pool-msb1@msb1', running: { 'pool-msb1': 2 } });
     expect(full.members[0]).toMatchObject({ capacity: 2, capacityDefaulted: true });
     expect(full.recommendation).toMatchObject({ recommended: 0, limitedBy: 'pool-cap' });
   });
 
   test('control: a declared cap that is full says capacity, and admits while it has room', () => {
-    expect(simPoolCap({ spec: 'pool-node-b@node-b:20', running: { 'pool-node-b': 2 } }).recommendation).toMatchObject({ recommended: 18, limitedBy: 'capacity' });
-    expect(simPoolCap({ spec: 'pool-node-b@node-b:20', running: { 'pool-node-b': 20 } }).recommendation).toMatchObject({ recommended: 0, limitedBy: 'capacity' });
+    expect(simPoolCap({ spec: 'pool-msb1@msb1:20', running: { 'pool-msb1': 2 } }).recommendation).toMatchObject({ recommended: 18, limitedBy: 'capacity' });
+    expect(simPoolCap({ spec: 'pool-msb1@msb1:20', running: { 'pool-msb1': 20 } }).recommendation).toMatchObject({ recommended: 0, limitedBy: 'capacity' });
   });
 
   test('a mixed pool names pool-cap when the uncapped member is the full one', () => {
-    const obs = simPoolCap({ spec: 'pool-node-b@node-b:20,pool-node-c@node-c', running: { 'pool-node-b': 20, 'pool-node-c': 2 } });
+    const obs = simPoolCap({ spec: 'pool-msb1@msb1:20,pool-minih@minih', running: { 'pool-msb1': 20, 'pool-minih': 2 } });
     expect(obs.members.map((m) => m.capacityDefaulted)).toEqual([false, true]);
     expect(obs.recommendation).toMatchObject({ recommended: 0, limitedBy: 'pool-cap' });
-    const admitted = simPoolCap({ spec: 'pool-node-b@node-b:20,pool-node-c@node-c', running: { 'pool-node-b': 20, 'pool-node-c': 0 } }).recommendation;
+    const admitted = simPoolCap({ spec: 'pool-msb1@msb1:20,pool-minih@minih', running: { 'pool-msb1': 20, 'pool-minih': 0 } }).recommendation;
     if (!admitted) throw new Error('a pool with available capacity should return a recommendation');
     expect(admitted.recommended).toBe(2);
   });
 
   test('a member without a Running count is refused, never read as zero', () => {
-    expect(() => simPoolCap({ spec: 'pool-node-b@node-b:20,pool-node-c@node-c', running: { 'pool-node-b': 20 } })).toThrow('pool-node-c');
+    expect(() => simPoolCap({ spec: 'pool-msb1@msb1:20,pool-minih@minih', running: { 'pool-msb1': 20 } })).toThrow('pool-minih');
   });
 
   test('a kubectl query failure preserves unknown occupancy and suppresses admission', () => {
     const obs = simPoolCap({
-      spec: 'pool-node-b@node-b',
+      spec: 'pool-msb1@msb1',
       running: {},
-      queryFailures: { 'pool-node-b': 'kubectl get pods: connection refused' },
+      queryFailures: { 'pool-msb1': 'kubectl get pods: connection refused' },
     });
     expect(obs.members[0]).toMatchObject({ queryError: 'kubectl get pods: connection refused' });
     expect(obs.members[0]?.running).toBeUndefined();

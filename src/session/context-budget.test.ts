@@ -91,7 +91,7 @@ describe('CONTEXT-BUDGET-ROTATION ① rolling record ≤16K, human rows verbatim
     for (let i = 0; i < 75; i++) {
       appendMessage(session.id, {
         role: 'user',
-        content: `MAIL-HEADER-${i} 첫 줄\n` + 'B'.repeat(400),
+        content: `MAIL-HEADER-${i} 첫 줄\n` + 'B'.repeat(2_100),
         ts: new Date(1_700_100_000_000 + i).toISOString(),
         from: { kind: 'agent', seat: 'TC-MAIL', msgId: `m${i}` },
       });
@@ -118,8 +118,8 @@ describe('CONTEXT-BUDGET-ROTATION ① rolling record ≤16K, human rows verbatim
       expect(row.content).toMatch(/^\[seat-mail m\d+ from TC-MAIL\] MAIL-HEADER-\d+ /);
       expect(row.content.includes('\n')).toBe(false);
     }
-    // 우편 원문 바디 전체는 더 이상 저장소에 없다 — main 의 스텁은 본문 앞 400자만 한 줄로 남긴다
-    // (compact-session.ts MAIL_STUB_BODY_CHARS · 출처: 머리 줄 19자 + 본문 400자 = 419자 > 400 이라 꼬리가 잘린다)
-    expect(rows.some(r => r.content.includes('B'.repeat(400)))).toBe(false);
+    // 우편 원문 바디 전체는 더 이상 저장소에 없다 — 스텁은 본문 앞 MAIL_STUB_BODY_CHARS(2000)자만 한 줄로 남긴다
+    // (TRAIN-0626-FOLLOWUP #40206: 상한 400 → 2000 · 본문 2100자 > 2000 이라 꼬리가 잘린다)
+    expect(rows.some(r => r.content.includes('B'.repeat(2_001)))).toBe(false);
   });
 });

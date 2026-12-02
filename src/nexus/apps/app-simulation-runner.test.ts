@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { runAppSimulation, runDeclaredAppSimulation, runRegisteredAppSimulation } from './app-simulation-runner.js';
+import { createAppApiCallRecorder } from './app-api-contract-check.js';
+import type { AppManifest } from './app-contract.js';
 import { discoverChromeBinary } from '../../browser-cdp/client.js';
 
 const scenarioReceipt = (appSlug: string, outcome: 'passed' | 'failed' = 'passed') => {
@@ -191,4 +193,64 @@ test('registered app runner rejects unknown apps without invoking the CLI', asyn
     return { status: 0, stdout: '' };
   })).rejects.toThrow('app simulation is not registered');
   expect(calls).toBe(0);
+});
+
+test('APP-API-CONTRACT-CHECK-WIRE: simulation runner consumes recorded API calls and fails closed on contract mismatch', async () => {
+  const contractManifest: AppManifest = {
+    apiVersion: 'elanous.app/v0',
+    slug: 'demo-app',
+    title: 'Demo App',
+    frontend: { kind: 'static-export', out: 'out/' },
+    roles: { owner: { description: 'Owner' } },
+    rpc: {
+      listNotes: { sql: 'SELECT 1', allow: ['owner'], params: {} },
+    },
+    actions: {
+      summarize: { builtin: 'summarize', input: { text: 'text' }, output: { text: 'text' } },
+    },
+  };
+  const scenario = { name: 'api-contract-flow', steps: [{ rpc: 'listNotes', as: 'owner' }], expect: [] };
+
+  // 1) Matching captured API calls pass and attach apiContractCheck receipt.
+  const okRecorder = createAppApiCallRecorder();
+  const okHandler = okRecorder.capture(async (req) => {
+    const pathname = new URL(req.url).pathname;
+    if (pathname === '/rpc/listNotes') return Response.json({ rows: [] }, { status: 200 });
+    return Response.json({ ok: true, text: 'summary' }, { status: 200 });
+  }, 'owner');
+  const passedRun = await runAppSimulation(
+    { appSlug: 'demo-app', scenarios: [scenario], contractManifest },
+    async () => {
+      await okHandler(new Request('http://demo-app.app.localhost/rpc/listNotes', { method: 'POST' }));
+      await okHandler(new Request('http://demo-app.app.localhost/actions/summarize', { method: 'POST' }));
+      return {
+        result: scenarioReceipt('demo-app'),
+        evidence: { events: [], tableRows: {}, screenText: '', apiCalls: okRecorder.calls() },
+      };
+    },
+  );
+  expect(passedRun.passed).toBe(true);
+  expect(passedRun.scenarios[0]?.apiContractCheck).toMatchObject({ ok: true, checkedCalls: 2, mismatches: [] });
+
+  // 2) Contract mismatch (missing output field) fails the simulation run and downgrades its receipt.
+  const badRecorder = createAppApiCallRecorder();
+  const badHandler = badRecorder.capture(async () => Response.json({ ok: true }, { status: 200 }), 'owner');
+  const failedRun = await runAppSimulation(
+    { appSlug: 'demo-app', scenarios: [scenario], contractManifest },
+    async () => {
+      await badHandler(new Request('http://demo-app.app.localhost/actions/summarize', { method: 'POST' }));
+      return {
+        result: scenarioReceipt('demo-app'),
+        evidence: { events: [], tableRows: {}, screenText: '', apiCalls: badRecorder.calls() },
+      };
+    },
+  );
+  expect(failedRun.passed).toBe(false);
+  expect(failedRun.scenarios[0]?.apiContractCheck).toMatchObject({
+    ok: false,
+    checkedCalls: 1,
+    mismatches: [{ path: '/calls/0/response/@field:0', reason: 'missing-field' }],
+  });
+  expect(failedRun.scenarios[0]?.failedExpectations.some((e) => e.startsWith('api-contract-mismatch:'))).toBe(true);
+  expect(failedRun.scenarios[0]?.result.receipts[0]?.outcome).toBe('failed');
 });

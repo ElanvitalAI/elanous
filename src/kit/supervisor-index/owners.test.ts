@@ -36,10 +36,13 @@ put('graphs/triggers/nobody.yaml', 'graph_id: nobody\nloop: { owner: OP }\n');
 put('graphs/triggers/two.yaml', "graph_id: two\nsupervisors:\n  - { ref: 'loop:keeper@1', role: primary }\n  - { ref: 'loop:rival@1', role: primary }\nloop: { owner: OP }\n");
 put('graphs/triggers/recipes.yaml', 'x: 1\n');
 
-test('detectorOwner: a shim is its agent · one primary ref · zero or two primaries are no owner', () => {
+test('detectorOwner: a shim is its agent · one primary ref · zero, empty, or two primaries are no owner', () => {
   expect(detectorOwner({ graph_id: 'a', loop: { from_agent: 'keeper' } })).toEqual({ agent: 'keeper' });
   expect(detectorOwner({ graph_id: 'a', supervisors: [{ ref: 'loop:guardian@1', role: 'primary' }, { ref: 'loop:x@1', role: 'observer' }] })).toEqual({ agent: 'guardian' });
   expect(detectorOwner({ graph_id: 'a', loop: { owner: 'OP' } })).toEqual({ error: expect.stringContaining('names 0 primary') });
+  expect(detectorOwner({ graph_id: 'a', supervisors: [] })).toEqual({ error: expect.stringContaining('names 0 primary') });
+  expect(detectorOwner({ graph_id: 'a', supervisors: [{ ref: '', role: 'primary' }] })).toEqual({ error: expect.stringContaining('is not loop:<agent>@<major>') });
+  expect(detectorOwner({ graph_id: 'a', supervisors: [{ ref: 'loop:keeper@1', role: 'primary' }, { ref: 'loop:rival@1', role: 'primary' }] })).toEqual({ error: expect.stringContaining('names 2 primary') });
   expect(detectorOwner({ graph_id: 'a', supervisors: [{ ref: 'guardian', role: 'primary' }] })).toEqual({ error: expect.stringContaining('is not loop:<agent>@<major>') });
 });
 
@@ -51,6 +54,19 @@ test('accountability: top set derived · supervised agent KPIs owned only throug
   expect(a.unownedDetectors).toEqual(['nobody', 'two', 'unpaired']);
   expect(Object.fromEntries(a.detectors.map(d => [d.graph, d.owner]))).toEqual({ 'helper-agent': 'keeper', 'keeper-agent': 'keeper', nobody: null, 'rival-agent': 'rival', sweep: 'keeper', two: null, unpaired: 'keeper' });
   expect(a.detectors.find(d => d.graph === 'unpaired')?.why).toBe('keeper agent.yaml supervises: does not name unpaired (D18 pair)');
+});
+
+test('accountability: pairwise-disjoint space-scoped supervisors may share template KPIs; same-space duplicates still fail', () => {
+  const scoped = mkdtempSync(join(tmpdir(), 'kpi-owners-space-'));
+  try {
+    const write = (p: string, s: string) => { mkdirSync(dirname(join(scoped, p)), { recursive: true }); writeFileSync(join(scoped, p), s); };
+    write('graphs/loop-agents/mk-coord/agent.yaml', 'identity: { id: mk-coord }\nspace: MK\nkpis: [{ name: shadow_agreement_pct, at_least: 90 }]\nwake: { registered_as: mk-coord }\n');
+    write('graphs/loop-agents/ux-coord/agent.yaml', 'identity: { id: ux-coord }\nspace: UX\nkpis: [{ name: shadow_agreement_pct, at_least: 90 }]\nwake: { registered_as: ux-coord }\n');
+    write('graphs/loop-agents/mk-dup/agent.yaml', 'identity: { id: mk-dup }\nspace: MK\nkpis: [{ name: mk_shared, at_most: 0 }]\nwake: { registered_as: mk-dup }\n');
+    write('graphs/loop-agents/mk-dup2/agent.yaml', 'identity: { id: mk-dup2 }\nspace: MK\nkpis: [{ name: mk_shared, at_most: 0 }]\nwake: { registered_as: mk-dup2 }\n');
+    const a = accountability(scoped);
+    expect(a.duplicateOwnerKpis).toEqual([{ kpi: 'mk_shared', owners: ['mk-dup', 'mk-dup2'] }]);
+  } finally { rmSync(scoped, { recursive: true, force: true }); }
 });
 
 test('detectActRatio: detections in the window that saw an action ÷ all · empty ledger = no ratio', () => {

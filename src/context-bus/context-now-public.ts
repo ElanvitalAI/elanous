@@ -40,7 +40,7 @@ export function filterPublicDemoContext(answer: ContextNowAnswer, brandCheck: ty
       .replace(/\b(host(?:name)?|machine|server|ssh|scp|rsync|ping|mosh)\s+((?:to|from|into|on|at)\s+)?(?!공개)([a-z][\w-]*)(?=\b|:\d)/gi, '$1 $2공개 호스트')
       .replace(/\b((?:deploy(?:ed|ing)?|connect(?:ed|ing)?)\s+(?:at|on|to|from))\s+[a-z][\w-]*(?=\b|:\d)/gi, '$1 공개 호스트')
       .replace(/\b(at|on|to|from)\s+(?:msb\d+|localhost|[a-z][\w-]*\d+)(?=\b|:\d)/gi, '$1 공개 호스트')
-      .replace(/\b(?:msb\d+|node-c|cloud-vm|localhost)\b/gi, '공개 호스트');
+      .replace(/\b(?:msb\d+|minih|gcp-dream|localhost)\b/gi, '공개 호스트');
     const safe = (value: string, fallback: string): string => {
       const text = publicText(value);
       return flagged([text]).size ? fallback : text;

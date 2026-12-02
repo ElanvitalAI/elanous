@@ -10,7 +10,7 @@ export const FEDERATION_BOARD_FIXTURE: FederationBoardSnapshot = {
   greenTarget: 10,
   seats: { working: 6, idle: 2, blocked: 1 },
   handsOpen: 2,
-  hostLoad: { host: 'node-b', value: 38, max: 64, threshold: 40 },
+  hostLoad: { host: 'msb1', value: 38, max: 64, threshold: 40 },
   releaseSteps: [
     { label: 'Rehearse', state: 'done', note: '14:00 hard rehearsal passed' },
     { label: 'Cut', state: 'active', note: '16:00' },

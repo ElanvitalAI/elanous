@@ -88,6 +88,8 @@ export function resolveWidgetChromeBoxViewOptions(
       focusedStyle: ansiForPair(modalTokens.border),
       titleStyle: ansiForPair(modalTokens.title),
       focusedTitleStyle: ansiForPair(modalTokens.title),
+      titleRightStyle: ansiForPair(modalTokens.title),
+      focusedTitleRightStyle: ansiForPair(modalTokens.title),
     } : {}),
     titleAlign: chrome?.titleAlign,
     borderVariant: variant,

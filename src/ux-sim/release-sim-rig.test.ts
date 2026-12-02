@@ -271,7 +271,7 @@ test('release simulation runs the real release graph with injected node outcomes
           ] },
         carryRegressionFixture: { source: 'OPT #35384 draft body + preserved AWS evidence',
           expected: { carriedShardIds: ['pod-0', 'pod-1', 'pod-2', 'pod-3'], rerunShardIds: [], totalPods: 0 },
-          draftObserved: { host: 'node-b', rerunShardIds: ['pod-0', 'pod-1', 'pod-2'], totalPods: 3 },
+          draftObserved: { host: 'msb1', rerunShardIds: ['pod-0', 'pod-1', 'pod-2'], totalPods: 3 },
           optObserved: { head40: 'acb26b11af8dac1b4592d9b0f5081a5d48005212', host: 'aws1', cohort: 2, introduced: 1, preexisting: 3,
             reason: 'pinned graph or recipe SHA absent' } },
         formalReceiptInspection: { kind: 'absent' }, receiptCase: {

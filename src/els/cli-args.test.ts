@@ -42,7 +42,7 @@ test('send-keys: the allowlist is separate from the person path — harmless key
 test('herdr-shaped JSON: *_id fields under result, workspace filter, creation shape', () => {
   const listed = { workspaces: [{ id: 'w1', name: 'HQ', rootCwd: '/work', host: 'local' }], tabs: [{ id: 't1', workspaceId: 'w1', label: 'sh', focusPaneId: 'p1' }],
     panes: [{ address: 'mshq:w1/t1/p1', workspace: 'HQ', tab: 't1', pane: 'p1', title: 'sh', cwd: '/work', state: 'idle', host: 'mshq', reach: 'local' },
-      { address: 'node-b:w9/t9/p9', workspace: '', tab: 't9', pane: 'p9', title: 'gate', cwd: '/g', state: 'working', host: 'node-b', reach: 'up' }] };
+      { address: 'msb1:w9/t9/p9', workspace: '', tab: 't9', pane: 'p9', title: 'gate', cwd: '/g', state: 'working', host: 'msb1', reach: 'up' }] };
   const panes = (herdrPanes(listed) as { result: { panes: { pane_id: string; workspace_id: string }[] } }).result.panes;
   expect(panes.map((row) => [row.pane_id, row.workspace_id])).toEqual([['p1', 'w1'], ['p9', 'w9']]);
   expect((herdrPanes(listed, 'w1') as { result: { panes: unknown[] } }).result.panes).toHaveLength(1);

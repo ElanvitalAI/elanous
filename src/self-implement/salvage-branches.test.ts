@@ -270,7 +270,7 @@ describe('salvage branches — run → PR | 수확 가지 | 없음 | 모름', ()
     try {
       process.env.HOME = home;
       // 임시 prodRoot — 로컬·연합 원장에는 없고 «원격 부모 거울 원장만» 있다(재현: 칸 SALVAGE-LSREMOTE-RC128).
-      const mirrorLedgerDir = join(prodInstanceRoot(), 'remote-parents', 'node-b', 'run-ledger');
+      const mirrorLedgerDir = join(prodInstanceRoot(), 'remote-parents', 'msb1', 'run-ledger');
       mkdirSync(mirrorLedgerDir, { recursive: true });
       const mine = 'run-4242c1d2-1234-4abc-8def-000000000001';
       const stranger = 'run-7777c3d4-1234-4abc-8def-000000000002';

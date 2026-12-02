@@ -6,7 +6,7 @@ import { resourceUtilizationView } from './resource-utilization.js';
 const now = new Date('2026-11-12T06:00:00.000Z');
 const at = now.toISOString();
 const capacity = { gate: 2, train: 2, ta: 4, hand: 1, warm: 2, bench: 1 };
-function created(lane: ResourceLane, host = 'node-b', id = `fp_test_${lane}`): ResourceLedgerEvent {
+function created(lane: ResourceLane, host = 'msb1', id = `fp_test_${lane}`): ResourceLedgerEvent {
   const lease: ResourceLease = { id, fp: id, host, lane, resources: { cpu: 1 }, mission: {},
     ttlMs: 60_000, startedAt: at, heartbeatAt: at };
   return { event: 'lease-created', at, lease };
@@ -24,11 +24,11 @@ function replay(events: ResourceLedgerEvent[]): ResourceLedgerEvent[] {
 test('ledger events project every consumer lane into lease utilization without clamping overcommit', () => {
   const events = replay([
     ...(['gate', 'train', 'ta', 'hand', 'warm', 'bench'] as const).map(lane => created(lane)),
-    created('hand', 'node-b', 'fp_test_extra_hand'), heartbeat('node-b', 5),
+    created('hand', 'msb1', 'fp_test_extra_hand'), heartbeat('msb1', 5),
   ]);
-  const view = resourceUtilizationView({ hosts: [{ host: 'node-b', capacity }], events, now });
+  const view = resourceUtilizationView({ hosts: [{ host: 'msb1', capacity }], events, now });
   // 출처: R-TST43 — 위 fixture의 여섯 차선 lease + 추가 hand lease, capacity 합 12; 활용률은 lease 수/용량.
-  expect(view.hosts[0]).toMatchObject({ host: 'node-b', leases: 7, capacity: 12, utilizationRatio: 7 / 12, idle: false });
+  expect(view.hosts[0]).toMatchObject({ host: 'msb1', leases: 7, capacity: 12, utilizationRatio: 7 / 12, idle: false });
   // 출처: R-TST43 — RESOURCE-UTILIZATION-VIEW 차선별 lease 합/용량; 이 fixture에서 사용 중인 차선만 비교.
   expect(view.lanes.filter(row => row.leases > 0).map(({ lane, utilizationRatio }) => [lane, utilizationRatio]))
     .toEqual([['gate', 0.5], ['train', 0.5], ['ta', 0.25], ['hand', 2], ['warm', 0.5], ['bench', 1]]);
@@ -70,7 +70,7 @@ test('idle uses strict L15 boundary and latest fresh heartbeat, never missing or
 });
 
 test('zero, missing, and invalid capacity stay unmeasured instead of reporting zero utilization', () => {
-  const view = resourceUtilizationView({ hosts: [{ host: 'node-b', capacity: { gate: 0, ta: Number.NaN, hand: -1 } }],
+  const view = resourceUtilizationView({ hosts: [{ host: 'msb1', capacity: { gate: 0, ta: Number.NaN, hand: -1 } }],
     events: replay([created('gate'), created('unknown')]), now });
   expect(view.lanes.filter(row => ['gate', 'train', 'ta', 'hand'].includes(row.lane)).map(row => row.utilizationRatio))
     .toEqual([null, null, null, null]);

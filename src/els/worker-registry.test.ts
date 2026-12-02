@@ -64,21 +64,21 @@ function makeTestPty(id: string) {
 }
 
 describe('WORKER-UNIFY 0.3.35 — 한 레지스트리 (eln·shell·pod·mission)', () => {
-  test('어휘: 장치 4종 + 완료 결과 3종', () => {
-    expect(WORKER_SOURCE_KINDS).toEqual(['eln', 'shell', 'pod', 'mission']);
+  test('어휘: 장치 6종(browser 포함) + 완료 결과 3종', () => {
+    expect(WORKER_SOURCE_KINDS).toEqual(['eln', 'shell', 'pod', 'mission', 'script', 'browser']);
     expect(WORKER_COMPLETION_OUTCOMES).toEqual(['done', 'failed', 'stopped']);
   });
 
-  test('한 목록: 4종 fake 등록 → list() 한 배열 (els 탭)', () => {
+  test('한 목록: 6종 fake 등록 → list() 한 배열 (els 탭)', () => {
     const reg = createUnifiedWorkerRegistry({ now: () => FIXED });
     for (const kind of WORKER_SOURCE_KINDS) reg.register(makeFake(kind).worker);
     const rows = reg.list();
-    expect(rows).toHaveLength(4);
-    expect(rows.map((row) => row.kind).sort()).toEqual(['eln', 'mission', 'pod', 'shell']);
-    expect(rows.map((row) => row.id).sort()).toEqual(['eln-f1', 'mission-f1', 'pod-f1', 'shell-f1']);
+    expect(rows).toHaveLength(6);
+    expect(rows.map((row) => row.kind).sort()).toEqual(['browser', 'eln', 'mission', 'pod', 'script', 'shell']);
+    expect(rows.map((row) => row.id).sort()).toEqual(['browser-f1', 'eln-f1', 'mission-f1', 'pod-f1', 'script-f1', 'shell-f1']);
     const podRow = rows.find((row) => row.id === 'pod-f1');
     expect(podRow).toEqual({ id: 'pod-f1', kind: 'pod', title: 'pod fake', host: 'sim-host-a', place: { runtime: 'pod' }, state: 'working' });
-    expect(reg.size()).toBe(4);
+    expect(reg.size()).toBe(6);
   });
 
   test('등록 계약: 빈 id·어휘 밖 kind·같은 id 재등록 거부 (fail closed)', () => {
@@ -260,24 +260,30 @@ describe('WORKER-UNIFY-E2E-ONE-REGISTRY — Nexus 단일 원장 결선 · els-re
         Promise.resolve().then(() => { reg.updateState?.('shell-fc', 'idle'); reg.stop('shell-fc', 'concurrent stop'); }),
         Promise.resolve().then(() => { reg.updateState?.('pod-fc', 'stalled'); fakes[2]!.complete('failed', 'pod oom'); }),
         Promise.resolve().then(() => { reg.updateState?.('mission-fc', 'idle'); fakes[3]!.complete('done', 'mission ok'); }),
+        Promise.resolve().then(() => { reg.updateState?.('script-fc', 'idle'); fakes[4]!.complete('done', 'script ok'); }),
+        Promise.resolve().then(() => { reg.updateState?.('browser-fc', 'idle'); fakes[5]!.complete('done', 'browser ok'); }),
       ]);
 
       const watch = reg.watchEvents?.(0) ?? [];
       const registeredIds = new Set(watch.filter((e) => e.type === 'registered').map((e) => e.workerId));
       const updatedIds = new Set(watch.filter((e) => e.type === 'state').map((e) => e.workerId));
-      expect([...registeredIds].sort()).toEqual(['eln-fc', 'mission-fc', 'pod-fc', 'shell-fc']);
-      expect([...updatedIds].sort()).toEqual(['eln-fc', 'mission-fc', 'pod-fc', 'shell-fc']);
-      expect(completions).toHaveLength(4);
+      expect([...registeredIds].sort()).toEqual(['browser-fc', 'eln-fc', 'mission-fc', 'pod-fc', 'script-fc', 'shell-fc']);
+      expect([...updatedIds].sort()).toEqual(['browser-fc', 'eln-fc', 'mission-fc', 'pod-fc', 'script-fc', 'shell-fc']);
+      expect(completions).toHaveLength(6);
       expect(completions.map((c) => `${c.kind}:${c.outcome}`).sort()).toEqual([
+        'browser:done',
         'eln:done',
         'mission:done',
         'pod:failed',
+        'script:done',
         'shell:stopped',
       ]);
       expect(reg.list().map((r) => `${r.id}:${r.state}`).sort()).toEqual([
+        'browser-fc:done',
         'eln-fc:done',
         'mission-fc:done',
         'pod-fc:failed',
+        'script-fc:done',
         'shell-fc:failed',
       ]);
     } finally {

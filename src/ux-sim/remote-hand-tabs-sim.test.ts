@@ -87,10 +87,11 @@ test('⑤ wake: a remote eln seat is typed into; a local eln seat is left to its
 test('⑥ remote kit: wrapper routes the federation verbs to HQ · tab command · registry target · one open', () => {
   const timeoutSec = parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8')).lanes.hands.timeoutSec!;
   const w = remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats');
-  expect(w.startsWith('#!/bin/zsh\n')).toBe(true);
-  expect(w).toContain('  msg|work|release|checklist)');
+  expect(w.startsWith('#!/usr/bin/env bash\n')).toBe(true);
+  expect(w).toContain('  msg|work|release|checklist) ;;');
   expect(w).toContain('SEAT=HAND-17\n');
-  expect(w).toContain('exec ssh -o BatchMode=yes -o ConnectTimeout=8 hqhost "cd /Users/x/hq/seats/$SEAT && ELANOUS_TRACK=$SEAT');
+  expect(w).toContain('mkdir -p /Users/x/hq/seats/$SEAT && cd /Users/x/hq/seats/$SEAT && ELANOUS_TRACK=$SEAT');
+  expect(w).toContain(`else printf '%s' hqhost; fi`);
   expect(() => remoteHandWrapper('bad host', 'HAND-17', '/Users/x/hq/seats')).toThrow('remote hand: invalid hq ssh name bad host');
   expect(() => remoteHandWrapper('hqhost', 'hand 17', '/Users/x/hq/seats')).toThrow('remote hand: invalid seat hand 17');
   expect(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17')).toEqual(['/bin/zsh', '-lc', 'export PATH=/Users/x/hq/seats/HAND-17/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=HAND-17 ELANOUS_HQ_ELN=/Users/x/hq/seats/HAND-17/.hq-bin/eln; exec eln']);
@@ -117,10 +118,45 @@ test('⑥b the wrapper keeps its seat after `cd` (a call from a worktree still g
     for (const d of [bin, seat, work]) mkdirSync(d, { recursive: true });
     writeFileSync(join(bin, 'ssh'), '#!/bin/sh\nfor a in "$@"; do last="$a"; done\nprintf "%s\\n" "$last"\n'); chmodSync(join(bin, 'ssh'), 0o755);
     writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
-    const r = spawnSync('/bin/zsh', ['-fc', `cd ${work} && ${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
+    const r = spawnSync('/bin/sh', ['-c', `cd ${work} && ${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('cd /Users/x/hq/seats/HAND-17 && ELANOUS_TRACK=HAND-17 ');
     expect(r.stdout).not.toContain('FIX-X');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑥c HQ-FOLLOWS-LEASE: the wrapper follows the lease holder across an HQ move (no holder · freeze → wait · arbiter down → last seen)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-hand-lease-'));
+  try {
+    const bin = join(dir, 'bin'); const real = join(dir, '.local', 'share', 'elanous', 'bin'); const seat = join(dir, 'seats', 'HAND-17', '.hq-bin');
+    for (const d of [bin, real, seat]) mkdirSync(d, { recursive: true });
+    const lease = join(dir, 'lease.json'); const hops = join(dir, 'hops.log'); const frozen = join(dir, 'frozen-hosts');
+    // The arbiter (the real eln's `hq lease status --json`) reads a file the test flips; ssh logs the host it reached.
+    writeFileSync(join(real, 'eln'), `#!/bin/sh\n[ "$1 $2 $3" = "hq lease status" ] && cat '${lease}'\n`); chmodSync(join(real, 'eln'), 0o755);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nfor a in "$@"; do case "$a" in -o) skip=1;; *) if [ -n "$skip" ]; then skip=; elif [ -z "$h" ]; then h="$a"; fi;; esac; done\nif grep -qx "$h" '${frozen}' 2>/dev/null; then echo "$h freeze" >> '${hops}'; exit 75; fi\necho "$h" >> '${hops}'\n`);
+    chmodSync(join(bin, 'ssh'), 0o755);
+    writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
+    const holder = (h: string | null) => writeFileSync(lease, h === 'down' ? '{"ok": false, "error": "arbiter unreachable"}'
+      : h ? `{"ok": true, "record": {"holder": "${h}", "generation": 5}, "expired": false}` : '{"ok": true, "record": null, "expired": true}');
+    const call = (wait = '100') => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: wait } });
+    const hopLog = () => readFileSync(hops, 'utf8').trim().split('\n');
+    // arbiter down and nothing seen yet → the HQ that made the hand
+    holder('down'); expect(call().status).toBe(0); expect(hopLog()).toEqual(['hqhost']);
+    // the arbiter names gcp1 → gcp1 (and it is remembered)
+    holder('gcp1'); expect(call().status).toBe(0); expect(hopLog().at(-1)).toBe('gcp1');
+    expect(readFileSync(join(dir, '.elanous-hq-holder'), 'utf8').trim()).toBe('gcp1');
+    // arbiter down → the last holder seen, not the maker
+    holder('down'); expect(call().status).toBe(0); expect(hopLog().at(-1)).toBe('gcp1');
+    // no holder for longer than the budget → exit 255 «connect to host … nothing ran», no hop
+    holder(null); const before = hopLog().length; const cut = call('0');
+    expect(cut.status).toBe(255);
+    expect(cut.stderr).toContain('HQ not reached (no lease holder (HQ moving) · connect to host skipped) — nothing ran');
+    expect(hopLog().length).toBe(before);
+    // HQ write freeze → exit 255 after the budget (the hop reached HQ, HQ refused before running anything)
+    holder('gcp1'); writeFileSync(frozen, 'gcp1\n'); const fr = call('0');
+    expect(fr.status).toBe(255);
+    expect(fr.stderr).toContain('HQ gcp1 write freeze');
+    expect(hopLog().at(-1)).toBe('gcp1 freeze');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

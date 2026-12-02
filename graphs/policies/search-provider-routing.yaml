@@ -1,0 +1,109 @@
+# SEARCH-PROVIDER-TOPIC-BENCH-ROUTING — search provider role routing & benchmark policy SSOT.
+# Inherits omni-crawl role routing (Firecrawl default, Tavily web/news, Firecrawl Dev Index dev docs,
+# Exa semantic, Brave backup, ddg-free last-resort fallback). No hardcoded provider order in TS;
+# benchmark runs (5 providers x 6 topics) update the `routes` table through `deriveRoutingPolicyFromBenchmark`.
+version: 1
+
+omni_crawl_roles:
+  default: firecrawl
+  web_news: tavily
+  dev_docs: firecrawl-dev
+  semantic: exa
+  backup: brave
+  last_fallback: ddg-free
+
+benchmark:
+  weights:
+    relevance: 0.30
+    recency: 0.18
+    citation_validity: 0.22
+    korean_quality: 0.14
+    latency: 0.10
+    cost: 0.06
+  latency_budget_ms: 8000
+  max_unit_cost_usd: 0.02
+  freshness_window_days:
+    default: 60
+    web-news: 7
+    dev-docs: 365
+    semantic: 365
+    market-outlook: 14
+    current-affairs: 7
+    corporate-ir: 90
+    korean-local: 30
+    academic: 730
+  provider_unit_cost_usd:
+    ddg-free: 0.0
+    brave: 0.005
+    tavily: 0.008
+    exa: 0.010
+    firecrawl: 0.012
+    firecrawl-dev: 0.016
+  topics:
+    market-outlook: 시장 전망
+    current-affairs: 시사
+    corporate-ir: 기업 IR
+    dev-docs: 기술 문서
+    korean-local: 한국어 로컬
+    academic: 학술
+
+routes:
+  default:
+    - firecrawl
+    - tavily
+    - exa
+    - brave
+    - ddg-free
+  web-news:
+    - tavily
+    - firecrawl
+    - exa
+    - brave
+    - ddg-free
+  dev-docs:
+    - firecrawl-dev
+    - firecrawl
+    - exa
+    - tavily
+    - brave
+    - ddg-free
+  semantic:
+    - exa
+    - firecrawl
+    - tavily
+    - brave
+    - ddg-free
+  market-outlook:
+    - tavily
+    - firecrawl
+    - exa
+    - brave
+    - ddg-free
+  current-affairs:
+    - tavily
+    - firecrawl
+    - brave
+    - exa
+    - ddg-free
+  corporate-ir:
+    - firecrawl
+    - tavily
+    - exa
+    - brave
+    - ddg-free
+  korean-local:
+    - firecrawl
+    - tavily
+    - brave
+    - exa
+    - ddg-free
+  academic:
+    - exa
+    - firecrawl
+    - tavily
+    - brave
+    - ddg-free
+
+benchmark_meta:
+  source: omni-crawl-policy
+  updated_at: null

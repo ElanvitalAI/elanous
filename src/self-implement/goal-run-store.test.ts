@@ -1683,7 +1683,7 @@ describe('RFC 런 출처 O5 — goal_run 기계 칸 (2026-09-25)', () => {
     old.close();
     const store = new GoalRunStore(path);
     try {
-      store.insert('/g.md', { ...record('run-new'), hostId: '01WINHOST', hostname: 'host-e' }, 'g');
+      store.insert('/g.md', { ...record('run-new'), hostId: '01WINHOST', hostname: 'elanainuc' }, 'g');
       const db = new Database(path, { readonly: true });
       const rows = db.query('SELECT run_id, host_id FROM goal_run ORDER BY id').all() as Array<{ run_id: string; host_id: string | null }>;
       db.close();

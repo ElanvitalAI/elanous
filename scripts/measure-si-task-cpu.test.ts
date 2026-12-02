@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { cpuMillis, measureSiTaskCpu } from './measure-si-task-cpu.js';
 
 const dateKst = '2026-10-16';
-const context = 'pool-node-b';
+const context = 'pool-msb1';
 const namespace = 'elanous-test';
 const now = new Date('2026-10-16T12:40:00Z');
 

@@ -12,7 +12,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 test('the scene list is literal', () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['SUP-REVIEW-MIX-CAP', 'SUP-REVIEW-OVERLOAD', 'SUP-REVIEW-BOTH-BLOCKED', 'SUP-REVIEW-NO-RESULT']);
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['SUP-REVIEW-MIX-CAP', 'SUP-REVIEW-OVERLOAD', 'SUP-REVIEW-BOTH-BLOCKED', 'SUP-REVIEW-NO-RESULT', 'SUP-REVIEW-ADOPT-STALE']);
 });
 
 for (const scene of simWorldScenarios) {

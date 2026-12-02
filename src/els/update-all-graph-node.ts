@@ -9,6 +9,7 @@ import { liveActor, liveRailIo } from '../kit/stage-ledger/rail-live.js';
 import { liveUpdateAllIncidentDoor } from './update-all-incident.js';
 import { runUpdateAllStep, UPDATE_ALL_STEPS, type RailPort, type UpdateAllGraphInput, type UpdateAllStep } from './update-all-graph.js';
 import { fileWaveIo } from './update-all-wave.js';
+import { readSeatUpdateHold } from './seat-update-hold.js';
 import { requestEls } from './client.js';
 import { elsSocketPath } from './server.js';
 
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
       progress: message => process.stderr.write(`els update-all: ${message}\n`),
     }),
     incidents: liveUpdateAllIncidentDoor(stateRoot),
+    hold: () => readSeatUpdateHold(stateRoot),
     log: line => process.stderr.write(`els update-all: ${line}\n`),
     baton: {
       status: async () => {

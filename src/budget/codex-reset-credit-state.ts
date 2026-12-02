@@ -258,6 +258,8 @@ function readFreshQuotaSignal(nowMs: number, homePath?: string, storage?: QuotaS
     const observedAt = parsed?.observedAt ? Date.parse(parsed.observedAt) : Number.NaN;
     const age = nowMs - observedAt;
     if (!Number.isFinite(observedAt) || age < 0 || age > QUOTA_SIGNAL_MAX_AGE_MS) return undefined;
+    // GUARDIAN-STATE-STALE-CREDITS: a window whose reset already passed is unknown (never «reached» / «100 %»).
+    if (typeof parsed.resetsAtMs === 'number' && Number.isFinite(parsed.resetsAtMs) && parsed.resetsAtMs <= nowMs) return undefined;
     return parsed;
   } catch {
     return undefined;
@@ -342,10 +344,13 @@ export function readQuotaSignalSnapshot(nowMs: number, homePath: string, storage
   const observedAtMs = state.observedAt ? Date.parse(state.observedAt) : Number.NaN;
   if (!Number.isFinite(observedAtMs) || observedAtMs > nowMs) throw new Error('codex quota signal observation invalid');
   const fresh = nowMs - observedAtMs <= QUOTA_SIGNAL_MAX_AGE_MS;
+  // GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): a window whose reset already passed says nothing about the window now — its
+  // «used 100 % / reached» is UNKNOWN, never «exhausted» (12-02: an owner home's 11-30 «100 %» outlived the 12-02 reset).
+  const windowPassed = typeof state.resetsAtMs === 'number' && Number.isFinite(state.resetsAtMs) && state.resetsAtMs <= nowMs;
   return {
     observedAtMs, fresh,
-    ...(fresh && state.rateLimitReached ? { reached: true } : {}),
-    ...(fresh && typeof state.usedPercent === 'number' && Number.isFinite(state.usedPercent) && state.usedPercent >= 0 && state.usedPercent <= 100
+    ...(fresh && !windowPassed && state.rateLimitReached ? { reached: true } : {}),
+    ...(fresh && !windowPassed && typeof state.usedPercent === 'number' && Number.isFinite(state.usedPercent) && state.usedPercent >= 0 && state.usedPercent <= 100
       ? { usedPercent: state.usedPercent } : {}),
     ...(fresh && typeof state.resetsAtMs === 'number' && Number.isFinite(state.resetsAtMs) && state.resetsAtMs > nowMs
       ? { resetsAtMs: state.resetsAtMs } : {}),

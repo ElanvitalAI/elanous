@@ -114,7 +114,7 @@ test('a failed App push retries next poll with a newly verified token; human Job
     kubectl, credentials: () => ({ elanousAuth: '{}', codexAuth: '{}', ghToken: 'human-token' }), env: {}, now: () => clock,
     sleep: async () => { clock += 60_000; },
     githubInstallation: () => ({ token: `app-${++minted}`, expiresAt: start + (minted === 1 ? 11 : 60) * 60_000 }),
-    githubRepositories: async () => ['ElanvitalAI/elanous'],
+    githubRepositories: async () => ['joosung80/elanous-agent'],
   })({ feature: 'x', spaceId: 'fresh-verified-token' }).done;
   expect(result.exitCode).toBe(0);
   expect(minted).toBe(3);

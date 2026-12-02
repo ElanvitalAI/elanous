@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-V5-S1": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S2": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S3": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S4": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S5": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S6": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S7": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S8": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S9": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S10": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S11": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S12": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S13": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S14": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S15": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S16": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S17": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S18": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-S19": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-P1": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-P2": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    },
+    "supervisors/ELAN-V5-P3": {
+      "expect": "green",
+      "greenSince": "2026-12-02 ELAN-V5",
+      "reason": "Elan (loop agent v5) design-claim sim: the scene's verdict rows (PASS/FAIL x now/proto/partial/missing) equal the literal table in elan-v5.ts EXPECTED across seeds 1-5 — FAIL rows are findings kept literal, so a fix flips them on purpose"
+    }
+  }
+}

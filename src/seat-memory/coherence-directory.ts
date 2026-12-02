@@ -126,6 +126,15 @@ export function loadMemoryCoherencePolicy(root = resolve(import.meta.dir, '../..
   return parseMemoryCoherencePolicy(readFileSync(memoryCoherencePolicyPath(root), 'utf8'));
 }
 
+/** Fail-soft policy loader for live session paths where the repo YAML may be absent (e.g. standalone install). */
+export function safeLoadMemoryCoherencePolicy(root = resolve(import.meta.dir, '../..')): MemoryCoherencePolicy {
+  try {
+    return loadMemoryCoherencePolicy(root);
+  } catch {
+    return { version: 1, states: ['shared', 'invalid'], broadcastAllowed: false, staleSessionTtlH: 24, busyTimeoutMs: 5000 };
+  }
+}
+
 export const coherenceDirectoryDbPath = (stateRoot: string): string =>
   join(stateRoot, 'memory-coherence', 'directory.db');
 
@@ -213,6 +222,55 @@ export function registerCardHold(
 /** Release all card holds owned by an actor/session (e.g. on clean shutdown). */
 export function releaseActorHolds(db: Database, actorId: string): number {
   return db.query('DELETE FROM coherence_holders WHERE actor_id = ?').run(actorId).changes;
+}
+
+/** Return the highest unconsumed invalidation row id currently queued for an actor (0 if none). */
+export function latestPendingInvalidationId(db: Database, actorId: string): number {
+  const row = db
+    .query('SELECT COALESCE(MAX(id), 0) AS maxId FROM coherence_invalidations WHERE actor_id = ? AND consumed_at IS NULL')
+    .get(actorId) as { maxId: number } | null;
+  return row?.maxId ?? 0;
+}
+
+/**
+ * Atomically replace an actor's active holds with the exact card set currently loaded in its session index,
+ * consuming any pending back-invalidation notices for that actor up to `upToInvalidationId` (or all when omitted)
+ * in the same transaction.
+ */
+export function syncActorCardHolds(
+  db: Database,
+  opts: { readonly actorId: string; readonly cardIds: readonly string[]; readonly now?: Date; readonly upToInvalidationId?: number | null },
+): void {
+  const at = (opts.now ?? new Date()).toISOString();
+  const uniqueCards = [...new Set(opts.cardIds)];
+  const tx = db.transaction(() => {
+    if (opts.upToInvalidationId === undefined) {
+      db.query('UPDATE coherence_invalidations SET consumed_at = ? WHERE actor_id = ? AND consumed_at IS NULL').run(at, opts.actorId);
+    } else if (opts.upToInvalidationId !== null && opts.upToInvalidationId > 0) {
+      db.query('UPDATE coherence_invalidations SET consumed_at = ? WHERE actor_id = ? AND consumed_at IS NULL AND id <= ?').run(at, opts.actorId, opts.upToInvalidationId);
+    }
+    db.query('DELETE FROM coherence_holders WHERE actor_id = ?').run(opts.actorId);
+    for (const cardId of uniqueCards) {
+      const existing = db.query('SELECT version FROM coherence_cards WHERE card_id = ?').get(cardId) as { version: number } | null;
+      const version = Math.max(1, existing?.version ?? 1);
+      if (!existing) {
+        db.query(`
+          INSERT INTO coherence_cards (card_id, version, state, superseded_by, updated_at)
+          VALUES (?, ?, 'shared', NULL, ?)
+          ON CONFLICT(card_id) DO NOTHING
+        `).run(cardId, version, at);
+      }
+      db.query(`
+        INSERT INTO coherence_holders (actor_id, card_id, held_version, state, updated_at)
+        VALUES (?, ?, ?, 'shared', ?)
+        ON CONFLICT(actor_id, card_id) DO UPDATE SET
+          held_version = excluded.held_version,
+          state = 'shared',
+          updated_at = excluded.updated_at
+      `).run(opts.actorId, cardId, version, at);
+    }
+  });
+  tx();
 }
 
 /**

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-IMPORT-MCP-CC": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Claude Code plugin and .mcp.json importer produces valid graph-v2 YAML, lowers cleanly, and fails closed on inline secrets or unsafe commands"
+    }
+  }
+}

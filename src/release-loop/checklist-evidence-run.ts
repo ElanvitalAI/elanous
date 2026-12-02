@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote, type GateRemoteRunner, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 
 // JUD #39237 ⓒ1: 칸 제목은 여러 자리가 쓰는 원장 텍스트다 — 셸로 돌리지 않는다. 허용 꼴은 «bun test <저장소 안 상대 경로…>» 하나뿐.
-const EVIDENCE_PATH_ARG = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
+const EVIDENCE_PATH_ARG = /^(?:\.\/)?[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 export function parseEvidenceRunCommand(command: string): { argv: string[] } | { refused: string } {
   if (/[^A-Za-z0-9._/\- ]/u.test(command)) return { refused: '허용 밖 문자(셸 메타문자·따옴표·변수 등)가 있다' };
   const [binary, sub, ...paths] = command.trim().split(/ +/u);
@@ -49,7 +49,8 @@ export type EvidenceRunPlan = { packageDir: string | null; argv: string[]; insta
 
 /**
  * Where an allow-listed `bun test <paths…>` runs: every path under one workspace package → cwd = that package directory and the paths
- * rewritten relative to it (argv stays `bun test <paths>`); every path at the root → unchanged. Mixed packages, or root mixed with a
+ * rewritten relative to it; every executable test path is prefixed with `./` for Bun versions that otherwise treat `src/...` as a filter.
+ * Mixed packages, or root mixed with a
  * package, are refused (nothing run). The package directory must resolve (realpath) inside the repo — a symlink out of it is refused.
  * `install` = the package carries its own lockfile and its node_modules is absent.
  */
@@ -58,7 +59,7 @@ export function evidenceRunPlan(root: string, argv: readonly string[], fs: Evide
   const owners = [...new Set(paths.map((path) => owningPackageDir(root, path, fs)))];
   const [packageDir, ...others] = owners;
   if (others.length) return { refused: `시험 경로가 서로 다른 패키지에 걸쳐 있다(${owners.map((owner) => owner ?? '저장소 루트').join(' · ')}) — 한 명령은 한 패키지(또는 루트)의 시험만 담는다` };
-  if (packageDir === undefined || packageDir === null) return { packageDir: null, argv: [...argv], install: false };
+  if (packageDir === undefined || packageDir === null) return { packageDir: null, argv: [binary!, sub!, ...paths.map((path) => path.startsWith('./') ? path : `./${path}`)], install: false };
   const top = resolve(root);
   const packagePath = join(top, packageDir);
   let realTop: string, realPackage: string;
@@ -67,7 +68,7 @@ export function evidenceRunPlan(root: string, argv: readonly string[], fs: Evide
   const rewritten = paths.map((path) => {
     const inside = relative(packagePath, resolve(top, path));
     if (!inside) return './';
-    return path.endsWith('/') ? `${inside}/` : inside;
+    return `./${path.endsWith('/') ? `${inside}/` : inside}`;
   });
   const install = PACKAGE_LOCKFILES.some((name) => fs.isFile(join(packagePath, name))) && !fs.exists(join(packagePath, 'node_modules'));
   return { packageDir, argv: [binary!, sub!, ...rewritten], install };
@@ -100,7 +101,7 @@ export interface RegistryHostEntry { key: string; host: string; aliases?: readon
 
 /**
  * The registry key a host name stands for — the key itself, the record's host, or one of its registry aliases
- * (so a self-reported «MacStudioB1» maps to the entry «node-b» when that entry lists it). Null when unregistered.
+ * (so a self-reported «MacStudioB1» maps to the entry «msb1» when that entry lists it). Null when unregistered.
  * The mapping is the registry's own data, not a hardcoded table (OP #112782).
  */
 export function registryHostName(name: string, registry: readonly RegistryHostEntry[]): string | null {
@@ -110,7 +111,7 @@ export function registryHostName(name: string, registry: readonly RegistryHostEn
 /**
  * Test hosts = the nexus host registry's entries in registry order, minus the invoking HQ host and any seat host (matched through the registry).
  * The registry (HostRecord: host · aliases? · seat? · channel · installedSha · heartbeat · state) carries no role/capability field,
- * so every other registered host is a candidate and reachability decides (OP #112782: node-b · mbp · node-c are registered there).
+ * so every other registered host is a candidate and reachability decides (OP #112782: msb1 · mbp · minih are registered there).
  */
 export function evidenceTestHosts(registry: readonly RegistryHostEntry[], excluded: readonly string[]): string[] {
   const skipped = new Set(excluded.map((name) => registryHostName(name, registry) ?? name));

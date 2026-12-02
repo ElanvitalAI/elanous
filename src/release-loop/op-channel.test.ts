@@ -67,7 +67,7 @@ test('RLA shadow to operational transition runs three shadow matches then holds,
     expect(canonicalMessageAddress('RLA')).toBe('RLA');
     for (const question of ['status', 'why shadow-a', 'hold status', 'where are we', 'why target'])
       postReleaseOpQuestion(store, 'OP', question);
-    for (const command of ['status', 'why second', 'prefer node-c', 'emergency test-only escalation', 'hold'])
+    for (const command of ['status', 'why second', 'prefer minih', 'emergency test-only escalation', 'hold'])
       postReleaseOpCommand(store, 'OP', command);
   } finally { store.close(); }
 

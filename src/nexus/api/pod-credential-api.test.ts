@@ -85,10 +85,10 @@ describe('POST /v1/pod/credential/github', () => {
   test('signed run repository selects fresh installation tokens and exposes only token and expiry', async () => {
     const now = 4_000_000;
     const d = tokenDeps(now);
-    const signed = await mintGroundingToken({ runId: 'run-gh', job: 'job-gh', ttlMs: 120_000, scope: 'gh-credential', repository: 'ElanvitalAI/elanous' }, d);
+    const signed = await mintGroundingToken({ runId: 'run-gh', job: 'job-gh', ttlMs: 120_000, scope: 'gh-credential', repository: 'joosung80/elanous-agent' }, d);
     const repositories: string[] = [];
     let issued = 0;
-    const deps = { token: d, now: () => now + issued * 60_000, installationRepositories: async () => ['ElanvitalAI/elanous'], mintInstallation: (repository: string) => {
+    const deps = { token: d, now: () => now + issued * 60_000, installationRepositories: async () => ['joosung80/elanous-agent'], mintInstallation: (repository: string) => {
       repositories.push(repository);
       return { token: `installation-${++issued}`, expires_at: '2026-09-26T18:00:00.000Z' };
     } };
@@ -98,7 +98,7 @@ describe('POST /v1/pod/credential/github', () => {
     const second = await handlePodGithubCredential(githubPost(signed.token), deps);
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual({ token: 'installation-2', expires_at: '2026-09-26T18:00:00.000Z' });
-    expect(repositories).toEqual(['ElanvitalAI/elanous', 'ElanvitalAI/elanous']);
+    expect(repositories).toEqual(['joosung80/elanous-agent', 'joosung80/elanous-agent']);
     expect(await verifyGroundingToken(signed.token, d)).toEqual({ ok: false, reason: 'scope' });
   });
 

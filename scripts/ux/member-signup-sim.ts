@@ -106,7 +106,7 @@ async function route(params: { requestId: string; request: { url: string; method
     // configured on the callback host. Only the two writes the API admits from its own origin (#38340: the home's
     // app-slot and app-slot/name) carry the world's callback origin — every other API-origin request keeps its Origin,
     // so the sim can never be greener than production (#38346 REVIEW-1 ①).
-    const ownOriginWrite = params.request.method === 'POST' && (url.pathname === '/v1/members/app-slot' || url.pathname === '/v1/members/app-slot/name');
+    const ownOriginWrite = params.request.method === 'POST' && (url.pathname === '/v1/members/app-slot' || url.pathname === '/v1/members/app-slot/name' || url.pathname === '/v1/members/logout');
     if (ownOriginWrite && headers.get('origin') === API) headers.set('origin', callbackUrl.origin);
     const request = new Request(target, { method: params.request.method, headers,
       ...(params.request.postData !== undefined && params.request.method !== 'GET' ? { body: params.request.postData } : {}) });
@@ -312,6 +312,52 @@ try {
   await record('webchat-entry-after-slot', !chatNow && soonHintNow,
     `연결·핸들 후에도 웹채팅 미연동·«곧 열림» 주소 줄 유지 (chat ${chatNow ? `«${chatNow.text}» → ${chatNow.href}` : 'none'} · soon hint ${soonHintNow ? 'shown' : 'NOT shown'})`);
   if (chatNow) await record('webchat-after-slot-target', ...(await leadsSomewhere(chatNow.href)));
+
+  // SIGNUP-SESSION-PERSIST boundary 1: cross-account cookie isolation (another member never sees this member's home/handle/devices).
+  const otherSignup = await world.membersApi.handle(new Request(`${callbackUrl.origin}/v1/members`, {
+    method: 'POST',
+    headers: { origin: SITE, 'content-type': 'application/json' },
+    body: JSON.stringify({ consents: { privacy: 'privacy-v1', terms: 'terms-v1' } }),
+  }));
+  const otherAuthBody = otherSignup?.status === 201 ? await otherSignup.json() as { authorizationUrl: string } : null;
+  const otherStateCookie = otherSignup?.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+  let crossAccountOk = false;
+  let crossAccountDetail = 'failed to provision second account';
+  if (otherAuthBody && otherStateCookie) {
+    const otherAuth = world.googleWorld.authorize(otherAuthBody.authorizationUrl);
+    const otherCb = await world.membersApi.handle(new Request(`${callbackUrl.origin}${callbackUrl.pathname}?code=${otherAuth.code}&state=${otherAuth.state}`, {
+      headers: { cookie: otherStateCookie },
+    }));
+    const otherCookie = otherCb?.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+    const otherHome = await world.membersApi.handle(new Request(`${callbackUrl.origin}/v1/members/home`, {
+      headers: { cookie: otherCookie },
+    }));
+    const otherHomeText = otherHome ? await otherHome.text() : '';
+    const leaksHandle = otherHomeText.includes(handle);
+    const leaksDevice = otherHomeText.includes('sim-terminal');
+    crossAccountOk = otherHome?.status === 200 && !leaksHandle && !leaksDevice;
+    crossAccountDetail = `other account home status=${otherHome?.status ?? 0} leaksHandle=${leaksHandle} leaksDevice=${leaksDevice}`;
+  }
+  await record('session-cross-account', crossAccountOk, crossAccountDetail);
+
+  // SIGNUP-SESSION-PERSIST boundary 2: logout clears cookie & revokes server session -> re-entering /v1/members returns 401.
+  const logoutStatus = await cdp.ev<number>(`fetch('${API}/v1/members/logout', { method: 'POST', credentials: 'include' }).then((r) => r.status)`);
+  const afterLogoutMe = await cdp.ev<number>(`fetch('${API}/v1/members', { credentials: 'include' }).then((r) => r.status)`);
+  await record('session-logout-reenter', logoutStatus === 200 && afterLogoutMe === 401,
+    `POST /v1/members/logout → ${logoutStatus} · subsequent GET /v1/members → ${afterLogoutMe} (must be 401)`);
+
+  // SIGNUP-SESSION-PERSIST boundary 3: expired session is rejected fail-closed (null / 401).
+  let expiredOk = false;
+  let expiredDetail = 'member missing';
+  if (member) {
+    const fresh = world.memberStore.createSession(member.id);
+    const activeBefore = world.memberStore.memberForSession(fresh.token) !== null;
+    const pastExpiry = new Date(Date.parse(fresh.expiresAt) + 1_000).toISOString();
+    const activeAfter = world.memberStore.memberForSession(fresh.token, pastExpiry) !== null;
+    expiredOk = activeBefore && !activeAfter;
+    expiredDetail = `beforeExpiry=${activeBefore} afterExpiry=${activeAfter}`;
+  }
+  await record('session-expired', expiredOk, expiredDetail);
 } catch (error) {
   steps.push({ step: 'aborted', pass: false, detail: String(error), url: '', shot: '' });
 } finally {

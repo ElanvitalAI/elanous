@@ -3,8 +3,20 @@
 //   rail run -- <command…>                         — the rail door for a wrapper script: request row (actor from env)
 //                                                  → the command (stdio inherited) → result row (rc) · exit = the command's rc
 import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 import type { Command } from 'commander';
+import {
+  acquireRailLock,
+  DESIRED_FILENAME,
+  DESIRED_PREV_FILENAME,
+  isValidCommitSha,
+  normalizeCommitSha,
+  pinDesiredSha,
+  readDesiredRecord,
+  rollbackDesiredSha,
+} from '../kit/stage-ledger/rail-desired.js';
 import type { RailEnv, RailSeams } from '../kit/stage-ledger/rail-live.js';
+import { checkIncidentFreeze } from '../ops/incident-mode.js';
 
 export interface RailLedgerCliDeps extends RailSeams {
   readonly out?: (line: string) => void;
@@ -12,6 +24,18 @@ export interface RailLedgerCliDeps extends RailSeams {
   readonly env?: RailEnv;
   readonly spawn?: (argv: readonly string[], env: RailEnv) => number | null;
   readonly now?: () => Date;
+}
+
+export interface RailRunOpts {
+  readonly railDir?: string;
+  readonly lock?: boolean;
+  readonly pin?: string;
+  readonly pinRepo?: string;
+  readonly hosts?: string;
+  readonly cell?: string;
+  readonly useDesired?: boolean;
+  readonly expectedSha?: string;
+  readonly rollbackOnFail?: boolean;
 }
 
 export function railLedgerView(opts: { host?: string; json?: boolean; limit?: string }, deps: RailLedgerCliDeps = {}): number {
@@ -34,19 +58,208 @@ export function railLedgerView(opts: { host?: string; json?: boolean; limit?: st
   return 0;
 }
 
-export async function railLedgerRun(argv: readonly string[], deps: RailLedgerCliDeps = {}): Promise<number> {
+export async function railLedgerRun(
+  argv: readonly string[],
+  deps: RailLedgerCliDeps = {},
+  opts: RailRunOpts = {},
+): Promise<number> {
   const err = deps.err ?? ((l: string) => process.stderr.write(`${l}\n`));
   if (!argv.length) { err('rail run: give the command after -- (rail run -- <command…>)'); return 2; }
   const env = deps.env ?? process.env;
-  const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
+  const { liveRailDoor, liveStateRoot } = await import('../kit/stage-ledger/rail-live.js');
+  const stateRoot = deps.stateRoot ?? liveStateRoot();
+  const emergencyRepairCell = opts.cell ?? env.ELANOUS_EMERGENCY_CELL;
+  const freeze = checkIncidentFreeze(
+    stateRoot,
+    'rail',
+    emergencyRepairCell ? { emergencyRepairCell } : {},
+  );
+  if (freeze.frozen) {
+    err(`rail run: refused — incident freeze (${freeze.incidentId ?? 'active'} · commander ${freeze.commander ?? 'OP'})`);
+    return 78;
+  }
   const spawn = deps.spawn ?? ((a: readonly string[], e: RailEnv) => spawnSync(a[0]!, a.slice(1), { stdio: 'inherit', env: e as NodeJS.ProcessEnv }).status);
   const { out: _o, err: _e, spawn: _s, now: _n, ...seams } = deps;
-  const r = await liveRailDoor({ kind: 'rail', door: 'rail run', target: env.ELANOUS_TARGET ?? null }, async (id) => {
-    const rc = spawn(argv, { ...env, ELANOUS_STAGE_REQUEST: id });
-    return { value: rc, rc, detail: argv.join(' ').slice(0, 300) };
-  }, { ...seams, env });
-  if (r.refused) { err(`rail run: refused — ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}`); return 78; }
-  return r.value === null ? 1 : r.value;
+  const withPinOrLock = Boolean(
+    opts.railDir || opts.lock || opts.pin !== undefined || opts.pinRepo !== undefined
+    || opts.useDesired || opts.expectedSha !== undefined || opts.rollbackOnFail,
+  );
+  if (!withPinOrLock) {
+    const r = await liveRailDoor({ kind: 'rail', door: 'rail run', target: env.ELANOUS_TARGET ?? null }, async (id) => {
+      const rc = spawn(argv, { ...env, ELANOUS_STAGE_REQUEST: id });
+      return { value: rc, rc, detail: argv.join(' ').slice(0, 300) };
+    }, { ...seams, env });
+    if (r.refused) { err(`rail run: refused — ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}`); return 78; }
+    return r.value === null ? 1 : r.value;
+  }
+
+  const railDir = opts.railDir ?? join(deps.stateRoot ?? liveStateRoot(), 'rail');
+  const now = (deps.now ?? (() => new Date()))();
+  const actor = (env.ELANOUS_ACTOR ?? env.ELANOUS_TRACK ?? '').trim();
+  const lock = acquireRailLock(railDir, `rail:${actor || 'unknown'}`, now);
+  if (!lock.ok) {
+    err(`rail run: refused — ${lock.reason} (holder=${lock.holder})`);
+    return 75;
+  }
+
+  try {
+    const childEnv: Record<string, string | undefined> = { ...env, ELANOUS_RAIL_LOCK_HELD: '1' };
+    let didPin = false;
+    const expectedRaw = (opts.expectedSha ?? env.RAIL_EXPECTED_SHA ?? '').trim();
+    if (expectedRaw && !isValidCommitSha(expectedRaw)) {
+      err('rail run: invalid --expected-sha');
+      return 2;
+    }
+    const expectedSha = expectedRaw ? normalizeCommitSha(expectedRaw) : null;
+
+    if (opts.useDesired || env.RAIL_USE_DESIRED === '1') {
+      const desired = readDesiredRecord(join(railDir, DESIRED_FILENAME));
+      if (!desired) {
+        err('rail run: DESIRED.json missing or invalid');
+        return 2;
+      }
+      if (expectedSha && expectedSha !== desired.sha) {
+        err(`rail run: desired SHA mismatch (expected ${expectedSha}, got ${desired.sha})`);
+        return 2;
+      }
+      childEnv.RAIL_SHA = desired.sha;
+      childEnv.RAIL_PINNED_SHA = desired.sha;
+      childEnv.RAIL_EXPECTED_SHA = desired.sha;
+      childEnv.RAIL_USE_DESIRED = '1';
+    } else if (opts.pin !== undefined || opts.pinRepo !== undefined) {
+      let targetSha = opts.pin?.trim() ?? '';
+      if (!targetSha && opts.pinRepo) {
+        const rev = spawnSync('git', ['-C', opts.pinRepo, 'rev-parse', 'origin/main'], { encoding: 'utf8' });
+        if (rev.status !== 0) {
+          err(`rail run: failed to resolve origin/main from ${opts.pinRepo}`);
+          return 2;
+        }
+        targetSha = (rev.stdout ?? '').trim();
+      }
+      if (!isValidCommitSha(targetSha)) {
+        err('rail run: invalid SHA for --pin');
+        return 2;
+      }
+      const normalized = normalizeCommitSha(targetSha);
+      if (expectedSha && expectedSha !== normalized) {
+        err(`rail run: pinned SHA ${normalized} does not match expected ${expectedSha}`);
+        return 2;
+      }
+      const pinRes = pinDesiredSha({
+        railDir,
+        stateRoot,
+        sha: normalized,
+        by: actor,
+        hosts: opts.hosts ?? env.RAIL_HOSTS ?? 'all',
+        now,
+        lockHeld: true,
+        ...(emergencyRepairCell ? { emergencyRepairCell } : {}),
+      });
+      if (!pinRes.ok) {
+        err(`rail run: pin failed — ${pinRes.reason}`);
+        return 2;
+      }
+      didPin = true;
+      childEnv.RAIL_SHA = pinRes.record.sha;
+      childEnv.RAIL_PINNED_SHA = pinRes.record.sha;
+      childEnv.RAIL_EXPECTED_SHA = pinRes.record.sha;
+    } else if (expectedSha) {
+      const desired = readDesiredRecord(join(railDir, DESIRED_FILENAME));
+      if (!desired || expectedSha !== desired.sha) {
+        err(`rail run: DESIRED.json missing or mismatch for --expected-sha (${expectedSha})`);
+        return 2;
+      }
+      childEnv.RAIL_SHA = desired.sha;
+      childEnv.RAIL_PINNED_SHA = desired.sha;
+      childEnv.RAIL_EXPECTED_SHA = desired.sha;
+    }
+
+    const r = await liveRailDoor({ kind: 'rail', door: 'rail run', target: childEnv.ELANOUS_TARGET ?? null }, async (id) => {
+      const rc = spawn(argv, { ...childEnv, ELANOUS_STAGE_REQUEST: id });
+      return { value: rc, rc, detail: argv.join(' ').slice(0, 300) };
+    }, { ...seams, env: childEnv });
+
+    const exitCode = r.refused ? 78 : (r.value === null ? 1 : r.value);
+    if (exitCode !== 0 && didPin && opts.rollbackOnFail) {
+      const rb = rollbackDesiredSha({ railDir, by: actor || 'rail-rollback', now, lockHeld: true });
+      if (rb.ok) err(`rail run: rolled back DESIRED.json to ${rb.rolledBackTo} (from ${rb.rolledBackFrom ?? 'none'})`);
+      else err(`rail run: rollback skipped — ${rb.reason}`);
+    }
+    if (r.refused) { err(`rail run: refused — ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}`); return 78; }
+    return exitCode;
+  } finally {
+    lock.release();
+  }
+}
+
+export function railDesiredView(opts: { dir?: string; json?: boolean }, deps: Pick<RailLedgerCliDeps, 'out' | 'stateRoot'> = {}): number {
+  const out = deps.out ?? ((l: string) => process.stdout.write(`${l}\n`));
+  const { liveStateRoot } = require('../kit/stage-ledger/rail-live.js') as typeof import('../kit/stage-ledger/rail-live.js');
+  const railDir = opts.dir ?? join(deps.stateRoot ?? liveStateRoot(), 'rail');
+  const desired = readDesiredRecord(join(railDir, DESIRED_FILENAME));
+  const prev = readDesiredRecord(join(railDir, DESIRED_PREV_FILENAME));
+  if (opts.json) {
+    out(JSON.stringify({ railDir, desired, prev }));
+    return 0;
+  }
+  out(`desired=${desired ? `${desired.sha} (gen=${desired.gen} by=${desired.by})` : 'none'} · prev=${prev ? `${prev.sha} (gen=${prev.gen})` : 'none'}`);
+  return 0;
+}
+
+export function railDesiredPin(
+  sha: string,
+  opts: { dir?: string; by?: string; hosts?: string; cell?: string; json?: boolean },
+  deps: Pick<RailLedgerCliDeps, 'out' | 'err' | 'env' | 'stateRoot' | 'now'> = {},
+): number {
+  const out = deps.out ?? ((l: string) => process.stdout.write(`${l}\n`));
+  const err = deps.err ?? ((l: string) => process.stderr.write(`${l}\n`));
+  const env = deps.env ?? process.env;
+  const { liveStateRoot } = require('../kit/stage-ledger/rail-live.js') as typeof import('../kit/stage-ledger/rail-live.js');
+  const stateRoot = deps.stateRoot ?? liveStateRoot();
+  const railDir = opts.dir ?? join(stateRoot, 'rail');
+  const by = (opts.by ?? env.ELANOUS_ACTOR ?? env.ELANOUS_TRACK ?? '').trim();
+  const emergencyRepairCell = opts.cell ?? env.ELANOUS_EMERGENCY_CELL;
+  const res = pinDesiredSha({
+    railDir,
+    stateRoot,
+    sha,
+    by,
+    ...(emergencyRepairCell ? { emergencyRepairCell } : {}),
+    ...(opts.hosts ? { hosts: opts.hosts } : {}),
+    ...(deps.now ? { now: deps.now() } : {}),
+  });
+  if (opts.json) out(JSON.stringify(res));
+  if (!res.ok) {
+    if (!opts.json) err(`rail pin: failed — ${res.reason}`);
+    if (res.reason.startsWith('incident-frozen')) return 78;
+    return res.reason === 'rail-locked' ? 75 : 2;
+  }
+  if (!opts.json) out(`rail pin: ${res.record.sha} gen=${res.record.gen} prev=${res.record.prevSha ?? 'none'}`);
+  return 0;
+}
+
+export function railDesiredRollback(
+  opts: { dir?: string; by?: string; json?: boolean },
+  deps: Pick<RailLedgerCliDeps, 'out' | 'err' | 'env' | 'stateRoot' | 'now'> = {},
+): number {
+  const out = deps.out ?? ((l: string) => process.stdout.write(`${l}\n`));
+  const err = deps.err ?? ((l: string) => process.stderr.write(`${l}\n`));
+  const env = deps.env ?? process.env;
+  const { liveStateRoot } = require('../kit/stage-ledger/rail-live.js') as typeof import('../kit/stage-ledger/rail-live.js');
+  const railDir = opts.dir ?? join(deps.stateRoot ?? liveStateRoot(), 'rail');
+  const by = (opts.by ?? env.ELANOUS_ACTOR ?? env.ELANOUS_TRACK ?? '').trim();
+  const res = rollbackDesiredSha({
+    railDir,
+    by,
+    ...(deps.now ? { now: deps.now() } : {}),
+  });
+  if (opts.json) out(JSON.stringify(res));
+  if (!res.ok) {
+    if (!opts.json) err(`rail rollback: failed — ${res.reason}`);
+    return res.reason === 'rail-locked' ? 75 : 2;
+  }
+  if (!opts.json) out(`rail rollback: ${res.rolledBackTo} (from ${res.rolledBackFrom ?? 'none'}) gen=${res.record.gen}`);
+  return 0;
 }
 
 export function registerRailLedgerCommand(program: Command): void {
@@ -56,7 +269,33 @@ export function registerRailLedgerCommand(program: Command): void {
     .option('--json', 'machine-readable projection (last · lastByHost · lastByKind · kpis · entries)')
     .option('--limit <n>', 'entries shown', '20')
     .action((opts: { host?: string; json?: boolean; limit?: string }) => { process.exitCode = railLedgerView(opts); });
-  cmd.command('run').description('the rail door for a wrapper: request row (actor from ELANOUS_ACTOR/ELANOUS_TRACK · reason ELANOUS_WHY) → command → result row (rc)')
+  cmd.command('run').description('the rail door for a wrapper: optional rail lock/DESIRED.json pin/rollback + request row (actor/why) → command → result row (rc)')
+    .option('--rail-dir <path>', 'rail directory containing DESIRED.json and .rail-now.lock')
+    .option('--lock', 'hold .rail-now.lock across the wrapped command')
+    .option('--pin <sha>', 'atomically back up DESIRED.prev.json and pin DESIRED.json to this 40-hex SHA under rail lock')
+    .option('--pin-repo <repoDir>', 'resolve origin/main from <repoDir> and pin DESIRED.json under rail lock (unless RAIL_USE_DESIRED=1)')
+    .option('--hosts <hosts>', 'host list recorded in DESIRED.json when pinning')
+    .option('--cell <id>', 'emergency repair cell id overriding an active incident rail freeze')
+    .option('--use-desired', 'enforce existing DESIRED.json and pass exact RAIL_SHA/RAIL_EXPECTED_SHA into env')
+    .option('--expected-sha <sha>', 'abort unless pinned/resolved SHA matches <sha>')
+    .option('--rollback-on-fail', 'automatically roll back DESIRED.json to DESIRED.prev.json if a pinned run exits non-zero')
     .argument('<command...>', 'the command after --')
-    .action(async (argv: string[]) => { process.exitCode = await railLedgerRun(argv); });
+    .action(async (argv: string[], opts: RailRunOpts) => { process.exitCode = await railLedgerRun(argv, {}, opts); });
+  cmd.command('desired').description('show pinned DESIRED.json and DESIRED.prev.json')
+    .option('--dir <path>', 'rail directory containing DESIRED.json')
+    .option('--json', 'machine-readable output')
+    .action((opts: { dir?: string; json?: boolean }) => { process.exitCode = railDesiredView(opts); });
+  cmd.command('pin').description('atomically back up DESIRED.prev.json (fail-closed) and pin DESIRED.json to an exact 40-hex SHA under rail lock')
+    .argument('<sha>', '40-hex commit SHA')
+    .option('--dir <path>', 'rail directory containing DESIRED.json')
+    .option('--by <actor>', 'actor recorded in DESIRED.json')
+    .option('--hosts <hosts>', 'host list recorded in DESIRED.json')
+    .option('--cell <id>', 'emergency repair cell id overriding an active incident rail freeze')
+    .option('--json', 'machine-readable output')
+    .action((sha: string, opts: { dir?: string; by?: string; hosts?: string; cell?: string; json?: boolean }) => { process.exitCode = railDesiredPin(sha, opts); });
+  cmd.command('rollback').description('atomically roll back DESIRED.json to DESIRED.prev.json under rail lock')
+    .option('--dir <path>', 'rail directory containing DESIRED.json')
+    .option('--by <actor>', 'actor recorded in DESIRED.json')
+    .option('--json', 'machine-readable output')
+    .action((opts: { dir?: string; by?: string; json?: boolean }) => { process.exitCode = railDesiredRollback(opts); });
 }

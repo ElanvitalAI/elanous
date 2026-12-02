@@ -99,7 +99,7 @@ describe('release-loop TUI node checks', () => {
 
   test('a frozen screen shows no fresh frame — esc-alive fails while the screen remainder still passes (OP #129723)', () => {
     // A stopped TUI redraws nothing: the marker typed after Esc never echoes, so afterMarker == afterEsc
-    // (node-b isolation probe: frozen 2/2 passed help-closes with the marker never shown; live 2/2 showed it).
+    // (msb1 isolation probe: frozen 2/2 passed help-closes with the marker never shown; live 2/2 showed it).
     const frozen = tuiChecks({ readyMs: 9000, first, help, afterEsc, marker, afterMarker: afterEsc });
     expect(frozen.find((c) => c.id === 'help-closes')!.pass).toBe(true); // the hole the remainder check cannot close alone
     expect(frozen.find((c) => c.id === 'esc-alive')!.pass).toBe(false);

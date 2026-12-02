@@ -19,7 +19,7 @@ import { resolveWarmPodPhasePlan, selectWarmPodPhaseCandidates, type WarmPodPhas
 import { patchWarmLeaseMetadata, scoreWarmPodCandidates, warmLeaseMetadata, type WarmPodKind } from './pod-warm-provenance.js';
 import type { LogStore } from '../../mss/logging/log-store.js';
 
-// Cold source install on node-b exceeded five minutes; recheck the pinned Pod UID in bounded intervals.
+// Cold source install on msb1 exceeded five minutes; recheck the pinned Pod UID in bounded intervals.
 const POD_READY_WAIT_SECONDS = 900;
 const POD_READY_RECHECK_SECONDS = 300;
 const POD_READY_RETRY_DELAY_MS = 1_000;

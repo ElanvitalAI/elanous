@@ -1,4 +1,5 @@
 import type { Message } from './msg-store.js';
+import { debug } from '../debug/log.js';
 import { buildMirrorSummary, isMirrorEvent, MIRROR_SUMMARY_INTERVAL_MS, selectMirrorEvents, shouldRotateMirrorChannel } from './msg-mirror-policy.js';
 
 export interface MirrorTarget {
@@ -125,6 +126,11 @@ async function prepareTarget(state: MsgMirrorState, transport: MsgMirrorTranspor
 
 /** One idempotent mirror pass. All GitHub effects are behind the injected transport. */
 export async function runMsgMirrorTick(options: MsgMirrorTickOptions): Promise<MsgMirrorTickResult> {
+  const logBlocked = (message: Message) => debug.log('msg.mirror', 'sim.leak-blocked', {
+    actionKind: 'msg-mirror-github', actionId: `event:${message.id}`,
+    source: message.provenance?.source ?? 'unknown', universe: message.provenance?.universe ?? 'unknown',
+    reason: message.provenance?.source === 'real' || !message.provenance ? 'provenance-incomplete' : 'source-not-real',
+  }, { level: 'warn' });
   const nowMs = options.nowMs ?? Date.now();
   if (!Number.isFinite(nowMs)) throw new Error('nowMs must be finite');
   const stored = options.state.read();
@@ -150,7 +156,7 @@ export async function runMsgMirrorTick(options: MsgMirrorTickOptions): Promise<M
 
   let page = options.source.listAfter(state.messageCursor, 1000);
   while (page.length > 0) {
-    const eligible = new Map(selectMirrorEvents(page, state.messageCursor).map(message => [message.id, message]));
+    const eligible = new Map(selectMirrorEvents(page, state.messageCursor, logBlocked).map(message => [message.id, message]));
     for (const message of page) {
       scanned++;
       const event = eligible.get(message.id);
@@ -187,7 +193,7 @@ export async function runMsgMirrorTick(options: MsgMirrorTickOptions): Promise<M
     const windowEnd = windowStart + MIRROR_SUMMARY_INTERVAL_MS;
     const from = new Date(windowStart).toISOString();
     const to = new Date(windowEnd).toISOString();
-    const summary = buildMirrorSummary(options.source.listWindow(from, to), from, to);
+    const summary = buildMirrorSummary(options.source.listWindow(from, to), from, to, logBlocked);
     if (summary) {
       const preparedNext = await prepareTarget(state, options.transport, options.dryRun === true);
       if (preparedNext.rotated) {

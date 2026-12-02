@@ -324,7 +324,7 @@ export function checkIncidentFreeze(
 export function shouldBatchInfoMailDuringIncident(
   stateRoot: string,
   policy: IncidentModePolicy,
-  mail: { readonly kind?: string; readonly priority?: number; readonly crownDirective?: string },
+  mail: { readonly kind?: string; readonly intent?: string; readonly priority?: number; readonly crownDirective?: string },
 ): boolean {
   const active = readActiveIncident(stateRoot);
   if (!active || !active.batchInfoMail) return false;
@@ -332,6 +332,7 @@ export function shouldBatchInfoMailDuringIncident(
   if ((mail.priority ?? 0) >= 1) return false;
   const unfolded = new Set(policy.unfoldedMailKinds.map((k) => k.toLowerCase()));
   if (unfolded.has((mail.kind ?? '').trim().toLowerCase())) return false;
+  if (unfolded.has((mail.intent ?? '').trim().toLowerCase())) return false;
   return true;
 }
 

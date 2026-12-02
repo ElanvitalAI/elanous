@@ -21,7 +21,7 @@ describe('finished child uncommitted work recovery', () => {
     });
   }
 
-  // This case creates and inspects a real Git worktree; node-b load can exceed Bun's 5s default.
+  // This case creates and inspects a real Git worktree; msb1 load can exceed Bun's 5s default.
   test('commits child-created untracked target in a real Git worktree without committing outside paths', async () => {
     const root = mkdtempSync(join(tmpdir(), 'finished-child-'));
     const repo = join(root, 'repo');

@@ -222,12 +222,12 @@ export function liveReviewArgs(entry: string, configDir: string, pr: number, int
   return [resolve(entry), '--config-dir', configDir, 'self', 'review', String(pr), '--json', '--intent', intent];
 }
 
-/** Use the configured node-b checkout for heavy TA workers; absence of parentHost preserves the legacy local path. */
+/** Use the configured msb1 checkout for heavy TA workers; absence of parentHost preserves the legacy local path. */
 export function configuredMsb1Worker(): ParentHostConfig | null {
   const setting = getUserConfig().taskAgent?.parentHost;
   if (setting === undefined) return null;
-  const target = resolveParentHosts(setting, {} as NodeJS.ProcessEnv).find((entry) => entry.host === 'node-b');
-  if (!target) throw new Error('taskAgent.parentHost configured without a valid node-b worker');
+  const target = resolveParentHosts(setting, {} as NodeJS.ProcessEnv).find((entry) => entry.host === 'msb1');
+  if (!target) throw new Error('taskAgent.parentHost configured without a valid msb1 worker');
   return target;
 }
 
@@ -531,7 +531,7 @@ const LAND_INFRA_CONSEQUENCE_LINES: ReadonlyArray<{ of: string; line: RegExp }> 
 /** REJUDGE base-stale — 겹침 증거의 게이트 base 가 낡았고 그 사이 착지가 PR 파일을 건드렸다(`pr land` · #26060 문면). */
 const LAND_BASE_STALE_LINE = /^✗ overlap-evidence: (base-stale-overlap: .*)$/;
 const LAND_RECOVER_REVIEW = /^✗ (?:ancestor-auto|overlap-evidence): (?:review-missing|review-not-reviewed|review-error|review-no-result|review-unreadable|review-pr-mismatch|review-head-mismatch|review-path-not-for-this-pr-head|review-verdict-null|review-must-fix-unknown)(?:\b|$)/;
-const LAND_RECOVER_BUSY = /^✗ heavy-remote: (?:원격|병합 직전 원격|node-b) 게이트 gate-host-busy(?:\b|\s|$)/;
+const LAND_RECOVER_BUSY = /^✗ heavy-remote: (?:원격|병합 직전 원격|msb1) 게이트 gate-host-busy(?:\b|\s|$)/;
 /** base-stale 에 «딸려 나오는» 줄 — 증거가 거절되면 `pr land` 가 이어서 낸다(그 줄만 있으면 판정 거절로 세지 않는다). */
 const LAND_BASE_STALE_CONSEQUENCE_LINES: readonly RegExp[] = [/^✗ expected-head: overlap merge approval unavailable for the reviewed head$/];
 /** 실패가 아닌 ✗ 줄 — `pr land` 가 «계속합니다»로 넘어간다(판정에 쓰지 않는다). */

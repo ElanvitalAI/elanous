@@ -22,7 +22,7 @@ function row(runId: string, event: string, data: Record<string, unknown> = {}): 
 async function fixture() {
   const path = join(mkdtempSync(join(tmpdir(), 'ta-failure-notify-')), 'cards.json');
   const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
-    launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'node-b', pid: 718, log } }) });
+    launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
   return { path, card: readTaskCard(card.id, path)! };
 }
 
@@ -214,10 +214,10 @@ test('tasks show refreshes a stale remote mirror and writes one incident to the 
   try {
     const path = join(root, 'task-agent-actions.json');
     const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
-      launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'node-b', pid: 718, log } }) });
+      launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
     const runId = card.runId!;
     const parent = [row(runId, 'pod-child-run', { childRunId: child }), row(runId, 'stop', { tail: [`[supervisor] 정지(no-progress) — ${reason}`] })];
-    const mirror = remoteLedgerMirrorDir(root, 'node-b');
+    const mirror = remoteLedgerMirrorDir(root, 'msb1');
     mkdirSync(mirror, { recursive: true });
     writeFileSync(join(mirror, `${runId}.jsonl`), `${JSON.stringify(parent[0])}\n`); // old HQ mirror has no stop
     writeFileSync(join(mirror, `${child}.jsonl`), `${JSON.stringify(row(child, 'start'))}\n`);
@@ -247,10 +247,10 @@ test('tasks show reads a late remote child PR before judging a stale local child
   try {
     const path = join(root, 'task-agent-actions.json');
     const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
-      launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'node-b', pid: 718, log } }) });
+      launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
     const runId = card.runId!;
     const parent = [row(runId, 'pod-child-run', { childRunId: child }), row(runId, 'stop', { tail: [`[supervisor] 정지(no-progress) — ${reason}`] })];
-    const mirror = remoteLedgerMirrorDir(root, 'node-b');
+    const mirror = remoteLedgerMirrorDir(root, 'msb1');
     mkdirSync(mirror, { recursive: true });
     writeFileSync(join(mirror, `${runId}.jsonl`), parent.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
     // Without a fresh SSH read, this terminal local mirror would make the parent look like a failure.
@@ -284,8 +284,8 @@ test('an SSH refresh failure cannot judge a stale terminal HQ mirror', async () 
   try {
     const path = join(root, 'task-agent-actions.json');
     const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
-      launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'node-b', pid: 718, log } }) });
-    const mirror = remoteLedgerMirrorDir(root, 'node-b');
+      launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
+    const mirror = remoteLedgerMirrorDir(root, 'msb1');
     mkdirSync(mirror, { recursive: true });
     writeFileSync(join(mirror, `${card.runId}.jsonl`), [
       row(card.runId!, 'pod-child-run', { childRunId: child }),

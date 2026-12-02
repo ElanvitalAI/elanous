@@ -49,8 +49,8 @@ function roster(over: Partial<Snapshot> = {}): Snapshot {
     ],
     merged: [],
     receipts: [
-      { pr: 40576, head12: '9e2267b7e16d', host: 'node-b', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(90) },
-      { pr: 40558, head12: 'fcb891a5f86b', host: 'node-b', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(40) },
+      { pr: 40576, head12: '9e2267b7e16d', host: 'msb1', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(90) },
+      { pr: 40558, head12: 'fcb891a5f86b', host: 'msb1', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(40) },
     ],
     verdicts: [], hosts: [], utilAgeMs: null, openHands: [], sourceErrors: [],
     judgeCells: parseButlerJudgeCells(BUTLER_TICK, NOW),

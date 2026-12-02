@@ -5,12 +5,16 @@ import { isAbsolute, relative, resolve, sep, join } from 'node:path';
 import { publicAppAddress } from './console-address.js';
 import { resolveAppDeploymentOwner, type AppMemberOwnerReceipt } from './app-deployment-owner.js';
 import { parseAppManifest } from './app-contract.js';
+import { DEFAULT_APP_PROMOTE_RECEIPT_TTL_MS } from './app-promote.js';
+import { verifiedAppDeploymentUrl } from './app-publish.js';
+import type { AppSimulationStore } from './app-simulation-db.js';
 import { parsePublicAppHost } from '../../relay/relay-server.js';
 import type { AppDeployPublishHook } from '../../agent/app-deploy-plugin.js';
 import { terminateTree } from '../../shell-primitive/terminate-tree.js';
 
 const APP_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const TEMPLATE_ID = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const SIMULATION_RECEIPT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const MAX_BODY_BYTES = 4_096;
 const LECTURE_TEMPLATE_ID = 'next-app-lecture-scrap';
 const LECTURE_APP_SLUG = 'lecture-scrap';
@@ -36,6 +40,12 @@ export interface AppSiteDeploymentRuntime {
   readonly resolveOwner: (request: Request, appSlug: string) => Promise<AppSiteDeploymentOwner | null>;
   readonly configuredPublicUserId?: string;
   readonly createFromTemplate: (input: { appSlug: string; templateId: string; userSlug: string; owner: AppSiteDeploymentOwner }) => Promise<AppSiteDeploymentSource>;
+  /** Resolves an existing generated static app source directory validated against app.yaml (APP-DEPLOY-GENERAL). */
+  readonly resolveExistingSource?: (input: { appSlug: string; userSlug: string; owner: AppSiteDeploymentOwner }) => Promise<AppSiteDeploymentSource>;
+  /** Optional UX SELF-PROOF simulation receipt verifier; when wired, deploy requires a valid simulationReceipt. */
+  readonly verifySimulationReceipt?: (input: { appSlug: string; receiptId: string; owner: AppSiteDeploymentOwner }) => Promise<boolean>;
+  /** Optional default template id for verified publisher hook when deploying via template mode. */
+  readonly defaultTemplateId?: string;
   /** Removes only a source directory created by this deployment attempt. */
   readonly discard?: (source: AppSiteDeploymentSource) => Promise<void>;
   readonly build: (input: { appSlug: string; source: AppSiteDeploymentSource }) => Promise<AppSiteDeploymentBuild>;
@@ -48,14 +58,14 @@ export interface AppSiteDeploymentRuntime {
 }
 
 export type AppSiteDeploymentOperations = Pick<AppSiteDeploymentRuntime,
-  'createFromTemplate' | 'build' | 'publish' | 'verify'> & Partial<Pick<AppSiteDeploymentRuntime, 'discard'>>;
+  'createFromTemplate' | 'build' | 'publish' | 'verify'> & Partial<Pick<AppSiteDeploymentRuntime, 'discard' | 'resolveExistingSource'>>;
 
 /** Calls the NM-1 endpoint and forwards only the app-session credentials supplied by the caller. */
 export async function fetchAppMemberOwner(
   request: Request,
   appSlug: string,
   endpointOrigin: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> = fetch,
 ): Promise<AppSiteDeploymentOwner | null> {
   const rawCookie = request.headers.get('cookie') ?? '';
   const appCookieParts = rawCookie.split(';').map(part => part.trim())
@@ -139,7 +149,7 @@ function runBuildCommand(args: readonly string[], cwd: string): Promise<void> {
 export function createLectureScrapDeploymentOperations(input: {
   readonly appsRoot: string;
   readonly templatesRoot: string;
-  readonly fetch?: typeof fetch;
+  readonly fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /** Test seam for the build process; production uses the real bounded subprocess runner. */
   readonly runBuild?: (args: readonly string[], cwd: string) => Promise<void>;
 }): AppSiteDeploymentOperations {
@@ -204,25 +214,173 @@ export function createLectureScrapDeploymentOperations(input: {
       // The Nexus wire mounts the validated app root immediately after this stage.
     },
     async verify({ publicUrl, verifyText }) {
-      const parsed = new URL(publicUrl);
-      const host = parsePublicAppHost(parsed.host);
-      if (parsed.protocol !== 'https:' || !host || parsed.pathname !== '/') throw new Error('app verify URL is invalid');
-      const response = await fetchPublic(publicUrl, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
-      const reader = response.body?.getReader();
-      if (!reader) return { status: response.status, body: '' };
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      try {
-        for (;;) {
-          const part = await reader.read();
-          if (part.done) break;
-          bytes += part.value.byteLength;
-          if (bytes > 2 * 1024 * 1024) { await reader.cancel().catch(() => undefined); break; }
-          chunks.push(part.value);
-        }
-      } finally { reader.releaseLock(); }
-      return { status: response.status, body: Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8') };
+      return verifyPublicSiteDocument(fetchPublic, publicUrl, verifyText);
     },
+  };
+}
+
+async function verifyPublicSiteDocument(
+  fetchPublic: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+  publicUrl: string,
+  _verifyText: string,
+): Promise<{ status: number; body: string }> {
+  const parsed = new URL(publicUrl);
+  const host = parsePublicAppHost(parsed.host);
+  if (parsed.protocol !== 'https:' || !host || parsed.pathname !== '/') throw new Error('app verify URL is invalid');
+  const response = await fetchPublic(publicUrl, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+  const reader = response.body?.getReader();
+  if (!reader) return { status: response.status, body: '' };
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > 2 * 1024 * 1024) { await reader.cancel().catch(() => undefined); break; }
+      chunks.push(part.value);
+    }
+  } finally { reader.releaseLock(); }
+  return { status: response.status, body: Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8') };
+}
+
+/**
+ * General static-app deployment operations (APP-DEPLOY-GENERAL): accepts any valid `app.yaml`
+ * static app source under `appsRoot` (or any valid template under `templatesRoot`) without
+ * `lecture-scrap` hardcoding.
+ */
+export function createGeneralAppDeploymentOperations(input: {
+  readonly appsRoot: string;
+  readonly templatesRoot?: string;
+  readonly fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  /** Test seam for the build process; production uses the real bounded subprocess runner. */
+  readonly runBuild?: (args: readonly string[], cwd: string) => Promise<void>;
+}): AppSiteDeploymentOperations {
+  const appsRoot = resolve(input.appsRoot);
+  const templatesRoot = input.templatesRoot ? resolve(input.templatesRoot) : undefined;
+  const fetchPublic = input.fetch ?? fetch;
+  const runBuild = input.runBuild ?? runBuildCommand;
+  const ownedDirectories = new Map<string, { dev: string; ino: string; appSlug: string }>();
+
+  const canonicalAppsRoot = (): string => {
+    mkdirSync(appsRoot, { recursive: true });
+    return realpathSync(appsRoot);
+  };
+
+  const assertValidAppYaml = (dir: string, expectedSlug?: string): void => {
+    const manifestPath = join(dir, 'app.yaml');
+    if (!existsSync(manifestPath)) throw new Error('app.yaml is required for general app deployment');
+    const parsed = parseAppManifest(readFileSync(manifestPath, 'utf8'));
+    if (!parsed.ok) throw new Error('app.yaml contract validation failed');
+    if (expectedSlug && parsed.manifest.slug !== expectedSlug) {
+      throw new Error('app.yaml slug does not match deployment appSlug');
+    }
+  };
+
+  return {
+    async resolveExistingSource({ appSlug }) {
+      if (!APP_SLUG.test(appSlug) || appSlug.length > 24) throw new Error('invalid app slug');
+      const root = canonicalAppsRoot();
+      const candidate = join(root, appSlug);
+      if (!existsSync(candidate)) throw new Error('app source directory does not exist');
+      const canonicalAppRoot = realpathSync(candidate);
+      if (!inside(root, canonicalAppRoot) || canonicalAppRoot === root) {
+        throw new Error('app source escapes apps root');
+      }
+      assertValidAppYaml(canonicalAppRoot, appSlug);
+      return { appRoot: canonicalAppRoot, appSlug };
+    },
+    async createFromTemplate({ appSlug, templateId }) {
+      if (!APP_SLUG.test(appSlug) || appSlug.length > 24) throw new Error('invalid app slug');
+      if (!TEMPLATE_ID.test(templateId) || !templatesRoot) throw new Error('app template root is unavailable');
+      const canonicalTemplatesRoot = realpathSync(templatesRoot);
+      const templateRoot = realpathSync(join(templatesRoot, templateId));
+      if (!inside(canonicalTemplatesRoot, templateRoot) || templateRoot === canonicalTemplatesRoot) {
+        throw new Error('app template escapes templates root');
+      }
+      assertValidAppYaml(templateRoot);
+      const root = canonicalAppsRoot();
+      const appRoot = join(root, appSlug);
+      mkdirSync(appRoot);
+      try { cpSync(templateRoot, appRoot, { recursive: true, force: false }); }
+      catch (error) { rmSync(appRoot, { recursive: true, force: true }); throw error; }
+      const identity = lstatSync(appRoot, { bigint: true });
+      ownedDirectories.set(appRoot, { dev: identity.dev.toString(), ino: identity.ino.toString(), appSlug });
+      return { appRoot, appSlug };
+    },
+    async discard(source) {
+      const appRoot = resolve(source.appRoot);
+      const owned = ownedDirectories.get(appRoot);
+      if (!owned || !source.appSlug || source.appSlug !== owned.appSlug) return;
+      const root = canonicalAppsRoot();
+      if (!inside(root, appRoot)) return;
+      try {
+        const current = lstatSync(appRoot, { bigint: true });
+        if (current.isDirectory() && !current.isSymbolicLink()
+          && current.dev.toString() === owned.dev && current.ino.toString() === owned.ino) {
+          rmSync(appRoot, { recursive: true, force: true });
+        }
+      } catch { /* absent source is already discarded */ }
+      ownedDirectories.delete(appRoot);
+    },
+    async build({ appSlug, source }) {
+      if (!APP_SLUG.test(appSlug) || appSlug.length > 24) throw new Error('invalid app slug');
+      const root = canonicalAppsRoot();
+      const canonicalSourceRoot = realpathSync(resolve(source.appRoot));
+      if (!inside(root, canonicalSourceRoot) || canonicalSourceRoot === root) {
+        throw new Error('app source is outside the app root');
+      }
+      assertValidAppYaml(canonicalSourceRoot, ownedDirectories.has(canonicalSourceRoot) ? undefined : appSlug);
+      await runBuild(['install', '--no-progress'], canonicalSourceRoot);
+      await runBuild(['run', 'build'], canonicalSourceRoot);
+      const outputRoot = realpathSync(resolve(canonicalSourceRoot, 'out'));
+      if (!inside(canonicalSourceRoot, outputRoot)) throw new Error('app build output escapes its root');
+      const indexPath = join(outputRoot, 'index.html');
+      const html = readFileSync(indexPath, 'utf8');
+      if (!/<body\b[^>]*>/i.test(html)) throw new Error('app build output has no document body');
+      const verifyText = `elanous-deploy-${randomUUID()}`;
+      writeFileSync(indexPath, html.replace(/<body\b[^>]*>/i, match => `${match}<span hidden data-elanous-deploy-verification="${verifyText}"></span>`));
+      return { appRoot: outputRoot, verifyText };
+    },
+    async publish({ appSlug, userSlug, publicUrl, build }) {
+      verifiedAppDeploymentUrl(appSlug, userSlug, publicUrl);
+      const root = canonicalAppsRoot();
+      const canonicalBuildRoot = realpathSync(resolve(build.appRoot));
+      if (!inside(root, canonicalBuildRoot)) throw new Error('app publish target is invalid');
+    },
+    async verify({ publicUrl, verifyText }) {
+      return verifyPublicSiteDocument(fetchPublic, publicUrl, verifyText);
+    },
+  };
+}
+
+/**
+ * UX SELF-PROOF simulation receipt verifier for general app deployment:
+ * confirms a fresh, passed, event-backed simulation receipt exists for the exact app (and fingerprint if supplied).
+ */
+export function createSimulationReceiptVerifier(deps: {
+  readonly simulations: Pick<AppSimulationStore, 'snapshot'>;
+  readonly currentFingerprint?: (appSlug: string) => string | null;
+  readonly ttlMs?: number;
+  readonly now?: () => Date;
+}): NonNullable<AppSiteDeploymentRuntime['verifySimulationReceipt']> {
+  const ttlMs = deps.ttlMs ?? DEFAULT_APP_PROMOTE_RECEIPT_TTL_MS;
+  return async ({ appSlug, receiptId }) => {
+    if (!APP_SLUG.test(appSlug) || !SIMULATION_RECEIPT_ID.test(receiptId)) return false;
+    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) return false;
+    const snapshot = deps.simulations.snapshot(appSlug);
+    const receipt = snapshot.receipts.find(row => row.id === receiptId && row.appId === appSlug);
+    if (!receipt || receipt.outcome !== 'passed') return false;
+    if (deps.currentFingerprint) {
+      const current = deps.currentFingerprint(appSlug);
+      if (!current || !receipt.appFingerprint || receipt.appFingerprint !== current) return false;
+    }
+    const createdAt = Date.parse(receipt.createdAt);
+    const now = (deps.now ?? (() => new Date()))().getTime();
+    if (!Number.isFinite(createdAt) || createdAt > now || now - createdAt >= ttlMs) return false;
+    return snapshot.events.some(
+      event => event.appId === appSlug && event.runId === receipt.runId && event.data.receiptId === receipt.id,
+    );
   };
 }
 
@@ -236,7 +394,15 @@ function jsonError(error: string, status: number): Response {
   return Response.json({ error }, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-async function readTemplateId(request: Request): Promise<string | undefined> {
+interface ParsedDeployRequest {
+  readonly templateId?: string;
+  readonly sourceMode?: 'template' | 'existing';
+  readonly simulationReceipt?: string;
+}
+
+const ALLOWED_DEPLOY_REQUEST_KEYS = new Set(['templateId', 'sourceMode', 'simulationReceipt']);
+
+async function readDeployRequest(request: Request): Promise<ParsedDeployRequest | undefined> {
   const declared = request.headers.get('content-length');
   if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) return undefined;
   if (!request.body) return undefined;
@@ -260,9 +426,20 @@ async function readTemplateId(request: Request): Promise<string | undefined> {
     const value: unknown = JSON.parse(Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
     const record = value as Record<string, unknown>;
-    if (Object.keys(record).some(key => key !== 'templateId')) return undefined;
-    if (typeof record.templateId !== 'string' || !TEMPLATE_ID.test(record.templateId)) return undefined;
-    return record.templateId;
+    if (Object.keys(record).some(key => !ALLOWED_DEPLOY_REQUEST_KEYS.has(key))) return undefined;
+    const templateId = record.templateId;
+    if (templateId !== undefined && (typeof templateId !== 'string' || !TEMPLATE_ID.test(templateId))) return undefined;
+    const sourceMode = record.sourceMode;
+    if (sourceMode !== undefined && sourceMode !== 'template' && sourceMode !== 'existing') return undefined;
+    const simulationReceipt = record.simulationReceipt;
+    if (simulationReceipt !== undefined && (typeof simulationReceipt !== 'string' || !SIMULATION_RECEIPT_ID.test(simulationReceipt))) return undefined;
+    if (sourceMode === 'existing' && templateId !== undefined) return undefined;
+    if (sourceMode === 'template' && templateId === undefined) return undefined;
+    return {
+      ...(templateId !== undefined ? { templateId } : {}),
+      ...(sourceMode !== undefined ? { sourceMode } : {}),
+      ...(simulationReceipt !== undefined ? { simulationReceipt } : {}),
+    };
   } catch { return undefined; }
 }
 
@@ -283,15 +460,30 @@ export function createAppSiteDeployRoute(runtime?: AppSiteDeploymentRuntime) {
     try { userSlug = resolveAppDeploymentOwner('member', runtime.configuredPublicUserId, owner); }
     catch { return jsonError('unauthorized', 401); }
     if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('content-type') ?? '')) return jsonError('json-required', 415);
-    const templateId = await readTemplateId(request);
-    if (!templateId) return jsonError('invalid-deploy-request', 400);
+    const parsedRequest = await readDeployRequest(request);
+    if (!parsedRequest) return jsonError('invalid-deploy-request', 400);
+    const useExistingSource = parsedRequest.sourceMode === 'existing'
+      || (parsedRequest.templateId === undefined && runtime.resolveExistingSource !== undefined);
+    if (useExistingSource && !runtime.resolveExistingSource) return jsonError('invalid-deploy-request', 400);
+    if (!useExistingSource && !parsedRequest.templateId) return jsonError('invalid-deploy-request', 400);
+    if (runtime.verifySimulationReceipt) {
+      if (!parsedRequest.simulationReceipt) return jsonError('simulation-receipt-required', 403);
+      let receiptOk = false;
+      try {
+        receiptOk = await runtime.verifySimulationReceipt({ appSlug, receiptId: parsedRequest.simulationReceipt, owner });
+      } catch { /* fail closed */ }
+      if (!receiptOk) return jsonError('simulation-receipt-invalid', 403);
+    }
     const runId = randomUUID();
     const deploy = async (assertLockHeld: () => void = () => undefined): Promise<Response> => {
       let publicUrl: string | undefined;
       let source: AppSiteDeploymentSource | undefined;
       try {
         publicUrl = publicAppAddress({ appSlug, userSlug });
-        source = await runtime.createFromTemplate({ appSlug, templateId, userSlug, owner });
+        verifiedAppDeploymentUrl(appSlug, userSlug, publicUrl);
+        source = useExistingSource
+          ? await runtime.resolveExistingSource!({ appSlug, userSlug, owner })
+          : await runtime.createFromTemplate({ appSlug, templateId: parsedRequest.templateId!, userSlug, owner });
         const build = await runtime.build({ appSlug, source });
         if (!build.verifyText.trim()) throw new Error('build verification text is required');
         // The source lock's live-holder policy keeps it owned across this awaited publish call.
@@ -319,15 +511,21 @@ export function createAppSiteDeployRoute(runtime?: AppSiteDeploymentRuntime) {
 /** The agent tool enters the same bounded build/publish/verify route with a server-verified owner receipt. */
 export function createVerifiedAppSiteDeployPublisher(runtime: AppSiteDeploymentRuntime): AppDeployPublishHook {
   return {
-    async publish({ appId, ownerUserId, owner }) {
-      if (appId !== LECTURE_APP_SLUG || owner.appSlug !== appId
+    async publish({ appId, ownerUserId, owner, simulationReceipt }) {
+      if (!APP_SLUG.test(appId) || appId.length > 24 || owner.appSlug !== appId
         || ownerUserId !== resolveAppDeploymentOwner('member', runtime.configuredPublicUserId, owner)) {
         throw new Error('app deployment owner mismatch');
       }
       const route = createAppSiteDeployRoute({ ...runtime, resolveOwner: async () => owner });
+      const payload: Record<string, string> = runtime.resolveExistingSource && !runtime.defaultTemplateId
+        ? { sourceMode: 'existing' }
+        : { templateId: runtime.defaultTemplateId ?? LECTURE_TEMPLATE_ID };
+      if (typeof simulationReceipt === 'string' && simulationReceipt.trim()) {
+        payload.simulationReceipt = simulationReceipt.trim();
+      }
       const response = await route(new Request(`http://localhost/v1/apps/${appId}/deploy`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ templateId: LECTURE_TEMPLATE_ID }),
+        body: JSON.stringify(payload),
       }));
       if (!response?.ok) throw new Error('app site deployment failed');
       const result: unknown = await response.json();

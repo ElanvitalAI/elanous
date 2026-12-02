@@ -93,7 +93,7 @@ export type L8ShadowQueueDeps = L8MergeQueueDeps & {
   observe?: (verdict: L8ShadowVerdict) => void | Promise<void>;
   observeEnqueue?: (entry: L8ShadowEnqueueObservation) => void | Promise<void>;
   resolveConflict?: (file: string, conflicted: string, target: string, worktree: string) => Promise<string>;
-  /** Shadow merge train gate seam (default: trainGateOnHost over the real gate-remote runner, host node-b). */
+  /** Shadow merge train gate seam (default: trainGateOnHost over the real gate-remote runner, host msb1). */
   trainGate?: (repo: string, baseSha: string) => TrainGate;
   /** Test seam for the external SSH/mirror boundary while retaining the production trainGateOnHost path. */
   trainGateRunner?: GateRemoteRunner;

@@ -1,7 +1,7 @@
 // 결함 주입 심 «Pod 자식 공급자 폴백» ── codex 503/401 이 현재 기본 체인에서 어떻게 끝나는지 프로세스 안(S1)에서 재현한다.
 //
 // 🚨 왜 이것이 있나 (POD-CHILD-PROVIDER-FALLBACK · 2026-10-21)
-// 폴백 코드 #29340(e9553897) 은 main 에 착지했지만 E4 증거(10-19 격리 node-b Pod · fake HTTP 503 → GLM)는
+// 폴백 코드 #29340(e9553897) 은 main 에 착지했지만 E4 증거(10-19 격리 msb1 Pod · fake HTTP 503 → GLM)는
 // scratch 장치라 새 초록 규칙의 장치 조건 ①(main 착지 · 자기 시험)을 못 채웠다. 이 심이 그 완료 경계를
 // 상주 시험으로 만든다 — GLM 금지 뒤 기본 체인(codex-rotate → grok)은 두 오류 모두 no-fallback 이다.
 //

@@ -55,7 +55,7 @@ export const GATE_NODE_SIM_SCENARIOS: readonly GateScenario[] = [
   { id: 'injected-hold', injectedInput: 'injected sweep HOLD', gateInjection: 'hold', expectedOutcome: 'error', expectedError: 'simulated HOLD: injected sweep HOLD', action: 'HOLD' },
   { id: 'retry-pass', injectedInput: 'first-attempt failure artifact plus a distinct clean retry artifact', gateInjection: 'pass', retryResult: 'pass', expectedOutcome: 'ok', action: 'reuse' },
   { id: 'retry-fail', injectedInput: 'first-attempt failure artifact plus a distinct failing retry artifact', gateInjection: 'pass', retryResult: 'fail', expectedOutcome: 'regression', action: 'HOLD' },
-  { id: 'host-down-reroute', injectedInput: 'host down; reroute only the affected shard', gateInjection: 'pass', expectedOutcome: 'ok', action: 'remeasure', planner: 'dispatch', dispatchInput: { receipts: 'complete', minihAvailable: false, receiptHosts: { 'pod-1': 'node-b' }, rerouteShard: 'pod-0' }, expectedDispatchKinds: ['run', 'reuse'] },
+  { id: 'host-down-reroute', injectedInput: 'host down; reroute only the affected shard', gateInjection: 'pass', expectedOutcome: 'ok', action: 'remeasure', planner: 'dispatch', dispatchInput: { receipts: 'complete', minihAvailable: false, receiptHosts: { 'pod-1': 'msb1' }, rerouteShard: 'pod-0' }, expectedDispatchKinds: ['run', 'reuse'] },
   { id: 'all-hosts-down', injectedInput: 'no eligible host; preserve an unmeasured HOLD', gateInjection: 'hold', expectedOutcome: 'error', expectedError: 'simulated HOLD: no eligible host; preserve an unmeasured HOLD', action: 'HOLD', planner: 'dispatch', dispatchInput: { receipts: 'absent', minihAvailable: false, msb1Available: false }, expectedDispatchKinds: ['unmeasured', 'unmeasured'] },
   { id: 'partial-resume', injectedInput: 'resume only the stopped shard', gateInjection: 'pass', expectedOutcome: 'ok', action: 'remeasure', planner: 'partial', partialInput: { kind: 'stalled', stalledFiles: ['src/stopped.test.ts'] }, expectedPartialFiles: ['src/stopped.test.ts'] },
   { id: 'same-head-receipt', injectedInput: 'complete receipt at the same head and base with matching shard inventory', gateInjection: 'pass', expectedOutcome: 'ok', action: 'reuse', planner: 'dispatch', dispatchInput: { receipts: 'complete', minihAvailable: true }, expectedDispatchKinds: ['reuse', 'reuse'] },
@@ -72,7 +72,7 @@ export const GATE_NODE_SIM_SCENARIOS: readonly GateScenario[] = [
   { id: 'receipt-absent', injectedInput: 'receipt absent', gateInjection: 'pass', expectedOutcome: 'ok', action: 'full sweep', planner: 'dispatch', dispatchInput: { receipts: 'absent', minihAvailable: true }, expectedDispatchKinds: ['run', 'run'] },
   { id: 'sweep-summary-malformed', injectedInput: 'sweep returns an unparseable summary', gateInjection: 'malformed', expectedOutcome: 'error', action: 'HOLD' },
   { id: 'reuse-planner-gate-error', injectedInput: 'same-head planner proposes receipt reuse while the gate summary is malformed', gateInjection: 'malformed', expectedOutcome: 'error', action: 'HOLD', planner: 'dispatch', dispatchInput: { receipts: 'complete', minihAvailable: true }, expectedDispatchKinds: ['reuse', 'reuse'] },
-  { id: 'reroute-planner-gate-regression', injectedInput: 'host reroute planner proposes a shard run while the gate reports a regression', gateInjection: 'regression', expectedOutcome: 'regression', action: 'HOLD', planner: 'dispatch', dispatchInput: { receipts: 'complete', minihAvailable: false, receiptHosts: { 'pod-1': 'node-b' }, rerouteShard: 'pod-0' }, expectedDispatchKinds: ['run', 'reuse'] },
+  { id: 'reroute-planner-gate-regression', injectedInput: 'host reroute planner proposes a shard run while the gate reports a regression', gateInjection: 'regression', expectedOutcome: 'regression', action: 'HOLD', planner: 'dispatch', dispatchInput: { receipts: 'complete', minihAvailable: false, receiptHosts: { 'pod-1': 'msb1' }, rerouteShard: 'pod-0' }, expectedDispatchKinds: ['run', 'reuse'] },
   { id: 'partial-planner-gate-error', injectedInput: 'partial planner proposes remeasurement while the gate summary is malformed', gateInjection: 'malformed', expectedOutcome: 'error', action: 'HOLD', planner: 'partial', partialInput: { kind: 'stalled', stalledFiles: ['src/stopped.test.ts'] }, expectedPartialFiles: ['src/stopped.test.ts'] },
   { id: 'partial-planner-gate-regression', injectedInput: 'partial planner proposes remeasurement while the gate reports a regression', gateInjection: 'regression', expectedOutcome: 'regression', action: 'HOLD', planner: 'partial', partialInput: { kind: 'stalled', stalledFiles: ['src/stopped.test.ts'] }, expectedPartialFiles: ['src/stopped.test.ts'] },
 ];
@@ -101,7 +101,7 @@ function plannerDecision(scenario: GateScenario, devices: { head40: string; mini
     const receiptCount = input.reusableShardCount ?? (input.receipts === 'absent' ? 0 : shards.length);
     const receipts = shards.slice(0, receiptCount).map((shard) => makeReceipt(shard.id,
       input.receipts === 'identity-mismatch' && shard.id === 'pod-0' ? ['src/other.test.ts'] : shard.files,
-      input.receiptHosts?.[shard.id] ?? 'node-c', {
+      input.receiptHosts?.[shard.id] ?? 'minih', {
         failed: input.failedShardIds?.includes(shard.id),
         testHashDrift: input.testHashDriftShardIds?.includes(shard.id),
         missingTestHashes: input.missingTestHashesShardIds?.includes(shard.id),
@@ -110,8 +110,8 @@ function plannerDecision(scenario: GateScenario, devices: { head40: string; mini
       Object.fromEntries(shard.files.map((file) => [file, createHash('sha256').update(file).digest('hex')]))]));
     const plan = planGateShardDispatch({ head40: devices.head40, base40: B,
       shards, receipts,
-      hosts: [{ id: 'node-c', platform: 'linux', available: devices.minihAvailable, reserved: false },
-        { id: 'node-b', platform: 'linux', available: devices.msb1Available, reserved: false }],
+      hosts: [{ id: 'minih', platform: 'linux', available: devices.minihAvailable, reserved: false },
+        { id: 'msb1', platform: 'linux', available: devices.msb1Available, reserved: false }],
       graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000,
       lockfileHash: 'f'.repeat(64), testedFileHashesByShard: currentTestHashes,
       sameHeadPreexistingFailureIds: input.sameHeadPreexistingFailureIds,
@@ -184,14 +184,14 @@ export async function judgeInjectedGateEvent(scenario: GateScenario, bisectSimul
   mkdirSync(join(instanceRoot, 'release/1.0.0'), { recursive: true });
   writeFileSync(join(instanceRoot, 'release/1.0.0/release.json'), JSON.stringify({ sourceCommit: B }));
   writeFileSync(join(instanceRoot, 'release/1.0.0/gate-failures.json'), JSON.stringify({ commit: B, failures: dispatchInput.baselineFailureIds ?? [] }));
-  const minihDevice = createFakeKubectl({ context: dispatchInput.minihAvailable ? 'node-c' : 'node-c-offline', node: 'worker-sim' });
-  const gateDevice = createFakeKubectl({ context: 'pool-node-c', node: 'worker-sim' });
-  const msb1Device = createFakeKubectl({ context: dispatchInput.msb1Available === false ? 'node-b-offline' : 'node-b', node: 'worker-sim' });
+  const minihDevice = createFakeKubectl({ context: dispatchInput.minihAvailable ? 'minih' : 'minih-offline', node: 'worker-sim' });
+  const gateDevice = createFakeKubectl({ context: 'pool-minih', node: 'worker-sim' });
+  const msb1Device = createFakeKubectl({ context: dispatchInput.msb1Available === false ? 'msb1-offline' : 'msb1', node: 'worker-sim' });
   const fakeGh = createFakeGh({ prs: [{ number: 1, title: 'simulated gate event', branch: 'sim', createdAt: '2026-10-29T00:00:00.000Z',
     updatedAt: '2026-10-29T00:00:00.000Z', head: dispatchInput.head40 ?? H }] });
-  const minihAvailable = minihDevice.kubectl(['config', 'get-contexts', 'node-c']).status === 0;
+  const minihAvailable = minihDevice.kubectl(['config', 'get-contexts', 'minih']).status === 0;
   const pr = JSON.parse(fakeGh.api(['api', 'repos/example/repo/pulls/1'])) as { head?: { sha?: string } };
-  const msb1Available = msb1Device.kubectl(['config', 'get-contexts', 'node-b']).status === 0;
+  const msb1Available = msb1Device.kubectl(['config', 'get-contexts', 'msb1']).status === 0;
   const planner = plannerDecision(scenario, { head40: pr.head?.sha ?? '', minihAvailable, msb1Available });
   let podCommandCalls = 0;
   const command: GateRunner['command'] = async (cmd, args, cwd) => {
@@ -220,7 +220,7 @@ export async function judgeInjectedGateEvent(scenario: GateScenario, bisectSimul
       const failing = commit === H && scenario.gateInjection === 'regression' && bisectSimulation.introducedFiles?.includes(file);
       return [file, { rc: failing ? 1 : 0, output: failing ? `${file}:\n(fail) simulated regression [1.00ms]\n1 fail\nRan 1 test across 1 files.\n` : '1 pass\n0 fail\nRan 1 test across 1 files.\n' }];
     }));
-    runner.recheckPod = async (file, commit) => (await runner.recheckPodBatch!([file], commit, { pool: 'pool-node-c@node-c:1' }, 30_000)).get(file)!;
+    runner.recheckPod = async (file, commit) => (await runner.recheckPodBatch!([file], commit, { pool: 'pool-minih@minih:1' }, 30_000)).get(file)!;
   }
   // Inject only the declared test outcome at the sweep boundary; this does not model Pod lifecycle.
   runner.sweep = async (tree) => {
@@ -257,7 +257,7 @@ export async function judgeInjectedGateEvent(scenario: GateScenario, bisectSimul
   };
   try {
     const result = await judgeGate({ commit: H, version: '0.2.42', baselineVersion: '1.0.0', instanceRoot, ledgerRoot, repo: root,
-      ...(bisectSimulation ? { pod: { pool: 'pool-node-c@node-c:1' } } : {}) }, runner);
+      ...(bisectSimulation ? { pod: { pool: 'pool-minih@minih:1' } } : {}) }, runner);
     return { outcome: result.outcome,
       action: result.outcome === 'ok' ? (scenario.planner ? planner.action : dispositionForOutcome(result.outcome)) : dispositionForOutcome(result.outcome),
       evidence: planner.evidence, ...(result.error ? { error: result.error } : {}), podCommandCalls };

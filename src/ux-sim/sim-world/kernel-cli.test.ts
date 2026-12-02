@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simCli } from '../in-process-cli.js';
+import { loadSimWorldPack, SIM_WORLD_PACK_ROOT } from './kernel.js';
 import { SIM_WORLD_IDS } from './types.js';
 import { sandboxedRunnerCommand } from '../world.js';
 
@@ -179,18 +180,31 @@ describe('sim world replay of a run recorded before a world was added', () => {
 });
 
 describe('sim world registration ↔ pack files', () => {
-  test('every registered world has a pack yaml on disk whose `world:` matches (literal list, not the product constant)', () => {
-    const worlds = ['memory', 'ta', 'graph', 'supervisors', 'seat-mail', 'capsule-events', 'seat-mail-roundtrip', 'worker', 'op-channel', 'router-cost', 'toolbatch', 'els', 'els-remote', 'member-journey', 'machine-infra', 'fed-org', 'llm-route', 'smart-merge', 'alloc-budget', 'guardian', 'judging'];
-    const registered: string[] = [...SIM_WORLD_IDS];
-    expect(registered).toEqual(worlds);
-    for (const world of worlds) {
-      const file = join(import.meta.dir, '..', 'worlds', `sim-world-${world}.yaml`);
-      expect([world, existsSync(file) && readFileSync(file, 'utf8').includes(`\nworld: ${world}\n`)]).toEqual([world, true]);
+  test('every discovered world has a matching pack yaml on disk (directory discovery, no hardcoded literal list)', () => {
+    const worldsDir = join(import.meta.dir, '..', 'worlds');
+    const discovered = new Set<string>();
+    for (const entry of readdirSync(worldsDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const match = /^sim-world-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\.yaml$/u.exec(entry.name);
+      if (match?.[1] && match[1] !== 'all') discovered.add(match[1]);
+    }
+    const packsDir = join(worldsDir, 'packs');
+    if (existsSync(packsDir)) {
+      for (const entry of readdirSync(packsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === 'all') continue;
+        if (readdirSync(join(packsDir, entry.name)).some((name) => name.endsWith('.yaml'))) discovered.add(entry.name);
+      }
+    }
+    const expectedWorlds = [...discovered].sort();
+    expect([...SIM_WORLD_IDS]).toEqual(expectedWorlds);
+    for (const world of expectedWorlds) {
+      const pack = loadSimWorldPack(world, worldsDir);
+      expect([world, pack.world]).toEqual([world, world]);
     }
   });
 });
 
-describe('sim world run all — full run (slow: capsule-events ~92s on node-b)', () => {
+describe('sim world run all — full run (slow: capsule-events ~92s on msb1)', () => {
   // The full `all` run cannot exit 0 on main today (capsule-events C1/C2/C5 wrong-reason-red + C6 regression → ok:false, rc 1).
   // Asserted instead: invariants true either way. TODO(MAIN-RED capsule-events): once those are green, tighten to rc 0 / ok true.
     test('`sim world run all --seed 1` (full) covers every registered world and exits 0 iff summary.ok, else 1', async () => {
@@ -198,13 +212,14 @@ describe('sim world run all — full run (slow: capsule-events ~92s on node-b)',
     const result = await simCli(['sim', 'world', 'run', 'all', '--seed', '1', '--run-id', 'full'], {
       mode: 'spawn', stateRoot: root, allowPaths: RUN, timeoutMs: 900_000 }); // 1124 main-red ENOENT: 280s에 스폰 래퍼가 CLI를 살해해 summary.json 기록 직전 사망 — all 런 지속 증가(#39881 ripen 포함) 대응
     const summary = JSON.parse(readFileSync(join(root, 'sim-world', 'full', 'summary.json'), 'utf8'));
-    expect(summary.worlds).toEqual(['memory', 'ta', 'graph', 'supervisors', 'seat-mail', 'capsule-events', 'seat-mail-roundtrip', 'worker', 'op-channel', 'router-cost', 'toolbatch', 'els', 'els-remote', 'member-journey', 'machine-infra', 'fed-org', 'llm-route', 'smart-merge', 'alloc-budget', 'guardian', 'judging']);
-    expect(Object.keys(summary.worldWallMs).sort()).toEqual(['alloc-budget', 'capsule-events', 'els', 'els-remote', 'fed-org', 'graph', 'guardian', 'judging', 'llm-route', 'machine-infra', 'member-journey', 'memory', 'op-channel', 'router-cost', 'seat-mail', 'seat-mail-roundtrip', 'smart-merge', 'supervisors', 'ta', 'toolbatch', 'worker']);
+    expect(summary.worlds).toEqual([...SIM_WORLD_IDS]);
+    expect(Object.keys(summary.worldWallMs).sort()).toEqual([...SIM_WORLD_IDS].sort());
+    const expectedEmpty = SIM_WORLD_IDS.filter((world) => loadSimWorldPack(world, SIM_WORLD_PACK_ROOT).scenarios.length === 0);
     expect(summary.events.filter((event: { kind: string }) => event.kind === 'pack-empty').map((event: { world: string }) => event.world))
-      .toEqual(['ta', 'supervisors', 'seat-mail']);
+      .toEqual(expectedEmpty);
     expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!).ok).toBe(summary.ok);
     expect(result.exitCode).toBe(summary.ok ? 0 : 1);
-  // Source: R-LIVE10 — capsule-events alone measured ~92s on node-b; allowance covers a loaded gate host.
+  // Source: R-LIVE10 — capsule-events alone measured ~92s on msb1; allowance covers a loaded gate host.
   // 1124 main-red ENOENT: bun 자체 시험 타임아웃 300s가 all 런(~324s+)을 살해 — 래퍼(900s)와 동일 상한으로.
   }, 900_000);
 });

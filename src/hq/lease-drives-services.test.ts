@@ -285,4 +285,36 @@ describe('HQ-LEASE-DRIVES-SERVICES', () => {
     expect(observed.some((c) => c.host === STANDBY_HOST && c.script.includes('launchctl bootstrap') && c.script.includes('com.elanous.telegram'))).toBe(true);
     expect(() => ctrl.bootout(STANDBY_HOST, 'bad; rm -rf /')).toThrow('invalid launchd label');
   });
+
+  test('sshServiceController branches on uname in one command: Linux -> systemd --user unit, Darwin -> launchctl unchanged', () => {
+    const observed: string[] = [];
+    const ctrl = sshServiceController((_host, script) => {
+      observed.push(script);
+      return { status: 0, stdout: '', stderr: '' };
+    });
+    ctrl.isLoaded('gcp1', 'com.elanous.nexus');
+    ctrl.plistExists!('gcp1', 'com.elanous.nexus');
+    ctrl.bootstrap('gcp1', 'com.elanous.nexus', '$HOME/Library/LaunchAgents/com.elanous.nexus.plist');
+    ctrl.bootout('gcp1', 'com.elanous.nexus');
+    expect(observed).toHaveLength(4); // one round trip per call — no separate OS probe
+    for (const script of observed) {
+      expect(script.startsWith('case "$(uname -s)" in Linux) ')).toBe(true);
+      expect(script).toContain(' ;; *) ');
+      expect(script.endsWith(' ;; esac')).toBe(true);
+    }
+    const [isLoaded, unitExists, bootstrap, bootout] = observed;
+    expect(isLoaded).toContain('systemctl --user is-active --quiet "com.elanous.nexus.service"');
+    expect(isLoaded).toContain('launchctl print "gui/$(id -u)/com.elanous.nexus" >/dev/null 2>&1');
+    expect(unitExists).toContain('test -f "$HOME/.config/systemd/user/com.elanous.nexus.service"');
+    expect(unitExists).toContain('test -f "$HOME/Library/LaunchAgents/com.elanous.nexus.plist"');
+    expect(bootstrap).toContain('echo "unit missing: com.elanous.nexus" >&2; exit 2;');
+    expect(bootstrap).toContain('systemctl --user start "com.elanous.nexus.service"');
+    expect(bootstrap).toContain('launchctl bootstrap "gui/$(id -u)" "$plist"');
+    expect(bootstrap).toContain('plist="$HOME/Library/LaunchAgents/com.elanous.nexus.plist"');
+    expect(bootout).toContain('systemctl --user stop "com.elanous.nexus.service"');
+    expect(bootout).not.toContain('systemctl --user disable');
+    expect(bootout).toContain('launchctl bootout "gui/$(id -u)/com.elanous.nexus"');
+    expect(bootout.match(/already-stopped/g)).toHaveLength(2);
+    expect(() => ctrl.isLoaded('gcp1', 'x$(reboot)')).toThrow('invalid launchd label');
+  });
 });

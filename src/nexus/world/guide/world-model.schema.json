@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elanous.dev/schemas/world-model/1",
+  "title": "Elanous world model (world-model/1)",
+  "description": "The environment-independent world an Elan reads at wake from the nexus world guide. Written only by the guardian (signed). Runtime check = validateWorldModel in model.ts.",
+  "type": "object",
+  "required": ["schema", "adapter", "sourceHash", "sources", "coordinator", "actors", "signals", "capsules", "secretScopes", "limits", "contracts"],
+  "properties": {
+    "schema": { "const": "world-model/1" },
+    "adapter": { "type": "string", "minLength": 1, "description": "The source adapter that built it (federation, single-pc, ...)." },
+    "sourceHash": { "type": "string", "minLength": 1, "description": "sha256 over every source; unchanged = same version." },
+    "sources": { "type": "array", "items": { "type": "object", "required": ["name", "hash"], "properties": { "name": { "type": "string" }, "hash": { "type": ["string", "null"] } } } },
+    "coordinator": { "type": "string", "minLength": 1, "description": "Receives the first-class comm-gap incident when a signal kind has no owner." },
+    "actors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "class", "area", "answers", "slaMin", "up"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z@][A-Za-z0-9._:@-]{0,63}$" },
+          "class": { "enum": ["person", "agent", "loop", "service", "elan"] },
+          "area": { "type": "string" },
+          "answers": { "enum": ["yes", "budget", "no"] },
+          "slaMin": { "type": "number", "minimum": 0 },
+          "up": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "signals": {
+      "type": "object",
+      "required": ["need.resource", "need.capacity", "health.stall", "pr.ready", "evidence.ready", "proposal.over-cap", "result.done"],
+      "additionalProperties": { "$ref": "#/$defs/route" }
+    },
+    "capsules": { "type": "array", "items": { "type": "object", "required": ["id", "host", "runtime", "costClass"], "properties": {
+      "id": { "type": "string" }, "host": { "type": "string" }, "runtime": { "type": "string" }, "costClass": { "enum": ["free", "low", "mid", "high", "unknown"] } } } },
+    "secretScopes": { "type": "array", "items": { "type": "object", "required": ["scope", "owner"], "properties": { "scope": { "type": "string" }, "owner": { "type": "string" } } } },
+    "limits": { "type": "object", "additionalProperties": { "type": "number" } },
+    "contracts": { "type": "array", "items": { "type": "object", "required": ["id", "stages"], "properties": {
+      "id": { "type": "string" },
+      "stages": { "type": "array", "items": { "type": "object", "required": ["id", "owner", "kpi"], "properties": { "id": { "type": "string" }, "owner": { "type": ["string", "null"] }, "kpi": { "type": ["string", "null"] } } } } } } }
+  },
+  "$defs": {
+    "route": {
+      "type": "object",
+      "required": ["owner", "subscribers", "basis"],
+      "properties": {
+        "owner": { "type": ["string", "null"], "description": "An actor id, '@parent' (the Elan's requester), or null (no owner = comm-gap)." },
+        "subscribers": { "type": "array", "items": { "type": "string" } },
+        "basis": { "type": "string" },
+        "fallback": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

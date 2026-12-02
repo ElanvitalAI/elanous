@@ -84,8 +84,8 @@ async function drive(turns: LLMStreamEvent[][], opts: DriveOpts = {}) {
 }
 
 
-// 출처(수치 그대로 · 변경 없음): JUD-B 독립 probe 원문 node-b:/tmp/judb-39562-independent-1122/head/src/core-turn/judb-39562-mixed-probe.test.ts (#128953/#128955 회귀 흡수)
-const cap = { maxTools: 60, maxWallMs: 2700000, idleEmptyMsgListLimit: 2 }; // 출처: #39562 — JUD-B 독립 probe 원문 수치 그대로(node-b:/tmp/judb-39562-independent-1122 · #128953/#128955 회귀 흡수)
+// 출처(수치 그대로 · 변경 없음): JUD-B 독립 probe 원문 msb1:/tmp/judb-39562-independent-1122/head/src/core-turn/judb-39562-mixed-probe.test.ts (#128953/#128955 회귀 흡수)
+const cap = { maxTools: 60, maxWallMs: 2700000, idleEmptyMsgListLimit: 2 }; // 출처: #39562 — JUD-B 독립 probe 원문 수치 그대로(msb1:/tmp/judb-39562-independent-1122 · #128953/#128955 회귀 흡수)
 const p = (id: string) => [{type:'tool_call', id, name:'AgentOutput', args:{taskId:'t1',block:false}}] as LLMStreamEvent[];
 const sleep = [{type:'tool_call',id:'s1',name:'RunShell',args:{command:'sleep 1'}}] as LLMStreamEvent[];
 const mail = [{type:'tool_call',id:'m1',name:'MsgList',args:{}}] as LLMStreamEvent[];

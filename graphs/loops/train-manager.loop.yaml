@@ -1,0 +1,42 @@
+apiVersion: elanous.dev/loop/v1
+id: 'loop:train-manager@1'
+card:
+  title: Train Manager Loop
+  supervises: [train-manager-agent, land-graph]
+  role: primary
+  extensions: [elanous.dev/arg]
+trigger:
+  cron: '*/5 * * * *'
+  events: [pr.pregate-green, pr.merge-conflict, train.batch-ready]
+authority: [enqueue-train, rebase-request, hold-batch, emergency-stop, hitl]
+policy:
+  scope: run
+  d1: [enqueue-train, rebase-request]
+  d2: [hold-batch]
+  d3: [emergency-stop, hitl]
+  proposal: validate-before-apply
+  verificationFailure: rollback
+  approval: { resultType: input_required, requestState: required }
+knowledgePacks:
+  - ../loop-agents/_shared/knowhow.md
+  - ../loop-agents/train-manager/knowhow.md
+  - ../release/release-edge-vocabulary.yaml
+supervisionGraph: ../triggers/train-manager-agent.yaml
+supervisor:
+  apiVersion: elanous.dev/supervisor/v1
+  kind: supervisor
+  ref: 'loop:train-manager@1'
+  role: primary
+  supervises: [train-manager-agent, land-graph]
+  signals:
+    - { signal: pr.pregate-green, actor: final }
+    - { signal: pr.merge-conflict, actor: final }
+    - { signal: train.batch-ready, actor: final }
+  authority: [enqueue-train, rebase-request, hold-batch, emergency-stop, hitl]
+  reportsTo: 'loop:coordinator@1'
+  escalation: { to: 'loop:coordinator@1', silenceAfter: PT10M }
+  memory:
+    instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+    template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+    global: { read: card-bound-only, write: none, promote: none }
+    provenance: required

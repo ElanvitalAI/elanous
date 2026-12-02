@@ -21,3 +21,9 @@ scenarios:
     module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts
   - id: R10-cause-boundaries
     module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts
+  - id: R-PULSE-KIND
+    module: src/ux-sim/sim-world/seat-mail-roundtrip/pulse-kind.ts
+  - id: R-PULSE-KIND-UNMARKED
+    module: src/ux-sim/sim-world/seat-mail-roundtrip/pulse-kind.ts
+  - id: R-WAKE-CHANNEL
+    module: src/ux-sim/sim-world/seat-mail-roundtrip/wake-channel.ts

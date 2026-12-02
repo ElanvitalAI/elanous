@@ -81,11 +81,22 @@ export {
   importSecretsFileRaw,
 } from './file-backend.js';
 
+export const MEMBER_VAULT_SECRET_PREFIX = 'member-vault/';
+
+export function isMemberVaultSecretId(id: string): boolean {
+  return id.startsWith(MEMBER_VAULT_SECRET_PREFIX);
+}
+
+export function assertNotMemberVaultSecretId(id: string): void {
+  if (isMemberVaultSecretId(id)) throw new Error('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+}
+
 // ---------------------------------------------------------------------------
 // Async API — the recommended path for new callers
 // ---------------------------------------------------------------------------
 
 export async function getSecretAsync(id: string): Promise<string | undefined> {
+  assertNotMemberVaultSecretId(id);
   // A confirmed absence in the selected store may be supplied by a host's
   // static vault lease. Store read errors still propagate; they are not absence.
   const stored = await currentBackend().get(id);
@@ -112,6 +123,7 @@ export async function getSecretAsync(id: string): Promise<string | undefined> {
 
 export async function setSecretAsync(id: string, value: string): Promise<void> {
   assertSharedSecretId(id);
+  assertNotMemberVaultSecretId(id);
   if (id.startsWith('cred:')) {
     assertCredentialSlotId(id);
     throw new Error('ELANOUS_CREDENTIAL_SLOT_WRITER_REQUIRED');
@@ -120,6 +132,7 @@ export async function setSecretAsync(id: string, value: string): Promise<void> {
 }
 
 export async function deleteSecretAsync(id: string): Promise<boolean> {
+  assertNotMemberVaultSecretId(id);
   if (id.startsWith('cred:')) {
     assertCredentialSlotId(id);
     throw new Error('ELANOUS_CREDENTIAL_SLOT_WRITER_REQUIRED');
@@ -129,7 +142,7 @@ export async function deleteSecretAsync(id: string): Promise<boolean> {
 }
 
 export async function listSecretIdsAsync(): Promise<string[]> {
-  return currentBackend().list();
+  return (await currentBackend().list()).filter((id) => !isMemberVaultSecretId(id));
 }
 
 /** Imports need a storage-level lock so confirmed name conflicts cannot race with another writer. */
@@ -142,6 +155,7 @@ export async function importSecretBatchAsync(
   // App-scoped credentials require their lifecycle ledger; bulk import must not
   // create or overwrite values outside that audited path.
   if (Object.keys(secrets).some((id) => id.startsWith('app/'))) throw new Error('ELANOUS_APP_SECRET_IMPORT_UNSUPPORTED');
+  if (Object.keys(secrets).some(isMemberVaultSecretId)) throw new Error('ELANOUS_MEMBER_VAULT_IMPORT_UNSUPPORTED');
   // Catalogued static API key slots (cred:firecrawl.api_key …) move host-to-host in the encrypted bundle.
   // Rotating login slots (OAuth/refresh — codex, Claude) stay owner-only and are refused with their own code;
   // unknown cred: IDs keep ELANOUS_CREDENTIAL_SLOT_IMPORT_UNSUPPORTED. Checked before any write.
@@ -164,17 +178,19 @@ function syncOrThrow() {
 }
 
 export function getSecret(id: string): string | undefined {
+  assertNotMemberVaultSecretId(id);
   return syncOrThrow().syncReadable!.getSync(id);
 }
 
 export function listSecretIds(): string[] {
-  return syncOrThrow().syncReadable!.listSync();
+  return syncOrThrow().syncReadable!.listSync().filter((id) => !isMemberVaultSecretId(id));
 }
 
 /** Sync set/delete — file backend only. Backed by the underlying file
  *  read/write so it stays compat with the pre-PR σ semantics. */
 export function setSecret(id: string, value: string): string {
   assertSharedSecretId(id);
+  assertNotMemberVaultSecretId(id);
   if (id.startsWith('cred:')) {
     assertCredentialSlotId(id);
     throw new Error('ELANOUS_CREDENTIAL_SLOT_WRITER_REQUIRED');
@@ -186,6 +202,7 @@ export function setSecret(id: string, value: string): string {
 }
 
 export function deleteSecret(id: string): boolean {
+  assertNotMemberVaultSecretId(id);
   // Probe sync first (file backend); if not supported, fail loud.
   const b = syncOrThrow();
   if (id.startsWith('cred:')) {

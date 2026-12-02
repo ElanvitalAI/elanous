@@ -11,8 +11,8 @@ type Member = { context: string; sshHost?: string; registry?: string };
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const TAG = '0123456789ab';
-const gateMember: Member = { context: 'pool-node-b', sshHost: 'node-b' };
-const minihHost: Member = { context: 'pool-node-c', sshHost: 'node-c' };
+const gateMember: Member = { context: 'pool-msb1', sshHost: 'msb1' };
+const minihHost: Member = { context: 'pool-minih', sshHost: 'minih' };
 
 /**
  * 가짜 원격 — 실제 조회 경로(pod-pool 의 `docker inspect <레지스트리>` · `curl localhost:<port>/v2/elanous-harness/tags/list`)를 그대로 받는다.
@@ -53,7 +53,7 @@ function rig(remote: ReturnType<typeof fakeRemote>) {
 }
 
 describe('shelf image source', () => {
-  const pool = 'pool-node-b@node-b:1#k3d-elanous-registry:5050';
+  const pool = 'pool-msb1@msb1:1#k3d-elanous-registry:5050';
   test('PR number uses headRefOid; SHA and branch use git commit resolution without touching imageCommit', () => {
     const calls: string[][] = [];
     const exec = ((_cmd: string, args: string[]) => { calls.push(args); return { status: 0, stdout: `${COMMIT}\n` }; }) as typeof import('node:child_process').spawnSync;
@@ -83,7 +83,7 @@ describe('shelf image source', () => {
         sync: async (_members: unknown, localImage: string, commit: string, options: { buildScript: string }) => {
           expect(localImage).toBe('elanous-harness:local'); expect(commit).toBe(COMMIT);
           expect(options.buildScript).toBe('/fake/shelf/docker/harness/build.sh');
-          return new Map([['pool-node-b', { ok: true, action: actions.length ? 'built' as const : 'fresh' as const, imageRef: image, detail: 'ready', ms: 1 }]]);
+          return new Map([['pool-msb1', { ok: true, action: actions.length ? 'built' as const : 'fresh' as const, imageRef: image, detail: 'ready', ms: 1 }]]);
         },
       };
       const first = await putPodShelfImage('123', pool, deps as Parameters<typeof putPodShelfImage>[2]); actions.push(first.action);
@@ -116,7 +116,7 @@ describe('resolvePodImageSource', () => {
 
 describe('preparePodImage — 실제 조회 경로(가짜 원격)', () => {
   test('신호 1: 기준값 ⊕ 레지스트리에 태그 있음 → 굽기 0번 · ref 가 <registry>/elanous-harness:<commit12>', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-elanous-registry': '5050' } }, () => ['latest', TAG]);
+    const remote = fakeRemote({ 'msb1': { 'k3d-elanous-registry': '5050' } }, () => ['latest', TAG]);
     const h = rig(remote);
     const r = await preparePodImage({ cfg: { harness: { imageCommit: COMMIT } }, members: [gateMember], ...h.deps });
     expect(h.builds.length).toBe(0);
@@ -127,7 +127,7 @@ describe('preparePodImage — 실제 조회 경로(가짜 원격)', () => {
   });
 
   test('ELANOUS_BUILD_REGISTRY 가 기본과 다르면 조회·Job ref 가 그 주소를 따른다', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-fleet-reg': '6000' } }, () => [TAG]);
+    const remote = fakeRemote({ 'msb1': { 'k3d-fleet-reg': '6000' } }, () => [TAG]);
     const h = rig(remote);
     const r = await preparePodImage({ cfg: { harness: { imageCommit: COMMIT } }, members: [gateMember], ...h.deps, env: { ELANOUS_BUILD_REGISTRY: 'k3d-fleet-reg:6000' } });
     expect(r.outcome).toBe('pinned-ready');
@@ -137,14 +137,14 @@ describe('preparePodImage — 실제 조회 경로(가짜 원격)', () => {
   });
 
   test('멤버가 레지스트리를 명시했으면 그 주소로 조회한다', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-elanous-registry': '5051' } }, () => [TAG]);
+    const remote = fakeRemote({ 'msb1': { 'k3d-elanous-registry': '5051' } }, () => [TAG]);
     const h = rig(remote);
     const r = await preparePodImage({ cfg: { harness: { imageCommit: COMMIT } }, members: [{ ...gateMember, registry: 'k3d-elanous-registry:5051' }], ...h.deps });
     expect(r.pinned[0]!.imageRef).toBe(`k3d-elanous-registry:5051/elanous-harness:${TAG}`);
   });
 
   test('신호 2: 기준값 ⊕ 태그 없음(대기 0초) → 굽기 0번 · outcome pinned-missing', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-elanous-registry': '5050' } }, () => ['latest']);
+    const remote = fakeRemote({ 'msb1': { 'k3d-elanous-registry': '5050' } }, () => ['latest']);
     const h = rig(remote);
     const r = await preparePodImage({ cfg: { harness: { imageCommit: COMMIT } }, members: [gateMember], maxWaitMs: 0, ...h.deps });
     expect(h.builds.length).toBe(0);
@@ -155,7 +155,7 @@ describe('preparePodImage — 실제 조회 경로(가짜 원격)', () => {
   });
 
   test('신호 3: 기준값이 없다 → kind head · 종전 경로를 전 멤버로 한 번 · 조회 0', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-elanous-registry': '5050' } }, () => [TAG]);
+    const remote = fakeRemote({ 'msb1': { 'k3d-elanous-registry': '5050' } }, () => [TAG]);
     const h = rig(remote);
     const r = await preparePodImage({ cfg: {}, members: [gateMember, minihHost], ...h.deps });
     expect(r.source.kind).toBe('head');
@@ -165,7 +165,7 @@ describe('preparePodImage — 실제 조회 경로(가짜 원격)', () => {
   });
 
   test('태그가 기다리는 중에 올라오면 pinned-waited · 굽지 않는다', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-elanous-registry': '5050' } }, (n) => (n >= 3 ? [TAG] : []));
+    const remote = fakeRemote({ 'msb1': { 'k3d-elanous-registry': '5050' } }, (n) => (n >= 3 ? [TAG] : []));
     const h = rig(remote);
     const r = await preparePodImage({ cfg: { harness: { imageCommit: COMMIT } }, members: [gateMember], pollMs: 1000, maxWaitMs: 60_000, ...h.deps });
     expect(r.outcome).toBe('pinned-waited');
@@ -173,12 +173,12 @@ describe('preparePodImage — 실제 조회 경로(가짜 원격)', () => {
     expect(h.builds.length).toBe(0);
   });
 
-  test('레지스트리 없는 멤버(node-c)만 종전 경로 — 풀 발사를 죽이지 않는다', async () => {
-    const remote = fakeRemote({ 'node-b': { 'k3d-elanous-registry': '5050' }, 'node-c': {} }, () => [TAG]);
+  test('레지스트리 없는 멤버(minih)만 종전 경로 — 풀 발사를 죽이지 않는다', async () => {
+    const remote = fakeRemote({ 'msb1': { 'k3d-elanous-registry': '5050' }, 'minih': {} }, () => [TAG]);
     const h = rig(remote);
     const r = await preparePodImage({ cfg: { harness: { imageCommit: COMMIT } }, members: [gateMember, minihHost], ...h.deps });
     expect(r.outcome).toBe('pinned-ready');
-    expect(r.pinned.map((m) => m.context)).toEqual(['pool-node-b']);
+    expect(r.pinned.map((m) => m.context)).toEqual(['pool-msb1']);
     expect(h.builds).toEqual([[minihHost]]);
   });
 

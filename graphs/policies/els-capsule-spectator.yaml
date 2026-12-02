@@ -1,0 +1,9 @@
+# CAPSULE-VISIBLE-IN-ELS-TAB (대표 12-02 «자식 하니스도 화면에 붙으면 보이지 않나요? els 탭으로 보이게끔 설계 필요»)
+# Spectator tab view bounds read by src/els/capsule-spectator.ts (loadCapsuleSpectatorPolicy).
+version: 1
+# Maximum number of structured stream entries (eln agent --json, tool calls, stage, steer, state) kept per capsule.
+max_stream_events: 120
+# Maximum number of trailing log lines kept per capsule.
+max_log_lines: 80
+# Maximum number of characters rendered for a worktree git diff preview.
+max_diff_chars: 4000

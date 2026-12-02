@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline/promises';
 import { hostname, networkInterfaces, userInfo } from 'node:os';
 import { findNexusLifecycleState } from '../nexus/supervisor/lock.js';
 import { isLanReachableBind, isPrivateIpv4, pickLanAddress } from './lan-address.js';
+import { buildRemoteTunnelPlan } from './remote-web-reach.js';
 import { isHeadlessEnv } from '../acp/codex-auth.js';
 import { runBgLaunch, type BgLaunchResult } from '../cli/bg-launch.js';
 import { joinRestHealthUrl, runNexusShow, type NexusShowResult } from '../cli/nexus-show.js';
@@ -330,7 +331,13 @@ export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-s
   }
   if (tunnelHint) {
     try {
-      print(`ssh -L ${port}:localhost:${port} ${(deps.username ?? (() => userInfo().username))()}@${(deps.hostname ?? hostname)()}`);
+      const plan = buildRemoteTunnelPlan({
+        localPort: Number(port),
+        username: (deps.username ?? (() => userInfo().username))(),
+        hostname: (deps.hostname ?? hostname)(),
+        env: deps.browserEnv ?? process.env,
+      });
+      print(plan.command);
     } catch { /* Optional SSH guidance must not block the setup link. */ }
   }
   observe('link-shown', undefined, qr, browserOpened, shown.urls.pwa.tailnet ? 'tailnet' : 'loopback', linkShownMs, lan, ssh);

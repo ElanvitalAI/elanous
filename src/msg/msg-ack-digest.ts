@@ -50,7 +50,7 @@ function requestClass(body: string): string {
 }
 
 /** References an info line must name to be kept: a PR/mail #number, a cell id, a host, an incident word. */
-const INFO_REF = /#\d{2,}|\b[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)+\b|\b(?:mshq|node-b|minim5|node-c|mbp|gcp\d|aws\d)\b|incident|사고|장애|🔴|🚨/gu;
+const INFO_REF = /#\d{2,}|\b[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)+\b|\b(?:mshq|msb1|minim5|minih|mbp|gcp\d|aws\d)\b|incident|사고|장애|🔴|🚨/gu;
 
 function infoRefs(body: string): string[] {
   return [...new Set(body.match(INFO_REF) ?? [])];

@@ -1,0 +1,15 @@
+schema: 1
+kind: inject
+name: slow-llm
+aliases: []
+category: llm-provider
+description: Injects severe response latency or mid-stream stall past the configured turn timeout.
+parameters:
+  provider: primary-llm
+  fallbackProvider: fast-backup-llm
+  latencyMs: 90000
+  turnTimeoutMs: 30000
+recoveryContract:
+  requireTimeoutGuard: true
+  requireBoundedRetryOrFallback: true
+  preservePartialState: true

@@ -1,0 +1,22 @@
+# SIGNAL-FAIL-OPEN-ROUTING declarative policy (0.4.12)
+# Never drop unknown sources, unknown agent statuses, or unknown wake outcomes — route to top-priority check / retry+alert.
+schema: 1
+knownSources:
+  - msg-bus
+  - nexus
+  - els
+  - telegram
+  - discord
+  - pwa
+  - cli
+  - loop
+knownAgentStatuses:
+  - idle
+  - working
+  - waiting
+  - stopped
+  - dead
+unknownRouteBucket: top_priority_check
+unknownWakeRetryCount: 2
+unknownWakeAlertEnabled: true
+allowSilentDropOnUnknown: false

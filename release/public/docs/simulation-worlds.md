@@ -45,5 +45,5 @@ Worlds also support **snapshot**, **restore**, and **fork** operations so you ca
 
 - [Simulation cookbook (10 recipes)](simulation-cookbook.md)
 - [Chaos and fault library](simulation-chaos-library.md)
-- [YAML definitions](yaml-definitions.md)
+- YAML definitions — inspect definitions with `elanous def schema|lint|show` (`elanous def --help`)
 - [Build a loop agent](build-a-loop-agent.md)

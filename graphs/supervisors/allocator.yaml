@@ -1,0 +1,46 @@
+graph_id: allocator-supervisor
+version: 1
+entry_node: allocate-brain
+terminal_nodes: [done, rework, needs-human, failed]
+nodes:
+  - node_id: allocate-brain
+    group: allocator
+    journey_stage: allocate
+    kind: gate
+    recipe: 'unit:allocate-brain'
+    max_visits: 2
+    terminal_stages: []
+    contract:
+      inputs: [ask, tier, context]
+      tools: read-only
+      outputs: [brain_lease, result, evidence]
+  - node_id: allocate-resource
+    group: allocator
+    journey_stage: allocate
+    kind: gate
+    recipe: 'unit:allocate-resource'
+    max_visits: 2
+    terminal_stages: []
+    contract:
+      inputs: [ask, brain_lease, context]
+      tools: read-only
+      outputs: [resource_lease, pool_member, result, evidence]
+  - node_id: emit-lease
+    group: allocator
+    journey_stage: allocate
+    kind: observe
+    recipe: 'cmd:allocator-emit-lease'
+    max_visits: 1
+    terminal_stages: []
+    contract:
+      inputs: [brain_lease, resource_lease]
+      tools: read-only
+      outputs: [result, evidence]
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - { from: allocate-brain, on: outcome, map: { done: allocate-resource, rework: rework, needs-human: needs-human, failed: failed } }
+  - { from: allocate-resource, on: outcome, map: { done: emit-lease, rework: rework, needs-human: needs-human, failed: failed } }
+  - { from: emit-lease, on: outcome, map: { done: done, rework: rework, needs-human: needs-human, failed: failed } }

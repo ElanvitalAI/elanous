@@ -34,6 +34,8 @@ import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } fro
 import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
 import { blockedHandsIncidents, type StuckHandsTally } from '../../kit/stuck-hands/index.js';
+import { recoveryCovers, type RecoveryHold } from '../../kit/op-phase/index.js';
+import { isSupplyReadyCell } from '../../kit/supply-ready/index.js';
 
 export const AGENT_ID = 'dsp';
 /** Same exclusion as op-next-action: umbrella/decision cells are never assigned. */
@@ -63,7 +65,9 @@ export interface Cell { readonly id: string; readonly title: string; readonly st
   readonly rank?: number;
   /** SEAT-AREA-GUARD-ALL-PATHS — every repo path the cell names (kit/seat-area cellAreaPaths over title ⊕ body ⊕ done-when),
    *  the same signal `eln seat assign` checks. Absent = only the labelled `paths`. */
-  readonly areaPaths?: readonly string[] }
+  readonly areaPaths?: readonly string[];
+  /** DUP-PR-SAME-CELL-SUPERSEDE — open PR numbers already implementing this cell (DSP never assigns a second hand). */
+  readonly openPrs?: readonly number[]; }
 export interface Hint { readonly seat: string; readonly until: string }
 
 export interface DspDeps {
@@ -106,13 +110,16 @@ export interface DspDeps {
   writeStuck?(row: { at: string; kpi: { blocked_hands: number; unobserved: number }; line: string }): void;
   /** HANDS-ACTIVE-POOL-WIRE: `hands.yaml active_pool` policy reader (absent = pre-policy, all hands eligible). */
   readActivePool?(): ActivePoolPolicy | null;
+  /** OP-PHASE RECOVERY (kit/op-phase liveRecoveryHold): the run doctor's cause in force — its cells (and cells whose open PR is the
+   *  cause's) are not assigned / claimed until the phase ends (the owner's fix first). Absent / null / throws = no hold. */
+  readRecovery?(now: Date): RecoveryHold | null;
 }
 
 /** What readStuck hands the body (kit/stuck-hands). */
 export interface StuckRead { readonly tally: StuckHandsTally; readonly line: string; readonly fuel: readonly { readonly host: string; readonly provider: string; readonly seat: string; readonly key: string }[] }
 
 export const isReady = (c: Cell, closed: ReadonlySet<string>): boolean =>
-  c.status === 'yellow' && (!c.owner || c.coordinatorHeld === true) && c.lane !== 'judge' && !NOT_ASSIGNABLE.has(c.dispatchKind ?? '') && (c.predecessors ?? []).every(p => closed.has(p));
+  !(c.openPrs && c.openPrs.length > 0) && isSupplyReadyCell(c, { closed, includeEvidenceLane: true });
 
 /** Pairs (pure): longest-idle unhinted hand ↔ highest-priority unhinted ready cell. */
 export function pairs(hands: readonly Hand[], cells: readonly Cell[], hints: Record<string, Hint>): Array<{ hand: Hand; cell: Cell }> {
@@ -171,6 +178,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   let lastExcluded = new Map<string, string>();
   let lastStale: Array<{ cell: Cell; hand: Hand; ageMin: number }> = [];
   let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
+  let lastHold: RecoveryHold | null = null;
+  const heldWhy = (c: Cell): string | null => recoveryCovers(lastHold, c.id, c.openPrs ?? []);
   const stuckOf = async (now: Date, afterMin: number | null, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
     if (!deps.readStuck) return [];
     let read: StuckRead | null = null;
@@ -192,6 +201,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const activePool = deps.readActivePool ? (() => { try { return deps.readActivePool!(); } catch { return null; } })() : null;
       lastHands = hands ?? []; lastCells = board?.cells ?? []; lastHints = hints; lastVersion = board?.version ?? '';
       lastPool = activePool;
+      lastHold = deps.readRecovery ? (() => { try { return deps.readRecovery!(ctx.now); } catch { return null; } })() : null;
       const facts: string[] = [];
       if (!hands) facts.push('손 풀(hand pool) 을 읽지 못함 — KPI 모름');
       if (!board) facts.push('체크리스트를 읽지 못함 — KPI 모름');
@@ -205,7 +215,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       if (poolFilter.excluded.length) {
         facts.push(`활성 풀 제외 ${poolFilter.excluded.length}(${poolFilter.excluded.slice(0, 6).map((e) => e.seat).join('·')})`);
       }
-      lastStale = !deps.claimFor ? [] : staleHints(hints, ctx.state.acted, hands, board.cells, nowMs, pn('claim_after_hint_min'));
+      lastStale = !deps.claimFor ? [] : staleHints(hints, ctx.state.acted, hands, board.cells, nowMs, pn('claim_after_hint_min')).filter(x => !heldWhy(x.cell));
+      if (lastHold) { const n = board.cells.filter(c => isReady(c, closed) && heldWhy(c)).length; facts.push(`수습 국면 — 원인 ${lastHold.cause}(주인 ${lastHold.owner}) 의 준비 칸 ${n} 배정 중지`); }
       lastNoStart = !deps.claimFor ? [] : claimedWithoutTurn(ctx.state.acted, hands, nowMs, pn('claim_start_min'), pn('claim_hold_min'));
       const idleFree = idle.filter(h => !hintedSeats.has(h.seat.toUpperCase()));
       const ready = board.cells.filter(c => isReady(c, closed));
@@ -252,7 +263,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const poolEligible = filterByActivePool(lastHands, lastHints, lastPool).eligible;
       const hands = poolEligible.filter(h => !claimed.has(h.seat.toUpperCase()));
       const fit = deps.seatFit ? (seat: string, cell: Cell) => deps.seatFit!(seat, cell) : undefined;
-      return [...release, ...claim, ...pairsFitting(hands, lastCells, lastHints, fit).map(({ hand, cell }) => {
+      const cells = lastHold ? lastCells.filter(c => !heldWhy(c)) : lastCells; // OP-PHASE RECOVERY: the cause's cells wait
+      return [...release, ...claim, ...pairsFitting(hands, cells, lastHints, fit).map(({ hand, cell }) => {
         const f = fit?.(hand.seat, cell);
         return { action: 'assign', target: target(cell.id, hand.seat),
           why: `${hand.seat} idle · ${cell.id} ${cell.priority ?? '-'} 준비(${cell.coordinatorHeld ? `조율자 ${cell.owner} 보유` : '주인 없음'} · 선행 닫힘)${f?.ok ? ` · area match: ${f.rule}` : ''}` };
@@ -277,6 +289,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (excludedWhy) return { ok: false, line: `${p.seat}: ${excludedWhy}` };
           if (!cell || !isReady(cell, closed)) return { ok: false, line: `${p.cell}: 준비 칸(주인 없음 · 조율자 보유)이 아니다` };
           if (lastHints[cell.id]) return { ok: false, line: `${p.cell}: 이미 ${lastHints[cell.id]!.seat} 에 힌트` };
+          const held = heldWhy(cell);
+          if (held) return { ok: false, line: `${p.cell}: ${held} — 배정 중지` };
           // SEAT-AREA-GUARD — a coordinator (MK · UX) only gets cells inside its areas; a non-pool seat none.
           let area = '';
           try { const f = deps.seatFit?.(p.seat, cell); if (f && !f.ok) return { ok: false, line: `${p.cell}: ${f.reason}` }; if (f?.ok) area = ` · area match: ${f.rule}`; } catch { /* guard unavailable — the pre-policy hint */ }
@@ -361,6 +375,9 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
    *  version once its cut is done) — readCells, claim-for (`eln work next`) and unclaim read the same one. */
   const boardVersion = (): string => (require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js')).workingBoardVersion();
   return {
+    readRecovery(now) {
+      return (require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js')).liveRecoveryHold(undefined, now.getTime());
+    },
     async readStuck(now) {
       try { return await (await import('../../kit/stuck-hands/live.js')).liveStuckHands({ now: now.getTime() }); } catch { return null; }
     },
@@ -442,10 +459,19 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
         const writing = (i: (typeof items)[number]): boolean => !live.error && !!i.writer && pp.claimUntilMs({ claim: Date.parse(i.writer.at), 'cell-change': Date.parse(i.updatedAt) }, live.policy) >= nowMs;
         const kept = items.filter(i => live.error || i.status !== 'yellow' || (pp.pullClass(i, live.policy) !== 'never' && !writing(i)));
         const order = live.error ? new Map<string, number>() : new Map([...kept].sort((a, b) => pp.comparePull(a, b, live.policy, rosterRank) || a.id.localeCompare(b.id)).map((i, n) => [i.id, n]));
+        // DUP-PR-SAME-CELL-SUPERSEDE — cells that already have an open PR are excluded from DSP assignment.
+        const openByCell = (() => {
+          try {
+            const ds = require('../../kit/pr-aging/dup-supersede.js') as typeof import('../../kit/pr-aging/dup-supersede.js');
+            const cached = ds.readCachedOpenPrs(instanceRoot()).map(p => ({ pr: p.number, title: p.title, body: p.body, headRef: p.headRefName }));
+            return ds.openPrsByCell(cached, new Set(items.map(i => i.id)));
+          } catch { return new Map<string, number[]>(); }
+        })();
         const cells = kept.filter(i => !requireDoneWhen || i.status !== 'yellow' || !needsSpec(i)).map(i => ({
           ...(order.has(i.id) ? { rank: order.get(i.id)! } : {}),
           id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), ...(i.priority ? { priority: i.priority } : {}),
           ...(i.owner && isCoordinator(i.owner) ? { coordinatorHeld: true } : {}), ...(lanes[i.id] ? { lane: lanes[i.id] } : {}),
+          ...(openByCell.get(i.id)?.length ? { openPrs: openByCell.get(i.id)! } : {}),
           ...(i.predecessors ? { predecessors: i.predecessors } : {}), ...(i.dispatchKind ? { dispatchKind: i.dispatchKind } : {}),
           paths: (() => { try { return cl.parseChecklistTargetPaths([i.body ?? '', i.doneCriterion ?? ''].join('\n')); } catch { return []; } })(),
           ...(() => { try { const sa = require('../../kit/seat-area/index.js') as typeof import('../../kit/seat-area/index.js'); const p = sa.cellAreaPaths({ id: i.id, title: i.title, body: i.body ?? '', doneCriterion: i.doneCriterion ?? '' }); return p.length ? { areaPaths: p } : {}; } catch { return {}; } })(),

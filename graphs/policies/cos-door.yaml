@@ -14,6 +14,12 @@ seat: OP
 steward: COS
 steward_agent: steward-mail
 stale_after_min: 15
+# COS-LOOP-V4 (0.4.4 P0 · DECISION-TIERS §11 «COS 틱이 N분 멈추면 일급(#42010)·대표 원문은 COS 없이 OP 직행(유실 0)»): while the steward
+# is stale only a first-class mail (graphs/policies/first-class-decision-lane.yaml — crown · P0/incident · decision card · deadline)
+# passes to OP; every other row waits in the steward's box (door-tier:held · it reads them when it ticks again) and the run doctor
+# opens `loop-stalled:steward-mail`. Stale past stale_open_after_min (or never ticked) → the old fail-open (every row to OP).
+stale_mode: first-class
+stale_open_after_min: 120
 urgent_reasons: [crown, p0]
 important_reasons: [hand, decision, hq-reason]
 # senders whose mail to OP always passes (OP itself · the steward and its old address · CLAUDE-OP = the CEO's proxy seat)

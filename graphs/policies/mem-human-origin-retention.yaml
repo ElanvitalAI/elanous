@@ -1,0 +1,12 @@
+# MEM-HUMAN-ORIGIN-RETENTION-POLICY (0.4.12 P2 · src/domains/surface-events.ts)
+# Long-term retention policy for human-origin utterances captured via low-signal routes:
+#   - Non-human raw signals expire from `signals` after `raw_signal_retention_days`.
+#   - Human-origin utterances are archived into a dedicated non-recallable table
+#     (`human_origin_archive`) before signal expiry and retained for `human_origin_retention_days`.
+#   - `recallable: false` enforces that archived utterances never enter `events` or `events_fts`.
+version: 1
+raw_signal_retention_days: 7
+human_origin_retention_days: 365
+archive_table: human_origin_archive
+recallable: false
+archive_before_signal_prune: true

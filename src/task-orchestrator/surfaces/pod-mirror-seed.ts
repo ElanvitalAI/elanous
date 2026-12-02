@@ -1,7 +1,7 @@
 // GATE-WARM-BOOT (10-15) — put the cut commit into each pool host's git mirror before the shard Pods start.
 //
 // S: 0.2.29 gate Pods spent 750–840 s before the shard shell; the tests took 0–69 s. Every Pod clones from the host
-//    mirror (`pod.hostMirror` → `/host-mirror`, podSourceScript), but the cut commit e1783835 was not in the node-b mirror
+//    mirror (`pod.hostMirror` → `/host-mirror`, podSourceScript), but the cut commit e1783835 was not in the msb1 mirror
 //    (the mirror's own fetch loop follows `main`; only the `--remote` host executor pushed `refs/elanous/gate/<sha>`).
 //    So all 68 Pods fell to `git fetch --depth 1 origin <sha>` from GitHub, under load, one by one.
 // A: push `<sha>:refs/elanous/gate/<sha>` to the placed pool member's mirror once per (host, commit) per process — podSourceScript's commit branch

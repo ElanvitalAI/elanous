@@ -7,6 +7,7 @@ import { parseHTML } from 'linkedom';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { computeStorageMeter, computeTrialBadge, formatBytes, type SpaceHomeSnapshot } from '@/lib/space-home';
+import { buildMemberGoalTabView, executeGoalTabRun, planGoalTabRun, resolveGoalApproval } from '../../../../../src/market/goal-tab';
 import SpaceHomePage from './page';
 
 // Source: deterministic test epoch for trial countdown assertions (avoids literal ISO expiry dates).
@@ -209,4 +210,131 @@ test('pure helpers compute byte labels, storage levels, and trial countdown dete
     label: 'Space Suspended',
     tone: 'danger',
   });
+});
+
+test('MARKET-CORE-GOAL-TAB: opens Goal tab, runs one-line goals through TA graph, renders evidence & approval cards, and enforces pilot in grace mode', async () => {
+  const runsBySpace: Record<string, ReturnType<typeof executeGoalTabRun>[]> = { personal: [], org_grace: [] };
+
+  const reactPropsOf = (el: Element) => {
+    const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'));
+    return key ? (el as unknown as Record<string, Record<string, unknown>>)[key] : undefined;
+  };
+  const setFieldValue = (el: HTMLInputElement | HTMLSelectElement, value: string) => {
+    const onChange = reactPropsOf(el)?.onChange as ((ev: { target: { value: string } }) => void) | undefined;
+    if (onChange) onChange({ target: { value } });
+    else el.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  const submitForm = (form: HTMLFormElement) => {
+    const onSubmit = reactPropsOf(form)?.onSubmit as ((ev: { preventDefault(): void }) => void) | undefined;
+    if (onSubmit) onSubmit({ preventDefault: () => {} });
+    else form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  };
+
+  const snapshot: SpaceHomeSnapshot = {
+    defaultSpaceId: 'personal',
+    spaces: [
+      {
+        id: 'personal',
+        kind: 'personal',
+        slug: 'personal',
+        displayName: 'Personal Space',
+        storage: { usedBytes: 1024, limitBytes: 1024 * 1024 },
+        apps: [],
+      },
+      {
+        id: 'org_grace',
+        kind: 'org',
+        slug: 'grace-co',
+        displayName: 'Grace Org',
+        role: 'member',
+        status: 'grace',
+        storage: { usedBytes: 1024, limitBytes: 1024 * 1024 },
+        apps: [],
+      },
+    ],
+  };
+
+  await mount(async (path, init) => {
+    if (path === '/v1/space/home') return snapshot;
+    if (path?.startsWith('/v1/space/goals')) {
+      const parsed = new URL(path, 'http://nexus.invalid');
+      if (parsed.pathname === '/v1/space/goals' && (!init?.method || init.method === 'GET')) {
+        const sid = parsed.searchParams.get('spaceId') ?? 'personal';
+        return { ok: true, spaceId: sid, view: buildMemberGoalTabView(runsBySpace[sid] ?? []) };
+      }
+      if (parsed.pathname === '/v1/space/goals' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          spaceId?: string; goalLine: string; deliverable?: 'pr' | 'doc' | 'research' | 'ops-action' | 'content'; pilot?: boolean;
+        };
+        const sid = body.spaceId ?? 'personal';
+        const list = (runsBySpace[sid] ??= []);
+        const run = executeGoalTabRun(planGoalTabRun({
+          goalLine: body.goalLine,
+          deliverable: body.deliverable,
+          pilot: body.pilot,
+          runSeq: list.length + 1,
+        }));
+        list.push(run);
+        return { ok: true, spaceId: sid, run, view: buildMemberGoalTabView(list) };
+      }
+      const m = /^\/v1\/space\/goals\/([^/]+)\/approval$/.exec(parsed.pathname);
+      if (m && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { spaceId?: string; decision: 'approved' | 'rejected' };
+        const sid = body.spaceId ?? 'personal';
+        const runId = decodeURIComponent(m[1]!);
+        const list = runsBySpace[sid] ?? [];
+        const idx = list.findIndex((r) => r.runId === runId);
+        list[idx] = resolveGoalApproval(list[idx]!, { decision: body.decision, by: 'member' });
+        return { ok: true, spaceId: sid, run: list[idx], view: buildMemberGoalTabView(list) };
+      }
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+
+  // Switch to Goal tab
+  const goalTab = host.querySelector('[data-testid="space-view-tab-goal"]')!;
+  expect(goalTab).not.toBeNull();
+  await act(async () => { goalTab.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  expect(host.querySelector('[data-testid="space-goal-tab"]')).not.toBeNull();
+
+  // Submit ops-action one-line goal -> emits TA graph + verified evidence card + pending approval card
+  const input = host.querySelector('[data-testid="goal-line-input"]') as HTMLInputElement;
+  const select = host.querySelector('[data-testid="goal-deliverable-select"]') as HTMLSelectElement;
+  const form = host.querySelector('[data-testid="goal-composer-form"]') as HTMLFormElement;
+  await act(async () => {
+    setFieldValue(input, 'Restart staging cache cluster');
+    setFieldValue(select, 'ops-action');
+  });
+  await act(async () => {
+    submitForm(form);
+  });
+
+  const runId = runsBySpace.personal![0]!.runId;
+  expect(host.querySelector(`[data-testid="goal-status-${runId}"]`)?.textContent).toBe('awaiting-approval');
+  expect(host.querySelector(`[data-testid="goal-evidence-card-${runId}"]`)?.textContent).toContain('Verified Evidence');
+  expect(host.querySelector(`[data-testid="goal-approval-card-${runId}"]`)?.textContent).toContain('pending');
+
+  // Approve -> completes with external effects: 1
+  const approveBtn = host.querySelector(`[data-testid="goal-approve-${runId}"]`)!;
+  await act(async () => { approveBtn.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  expect(host.querySelector(`[data-testid="goal-status-${runId}"]`)?.textContent).toBe('completed');
+  expect(host.querySelector(`[data-testid="goal-run-${runId}"]`)?.textContent).toContain('external effects: 1');
+
+  // Switch to read-only grace org -> pilot is locked on and enforces 0 external effects
+  const graceTab = host.querySelector('[data-testid="space-tab-org_grace"]')!;
+  await act(async () => { graceTab.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  const pilotCheckbox = host.querySelector('[data-testid="goal-pilot-checkbox"]') as HTMLInputElement;
+  expect(pilotCheckbox.checked).toBe(true);
+  expect(pilotCheckbox.disabled).toBe(true);
+
+  await act(async () => {
+    setFieldValue(host.querySelector('[data-testid="goal-line-input"]') as HTMLInputElement, 'Draft release blog post');
+    setFieldValue(host.querySelector('[data-testid="goal-deliverable-select"]') as HTMLSelectElement, 'content');
+  });
+  await act(async () => {
+    submitForm(host.querySelector('[data-testid="goal-composer-form"]') as HTMLFormElement);
+  });
+  const graceRunId = runsBySpace.org_grace![0]!.runId;
+  expect(host.querySelector(`[data-testid="goal-status-${graceRunId}"]`)?.textContent).toBe('completed');
+  expect(host.querySelector(`[data-testid="goal-run-${graceRunId}"]`)?.textContent).toContain('external effects: 0');
 });

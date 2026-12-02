@@ -47,7 +47,16 @@ export function getModelFamily(modelId: string | undefined): ModelFamily {
   if (m.includes('codex') || m.startsWith('gpt-5')) return 'codex';
   if (m.startsWith('gpt-') || m.startsWith('o1-') || m.startsWith('o3-') || m.startsWith('o4-')) return 'gpt';
   if (m.includes('grok')) return 'grok';
-  if (m.startsWith('gemini-')) return 'gemini';
+  // GEMINI-FAMILY-OR-ID: recognize bare (`gemini-*`), Google vendor (`google/gemini-*`),
+  // and OpenRouter gateway (`openrouter/google/gemini-*`) ids as the 'gemini' family.
+  // Non-Gemini Google models (e.g. `google/gemma-*`) and `local:` ids stay untouched.
+  if (
+    m.startsWith('gemini-')
+    || m.startsWith('google/gemini-')
+    || m.startsWith('openrouter/google/gemini-')
+  ) {
+    return 'gemini';
+  }
   if (m.startsWith('local:')) return 'local';
   // OR-FAMILY-GPT6 — `openrouter/openai/<gpt-* | o1-/o3-/o4-*>` is the same model the direct
   // path serves; when its bare id is 'gpt' there (gpt-6-*, gpt-4*, o-series) it gets 'gpt' here

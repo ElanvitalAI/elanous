@@ -1,0 +1,85 @@
+# WEBCHAT-MARKET-INDEX-SYMBOLS declarative policy (0.4.12)
+# Maps broad market / benchmark index queries to EODHD/market-data compatible proxy symbols when plan symbols are empty.
+schema: 1
+maxResolvedSymbols: 4
+entries:
+  - id: sp500
+    symbol: SPY
+    market: US
+    label: "S&P 500 (SPY)"
+    patterns:
+      - "s&p\\s*500"
+      - "s&p500"
+      - "sp500"
+      - "에스앤피"
+      - "\\bspy\\b"
+  - id: nasdaq
+    symbol: QQQ
+    market: US
+    label: "NASDAQ 100 (QQQ)"
+    patterns:
+      - "nasdaq"
+      - "나스닥"
+      - "\\bqqq\\b"
+  - id: dow
+    symbol: DIA
+    market: US
+    label: "Dow Jones (DIA)"
+    patterns:
+      - "dow\\s*jones"
+      - "다우존스"
+      - "다우지수"
+      - "\\bdia\\b"
+  - id: russell2000
+    symbol: IWM
+    market: US
+    label: "Russell 2000 (IWM)"
+    patterns:
+      - "russell\\s*2000"
+      - "러셀\\s*2000"
+      - "\\biwm\\b"
+  - id: kospi
+    symbol: "069500"
+    market: KR
+    label: "KOSPI 200 (069500)"
+    patterns:
+      - "kospi"
+      - "코스피"
+      - "한국\\s*증시"
+      - "국내\\s*증시"
+      - "국장"
+  - id: kosdaq
+    symbol: "229200"
+    market: KR
+    label: "KOSDAQ 150 (229200)"
+    patterns:
+      - "kosdaq"
+      - "코스닥"
+  - id: us_market_broad
+    symbols:
+      - SPY
+      - QQQ
+    market: US
+    label: "US Broad Equity Market (SPY, QQQ)"
+    patterns:
+      - "미국\\s*증시"
+      - "미\\s*증시"
+      - "미장"
+      - "us\\s+stock\\s+market"
+      - "us\\s+equities"
+      - "wall\\s+street"
+  - id: global_market_broad
+    symbols:
+      - SPY
+      - QQQ
+      - "069500"
+    market: GLOBAL
+    fallbackOnly: true
+    label: "Global Equity Benchmarks (SPY, QQQ, 069500)"
+    patterns:
+      - "글로벌\\s*증시"
+      - "세계\\s*증시"
+      - "증시\\s*전망"
+      - "증시\\s*시황"
+      - "주식\\s*시장\\s*전망"
+      - "stock\\s+market\\s+outlook"

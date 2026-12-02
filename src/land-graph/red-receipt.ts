@@ -18,6 +18,9 @@
  *                      KPI «refusals without a next action = 0».
  */
 import type { LedgerRow, PrInfo, Receipt, RefusalClass } from './land-graph.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { landPolicyPath } from './lane-order.js';
 import { filterRoutable, hostsFor, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 
 /** Steps of a focused failure and its own same-host baseline run. */
@@ -69,17 +72,125 @@ export function guardErrorClass(why: string): RefusalClass | null {
   return 'gh-error';
 }
 
+/** Strip sticky `gate refused this head:` prefix (and optional incremental `· event: ...` suffix) when inspecting underlying refusal causes. */
+function stripGateRefusalPrefix(why: string | undefined): string {
+  return (why ?? '')
+    .replace(/^gate refused this head:\s*/, '')
+    .replace(/\s*·\s*event:\s*.*$/u, '')
+    .trim();
+}
+
 /** Legacy ledger rows (before GUARD-ERROR / #41011) that stuck an unconfirmed guard error to a head as
  *  «stale-base-revert» or «merge-conflict» (no recorded `exit=1 signal=none`). */
 export const legacyGuardError = (cls: RefusalClass | undefined, why: string | undefined): boolean => {
-  const raw = (why ?? '').replace(/^gate refused this head:\s*/, '');
+  const raw = stripGateRefusalPrefix(why);
   if (cls === 'stale-base-revert') return /^(guard error|fetch failed)/.test(raw);
   if (cls === 'merge-conflict') return guardErrorClass(raw) === 'gh-error';
   return false;
 };
 
+/**
+ * AUTOPSY-LAND-REVIEW-DISPOSITION: op-direct-land-v2.sh wraps EVERY op-waiver.sh non-zero exit into exit 5
+ * (`STOP waiver rc=$rc`). Only rc=6 is a genuine Terra finding disposition failure; rc=3 is a head mismatch
+ * (`REFUSE 현재 PR head(<cur>) 와 다르다` — head moved mid-land or empty gh output) or non-main base
+ * (`REFUSE PR base=<base>`), and rc=2/5 are CLI/JSON argument errors.
+ */
+export function classifyWaiverExit(rawText: string): RefusalClass {
+  const lines = rawText.split('\n').filter(l => /^\s*(STOP|REFUSE)\b/.test(l)).join('\n');
+  if (/REFUSE\s+(?:PR\s+)?base=/i.test(lines)) return 'base-not-main';
+  if (/REFUSE\s+현재\s+PR\s+head\(\s*\)\s*와\s*다르다/.test(lines)) return 'gh-error';
+  if (/REFUSE\s+현재\s+PR\s+head\([^)]+\)\s*와\s*다르다/.test(lines)) return 'head-moved';
+  const rcMatch = /\bSTOP\s+waiver\s+rc=(\d+)\b/.exec(lines);
+  if (rcMatch) {
+    const subRc = Number(rcMatch[1]);
+    if (subRc === 3) return 'head-moved';
+    if (subRc === 2 || subRc === 5) return 'land-error';
+  }
+  return 'review-disposition';
+}
+
+/** Preserve the actionable `REFUSE …` line printed by op-waiver.sh before `STOP waiver rc=N`. */
+export function waiverCause(rawText: string): string {
+  const refuseLines = rawText
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l.startsWith('REFUSE '));
+  if (!refuseLines.length) return '';
+  return ` · ${refuseLines[refuseLines.length - 1]!.slice(0, 240)}`;
+}
+
+/** Legacy ledger rows (before AUTOPSY-LAND-REVIEW-DISPOSITION) that recorded op-waiver.sh rc=3 (head moved / empty gh / non-main base) as sticky `review-disposition`. */
+export const legacyWaiverMisclassification = (cls: RefusalClass | undefined, why: string | undefined): boolean => {
+  if (cls !== 'review-disposition') return false;
+  const raw = stripGateRefusalPrefix(why);
+  return /\bSTOP\s+waiver\s+rc=3\b/.test(raw)
+    || /REFUSE\s+현재\s+PR\s+head\(/i.test(raw)
+    || /REFUSE\s+(?:PR\s+)?base=/i.test(raw);
+};
+
+/** Legacy ledger rows (before AUTOPSY-LAND-MERGE-CONFLICT) that misclassified `op-direct-land-v2.sh` rc=3 (`git fetch origin main` failure) as `merge-conflict`. */
+export const legacyRc3Misclassification = (cls: RefusalClass | undefined, why: string | undefined): boolean =>
+  cls === 'merge-conflict' && stripGateRefusalPrefix(why) === 'rc=3';
+
+/**
+ * TA-LAND-LAND-ISOLATION-GATE: op-direct-land-v2.sh wraps every isolation-merge-check.sh failure into exit 9
+ * (`STOP isolation-gate rc=$rc`). Exit 1 is a real hardcoding violation; exit 2 means "측정 불가" (merge-tree /
+ * worktree setup failed before ci-isolation-hardcode-gate.ts could run) — transient/retryable, not an author hardcode.
+ */
+export function classifyIsolationExit(rawText: string): RefusalClass {
+  const stopLines = rawText.split('\n').filter(l => /^\s*(STOP|REFUSE)\b/.test(l)).join('\n');
+  if (/\bSTOP\s+isolation-gate\s+rc=2\b/.test(stopLines)) return 'gh-error';
+  return 'isolation-gate';
+}
+
+/** Preserve the first offending file/line reported by isolation-merge-check.sh on FAIL. */
+export function isolationCause(rawText: string): string {
+  const lines = rawText.split(/\r?\n/u).map(l => l.trim()).filter(Boolean);
+  const hit = lines.find(l => /^src\/.*:\s*\d+\s*→/.test(l) || /^-\s+line\s+\d+:/.test(l) || /^src\/.*→/.test(l));
+  if (!hit) return '';
+  return ` · ${hit.slice(0, 200)}`;
+}
+
+/** Legacy ledger rows (before TA-LAND-LAND-ISOLATION-GATE) that stuck unmeasured `STOP isolation-gate rc=2` as `isolation-gate`. */
+export const legacyIsolationUnmeasured = (cls: RefusalClass | undefined, why: string | undefined): boolean => {
+  if (cls !== 'isolation-gate') return false;
+  const raw = (why ?? '').replace(/^gate refused this head:\s*/, '');
+  return /\bSTOP\s+isolation-gate\s+rc=2\b/.test(raw);
+};
+
 /** Land command output → «tsc preflight unmeasured» (enqueue-tsc-preflight rc 2 = timeout / ssh / no result line). */
 export const tscUnmeasured = (text: string): boolean => /STOP tsc-preflight rc=2\b/.test(text);
+
+/** RATCHET-UNMEASURED: land command output → «ratchet preflight unmeasured» (enqueue-ratchet-preflight rc 2 = host not allowed ·
+ *  bundle copy · ssh · no result line → op-direct-land-v2 `STOP preflight rc=2`). Not a ratchet failure. */
+export const ratchetUnmeasured = (text: string): boolean => /STOP preflight rc=2\b/.test(text);
+/** The `RATCHET_PREFLIGHT result=unmeasured …` detail of a land output ('' = none) — the card names why it did not run. */
+export function ratchetUnmeasuredReason(text: string): string {
+  const line = text.split('\n').filter(l => /^RATCHET_PREFLIGHT result=unmeasured\b/.test(l.trim())).pop();
+  return line ? line.trim().replace(/^RATCHET_PREFLIGHT result=unmeasured\s*/, '').slice(0, 200) : '';
+}
+/** Legacy ledger rows (before RATCHET-UNMEASURED) that stuck an unmeasured ratchet preflight to a head as `ratchet-preflight`. */
+export const legacyRatchetUnmeasured = (cls: RefusalClass | undefined, why: string | undefined): boolean =>
+  cls === 'ratchet-preflight' && ratchetUnmeasured((why ?? '').replace(/^gate refused this head:\s*/, ''));
+/** RATCHET-UNMEASURED policy (graphs/loop-agents/land-steward/policies.yaml `ratchet_unmeasured:`): tries per head on the next
+ *  ticks, then minutes between tries. Unreadable / malformed → the tsc retry count and no backoff (retry every tick · never sticky). */
+export interface RatchetUnmeasuredPolicy { readonly retries: number; readonly backoffMin: number }
+let ratchetPolicyMemo: RatchetUnmeasuredPolicy | null = null;
+export function parseRatchetUnmeasuredPolicy(text: string): RatchetUnmeasuredPolicy {
+  type Raw = { ratchet_unmeasured?: { retries?: unknown; backoff_min?: unknown } } | null;
+  const raw = ((): Raw => { try { return parseYaml(text) as Raw; } catch { return null; } })(); // malformed → fallback
+  const r = raw?.ratchet_unmeasured;
+  const retries = Number.isInteger(r?.retries) && (r!.retries as number) > 0 ? r!.retries as number : TSC_LAND_RETRIES;
+  const backoffMin = typeof r?.backoff_min === 'number' && r.backoff_min >= 0 ? r.backoff_min : 0;
+  return { retries, backoffMin };
+}
+export function ratchetUnmeasuredPolicy(path = landPolicyPath()): RatchetUnmeasuredPolicy {
+  if (ratchetPolicyMemo) return ratchetPolicyMemo;
+  let text = '';
+  try { text = existsSync(path) ? readFileSync(path, 'utf8') : ''; } catch { /* unreadable → fallback */ }
+  ratchetPolicyMemo = parseRatchetUnmeasuredPolicy(text);
+  return ratchetPolicyMemo;
+}
 
 /** Default host rotation for re-runs — the registry's retryHosts (resource facts) minus any host it rules out for tsc;
  *  when every listed host is out, the registry's tsc hosts (RESOURCE-FACTS-FROM-LEDGER · no fixed list). */
@@ -111,7 +222,7 @@ export function nextAction(cls: RefusalClass | undefined, pr: Pick<PrInfo, 'auth
   if (!cls) return null;
   if (o.finisher) return { owner: 'land-graph', action: `finisher ${o.finisher}` };
   switch (cls) {
-    case 'main-moved-overlap': case 'gh-error': case 'head-moved': return { owner: 'land-graph', action: 'retry next tick' };
+    case 'main-moved-overlap': case 'gh-error': case 'head-moved': case 'ratchet-unmeasured': return { owner: 'land-graph', action: 'retry next tick' };
     case 'held': return { owner: 'JUD', action: 'lift or keep the veto' };
     case 'no-receipt': case 'stale-head': return { owner: 'land-graph', action: 'finisher pregate (needs the finisher dep)' };
     default: break;
@@ -131,21 +242,32 @@ export interface LandRefusalDeath {
 
 const HEALABLE_LAND_CONFLICTS = new Set<string>(['merge-conflict', 'stale-base-revert']);
 
-/**
- * Pure extraction of land-refusal deaths from land-graph ledger rows (TA-LAND-LAND-MERGE-CONFLICT):
- * - ignores legacy unconfirmed guard errors (`legacyGuardError`: pre-#41011 empty-stderr rows misclassified as merge-conflict/stale-base-revert);
- * - ignores transient merge-conflict / stale-base-revert refusals on PRs that subsequently landed via finisher refresh.
- */
-export function extractLandRefusalDeaths(
+const REPAIR_HEALED_RESULTS = new Set<string>(['repaired', 'up-to-date']);
+
+function extractLandRefusalDeathsCore(
   rows: readonly LedgerRow[],
   sinceMs: number,
   classifyFallback: (rc: number, why: string) => RefusalClass | null,
+  repairRows: readonly RepairOutcomeSummary[],
 ): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
   const landedAtByPr = new Map<number, number>();
+  const healedHeads = new Set<string>();
+  const autoMergedKeys = new Set<string>();
   for (const r of rows) {
-    if (r.event !== 'landed' || r.synthetic || r.mode !== 'live') continue;
-    const t = Date.parse(r.doneAt ?? r.at);
-    if (Number.isFinite(t) && t > (landedAtByPr.get(r.pr) ?? -Infinity)) landedAtByPr.set(r.pr, t);
+    if (r.synthetic || r.mode !== 'live') continue;
+    if (r.event === 'landed') {
+      const t = Date.parse(r.doneAt ?? r.at);
+      if (Number.isFinite(t) && t > (landedAtByPr.get(r.pr) ?? -Infinity)) landedAtByPr.set(r.pr, t);
+    } else if (r.event === 'smart-merge' && r.result === 'auto-merged') {
+      healedHeads.add(`${r.pr}:${r.head}`);
+    } else if (r.event === 'refused' && r.autoMerge && r.cls) {
+      autoMergedKeys.add(`${r.pr}:${r.head}:${r.cls}`);
+    }
+  }
+  for (const rr of repairRows) {
+    if (!rr.synthetic && REPAIR_HEALED_RESULTS.has(rr.result)) {
+      healedHeads.add(`${rr.pr}:${rr.head}`);
+    }
   }
   const deaths: LandRefusalDeath[] = [];
   const lastRefusal = new Map<number, string>();
@@ -154,17 +276,57 @@ export function extractLandRefusalDeaths(
     const isRefusal = r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse');
     if (!isRefusal || r.synthetic || r.mode !== 'live') continue;
     const cls = r.cls ?? classifyFallback(1, r.why ?? '') ?? null;
-    if (legacyGuardError(cls ?? undefined, r.why)) continue;
+    if (
+      legacyGuardError(cls ?? undefined, r.why)
+      || legacyWaiverMisclassification(cls ?? undefined, r.why)
+      || legacyRc3Misclassification(cls ?? undefined, r.why)
+      || legacyIsolationUnmeasured(cls ?? undefined, r.why)
+    ) continue;
     if (cls === 'pregate-red' && isLauncherInfraFailure(r.why)) continue;
+    if (r.autoMerge) continue;
+    if (r.event === 'decision' && cls && (r.why ?? '').startsWith('gate refused this head: ') && autoMergedKeys.has(`${r.pr}:${r.head}:${cls}`)) continue;
     if (cls) lastRefusal.set(r.pr, cls);
     const atMs = Date.parse(r.at);
     if (!Number.isFinite(atMs) || atMs < sinceMs) continue;
     const healableConflict = !!cls && (HEALABLE_LAND_CONFLICTS.has(cls) || (cls === 'pregate-red' && isHealablePregateMergeMain(r.why)));
-    if (healableConflict && (landedAtByPr.get(r.pr) ?? -Infinity) >= atMs) continue;
+    if (healableConflict && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || healedHeads.has(`${r.pr}:${r.head}`))) continue;
     const id = `land:${r.pr}:${String(r.head).slice(0, 12)}:${cls ?? '?'}`;
     if (seen.has(id)) continue;
     seen.add(id);
     deaths.push({ id, kind: 'land-refused', ref: `pr:${r.pr}`, at: r.at, cls, text: String(r.why ?? '').slice(0, 300) });
   }
   return { deaths, lastRefusal };
+}
+
+export interface RepairOutcomeSummary {
+  readonly pr: number;
+  readonly head: string;
+  readonly result: string;
+  readonly synthetic?: boolean;
+}
+
+/**
+ * Pure extraction of land-refusal deaths from land-graph ledger rows:
+ * - ignores legacy unconfirmed guard errors (`legacyGuardError`), waiver rc=3 rows (`legacyWaiverMisclassification`),
+ *   and legacy land rc=3 fetch errors (`legacyRc3Misclassification`);
+ * - ignores `autoMerge: true` handoffs (including `gate refused this head:` sticky re-broadcasts of them)
+ *   per LAND-SMART-MERGE-NOT-REFUSE ①;
+ * - ignores transient merge-conflict / stale-base-revert refusals healed by smart-merge or later land.
+ */
+export function extractLandRefusalDeaths(
+  rows: readonly LedgerRow[],
+  sinceMs: number,
+  classifyFallback: (rc: number, why: string) => RefusalClass | null,
+): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
+  return extractLandRefusalDeathsCore(rows, sinceMs, classifyFallback, []);
+}
+
+/** Variant of `extractLandRefusalDeaths` that also excludes heads healed by `repair-lane` (`repaired` / `up-to-date`). */
+export function extractLandRefusalDeathsWithRepairs(
+  rows: readonly LedgerRow[],
+  sinceMs: number,
+  classifyFallback: (rc: number, why: string) => RefusalClass | null,
+  repairRows: readonly RepairOutcomeSummary[],
+): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
+  return extractLandRefusalDeathsCore(rows, sinceMs, classifyFallback, repairRows);
 }

@@ -1,3 +1,5 @@
+import { findDeclaredCredentialSlot } from './cred-slot-registry.js';
+
 /** Canonical shared credential slots consumed by Nexus app actions. */
 export const CREDENTIAL_SLOT_DEFINITIONS = [
   { service: 'firecrawl', label: 'Firecrawl', fields: ['api_key'], setupUrl: 'https://www.firecrawl.dev/app/api-keys' },
@@ -23,8 +25,11 @@ const definitionFor = (service: string, field: string) => CREDENTIAL_SLOT_DEFINI
 );
 export function parseCredentialSlotId(id: string): { service: string; field: string } | undefined {
   const match = /^cred:([a-z0-9][a-z0-9-]*)\.([a-zA-Z][a-zA-Z0-9_-]*)$/.exec(id);
-  if (!match || !definitionFor(match[1]!, match[2]!)) return undefined;
-  return { service: match[1]!, field: match[2]! };
+  if (!match) return undefined;
+  if (definitionFor(match[1]!, match[2]!)) return { service: match[1]!, field: match[2]! };
+  const declared = findDeclaredCredentialSlot(id);
+  if (declared) return { service: declared.service, field: declared.field };
+  return undefined;
 }
 export function assertCredentialSlotId(id: string): asserts id is CredentialSlotId {
   if (!parseCredentialSlotId(id)) throw new Error('ELANOUS_CREDENTIAL_SLOT_UNSUPPORTED');
@@ -33,15 +38,20 @@ export function assertCredentialSlotId(id: string): asserts id is CredentialSlot
 /**
  * Rotating login material (OAuth access/refresh tokens, sessions) stays with its single owner host and is
  * never carried by an export/import bundle — 대표 11-16 cred-push decision. Every catalogued slot above is a
- * static API key, so the transferable allowlist is exactly the catalogued slots, and these patterns are an
- * explicit second fence in case a login slot is ever added to the schema by mistake.
+ * static API key, so the transferable allowlist is exactly the catalogued slots (plus user-declared slots
+ * whose transfer policy is `encrypted-bundle`), and these patterns are an explicit second fence in case a
+ * login slot is ever added by mistake.
  */
 const ROTATING_LOGIN_SLOT_PATTERN = /^cred:(?:codex|claude|anthropic|chatgpt|grok)(?:[-.]|$)|oauth|refresh|session|login/i;
 
 /** Classifies a `cred:` ID for encrypted bundle transfer without reading any value. */
 export function credentialSlotTransferClass(id: string): 'static' | 'rotating-login' | 'unsupported' {
   if (ROTATING_LOGIN_SLOT_PATTERN.test(id)) return 'rotating-login';
-  return parseCredentialSlotId(id) ? 'static' : 'unsupported';
+  const match = /^cred:([a-z0-9][a-z0-9-]*)\.([a-zA-Z][a-zA-Z0-9_-]*)$/.exec(id);
+  if (!match) return 'unsupported';
+  if (definitionFor(match[1]!, match[2]!)) return 'static';
+  const declared = findDeclaredCredentialSlot(id);
+  return declared && declared.transfer === 'encrypted-bundle' ? 'static' : 'unsupported';
 }
 
 export function assertTransferableStaticCredentialSlotId(id: string): asserts id is CredentialSlotId {

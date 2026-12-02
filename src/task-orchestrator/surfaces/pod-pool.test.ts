@@ -211,11 +211,11 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     }
   });
   test('parses context[@ssh][:capacity] in priority order', () => {
-    expect(parsePodPool('pool-node-b@node-b:12, k3d-elanous-h1, pool-node-c@node-c:3')).toEqual([
-      { context: 'pool-node-b', sshHost: 'node-b', capacity: 12, k3dCluster: 'elanous-pool' },
+    expect(parsePodPool('pool-msb1@msb1:12, k3d-elanous-h1, pool-minih@minih:3')).toEqual([
+      { context: 'pool-msb1', sshHost: 'msb1', capacity: 12, k3dCluster: 'elanous-pool' },
       // POD-POOL-UNCAPPED-SPEC — no `:N`: the default cap 2, marked as defaulted so admission can name it.
       { context: 'k3d-elanous-h1', capacity: 2, capacityDefaulted: true, k3dCluster: 'elanous-h1' },
-      { context: 'pool-node-c', sshHost: 'node-c', capacity: 3, k3dCluster: 'elanous-pool' },
+      { context: 'pool-minih', sshHost: 'minih', capacity: 3, k3dCluster: 'elanous-pool' },
     ]);
     expect(() => parsePodPool('a:0')).toThrow('상한은 1 이상');
     expect(() => parsePodPool('a,a')).toThrow('겹친다');
@@ -231,12 +231,12 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     expect(parsePodPool('k3d-elanous-pool:2')).toEqual([
       { context: 'k3d-elanous-pool', capacity: 2, k3dCluster: 'elanous-pool' },
     ]);
-    expect(parsePodPool('pool-node-b@node-b:8,k3d-elanous-h1,pool-node-c@node-c:0').map((m) => [m.context, m.capacity, m.capacityDefaulted ?? false]))
-      .toEqual([['pool-node-b', 8, false], ['k3d-elanous-h1', 2, true]]);
+    expect(parsePodPool('pool-msb1@msb1:8,k3d-elanous-h1,pool-minih@minih:0').map((m) => [m.context, m.capacity, m.capacityDefaulted ?? false]))
+      .toEqual([['pool-msb1', 8, false], ['k3d-elanous-h1', 2, true]]);
   });
 
   test('two registry addresses stay attached to their members through lookup and build', async () => {
-    const members = parsePodPool('pool-node-b@node-b:2#k3d-elanous-registry:5051,pool-node-c@node-c:2#k3d-elanous-registry:5052');
+    const members = parsePodPool('pool-msb1@msb1:2#k3d-elanous-registry:5051,pool-minih@minih:2#k3d-elanous-registry:5052');
     const lookups: string[] = [];
     const builds: string[] = [];
     const run: RemoteRun = (host, cmd) => {
@@ -245,20 +245,20 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       return { status: 0, stdout: 'abc123', stderr: '' };
     };
     const result = await syncPoolImages(members, 'img', 'abc123', { run, remoteBuild: async (host, _cluster, registry) => { builds.push(`${host} ${registry}`); return { ok: true, detail: 'built' }; }, localSkillsDigest: 'different' });
-    expect(lookups).toContain('node-b curl -fsS --max-time 5 http://localhost:5051/v2/elanous-harness/tags/list 2>/dev/null');
-    expect(lookups).toContain('node-c curl -fsS --max-time 5 http://localhost:5052/v2/elanous-harness/tags/list 2>/dev/null');
-    expect(builds.sort()).toEqual(['node-c k3d-elanous-registry:5052', 'node-b k3d-elanous-registry:5051']);
-    expect(result.get('pool-node-b')?.imageRef).toBe('k3d-elanous-registry:5051/elanous-harness:abc123');
-    expect(result.get('pool-node-c')?.imageRef).toBe('k3d-elanous-registry:5052/elanous-harness:abc123');
-    expect(parsePodPool('pool-node-b@node-b:2')[0]?.registry).toBeUndefined();
-    expect(() => parsePodPool('pool-node-b@node-b:2#k3d-elanous-registry:65536')).toThrow('65535');
+    expect(lookups).toContain('msb1 curl -fsS --max-time 5 http://localhost:5051/v2/elanous-harness/tags/list 2>/dev/null');
+    expect(lookups).toContain('minih curl -fsS --max-time 5 http://localhost:5052/v2/elanous-harness/tags/list 2>/dev/null');
+    expect(builds.sort()).toEqual(['minih k3d-elanous-registry:5052', 'msb1 k3d-elanous-registry:5051']);
+    expect(result.get('pool-msb1')?.imageRef).toBe('k3d-elanous-registry:5051/elanous-harness:abc123');
+    expect(result.get('pool-minih')?.imageRef).toBe('k3d-elanous-registry:5052/elanous-harness:abc123');
+    expect(parsePodPool('pool-msb1@msb1:2')[0]?.registry).toBeUndefined();
+    expect(() => parsePodPool('pool-msb1@msb1:2#k3d-elanous-registry:65536')).toThrow('65535');
   });
 
   test('explicit spec wins over env; neither → null (single current context)', () => {
     expect(resolvePodPoolSpec('a:1', { ELANOUS_POD_POOL: 'b:1' }, () => 'c:1')).toBe('a:1');
     expect(resolvePodPoolSpec(undefined, { ELANOUS_POD_POOL: 'b:1' }, () => undefined)).toBe('b:1');
     expect(resolvePodPoolSpec(undefined, {}, () => undefined)).toBeNull();
-    expect(resolvePodPoolSpec(undefined, {}, () => 'pool-node-b@node-b:4')).toBe('pool-node-b@node-b:4');   // configured harness pool — «--substrate pod 만» 으로 분배
+    expect(resolvePodPoolSpec(undefined, {}, () => 'pool-msb1@msb1:4')).toBe('pool-msb1@msb1:4');   // configured harness pool — «--substrate pod 만» 으로 분배
     expect(resolvePodPoolSpec(undefined, { ELANOUS_POD_POOL: 'b:1' }, () => 'c:1')).toBe('b:1');
   });
 
@@ -274,13 +274,13 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
   test('PRLAND-SHADOW-HOST-TIMEOUT: canceled occupancy cannot acquire a late pool lease', async () => {
     let finish!: (value: Record<string, MemberOccupancy>) => void;
     const occupancy = new Promise<Record<string, MemberOccupancy>>((resolve) => { finish = resolve; });
-    const pool = new PodPoolScheduler(parsePodPool('pool-node-b@node-b:1'), { occupancy: () => occupancy });
+    const pool = new PodPoolScheduler(parsePodPool('pool-msb1@msb1:1'), { occupancy: () => occupancy });
     const controller = new AbortController();
     const acquiring = pool.tryAcquire(undefined, undefined, { signal: controller.signal });
     controller.abort(new Error('shadow deadline'));
-    finish({ 'pool-node-b': { occupied: 0 } });
+    finish({ 'pool-msb1': { occupied: 0 } });
     await expect(acquiring).rejects.toThrow('shadow deadline');
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
   });
 
   test('picks the member with the largest real free share, not the biggest or the first one', async () => {
@@ -291,44 +291,44 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       return original(category, event, data);
     }) as typeof debug.log;
     try {
-      const full: Record<string, MemberOccupancy> = { 'node-b': { occupied: 20 }, 'node-c': { occupied: 0 } };
-      const fullPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => full });
-      expect((await fullPool.tryAcquire())?.context).toBe('node-c');
-      expect(events.at(-1)).toEqual({ member: 'node-c', free: { 'node-b': 0, 'node-c': 4 }, measured: { 'node-b': true, 'node-c': true }, share: { 'node-b': 0, 'node-c': 1 } });
+      const full: Record<string, MemberOccupancy> = { 'msb1': { occupied: 20 }, 'minih': { occupied: 0 } };
+      const fullPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => full });
+      expect((await fullPool.tryAcquire())?.context).toBe('minih');
+      expect(events.at(-1)).toEqual({ member: 'minih', free: { 'msb1': 0, 'minih': 4 }, measured: { 'msb1': true, 'minih': true }, share: { 'msb1': 0, 'minih': 1 } });
 
-      const both: Record<string, MemberOccupancy> = { 'node-b': { occupied: 10 }, 'node-c': { occupied: 1 } };
-      const bothPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => both });
-      // POOL-SPREAD: node-b 10/20 free (50%) vs node-c 3/4 free (75%) — the small member is no longer left idle.
-      expect((await bothPool.tryAcquire())?.context).toBe('node-c');
+      const both: Record<string, MemberOccupancy> = { 'msb1': { occupied: 10 }, 'minih': { occupied: 1 } };
+      const bothPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => both });
+      // POOL-SPREAD: msb1 10/20 free (50%) vs minih 3/4 free (75%) — the small member is no longer left idle.
+      expect((await bothPool.tryAcquire())?.context).toBe('minih');
 
-      const mostlyFull: Record<string, MemberOccupancy> = { 'node-b': { occupied: 16 }, 'node-c': { occupied: 0 } };
-      const mostlyFullPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => mostlyFull });
-      expect((await mostlyFullPool.tryAcquire())?.context).toBe('node-c');
-      const evenPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => ({ 'node-b': { occupied: 10 }, 'node-c': { occupied: 2 } }) });
-      expect((await evenPool.tryAcquire())?.context).toBe('node-b');
+      const mostlyFull: Record<string, MemberOccupancy> = { 'msb1': { occupied: 16 }, 'minih': { occupied: 0 } };
+      const mostlyFullPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => mostlyFull });
+      expect((await mostlyFullPool.tryAcquire())?.context).toBe('minih');
+      const evenPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => ({ 'msb1': { occupied: 10 }, 'minih': { occupied: 2 } }) });
+      expect((await evenPool.tryAcquire())?.context).toBe('msb1');
 
-      const failed: Record<string, MemberOccupancy> = { 'node-b': { occupied: 0 }, 'node-c': { occupied: null, reason: 'timeout' } };
-      const failedPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => failed });
-      expect((await failedPool.tryAcquire())?.context).toBe('node-b');
-      expect(events.at(-1)?.measured).toEqual({ 'node-b': true, 'node-c': false });
+      const failed: Record<string, MemberOccupancy> = { 'msb1': { occupied: 0 }, 'minih': { occupied: null, reason: 'timeout' } };
+      const failedPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => failed });
+      expect((await failedPool.tryAcquire())?.context).toBe('msb1');
+      expect(events.at(-1)?.measured).toEqual({ 'msb1': true, 'minih': false });
       // An unanswered node must not win on a 100% share while a measured node still has room.
-      const busyFailed: Record<string, MemberOccupancy> = { 'node-b': { occupied: 15 }, 'node-c': { occupied: null, reason: 'timeout' } };
-      const busyFailedPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => busyFailed });
-      expect((await busyFailedPool.tryAcquire())?.context).toBe('node-b');
-      const fullFailed: Record<string, MemberOccupancy> = { 'node-b': { occupied: 20 }, 'node-c': { occupied: null, reason: 'timeout' } };
-      const fullFailedPool = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => fullFailed });
-      expect((await fullFailedPool.tryAcquire())?.context).toBe('node-c');
+      const busyFailed: Record<string, MemberOccupancy> = { 'msb1': { occupied: 15 }, 'minih': { occupied: null, reason: 'timeout' } };
+      const busyFailedPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => busyFailed });
+      expect((await busyFailedPool.tryAcquire())?.context).toBe('msb1');
+      const fullFailed: Record<string, MemberOccupancy> = { 'msb1': { occupied: 20 }, 'minih': { occupied: null, reason: 'timeout' } };
+      const fullFailedPool = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => fullFailed });
+      expect((await fullFailedPool.tryAcquire())?.context).toBe('minih');
 
       const picked: string[] = [];
       for (let n = 0; n < 10; n++) {
         const occupancy: Record<string, MemberOccupancy> = n % 2 === 0
-          ? { 'node-b': { occupied: 20 }, 'node-c': { occupied: 0 } }
-          : { 'node-b': { occupied: 10 }, 'node-c': { occupied: 3 } };
-        const launch = new PodPoolScheduler(parsePodPool('node-b:20,node-c:4'), { occupancy: () => occupancy });
+          ? { 'msb1': { occupied: 20 }, 'minih': { occupied: 0 } }
+          : { 'msb1': { occupied: 10 }, 'minih': { occupied: 3 } };
+        const launch = new PodPoolScheduler(parsePodPool('msb1:20,minih:4'), { occupancy: () => occupancy });
         const member = await launch.tryAcquire();
         if (member) picked.push(member.context);
       }
-      const minihPicks = picked.filter((context) => context === 'node-c').length;
+      const minihPicks = picked.filter((context) => context === 'minih').length;
       expect(picked).toHaveLength(10);
       expect(minihPicks).toBeGreaterThanOrEqual(Math.ceil(10 * 4 / 24));
     } finally { debug.log = original; }
@@ -336,24 +336,24 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
 
   test('POOLGLOBAL-REG: a self-capped (gate) pool counts its own Jobs, not cluster occupancy — 17 occupied · own 1 · cap 8 → 7 free', async () => {
     let reads = 0;
-    const occupancy = () => { reads++; return { 'node-b': { occupied: 17 } } as Record<string, MemberOccupancy>; };
-    const gate = new PodPoolScheduler(parsePodPool('node-b:8'), { occupancy });
+    const occupancy = () => { reads++; return { 'msb1': { occupied: 17 } } as Record<string, MemberOccupancy>; };
+    const gate = new PodPoolScheduler(parsePodPool('msb1:8'), { occupancy });
     const self = { selfCapped: true };
-    expect((await gate.tryAcquire(undefined, undefined, self))?.context).toBe('node-b');   // the gate's own Job 1
+    expect((await gate.tryAcquire(undefined, undefined, self))?.context).toBe('msb1');   // the gate's own Job 1
     const more: Array<string | null> = [];
     for (let i = 0; i < 8; i++) more.push((await gate.tryAcquire(undefined, undefined, self))?.context ?? null);
     expect(more.filter(Boolean)).toHaveLength(7);   // 8 − 1 = 7 free, the cluster's 17 goal Pods do not count
     expect(more.at(-1)).toBeNull();                 // ⊕ the cap still holds
     expect(reads).toBe(0);
     gate.release(gate.members[0]!);
-    expect((await gate.tryAcquire(undefined, undefined, self))?.context).toBe('node-b');
+    expect((await gate.tryAcquire(undefined, undefined, self))?.context).toBe('msb1');
     // The ordinary (harness) pool keeps counting cluster occupancy (#24253): the same reading leaves it no slot.
-    expect(await new PodPoolScheduler(parsePodPool('node-b:8'), { occupancy }).tryAcquire()).toBeNull();
+    expect(await new PodPoolScheduler(parsePodPool('msb1:8'), { occupancy }).tryAcquire()).toBeNull();
     expect(reads).toBe(1);
   });
 
   describe('POOL-LITE — placement by goal kind', () => {
-    const SPEC = 'pool-node-b@node-b:40,pool-node-c@node-c:6';
+    const SPEC = 'pool-msb1@msb1:40,pool-minih@minih:6';
     const place = async (occ: Record<string, MemberOccupancy>, kind: 'lite' | 'standard' | undefined, spec = SPEC, skip?: Set<string>) => {
       const pool = new PodPoolScheduler(parsePodPool(spec), { occupancy: () => occ });
       let placement: PodPlacement | null = null;
@@ -361,31 +361,31 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       return { member: member?.context ?? null, placement: placement as PodPlacement | null };
     };
 
-    test('a lite goal goes to node-c when it has room — even though node-b has the larger free share', async () => {
-      const r = await place({ 'pool-node-b': { occupied: 10 }, 'pool-node-c': { occupied: 3 } }, 'lite');
-      expect(r.member).toBe('pool-node-c');
-      expect(r.placement).toMatchObject({ member: 'pool-node-c', kind: 'lite', outcome: 'preferred', preferred: ['pool-node-c'] });
+    test('a lite goal goes to minih when it has room — even though msb1 has the larger free share', async () => {
+      const r = await place({ 'pool-msb1': { occupied: 10 }, 'pool-minih': { occupied: 3 } }, 'lite');
+      expect(r.member).toBe('pool-minih');
+      expect(r.placement).toMatchObject({ member: 'pool-minih', kind: 'lite', outcome: 'preferred', preferred: ['pool-minih'] });
       expect(r.placement!.reason).toContain('lite 골 선호 멤버');
     });
 
-    test('an implementation goal goes to node-b even when node-c has the larger free share', async () => {
-      const r = await place({ 'pool-node-b': { occupied: 30 }, 'pool-node-c': { occupied: 0 } }, 'standard');
-      expect(r.member).toBe('pool-node-b');
-      expect(r.placement).toMatchObject({ outcome: 'preferred', preferred: ['pool-node-b'] });
+    test('an implementation goal goes to msb1 even when minih has the larger free share', async () => {
+      const r = await place({ 'pool-msb1': { occupied: 30 }, 'pool-minih': { occupied: 0 } }, 'standard');
+      expect(r.member).toBe('pool-msb1');
+      expect(r.placement).toMatchObject({ outcome: 'preferred', preferred: ['pool-msb1'] });
     });
 
     test('preferred member full → overflow to the other, with the reason', async () => {
-      const lite = await place({ 'pool-node-b': { occupied: 10 }, 'pool-node-c': { occupied: 6 } }, 'lite');
-      expect(lite.member).toBe('pool-node-b');
+      const lite = await place({ 'pool-msb1': { occupied: 10 }, 'pool-minih': { occupied: 6 } }, 'lite');
+      expect(lite.member).toBe('pool-msb1');
       expect(lite.placement).toMatchObject({ outcome: 'overflow' });
-      expect(lite.placement!.reason).toContain('pool-node-c(full)');
-      const impl = await place({ 'pool-node-b': { occupied: 40 }, 'pool-node-c': { occupied: 1 } }, 'standard');
-      expect(impl.member).toBe('pool-node-c');
-      expect(impl.placement!.reason).toContain('pool-node-b(full)');
+      expect(lite.placement!.reason).toContain('pool-minih(full)');
+      const impl = await place({ 'pool-msb1': { occupied: 40 }, 'pool-minih': { occupied: 1 } }, 'standard');
+      expect(impl.member).toBe('pool-minih');
+      expect(impl.placement!.reason).toContain('pool-msb1(full)');
       // LAUNCH-STALL skip of the preferred member also overflows, and says so.
-      const skipped = await place({ 'pool-node-b': { occupied: 0 }, 'pool-node-c': { occupied: 0 } }, 'lite', SPEC, new Set(['pool-node-c']));
-      expect(skipped.member).toBe('pool-node-b');
-      expect(skipped.placement!.reason).toContain('pool-node-c(skipped)');
+      const skipped = await place({ 'pool-msb1': { occupied: 0 }, 'pool-minih': { occupied: 0 } }, 'lite', SPEC, new Set(['pool-minih']));
+      expect(skipped.member).toBe('pool-msb1');
+      expect(skipped.placement!.reason).toContain('pool-minih(skipped)');
     });
 
     test('overflow among several non-preferred members goes by free-slot ratio', async () => {
@@ -397,33 +397,33 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     });
 
     test('both full → null; no kind → the unchanged free-share placement', async () => {
-      expect((await place({ 'pool-node-b': { occupied: 40 }, 'pool-node-c': { occupied: 6 } }, 'lite')).member).toBeNull();
-      const plain = await place({ 'pool-node-b': { occupied: 10 }, 'pool-node-c': { occupied: 3 } }, undefined);
-      expect(plain.member).toBe('pool-node-b');   // 75% vs 50% — free share, exactly as before
+      expect((await place({ 'pool-msb1': { occupied: 40 }, 'pool-minih': { occupied: 6 } }, 'lite')).member).toBeNull();
+      const plain = await place({ 'pool-msb1': { occupied: 10 }, 'pool-minih': { occupied: 3 } }, undefined);
+      expect(plain.member).toBe('pool-msb1');   // 75% vs 50% — free share, exactly as before
       expect(plain.placement).toMatchObject({ kind: null, outcome: 'share', preferred: [] });
     });
 
     test('a throwing placement observer does not leak the slot or fail the acquire', async () => {
       const pool = new PodPoolScheduler(parsePodPool(SPEC), { occupancy: () => ({}) });
       const got = await pool.tryAcquire(undefined, undefined, { kind: 'lite', onPlacement: () => { throw new Error('observer'); } });
-      expect(got?.context).toBe('pool-node-c');
-      expect(pool.snapshot()).toEqual({ 'pool-node-b': 0, 'pool-node-c': 1 });
+      expect(got?.context).toBe('pool-minih');
+      expect(pool.snapshot()).toEqual({ 'pool-msb1': 0, 'pool-minih': 1 });
       pool.release(got!);
-      expect(pool.snapshot()).toEqual({ 'pool-node-b': 0, 'pool-node-c': 0 });
+      expect(pool.snapshot()).toEqual({ 'pool-msb1': 0, 'pool-minih': 0 });
     });
 
     test('equal capacities give no preference', () => {
       expect(preferredMembers(parsePodPool('a:4,b:4'), 'lite')).toEqual([]);
-      expect(preferredMembers(parsePodPool(SPEC), 'lite')).toEqual(['pool-node-c']);
-      expect(preferredMembers(parsePodPool(SPEC), 'standard')).toEqual(['pool-node-b']);
+      expect(preferredMembers(parsePodPool(SPEC), 'lite')).toEqual(['pool-minih']);
+      expect(preferredMembers(parsePodPool(SPEC), 'standard')).toEqual(['pool-msb1']);
       expect(preferredMembers(parsePodPool(SPEC), null)).toEqual([]);
     });
 
     test('a capacity-0 member is dropped at parse and never chosen — it does not break the launch', async () => {
-      expect(parsePodPool('pool-node-b@node-b:40,pool-node-c@node-c:0').map((m) => m.context)).toEqual(['pool-node-b']);
-      expect(() => parsePodPool('pool-node-c@node-c:0')).toThrow('상한은 1 이상');
-      const r = await place({ 'pool-node-b': { occupied: 0 } }, 'lite', 'pool-node-b@node-b:40,pool-node-c@node-c:0');
-      expect(r.member).toBe('pool-node-b');
+      expect(parsePodPool('pool-msb1@msb1:40,pool-minih@minih:0').map((m) => m.context)).toEqual(['pool-msb1']);
+      expect(() => parsePodPool('pool-minih@minih:0')).toThrow('상한은 1 이상');
+      const r = await place({ 'pool-msb1': { occupied: 0 } }, 'lite', 'pool-msb1@msb1:40,pool-minih@minih:0');
+      expect(r.member).toBe('pool-msb1');
       // A directly constructed capacity-0 member (bypassing parse) is skipped too — no share division by zero.
       const pool = new PodPoolScheduler([{ context: 'off', capacity: 0, k3dCluster: 'x' }, { context: 'on', capacity: 2, k3dCluster: 'x' }], { occupancy: () => ({}) });
       expect((await pool.tryAcquire(undefined, undefined, { kind: 'lite' }))?.context).toBe('on');
@@ -442,9 +442,9 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
   });
 
   test('occupancy reads Running plus Pending per member and marks a failed member unknown, not zero', () => {
-    const members = parsePodPool('node-b:20,node-c:4');
+    const members = parsePodPool('msb1:20,minih:4');
     const kubectl = (args: readonly string[]) => {
-      if (args[1] === 'node-c') return { status: 1, stdout: '', stderr: 'timeout' };
+      if (args[1] === 'minih') return { status: 1, stdout: '', stderr: 'timeout' };
       if (args.includes('nodes')) return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'n' }, status: { allocatable: { memory: '64Gi', cpu: '4' }, conditions: [{ type: 'Ready', status: 'True' }] } }] }), stderr: '' };
       if (args.includes('jobs')) return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'j', labels: { 'elanous.substrate': 'pod' } } }] }), stderr: '' };
       return { status: 0, stdout: JSON.stringify({ items: [
@@ -453,8 +453,8 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       ] }), stderr: '' };
     };
     const reading = measureMemberOccupancy(members, { kubectl, dns: () => 'ready' });
-    expect(reading['node-b']).toEqual({ occupied: 2 });
-    expect(reading['node-c']?.occupied).toBeNull();
+    expect(reading['msb1']).toEqual({ occupied: 2 });
+    expect(reading['minih']?.occupied).toBeNull();
   });
 
   test('check drops unreachable nodes with the reason, never silently', () => {
@@ -470,7 +470,7 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
 
   test('image sync is a no-op for a local node and for a remote node already on the same commit', () => {
     const run: RemoteRun = () => ({ status: 0, stdout: 'abc123\n', stderr: '' });
-    const [local, remote] = parsePodPool('k3d-elanous-h1:1,pool-node-b@node-b:1');
+    const [local, remote] = parsePodPool('k3d-elanous-h1:1,pool-msb1@msb1:1');
     expect(syncPoolImage(local!, 'img', 'abc123', run)).toMatchObject({ ok: true, action: 'local' });
     expect(syncPoolImage(remote!, 'img', 'abc123', run)).toMatchObject({ ok: true, action: 'fresh' });
   });
@@ -525,7 +525,7 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       if (args.includes('jsonpath={.status.conditions[*].type}')) return { status: 0, stdout: 'Complete', stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
     };
-    const pool = new PodPoolScheduler(parsePodPool('pool-node-b@node-b:1'), { status: () => ({ recommended: 1, accountSlots: 0, limitedBy: 'capacity', reason: null, capacitySlots: 1, memorySlots: 1, placeableSlots: 1, running: 0, pending: 0 }), occupancy: () => ({}) });
+    const pool = new PodPoolScheduler(parsePodPool('pool-msb1@msb1:1'), { status: () => ({ recommended: 1, accountSlots: 0, limitedBy: 'capacity', reason: null, capacitySlots: 1, memorySlots: 1, placeableSlots: 1, running: 0, pending: 0 }), occupancy: () => ({}) });
     const spawn = podSelfImplementSpawn({
       kubectl, pool, pollMs: 1, imageCommit: null, sleep: async () => {},
       credentials: () => ({ elanousAuth: '{}', codexAuth: '{}', ghToken: 't' }),
@@ -533,8 +533,8 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     const done = await spawn({ spaceId: 's1', feature: 'f' } as Parameters<typeof spawn>[0]).done;
     expect(done.exitCode).toBe(0);
     expect(calls.length).toBeGreaterThan(3);
-    expect(calls.every((c) => c[0] === '--context' && c[1] === 'pool-node-b')).toBe(true);
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(calls.every((c) => c[0] === '--context' && c[1] === 'pool-msb1')).toBe(true);
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
   });
 
   test('GATE-RESERVE-AUTO: the gate reservation does not depend on whether two local Pods were observed before, with or after the gate', async () => {
@@ -717,7 +717,7 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     } finally { (debug as { log: typeof debug.log }).log = original; controller.abort(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test('POOL-LITE: a document launch lands on node-c, prints the placement line, and journals it in the run ledger', async () => {
+  test('POOL-LITE: a document launch lands on minih, prints the placement line, and journals it in the run ledger', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pod-poollite-'));
     const warned: string[] = [];
     const originalWarn = console.warn;
@@ -729,10 +729,10 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
         if (args.includes('jsonpath={.status.conditions[*].type}')) return { status: 0, stdout: 'Complete', stderr: '' };
         return { status: 0, stdout: '', stderr: '' };
       };
-      const pool = new PodPoolScheduler(parsePodPool('pool-node-b@node-b:40,pool-node-c@node-c:6'), {
+      const pool = new PodPoolScheduler(parsePodPool('pool-msb1@msb1:40,pool-minih@minih:6'), {
         status: () => ({ recommended: 1, accountSlots: 0, limitedBy: 'capacity', reason: null, capacitySlots: 46, memorySlots: 46, placeableSlots: 46, running: 0, pending: 0 }),
-        // node-b has the larger free share (75% vs 50%) — only the goal kind sends this Job to node-c.
-        occupancy: () => ({ 'pool-node-b': { occupied: 10 }, 'pool-node-c': { occupied: 3 } }),
+        // msb1 has the larger free share (75% vs 50%) — only the goal kind sends this Job to minih.
+        occupancy: () => ({ 'pool-msb1': { occupied: 10 }, 'pool-minih': { occupied: 3 } }),
         hostLease: new HostPoolLease('poollite', { dir: join(root, 'lease') }),
       });
       const runId = 'run-poollite-test';
@@ -743,14 +743,14 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       });
       const done = await spawn({ spaceId: 'poollite', feature: 'Write the guide' } as Parameters<typeof spawn>[0]).done;
       expect(done.exitCode).toBe(0);
-      // The Job itself must have been submitted — and to node-c (an empty call list would pass `every` vacuously).
+      // The Job itself must have been submitted — and to minih (an empty call list would pass `every` vacuously).
       const applies = calls.filter((c) => c.includes('apply'));
       expect(applies.length).toBeGreaterThan(0);
-      expect(applies.every((c) => c[0] === '--context' && c[1] === 'pool-node-c')).toBe(true);
-      expect(calls.every((c) => c[0] === '--context' && c[1] === 'pool-node-c')).toBe(true);
-      expect(warned.some((line) => line.startsWith('[pod] 배치: pool-node-c · lite 골 선호 멤버'))).toBe(true);
+      expect(applies.every((c) => c[0] === '--context' && c[1] === 'pool-minih')).toBe(true);
+      expect(calls.every((c) => c[0] === '--context' && c[1] === 'pool-minih')).toBe(true);
+      expect(warned.some((line) => line.startsWith('[pod] 배치: pool-minih · lite 골 선호 멤버'))).toBe(true);
       expect(loadRunLedger(runId, join(root, 'run-ledger'))).toContainEqual(expect.objectContaining({
-        event: 'pod-placement', data: expect.objectContaining({ member: 'pool-node-c', kind: 'lite', outcome: 'preferred', preferred: ['pool-node-c'] }),
+        event: 'pod-placement', data: expect.objectContaining({ member: 'pool-minih', kind: 'lite', outcome: 'preferred', preferred: ['pool-minih'] }),
       }));
     } finally { console.warn = originalWarn; rmSync(root, { recursive: true, force: true }); }
   });
@@ -1197,49 +1197,49 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
   });
 
   test('remote nodes sync in parallel via node-side build; a failed build falls back to shipping', async () => {
-    const labels = new Map<string, string>([['node-b', 'old'], ['node-c', 'old']]);
-    const run: RemoteRun = (host, cmd) => (cmd.includes('k3d-elanous-registry') ? { status: 1, stdout: '', stderr: '' } : { status: 0, stdout: `${labels.get(host)}\n`, stderr: '' });   // 레지스트리 없는 옛 노드
+    const labels = new Map<string, string>([['msb1', 'old'], ['minih', 'old']]);
+    const run: RemoteRun = (host, cmd) => (cmd.includes('k3d-elanous-registry') || cmd.includes('localhost:5050/v2/') ? { status: 1, stdout: '', stderr: '' } : { status: 0, stdout: `${labels.get(host)}\n`, stderr: '' });   // 레지스트리 없는 옛 노드 — HTTP /v2/ 탐침(TA-POD-REGISTRY-NAME-DETECT)도 실패해야 한다
     const started: string[] = [];
     let inFlight = 0, maxInFlight = 0;
     const remoteBuild = async (host: string) => {
       started.push(host); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((r) => setTimeout(r, 20));
       inFlight--;
-      if (host === 'node-c') return { ok: false, detail: 'keychain locked' };
+      if (host === 'minih') return { ok: false, detail: 'keychain locked' };
       labels.set(host, 'new');
       return { ok: true, detail: 'built' };
     };
     const ship = (m: { sshHost?: string }) => { labels.set(m.sshHost!, 'new'); return { ok: true, action: 'shipped' as const, detail: 'old → new' }; };
-    const r = await syncPoolImages(parsePodPool('k3d-elanous-h1:1,pool-node-b@node-b:2,pool-node-c@node-c:1'), 'img', 'new', { run, remoteBuild, ship, waitMaxMs: 0 });
+    const r = await syncPoolImages(parsePodPool('k3d-elanous-h1:1,pool-msb1@msb1:2,pool-minih@minih:1'), 'img', 'new', { run, remoteBuild, ship, waitMaxMs: 0 });
     expect(maxInFlight).toBe(2);                       // 동시에
     expect(r.get('k3d-elanous-h1')?.action).toBe('local');
-    expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built' });
-    expect(r.get('pool-node-c')).toMatchObject({ ok: true, action: 'shipped' });
-    expect(r.get('pool-node-c')!.detail).toContain('keychain locked');
-    const again = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', 'new', { run, remoteBuild, ship });
-    expect(again.get('pool-node-b')?.action).toBe('fresh');   // 같은 판이면 아무것도 안 한다
+    expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built' });
+    expect(r.get('pool-minih')).toMatchObject({ ok: true, action: 'shipped' });
+    expect(r.get('pool-minih')!.detail).toContain('keychain locked');
+    const again = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', 'new', { run, remoteBuild, ship });
+    expect(again.get('pool-msb1')?.action).toBe('fresh');   // 같은 판이면 아무것도 안 한다
   });
 
-  test('registry-less node-c build failure reaches the real ship/import check', async () => {
+  test('registry-less minih build failure reaches the real ship/import check', async () => {
     const target = 'target';
     let remoteLabel = 'old';
     let imports = 0;
     const run: RemoteRun = (_host, cmd) => {
-      if (cmd.includes('docker inspect k3d-elanous-registry') || cmd.includes('/tags/list')) return { status: 1, stdout: '', stderr: '' };
+      if (cmd.includes('docker inspect k3d-elanous-registry') || cmd.includes('/tags/list') || cmd.includes('localhost:5050/v2/')) return { status: 1, stdout: '', stderr: '' };
       if (cmd.startsWith('k3d image import')) {
         imports++;
         return { status: 1, stdout: '', stderr: "ERRO failed to delete tools node 'k3d-elanous-pool-tools': Error response from daemon: No such container: k3d-elanous-pool-tools" };
       }
       return { status: 0, stdout: remoteLabel, stderr: '' };
     };
-    const result = await syncPoolImages(parsePodPool('pool-node-c@node-c:1'), 'img', target, {
+    const result = await syncPoolImages(parsePodPool('pool-minih@minih:1'), 'img', target, {
       run, remoteBuild: async () => ({ ok: false, detail: 'pack failed' }), waitMaxMs: 0,
       inspect: () => ({ status: 0, stdout: target }),
       transfer: () => { remoteLabel = target; return { status: 0, stderr: '' }; },
     });
     expect(imports).toBe(1);
-    expect(result.get('pool-node-c')).toMatchObject({ ok: true, action: 'shipped' });
-    expect(result.get('pool-node-c')!.detail).toContain('pack failed');
+    expect(result.get('pool-minih')).toMatchObject({ ok: true, action: 'shipped' });
+    expect(result.get('pool-minih')!.detail).toContain('pack failed');
   });
 
   test('RELEASE-REALPATH-PROBE: a node-side build.sh that exits 7 surfaces buildExit 7 on the failed sync row', async () => {
@@ -1247,30 +1247,30 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     try {
       const script = join(dir, 'build.sh');
       writeFileSync(script, 'echo "layer broke" >&2\nexit 7\n');
-      const run: RemoteRun = (_host, cmd) => (cmd.includes('docker inspect k3d-elanous-registry') || cmd.includes('/tags/list')
+      const run: RemoteRun = (_host, cmd) => (cmd.includes('docker inspect k3d-elanous-registry') || cmd.includes('/tags/list') || cmd.includes('localhost:5050/v2/')
         ? { status: 1, stdout: '', stderr: '' } : { status: 0, stdout: 'old', stderr: '' });
-      const result = await syncPoolImages(parsePodPool('pool-node-c@node-c:1'), 'img', 'target', {
+      const result = await syncPoolImages(parsePodPool('pool-minih@minih:1'), 'img', 'target', {
         run, remoteBuild: () => runBuildScript(script, { ...process.env }), waitMaxMs: 0,
         inspect: () => ({ status: 0, stdout: 'target' }),
         transfer: () => ({ status: 1, stderr: 'ship refused' }),
       });
-      expect(result.get('pool-node-c')).toMatchObject({ ok: false, buildExit: 7 });
+      expect(result.get('pool-minih')).toMatchObject({ ok: false, buildExit: 7 });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   // 🩸 2026-10-06 MINIH-PACK: 멤버마다 build.sh 가 같은 트리에서 pack 을 동시에 돌려 한쪽이 «⛔ pack» 으로 빠졌다.
   test('two remote members share one pack; its failure reason reaches the detail; single and fresh members do not pack', async () => {
-    const labels = new Map<string, string>([['node-b', 'old'], ['node-c', 'old']]);
-    const run: RemoteRun = (host, cmd) => (cmd.includes('k3d-elanous-registry') ? { status: 1, stdout: '', stderr: '' } : { status: 0, stdout: `${labels.get(host)}\n`, stderr: '' });
+    const labels = new Map<string, string>([['msb1', 'old'], ['minih', 'old']]);
+    const run: RemoteRun = (host, cmd) => (cmd.includes('k3d-elanous-registry') || cmd.includes('localhost:5050/v2/') ? { status: 1, stdout: '', stderr: '' } : { status: 0, stdout: `${labels.get(host)}\n`, stderr: '' });   // 레지스트리 없는 옛 노드 — HTTP /v2/ 탐침도 실패
     const tgzSeen: (string | undefined)[] = [];
     const buildIdsSeen: (string | undefined)[] = [];
     const remoteBuild = async (host: string, _cluster: string, _registry?: string, tgz?: string, buildId?: string) => { tgzSeen.push(tgz); buildIdsSeen.push(buildId); labels.set(host, 'new'); return { ok: true, detail: 'built' }; };
     let packs = 0, cleanups = 0;
     const pack = async () => { packs++; await new Promise((r) => setTimeout(r, 10)); return { ok: true, tgz: '/shared/elanous.tgz', detail: '✓ pack', cleanup: () => { cleanups++; } }; };
-    const members = parsePodPool('pool-node-b@node-b:2,pool-node-c@node-c:1');
+    const members = parsePodPool('pool-msb1@msb1:2,pool-minih@minih:1');
     const r = await syncPoolImages(members, 'img', 'new', { run, remoteBuild, pack, waitMaxMs: 0 });
-    expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built' });
-    expect(r.get('pool-node-c')).toMatchObject({ ok: true, action: 'built' });
+    expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built' });
+    expect(r.get('pool-minih')).toMatchObject({ ok: true, action: 'built' });
     expect(packs).toBe(1);
     expect(tgzSeen).toEqual(['/shared/elanous.tgz', '/shared/elanous.tgz']);
     expect(buildIdsSeen).toHaveLength(2);
@@ -1282,25 +1282,25 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     expect([...fresh.values()].map((x) => x.action)).toEqual(['fresh', 'fresh']);
     expect(packs).toBe(1);
     // 멤버 하나뿐이면 종전대로 — 나눠 줄 pack 없이 build.sh 가 스스로.
-    labels.set('node-b', 'old'); tgzSeen.length = 0;
-    await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', 'new', { run, remoteBuild, pack });
+    labels.set('msb1', 'old'); tgzSeen.length = 0;
+    await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', 'new', { run, remoteBuild, pack });
     expect(packs).toBe(1);
     expect(tgzSeen).toEqual([undefined]);
     // pack 이 실패하면 원인 줄이 detail 에 남고, 종전의 통째 전송으로 떨어진다.
-    labels.set('node-b', 'old'); labels.set('node-c', 'old');
+    labels.set('msb1', 'old'); labels.set('minih', 'old');
     const failing = async () => ({ ok: false, detail: "⛔ pack — error: ENOENT: open 'src/version/packed-revision.json'" });
     const ship = (m: { sshHost?: string }) => { labels.set(m.sshHost!, 'new'); return { ok: true, action: 'shipped' as const, detail: 'old → new' }; };
     let builds = 0;
     const failed = await syncPoolImages(members, 'img', 'new', { run, remoteBuild: async () => { builds++; return { ok: true, detail: 'built' }; }, pack: failing, ship, waitMaxMs: 0 });
     expect(builds).toBe(0);
-    for (const ctx of ['pool-node-b', 'pool-node-c']) {
+    for (const ctx of ['pool-msb1', 'pool-minih']) {
       expect(failed.get(ctx)).toMatchObject({ ok: true, action: 'shipped' });
       expect(failed.get(ctx)!.detail).toContain('packed-revision.json');
     }
   });
 
   test('mixed fresh and stale pools rebuild together with one shared image fingerprint', async () => {
-    const labels = new Map<string, string>([['node-b', 'new'], ['node-c', 'old']]);
+    const labels = new Map<string, string>([['msb1', 'new'], ['minih', 'old']]);
     const run: RemoteRun = (host, cmd) => {
       if (cmd.includes('k3d-elanous-registry') || cmd.startsWith('curl -fsS')) return { status: 1, stdout: '', stderr: '' };
       return { status: 0, stdout: `${labels.get(host)}\n`, stderr: '' };
@@ -1312,12 +1312,12 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       return { ok: true, detail: 'built' };
     };
 
-    const result = await syncPoolImages(parsePodPool('pool-node-b@node-b:2,pool-node-c@node-c:1'), 'img', 'new',
+    const result = await syncPoolImages(parsePodPool('pool-msb1@msb1:2,pool-minih@minih:1'), 'img', 'new',
       { run, remoteBuild, waitMaxMs: 0 });
 
-    expect(result.get('pool-node-b')).toMatchObject({ ok: true, action: 'built' });
-    expect(result.get('pool-node-c')).toMatchObject({ ok: true, action: 'built' });
-    expect(builds.map(({ host }) => host).sort()).toEqual(['node-c', 'node-b']);
+    expect(result.get('pool-msb1')).toMatchObject({ ok: true, action: 'built' });
+    expect(result.get('pool-minih')).toMatchObject({ ok: true, action: 'built' });
+    expect(builds.map(({ host }) => host).sort()).toEqual(['minih', 'msb1']);
     expect(builds[0]?.sharedBuildId).toMatch(/^[a-f0-9]{32}$/u);
     expect(builds[1]?.sharedBuildId).toBe(builds[0]?.sharedBuildId);
   });
@@ -1333,13 +1333,13 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     };
     let builds = 0;
     const remoteBuild = async () => { builds++; state.tags = ['new']; state.skills = 'sk2'; return { ok: true, detail: 'built' }; };
-    const members = parsePodPool('pool-node-b@node-b:2');
+    const members = parsePodPool('pool-msb1@msb1:2');
     const r1 = await syncPoolImages(members, 'img', 'new', { run, remoteBuild, localSkillsDigest: 'sk2' });
-    expect(r1.get('pool-node-b')).toMatchObject({ action: 'built', imageRef: 'k3d-elanous-registry:5050/elanous-harness:new' });
+    expect(r1.get('pool-msb1')).toMatchObject({ action: 'built', imageRef: 'k3d-elanous-registry:5050/elanous-harness:new' });
     const r2 = await syncPoolImages(members, 'img', 'new', { run, remoteBuild, localSkillsDigest: 'sk2' });
-    expect(r2.get('pool-node-b')).toMatchObject({ action: 'fresh', imageRef: 'k3d-elanous-registry:5050/elanous-harness:new' });
+    expect(r2.get('pool-msb1')).toMatchObject({ action: 'fresh', imageRef: 'k3d-elanous-registry:5050/elanous-harness:new' });
     const r3 = await syncPoolImages(members, 'img', 'new', { run, remoteBuild, localSkillsDigest: 'sk3' });   // 스킬만 바뀌었다
-    expect(r3.get('pool-node-b')?.action).toBe('built');
+    expect(r3.get('pool-msb1')?.action).toBe('built');
     expect(builds).toBe(2);
   });
   // 🩸 2026-09-26(🅣): 동시 발사가 가변 태그 `:local` 을 남의 판으로 덮어도, 레지스트리에 «이 판 커밋 태그»가 있으면 노드를 빼지 않는다.
@@ -1355,19 +1355,19 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     const ship = () => { shipped++; return { ok: false, action: 'failed' as const, detail: 'shipped' }; };
     // 내 빌드는 레지스트리에 `mine` 태그를 올렸지만, 그사이 남의 빌드가 `:local` 을 `other` 로 덮었다
     const remoteBuild = async () => { state.tags = ['mine', 'other']; state.local = 'other'; return { ok: true, detail: 'built' }; };
-    const r = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', 'mine', { run, remoteBuild, ship, localSkillsDigest: 'sk' });
-    expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built', imageRef: 'k3d-elanous-registry:5050/elanous-harness:mine' });
+    const r = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', 'mine', { run, remoteBuild, ship, localSkillsDigest: 'sk' });
+    expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built', imageRef: 'k3d-elanous-registry:5050/elanous-harness:mine' });
     expect(shipped).toBe(0);
     // 대조군: 레지스트리에 내 태그가 없으면(빌드가 안 올렸다) 종전대로 통째 전송으로 떨어진다
     state.tags = [];
     const state2Build = async () => { state.tags = ['other']; state.local = 'other'; return { ok: true, detail: 'built' }; };
-    const r2 = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', 'mine', { run, remoteBuild: state2Build, ship, localSkillsDigest: 'sk' });
-    expect(r2.get('pool-node-b')?.ok).toBe(false);
+    const r2 = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', 'mine', { run, remoteBuild: state2Build, ship, localSkillsDigest: 'sk' });
+    expect(r2.get('pool-msb1')?.ok).toBe(false);
     expect(shipped).toBe(1);
   });
 
   test('registry commit tag is fresh despite another :local commit; absent tag builds once', async () => {
-    const member = parsePodPool('pool-node-b@node-b:2')[0]!;
+    const member = parsePodPool('pool-msb1@msb1:2')[0]!;
     let tags = ['gate'];
     const inspected: string[] = [];
     const run: RemoteRun = (_host, cmd) => {
@@ -1392,7 +1392,7 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
   });
 
   test('same-host build lock skips a duplicate commit, but serializes distinct commits', async () => {
-    const member = parsePodPool('pool-node-b@node-b:2')[0]!;
+    const member = parsePodPool('pool-msb1@msb1:2')[0]!;
     const dir = mkdtempSync(join(tmpdir(), 'pool-build-lock-'));
     const tags: string[] = [];
     const intervals: string[] = [];
@@ -1441,8 +1441,8 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     let shipped = 0;
     const ship = () => { shipped++; return { ok: true, action: 'shipped' as const, detail: 'should not ship' }; };
     const remoteBuild = async () => ({ ok: false, detail: '⛔ pack' });
-    const r = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', target, { run, remoteBuild, ship, localSkillsDigest: 'sk', waitIntervalMs: 1, waitMaxMs: 5_000 });
-    expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built', imageRef: `k3d-elanous-registry:5050/elanous-harness:${target.slice(0, 12)}`, detail: '동시 빌드 결과 사용' });
+    const r = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', target, { run, remoteBuild, ship, localSkillsDigest: 'sk', waitIntervalMs: 1, waitMaxMs: 5_000 });
+    expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built', imageRef: `k3d-elanous-registry:5050/elanous-harness:${target.slice(0, 12)}`, detail: '동시 빌드 결과 사용' });
     expect(shipped).toBe(0);
     expect(lookups).toBeGreaterThanOrEqual(2);
   });
@@ -1459,14 +1459,14 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     let waited = false;
     const sleep = async () => { waited = true; };
     const remoteBuild = async () => ({ ok: true, detail: 'built' });
-    const r = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', 'new', { run, remoteBuild, localSkillsDigest: 'sk', sleep, waitIntervalMs: 1, waitMaxMs: 5_000 });
-    expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built' });
+    const r = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', 'new', { run, remoteBuild, localSkillsDigest: 'sk', sleep, waitIntervalMs: 1, waitMaxMs: 5_000 });
+    expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built' });
     expect(waited).toBe(false);
     expect(lookups).toBe(2);   // 발사 전 1번 ⊕ 빌드 직후 1번. 대기 폴링은 없다.
   });
 
   test('whole-image ship only when this machine label matches the target commit', () => {
-    const member = parsePodPool('pool-node-b@node-b:1')[0]!;
+    const member = parsePodPool('pool-msb1@msb1:1')[0]!;
     const run: RemoteRun = (_host, cmd) => {
       if (cmd.includes('k3d image import')) return { status: 0, stdout: '', stderr: '' };
       if (cmd.includes('elanous.commit')) return { status: 0, stdout: remoteLabel, stderr: '' };
@@ -1499,24 +1499,24 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     let remoteLabel = 'old';
     let saves = 0;
     const transfer = () => { saves++; remoteLabel = target; return { status: 0, stderr: '' }; };
-    const mismatched = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'elanous-harness:local', target, {
+    const mismatched = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'elanous-harness:local', target, {
       run, remoteBuild, localSkillsDigest: 'sk', waitIntervalMs: 1, waitMaxMs: 0, transfer,
       inspect: () => ({ status: 0, stdout: '30f95cf1aaaa' }),
     });
-    expect(mismatched.get('pool-node-b')).toMatchObject({ ok: false, action: 'failed' });
-    expect(mismatched.get('pool-node-b')!.detail).toContain('로컬 이미지 판이 다르다 · 보내지 않음');
+    expect(mismatched.get('pool-msb1')).toMatchObject({ ok: false, action: 'failed' });
+    expect(mismatched.get('pool-msb1')!.detail).toContain('로컬 이미지 판이 다르다 · 보내지 않음');
     expect(saves).toBe(0);
 
-    const matched = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'elanous-harness:local', target, {
+    const matched = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'elanous-harness:local', target, {
       run, remoteBuild, localSkillsDigest: 'sk', waitIntervalMs: 1, waitMaxMs: 0, transfer,
       inspect: () => ({ status: 0, stdout: target }),
     });
-    expect(matched.get('pool-node-b')?.action).toBe('shipped');
+    expect(matched.get('pool-msb1')?.action).toBe('shipped');
     expect(saves).toBe(1);
   });
 
   test('build fallback honors the injected ship lock and reports contention promptly', async () => {
-    const lockPath = imageShipLockPath('node-b', imageLockDir);
+    const lockPath = imageShipLockPath('msb1', imageLockDir);
     writeFileSync(lockPath, `${process.pid}\n`);
     const run: RemoteRun = (_host, cmd) => {
       if (cmd.includes('docker inspect k3d-elanous-registry')) return { status: 0, stdout: '', stderr: '' };
@@ -1524,7 +1524,7 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       if (cmd.includes('elanous.commit')) return { status: 0, stdout: 'old', stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
     };
-    const result = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'img', 'target', {
+    const result = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'img', 'target', {
       run,
       remoteBuild: async () => ({ ok: false, detail: 'build failed' }),
       inspect: () => ({ status: 0, stdout: 'target' }),
@@ -1532,8 +1532,8 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       waitMaxMs: 0,
       lock: { dir: imageLockDir, retryMs: 1, staleMs: 60_000, maxTries: 3 },
     });
-    expect(result.get('pool-node-b')).toMatchObject({ ok: false, action: 'failed' });
-    expect(result.get('pool-node-b')?.detail).toContain(`image ship lock: acquireLockSync: timed out at ${lockPath}`);
+    expect(result.get('pool-msb1')).toMatchObject({ ok: false, action: 'failed' });
+    expect(result.get('pool-msb1')?.detail).toContain(`image ship lock: acquireLockSync: timed out at ${lockPath}`);
   });
 
   // ⭐ GATE-REGISTRY-IMAGE-FASTPATH (0.2.36): 레지스트리 manifest·config label(commit ⊕ pod-skills)이 이번 발사 값과
@@ -1558,14 +1558,14 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       if (cat === 'pod.pool' && ev === 'image-fresh-registry-label') events.push(data as Record<string, unknown>);
     }) as typeof debug.log;
     try {
-      const r = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'elanous-harness:local', commit, { run, remoteBuild, localSkillsDigest: 'sk-fast' });
-      expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'fresh', imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` });
+      const r = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'elanous-harness:local', commit, { run, remoteBuild, localSkillsDigest: 'sk-fast' });
+      expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'fresh', imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` });
       expect(builds).toBe(0);
       // 판정 경계: docker inspect 호출 0 · imageRef 선택 1 · registry HTTP 2회(manifest ⊕ config blob).
       expect(calls.filter((cmd) => cmd.includes('docker image inspect') || cmd.includes('docker inspect '))).toEqual([]);
       expect(calls.filter((cmd) => cmd.includes('/manifests/'))).toHaveLength(1);
       expect(calls.filter((cmd) => cmd.includes('/blobs/'))).toHaveLength(1);
-      expect(events).toEqual([expect.objectContaining({ context: 'pool-node-b', host: 'node-b', commit, imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` })]);
+      expect(events).toEqual([expect.objectContaining({ context: 'pool-msb1', host: 'msb1', commit, imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` })]);
     } finally { (debug as { log: typeof debug.log }).log = original; }
   });
 
@@ -1587,9 +1587,9 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
     };
     let builds = 0;
     const remoteBuild = async () => { builds++; nodeLabel = commit; tags = [tag]; return { ok: true, detail: 'built' }; };
-    const r = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'elanous-harness:local', commit, { run, remoteBuild, localSkillsDigest: 'sk-new' });
+    const r = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'elanous-harness:local', commit, { run, remoteBuild, localSkillsDigest: 'sk-new' });
     // 레지스트리 label 의 스킬 해시가 이번 발사 값과 다르다 — 종전대로 노드 쪽 빌드 1회.
-    expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built', imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` });
+    expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built', imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` });
     expect(builds).toBe(1);
     expect(inspects).toBeGreaterThan(0);   // 기존 경로는 Docker 데몬으로 노드 판을 확인한다
   });
@@ -1622,8 +1622,8 @@ describe('pod pool — priority ⊕ per-node capacity', () => {
       nodeLabel = 'old-commit';
       tags = [];
       const before = builds;
-      const r = await syncPoolImages(parsePodPool('pool-node-b@node-b:2'), 'elanous-harness:local', commit, { run, remoteBuild, localSkillsDigest: 'sk' });
-      expect(r.get('pool-node-b')).toMatchObject({ ok: true, action: 'built', imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` });
+      const r = await syncPoolImages(parsePodPool('pool-msb1@msb1:2'), 'elanous-harness:local', commit, { run, remoteBuild, localSkillsDigest: 'sk' });
+      expect(r.get('pool-msb1')).toMatchObject({ ok: true, action: 'built', imageRef: `k3d-elanous-registry:5050/elanous-harness:${tag}` });
       expect(builds - before).toBe(1);
     }
   });

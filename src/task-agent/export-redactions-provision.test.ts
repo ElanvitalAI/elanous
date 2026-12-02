@@ -19,7 +19,7 @@ test('provisions the exact release redaction list over SSH stdin with private at
     let expected = fixture;
     const ssh: SshRunner = (host, script, _timeout, stdin) => {
       calls++;
-      expect(host).toBe('node-b');
+      expect(host).toBe('msb1');
       expect(stdin).toBe(expected);
       expect(script).not.toContain('private-example');
       const result = spawnSync('/bin/sh', ['-c', script], {
@@ -27,7 +27,7 @@ test('provisions the exact release redaction list over SSH stdin with private at
       });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
-    provisionExportRedactions('node-b', source, ssh);
+    provisionExportRedactions('msb1', source, ssh);
     const destination = join(remoteHome, '.elanous', 'export-redactions.tsv');
     expect(calls).toBe(1);
     expect(readFileSync(destination, 'utf8')).toBe(fixture);
@@ -36,7 +36,7 @@ test('provisions the exact release redaction list over SSH stdin with private at
     expected = 'other-value\tother-public\n';
     writeFileSync(source, expected);
     chmodSync(source, 0o600);
-    provisionExportRedactions('node-b', source, ssh);
+    provisionExportRedactions('msb1', source, ssh);
     expect(readFileSync(destination, 'utf8')).toBe(expected);
     expect(statSync(destination).mode & 0o777).toBe(0o600);
   } finally {
@@ -59,7 +59,7 @@ test('remote ELANOUS_EXPORT_REDACTIONS overrides the remote HOME default', () =>
       });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
-    provisionExportRedactions('node-b', source, ssh);
+    provisionExportRedactions('msb1', source, ssh);
     expect(readFileSync(override, 'utf8')).toBe(fixture);
     expect(statSync(override).mode & 0o777).toBe(0o600);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -71,13 +71,13 @@ test('missing, loose, and empty sources fail before SSH', () => {
   const ssh: SshRunner = () => { calls++; return { status: 0, stdout: '', stderr: '' }; };
   try {
     const source = join(root, 'redactions.tsv');
-    expect(() => provisionExportRedactions('node-b', source, ssh)).toThrow('source unavailable');
+    expect(() => provisionExportRedactions('msb1', source, ssh)).toThrow('source unavailable');
     writeFileSync(source, fixture, { mode: 0o644 });
     chmodSync(source, 0o644);
-    expect(() => provisionExportRedactions('node-b', source, ssh)).toThrow('source unavailable');
+    expect(() => provisionExportRedactions('msb1', source, ssh)).toThrow('source unavailable');
     writeFileSync(source, '# comment only\n');
     chmodSync(source, 0o600);
-    expect(() => provisionExportRedactions('node-b', source, ssh)).toThrow('source unavailable');
+    expect(() => provisionExportRedactions('msb1', source, ssh)).toThrow('source unavailable');
     expect(calls).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -90,7 +90,7 @@ test('remote failure and host rejection do not disclose source bytes or stderr',
     chmodSync(source, 0o600);
     expect(() => provisionExportRedactions('untrusted', source, () => { throw new Error('must not connect'); })).toThrow('host not allowed');
     try {
-      provisionExportRedactions('node-b', source, () => ({ status: 9, stdout: '', stderr: fixture }));
+      provisionExportRedactions('msb1', source, () => ({ status: 9, stdout: '', stderr: fixture }));
       throw new Error('expected failure');
     } catch (error) {
       expect(String(error)).toContain('ssh rc=9');

@@ -14,6 +14,14 @@ import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js
 import { capIntent, reviewIntentTruncationObservation } from './review-intent.js';
 import { debug } from '../debug/log.js';
 import { safeLogText } from './review-observation.js';
+import {
+  buildRound1RequirementCheckPromptSection,
+  evaluateRound1RequirementCheck,
+  isRound1RequirementCheckActive,
+  isRound1RequirementCheckMustFix,
+  mergeRound1RequirementChecks,
+  type RequirementCheck,
+} from './review-round1-requirement-check.js';
 
 /** 리뷰 판정 어휘(canonical) — 미션·하니스·CLI 단일 출처. pass/warn/fail. */
 export type ReviewVerdict = 'pass' | 'warn' | 'fail';
@@ -105,6 +113,8 @@ export interface ReviewResult {
   reviewerFallback?: string;
   /** r3+ shadow classification; never triggers checklist mutation or relaunch. */
   reauthorClassifications?: ReauthorClassification[];
+  /** REVIEW-ROUND1-REQUIREMENT-CHECK (OPS-RULES §리뷰 1라운드): 1라운드 요구사항 자체 점검 4항. 2라운드부터 생략. */
+  requirementCheck?: RequirementCheck;
 }
 
 /** Invalid reauthor classifications travel from parsing to chunk folding without entering public review JSON. */
@@ -381,16 +391,37 @@ export function planReviewChunks(
  */
 export function foldReviewResults(
   results: readonly ReviewResult[],
-): Pick<ReviewResult, 'verdict' | 'mustFix' | 'shouldFix' | 'unverified' | 'scopeRevertDemoted' | 'requirements' | 'reviewed' | 'failureReason' | 'reviewerFallback' | 'reauthorClassifications' | 'securityClass' | 'securityFindings' | 'fu'> {
+): Pick<ReviewResult, 'verdict' | 'mustFix' | 'shouldFix' | 'unverified' | 'scopeRevertDemoted' | 'requirements' | 'reviewed' | 'failureReason' | 'reviewerFallback' | 'reauthorClassifications' | 'securityClass' | 'securityFindings' | 'fu' | 'requirementCheck'> {
   const dedupe = (values: readonly string[]): string[] => [...new Set(values)];
   const collect = (pick: (r: ReviewResult) => readonly string[] | undefined): string[] =>
     dedupe(results.flatMap((r) => [...(pick(r) ?? [])]));
+  const mergedRequirementCheck = mergeRound1RequirementChecks(results.map((r) => r.requirementCheck));
   let verdict: ReviewVerdict = results.some((r) => r.verdict === 'fail') ? 'fail'
     : results.some((r) => r.verdict === 'warn') ? 'warn'
       : 'pass';
-  const allMustFix = dedupeReviewFindings(results.flatMap((r) => [...(allMustFixByResult.get(r) ?? r.mustFix)]));
+  const rawAllMustFix = dedupeReviewFindings(results.flatMap((r) => [...(allMustFixByResult.get(r) ?? r.mustFix)]));
+  const nonReqCheckMustFix = mergedRequirementCheck
+    ? rawAllMustFix.filter((finding) => !isRound1RequirementCheckMustFix(finding))
+    : rawAllMustFix;
+  const allMustFix = mergedRequirementCheck
+    ? [...mergedRequirementCheck.mustFix, ...nonReqCheckMustFix]
+    : nonReqCheckMustFix;
   const unverified = dedupeReviewFindings(results.flatMap((r) => [...(r.unverified ?? [])]));
   const mustFix = allMustFix.filter((finding) => !unverified.some((item) => sameReviewFinding(finding, item)));
+  if (mergedRequirementCheck) {
+    if (mergedRequirementCheck.missingKeys.length > 0) {
+      verdict = 'fail';
+    } else if (verdict === 'fail' && mustFix.length === 0) {
+      const onlyReqCheckFails = results.every((r) => {
+        if (r.verdict !== 'fail') return true;
+        const chunkMustFix = allMustFixByResult.get(r) ?? r.mustFix;
+        return chunkMustFix.length > 0 && chunkMustFix.every(isRound1RequirementCheckMustFix);
+      });
+      if (onlyReqCheckFails) {
+        verdict = results.some((r) => r.verdict === 'warn') ? 'warn' : 'pass';
+      }
+    }
+  }
   const independentFail = results.some((result) => result.verdict === 'fail'
     && ((allMustFixByResult.get(result) ?? result.mustFix).length === 0)
       || (result.verdict === 'fail'
@@ -434,6 +465,7 @@ export function foldReviewResults(
     ...(failed?.failureReason ? { failureReason: failed.failureReason } : {}),
     ...(reviewerFallback ? { reviewerFallback } : {}),
     ...(reauthorClassifications.length ? { reauthorClassifications } : {}),
+    ...(mergedRequirementCheck ? { requirementCheck: mergedRequirementCheck.requirementCheck } : {}),
   };
 }
 
@@ -756,6 +788,7 @@ export function buildReviewPrompt(
     phaseIntentHeading, phaseIntent,
     ...(input.reviewScopeContract ? ['## Review scope contract', input.reviewScopeContract] : []),
     ...(input.acceptance ? ['## Acceptance criteria', input.acceptance.slice(0, 1000)] : []),
+    ...(isRound1RequirementCheckActive(input.reviewContext?.round) ? buildRound1RequirementCheckPromptSection({ format: 'text' }) : []),
     ...(input.reviewContext?.round !== undefined && input.reviewContext.round >= 3 ? [
       '## 저작 재점검 (review round >= 3)',
       '각 MUST-FIX 후보를 (a) 코드 결함 또는 (b) 저작 결함으로 분류하라.',
@@ -911,13 +944,14 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
   let securityClassLines = 0;
   let fallbackFinding: string | undefined;
   let droppedNonePlaceholders = 0;
-  let section: 'must' | 'should' | 'unverified' | 'requirements' | 'reauthor' | 'mockFirst' | 'security' | null = null;
+  let section: 'must' | 'should' | 'unverified' | 'requirements' | 'reauthor' | 'mockFirst' | 'security' | 'requirementCheck' | null = null;
   const mockFirstClassifications: MockFirstFindingClassification[] = [];
   let mockFirstSectionSeen = false;
   let mockFirstMalformedClassificationCount = 0;
   for (const l of lines) {
     const classMatch = /^securityClass:\s*(\S+)\s*$/i.exec(l);
     if (classMatch) { securityClassLines++; if (isSecurityClass(classMatch[1])) securityClass = classMatch[1]; section = null; continue; }
+    if (/^REQUIREMENT-?CHECK:/i.test(l)) { section = 'requirementCheck'; continue; }
     if (/^SECURITY-FINDINGS:\s*$/i.test(l)) { section = 'security'; continue; }
     if (/^MUST-?FIX/i.test(l)) { section = 'must'; continue; }
     if (/^SHOULD-?FIX/i.test(l)) { section = 'should'; continue; }
@@ -933,7 +967,8 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
     if (l.startsWith('- ')) {
       const f = l.slice(2).trim();
       if (!f) continue;
-      if (section === 'security') { securityLines.push(f); }
+      if (section === 'requirementCheck') { continue; }
+      else if (section === 'security') { securityLines.push(f); }
       else if (section === 'must') {
         if (isNoneSentinelFinding(f)) droppedNonePlaceholders++;
         else mustFix.push(f);
@@ -1038,6 +1073,14 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
     if (candidate.class === 'code-defect') return true;
     return hasReauthorFuRecommendation(candidate);
   }) : [];
+  const round1Check = isRound1RequirementCheckActive(round)
+    ? evaluateRound1RequirementCheck(text)
+    : undefined;
+  if (round1Check && round1Check.mustFix.length > 0) {
+    // OPS-RULES §리뷰 1라운드: 4항 누락은 코드 지적보다 먼저 1라운드 필수 지적(mustFix)으로 올린다.
+    mustFix.splice(0, 0, ...round1Check.mustFix);
+    finalVerdict = 'fail';
+  }
   const fallback = text.match(/\n\[reviewer fallback: ([^\r\n]+)\]$/);
   const securityFindings = (mustFix.length > 6 || (securityClassLines > 0 && (securityClassLines !== 1 || !securityClass)) ? [] : securityLines).flatMap(line => {
     const match = /^(.*?)\s+\|\s+(none|destructive|secret-leak|unauth-remote|cross-user-data)$/.exec(line);
@@ -1055,6 +1098,7 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
     ...(fallback ? { reviewerFallback: fallback[1] } : {}),
     ...(requirements.length ? { requirements } : {}),
     ...(reauthorClassifications.length ? { reauthorClassifications } : {}),
+    ...(round1Check ? { requirementCheck: round1Check.requirementCheck } : {}),
   };
   if (round !== undefined && round >= 3 && reauthorInvalidFindings.length) {
     invalidReauthorFindingsByResult.set(result, new Set(reauthorInvalidFindings));
@@ -1397,6 +1441,15 @@ export function renderReview(r: ReviewResult): string {
   const icon = r.verdict === 'pass' ? '✅' : r.verdict === 'warn' ? '⚠️' : '⛔';
   const head = `${icon} 자율 PR 리뷰: ${r.verdict.toUpperCase()}`;
   const parts = [head];
+  if (r.requirementCheck) {
+    parts.push(
+      '**요구사항 자체 점검 (리뷰 1라운드)**',
+      `- goal: ${r.requirementCheck.goal || '(누락)'}`,
+      `- split: ${r.requirementCheck.split || '(누락)'}`,
+      `- universe: ${r.requirementCheck.universe || '(누락)'}`,
+      `- coreEdge: ${r.requirementCheck.coreEdge || '(누락)'}`,
+    );
+  }
   if (r.reviewerFallback) parts.push(`[reviewer fallback: ${r.reviewerFallback}]`);
   if (r.mustFix.length) parts.push('**Must-fix (blockers)**', ...r.mustFix.map((f) => `- ${f}`));
   if (r.shouldFix.length) parts.push('**Should-fix**', ...r.shouldFix.map((f) => `- ${f}`));

@@ -34,8 +34,9 @@ const FIXTURE_RNR = (): Y => ({
       action_rights: { commands: ['eln work next', 'eln seat assign'], ledgers: ['stage-ledger/assign'], policies: ['graphs/policies/dispatch.yaml'] } },
     구현: { kind: 'stage', A: 'RUN-DOCTOR', R: ['HANDS', 'TA'], D: { '범위 변경': 'BRD' }, C: ['TC'], I: ['DSP'],
       action_rights: { commands: ['eln work who', 'eln msg post'], ledgers: ['fed-state'], policies: ['graphs/policies/hand-stuck.yaml'] } },
-    pregate: { kind: 'stage', A: 'GUARDIAN', R: ['GUARDIAN', 'HANDS'], C: ['TRAIN-MANAGER'], I: ['HANDS'],
-      action_rights: { commands: ['eln world facts', 'eln seat pool'], ledgers: ['pregate-receipts'], policies: ['graphs/policies/stage-slots.yaml'] } },
+    // PIPELINE-RNR-ONE-STREAM (대표 12-02): pregate A = GATE-DESK (the dispatching door's owner) · GUARDIAN = C (supply)
+    pregate: { kind: 'stage', A: 'GATE-DESK', R: ['GATE-DESK', 'HANDS'], C: ['GUARDIAN'], I: ['TRAIN-MANAGER', 'HANDS'],
+      action_rights: { commands: ['eln job status', 'eln job dispatch'], ledgers: ['gate-desk-jobs', 'pregate-receipts'], policies: ['graphs/policies/job-kinds.yaml'] } },
     리뷰: { kind: 'stage', A: 'REVIEW-LOOP', R: ['REVIEW-LOOP'], D: { '보안 실결함 HOLD': 'JUDGE-BUTLER' }, C: ['GUARDIAN'], I: ['AUTHOR'],
       action_rights: { commands: ['eln release checklist list', 'eln msg post'], ledgers: ['stage-ledger/review'], policies: ['graphs/policies/review-mix.yaml'] } },
     판정: { kind: 'stage', A: 'JUDGE-BUTLER', R: ['JUDGE-BUTLER'], D: { '정책 밖·보안 이의': 'OP' }, C: ['REVIEW-LOOP'], I: ['BRD', 'AUTHOR'],
@@ -165,7 +166,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'stage owner written ≠ A → rnr-kpi-owner · a non-A non-R actor holds the stage KPI → rnr-kpi-holder · gap line follows the A',
     async run(ctx) {
       const held: Array<[string, string, 'at_least' | 'at_most']> = [['공급', 'ready_cells', 'at_least'], ['배정', 'idle_hands_with_ready_cells', 'at_most'],
-        ['pregate', 'land_slot_wait_p50', 'at_most'], ['판정', 'greens_per_hour', 'at_least'], ['착지', 'lands_per_hour', 'at_least']];
+        ['pregate', 'pregate_waiting', 'at_most'], ['판정', 'greens_per_hour', 'at_least'], ['착지', 'lands_per_hour', 'at_least']];
       for (const seed of seeds(ctx)) {
         const [stage, kpi, dir] = held[seed % held.length]!;
         const other = stage === '공급' ? 'GUARDIAN' : 'OP';

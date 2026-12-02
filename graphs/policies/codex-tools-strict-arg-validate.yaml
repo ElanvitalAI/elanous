@@ -1,0 +1,9 @@
+schema: 1
+policyId: codex-tools-strict-arg-validate
+cellId: CODEX-TOOLS-STRICT-ARG-VALIDATE
+preferStrictTrueWithNullableOptionals: true
+fallbackStrictFalseForFreeformObjects: true
+forbidUnknownProperties: true
+forbidPrototypePollutionKeys: true
+stripNullForOptionalFieldsOnDispatch: true
+maxNestingDepth: 16

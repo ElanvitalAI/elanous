@@ -76,6 +76,8 @@ export interface Pane {
   /** DEMO-FANOUT-LIVE-OP-SEAT: the pane whose agent opened this one through the tool door (ElsControl new) — a worker child
    *  of that pane, never a seat of its own. Server-set from the verified caller pane, never from request data. */
   readonly parentPane?: string;
+  /** CAPSULE-VISIBLE-IN-ELS-TAB: worker-registry id observed by a read-only spectator tab (no PTY; closing never stops the capsule). */
+  readonly capsuleWorkerId?: string;
   /** ELS-POD-TAB: the physical place; absent = the stage-1 default, a process on its own host. */
   readonly place?: PanePlace;
   /** ELS-POD-TAB: a pod pane's control inbox — soft memos, newest last, bounded (POD_INBOX_MAX); persisted in the

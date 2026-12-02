@@ -12,7 +12,7 @@ S: 골 저작기와 Pod 자식은 HQ의 private `seat-state` 파일을 읽지 �
 ### MS-<번호> <짧은 이름>
 - 증명하는 동작: <무엇이 일어나야 하나 — 한 문장>
 - 언제 쓰나: <운영에서 드물거나 기다려야 하는 사건 · 어떤 칸 꼴에>
-- 우주: test(--test) | Docker 격리(node-b 이미지 pin) | ux-sim | 임시 git 저장소 | 격리 HOME
+- 우주: test(--test) | Docker 격리(msb1 이미지 pin) | ux-sim | 임시 git 저장소 | 격리 HOME
 - 무대 세우기(명령 · 연산자 없는 줄 여러 개): ...
 - 실행(생산 진입점을 지나는 명령): ...
 - 판정(무엇을 보면 통과): rc · 출력 문구 · 원장 행 · 파일 해시 불변 …
@@ -94,7 +94,7 @@ S: 골 저작기와 Pod 자식은 HQ의 private `seat-state` 파일을 읽지 �
 |---|---|
 | ux-sim 시뮬레이션 | 실제 함수·렌더 경계를 재사용 입력으로 실행하는 구체 시나리오 |
 | <a id="cli-sim-run-gap"></a>CLI `sim run` mock 시나리오 | 명시한 mock 입력을 허용된 실제 경로에 통과시켜 기대 결과를 판정하는 별도 CLI 무대 |
-| Docker 격리 | Pod 실패 봉투를 고정된 node-b 이미지와 checkout에서 재현 |
+| Docker 격리 | Pod 실패 봉투를 고정된 msb1 이미지와 checkout에서 재현 |
 | 열차 사이드 gate | 같은 PR head의 통합·원격 gate 결과를 확인하는 대기열/receipt 장면 |
 | 운영 실물 | 운영 데이터·실제 사건을 입력으로 하는 대상별 기록; 공통 fixture는 만들지 않음 |
 | 로그 관측 | 지정 인스턴스에서 이벤트를 조회하고 실제 로그 필드·시간 창·상관 키를 확인하는 장면 |

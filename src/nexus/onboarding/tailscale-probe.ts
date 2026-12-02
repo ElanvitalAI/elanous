@@ -25,7 +25,7 @@ export interface TailscaleProbe {
   hostname?: string;
   /** Self.DNSName trimmed (MagicDNS, e.g., "mbp.tailnet-xyz.ts.net"). */
   magicDnsHost?: string;
-  /** Self.TailscaleIPs (e.g., ["100.64.0.2"]). */
+  /** Self.TailscaleIPs (e.g., ["100.112.83.2"]). */
   ips?: string[];
   /** Resolved binary path (for diagnostic / banner). */
   binary?: string;

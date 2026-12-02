@@ -12,20 +12,20 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 test('real config parser carries the explicit private repository to the production Pod source script', () => {
   const root = mkdtempSync(join(tmpdir(), 'ta-repo-contract-')); roots.push(root);
   const path = join(root, 'config.json');
-  writeFileSync(path, JSON.stringify({ taskAgent: { repoUrl: 'https://github.com/ElanvitalAI/elanous.git', liveMoves: ['propose-land'] } }));
+  writeFileSync(path, JSON.stringify({ taskAgent: { repoUrl: 'https://github.com/joosung80/elanous-agent.git', liveMoves: ['propose-land'] } }));
   const config = buildUserConfig(path);
   const options = taskAgentPodRepoOptions(config);
-  expect(options.repoUrl).toBe('https://github.com/ElanvitalAI/elanous');
+  expect(options.repoUrl).toBe('https://github.com/joosung80/elanous-agent');
   expect(config.taskAgent?.liveMoves).toEqual(['propose-land']);
   const manifest = podJobManifest({ ...options, name: 'dry-only', namespace: 'test', image: 'fixture:local', args: [], passEnv: [], deadlineSeconds: 60 });
   const text = JSON.stringify(manifest);
-  expect(text).toContain('https://github.com/ElanvitalAI/elanous');
+  expect(text).toContain('https://github.com/joosung80/elanous-agent');
   expect(text).not.toContain('https://github.com/ElanvitalAI/elanous');
 });
 
 test('missing or malformed configuration refuses instead of falling back to a public repository', () => {
-  for (const repoUrl of [undefined, '', ' ', 'not-a-url', 'http://github.com/ElanvitalAI/elanous', 'https://github.com/ElanvitalAI',
-    'https://github.com/ElanvitalAI/elanous?token=fake', 'https://fake:secret@github.com/ElanvitalAI/elanous', 'https://example.test/owner/repo']) {
+  for (const repoUrl of [undefined, '', ' ', 'not-a-url', 'http://github.com/joosung80/elanous-agent', 'https://github.com/joosung80',
+    'https://github.com/joosung80/elanous-agent?token=fake', 'https://fake:secret@github.com/joosung80/elanous-agent', 'https://example.test/owner/repo']) {
     expect(() => taskAgentPodRepoOptions({ taskAgent: { repoUrl } })).toThrow();
   }
   expect(() => taskAgentPodRepoOptions({})).toThrow('required');

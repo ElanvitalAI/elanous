@@ -49,7 +49,7 @@ cases:
     fault:
       node: gate
       outcome: error
-      evidence: { realGateTriage: true, error: host reservation occupied, host: node-b, reservation: occupied, executor: pod }
+      evidence: { realGateTriage: true, error: host reservation occupied, host: msb1, reservation: occupied, executor: pod }
     expect:
       status: failed
       mustVisit: [gate, gate-triage, failed]

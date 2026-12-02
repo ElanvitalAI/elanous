@@ -2,7 +2,9 @@
 // no credential values (fakes answer presence with a boolean), WebFetch replaced by a fake page fetcher.
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { debug } from '../debug/log.js';
-import type { BloomResearchQuestion } from '../auto-research/question-ladder-contract.js';
+import {
+  buildResearchQuestionLadderPrompt, parseSixLevelResearchQuestionLadder, type BloomResearchQuestion,
+} from '../auto-research/question-ladder-contract.js';
 import { runResearchQuestionLadder, type ResearchQuestionLadderRunOptions } from '../auto-research/research-turn.js';
 import type { ResearchRouteFields } from '../core-turn/research-route.js';
 import { invokeResearchAxes } from '../research-bridge/invoke.js';
@@ -18,6 +20,7 @@ import {
   runSearchWithDeadline, SEARCH_DEADLINE_CODE, SearchDeadlineError,
 } from '../graph-runner/capability-providers/search-web-deadline.js';
 import {
+  DEFAULT_SEARCH_ROUTING_POLICY, SEARCH_BENCHMARK_TOPICS, SEARCH_OMNI_CRAWL_ROLES,
   SEARCH_PROVIDER_ROUTES, SEARCH_PROVIDER_SELECTED_EVENT, SEARCH_ROUTE_EXHAUSTED, SEARCH_ROUTING_CATEGORY,
   probeSearchProviderAvailability, probeSearchProviderReadiness, selectSearchProvider, type SearchRoutingMode,
 } from './routing.js';
@@ -319,4 +322,76 @@ test('research turn localOnly (#38112 · #38166): no probe, no selection, no ext
     expect([...exa.checks, ...tavily.checks]).toEqual([]);
     expect(selected()).toEqual([]);
   }
+});
+
+// ── omni-crawl role inheritance & per-axis 6-topic routing ──────────────────
+
+test('disabled registered adapter is never probed or selected', async () => {
+  const exa = fake('exa');
+  const result = await probeSearchProviderAvailability(['exa'], {
+    registered: [exa.provider],
+    isEnabled: () => false,
+  });
+  expect(result).toEqual([{ provider: 'exa', available: false, reason: 'disabled' }]);
+  expect(exa.checks).toEqual([]);
+  expect(selectSearchProvider('web-news', result).chosen).toBeNull();
+});
+
+test('YAML routing policy inherits omni-crawl roles and covers all 6 benchmark topics with ddg-free last', () => {
+  expect(SEARCH_OMNI_CRAWL_ROLES).toEqual({
+    default: 'firecrawl',
+    webNews: 'tavily',
+    devDocs: 'firecrawl-dev',
+    semantic: 'exa',
+    backup: 'brave',
+    lastFallback: 'ddg-free',
+  });
+  expect(SEARCH_BENCHMARK_TOPICS).toEqual([
+    'market-outlook', 'current-affairs', 'corporate-ir', 'dev-docs', 'korean-local', 'academic',
+  ]);
+  for (const topic of SEARCH_BENCHMARK_TOPICS) {
+    const route = DEFAULT_SEARCH_ROUTING_POLICY.routes[topic];
+    expect(route.length).toBeGreaterThanOrEqual(5);
+    expect(route.at(-1)).toBe('ddg-free');
+  }
+});
+
+test('ladder prompt includes searchTopic and per-axis routing dispatches 6 topics without fixed order', async () => {
+  for (const sections of [undefined, ['overview']] as const) {
+    const prompt = buildResearchQuestionLadderPrompt('fixture', sections);
+    expect(prompt).toContain('"searchTopic"');
+    expect(prompt).toContain('market-outlook');
+    expect(prompt).toContain('corporate-ir');
+  }
+  const ddg = fake('ddg-free');
+  const brave = fake('brave');
+  const exa = fake('exa');
+  const tavily = fake('tavily');
+  const firecrawl = fake('firecrawl');
+  const firecrawlDev = fake('firecrawl-dev');
+  // Deliberately register in reverse order (ddg first) to prove registration order never drives selection.
+  register(ddg, brave, exa, tavily, firecrawl, firecrawlDev);
+  const raw = {
+    request: 'multi-topic research',
+    questions: [
+      { id: 'q1', level: 1, prompt: '시장 전망', searchTerms: ['market query'], searchTopic: 'market-outlook' },
+      { id: 'q2', level: 2, prompt: '시사', searchTerms: ['news query'], searchTopic: 'current-affairs' },
+      { id: 'q3', level: 3, prompt: '기업 IR', searchTerms: ['ir query'], searchTopic: 'corporate-ir' },
+      { id: 'q4', level: 4, prompt: '기술 문서', searchTerms: ['docs query'], searchTopic: 'dev-docs' },
+      { id: 'q5', level: 5, prompt: '한국어 로컬', searchTerms: ['kr query'], searchTopic: 'korean-local' },
+      { id: 'q6', level: 6, prompt: '학술', searchTerms: ['paper query'], searchTopic: 'academic' },
+    ],
+  };
+  const parsed = parseSixLevelResearchQuestionLadder(raw);
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  const result = await fanOutAxisEvidence(parsed.value.questions, { searchRoutingMode: 'on', fetchPage: fakeFetch });
+  expect(result.axes).toHaveLength(6);
+  expect(tavily.calls).toEqual(expect.arrayContaining(['market query', 'news query']));
+  expect(firecrawl.calls).toEqual(expect.arrayContaining(['ir query', 'kr query']));
+  expect(firecrawlDev.calls).toEqual(['docs query']);
+  expect(exa.calls).toEqual(['paper query']);
+  expect(ddg.calls).toEqual([]);
+  const topicsLogged = selected().map(entry => entry.data.topic);
+  for (const topic of SEARCH_BENCHMARK_TOPICS) expect(topicsLogged).toContain(topic);
 });

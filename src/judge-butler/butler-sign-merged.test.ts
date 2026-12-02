@@ -117,7 +117,7 @@ function squashRepo() {
 
 describe('merged-after-squash — #40358 patch-id reuse through the collector', () => {
   const { d, h1, h2, h3 } = squashRepo();
-  const r1: Receipt = { dir: `/r/PREGATE-GREEN/40009-${h1.slice(0, 12)}-node-b`, head: h1, host: 'node-b', focused: ['a.test.ts'], rawDir: '', focusedExit: 0, grade: 'L2' };
+  const r1: Receipt = { dir: `/r/PREGATE-GREEN/40009-${h1.slice(0, 12)}-msb1`, head: h1, host: 'msb1', focused: ['a.test.ts'], rawDir: '', focusedExit: 0, grade: 'L2' };
   const run = (landed: string) => collectPrFacts([40009], {
     merged: new Map([[40009, 'f'.repeat(40)]]), landedHead: () => landed,
     prMeta: () => ({ head: landed, files: ['a.ts'], title: 'fix(sq): squash', body: '칸: SQ-1 · SQ-2', headRef: 'sq' }), cells: [{ id: 'SQ-1' }, { id: 'SQ-2' }],
@@ -132,7 +132,7 @@ describe('merged-after-squash — #40358 patch-id reuse through the collector', 
     expect(patchIdOf(d, h2)).toBe(patchIdOf(d, h1)); // still equal after the squash landed and main moved on
     const v = judgeCell({ id: 'SQ-1', status: 'yellow', evidence: '#40009' }, run(h2));
     expect(v.kind).toBe('sign');
-    expect(v.why).toBe(`#40009@${h2.slice(0, 12)} 40009-${h1.slice(0, 12)}-node-b focused 4/0 (receipt of ${h1.slice(0, 12)} · PR-own patch-id equal) · E4 없음 → E4 대기`);
+    expect(v.why).toBe(`#40009@${h2.slice(0, 12)} 40009-${h1.slice(0, 12)}-msb1 focused 4/0 (receipt of ${h1.slice(0, 12)} · PR-own patch-id equal) · E4 없음 → E4 대기`);
   });
   test('genuinely different PR-own delta → refused with the reason', () => {
     const v = judgeCell({ id: 'SQ-2', status: 'yellow', evidence: '#40009' }, run(h3));

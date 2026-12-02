@@ -10,7 +10,7 @@ import { finishOpProxyRotation, readOpProxyConfig, syncOpProxyToken, type OpProx
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
 
-const proxy: OpProxyConfig = { host: 'cloud-vm', bearerFile: '/etc/caddy/op-bearer.env', restart: 'caddy' };
+const proxy: OpProxyConfig = { host: 'gcp-dream', bearerFile: '/etc/caddy/op-bearer.env', restart: 'caddy' };
 const token = 'secret-active-token';
 
 describe('op proxy token sync', () => {
@@ -75,14 +75,14 @@ describe('op proxy token sync', () => {
       ssh: (argv, input) => {
         calls++;
         expect(argv.join(' ')).not.toContain(token);
-        expect(argv).toEqual(['cloud-vm', "sudo install -m 600 /dev/stdin '/etc/caddy/op-bearer.env' && sudo systemctl restart 'caddy'"]);
+        expect(argv).toEqual(['gcp-dream', "sudo install -m 600 /dev/stdin '/etc/caddy/op-bearer.env' && sudo systemctl restart 'caddy'"]);
         expect(input).toBe(`ELANOUS_OP_BEARER=${token}\n`);
         return { status: 0 };
       },
       out: (line) => lines.push(line),
     })).toBe(true);
     expect(calls).toBe(1);
-    expect(lines).toEqual(['op 프록시 토큰을 바꿨습니다(cloud-vm)']);
+    expect(lines).toEqual(['op 프록시 토큰을 바꿨습니다(gcp-dream)']);
     expect(lines.join(' ')).not.toContain(token);
   });
 

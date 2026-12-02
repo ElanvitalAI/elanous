@@ -46,4 +46,4 @@ test('N03: Next g-key reads a fake graph ledger and keeps its progress and statu
     expect(receipt.exitCode).toBe(0);
     expect(readFileSync(statePath, 'utf8')).toBe(original);
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30_000); // Source: node-b N03 measured 3.36s; allow boot/cleanup margin under load.
+}, 30_000); // Source: msb1 N03 measured 3.36s; allow boot/cleanup margin under load.

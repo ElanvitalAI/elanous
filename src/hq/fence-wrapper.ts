@@ -10,7 +10,7 @@ import { FENCE_FAILURE_STREAK, fenceAlertRole, readFenceOutcome } from './fence-
 const quote = (value: string): string => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
 /** Only the installed entrypoint runs the fence; never use a checkout as a fallback.
- * Arbiter (cloud-vm) outage retains the current lease and forbids promotion;
+ * Arbiter (gcp-dream) outage retains the current lease and forbids promotion;
  * this wrapper does not change the fence's lease or promotion decisions.
  * cron runs with PATH=/usr/bin:/bin, so bun is baked in as an absolute path (OP 10-06 NO-GO). */
 export function renderHqFenceWrapper({ entry, configDir, bun, logFile }: { entry: string; configDir: string; bun: string; logFile?: string }): string {

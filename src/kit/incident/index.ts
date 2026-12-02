@@ -28,6 +28,12 @@ import { recipeHintLine } from '../recipe-book/index.js';
 
 export type LadderRole = 'owner' | 'coordinator' | 'eln_op' | 'crown';
 const ROLES: readonly LadderRole[] = ['owner', 'coordinator', 'eln_op', 'crown'];
+export type IncidentMailKind = 'event' | 'request';
+export interface IncidentMailPolicy {
+  readonly defaultKind: IncidentMailKind;
+  readonly actionRequiredKind: IncidentMailKind;
+  readonly threadRefPrefix: string;
+}
 export interface IncidentPolicy {
   readonly domain: string;
   readonly ladder: readonly LadderRole[];
@@ -44,6 +50,8 @@ export interface IncidentPolicy {
   readonly ownerless: { readonly windowH: number; readonly demoteAt: number };
   /** One writer per ledger: the longest wait for the lock before a call gives up (the next tick retries). */
   readonly lockWaitMs: number;
+  /** INCIDENT-MAIL-KIND-EVENT: mail kind split (event for informational alerts · request for action-required) and thread ref prefix. */
+  readonly mail: IncidentMailPolicy;
 }
 export const POLICY_PATH = join(import.meta.dir, 'policy.yaml');
 
@@ -88,8 +96,18 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const windowH = posNum(ol.window_h); const demoteAt = posNum(ol.demote_at);
   if (!windowH || !demoteAt) return bad('ownerless.window_h · ownerless.demote_at required');
   const lockWaitMs = posNum((y.lock as Record<string, unknown> | undefined)?.wait_ms); if (!lockWaitMs) return bad('lock.wait_ms required');
+  const mailDoc = (y.mail && typeof y.mail === 'object' ? y.mail : null) as Record<string, unknown> | null;
+  const mailKindOf = (v: unknown, fallback: IncidentMailKind): IncidentMailKind | null => {
+    if (v === undefined) return fallback;
+    return v === 'event' || v === 'request' ? v : null;
+  };
+  const defaultKind = mailKindOf(mailDoc?.default_kind, 'event');
+  const actionRequiredKind = mailKindOf(mailDoc?.action_required_kind, 'request');
+  const threadRefPrefix = mailDoc?.thread_ref_prefix === undefined ? 'incident:' : word(mailDoc.thread_ref_prefix);
+  if (!defaultKind || !actionRequiredKind || !threadRefPrefix) return bad('mail.default_kind · mail.action_required_kind (event|request) · mail.thread_ref_prefix required');
   return { policy: { domain, ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
-    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs }, error: null };
+    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs,
+    mail: { defaultKind, actionRequiredKind, threadRefPrefix } }, error: null };
 }
 
 export function loadIncidentPolicy(path = POLICY_PATH): { policy: IncidentPolicy | null; error: string | null } {
@@ -110,6 +128,12 @@ export interface IncidentNotice {
   readonly deadlineAt?: string;
   /** Dedupe key for the mail store: `incident:<key>:<episode>:<step>` — one mail per step per episode. */
   readonly dedupeKey: string;
+  /** INCIDENT-MAIL-KIND-EVENT: `request` only when owner action is required, else `event` (informational, auto-consumed on delivery). */
+  readonly mailKind: IncidentMailKind;
+  /** True only when the recipient must take action within deadlineAt. */
+  readonly actionRequired: boolean;
+  /** Stable per-incident thread key (`incident:<key>`) so re-notifications and escalations group into one thread. */
+  readonly threadRef: string;
 }
 export interface IncidentIo {
   readonly stateRoot: string;
@@ -146,6 +170,8 @@ export interface IncidentMeta {
   /** Set on the 대표 rung: when the card went out · or the key of the card this one was folded into (crown flood guard). */
   readonly cardedAt?: string;
   readonly foldedInto?: string;
+  /** INCIDENT-MAIL-KIND-EVENT: true only when the owner must take action (mail kind=request + deadline monitoring). */
+  readonly actionRequired?: boolean;
 }
 export interface Incident { readonly key: string; readonly state: Case['state']; readonly owner: string; readonly detectedAt: string; readonly updatedAt: string; readonly meta: IncidentMeta; readonly history: Case['history'] }
 
@@ -223,9 +249,12 @@ function noticeFor(p: IncidentPolicy, inc: { key: string; owner: string; meta: I
   // RECIPE-BOOK — the recipe for this incident key (graphs/recipes · signal incident:<key prefix>) rides the card (fail-open: none).
   const recipe = recipeHintLine([{ source: 'incident', value: inc.key }]);
   const rx = recipe ? ` · ${recipe}` : '';
-  if (role === 'crown') return { kind: 'card', to, role, key: inc.key, dedupeKey,
+  const actionRequired = inc.meta.actionRequired === true;
+  const mailKind: IncidentMailKind = actionRequired ? p.mail.actionRequiredKind : p.mail.defaultKind;
+  const threadRef = `${p.mail.threadRefPrefix}${inc.key}`;
+  if (role === 'crown') return { kind: 'card', to, role, key: inc.key, dedupeKey, mailKind, actionRequired, threadRef,
     body: `${head} ${inc.meta.detail} — ${[...new Set(p.ladder.slice(0, step).map((_, i) => addressAt(p, i, inc.owner, inc.meta.coordinator)))].join(' → ')} 모두 시계 안에 움직이지 않았다 · ${who} · ${seen} · CEO 결정 필요${rx}` };
-  return { kind: 'mail', to, role, key: inc.key, dedupeKey, deadlineAt: inc.meta.deadlineAt,
+  return { kind: 'mail', to, role, key: inc.key, dedupeKey, deadlineAt: inc.meta.deadlineAt, mailKind, actionRequired, threadRef,
     body: `${head} ${inc.meta.detail} — ${who}${climbed ? ` 가 시계 안에 움직이지 않아 ${to} 에게 넘어왔다` : ''} · ${seen} · 시계 ${clockFor(p, inc.meta)}분(${hhmm(inc.meta.deadlineAt)}Z)${nextTo ? ` 만료 → ${nextTo}` : ''} · 닫기 = 원인 정상화 후 resolve${rx}` };
 }
 
@@ -245,6 +274,8 @@ export interface RaiseInput {
   readonly clockMin?: number;
   /** The opening row's reason (default «owner X (named) · coordinator Y»). */
   readonly why?: string;
+  /** INCIDENT-MAIL-KIND-EVENT: true only when the recipient must take action (mail kind=request + deadline); default false (kind=event). */
+  readonly actionRequired?: boolean;
 }
 export interface RaiseResult {
   readonly incident: Incident | null;
@@ -275,14 +306,15 @@ function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult 
     const sharper = sevRank(p, severity) < sevRank(p, cur.meta.severity);
     const deadline = sharper ? iso(Math.min(Date.parse(cur.meta.deadlineAt), now.getTime() + clockOf(p, severity) * 60_000)) : cur.meta.deadlineAt;
     const meta: Partial<IncidentMeta> = { count: cur.meta.count + 1, ...(cur.meta.detectors.includes(input.by) ? {} : { detectors: [...cur.meta.detectors, input.by] }),
-      ...(sharper ? { severity, deadlineAt: deadline } : {}) };
+      ...(sharper ? { severity, deadlineAt: deadline } : {}),
+      ...(input.actionRequired ? { actionRequired: true } : {}) };
     const c = noteCase(io.stateRoot, domain, cur.key, { by: input.by, why: `merged: ${input.by} saw the same fault${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`, meta, ...(input.refs?.length ? { refs: input.refs } : {}) }, now);
     return { incident: c ? asIncident(c) : cur, outcome: 'merged', notices: [] };
   }
   // flood guard: a detector with too many unresolved incidents folds every further new key into one roll-up incident
   const mine = input.key.startsWith('flood:') ? [] : all.filter(i => i.state !== 'resolved' && i.meta.detectors[0] === input.by && !i.key.startsWith('flood:'));
   if (mine.length >= p.flood.openPerDetectorMax) {
-    const r = raise(io, { key: `flood:${input.by}`, owner: coordinatorOf(p, input.by), severity, by: input.by, refs: input.refs,
+    const r = raise(io, { key: `flood:${input.by}`, owner: coordinatorOf(p, input.by), severity, by: input.by, refs: input.refs, actionRequired: input.actionRequired,
       detail: `${input.by} 가 미해결 사건 ${mine.length}건을 가진 채 새 감지를 올린다(폭주 방지 · 최신 ${input.key}: ${input.detail.slice(0, 120)}) — 감지기 점검` }, now);
     return { ...r, outcome: r.outcome === 'refused' ? 'refused' : 'flooded' };
   }
@@ -291,7 +323,8 @@ function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult 
   const clock = input.clockMin ?? clockOf(p, severity);
   const deadlineAt = iso(now.getTime() + clock * 60_000);
   const meta: IncidentMeta = { kind: 'incident', severity, coordinator, step: 0, holder: owner, deadlineAt, detectors: [input.by], ownerBasis: named ? 'named' : 'coordinator-fallback', count: 1, detail: input.detail.slice(0, 400),
-    ...(input.clockMin !== undefined ? { clockMin: input.clockMin } : {}) };
+    ...(input.clockMin !== undefined ? { clockMin: input.clockMin } : {}),
+    ...(input.actionRequired ? { actionRequired: true } : {}) };
   const c = openCase(io.stateRoot, { domain, id: input.key, subject: input.detail.slice(0, 160), owner, slaMin: clock, by: input.by,
     why: input.why ?? (named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`), refs: input.refs, meta: meta as unknown as Record<string, unknown> }, now);
   const inc = c ? asIncident(c) : null;

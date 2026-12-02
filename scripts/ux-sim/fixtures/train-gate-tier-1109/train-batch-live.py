@@ -106,7 +106,7 @@ def remote_gate_log_tail(text):
 
 
 def live_gate_hosts():
-    hosts = ['node-b', 'node-c']
+    hosts = ['msb1', 'minih']
     try:
         for line in HOSTS_REGISTRY.read_text().splitlines():
             if line.strip() and not line.startswith('#'):
@@ -659,7 +659,7 @@ def release_direct_claim(path, batch_lock):
 
 def reserve_unmeasured_handoff(queue, excluded_hosts):
     """Reserve the next eligible train host before sending it the same integration."""
-    preference = ('aws1', 'gcp1', 'gcp2', 'aws2', 'minim5', 'node-c')
+    preference = ('aws1', 'gcp1', 'gcp2', 'aws2', 'minim5', 'minih')
     rows = {}
     for line in HOSTS_REGISTRY.read_text().splitlines():
         fields = line.split('\t')
@@ -844,7 +844,7 @@ def gate_timeout_only_files(summary_path):
 
 
 def gate_failed_introduced(path):
-    """OP 10-28 00:1x: 부하 플레이키 — 같은 묶음이 실행마다 다른 시험을 introduced 로 낸다(node-b Pod 51·mbp 부하 100).
+    """OP 10-28 00:1x: 부하 플레이키 — 같은 묶음이 실행마다 다른 시험을 introduced 로 낸다(msb1 Pod 51·mbp 부하 100).
     primary 가 failed 면 --retry-host 로 지정한 실제 호스트에서 1회 재판정 — 진짜 회귀면 거기서도 재현돼 거부된다."""
     try:
         data = json.loads(Path(path).read_text())
@@ -2836,7 +2836,7 @@ def main(argv=None):
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--live', action='store_true')
     p.add_argument('--queue', required=True); p.add_argument('--repo', required=True); p.add_argument('--base', required=True)
-    p.add_argument('--limit', type=int, choices=range(1, 6), default=4); p.add_argument('--host', default='node-b')
+    p.add_argument('--limit', type=int, choices=range(1, 6), default=4); p.add_argument('--host', default='msb1')
     p.add_argument('--express', action='store_true')  # 대표 10-28 «열차 급행 — 단독으로 · 급할 때»: --limit 1 은 --express 와 함께만
     p.add_argument('--artifacts', type=Path); p.add_argument('--authorize', default=''); p.add_argument('--op-watching', action='store_true')
     p.add_argument('--land-single', type=Path); p.add_argument('--summary', type=Path); p.add_argument('--integration-head', default='')
@@ -2845,7 +2845,7 @@ def main(argv=None):
     p.add_argument('--shards', type=int, default=12)
     p.add_argument('--exclude', default='')  # 다른 열차가 잡은 PR(쉼표) — dry-run·live 둘 다 같은 값을 준다
     p.add_argument('--retry-host', default='')  # 생략하면 원 배치 호스트(args.host); manager 할당을 명시 전달
-    p.add_argument('--lock', default='')  # 열차별 배치 잠금 디렉터리(예: land-queue.tsv.batch.lock.node-c)
+    p.add_argument('--lock', default='')  # 열차별 배치 잠금 디렉터리(예: land-queue.tsv.batch.lock.minih)
     p.add_argument('--preflight-only', action='store_true')
     p.add_argument('--allow-preflight-overlap', action='store_true', help='OP-authorized same-PR parallel preflight; forbidden for landing')
     a = p.parse_args(argv)

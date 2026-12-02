@@ -1,7 +1,7 @@
 # GRAPH-TEMPLATE-INSTANCE: current Elanous release graph is the compatibility instance.
 # General template: graphs/templates/release/plugin.json; product additions: graphs/release/derive.json.
 # Loader migration binds version/cut/host overrides per run; this file retains current launch semantics until then.
-# Inputs gateRemote (SSH host, e.g. node-b) and gateRemoteMirror (bare mirror path, default ~/mirror/elanous-agent.git): run gate sweeps in temporary remote clones without a matching caller checkout; omit gateRemote for local execution.
+# Inputs gateRemote (SSH host, e.g. msb1) and gateRemoteMirror (bare mirror path, default ~/mirror/elanous-agent.git): run gate sweeps in temporary remote clones without a matching caller checkout; omit gateRemote for local execution.
 # Optional opsHosts: ['local', '<ssh-host>']; omit for no operational upgrades. Optional internalDist publishes the release checkout to the internal feed first; opsRestart: true explicitly allows daemon restarts.
 graph_id: release-loop
 supervisors:

@@ -1,0 +1,10 @@
+version: 1
+description: Declarative policy for W3 3b failure-preservation stage (SI-STAGE-PRESERVE).
+allowed_failure_stages:
+  - review-blocked
+  - gate-failed
+  - aborted
+default_disposition: branch-only
+preserve_worktree_on_push_failure: true
+push_failure_exit: needs-human
+max_reason_chars: 2000

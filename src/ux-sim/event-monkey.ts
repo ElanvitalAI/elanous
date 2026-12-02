@@ -344,7 +344,7 @@ export function emitInjectedEvent(options: EmitInjectedEventOptions): EmitInject
       break;
     }
     case 'land-slot-wait': {
-      const data = { host: 'node-b', occupied: 2, slotWaitSeconds: 600 };
+      const data = { host: 'msb1', occupied: 2, slotWaitSeconds: 600 };
       ledger.write('land-slot-wait', { ...data, waitedSeconds: 600, pr: 99_999_999 });
       emit('pr.land', 'host-busy', data);
       break;

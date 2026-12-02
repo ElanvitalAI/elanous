@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SIM-PACK-WITH-AGENT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-PACK-WITH-AGENT",
+      "reason": "Bundled plugin.yaml scenes pointer compiles on guardian exemplar and auto-runs green after plugin install across 5 seeds"
+    }
+  }
+}

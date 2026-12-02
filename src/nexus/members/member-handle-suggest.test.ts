@@ -71,7 +71,7 @@ test('the static dispatch names include everything the relay refuses, pinned aga
   expect(source.includes(literal)).toBe(true);
   for (const name of JSON.parse(literal) as string[]) expect(STATIC_DISPATCH_HANDLE_NAMES.has(name)).toBe(true);
   for (const name of ['app', 'v1']) expect(STATIC_DISPATCH_HANDLE_NAMES.has(name)).toBe(true);
-  expect(RESERVED_MEMBER_HANDLES.has('user')).toBe(true);
+  expect(RESERVED_MEMBER_HANDLES.has('joosung')).toBe(true);
 });
 
 const reg = (store: ReturnType<typeof createMemberStore>, name: string, email = `${name}@example.test`) =>
@@ -87,7 +87,7 @@ test('store.handleAvailability: ok, taken, reserved, invalid, retired slug', () 
   expect(store.handleAvailability('alpha', a.id).status).toBe('ok');
   expect(store.handleAvailability('admin', b.id).status).toBe('reserved');
   expect(store.handleAvailability('www', b.id).status).toBe('reserved');
-  expect(store.handleAvailability('user', b.id).status).toBe('reserved');
+  expect(store.handleAvailability('joosung', b.id).status).toBe('reserved');
   expect(store.handleAvailability('A!', b.id)).toEqual({ status: 'invalid', alternatives: ['a10', 'a11', 'a12'] });
   expect(store.handleAvailability('9abc', b.id).status).toBe('invalid');
   expect(store.handleAvailability('emk_abc', b.id).status).toBe('invalid');
@@ -127,7 +127,7 @@ const world = () => {
 test('reserved names are rejected by availability, direct claims and authenticated PUT without mutation', async () => {
   const w = world();
   const m = w.member('reserved-tester');
-  for (const name of ['www', 'docs', 'api', 'admin', 'relay', 'mail', 'app', 'user', 'monad']) {
+  for (const name of ['www', 'docs', 'api', 'admin', 'relay', 'mail', 'app', 'joosung', 'monad']) {
     expect((await m.call(`/v1/members/handle/check?handle=${name}`)).json?.status).toBe('reserved');
     expect(() => w.store.claimHandle(m.id, name)).toThrow('reserved member ID');
     const result = await m.call('/v1/members/handle', { method: 'PUT', body: JSON.stringify({ handle: name }) });

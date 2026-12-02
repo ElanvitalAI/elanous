@@ -5,7 +5,7 @@ const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 // `MANUAL-mission-fabric-integration-2026-09-03` — are not secrets and must survive (review must-fix · INSIDE1a).
 const TOKEN = /(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_]{40,}|(?:sk|ghp|gho|ghs|github_pat|xox[abpr])[-_][A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])/g;
 const INTERNAL_SEAT = /\b(?:OP|MK|TC|UX)\b/g;
-// Machine names (node-b …) — the same mask as the public capture mode (`msbN` → `remote-N`).
+// Machine names (msb1 …) — the same mask as the public capture mode (`msbN` → `remote-N`).
 const MACHINE = /\bmsb(\d+)\b/gi;
 const SEAT_EMOJI = /(?:\u{1F451}|🪑|🅞|🅜|🅣|🅤|🅢|🅕)\uFE0F?/gu;
 const SEAT_NAMES: Record<string, string> = { OP: 'COO', MK: 'CMO', TC: 'CTO', UX: 'CXO' };

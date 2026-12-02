@@ -1,3 +1,4 @@
+import { compareTurnEvents, type TurnEvent } from '../../turn-capsule/contract.js';
 import { a5Wordings } from '../../turn-capsule/a5-wording.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // ── Agent tool (Claude Code-compatible Task spawn) ──
@@ -158,19 +159,16 @@ export interface BackgroundAdmissionEntry {
 export function selectNextAdmissionIndex(
   entries: readonly BackgroundAdmissionEntry[],
 ): number {
-  let oldestSubagent = -1;
-  let oldestAny = -1;
+  const asEvent = (entry: BackgroundAdmissionEntry): TurnEvent => ({
+    id: '', dedupeKey: '', text: '',
+    source: entry.priority === 'subagent' ? 'human' : 'urgent-mail',
+    arrivedAt: entry.seq,
+  });
+  let best = -1;
   for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!;
-    if (oldestAny === -1 || entry.seq < entries[oldestAny]!.seq) oldestAny = i;
-    if (
-      entry.priority === 'subagent'
-      && (oldestSubagent === -1 || entry.seq < entries[oldestSubagent]!.seq)
-    ) {
-      oldestSubagent = i;
-    }
+    if (best < 0 || compareTurnEvents(asEvent(entries[i]!), asEvent(entries[best]!)) < 0) best = i;
   }
-  return oldestSubagent >= 0 ? oldestSubagent : oldestAny;
+  return best;
 }
 
 /** Classify a dispatch for admission priority (see BackgroundAdmissionPriority). */

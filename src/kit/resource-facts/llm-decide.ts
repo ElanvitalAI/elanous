@@ -70,6 +70,9 @@ export interface LlmAccountDecision {
   readonly overrides: { readonly active: readonly LlmOverrideSet[]; readonly expired: readonly { readonly o: LlmOverrideSet; readonly why: string }[] };
   readonly conflicts: readonly Conflict[];
   readonly stateAt: string | null;
+  /** GUARDIAN-STATE-STALE-CREDITS: the guardian state is older than levels.state_max_age_min — read as UNKNOWN (its
+   *  subscription levels as L0 · its phase not applied · credit safety stops kept). Absent/null = fresh or no state. */
+  readonly stateStale?: { readonly ageMin: number | null; readonly maxMin: number } | null;
   readonly decidedAt: string;
   /** When the ledger (overrides · guardian state) was last read — another process's intervention shows within LEDGER_TTL_MS. */
   readonly ledgerReadAt: string | null;
@@ -130,6 +133,9 @@ export interface DecideInput {
   readonly events: readonly LlmPolicyLedgerEvent[];
   readonly now: Date;
   readonly ledgerReadAt?: string;
+  /** LLM-SUBSCRIPTION-PACING (mix.yaml): pace per `<provider>:<account>` — hot = a demote claim (layer level) · inside a provider the
+   *  lowest pace goes first (the accounts of one provider even out) · cold = ahead of the even ones. Absent = pack order. */
+  readonly pace?: Readonly<Record<string, { readonly pace: number | null; readonly state: string; readonly why: string }>>;
 }
 
 /** Pure: THE decision. */
@@ -138,7 +144,15 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
   const warnings: string[] = [...loaded.errors, ...loaded.warnings];
   const { active, expired } = foldOverrides(input.events, state, now);
   const pack: LlmAccountPack | null = loaded.pack;
-  const levelOf = (id: string): Level => state?.levels[id]?.level ?? 'L0';
+  // GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): a guardian state older than levels.state_max_age_min is UNKNOWN, not a fact —
+  // 12-02 it froze at «every codex account L3 · credits-default» for 5 h after the windows reset and every consumer kept paying
+  // credits over a free subscription. Stale → the subscription levels read L0 (subscription first: a really full window is
+  // refused by the provider and the rotation moves on), the guardian's phase is not applied, and the credit rows
+  // (`…:credits` budget/floor stops · `…:credits:pace`) keep their last value — a stale safety stop only ever stops spending.
+  const stateMaxAge = pack?.levels.stateMaxAgeMin;
+  const stateStale = stateMaxAge === undefined ? null : staleOf(state, stateMaxAge, now);
+  if (stateStale && state) warnings.push(`guardian state ${state.at} is ${stateStale.ageMin ?? '?'} min old (> levels.state_max_age_min ${stateStale.maxMin}) — unknown: subscription levels read L0 (subscription first) · its phase ${state.phase} is not applied · credit safety stops kept`);
+  const levelOf = (id: string): Level => (stateStale && !id.includes(':credits') ? 'L0' : state?.levels[id]?.level ?? 'L0');
   const conflicts: Conflict[] = [];
   const noteConflict = <V>(knob: string, scope: string, k: Knob<V>): void => {
     const people = k.claims.filter(c => c.overrideId);
@@ -149,8 +163,8 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
   // ── phase (guardian state ⊕ mode overrides) ──
   const phaseNames = new Set(['normal', ...(pack?.phases.map(p => p.name) ?? [])]);
   const phaseClaims: Claim<string>[] = [];
-  if (state && phaseNames.has(state.phase)) phaseClaims.push({ value: state.phase, layer: 'GUARDIAN', why: `guardian 연료관 evaluated ${state.phase} since ${state.phaseSince}`, at: state.at });
-  else if (state) warnings.push(`guardian phase ${state.phase} is not in the pack — normal`);
+  if (state && !stateStale && phaseNames.has(state.phase)) phaseClaims.push({ value: state.phase, layer: 'GUARDIAN', why: `guardian 연료관 evaluated ${state.phase} since ${state.phaseSince}`, at: state.at });
+  else if (state && !stateStale) warnings.push(`guardian phase ${state.phase} is not in the pack — normal`);
   for (const o of active) {
     const m = /^mode:(.+)$/u.exec(o.action);
     if (m && phaseNames.has(m[1]!)) phaseClaims.push(overrideClaim(o, m[1]!));
@@ -184,7 +198,7 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
       const creditLevel = levelOf(`${id}:credits`);
       const levelActs = pack!.levels.actions[level] ?? [];
       const creditActs = pack!.levels.creditActions[creditLevel] ?? [];
-      const lvlWhy = (a: string) => `level ${level} on ${id}${state?.levels[id]?.remainingPercent != null ? ` (remaining ${state.levels[id]!.remainingPercent}%)` : ''} → ${a}`;
+      const lvlWhy = (a: string) => `level ${level} on ${id}${stateStale ? ' (guardian state stale — unknown)' : state?.levels[id]?.remainingPercent != null ? ` (remaining ${state.levels[id]!.remainingPercent}%)` : ''} → ${a}`;
       // credits
       // The layer that stated it ([pack] product default · [overlay] this HQ's choice) is named in the chain.
       const credSrc = loaded.leafSources[`providers.${provider}.accounts.${account}.credits`] ?? 'pack';
@@ -205,6 +219,7 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
       const flag = (act: 'skip' | 'demote' | 'tier_down'): Knob<boolean> => {
         const c: Claim<boolean>[] = [];
         if (levelActs.includes(act)) c.push({ value: true, layer: 'level', why: lvlWhy(act) });
+        if (act === 'demote' && input.pace?.[id]?.state === 'hot') c.push({ value: true, layer: 'level', why: `mix.yaml pacing: ${input.pace[id]!.why} → demote` });
         if (act === 'skip' && phaseRule?.set.skip?.includes(id)) c.push({ value: true, layer: 'phase', why: phaseWhy('skips it') });
         for (const o of active) if (o.action === act && scopeMatches(o.scope, id, 'routing')) c.push(overrideClaim(o, true));
         return pick(c, false);
@@ -222,8 +237,11 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
     if (!rows.length) continue;
     const LR = (l: Level) => ['L0', 'L1', 'L2', 'L3'].indexOf(l);
     // Demoted accounts go after every non-demoted one (whatever their level), and among themselves by level.
-    route[provider] = rows.map((r, i) => ({ r, i, key: r.demote.value ? 1 + LR(r.level) : 0 }))
-      .sort((a, b) => a.key - b.key || a.i - b.i).filter(x => x.r.routable).map(x => x.r.account);
+    // LLM-SUBSCRIPTION-PACING: among the same key, a cold window first, then the lowest pace (unknown pace keeps the pack order).
+    const paceKey = (r: AccountDecision): number => { const p = input.pace?.[r.id]; return p?.state === 'cold' ? -1 : p?.pace ?? Number.POSITIVE_INFINITY; };
+    route[provider] = rows.map((r, i) => ({ r, i, key: r.demote.value ? 1 + LR(r.level) : 0, pk: paceKey(r) }))
+      .sort((a, b) => a.key - b.key || (a.pk === b.pk ? 0 : a.pk === Number.POSITIVE_INFINITY ? 1 : b.pk === Number.POSITIVE_INFINITY ? -1 : a.pk - b.pk) || a.i - b.i)
+      .filter(x => x.r.routable).map(x => x.r.account);
     const balanceOf = (id: string): number | null => state?.credits?.[`${id}:credits`]?.balance ?? null;
     const spenders = rows.map((r, i) => ({ r, i, b: balanceOf(r.id) })).filter(x => x.r.credits.value && x.r.routable);
     if (pp.creditOrder === 'by_balance_desc') spenders.sort((x, y) => (y.b ?? -1) - (x.b ?? -1) || x.i - y.i);
@@ -253,13 +271,20 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
   return {
     pack: PACK_NAME, revision: loaded.revision,
     // since = when the WINNING claim started: the guardian's phaseSince, or the override's time when a person's mode won.
-    phase: { ...phaseKnob, since: phaseKnob.winner?.layer === 'GUARDIAN' ? state?.phaseSince ?? null : phaseKnob.winner?.at ?? null, pending: state?.pendingPhase ?? null },
+    phase: { ...phaseKnob, since: phaseKnob.winner?.layer === 'GUARDIAN' ? state?.phaseSince ?? null : phaseKnob.winner?.at ?? null, pending: stateStale ? null : state?.pendingPhase ?? null },
     fallbackIndex, implementation, accounts, route, creditRoute, fallback,
     grokWeeklyCapPercent: pack?.providers.grok?.weeklyCapPercent ?? null,
     fallbackModel: pack?.providers.openrouter?.fallbackModel ?? null,
     overrides: { active, expired }, conflicts,
-    stateAt: state?.at ?? null, decidedAt: now.toISOString(), ledgerReadAt: input.ledgerReadAt ?? null, warnings,
+    stateAt: state?.at ?? null, stateStale, decidedAt: now.toISOString(), ledgerReadAt: input.ledgerReadAt ?? null, warnings,
   };
+}
+
+/** Pure: is the guardian state older than `maxMin` (an unparsable `at` counts as stale)? null = fresh, or no state at all. */
+export function staleOf(state: Pick<LlmStateEvent, 'at'> | null, maxMin: number, now: Date): { ageMin: number | null; maxMin: number } | null {
+  if (!state) return null;
+  const age = (now.getTime() - Date.parse(state.at)) / 60_000;
+  return age <= maxMin ? null : { ageMin: Number.isFinite(age) ? Math.round(age) : null, maxMin };
 }
 
 // ── per-use payment (AUTHORING-PAYS-CREDITS) ──
@@ -319,7 +344,7 @@ function knobLine<V>(name: string, k: Knob<V>): string {
 /** Human chain — «credits OFF because override by 대표 until 06:00 · level L2 on team». */
 export function explainLines(d: LlmAccountDecision, account?: string): string[] {
   const L: string[] = [];
-  L.push(`${d.pack} rev ${d.revision ?? '(no pack — legacy config keys)'} · decided ${d.decidedAt}${d.stateAt ? ` · guardian state ${d.stateAt}` : ' · no guardian state yet (all L0 · normal)'}${d.ledgerReadAt ? ` · overrides as of ${d.ledgerReadAt} (another process's change shows within ${LEDGER_TTL_MS / 1000}s)` : ''}`);
+  L.push(`${d.pack} rev ${d.revision ?? '(no pack — legacy config keys)'} · decided ${d.decidedAt}${d.stateAt ? ` · guardian state ${d.stateAt}` : ' · no guardian state yet (all L0 · normal)'}${d.stateStale ? ` · ⚠ STALE ${d.stateStale.ageMin ?? '?'} min > ${d.stateStale.maxMin} — unknown: subscription first, its phase not applied` : ''}${d.ledgerReadAt ? ` · overrides as of ${d.ledgerReadAt} (another process's change shows within ${LEDGER_TTL_MS / 1000}s)` : ''}`);
   L.push(knobLine('phase', d.phase) + (d.phase.pending ? `\n      ⏳ ${d.phase.pending} wanted by the rules — waits for the CEO (requires_ceo)` : ''));
   L.push(knobLine('fallback index', d.fallbackIndex) + ` → chain ${d.fallback.join(' → ') || '-'}`);
   L.push(knobLine('implementation', d.implementation));
@@ -371,9 +396,16 @@ export const latestState = (events: readonly LlmPolicyLedgerEvent[]): LlmStateEv
 export function llmAccountDecision(consumer?: string, now = new Date()): LlmAccountDecision {
   const loaded = loadLlmAccountPack();
   const { events, warning } = readLlmPolicyEvents(now.getTime());
-  const d = decideLlmAccounts({ loaded, state: latestState(events), events, now, ...(ledgerReadAt ? { ledgerReadAt } : {}) });
+  let pace: DecideInput['pace'];
+  try { pace = (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePaceById(now.getTime()); } catch { pace = undefined; }
+  const d = decideLlmAccounts({ loaded, state: latestState(events), events, now, ...(ledgerReadAt ? { ledgerReadAt } : {}), ...(pace && Object.keys(pace).length ? { pace } : {}) });
   const out = warning ? { ...d, warnings: [...d.warnings, warning] } : d;
   if (consumer) reportApplied(consumer, out.revision, out.phase.value, now, loaded.changedAtMs);
+  // GUARDIAN-STATE-STALE-CREDITS: every live consumer is a second detector of a frozen guardian (independent of its pulse) —
+  // one debug row ⊕ one incident merge per process per 10 min (src/kit/resource-facts/llm-state-watch.ts). Never throws.
+  if (out.stateStale) {
+    try { (require('./llm-state-watch.js') as typeof import('./llm-state-watch.js')).reportStaleFromConsumer({ stale: true, ageMin: out.stateStale.ageMin, maxMin: out.stateStale.maxMin, at: out.stateAt }, now); } catch { /* observation only */ }
+  }
   return out;
 }
 
@@ -483,4 +515,46 @@ export function decidedProviderTierDown(provider: string, consumer = 'model-by-d
 /** What a Pod snapshot carries: the revision and phase the host decided with. */
 export function decidedSnapshotStamp(consumer = 'pod-snapshot'): { revision: string | null; phase: string } {
   return safe(() => { const d = llmAccountDecision(consumer); return { revision: d.revision, phase: d.phase.value }; }) ?? { revision: null, phase: 'normal' };
+}
+
+/** LLM-POLICY-POD-SNAPSHOT: effective host account-routing decision carried into a Pod config snapshot
+ *  so Pod children follow host demotions, skips, rotation thresholds, and credits without reading an image pack copy. */
+export interface DecidedPodAccountPolicy {
+  readonly revision: string | null;
+  readonly phase: string;
+  readonly routeOrder: readonly string[];
+  readonly rotateAtPercent: Readonly<Record<string, number>>;
+  readonly skipped: readonly string[];
+  readonly creditAccounts: readonly string[];
+  readonly quotaPolicy: 'credits' | 'fallback';
+}
+
+/** Pure projection from `decideLlmAccounts` output into the Pod snapshot payload. */
+export function podAccountPolicyFromDecision(d: LlmAccountDecision): DecidedPodAccountPolicy {
+  const codexRows = d.accounts.filter(a => a.provider === 'openai-codex');
+  const rotateAtPercent: Record<string, number> = {};
+  for (const row of [...codexRows].sort((a, b) => a.account.localeCompare(b.account))) {
+    rotateAtPercent[row.account] = row.rotateAtPercent;
+  }
+  const skipped = codexRows.filter(a => a.skip.value).map(a => a.account).sort();
+  const creditAccounts = codexRows.filter(a => a.credits.value && a.routable).map(a => a.account);
+  const quotaPolicy: 'credits' | 'fallback' = creditAccounts.length > 0 ? 'credits' : 'fallback';
+  return {
+    revision: d.revision,
+    phase: d.phase.value,
+    routeOrder: [...(d.route['openai-codex'] ?? [])],
+    rotateAtPercent,
+    skipped,
+    creditAccounts,
+    quotaPolicy,
+  };
+}
+
+/** Host-side accessor for Pod config snapshot: returns undefined when no policy pack is active. */
+export function decidedPodAccountPolicy(consumer = 'pod-snapshot'): DecidedPodAccountPolicy | undefined {
+  return safe(() => {
+    const d = llmAccountDecision(consumer);
+    if (!d.revision) return undefined;
+    return podAccountPolicyFromDecision(d);
+  });
 }

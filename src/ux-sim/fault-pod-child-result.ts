@@ -25,7 +25,7 @@ export function podChildResultScenario(): PodChildResultScenario {
   const harvestAttempt = classifyPodTerminal({
     childRunId: 'run-second-harvest', state: 'complete', env: { ELANOUS_HARNESS_SEAT: 'UX' },
     disposition: { stage: 'pr-opened', ok: true, prNumber: 32614,
-      prUrl: 'https://github.com/ElanvitalAI/elanous/pull/32614', branch: 'self-impl/coord-entrance-fold' },
+      prUrl: 'https://github.com/joosung80/elanous-agent/pull/32614', branch: 'self-impl/coord-entrance-fold' },
     at: '2026-10-28T09:35:29Z',
   });
   return { firstAttempt: firstAttempt ?? {}, harvestAttempt };

@@ -7,6 +7,7 @@ import { liveStewardCaps } from '../live-caps.js';
  * Prints one JSON line `{ outcome, ... }` and appends the window goal line to {stateRoot}/loops/board-steward.jsonl.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { opMailAllowed } from '../../kit/mail-door/op-inbound-budget.js';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
@@ -96,7 +97,9 @@ export function liveBoardDeps(input: { live: boolean; stateRoot: string; seatSta
     requireDoneWhen: livePullRequiresDoneWhen,
     // ADMIN-RESOLVE-NOT-NAG — a board breach is a fact line, not an ask: steward-space r1 assigns free hands and wakes
     // holders on their own cells; to OP it rides the 30-min machine digest (SIGNAL-DIET), never as a decision item.
-    card: (line, to) => safe(() => { const st = openMsgStore(defaultMsgStorePath()); try { st.append({ from: 'ORCHESTRATOR', to, body: line, kind: 'board-notice', intent: 'info', refs: ['board-steward'] }); } finally { st.close(); } }, undefined),
+    // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml ORCHESTRATOR per_day 0): a BOARD notice to OP is state — the board state file ⊕ the
+    // digest line are its record, no OP mail (another recipient as before · an unreadable budget table mails as before)
+    card: (line, to) => safe(() => { if (!opMailAllowed('ORCHESTRATOR', to)) return; const st = openMsgStore(defaultMsgStorePath()); try { st.append({ from: 'ORCHESTRATOR', to, body: line, kind: 'board-notice', intent: 'info', refs: ['board-steward'] }); } finally { st.close(); } }, undefined),
   };
 }
 

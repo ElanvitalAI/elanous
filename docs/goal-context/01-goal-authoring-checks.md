@@ -192,7 +192,7 @@ entry-mode 전면 제거·dead 코드 정리)이고, ***「골을 만족시키�
 ✅⑨ 이 골이 «실제로 도는 곳»과 «게이트가 도는 곳»이 같은 운영체제인가 (2026-09-27 🅞 제보 표본 1 → ***같은 날 표본 2 로 «승격»***)
    🩸 실물(#20866 `intake grounding-sync`): 모듈이 `realpathSync(dir) !== dir` 로 링크를 막았다.
       macOS 는 `/var → /private/var` «조상» 링크라 멀쩡한 임시 폴더를 늘 거부한다.
-      📏 node-b Pod(Linux)의 게이트·리뷰 «네 라운드»를 전부 통과했고, 그 명령이 실제로 도는 곳은 호스트 mbp 였다.
+      📏 msb1 Pod(Linux)의 게이트·리뷰 «네 라운드»를 전부 통과했고, 그 명령이 실제로 도는 곳은 호스트 mbp 였다.
    ⭐ Pod 기판(`--substrate pod`)의 게이트는 «Linux 에서 무는가»만 답한다.
       호스트 전용 자리 — 파일시스템 실경로·launchd·`~/Library`·`/var/folders`·macOS 명령 — 는 거기서 안 보인다.
    🩹 골에 넣을 것(둘 중 하나):

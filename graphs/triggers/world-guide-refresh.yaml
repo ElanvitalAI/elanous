@@ -1,0 +1,39 @@
+# WORLD-GUIDE-VIA-NEXUS (0.4.5 P1 · owner GUARDIAN · 대표 12-02 22:2x «넥서스를 통해서 수호자 누군가가 현재 세계에 대한 안내를 해야»):
+# GUARDIAN keeps the nexus world guide fresh — the normalized world model every Elan (v5 task-mode loop agent) reads at wake
+# instead of our federation files. Sources = this environment's adapter (federation: liaison-map · decision-routing · pipeline ·
+# federation.yaml · world-guide.yaml). A new version only when the sources' hash changed (an org change = the next wake follows it).
+# Writes {stateRoot}/loop-agents/guardian/world-guide.json for guardian KPI world_guide_age_min. Code: src/nexus/world/guide/live.ts.
+graph_id: world-guide-refresh
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 수호자 · 세계 안내 갱신 — 원천 해시가 바뀌면 넥서스 세계 모델 새 판 · 보류 신호 재전송
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 10 min, LLM 0: builds the world model through the environment adapter, signs it as GUARDIAN and writes it to the
+    nexus world ledger only when the sources' hash changed (else renews freshness), reposts held Elan signals whose kind has an
+    owner again, ticks the Elan signal board's ladder, and writes {stateRoot}/loop-agents/guardian/world-guide.json for guardian
+    KPI world_guide_age_min.
+  owner: OP
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/guardian/world-guide.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:world-guide-refresh-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

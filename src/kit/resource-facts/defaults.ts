@@ -10,8 +10,8 @@ type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu'> & { ncpu?: number 
 export const DEFAULT_HOSTS: readonly DefaultHost[] = [
   { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 1 },
   { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 2 },
-  { host: 'node-b', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 3 },
-  { host: 'node-c', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 4 },
+  { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 3 },
+  { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 4 },
   { host: 'mshq', roles: ['hand'], paid: false, paidApproved: false, hq: true, health: 'unknown', priority: 9 },
   { host: 'aws1', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 10 },
   { host: 'aws2', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 11 },
@@ -22,8 +22,8 @@ export const DEFAULT_HOSTS: readonly DefaultHost[] = [
 
 /** Measured warm worker limits; unlisted host/tier pairs have no capacity. */
 export const DEFAULT_WARM_POOL_QUOTAS: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>> = {
-  'node-b': { standard: 16 }, 'node-c': { standard: 4 }, 'elangram-wsl': { standard: 5 },
-  'host-e-wsl': { standard: 5 }, 'gcp1': { standard: 2 }, 'aws1': { standard: 2 },
+  'msb1': { standard: 16 }, 'minih': { standard: 4 }, 'elangram-wsl': { standard: 5 },
+  'elanainuc-wsl': { standard: 5 }, 'gcp1': { standard: 2 }, 'aws1': { standard: 2 },
   'aws2': { standard: 2 }, 'mbp': { lite: 7 },
 };
 
@@ -47,12 +47,13 @@ export const DEFAULT_LLM: LlmRouting = {
     'luna-third': { provider: 'codex', accounts: ['third'], engine: 'luna', model: 'gpt-6-luna', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'third' }, owner: 'GUARDIAN' },
     'claude-acp': { provider: 'claude', accounts: ['default'], engine: 'claude-acp', model: 'opus', cost: 'subscription', owner: 'OP' },
     // Gemini over agy acp (Antigravity CLI · personal login · the GEMINI quota group) — the ACP model is always explicit.
-    'gemini-acp': { provider: 'agy', accounts: ['default'], engine: 'gemini-acp', model: 'gemini-4-neon-high', cost: 'subscription', owner: 'OP' },
+    // NEON-TO-HYDROGEN (대표 12-02 09:4x «모두 hydrogen 으로 · neon 이 토큰을 너무 많이 씀»): agy review / hand model = hydrogen.
+    'gemini-acp': { provider: 'agy', accounts: ['default'], engine: 'gemini-acp', model: 'gemini-4-hydrogen-high', cost: 'subscription', owner: 'OP' },
     'grok': { provider: 'grok', accounts: ['default'], engine: 'grok', model: 'grok-4.7', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-plan': { provider: 'zai', accounts: ['plan-5h', 'plan-week'], engine: 'glm', model: 'glm-5.3', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'glm', model: 'z-ai/glm-5.3', cost: 'credits', owner: 'GUARDIAN' },
     // LOOP-VOICE-GRADES (대표 12-01 11:5x): the top loop-voice grade's third step — OpenRouter credits ($3/$15 per M · checked by OP).
-    'gemini-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'gemini', model: 'google/gemini-4-neon', cost: 'credits', owner: 'GUARDIAN' },
+    'gemini-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'gemini', model: 'google/gemini-4-hydrogen', cost: 'credits', owner: 'GUARDIAN' },
     // LLM-COST-DOWN (CEO 12-01 23:1x «glm 구독과 grok 구독 그리고 luna openrouter 로 분산»): the base loop-voice grade's first step.
     'luna-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'luna', model: 'openai/gpt-6-luna', cost: 'credits', owner: 'GUARDIAN' },
   },
@@ -86,14 +87,14 @@ export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
 };
 
 /** tsc-timeout re-run order (land.graph.retryHosts default). */
-export const DEFAULT_RETRY_HOSTS: readonly string[] = ['node-b', 'minim5', 'mbp'];
+export const DEFAULT_RETRY_HOSTS: readonly string[] = ['msb1', 'minim5', 'mbp'];
 
 /** The ops seat-state folder under the home directory (moved crontab lines' `{seatState}` · `$ELANOUS_SEAT_STATE` overrides). */
 export const DEFAULT_SEAT_STATE_SEGMENTS: readonly string[] = ['elanous-hq', 'seat-state'];
 
 /** Last-resort protected-host lease fallback (relocated from src/guardian/host-lease-policy.ts into resource-facts defaults). */
 export function defaultHostLeaseFallback(): {
-  readonly alternatives: readonly ['mshq', 'node-c', 'aws1', 'gcp2'];
+  readonly alternatives: readonly ['mshq', 'minih', 'aws1', 'gcp2'];
   readonly rules: ReadonlyArray<{
     readonly host: string;
     readonly matchKey: 'consumer' | 'purpose';
@@ -102,10 +103,10 @@ export function defaultHostLeaseFallback(): {
   }>;
 } {
   return {
-    alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] as const,
+    alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] as const,
     rules: [
       { host: 'gcp1', matchKey: 'consumer', matchValue: 'TSC-DIET', denyReason: 'exclusive-lease-conflict' },
-      { host: 'node-b', matchKey: 'purpose', matchValue: 'release-cut-gate', denyReason: 'host-purpose-restricted' },
+      { host: 'msb1', matchKey: 'purpose', matchValue: 'release-cut-gate', denyReason: 'host-purpose-restricted' },
     ],
   };
 }

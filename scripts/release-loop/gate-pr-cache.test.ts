@@ -7,7 +7,7 @@ import { decidePrGateCache, type PrGateCacheInput } from './gate-pr-cache.js';
 
 const base = 'a'.repeat(40), head = 'b'.repeat(40), main = 'c'.repeat(40);
 const cohort = ['src/a.test.ts', 'src/b.test.ts'];
-const summary = { head40: head, base40: base, remoteHost: 'node-b', verdict: 'passed', exitCode: 0,
+const summary = { head40: head, base40: base, remoteHost: 'msb1', verdict: 'passed', exitCode: 0,
   introduced: 0, unknown: 0, preconditionUnmet: 0, unrunImporters: 0, cohort };
 const input = (patch: Partial<PrGateCacheInput> = {}): PrGateCacheInput => ({ summary, head, main, singlePr: true,
   baseAncestorOfHead: true, baseAncestorOfMain: true, mainChangedFiles: [], inertDocsAddedOnly: true,

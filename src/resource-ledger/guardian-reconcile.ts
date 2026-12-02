@@ -74,7 +74,7 @@ export interface ResourceReconcileTickDeps {
   hostReadiness?: typeof readHostReadiness;
 }
 
-type GuardianFinding = ResourceFinding | { kind: 'release-reservation'; host: 'node-b'; id: string; detail: string; action: 'report-only' };
+type GuardianFinding = ResourceFinding | { kind: 'release-reservation'; host: 'msb1'; id: string; detail: string; action: 'report-only' };
 
 export type ResourceReconcileSnapshot = Awaited<ReturnType<typeof resourceReconcileTick>> & {
   stale: boolean; staleReason?: string; lastFailureAt?: string;
@@ -123,11 +123,11 @@ export async function resourceReconcileTick(overrides: ResourceReconcileTickDeps
       observedAtMs: candidate.observedAtMs }),
   });
   const releaseReservation = overrides.releaseReservation?.()
-    ?? inspectReleaseGateHost(gateHostReservationRoot(), 'node-b', { reclaimDead: false });
+    ?? inspectReleaseGateHost(gateHostReservationRoot(), 'msb1', { reclaimDead: false });
   const findings: GuardianFinding[] = [...snapshot.findings, ...fingerprintFindings,
     ...(fingerprintReadError ? [{ kind: 'measurement-unavailable' as const, host: 'local', id: 'run.fp', detail: fingerprintReadError, action: 'report-only' as const }] : []),
-    { kind: 'release-reservation' as const, host: 'node-b', id: releaseReservation.status,
-    detail: releaseReservation.status === 'free' ? 'node-b release reservation is free'
+    { kind: 'release-reservation' as const, host: 'msb1', id: releaseReservation.status,
+    detail: releaseReservation.status === 'free' ? 'msb1 release reservation is free'
       : `${releaseReservation.status}: ${releaseReservation.reason}${releaseReservation.runId ? ` · run=${releaseReservation.runId}` : ''}`,
     action: 'report-only' as const }];
   const event = { hosts: snapshot.measurements.length,

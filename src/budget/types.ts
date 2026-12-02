@@ -170,8 +170,19 @@ export interface AccountUsageRow {
   /** KEYS-PROACTIVE-REFRESH (대표 11-28): the login's OWN expiry — the access JWT `exp` and `last_refresh` of the CODEX_HOME this row
    *  read (times only). Distinct from `resetCredits` (the expiry of the account's rate-limit reset credits). codex rows only. */
   readonly token?: { readonly home: string; readonly accessExpiresAt: string | null; readonly lastRefresh: string | null };
+  /** GUARDIAN-STATE-STALE-CREDITS (대표 12-02): every CODEX_HOME of this account (same account tag) with a quota signal on disk —
+   *  its used % and AGE · `stale` (older than the signal window) / `reset-passed` (its window already reset) = unknown, never
+   *  «full». codex rows on a live read only (absent = byte-identical to before). */
+  readonly signals?: readonly CodexHomeSignal[];
   /** 행 끝에 붙는 한 줄(출처·실수치) — 없으면 종전 문면과 바이트 동일. */
   readonly note?: string;
+}
+
+export interface CodexHomeSignal {
+  readonly home: string;
+  readonly usedPercent: number | null;
+  readonly ageMin: number | null;
+  readonly state: 'fresh' | 'stale' | 'reset-passed';
 }
 
 export interface UnifiedUsageReport {

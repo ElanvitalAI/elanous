@@ -9,6 +9,7 @@ import { debug } from '../../src/debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../../src/instance/resolve.js';
 import { readSchedules } from '../../src/release-loop/feature-store.js';
 import { landingFreezeMessage, readLandingFreeze, type LandingFreeze } from '../../src/release-loop/landing-freeze.js';
+import { policyNextReleaseVersion, releaseLineTransitions } from '../../src/release-loop/release-line-policy.js';
 import { baseVersion, isReleaseVersion, isStableVersion, prereleaseKind } from './release-version.js';
 import { cutReleaseBranch } from './cut-branch.js';
 import { runCutGateImagePrebuild, prebuildFailureLine, type CutGateImagePrebuildOutcome } from './gate-image-pin.js';
@@ -35,6 +36,8 @@ type Output = { outcome: 'ok' | 'error'; kind: Kind | null; version: string | nu
  */
 export function devBumpTarget(version: string, scheduled: readonly string[]): string {
   const base = baseVersion(version);
+  const policyNext = policyNextReleaseVersion(base);
+  if (policyNext) return `${policyNext}-dev.0`;
   const parts = (v: string) => v.split('.').map(BigInt);
   const cmp = (a: string, b: string) => { const x = parts(a); const y = parts(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1; return 0; };
   const later = scheduled.filter((v) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) && cmp(v, base) > 0).sort(cmp);
@@ -52,12 +55,14 @@ function liveScheduledVersions(): string[] {
 }
 
 export function nextDevVersion(version: string): string {
-  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(isReleaseVersion(version) ? baseVersion(version) : version);
+  const base = isReleaseVersion(version) ? baseVersion(version) : version;
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(base);
   if (!match) throw new Error(`invalid release version: ${version}`);
-  return `${match[1]}.${match[2]}.${BigInt(match[3]!) + 1n}-dev.0`;
+  const policyNext = policyNextReleaseVersion(base);
+  return policyNext ? `${policyNext}-dev.0` : `${match[1]}.${match[2]}.${BigInt(match[3]!) + 1n}-dev.0`;
 }
 
-/** Is main carrying the published release immediately before this cut (patch, minor, or major boundary)? */
+/** Is main carrying the published release immediately before this cut (patch, minor, major, or policy release-line boundary)? */
 function previousPublishedLine(version: string, current: string): string | null {
   const target = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(baseVersion(version));
   const carried = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.(0|[1-9]\d*))?$/.exec(current);
@@ -67,7 +72,9 @@ function previousPublishedLine(version: string, current: string): string | null 
   const nextPatch = priorMajor === major && priorMinor === minor && priorPatch + 1n === patch;
   const nextMinor = priorMajor === major && priorMinor + 1n === minor && patch === 0n;
   const nextMajor = priorMajor + 1n === major && minor === 0n && patch === 0n;
-  return nextPatch || nextMinor || nextMajor ? `${priorMajor}.${priorMinor}.${priorPatch}` : null;
+  const previous = `${priorMajor}.${priorMinor}.${priorPatch}`;
+  const policyTransition = releaseLineTransitions().some((item) => item.published === previous && item.next === baseVersion(version));
+  return nextPatch || nextMinor || nextMajor || policyTransition ? previous : null;
 }
 
 function compareVersionParts(left: readonly bigint[], right: readonly bigint[]): number {

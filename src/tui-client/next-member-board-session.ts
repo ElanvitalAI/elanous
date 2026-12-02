@@ -2,10 +2,31 @@
 const CALL = 'elanous.member-board-session.call';
 const RESULT = 'elanous.member-board-session.result';
 
-export type MemberBoardSession = { nexusUrl: string; sessionToken: string };
+export type MemberBoardSession = { nexusUrl: string; sessionToken: string; appSlug?: string };
 export type MemberBoardSessionSource = () => MemberBoardSession | undefined;
 export type MemberBoardSessionCall = { type: typeof CALL; callId: string };
 export type MemberBoardSessionResult = { type: typeof RESULT; callId: string; session?: MemberBoardSession };
+
+/** Validates an optional member-bound appSlug before crossing the Next IPC boundary. */
+export function isValidMemberBoardAppSlug(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(value);
+}
+
+function normalizeMemberBoardSession(value: unknown): MemberBoardSession | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const row = value as Partial<MemberBoardSession>;
+  if (typeof row.nexusUrl !== 'string' || !row.nexusUrl || typeof row.sessionToken !== 'string' || !row.sessionToken) {
+    return undefined;
+  }
+  if (row.appSlug !== undefined && !isValidMemberBoardAppSlug(row.appSlug)) {
+    return undefined;
+  }
+  return {
+    nexusUrl: row.nexusUrl,
+    sessionToken: row.sessionToken,
+    ...(row.appSlug !== undefined ? { appSlug: row.appSlug } : {}),
+  };
+}
 
 export function isMemberBoardSessionCall(value: unknown): value is MemberBoardSessionCall {
   const row = value as Partial<MemberBoardSessionCall> | null;
@@ -13,10 +34,10 @@ export function isMemberBoardSessionCall(value: unknown): value is MemberBoardSe
 }
 
 export function answerMemberBoardSessionCall(source: MemberBoardSessionSource | null, call: MemberBoardSessionCall): MemberBoardSessionResult {
-  let session: MemberBoardSession | undefined;
-  try { session = source?.(); } catch { /* missing host identity stays anonymous */ }
-  return { type: RESULT, callId: call.callId,
-    ...(session?.nexusUrl && session.sessionToken ? { session } : {}) };
+  let raw: MemberBoardSession | undefined;
+  try { raw = source?.(); } catch { /* missing host identity stays anonymous */ }
+  const session = normalizeMemberBoardSession(raw);
+  return { type: RESULT, callId: call.callId, ...(session ? { session } : {}) };
 }
 
 export function requestMemberBoardSession(
@@ -34,9 +55,7 @@ export function requestMemberBoardSession(
     const onMessage = (value: unknown) => {
       const row = value as Partial<MemberBoardSessionResult> | null;
       if (!row || row.type !== RESULT || row.callId !== callId) return;
-      const session = row.session;
-      done(session && typeof session.nexusUrl === 'string' && typeof session.sessionToken === 'string'
-        && session.nexusUrl && session.sessionToken ? session : undefined);
+      done(normalizeMemberBoardSession(row.session));
     };
     const timer = setTimeout(() => done(), timeoutMs);
     proc.on('message', onMessage);

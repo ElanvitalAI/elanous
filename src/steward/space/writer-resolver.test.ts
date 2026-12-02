@@ -55,6 +55,8 @@ test('writer check ladder: open PR → continue on it · other seat commit → c
   expect(resolveWriterCheck({ ...h, refs: [] }, ports({ uncommitted: () => ['src/b.ts'] })))
     .toEqual({ kind: 'resolve', cause: 'writer-handover', answer: 'uncommitted files in /wt/tc-h-cx-1 (src/b.ts) — Someone else\'s uncommitted WIP blocking a cell: send its owner one line → no reply in 30 min → keep a preservation copy (branch wip-keep/<seat>-<date>, or `git stash push -u -m <tag>` with the stash SHA recorded) → take it over. WIP untouched for 24 h: take it over at once the same way. Reading and copying WIP is always allowed — never answer «preserve the existing WIP, do not touch it».' });
   expect(resolveWriterCheck(h, ports())).toEqual({ kind: 'resolve', cause: 'writer-handover', answer: 'no open PR and no recent commit on these paths — you are the writer; proceed' });
+  expect(resolveWriterCheck(h, ports({ leaseOf: () => 'HAND-9 holds CELL-A (0.4.3) · worktree /wt/h9 · head abc · since 2026-12-02T05:00:00.000Z · no receipt yet — continue on top of HAND-9\'s worktree, do not open a second writer' })))
+    .toEqual({ kind: 'resolve', cause: 'writer-handover', answer: 'HAND-9 holds CELL-A (0.4.3) · worktree /wt/h9 · head abc · since 2026-12-02T05:00:00.000Z · no receipt yet — continue on top of HAND-9\'s worktree, do not open a second writer' });
   // A port that throws is «unknown», not a crash.
   expect(resolveWriterCheck(h, ports({ openPrs: () => { throw new Error('gh down'); } }))!.kind).toBe('escalate');
   expect(resolveWriterCheck(h, ports(), { prs: null })!.kind).toBe('escalate');

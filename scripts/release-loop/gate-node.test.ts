@@ -86,7 +86,7 @@ test('GATE-NODE-STALE-RUNNING: watchdog reads the current result JSON and batche
   writeFileSync(join(logDir, 'pod-4-partial.json'), JSON.stringify({ rc: 0 }));
   const board = [
     { id: 'pod-0', state: 'running' as const, startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), job: 'job-0', attemptId: 'attempt-0', resultFile: 'pod-0-retry.json' },
-    { id: 'pod-1', state: 'retry' as const, startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), job: 'job-1', resultFile: 'pod-1.json', host: 'node-b' },
+    { id: 'pod-1', state: 'retry' as const, startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), job: 'job-1', resultFile: 'pod-1.json', host: 'msb1' },
     { id: 'pod-2', state: 'running' as const, startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), job: 'job-2', resultFile: 'pod-2.json', host: 'msb2' },
     { id: 'pod-3', state: 'retry' as const, job: 'job-3', resultFile: 'pod-3.json', host: 'msb2' },
     { id: 'pod-4', state: 'running' as const, startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), resultFile: 'pod-4-partial.json' },
@@ -96,7 +96,7 @@ test('GATE-NODE-STALE-RUNNING: watchdog reads the current result JSON and batche
   try {
     const result = reconcileStaleGateShardBoard({ version: '0.2.39', board, logDir, now: new Date(), kubectl: ((args: readonly string[]) => {
       calls.push([...args]);
-      return args.includes('node-b')
+      return args.includes('msb1')
         ? { status: 0, stdout: JSON.stringify({ metadata: { name: 'job-1' }, status: { conditions: [{ type: 'Complete', status: 'True' }] } }), stderr: '' }
         : args.includes('jobs')
           ? { status: 1, stdout: JSON.stringify({ items: [{ metadata: { name: 'job-2' }, status: { conditions: [{ type: 'Failed', status: 'True' }] } }] }), stderr: 'job-3 not found' }
@@ -108,7 +108,7 @@ test('GATE-NODE-STALE-RUNNING: watchdog reads the current result JSON and batche
     expect(result.board.map((shard) => [shard.id, shard.state, shard.rc])).toEqual([['pod-0', 'done', 2], ['pod-1', 'done', undefined], ['pod-2', 'failed', undefined], ['pod-3', 'retry', undefined], ['pod-4', 'running', undefined], ['pod-5', 'running', undefined]]);
     expect(result.finalized.map(({ shard, source }) => [shard, source])).toEqual([['pod-0', 'result-json'], ['pod-1', 'kubernetes-job-terminal'], ['pod-2', 'kubernetes-job-terminal']]);
     expect(calls).toEqual([
-      ['--context', 'node-b', '-n', 'elanous-test', 'get', 'jobs', 'job-1', '-o', 'json'],
+      ['--context', 'msb1', '-n', 'elanous-test', 'get', 'jobs', 'job-1', '-o', 'json'],
       ['--context', 'msb2', '-n', 'elanous-test', 'get', 'jobs', 'job-2', 'job-3', 'current-job', '-o', 'json'],
       ['--context', 'msb2', '-n', 'elanous-test', 'get', 'job', 'job-3', '-o', 'json'],
       ['--context', 'msb2', '-n', 'elanous-test', 'get', 'job', 'current-job', '-o', 'json'],
@@ -118,7 +118,7 @@ test('GATE-NODE-STALE-RUNNING: watchdog reads the current result JSON and batche
 
 test('GATE-NODE-STALE-RUNNING: retry start drops the previous Job pointer while the new Job is not yet placed', () => {
   const prior = { id: 'pod-0', state: 'running' as const, startedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
-    endedAt: new Date(Date.now() - 4 * 60_000).toISOString(), host: 'node-b', job: 'old-job', resultFile: 'pod-0-retry.json', attemptId: 'old-attempt' };
+    endedAt: new Date(Date.now() - 4 * 60_000).toISOString(), host: 'msb1', job: 'old-job', resultFile: 'pod-0-retry.json', attemptId: 'old-attempt' };
   const retry = beginGateShardAttempt(prior, new Date());
   expect(retry).toMatchObject({ id: 'pod-0', state: 'retry' });
   expect(retry.startedAt).not.toBe(prior.startedAt);
@@ -314,11 +314,11 @@ const A = 'src/a.test.ts > A', B = 'src/b.test.ts > B', C = 'src/c.test.ts > C',
 const scratch: string[] = [];
 const homeRepoFixture = ['', 'home', 'ubuntu', 'repo'].join('/');
 test('gate host reservation names the actual executor rather than every remote host', () => {
-  expect(reservedGateHosts({ remote: 'node-b' })).toEqual(['node-b']);
-  expect(reservedGateHosts({ remote: 'agent@node-b' })).toEqual(['node-b']);
+  expect(reservedGateHosts({ remote: 'msb1' })).toEqual(['msb1']);
+  expect(reservedGateHosts({ remote: 'agent@msb1' })).toEqual(['msb1']);
   expect(reservedGateHosts({})).toEqual([hostname()]);
   expect(reservedGateHosts({ pod: { pool: 'local-pod:1' } })).toEqual([hostname()]);
-  expect(reservedGateHosts({ pod: { pool: 'pod-a@node-b:1,pod-b@node-c:1' } })).toEqual(['node-b', 'node-c']);
+  expect(reservedGateHosts({ pod: { pool: 'pod-a@msb1:1,pod-b@minih:1' } })).toEqual(['msb1', 'minih']);
 });
 
 test('graph-runner context reserves the gate host during the real judge sweep', async () => {
@@ -337,16 +337,16 @@ test('graph-runner context reserves the gate host during the real judge sweep', 
   const sweep = runner.sweep.bind(runner);
   runner.sweep = async (tree, logDir, pod, only) => { entered(); await wait; return sweep(tree, logDir, pod, only); };
   const running = runGraph(graph, { runId: 'gate-live-run', pinChildUniverse: true,
-    input: { commit: CUT, version: '1.0.1', previousVersion: '1.0.0', gateExecutor: 'host', gateRemote: 'node-b', gateImagePin: 'cut-commit' },
+    input: { commit: CUT, version: '1.0.1', previousVersion: '1.0.0', gateExecutor: 'host', gateRemote: 'msb1', gateImagePin: 'cut-commit' },
     deps: { root: instanceRoot, runBash: async (_body, opts) => {
       const rc = await runGateNode(['--json'], opts.env!, runner);
       return { exitCode: rc, stdout: JSON.stringify({ outcome: rc === 0 ? 'ok' : 'fail', verdict: rc === 0 ? 'pass' : 'fail' }), stderr: '' };
     } } });
   await Promise.race([sweepEntered, running.then(() => { throw new Error('gate ended before sweep'); })]);
-  expect(inspectReleaseGateHost(instanceRoot, 'node-b')).toMatchObject({ status: 'reserved', runId: 'gate-live-run' });
+  expect(inspectReleaseGateHost(instanceRoot, 'msb1')).toMatchObject({ status: 'reserved', runId: 'gate-live-run' });
   finish();
   await running;
-  expect(inspectReleaseGateHost(instanceRoot, 'node-b')).toEqual({ status: 'free' });
+  expect(inspectReleaseGateHost(instanceRoot, 'msb1')).toEqual({ status: 'free' });
 });
 afterEach(() => { resetElanousConfigDir(); for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function fixture() {
@@ -704,7 +704,7 @@ test('judgeGate excludes context-only gcp2 from timeout regression remeasurement
     ? { rc: 0, output: `${CUT} ${BASE}\n${BASE}\n` }
     : command(cmd, args, cwd, limitMs);
 
-  const result = await judgeGate({ ...options(instanceRoot), pod: { pool: 'pool-node-c:1,pool-mshq:1,pool-gcp2:1' } }, runner);
+  const result = await judgeGate({ ...options(instanceRoot), pod: { pool: 'pool-minih:1,pool-mshq:1,pool-gcp2:1' } }, runner);
 
   expect(result).toMatchObject({ outcome: 'regression', introduced: [B] });
   expect(alternatePool).toBe('pool-aws3@aws3:1');
@@ -1229,8 +1229,8 @@ test('GATE-PINNED-RUNTIME-TAG: a cut shard accepts its pinned runtime image tag 
 test('GATE-ROSTER-SECOND-POOL: equal shared image fingerprints pass; partial rebuild drift is refused', () => {
   const first = `sha256:${'a'.repeat(64)}`;
   const drifted = `sha256:${'b'.repeat(64)}`;
-  const matching = new Map<string, readonly string[]>([['pool-node-b', [first]], ['pool-mshq', [first]]]);
-  const partialRebuild = new Map<string, readonly string[]>([['pool-node-b', [first]], ['pool-mshq', [drifted]]]);
+  const matching = new Map<string, readonly string[]>([['pool-msb1', [first]], ['pool-mshq', [first]]]);
+  const partialRebuild = new Map<string, readonly string[]>([['pool-msb1', [first]], ['pool-mshq', [drifted]]]);
 
   expect(mismatchedGateRosterImagePools(matching, first)).toEqual([]);
   expect(mismatchedGateRosterImagePools(partialRebuild, first)).toEqual(['pool-mshq']);
@@ -5538,7 +5538,7 @@ test('release policy gate image pin is explicit and rejects unsupported policies
 
 test('hard rehearsal opts into the cut image pin while retaining a unique rc version scope', () => {
   expect(parseOptions(['--commit', CUT, '--version', '0.3.6-rc.1', '--baseline-version', '0.3.5',
-    '--executor', 'pod', '--pod-pool', 'pool-node-b@node-b:4', '--rehearsal-baseline'], {})).toMatchObject({
+    '--executor', 'pod', '--pod-pool', 'pool-msb1@msb1:4', '--rehearsal-baseline'], {})).toMatchObject({
     rehearsalBaseline: true, imagePin: 'cut-commit', version: '0.3.6-rc.1',
   });
 });
@@ -6655,9 +6655,9 @@ test('GATE-WARM-ADOPT: only exact, finalized shadow parity in the recent verdict
 });
 
 test('WARM-GATE-EVIDENCE-PRECUT-CANARY: CLI selects the explicit two-sample pre-cut mode', () => {
-  expect(parseOptions(['--commit', CUT, '--version', '1.0.1', '--baseline-commit', BASE, '--pod-pool', 'node-b',
+  expect(parseOptions(['--commit', CUT, '--version', '1.0.1', '--baseline-commit', BASE, '--pod-pool', 'msb1',
     '--precut-canary-file', 'src/warm.test.ts'], {})).toMatchObject({
-    warmPrecutCanary: { file: 'src/warm.test.ts' }, pod: { pool: 'node-b' },
+    warmPrecutCanary: { file: 'src/warm.test.ts' }, pod: { pool: 'msb1' },
   });
 });
 
@@ -6667,12 +6667,12 @@ test('WARM-GATE-EVIDENCE-PRECUT-CANARY: graph context keeps its cut pin and run 
     const context = join(root, 'context.json');
     writeFileSync(context, JSON.stringify({ graphId: 'release-loop', runId: 'rehearsal-0030',
       input: { version: '0.3.11', previousVersion: '0.3.10', gateExecutor: 'pod',
-        gateImagePin: 'cut-commit', gatePodPool: 'pool-node-b@node-b:80', gatePodShards: 2 },
+        gateImagePin: 'cut-commit', gatePodPool: 'pool-msb1@msb1:80', gatePodShards: 2 },
       outputs: { 'version-release': { commit: CUT } } }));
     expect(parseOptions(['--json', '--precut-canary-file', 'scripts/release-loop/gate-pod-stall.test.ts'],
       { ELANOUS_GRAPH_CONTEXT: context })).toMatchObject({
       graphRunId: 'rehearsal-0030', commit: CUT, version: '0.3.11', baselineVersion: '0.3.10',
-      imagePin: 'cut-commit', pod: { pool: 'pool-node-b@node-b:80', shards: 2 },
+      imagePin: 'cut-commit', pod: { pool: 'pool-msb1@msb1:80', shards: 2 },
       warmPrecutCanary: { file: 'scripts/release-loop/gate-pod-stall.test.ts' },
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -6684,11 +6684,11 @@ test('graph context keeps cut pin and run scope for an explicit full gate', () =
     const context = join(root, 'context.json');
     writeFileSync(context, JSON.stringify({ graphId: 'release-loop', runId: 'rehearsal-0130',
       input: { version: '0.3.11', previousVersion: '0.3.10', gateExecutor: 'pod',
-        gateImagePin: 'cut-commit', gatePodPool: 'pool-node-b@node-b:80', gatePodShards: 2 },
+        gateImagePin: 'cut-commit', gatePodPool: 'pool-msb1@msb1:80', gatePodShards: 2 },
       outputs: { 'version-release': { commit: CUT } } }));
     expect(parseOptions(['--json', '--full'], { ELANOUS_GRAPH_CONTEXT: context })).toMatchObject({
       graphRunId: 'rehearsal-0130', commit: CUT, version: '0.3.11', full: true,
-      imagePin: 'cut-commit', pod: { pool: 'pool-node-b@node-b:80', shards: 2 },
+      imagePin: 'cut-commit', pod: { pool: 'pool-msb1@msb1:80', shards: 2 },
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -7334,7 +7334,7 @@ test('production direct Pod gate without graph-scoped cut image pin logs and fai
   const output = spyOn(console, 'error').mockImplementation(() => {});
   const poolProbes: string[] = [];
   const args = ['--commit', CUT, '--version', '1.0.1', '--baseline-version', '1.0.0',
-    '--executor', 'pod', '--pod-pool', 'pool-node-b@node-b:4', '--json'];
+    '--executor', 'pod', '--pod-pool', 'pool-msb1@msb1:4', '--json'];
   try {
     expect(await runGateNode(args, {}, undefined, undefined, undefined, (host) => {
       poolProbes.push(host);
@@ -7354,7 +7354,7 @@ test('release gate start immediately alerts and refuses when a gate-pool host ha
   setElanousConfigDir(configRoot);
   resetUserConfig();
   const args = ['--commit', CUT, '--version', '1.0.1', '--baseline-version', '1.0.0',
-    '--executor', 'pod', '--pod-pool', 'pool-node-b@node-b:4,pool-node-c@node-c:3', '--json'];
+    '--executor', 'pod', '--pod-pool', 'pool-msb1@msb1:4,pool-minih@minih:3', '--json'];
   const hosts: string[] = [];
   const events: string[] = [];
   let judgeCalls = 0;
@@ -7372,9 +7372,9 @@ test('release gate start immediately alerts and refuses when a gate-pool host ha
       return { status: 'measured', empty: false, reservations: 2, authoringLeases: 1, waitingJobs: 0, activeJobs: 1 };
     });
     expect(code).toBe(2);
-    expect(hosts).toEqual(['node-b']);
+    expect(hosts).toEqual(['msb1']);
     expect(events).toEqual(['gate-host-pool-preflight-blocked']);
-    expect(errorOutput).toHaveBeenCalledWith(expect.stringContaining('gate 호스트 풀 node-b: gate-host-busy · reservations=2 · authoringLeases=1 · waitingJobs=0 · activeJobs=1'));
+    expect(errorOutput).toHaveBeenCalledWith(expect.stringContaining('gate 호스트 풀 msb1: gate-host-busy · reservations=2 · authoringLeases=1 · waitingJobs=0 · activeJobs=1'));
     expect(judgeCalls).toBe(0);
   } finally { errorOutput.mockRestore(); eventSink(); resetUserConfig(); resetElanousConfigDir(); }
 });
@@ -7385,7 +7385,7 @@ test('release gate start measures every reserved host when all hosts are empty',
   setElanousConfigDir(configRoot);
   resetUserConfig();
   const args = ['--commit', CUT, '--version', '1.0.1', '--baseline-version', '1.0.0',
-    '--executor', 'pod', '--pod-pool', 'pool-node-b@node-b:4,pool-node-c@node-c:3', '--json'];
+    '--executor', 'pod', '--pod-pool', 'pool-msb1@msb1:4,pool-minih@minih:3', '--json'];
   const hosts: string[] = [];
   let judgeCalls = 0;
   try {
@@ -7398,7 +7398,7 @@ test('release gate start measures every reserved host when all hosts are empty',
       return { status: 'measured', empty: true, reservations: 0, authoringLeases: 0, waitingJobs: 0, activeJobs: 0 };
     });
     expect(code).toBe(0);
-    expect(hosts).toEqual(['node-b', 'node-c']);
+    expect(hosts).toEqual(['msb1', 'minih']);
     expect(judgeCalls).toBe(1);
   } finally { resetUserConfig(); resetElanousConfigDir(); }
 });
@@ -7409,7 +7409,7 @@ test('release gate preflight blocks before execution when the second reserved ho
   setElanousConfigDir(configRoot);
   resetUserConfig();
   const args = ['--commit', CUT, '--version', '1.0.1', '--baseline-version', '1.0.0',
-    '--executor', 'pod', '--pod-pool', 'pool-node-b@node-b:4,pool-node-c@node-c:3', '--json'];
+    '--executor', 'pod', '--pod-pool', 'pool-msb1@msb1:4,pool-minih@minih:3', '--json'];
   const hosts: string[] = [];
   let judgeCalls = 0;
   const errorOutput = spyOn(console, 'error').mockImplementation(() => {});
@@ -7420,13 +7420,13 @@ test('release gate preflight blocks before execution when the second reserved ho
         knownEnv: 0, knownEnvCleared: [], stalledEnv: [], rcNonzeroNoFailures: [], durationMs: 0 };
     }, undefined, (host) => {
       hosts.push(host);
-      return host === 'node-b'
+      return host === 'msb1'
         ? { status: 'measured', empty: true, reservations: 0, authoringLeases: 0, waitingJobs: 0, activeJobs: 0 }
         : { status: 'unmeasurable', empty: null, reason: 'pod-list-unavailable' };
     });
     expect(code).toBe(2);
-    expect(hosts).toEqual(['node-b', 'node-c']);
-    expect(errorOutput).toHaveBeenCalledWith(expect.stringContaining('gate 호스트 풀 node-c: gate-pool-unmeasurable:pod-list-unavailable'));
+    expect(hosts).toEqual(['msb1', 'minih']);
+    expect(errorOutput).toHaveBeenCalledWith(expect.stringContaining('gate 호스트 풀 minih: gate-pool-unmeasurable:pod-list-unavailable'));
     expect(judgeCalls).toBe(0);
   } finally { errorOutput.mockRestore(); resetUserConfig(); resetElanousConfigDir(); }
 });
@@ -7531,11 +7531,11 @@ test('gate producer recheck transfers two repo files through the real Pod comman
   const control: string[] = [];
   const generations: number[] = [];
   let acquired: { leaseId: string; generation: number } | undefined;
-  const provider = new WarmPodProvider({ candidates: [{ host: 'node-c', tier: 'standard', spec }],
+  const provider = new WarmPodProvider({ candidates: [{ host: 'minih', tier: 'standard', spec }],
     runtimeIdentity: { baseImageDigest, lockHash: key.lockHash, os: 'linux', architecture: 'amd64', bunVersion: Bun.version },
     controlUrl: 'http://127.0.0.1:31413/', memberToken: '1'.repeat(64),
     rotationStatePath: join(root, 'warm-provider-rotations.json'),
-    machineTokens: { 'node-c': '2'.repeat(64) },
+    machineTokens: { 'minih': '2'.repeat(64) },
     kubectl: args => {
       const verb = args[4];
       if (verb === 'get' && args[5] === 'pods') return { status: 0,
@@ -8101,7 +8101,7 @@ test('GATE-WARM-SHADOW: an actual late lease acquisition is fenced after its req
   const baseImageDigest = `sha256:${'c'.repeat(64)}`;
   const runtimeContract = { baseImageDigest, bunVersion: Bun.version, os: 'linux' as const,
     architecture: 'amd64', requiredTools: ['bun', 'git'] };
-  const spec: WarmPodSpec = { name: 'warm-late-1', namespace: 'elanous-test', kubectlContext: 'node-c',
+  const spec: WarmPodSpec = { name: 'warm-late-1', namespace: 'elanous-test', kubectlContext: 'minih',
     workerId: 'warm-late-1-uid', image: `registry.example/elanous@${key.imageDigest}`,
     sourceUrl: 'https://github.com/ElanvitalAI/elanous.git', cutSha: CUT, key, runtimeContract, memoryLimit: '16Gi',
     hostProbeUrl: 'http://host.orb.internal:10001/health', prodProbeUrl: 'http://core.elanous-prod:10002/' };
@@ -8128,12 +8128,12 @@ test('GATE-WARM-SHADOW: an actual late lease acquisition is fenced after its req
   let quarantined = false;
   let timeoutFenced = false;
   let transports = 0;
-  const provider = new WarmPodProvider({ candidates: [{ host: 'node-c', tier: 'standard', spec }],
+  const provider = new WarmPodProvider({ candidates: [{ host: 'minih', tier: 'standard', spec }],
     runtimeIdentity: { baseImageDigest, lockHash: key.lockHash, os: 'linux', architecture: 'amd64', bunVersion: Bun.version },
     controlUrl: 'http://127.0.0.1:31413/', memberToken: '1'.repeat(64), machineTokens: { [spec.kubectlContext]: '2'.repeat(64) },
     rotationStatePath: join(root, 'warm-provider-rotations.json'),
     kubectl: ((args: readonly string[]) => {
-      if (args[4] === 'config') return { status: 0, stdout: 'node-c\n', stderr: '' };
+      if (args[4] === 'config') return { status: 0, stdout: 'minih\n', stderr: '' };
       if (args[4] === 'get' && args[5] === 'pods') return { status: 0,
         stdout: JSON.stringify({ items: [pod] }), stderr: '' };
       if (args[4] === 'get') return { status: 0, stdout: JSON.stringify(pod), stderr: '' };
@@ -8956,9 +8956,9 @@ function gateEvents() {
 }
 
 const ROSTER = [
-  { context: 'pool-node-b', sshHost: 'node-b', capacity: 4 },
-  { context: 'pool-node-c', sshHost: 'node-c', capacity: 2 },
-  { context: 'pool-wsl', sshHost: 'host-e-wsl', capacity: 2 },
+  { context: 'pool-msb1', sshHost: 'msb1', capacity: 4 },
+  { context: 'pool-minih', sshHost: 'minih', capacity: 2 },
+  { context: 'pool-wsl', sshHost: 'elanainuc-wsl', capacity: 2 },
 ];
 
 test('GATE-MULTI-HOST: shards are split across the roster hosts (no member over its cap) and each shard records its host', async () => {
@@ -8984,7 +8984,7 @@ test('GATE-MULTI-HOST: shards are split across the roster hosts (no member over 
 }, 30_000);
 
 test('GATE-MULTI-HOST: when one host is unreachable the rest take its shards — the gate passes, the lost host is skipped from then on', async () => {
-  const { root, repo, files, runner, placements } = multiHostRig(ROSTER, 16, (context) => context === 'pool-node-c');
+  const { root, repo, files, runner, placements } = multiHostRig(ROSTER, 16, (context) => context === 'pool-minih');
   const { events, restore } = gateEvents();
   const probed: string[] = [];
   const shardsFile = join(root, 'shards.json');
@@ -8994,7 +8994,7 @@ test('GATE-MULTI-HOST: when one host is unreachable the rest take its shards —
   try {
     result = await runner.sweep(repo, join(root, 'logs'), { pool: 'roster', shards: 8, stallSeconds: 0,
       shardsFile: { path: shardsFile, version: '0.2.25', ledgerPath: join(root, 'shards-ledger.jsonl'), envFingerprint: gateEnvFingerprint(process.env) },
-      probeMember: (m) => { probed.push(m.context); return m.context !== 'pool-node-c'; } });
+      probeMember: (m) => { probed.push(m.context); return m.context !== 'pool-minih'; } });
     board = readGateShards(shardsFile);
     shardJson = Array.from({ length: 8 }, (_, i) => JSON.parse(readFileSync(join(root, 'logs', `pod-${i}.json`), 'utf8')) as Record<string, unknown>);
   } finally { restore(); rmSync(root, { recursive: true, force: true, maxRetries: 0 }); }
@@ -9002,16 +9002,16 @@ test('GATE-MULTI-HOST: when one host is unreachable the rest take its shards —
   expect(result!.rc).toBe(0);
   expect(result!.output).toContain(`Ran ${files.length} tests across ${files.length} files.`);
   expect(placements.filter((p) => p.ok).flatMap((p) => p.files).sort()).toEqual(files);
-  expect(placements.filter((p) => p.ok).every((p) => p.context !== 'pool-node-c')).toBe(true);
+  expect(placements.filter((p) => p.ok).every((p) => p.context !== 'pool-minih')).toBe(true);
   const lost = placements.filter((p) => !p.ok);
   expect(lost.length).toBeGreaterThanOrEqual(1);
-  expect(lost.every((p) => p.context === 'pool-node-c')).toBe(true);
-  // Probed once: after that node-c is skipped for placement (only shards already placed there fail over).
-  expect(probed).toEqual(['pool-node-c']);
+  expect(lost.every((p) => p.context === 'pool-minih')).toBe(true);
+  // Probed once: after that minih is skipped for placement (only shards already placed there fail over).
+  expect(probed).toEqual(['pool-minih']);
   expect(events.filter((e) => e.event === 'pod-member-down').map((e) => e.data)).toEqual([
-    { member: 'pool-node-c', host: 'node-c', shard: expect.any(Number), error: expect.stringContaining('ssh: connect to host node-c'), remaining: ['pool-node-b', 'pool-wsl'] },
+    { member: 'pool-minih', host: 'minih', shard: expect.any(Number), error: expect.stringContaining('ssh: connect to host minih'), remaining: ['pool-msb1', 'pool-wsl'] },
   ]);
-  // Only the shards already placed on node-c (≤ its cap) fail; each fails over once — node-c is never chosen again.
+  // Only the shards already placed on minih (≤ its cap) fail; each fails over once — minih is never chosen again.
   expect(lost.length).toBeLessThanOrEqual(2);
   expect(events.filter((e) => e.event === 'pod-shard-host-retry').map((e) => e.data.attempt)).toEqual(lost.map(() => 1));
   expect(events.some((e) => /^pod-shard-(?:cap-)?split$|^pod-shard-isolate$/.test(e.event))).toBe(false);
@@ -9019,16 +9019,16 @@ test('GATE-MULTI-HOST: when one host is unreachable the rest take its shards —
   expect(shardJson.every((j) => typeof j.host === 'string')).toBe(true);
   expect(board?.shards.filter((row) => /^pod-\d+$/.test(row.id)).map((row) => row.state)).toEqual(Array(8).fill('done'));
   expect(board?.shards.filter((row) => /-h\d+$/.test(row.id))).toHaveLength(lost.length);
-  expect(board?.shards.filter((row) => row.host).every((row) => row.host === 'pool-node-b' || row.host === 'pool-wsl')).toBe(true);
+  expect(board?.shards.filter((row) => row.host).every((row) => row.host === 'pool-msb1' || row.host === 'pool-wsl')).toBe(true);
 }, 30_000);
 
 test('GATE-MULTI-HOST: a one-member pool keeps the old path — a failed launch is never probed or host-retried', async () => {
   let calls = 0;
-  const { root, repo, runner } = multiHostRig([{ context: 'pool-node-b', sshHost: 'node-b', capacity: 4 }], 2, () => ++calls === 1);
+  const { root, repo, runner } = multiHostRig([{ context: 'pool-msb1', sshHost: 'msb1', capacity: 4 }], 2, () => ++calls === 1);
   const { events, restore } = gateEvents();
   const probed: string[] = [];
   let error: unknown;
-  try { await runner.sweep(repo, join(root, 'logs'), { pool: 'pool-node-b', shards: 1, stallSeconds: 0, probeMember: (m) => { probed.push(m.context); return false; },
+  try { await runner.sweep(repo, join(root, 'logs'), { pool: 'pool-msb1', shards: 1, stallSeconds: 0, probeMember: (m) => { probed.push(m.context); return false; },
     shardsFile: { path: join(root, 'logs', 'shards.json'), version: '1.0.1', ledgerPath: join(root, 'logs', 'ledger.jsonl'), envFingerprint: gateEnvFingerprint(process.env) } }); }
   catch (caught) { error = caught; }
   finally { restore(); rmSync(root, { recursive: true, force: true, maxRetries: 0 }); }
@@ -9151,17 +9151,17 @@ test('GATE-RISK-LANE: A — 완료 경계 · 생산 진입점이 위험 shard를
 
 test('GATE-HOST-EXECUTOR: production runner sends a clean-tree sweep through bun without Pod or SSH execution', async () => {
   const trail: string[] = [];
-  const runner = createGateRunner('/isolated/node-b/repository', 'node-b', async (cmd, args, cwd) => {
+  const runner = createGateRunner('/isolated/msb1/repository', 'msb1', async (cmd, args, cwd) => {
     trail.push(`${cmd} ${args.join(' ')} @ ${cwd}`);
     if (cmd === 'git' && args[0] === 'ls-files') return { rc: 0, output: 'test/rules-contract.test.ts\n' };
     if (cmd === 'bun') return { rc: 0, output: '1 pass\n0 fail\nRan 1 test across 1 file.\n' };
     return { rc: 0, output: '' };
   });
-  const result = await runner.sweep('/isolated/node-b/clean-tree', undefined, undefined, ['test/rules-contract.test.ts']);
+  const result = await runner.sweep('/isolated/msb1/clean-tree', undefined, undefined, ['test/rules-contract.test.ts']);
   expect(result).toMatchObject({ rc: 0 });
   expect(trail.some((entry) => entry.startsWith('git ls-files'))).toBe(true);
   expect(trail.some((entry) => entry.startsWith('bun run test:deterministic'))).toBe(true);
-  expect(trail.some((entry) => entry.includes('@ /isolated/node-b/clean-tree'))).toBe(true);
+  expect(trail.some((entry) => entry.includes('@ /isolated/msb1/clean-tree'))).toBe(true);
   expect(trail.some((entry) => /^(?:ssh|kubectl)\b/.test(entry))).toBe(false);
 });
 
@@ -9256,7 +9256,7 @@ test('GATE-HOST-EXECUTOR: runGateNode CLI uses host sweep with the shared baseli
   fixtureRunner.runner.command = async (cmd, args, cwd, limitMs) => cmd === 'mktemp'
     ? { rc: 0, output: '/tmp/release-gate-host-test' } : fixtureCommand(cmd, args, cwd, limitMs);
   const trail: string[] = [];
-  const hostRunner = createGateRunner(fixtureRunner.root, 'node-b', async (cmd, args, cwd) => {
+  const hostRunner = createGateRunner(fixtureRunner.root, 'msb1', async (cmd, args, cwd) => {
     trail.push(`${cmd} ${args.join(' ')} @ ${cwd}`);
     if (cmd === 'git' && args[0] === 'ls-files') return { rc: 0, output: 'src/a.test.ts\n' };
     if (cmd === 'bun') return { rc: 1, output: ['src/a.test.ts:', '(fail) baseline failure', '0 pass', '1 fail', 'Ran 1 test across 1 file.', ''].join('\n') };
@@ -9268,7 +9268,7 @@ test('GATE-HOST-EXECUTOR: runGateNode CLI uses host sweep with the shared baseli
   let rc: number;
   try {
     rc = await runGateNode(['--commit', CUT, '--version', '1.0.1', '--baseline-version', '1.0.0',
-      '--baseline-commit', BASE, '--executor', 'host', '--remote', 'node-b', '--json'], {}, fixtureRunner.runner);
+      '--baseline-commit', BASE, '--executor', 'host', '--remote', 'msb1', '--json'], {}, fixtureRunner.runner);
   } finally { output.mockRestore(); }
   expect(rc!).toBe(0);
   expect(trail.some((entry) => entry.startsWith('git ls-files'))).toBe(true);
@@ -9276,9 +9276,9 @@ test('GATE-HOST-EXECUTOR: runGateNode CLI uses host sweep with the shared baseli
   expect(trail.some((entry) => entry.includes('@ /tmp/release-gate-host-test'))).toBe(true);
   expect(trail.some((entry) => /^(?:ssh|kubectl)\b/.test(entry))).toBe(false);
   const verdict = JSON.parse(resultLine) as { preexisting: number; introduced: string[]; executor: string; host: string; verdict: string; summary: string };
-  expect(verdict).toMatchObject({ preexisting: 1, introduced: [], executor: 'host', host: 'node-b', verdict: 'pass' });
+  expect(verdict).toMatchObject({ preexisting: 1, introduced: [], executor: 'host', host: 'msb1', verdict: 'pass' });
   expect(verdict.summary).toContain('새 회귀 0 · 기존 1');
-  expect(verdict.summary).toContain('실행기 host(node-b)');
+  expect(verdict.summary).toContain('실행기 host(msb1)');
 });
 
 test('GATE-HOST-EXECUTOR: runGateNode CLI preserves introduced attribution against a clean cached baseline', async () => {
@@ -9297,14 +9297,14 @@ test('GATE-HOST-EXECUTOR: runGateNode CLI preserves introduced attribution again
   let rc: number;
   try {
     rc = await runGateNode(['--commit', CUT, '--version', '1.0.1', '--baseline-version', '1.0.0',
-      '--baseline-commit', BASE, '--executor', 'host', '--remote', 'node-b', '--json'], {}, fixtureRunner.runner);
+      '--baseline-commit', BASE, '--executor', 'host', '--remote', 'msb1', '--json'], {}, fixtureRunner.runner);
   } finally { output.mockRestore(); }
   expect(rc!).toBe(1);
   expect(trail.some((entry) => entry.startsWith('bun run test:deterministic'))).toBe(true);
   expect(trail.some((entry) => /^(?:ssh|kubectl)\b/.test(entry))).toBe(false);
   const verdict = JSON.parse(resultLine) as { introduced: string[]; preexisting: number; executor: string; host: string; verdict: string; summary: string };
-  expect(verdict).toMatchObject({ introduced: [A], preexisting: 0, executor: 'host', host: 'node-b', verdict: 'fail' });
-  expect(verdict.summary).toContain('실행기 host(node-b)');
+  expect(verdict).toMatchObject({ introduced: [A], preexisting: 0, executor: 'host', host: 'msb1', verdict: 'fail' });
+  expect(verdict.summary).toContain('실행기 host(msb1)');
 });
 
 test('GATE-HOST-EXECUTOR: real CLI process creates the host runner and judges remote sweep output', () => {

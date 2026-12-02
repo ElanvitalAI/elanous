@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SIM-PRODUCT-TIERS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-PRODUCT-TIERS",
+      "reason": "Elanous Sim free/pro/advanced tier gate, pricing non-disclosure lock, and doc/package consistency across legacy and graph engines"
+    }
+  }
+}

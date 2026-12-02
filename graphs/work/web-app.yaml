@@ -1,7 +1,7 @@
-# Declarative work graph only; harness-say remains the execution owner until its unit is wired.
+# T1 web-app work graph: launched via graph-run through web-app@1 unit (no direct harness-say fallback).
 graph_id: work-web-app
 version: 1 # Source: graphs/work/code-pr.yaml work graph declaration
-launcher: harness-say
+launcher: graph-run
 entry_node: compose-web-app
 terminal_nodes: [done, needs-human, failed]
 nodes:
@@ -18,4 +18,4 @@ nodes:
 edges:
   - from: compose-web-app
     on: outcome
-    map: { done: done, rework: needs-human, needs-human: needs-human, failed: needs-human }
+    map: { done: done, rework: needs-human, needs-human: needs-human, failed: failed }

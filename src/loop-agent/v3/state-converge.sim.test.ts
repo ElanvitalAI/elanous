@@ -3,7 +3,7 @@
 // account list from $HOME/.accounts and pushes mirrors into the target's file. Expected values are literals (rule 11).
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { lintAgentDir, lintAgentYaml } from './agent-yaml.js';
@@ -223,4 +223,64 @@ test('deny list blocks money · security · irreversible (lint error ⊕ never r
   const jl = readFileSync(join(w.root, 'janitor', 'LEDGER.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as LedgerEntry);
   expect(jl.map(e => `${e.target}:${e.item}:${e.ok}`)).toEqual(['far:svc:true', 'far:svc:restart:true']);
   expect(jl[0]!.backup.map(b => b[0])).toEqual([w.home('far', 'svc.old')]);
+});
+
+// ── dirs sense (HOST-DIR-POLICY-YAML · 대표 12-01 09:4x «원격 디렉토리 정책부터» — cc2·cx4 류 루트 얼룩 방지) ──
+
+test('dirs sense: 허용 뿌리·dot·파일·심볼릭 건너뛰고 창 밖 낡은 것 무시 — 새 루트 디렉토리 «N: 이름» no-fix 카드 · 스로틀 · shipped home-dirs-new', () => {
+  const lint = lintAgentDir(GUARDIAN);
+  expect(lint.errors).toEqual([]);   // shipped 정책 YAML 을 포함한 lint
+  const shipped = lint.compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const shippedItem = shipped.items.find(i => i.id === 'home-dirs-new')!;
+  expect(shippedItem.on).toBe('all');   // 전 호스트(본부 ⊕ 연방 원장)
+  expect(shippedItem.sense).toMatchObject({ kind: 'dirs', root: '~', window_h: 24 });
+  expect(shippedItem.sense.allow).toContain('worktrees');
+  expect(shippedItem.sense.allow).toContain('Library');   // macOS 기본 뿌리 — 첫 시험의 hostc 픽스처도 Library
+  expect(shippedItem.fix).toBe(null);   // fix 없음 = 살아 있는 작업 보존 · 칸마다 사람/수호자 처분
+  // parse 엄격: allow 필수 · window_h 양수 필수
+  const dir = mkdtempSync(join(tmpdir(), 'dirpol-')); roots.push(dir);
+  writeFileSync(join(dir, 'rights.yaml'), JANITOR_RIGHTS);
+  const parse = (item: string) => {
+    writeFileSync(join(dir, 'spec.yaml'), `ledger: '{stateRoot}/dirpol/LEDGER.jsonl'\ntargets: { self: box, hosts: [far] }\nitems:\n${item}`);
+    return parseStateConverge({ spec: 'spec.yaml', rights: 'rights.yaml', action: 'converge', card_action: 'dirpol-card' }, dir, (v: unknown) => (typeof v === 'number' ? v : null), { actions: ['converge', 'dirpol-card'], detectors: ['baseline-drift', 'baseline-probe'] }, 'state_converge');
+  };
+  const item = (dirs: string) => `  - id: root-dirs\n    why: 루트 생성 금지\n    sense:\n      dirs: ${dirs}\n    expect: { equals: 0 }\n`;
+  expect(parse(item(`{ root: '~', window_h: 24 }`)).errors.join(' | ')).toContain('dirs.allow');
+  expect(parse(item(`{ root: '~', window_h: 0, allow: [worktrees] }`)).errors.join(' | ')).toContain('window_h');
+  const good = parse(item(`{ root: '~', window_h: 24, allow: [worktrees, Library] }`));
+  expect(good.errors).toEqual([]);
+  const spec = good.spec as ConvergeSpec;
+  // 시뮬 우주: 허용 뿌리·dot·파일·심볼릭·창 밖 낡은 것은 조용 — 방금 생긴 루트 얼룩만 «N: 이름» 카드
+  const w = world(['box', 'far']);
+  w.put('box', 'worktrees/cell-a/.keep', '');                       // 허용 뿌리 아래 체크아웃
+  w.put('box', 'Library/Preferences/dev.elanous.els.plist', 'p');   // 허용된 macOS 뿌리
+  w.put('box', '.cache/tool-state', 's');                           // dot = 도구 상태 → 건너뛰기
+  w.put('box', 'loose.txt', 'a file, not a dir');                   // 파일 → 건너뛰기
+  symlinkSync('worktrees', w.home('box', 'aliased-root'));         // 심볼릭 → 건너뛰기
+  w.put('box', 'old-bench/.keep', '');                              // 창 밖(낡은) — 위반 아님
+  const t = Date.now() / 1000 - 48 * 3600;
+  utimesSync(w.home('box', 'old-bench'), t, t);
+  w.put('box', 'cc2-axisG/.keep', '');                              // 새 위반(방금 생긴 루트 얼룩)
+  w.put('far', 'Library/LaunchAgents/x', 'x');                      // 허용
+  w.put('far', 'cx4-scratch/.keep', '');                            // 새 위반(원격 탭 얼룩)
+  const a = ports(w, '2026-12-01T04:00:00.000Z', [], {}, 'box');
+  const r = runStateConverge(spec, a.p);
+  const st = Object.fromEntries(r.results.map(x => [`${x.target}:${x.item}`, x.status]));
+  expect(st['box:root-dirs']).toBe('no-fix');
+  expect(st['far:root-dirs']).toBe('no-fix');
+  expect(r.results.find(x => x.target === 'box' && x.item === 'root-dirs')!.before).toBe('1: cc2-axisG');   // 카드에 실릴 값
+  expect(r.results.find(x => x.target === 'far' && x.item === 'root-dirs')!.before).toBe('1: cx4-scratch');
+  expect(a.posts.map(p => p.key)).toEqual(['state-converge:box:root-dirs:nofix:2026-12-01', 'state-converge:far:root-dirs:nofix:2026-12-01']);
+  expect(a.posts[0]!.body).toContain('cc2-axisG');
+  expect(existsSync(join(w.root, 'dirpol', 'LEDGER.jsonl'))).toBe(false);   // fix 없음 = 원장 한 줄도 없다
+  const b = ports(w, '2026-12-01T05:00:00.000Z', [], a.sent, 'box');
+  runStateConverge(spec, b.p);
+  expect(b.posts).toEqual([]);   // card_every_h 스로틀: 1시간 뒤 같은 카드 재발송 없음
+  // 낡으면 조용: mtime 가 창 밖으로 나가면 위반 아니다
+  utimesSync(w.home('box', 'cc2-axisG'), t, t);
+  utimesSync(w.home('far', 'cx4-scratch'), t, t);
+  const c = ports(w, '2026-12-01T06:00:00.000Z', [], {}, 'box');
+  const r3 = runStateConverge(spec, c.p);
+  expect(Object.fromEntries(r3.results.map(x => [`${x.target}:${x.item}`, x.status]))['box:root-dirs']).toBe('ok');
+  expect(c.posts).toEqual([]);
 });

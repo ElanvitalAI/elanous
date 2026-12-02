@@ -24,9 +24,12 @@ loop:
   trigger:
     condition:
       predicate: { kind: pulse-due, rhythm: op-pulse.rhythm.yaml } # relative = beside this graph (graphs/triggers/)
-      # The phase cadence (15–90 min) owns the spacing; the cooldown only damps a flapping phase edge.
+      # OP-TURN-KPI-FIRST (대표 12-02 21:5x «펄스 = 사건 주도 · 사건 없으면 2시간 1회»): the predicate fires on an event — a KPI-drop
+      # incident opening (kit/kpi-drop) · a phase change · a crown directive since the last pulse — else on the phase cadence
+      # (build 120 = «사건 없으면 2시간 1회» · op-pulse.rhythm.yaml). The cooldown only damps a flapping phase edge; max_wait sits
+      # above the longest cadence so it never fires a pulse by itself.
       cooldown_min: 5
-      max_wait_min: 70
+      max_wait_min: 130
       on_max_wait: fire
   goal:
     kind: ledger-line

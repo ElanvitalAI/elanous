@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
+import { deleteMemory, saveMemory } from '../../memory.js';
 import { createMemberStore } from './member-store.js';
 import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, createMemberCloudBackupApi,
   decryptMemberBackup as decryptSignedMemberBackup, encryptMemberBackup as encryptSignedMemberBackup,
-  maxBackupPlaintextBytes, MAX_BACKUP_WIRE_BYTES, type BackupSenderKeyPair, type EncryptedMemberBackup } from './cloud-backup-e2e.js';
+  encryptMemoryStoreBackup, loadMemoryCloudRestorePolicy, maxBackupPlaintextBytes, MAX_BACKUP_WIRE_BYTES,
+  restoreMemoryStoreBackup, verifyMemoryRecallParity,
+  type BackupSenderKeyPair, type EncryptedMemberBackup } from './cloud-backup-e2e.js';
 
 const cleanup: Array<() => void> = [];
 let sender: BackupSenderKeyPair;
@@ -294,4 +297,196 @@ test('idempotent retry, same-key different bytes, restart, delete CAS and tombst
     expect((await w.call(w.alice.token, 'POST', w.base, first,
       { 'if-match': '"0"', 'idempotency-key': 'replay-after-delete' })).status).toBe(409);
   } finally { reopened.close(); }
+});
+
+test('MEM-CLOUD-RESTORE-RECALL-PARITY: encrypted memory backup restores to empty VM with 5-query recall parity receipt', async () => {
+  const w = world();
+  // Free tier catalog row without secrets: memory sync works on base tier.
+  w.store.provisionPlan({
+    plan: 'free',
+    entitlements: {
+      'relay.connect': true,
+      'backup.sync': true,
+      'backup.maxSyncBytes': 268435456,
+      'backup.maxGenerations': 64,
+      'backup.dataKinds': ['sessions', 'memory', 'settings'],
+    },
+  });
+
+  const policy = loadMemoryCloudRestorePolicy();
+  expect(policy.dataKind).toBe('memory');
+
+  const sourceRoot = join(w.dir, 'vm-source-memory');
+  const restoredRoot = join(w.dir, 'vm-empty-restored-memory');
+  mkdirSync(sourceRoot, { recursive: true });
+
+  const mPinned = saveMemory({
+    type: 'user',
+    name: 'release-cadence-rule',
+    description: 'Always verify release cadence checklists before tagging artifacts',
+    body: 'Release cadence policy requires clean green receipts before promotion.',
+    pinned: true,
+    priority: 3,
+  }, sourceRoot);
+  const mTypeScript = saveMemory({
+    type: 'feedback',
+    name: 'prefers-typescript-strict',
+    description: 'Keep strict typescript modules and deterministic sorting',
+    body: 'Avoid untyped dynamic records and preserve deterministic filename order.',
+    priority: 2,
+  }, sourceRoot);
+  const mProject = saveMemory({
+    type: 'project',
+    name: 'cloud-backup-cipher-contract',
+    description: 'Member backup envelopes use client-side xchacha20poly1305 encryption',
+    body: 'Never transmit memory plaintext or recovery keys across the backup API.',
+  }, sourceRoot);
+  const mReference = saveMemory({
+    type: 'reference',
+    name: 'billing-ledger-runbook',
+    description: 'Pointer to internal billing ledger reconciliation checklist',
+    body: 'Consult reconciliation audit ledger before mutating quota tables.',
+  }, sourceRoot);
+  const mKorean = saveMemory({
+    type: 'project',
+    name: '한국어-기억-복원-규칙',
+    description: '새 머신 복원 뒤 기억 회상 일치 검증 절차',
+    body: '암호화 백업에서 복원한 뒤 다섯 건의 질의로 회상 일치를 확인한다.',
+    priority: 1,
+  }, sourceRoot);
+
+  const recovery = await createBackupRecoveryKeyPair();
+  const packed = await encryptMemoryStoreBackup(sourceRoot, recovery.publicKey, sender);
+  expect(packed.envelope.dataKind).toBe('memory');
+  expect(packed.bundle.fileCount).toBe(5);
+  expect(JSON.stringify(packed.envelope)).not.toContain('release-cadence-rule');
+  expect(JSON.stringify(packed.envelope)).not.toContain('한국어-기억-복원-규칙');
+
+  const uploaded = await w.call(w.alice.token, 'POST', w.base, packed.envelope, {
+    'if-match': '"0"',
+    'idempotency-key': 'mem-backup-gen1',
+  });
+  expect(uploaded.status).toBe(201);
+
+  // Server SQLite contains ciphertext only — zero plaintext memory contents.
+  const db = new Database(w.dbPath);
+  try {
+    const stored = db.query('SELECT envelope FROM member_backup WHERE owner=? AND id=?')
+      .get(w.alice.profile.id, packed.envelope.id) as { envelope: string };
+    expect(stored.envelope).not.toContain('xchacha20poly1305');
+    expect(stored.envelope).not.toContain('reconciliation audit ledger');
+  } finally {
+    db.close();
+  }
+
+  // Fresh empty VM downloads and restores encrypted memory bundle.
+  const downloaded = await w.call(w.alice.token, 'GET', `${w.base}/${packed.envelope.id}`);
+  expect(downloaded.status).toBe(200);
+  const received = (await downloaded.json() as { backup: EncryptedMemberBackup }).backup;
+
+  const restored = await restoreMemoryStoreBackup(received, restoredRoot, recovery, {
+    id: packed.envelope.id,
+    minGeneration: received.generation,
+    trustedSenderPublicKey: sender.publicKey,
+  });
+  expect(restored.dataKind).toBe('memory');
+  expect(restored.indexRebuilt).toBe(true);
+  expect(restored.restoredFiles.length).toBe(5);
+  expect(restored.bundleSha256).toBe(packed.bundle.bundleSha256);
+
+  // 5-query recall parity receipt: 100% match across search + injection + index.
+  const queries = [
+    'release cadence checklist artifacts',
+    'strict typescript deterministic sorting',
+    'xchacha20poly1305 cloud backup encryption',
+    'billing ledger reconciliation audit',
+    '새 머신 복원 기억 회상',
+  ];
+  const receipt = verifyMemoryRecallParity(sourceRoot, restoredRoot, queries);
+  expect(receipt.ok).toBe(true);
+  expect(receipt.queryCount).toBe(5);
+  expect(receipt.matchedCount).toBe(5);
+  expect(receipt.indexMatched).toBe(true);
+  expect(receipt.storeEntryCountSource).toBe(5);
+  expect(receipt.storeEntryCountRestored).toBe(5);
+  expect(receipt.queries[0]?.restoredHitIds).toContain(mPinned.id);
+  expect(receipt.queries[1]?.restoredHitIds).toContain(mTypeScript.id);
+  expect(receipt.queries[2]?.restoredHitIds).toContain(mProject.id);
+  expect(receipt.queries[3]?.restoredHitIds).toContain(mReference.id);
+  expect(receipt.queries[4]?.restoredHitIds).toContain(mKorean.id);
+  expect(receipt.queries.every((q) => q.matched && q.injectionMatched)).toBe(true);
+  expect(receipt.receiptSha256).toMatch(/^[a-f0-9]{64}$/);
+
+  // Drift detection: removing one card from restored VM must fail parity closed.
+  expect(deleteMemory(mReference.id, restoredRoot)).toBe(true);
+  const drifted = verifyMemoryRecallParity(sourceRoot, restoredRoot, queries);
+  expect(drifted.ok).toBe(false);
+  expect(drifted.indexMatched).toBe(false);
+  expect(drifted.storeEntryCountRestored).toBe(4);
+});
+
+test('MEM-CLOUD-RESTORE-RECALL-PARITY: fail-closed on non-empty target, wrong kind, rollback, and insufficient queries', async () => {
+  const w = world();
+  const sourceRoot = join(w.dir, 'src-mem-neg');
+  const existingTarget = join(w.dir, 'existing-mem-neg');
+  const cleanTarget = join(w.dir, 'clean-mem-neg');
+  mkdirSync(sourceRoot, { recursive: true });
+  mkdirSync(existingTarget, { recursive: true });
+
+  saveMemory({
+    type: 'user',
+    name: 'neg-card',
+    description: 'Negative control card for restore checks',
+    body: 'Verify fail closed restore invariants.',
+  }, sourceRoot);
+  saveMemory({
+    type: 'user',
+    name: 'preexisting-card',
+    description: 'Preexisting file must block clean VM restore',
+    body: 'Already present on target.',
+  }, existingTarget);
+
+  const recovery = await createBackupRecoveryKeyPair();
+  const packed = await encryptMemoryStoreBackup(sourceRoot, recovery.publicKey, sender);
+
+  // Non-empty target fails closed.
+  await expect(restoreMemoryStoreBackup(packed.envelope, existingTarget, recovery, {
+    id: packed.envelope.id,
+    minGeneration: packed.envelope.generation,
+    trustedSenderPublicKey: sender.publicKey,
+  })).rejects.toThrow('MEMORY_RESTORE_TARGET_NOT_EMPTY');
+
+  // Wrong dataKind envelope fails closed before decryption.
+  const wrongKind = await encryptSignedMemberBackup(text('{}'), recovery.publicKey, sender, {
+    dataKind: 'secrets',
+  });
+  await expect(restoreMemoryStoreBackup(wrongKind, cleanTarget, recovery, {
+    id: wrongKind.id,
+    minGeneration: wrongKind.generation,
+    trustedSenderPublicKey: sender.publicKey,
+  })).rejects.toThrow('MEMORY_RESTORE_KIND_MISMATCH');
+
+  // Rollback generation floor fails closed.
+  await expect(restoreMemoryStoreBackup(packed.envelope, cleanTarget, recovery, {
+    id: packed.envelope.id,
+    minGeneration: packed.envelope.generation + 1,
+    trustedSenderPublicKey: sender.publicKey,
+  })).rejects.toThrow('BACKUP_RECOVERY_DENIED');
+
+  // Corrupt inner JSON bundle (encrypted with valid memory dataKind) fails closed.
+  const corruptBundleEnv = await encryptSignedMemberBackup(
+    text(JSON.stringify({ version: 1, dataKind: 'memory', fileCount: 1, bundleSha256: '0'.repeat(64), files: [] })),
+    recovery.publicKey,
+    sender,
+    { dataKind: 'memory' },
+  );
+  await expect(restoreMemoryStoreBackup(corruptBundleEnv, cleanTarget, recovery, {
+    id: corruptBundleEnv.id,
+    minGeneration: corruptBundleEnv.generation,
+    trustedSenderPublicKey: sender.publicKey,
+  })).rejects.toThrow('MEMORY_RESTORE_BUNDLE_INVALID');
+
+  // Insufficient parity query count fails closed against policy.minParityQueries.
+  expect(() => verifyMemoryRecallParity(sourceRoot, existingTarget, ['only one query']))
+    .toThrow('MEMORY_PARITY_INSUFFICIENT_QUERIES');
 });

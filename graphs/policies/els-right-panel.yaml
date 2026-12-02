@@ -1,0 +1,15 @@
+# ELS-RIGHT-SIDETAB (대표 12-02 09:3x «일정 사이즈 이하로 내려가면 오른쪽 사이드탭은 무조건 숨기기 · 크기 조정 vim/tmux 참조»).
+# The right side panel's size rules (src/els/right-panel-policy.ts). A malformed pack keeps the panel off and says so.
+version: 1
+right_panel:
+  # The main pane keeps at least this many columns; below it the panel is hidden whatever was asked.
+  main_min_cols: 60
+  # The panel's own width limits (a folder name and its marker need 24; above 100 it is no longer a side panel).
+  min_cols: 24
+  max_cols: 100
+  # Width when first shown in a session (then the person's own width is kept for the session).
+  default_cols: 36
+  # One ctrl+b < or > moves the border this many columns (vim ctrl-w < > is 1 — 2 keeps a held key from crawling).
+  resize_step_cols: 2
+  # tmux repeat-time: for this long after ctrl+b < or >, a bare < or > keeps moving the border.
+  repeat_ms: 600

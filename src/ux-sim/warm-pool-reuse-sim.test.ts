@@ -22,7 +22,7 @@ import { withSimClock } from './fake-clock.js';
 test('warm provider reaches the Nexus machine-pool route and fails closed on the control endpoint 404', async () => {
   const configRoot = mkdtempSync(join(tmpdir(), 'warm-pool-resource-ledger-route-'));
   setElanousConfigDir(configRoot);
-  const token = issueMemberToken('node-b');
+  const token = issueMemberToken('msb1');
   const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
   const eventBus = new NexusEventBus();
   state.bus = eventBus;
@@ -42,7 +42,7 @@ test('warm provider reaches the Nexus machine-pool route and fails closed on the
       .rejects.toThrow('Nexus resource-ledger request failed: HTTP 404');
     await expect(fetchMachinePoolDeclarationsFromNexus('http://100.64.0.10:8413/v1/resource-ledger/pools', 'invalid-token', simulatedFetch))
       .rejects.toThrow('Nexus resource-ledger request failed: HTTP 401');
-    revokeMemberToken('node-b');
+    revokeMemberToken('msb1');
     await expect(fetchMachinePoolDeclarationsFromNexus('http://100.64.0.10:8413/v1/resource-ledger/pools', token, simulatedFetch))
       .rejects.toThrow('Nexus resource-ledger request failed: HTTP 401');
   } finally {
@@ -145,7 +145,7 @@ test('RESOURCE-LEDGER-PUBLIC-AUTH sim: public HTTPS reads are host-scoped and fa
 test('five local and tailnet hosts build providers from only their own shared-ledger pool', async () => {
   const configRoot = mkdtempSync(join(tmpdir(), 'warm-pool-five-host-ledger-'));
   setElanousConfigDir(configRoot);
-  const hosts = ['node-c', 'minim5', 'mshq', 'aws1', 'aws2'] as const;
+  const hosts = ['minih', 'minim5', 'mshq', 'aws1', 'aws2'] as const;
   const digest = `sha256:${'b'.repeat(64)}`;
   const tokens = Object.fromEntries(hosts.map(host => [host, issueMemberToken(host)]));
   const pools: MachinePoolDeclaration[] = hosts.map((host): MachinePoolDeclaration => ({ purpose: 'gate', fanoutGroupId: `gate-${host}`,
@@ -199,7 +199,7 @@ test('five local and tailnet hosts build providers from only their own shared-le
 test('warm provider keeps known pool declarations when the ledger has an unknown event and reports that observation', async () => {
   const configRoot = mkdtempSync(join(tmpdir(), 'warm-pool-unknown-ledger-event-'));
   setElanousConfigDir(configRoot);
-  const token = issueMemberToken('node-b');
+  const token = issueMemberToken('msb1');
   const longUnknownType = 'future pool observation α '.repeat(4);
   const controlUnknownType = 'future\nledger-event';
   mkdirSync(join(configRoot, 'logs'), { recursive: true });
@@ -207,7 +207,7 @@ test('warm provider keeps known pool declarations when the ledger has an unknown
   const logSink = new StoreSink(logStore, 'ux-sim:unknown-resource-ledger-event', { installExitHandlers: false });
   const unregisterLogSink = debug.registerSink(logSink);
   const pool = { purpose: 'gate', fanoutGroupId: 'gate-sim-v1',
-    members: [{ host: 'node-b', count: 1, digest: `sha256:${'b'.repeat(64)}`, role: 'both' }],
+    members: [{ host: 'msb1', count: 1, digest: `sha256:${'b'.repeat(64)}`, role: 'both' }],
     fanoutGroup: { shard: { kind: 'gate', input: 'gate-shard', result: 'gate-receipt', fingerprint: 'gate-v1' } },
     fingerprint: { runtime: 'bun-v1', environment: 'linux', skillPacks: [] },
     cleanup: { procedure: 'clean-v1', verify: 'verify-v1' } };

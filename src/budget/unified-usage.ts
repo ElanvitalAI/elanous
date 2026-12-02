@@ -35,6 +35,7 @@ import {
 } from '../llm/zai-coding-plan.js';
 import type {
   AccountUsageRow,
+  CodexHomeSignal,
   CreditAxis,
   RateWindow,
   ResetCreditExpiryAxis,
@@ -52,6 +53,8 @@ export interface UnifiedUsageDeps {
   readonly fetchGrokImpl?: typeof fetch;
   readonly grokSignal?: AbortSignal;
   readonly listCodexAccounts?: () => readonly { readonly name: string; readonly storeKey: string }[];
+  /** GUARDIAN-STATE-STALE-CREDITS test seam — the per-home quota signals of a codex row (absent with an injected fetcher = none). */
+  readonly codexHomeSignals?: (home: string | undefined) => readonly CodexHomeSignal[];
   /** Test seam — same injection convention as listCodexAccounts. */
   readonly resolveGrokCredential?: () => unknown;
   readonly loadCodexHome?: (storeKey: string) => string | undefined;
@@ -330,6 +333,7 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
       }));
     try {
       const snap = await fetchOne(home ? { codexHome: home } : {});
+      const signals = deps.fetchCodex ? deps.codexHomeSignals?.(home) : codexHomeSignals(home ?? (account.name === 'default' ? (process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')) : undefined), nowMs);
       rows.push({
         provider: 'codex',
         accountName: account.name,
@@ -339,6 +343,7 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
         subscription: subscriptionFromCodexSnapshot(snap),
         resetCredits: await resetCreditsPromise,
         ...(token ? { token } : {}),
+        ...(signals?.length ? { signals } : {}),
       });
     } catch (err) {
       rows.push({
@@ -354,6 +359,46 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
     }
   }
   return rows;
+}
+
+/** GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): the quota signals of every local CODEX_HOME (`~/.codex*`) logged in to the SAME
+ *  account as `home` (account tag = a hash of the account id · never the id), with their age. 12-02: the team account's owner
+ *  home kept an 11-30 «100 %» past the 12-02 reset and a seat picker read it raw — this column makes such a signal visible.
+ *  Never throws (unknown = no column). */
+export function codexHomeSignals(home: string | undefined, nowMs: number): CodexHomeSignal[] {
+  if (!home) return [];
+  try {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    const { quotaSignalDir, QUOTA_SIGNAL_MAX_AGE_MS } = require('./codex-reset-credit-state.js') as typeof import('./codex-reset-credit-state.js');
+    const { codexAccountTag } = require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js');
+    const want = codexAccountTag(home);
+    if (!want) return [];
+    const dir = quotaSignalDir(); const hd = homedir();
+    const out: CodexHomeSignal[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith('codex-quota-signal-') || !f.endsWith('.json')) continue;
+      let j: { measuredHome?: unknown; usedPercent?: unknown; observedAt?: unknown; resetsAtMs?: unknown };
+      try { j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as typeof j; } catch { continue; }
+      const mh = typeof j.measuredHome === 'string' ? j.measuredHome : '';
+      if (!mh || path.dirname(mh) !== hd || !path.basename(mh).startsWith('.codex')) continue; // local CLI homes only (no test / mirror dirs)
+      if (codexAccountTag(mh) !== want) continue;
+      const obs = typeof j.observedAt === 'string' ? Date.parse(j.observedAt) : Number.NaN;
+      const age = Number.isFinite(obs) ? nowMs - obs : Number.NaN;
+      const passed = typeof j.resetsAtMs === 'number' && Number.isFinite(j.resetsAtMs) && j.resetsAtMs <= nowMs;
+      out.push({ home: mh.replace(hd, '~'), usedPercent: typeof j.usedPercent === 'number' && Number.isFinite(j.usedPercent) ? j.usedPercent : null,
+        ageMin: Number.isFinite(age) ? Math.max(0, Math.round(age / 60_000)) : null,
+        state: passed ? 'reset-passed' : !(age <= QUOTA_SIGNAL_MAX_AGE_MS) ? 'stale' : 'fresh' });
+    }
+    return out.sort((a, b) => a.home.localeCompare(b.home));
+  } catch { return []; }
+}
+
+/** `· 신호 ~/.codex-new 0% 1분 · ~/.codex-team-owner 100% 31h 낡음(리셋 지남 = 모름)` */
+export function formatCodexHomeSignals(signals: readonly CodexHomeSignal[] | undefined): string {
+  if (!signals?.length) return '';
+  const age = (m: number | null) => (m === null ? '?' : m < 120 ? `${m}분` : `${Math.round(m / 60)}h`);
+  return `  · 신호 ${signals.map(s => `${s.home} ${s.usedPercent ?? '?'}% ${age(s.ageMin)}${s.state === 'fresh' ? '' : s.state === 'stale' ? ' 낡음(=모름)' : ' 리셋 지남(=모름)'}`).join(' · ')}`;
 }
 
 /** The login's own expiry from `<home>/auth.json`: access JWT `exp` ⊕ `last_refresh` — times only, the token never leaves. */
@@ -679,7 +724,7 @@ function formatRow(row: AccountUsageRow): string {
   const resetCredits = formatResetCreditExpiryCell(row.resetCredits);
   const subscription = formatSubscriptionCell(row.subscription);
   const token = row.token ? `  — token ${row.token.home} access exp=${row.token.accessExpiresAt ?? 'unknown'} · last_refresh=${row.token.lastRefresh ?? 'unknown'}` : '';
-  return `  ${row.provider.padEnd(10)} ${safeUsageAccountName(row.accountName).padEnd(11)} ${String(row.accountCount).padEnd(8)} ${credits.padEnd(20)} ${window.padEnd(26)} ${resetsIn.padEnd(22)} ${resetCredits.padEnd(36)} ${subscription}${row.note ? `  — ${row.note}` : ''}${token}`;
+  return `  ${row.provider.padEnd(10)} ${safeUsageAccountName(row.accountName).padEnd(11)} ${String(row.accountCount).padEnd(8)} ${credits.padEnd(20)} ${window.padEnd(26)} ${resetsIn.padEnd(22)} ${resetCredits.padEnd(36)} ${subscription}${row.note ? `  — ${row.note}` : ''}${token}${formatCodexHomeSignals(row.signals)}`;
 }
 
 function formatResetCreditExpiryCell(expiry: ResetCreditExpiryAxis): string {

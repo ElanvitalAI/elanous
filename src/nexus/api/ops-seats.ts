@@ -1,8 +1,18 @@
 // GET /v1/ops/seats?date=YYYY-MM-DD — one row per seat: latest channel line, PRs landed that day, red items, open decisions.
 // A source that could not be read is null, never 0 («못 읽음» ≠ «없음»). Contract: 내부 문서 `DESIGN-ops3-seat-board-and-public-demo-2026-10-02` §1.
+import { resolve } from 'node:path';
 import { debug, redactSecretText } from '../../debug/log.js';
 import { parseOwner, type ChecklistItem } from '../../release-loop/checklist.js';
 import { canonicalSeatId } from '../../msg/msg-store.js';
+import {
+  createBusInvalidatedObjectCache,
+  defaultObjectCachePolicyPath,
+  loadObjectCachePolicy,
+  type CacheInvalidationTarget,
+  type ObjectCacheBusEvent,
+  type ObjectCacheKpi,
+  type ObjectCachePolicy,
+} from '../../kit/object-cache/index.js';
 import { listSubSeatCharters, type SubSeatCharter } from './sub-seat-charters.js';
 
 export const SEATS = [
@@ -143,15 +153,52 @@ export function todayKst(now = new Date()): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(now);
 }
 
-/** One snapshot per date for 60 s; concurrent requests share one build. */
-export function createSeatsCache(sources: SeatsSources, now: () => number = Date.now, ttlMs = SEATS_CACHE_MS) {
-  const slots = new Map<string, { at: number; value: Promise<{ date: string; seats: SeatRow[] }> }>();
-  return (date: string) => {
-    const slot = slots.get(date);
-    if (slot && now() - slot.at < ttlMs) return slot.value;
-    const value = buildSeatsBoard(date, sources);
-    slots.set(date, { at: now(), value });
-    value.catch(() => slots.delete(date));
-    return value;
-  };
+export type SeatsCache = ((date: string) => Promise<{ date: string; seats: SeatRow[] }>) & {
+  onBusEvent: (event: ObjectCacheBusEvent) => readonly string[];
+  kpi: () => ObjectCacheKpi;
+  reset: () => void;
+};
+
+const SEATS_INVALIDATING_EVENTS = [
+  'board.updated',
+  'cell.updated',
+  'cell.claimed',
+  'cell.released',
+  'cell.done',
+  'pr.opened',
+  'pr.updated',
+  'pr.merged',
+  'pr.closed',
+] as const;
+
+function seatsInvalidationPolicy(ttlMs: number): ObjectCachePolicy {
+  let base: ObjectCachePolicy;
+  try {
+    base = loadObjectCachePolicy(defaultObjectCachePolicyPath(resolve(import.meta.dir, '../../..')));
+  } catch {
+    base = {
+      version: 1,
+      defaultTtlMs: ttlMs,
+      objectKinds: ['board', 'cell', 'pr-list', 'pr', 'fed-snapshot', 'kpi', 'resource-ledger'],
+      invalidationRules: {
+        'board.updated': [{ kind: 'board', id: '$objectId' }],
+      },
+    };
+  }
+  const boardWildcard: CacheInvalidationTarget = { kind: 'board', id: '*' };
+  const rules: Record<string, readonly CacheInvalidationTarget[]> = { ...base.invalidationRules };
+  for (const eventKind of SEATS_INVALIDATING_EVENTS) {
+    const existing = rules[eventKind] ?? [];
+    rules[eventKind] = existing.some((t) => t.kind === 'board' && t.id === '*')
+      ? existing
+      : [...existing, boardWildcard];
+  }
+  return { ...base, defaultTtlMs: ttlMs, invalidationRules: rules };
+}
+
+/** One snapshot per date backed by shared bus-invalidated object cache (60 s safety TTL · concurrent share · bus write invalidation). */
+export function createSeatsCache(sources: SeatsSources, now: () => number = Date.now, ttlMs = SEATS_CACHE_MS): SeatsCache {
+  const cache = createBusInvalidatedObjectCache({ policy: seatsInvalidationPolicy(ttlMs), now });
+  const get = (date: string) => cache.getOrLoad('board', date, () => buildSeatsBoard(date, sources), { ttlMs });
+  return Object.assign(get, { onBusEvent: cache.onBusEvent, kpi: cache.kpi, reset: cache.reset });
 }

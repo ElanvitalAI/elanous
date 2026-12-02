@@ -509,13 +509,13 @@ test('ops-upgrade runs after verify and a failed host does not undo publication 
     const state = await runGraph(graphPath, { input: { version: '9.9.9', previousVersion: '0.2.3' }, deps: { root, runBash: async (body) => ({
       exitCode: body.includes('ops-upgrade-node.ts') ? 1 : 0,
       stdout: JSON.stringify(body.includes('ops-upgrade-node.ts')
-        ? { outcome: 'fail', verdict: 'fail', hosts: [{ host: 'node-b', ok: false, before: '9.9.8', after: '', error: '공급원에 판 없음 (404)' }] }
+        ? { outcome: 'fail', verdict: 'fail', hosts: [{ host: 'msb1', ok: false, before: '9.9.8', after: '', error: '공급원에 판 없음 (404)' }] }
         : { outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '',
     }) } });
     expect(state.status).toBe('done');
     expect(state.path.slice(-11)).toEqual(['publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
     expect(state.fanOuts?.['traffic-npm-published:ok']?.branches['version-dev-bump']).toMatchObject({ status: 'done' });
-    expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'ops-upgrade')?.output))).toMatchObject({ outcome: 'fail', hosts: [{ host: 'node-b', ok: false }] });
+    expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'ops-upgrade')?.output))).toMatchObject({ outcome: 'fail', hosts: [{ host: 'msb1', ok: false }] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1644,7 +1644,7 @@ test('docs land requires publish; after merge deploy precedes cleanup', () => {
     expect(calls[5]).toContain(`worktree add --detach`);
     expect(calls[5]).toContain('a'.repeat(40));
     expect(calls[6]).toContain('install --frozen-lockfile');
-    expect(calls[7]).toContain('deploy-pages.ts --remote node-b --yes @ ');
+    expect(calls[7]).toContain('deploy-pages.ts --remote msb1 --yes @ ');
     expect(calls[7]).toContain('/release-docs-deploy-');
     expect(calls.at(-1)).toContain('worktree remove --force');
   } finally { if (prior === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = prior; rmSync(root, { recursive: true, force: true }); }
@@ -1761,6 +1761,6 @@ test('docs land retry: notes already on main → skip pr land and resume at depl
     });
     expect(result.outcome).toBe('ok');
     expect(calls.some((c) => c.includes('pr land'))).toBe(false);
-    expect(calls.some((c) => c.includes('deploy-pages.ts --remote node-b --yes'))).toBe(true);
+    expect(calls.some((c) => c.includes('deploy-pages.ts --remote msb1 --yes'))).toBe(true);
   } finally { if (prior === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = prior; rmSync(root, { recursive: true, force: true }); }
 });

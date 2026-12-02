@@ -14,7 +14,7 @@ For chords beginning with **ctrl+b**, press that prefix and then the listed key.
 | `ctrl+b ,` | Rename the tab | normal view |
 | `ctrl+b m` | Move the tab to a workspace | normal view |
 | `ctrl+b x` | Close the tab | normal view |
-| `ctrl+b b / s` | Show or hide the side list | normal view |
+| `ctrl+b b / s` | Collapse or expand the side list | normal view |
 | `ctrl+b g` | Group or sort the agent list | normal view |
 | `ctrl+b Space / Enter` | Fold the selected tab's group | normal view |
 | `ctrl+b + / -` | Expand / collapse every group | normal view |
@@ -41,6 +41,22 @@ For chords beginning with **ctrl+b**, press that prefix and then the listed key.
 | `ctrl+b Tab` | Move the keys: popups ↔ tab | with a popup open |
 | `ctrl+b r` | Move / resize the focused popup | with a popup open |
 
+## Side panel
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b e` | Show or collapse | normal view |
+| `ctrl+b E` | Next view | normal view |
+| `ctrl+b T` | Shell view | normal view |
+| `ctrl+b F` | Files view | normal view |
+| `ctrl+b O` | Obsidian notes view | normal view |
+| `ctrl+b < / >` | Wider / narrower (repeat) | normal view |
+| `ctrl+b .` | Go to the tab's folder | normal view |
+| `ctrl+b y` | Selection or last output → eln | normal view |
+| `ctrl+b Y` | Whole shell screen → eln | normal view |
+| `ctrl+b v / d` | Approve / reject a held line | normal view |
+| `Mouse drag` | Resize at the │ border | normal view |
+
 ## Popup terminal
 
 | Keys | What it does | Where |
@@ -66,6 +82,7 @@ For chords beginning with **ctrl+b**, press that prefix and then the listed key.
 | `ctrl+b ?` | Show or hide these shortcuts | normal view |
 | `ctrl+b q` | Leave els (all keeps running) | normal view |
 | `ctrl+b Q` | Quit and close this workspace | normal view |
+| `Mouse drag` | Copy text from the tab only | normal view |
 
 ## Tile view
 
@@ -75,6 +92,9 @@ For chords beginning with **ctrl+b**, press that prefix and then the listed key.
 | `Enter` | Back to the pane (open the tile) | on the tile grid |
 | `[ / ]` | Previous / next page | on the tile grid |
 | `Esc` | Up: space → spaces → all | on the tile grid |
+| `a` | Toggle active-only filter | on the tile grid |
+| `r` | Include or exclude remote 🌐 panes | on the tile grid |
+| `s` | Cycle scope: all → spaces → space | on the tile grid |
 
 ## In-app shortcuts popup
 

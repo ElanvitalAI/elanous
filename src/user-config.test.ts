@@ -616,7 +616,7 @@ describe('llm.codexTokenOwnerHost persistence', () => {
     saveUserConfig(cfg, savedPath);
     expect(buildUserConfig(savedPath).llm.codexTokenOwnerHost).toBe('mbp');
 
-    for (const invalid of ['../mbp', 'node-b;touch', '', 7]) {
+    for (const invalid of ['../mbp', 'msb1;touch', '', 7]) {
       writeConfig({ llm: { codexTokenOwnerHost: invalid } });
       expect(buildUserConfig(configPath).llm.codexTokenOwnerHost).toBeUndefined();
     }

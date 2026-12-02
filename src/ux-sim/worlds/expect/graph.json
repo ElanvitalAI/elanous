@@ -180,6 +180,11 @@
       "expect": "green",
       "greenSince": "GRAPH-MAP-GENERAL (this PR)",
       "reason": "a failing item (non-zero exit or thrown runner) yields the v1 fail-fast output prefix and iteration[i] error text through the lowered map at max_parallel 1 and 2, downstream nodes do not run, and a non-list map source fails the map node closed across seeds 1-5 on both engines"
+    },
+    "graph/GRAPH-CODE-NODE-SANDBOX": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GRAPH-CODE-NODE-SANDBOX (this PR)",
+      "reason": "Dify & n8n Code nodes import into existing tool node run.code (0 new kinds), run in isolated container (network OFF by default, 0 secrets, Ed25519 signed market bundle verified before exec), refuse inline code / file-read failures / signature mismatches / network attempts / empty & oversized files / profile-off (5 seeds · legacy+graph)"
     }
   }
 }

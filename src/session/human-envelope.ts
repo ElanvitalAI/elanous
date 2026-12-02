@@ -52,13 +52,6 @@ function harnessKind(text: string): string {
   return 'context';
 }
 
-/** True when a user content (string or parts) ends with the tagged human part. 순수. */
-export function endsWithHumanPart(content: string | readonly ContentBlock[]): boolean {
-  const last = typeof content === 'string' ? content : [...content].reverse().find((part) => part.type === 'text');
-  const text = typeof last === 'string' ? last : last && last.type === 'text' ? last.text : '';
-  return text.trimEnd().endsWith(HUMAN_CLOSE) && text.includes(HUMAN_OPEN);
-}
-
 /**
  * The text a memory recall is keyed on — the person's line only. A notice bundle (no person) keys on the mail bodies
  * with our own harness lines removed (lead notes · frame/digest tags · notice heads · unread counts). 순수.

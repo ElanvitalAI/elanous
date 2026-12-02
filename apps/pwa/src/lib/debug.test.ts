@@ -5,8 +5,10 @@
  */
 import { afterEach, describe, expect, it } from 'bun:test';
 
-import { DebugForwarder, deriveForwardLevel, setDebugForwardFallback } from './debug';
+import { DEBUG_SKIP_BARE_CAPABILITY, DebugForwarder, deriveForwardLevel, setDebugForwardFallback } from './debug';
 import { clearAuthRequired, reportAuthRequired, resetAuthRequiredForTests } from './auth-required';
+import { BARE_CAPABILITIES_META_NAME, bareCapabilitiesContent } from '../../../../src/relay/bare-surface';
+import { withFakeFetchDevice } from '../test-devices/fake-fetch';
 
 function rec(category: string): { ts: string; category: string; event: string; source: { platform: 'pwa' } } {
   return {
@@ -350,5 +352,131 @@ describe('DebugForwarder · page-leave flush (#38209 REVIEW-1 ②)', () => {
     f.beaconFlush((body) => { sent.push(body); return true; });
     expect(sent).toHaveLength(1);
     expect(f.pending).toBe(0);
+  });
+});
+
+describe('DebugForwarder · WEBCHAT-BARE-DEBUG-SKIP-COUNTER', () => {
+  const originalDocumentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+
+  function setBrowserEnv(metas: Record<string, string>): void {
+    const storage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        location: { protocol: 'http:', host: 'daemon.test' },
+        localStorage: storage,
+        dispatchEvent: () => true,
+      },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        querySelector: (sel: string) => {
+          const m = /meta\[name="([^"]+)"\]/.exec(sel);
+          const content = m ? metas[m[1]!] : undefined;
+          return content === undefined ? null : { getAttribute: () => content };
+        },
+      },
+    });
+  }
+
+  afterEach(() => {
+    resetAuthRequiredForTests();
+    if (originalDocumentDescriptor) {
+      Object.defineProperty(globalThis, 'document', originalDocumentDescriptor);
+    } else {
+      delete (globalThis as { document?: unknown }).document;
+    }
+    if (originalWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+    if (originalLocalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDescriptor);
+    } else {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+
+  const bareDoc = {
+    'elanous-bare-webchat': '1',
+    [BARE_CAPABILITIES_META_NAME]: bareCapabilitiesContent(),
+  };
+
+  it('bare surface flush & beaconFlush increment skipped-bare-capability without recording send success', async () => {
+    setBrowserEnv(bareDoc);
+    await withFakeFetchDevice(
+      [{ method: 'POST', url: '/v1/debug-logs/batch', response: () => new Response('{}', { status: 200 }) }],
+      async (device) => {
+        const f = new DebugForwarder();
+
+        f.push(rec('chat.turn.start'));
+        await f.flush();
+
+        expect(device.calls()).toHaveLength(0);
+        expect(f.pending).toBe(0);
+        expect(f.health().skipped[DEBUG_SKIP_BARE_CAPABILITY]).toBe(1);
+        expect(f.health().sentBatches).toBe(0);
+        expect(f.health().lastOkAt).toBeNull();
+        expect(f.health().consecutiveFailures).toBe(0);
+
+        f.push(rec('chat.page.leave'));
+        f.beaconFlush();
+
+        expect(device.calls()).toHaveLength(0);
+        expect(f.pending).toBe(0);
+        expect(f.health().skipped[DEBUG_SKIP_BARE_CAPABILITY]).toBe(2);
+        expect(f.health().sentBatches).toBe(0);
+        expect(f.health().lastOkAt).toBeNull();
+        expect(f.health().consecutiveFailures).toBe(0);
+      },
+    );
+  });
+
+  it('supported surface distinguishes real send success and failure from bare skip', async () => {
+    setBrowserEnv({});
+    let status = 200;
+    await withFakeFetchDevice(
+      [{ method: 'POST', url: '/v1/debug-logs/batch', response: () => new Response('{}', { status }) }],
+      async (device) => {
+        const f = new DebugForwarder();
+
+        // 1) 지원 표면 성공: 실제 요청 발생 + sentBatches/lastOkAt 갱신 + skip 카운터 0
+        f.push(rec('chat.turn.ok'));
+        await f.flush();
+        expect(device.calls()).toHaveLength(1);
+        expect(f.pending).toBe(0);
+        expect(f.health().sentBatches).toBe(1);
+        expect(f.health().lastOkAt).not.toBeNull();
+        expect(f.health().skipped[DEBUG_SKIP_BARE_CAPABILITY]).toBe(0);
+        expect(f.health().consecutiveFailures).toBe(0);
+
+        // 2) 지원 표면 페이지 이탈 전송: 실제 요청 발생 + sentBatches 증가 + skip 카운터 0
+        f.push(rec('chat.leave.ok'));
+        f.beaconFlush();
+        expect(device.calls()).toHaveLength(2);
+        expect(f.pending).toBe(0);
+        expect(f.health().sentBatches).toBe(2);
+        expect(f.health().skipped[DEBUG_SKIP_BARE_CAPABILITY]).toBe(0);
+
+        // 3) 지원 표면 실패: 실제 요청 발생 + consecutiveFailures 증가 + 큐 유지 + skip 카운터 0
+        status = 500;
+        f.push(rec('chat.turn.fail'));
+        await f.flush();
+        expect(device.calls()).toHaveLength(3);
+        expect(f.pending).toBe(1);
+        expect(f.health().sentBatches).toBe(2);
+        expect(f.health().consecutiveFailures).toBe(1);
+        expect(f.health().skipped[DEBUG_SKIP_BARE_CAPABILITY]).toBe(0);
+      },
+    );
   });
 });

@@ -4,8 +4,9 @@
 // Writers (all append one row to {stateRoot}/op-phase/ledger.jsonl):
 //   `eln phase set` (OP · desired | refusal) · the shared tick hook (observed ⊕ capacity · each subscriber) · GUARDIAN (signature ·
 //   on its pulse) · RES-PLANNER (resource-plan · graphs/triggers/res-planner.yaml) · COS (job · calibration · graphs/triggers/
-//   op-phase-calibrate.yaml) · `eln phase calibrate --adopt` (OP · desired with knobs ⊕ calibration approved) · anyone reading the
-//   ledger after `until` (expired, once).
+//   op-phase-calibrate.yaml) · `eln phase calibrate --adopt` (OP · desired with knobs ⊕ calibration approved) · COS delegation
+//   (desired delegated ⊕ op-card ⊕ verify ⊕ escalation · ./delegate.ts · COS-CALIBRATE-AUTO-ADOPT) · anyone reading the ledger after
+//   `until` (expired, once).
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -13,11 +14,12 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, capacityRowFor, divergingActors, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
 import type { VerdictRow } from './calibrate.js';
+import { baselineKpi, cardAnswered, diffSig, kpiIn, predictFloor, routeCalibration, unverifiedDelegations, verifyVerdict, type EscalationRow, type Kpi, type OpCardRow, type Route, type VerifyRow } from './delegate.js';
 
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -149,17 +151,32 @@ export function measuredOf(v: readonly VerdictRow[]): Measured {
 
 // ── the shared tick hook: overlay → (tick) → observed ⊕ capacity rows ──────────────────────────────────────────────────────
 
-export function readCapacityFields(sub: PhaseSubscription, stateRoot: string): Partial<Record<CapacityField, number | null>> {
+export function readCapacityFields(sub: PhaseSubscription, stateRoot: string, now = Date.now()): Partial<Record<CapacityField, number | null>> {
   const out: Partial<Record<CapacityField, number | null>> = {};
   for (const [f, src] of Object.entries(sub.capacity) as [CapacityField, NonNullable<PhaseSubscription['capacity'][CapacityField]>][]) {
     const p = src.file.replace('{stateRoot}', stateRoot);
     try {
       const text = readFileSync(p, 'utf8');
+      if (src.count) { out[f] = countRecent(text, src.count.where, now - src.count.windowMin * MIN, now); continue; }
       const doc = src.jsonl ? (() => { const ls = text.trim().split('\n'); for (let i = ls.length - 1; i >= 0; i--) { try { const r = JSON.parse(ls[i]!) as unknown; if (pick(r, src.path, src.sum) !== null) return r; } catch { /* torn */ } } return null; })() : JSON.parse(text) as unknown;
       out[f] = pick(doc, src.path, src.sum);
     } catch { out[f] = null; }
   }
   return out;
+}
+
+/** Rows of a JSONL text whose fields equal `where` with `at` in [from, now] (newest-first scan · stops at the window start). */
+export function countRecent(text: string, where: Readonly<Record<string, string>>, from: number, now: number): number {
+  const ls = text.trim().split('\n'); let n = 0;
+  for (let i = ls.length - 1; i >= 0; i--) {
+    let r: Record<string, unknown>;
+    try { r = JSON.parse(ls[i]!) as Record<string, unknown>; } catch { continue; }
+    const t = typeof r.at === 'string' ? Date.parse(r.at) : NaN;
+    if (!Number.isFinite(t)) continue;
+    if (t < from) break;
+    if (t <= now && Object.entries(where).every(([k, v]) => r[k] === v)) n++;
+  }
+  return n;
 }
 
 export interface PhaseTickHandle { readonly policies: Record<string, number>; readonly sub: PhaseSubscription | null; finish(opts?: { dissent?: string }): void }
@@ -183,7 +200,7 @@ export function phaseTickBegin(actorOrId: string, base: Readonly<Record<string, 
           const rows = readRows(stateRoot);
           const o = observedRowFor(sub, active, base, policies, latestObserved(rows, sub.actor), policy.observed.everyMin, now, f.dissent);
           if (o) appendRow(stateRoot, o);
-          const c = capacityRowFor(sub, active.phase, readCapacityFields(sub, stateRoot), policies, latestCapacity(rows, sub.actor), policy.observed.everyMin, now);
+          const c = capacityRowFor(sub, active.phase, readCapacityFields(sub, stateRoot, now.getTime()), policies, latestCapacity(rows, sub.actor), policy.observed.everyMin, now);
           if (c) appendRow(stateRoot, c);
           if (sub.actor === policy.resource.signer) signResourcePlans(stateRoot, now);
         } catch { /* fail-open: the show table marks the actor stale */ }
@@ -201,6 +218,23 @@ export function phaseValue(actor: string, name: string, base: number, stateRoot?
     if (!sub) return base;
     return overlayPolicies({ [name]: base }, sub, active)[name] ?? base;
   } catch { return base; }
+}
+
+/** The actor's policies in force (agent.yaml base ⊕ phase overlay) — for a reader outside the tick (the desk pass · the scale-out
+ *  dispatch). A non-subscriber / any error = the base values passed (fail-open). */
+export function phasePolicies(actor: string, base: Readonly<Record<string, number>> | null = null, stateRoot?: string, now = Date.now()): Record<string, number> {
+  try {
+    const { policy, active } = liveActive(stateRoot ?? elanousStateRoot(), now, { write: false });
+    const defs = liveAgentDefs(policy);
+    const b = base ?? defs.bases[actor.toUpperCase()] ?? {};
+    const sub = defs.subs.find(s => s.actor === actor.toUpperCase());
+    return sub ? overlayPolicies(b, sub, active) : { ...b };
+  } catch { return { ...(base ?? {}) }; }
+}
+
+/** The RECOVERY hold in force (DSP · JUDGE-BUTLER · GATE-DESK) · null = none or unreadable (fail-open: nothing held). */
+export function liveRecoveryHold(stateRoot?: string, now = Date.now()): RecoveryHold | null {
+  try { return recoveryHold(liveActive(stateRoot ?? elanousStateRoot(), now, { write: false }).active); } catch { return null; }
 }
 
 // ── cards (incident kit · owner OP → the crown ladder) ─────────────────────────────────────────────────────────────────────
@@ -245,10 +279,19 @@ export function resourcePlanRow(stateRoot: string, now: Date): ResourcePlanRow {
       for (const [knob, tbl] of Object.entries(sub.knobs)) { const v = tbl[ph] ?? defs.bases[a]?.[knob]; if (typeof v === 'number') ((plans[ph] ??= {})[a] ??= {})[knob] = v; }
     }
   }
+  // COS-CALIBRATE-AUTO-ADOPT: every other sim knob's cap (op-phase.yaml sim_knobs max) rides the same signature
+  const simCaps: Record<string, Record<string, Record<string, number>>> = {};
+  for (const ph of Object.keys(policy.phases)) for (const k of policy.simKnobs) if (!policy.resource.actors.includes(k.owner)) ((simCaps[ph] ??= {})[k.owner] ??= {})[k.knob] = k.max;
+  // PIPELINE-RNR-ONE-STREAM: each pipeline stage's capacity knob max (graphs/contracts/pipeline.yaml · not a resource actor's) rides the same
+  // signature — COS raises a saturated stage only up to a signed cap (resource actors' knobs stay the plans above)
+  try {
+    const pc = (require('../pipeline/live.js') as typeof import('../pipeline/live.js')).loadPipelineContract();
+    if (pc) for (const ph of Object.keys(policy.phases)) for (const s of pc.stages.values()) if (s.knob && s.knob.max !== null && !policy.resource.actors.includes(s.knob.actor)) ((simCaps[ph] ??= {})[s.knob.actor] ??= {})[s.knob.name] = s.knob.max;
+  } catch { /* no contract → no pipeline caps signed (COS sends those knobs to OP) */ }
   const at = now.toISOString();
-  const missing = Object.entries(capacity).filter(([, v]) => v === null).length;
-  return { v: 1, id: rowId('resource-plan', at), type: 'resource-plan', at, by: policy.resource.planner, why: `capacity 이동평균 ${policy.resource.avgRows}행${missing ? ` (빈 값 ${missing})` : ''} ⊕ 예산 상한 · 국면별 자원 손잡이 상한 = 수호자 phase 표`,
-    phase: active.phase, horizonH: policy.resource.horizonH, capacity, cost, plans, sim: null, refusals };
+  const missing = Object.entries(capacity).filter(([, v]) => v === null).map(([k]) => k);
+  return { v: 1, id: rowId('resource-plan', at), type: 'resource-plan', at, by: policy.resource.planner, why: `capacity 이동평균 ${policy.resource.avgRows}행${missing.length ? ` (빈 값 ${missing.length}: ${missing.join(' ')})` : ''} ⊕ 예산 상한 · 국면별 자원 손잡이 상한 = 수호자 phase 표 · 그 밖 sim 손잡이 상한 = sim_knobs max`,
+    phase: active.phase, horizonH: policy.resource.horizonH, capacity, cost, plans, simCaps, sim: null, refusals };
 }
 
 /** GUARDIAN signs every unsigned plan: refusals (budget over a human cap) → refused + one card · else approved. */
@@ -282,7 +325,17 @@ export function calibrationDue(rows: readonly PhaseRow[], active: ActivePhase, p
   return null;
 }
 
-export interface CosTickDeps { readonly spawnJob?: (key: string) => void }
+/** One COS → OP card mail (first-class decision: intent decision · needsAck · deadline · or an info card). */
+export interface OpMail { readonly key: string; readonly to: string; readonly body: string; readonly decision: boolean; readonly deadlineAt: string | null; readonly refs: readonly string[] }
+/** One CEO card (decisions raise · telegram). */
+export interface CrownCard { readonly key: string; readonly title: string; readonly body: string; readonly dueH: number }
+export interface CosTickDeps {
+  readonly spawnJob?: (key: string) => void;
+  /** Test seam: the OP card mail · returns the mail id (null = deduped / failed). Default = the msg store of the state root. */
+  readonly mail?: (m: OpMail) => number | null;
+  /** Test seam: the CEO card · returns a receipt line. Default = `eln decisions raise` (detached). */
+  readonly escalate?: (c: CrownCard) => string;
+}
 export interface CosTickOut { readonly lines: string[]; readonly submitted: string | null; readonly collected: string[] }
 
 /** The COS calibration tick (graphs/triggers/op-phase-calibrate.yaml): collect done jobs → recommended row + OP card · watch the
@@ -297,10 +350,15 @@ export function cosTick(stateRoot: string, now: Date, deps: CosTickDeps = {}): C
     if (stateOf(key) !== 'done') continue;
     try {
       const rec = JSON.parse(readFileSync(jobFile(stateRoot, key), 'utf8')) as { row: CalibrationRow; table: string };
-      appendRow(stateRoot, rec.row);
+      // COS-CALIBRATE-AUTO-ADOPT ①: route at collection — delegate (adoptAt = now + reject window) · op (one decision card) · noop
+      const route = routeCalibration(rec.row, readRows(stateRoot), policy, active, baselineKpi(liveVerdicts(stateRoot), policy, now.getTime()), now.getTime());
+      const adoptAt = route.kind === 'delegate' ? new Date(now.getTime() + policy.delegation.rejectWindowMin * MIN).toISOString() : null;
+      const row: CalibrationRow = { ...rec.row, route: route.kind, routeWhy: route.why, adoptAt };
+      appendRow(stateRoot, row);
       const at = now.toISOString();
       appendRow(stateRoot, { v: 1, id: rowId('job', at, key.slice(0, 6)), type: 'job', at, by: policy.calibrator, why: `거둠 → ${rec.row.id}`, kind: 'phase-dryrun', launchKey: key, state: 'collected', of: rec.row.id, receipt: jobFile(stateRoot, key) });
-      lines.push(raiseCard(stateRoot, `op-phase-calibration:${rec.row.id}`, policy.decider, policy.calibrator, `[COS 보정 기안 → OP 결정] ${rec.row.why}\n${rec.table}`, now));
+      if (route.kind === 'op') lines.push(opDecisionCard(stateRoot, row, route, `${rec.table}`, now, deps));
+      else lines.push(`보정 ${row.id} → ${route.kind}${adoptAt ? ` · ${adoptAt.slice(11, 16)}Z 자동 적용(그 전 기각: eln phase calibrate --reject ${row.id})` : ''} · ${route.why}`);
       collected.push(rec.row.id);
     } catch (e) { lines.push(`거둠 실패 ${key}: ${(e instanceof Error ? e.message : String(e)).slice(0, 100)}`); }
   }
@@ -314,6 +372,12 @@ export function cosTick(stateRoot: string, now: Date, deps: CosTickDeps = {}): C
     const open = cur.filter((r): r is CalibrationRow => r.type === 'calibration' && r.decision === 'recommended' && !answered.has(r.id) && now.getTime() - Date.parse(r.at) >= policy.calibration.autoAdoptAfterMin * MIN).at(-1);
     if (open) { adoptCalibration(stateRoot, open.id, `${policy.decider}(auto ${policy.calibration.autoAdoptAfterMin}분)`, now); lines.push(`자동 채택 ${open.id}`); }
   }
+  // ③a–③d COS-CALIBRATE-AUTO-ADOPT: adopt inside the signed caps · verify → revert · escalate unanswered OP cards · clear the folded cards
+  lines.push(...delegationStep(stateRoot, now, deps));
+  // ③e PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): the pipeline board → a saturated stage's knob one step inside the signed cap ·
+  // outside → one OP first-class card · failing / waiting / silent → the stage A (the knob holds) — kit/pipeline
+  try { lines.push(...(require('../pipeline/live.js') as typeof import('../pipeline/live.js')).stageCapacityStep(stateRoot, now, deps.mail ? { mail: deps.mail } : {})); }
+  catch (e) { lines.push(`단계 상한 단계 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`); }
   // ④ submit when due (fire & forget)
   const measured = measuredOf(liveVerdicts(stateRoot));
   const due = calibrationDue(readRows(stateRoot), active, policy, measured, now.getTime());
@@ -360,6 +424,13 @@ export async function runDryrunJob(stateRoot: string, key: string, now: Date, si
 
 /** OP adopts a recommended calibration: one `approved` calibration row ⊕ one desired row (same phase · until kept · the best plan's
  *  knobs · the realistic targets) — the supervisors converge on their next tick. */
+const knobsAfter = (rec: CalibrationRow, active: ActivePhase): Record<string, Record<string, number>> => {
+  const knobs: Record<string, Record<string, number>> = {};
+  for (const [a, kv] of Object.entries(rec.diff ?? {})) for (const [k, v] of Object.entries(kv)) (knobs[a] ??= {})[k] = v.to;
+  for (const [a, kv] of Object.entries(active.knobs)) for (const [k, v] of Object.entries(kv)) if (knobs[a]?.[k] === undefined) (knobs[a] ??= {})[k] = v;
+  return knobs;
+};
+
 export function adoptCalibration(stateRoot: string, id: string, by: string, now: Date): DesiredRow {
   const { policy, active, rows } = liveActive(stateRoot, now.getTime());
   const rec = rows.find((r): r is CalibrationRow => r.type === 'calibration' && r.id === id && r.decision === 'recommended');
@@ -368,9 +439,7 @@ export function adoptCalibration(stateRoot: string, id: string, by: string, now:
   if (!best) throw new Error(`보정 ${id} 에 최선안 없음`);
   const at = now.toISOString();
   appendRow(stateRoot, { v: 1, id: rowId('calibration', at, 'ok'), type: 'calibration', at, by, why: `채택 ${id}`, decision: 'approved', phase: rec.phase, of: id });
-  const knobs: Record<string, Record<string, number>> = {};
-  for (const [a, kv] of Object.entries(rec.diff ?? {})) for (const [k, v] of Object.entries(kv)) (knobs[a] ??= {})[k] = v.to;
-  for (const [a, kv] of Object.entries(active.knobs)) for (const [k, v] of Object.entries(kv)) if (knobs[a]?.[k] === undefined) (knobs[a] ??= {})[k] = v;
+  const knobs = knobsAfter(rec, active);
   const row: DesiredRow = { v: 1, id: rowId('desired', at, 'cal'), type: 'desired', at, by, why: `보정 ${id} 채택 — ${rec.why}`.slice(0, 600), phase: active.phase, targets: rec.targets ?? active.targets,
     budgets: active.budgets, until: active.until, expiresAt: active.until, knobs, decision: 'approved', calibration: id };
   appendRow(stateRoot, row);
@@ -378,14 +447,181 @@ export function adoptCalibration(stateRoot: string, id: string, by: string, now:
   return row;
 }
 
-export function rejectCalibration(stateRoot: string, id: string, by: string, why: string, now: Date): void {
+/** OP rejects a calibration. Inside the reject window → COS never adopts it · after a delegated adoption of it is in force → the
+ *  prior knobs come back (one revert desired ⊕ verify «reverted»). Returns what it did. */
+export function rejectCalibration(stateRoot: string, id: string, by: string, why: string, now: Date): string {
   const at = now.toISOString();
-  appendRow(stateRoot, { v: 1, id: rowId('calibration', at, 'no'), type: 'calibration', at, by, why, decision: 'refused', phase: liveActive(stateRoot, now.getTime(), { write: false }).active.phase, of: id });
+  const { active, rows } = liveActive(stateRoot, now.getTime(), { write: false });
+  appendRow(stateRoot, { v: 1, id: rowId('calibration', at, 'no'), type: 'calibration', at, by, why, decision: 'refused', phase: active.phase, of: id });
+  const d = rows.find((r): r is DesiredRow => r.type === 'desired' && r.id === active.desiredId);
+  if (d?.delegated && d.of === id) { revertDelegated(stateRoot, d, by, `${by} 기각 — ${why}`, null, now); return `기각 ${id} · 자동 적용 되돌림(직전 손잡이)`; }
+  return `기각 ${id}`;
+}
+
+// ── COS-CALIBRATE-AUTO-ADOPT (CEO 12-02 14:1x · 14:2x) — adopt inside the signed caps · verify · revert · first-class OP cards ──
+
+const OP_DB = (stateRoot: string): string => join(stateRoot, 'msg', 'messages.db');
+
+/** The live OP card mail: one deduped message per key (provenance) · decision = intent decision ⊕ request ⊕ needsAck ⊕ deadline ·
+ *  info = intent info ⊕ event. intent decision is the seat-mail first-class path (delivered past the digest · steer offer). */
+export function liveOpMail(stateRoot: string, from: string): (m: OpMail) => number | null {
+  return (m) => {
+    try {
+      const ms = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const { appendOnce } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+      const store = ms.openMsgStore(OP_DB(stateRoot));
+      try {
+        const w = appendOnce(store, m.key, () => ({ from, to: m.to, body: m.body, kind: m.decision ? 'request' : 'event', intent: m.decision ? 'decision' : 'info',
+          ...(m.decision ? { needsAck: true, priority: 1 } : {}), ...(m.deadlineAt ? { deadlineAt: m.deadlineAt } : {}), refs: [...m.refs], correlationId: m.key }));
+        return w.fresh ? w.mail.id : null;
+      } finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
+    } catch { return null; }
+  };
+}
+
+/** The live CEO card: `eln decisions raise` (the decision-card loop carries it to telegram) · detached · fail-soft. */
+export function liveCrownCard(stateRoot: string): (c: CrownCard) => string {
+  return (c) => {
+    const args = ['decisions', 'raise', '--title', c.title.slice(0, 120), '--category', 'scope', '--s', c.body.slice(0, 600), '--c', `${c.key} · OP 기한 넘김`,
+      '--pending-question', 'Why: OP did not decide a COS calibration outside the signed caps before its deadline\nWhat changes: the knobs move (adopt) or stay (reject)\nDefault: the knobs stay as they are',
+      '--option', 'adopt=Adopt:apply the calibration (eln phase calibrate --adopt)', '--option', 'reject=Reject:keep the knobs', '--option', 'other=Another way:the CEO directs',
+      '--skip-recommend', 'OP deadline passed', '--no-xcheck', 'op-phase escalation', '--agent', 'op-phase-cos', '--due', `+${c.dueH}h`];
+    try { const child = spawnElanous(args, { stateDir: stateRoot, detached: true, stdio: 'ignore' }); child.on('error', () => { /* the escalation row is the record */ }); child.unref(); return `CEO 카드 의뢰 ${c.key}`; }
+    catch (e) { return `CEO 카드 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+  };
+}
+
+const fmtDiff = (rec: CalibrationRow): string => Object.entries(rec.diff ?? {}).flatMap(([a, kv]) => Object.entries(kv).map(([k, v]) => `${a}.${k} ${v.from}→${v.to}`)).join(' · ') || '없음';
+const predLine = (rec: CalibrationRow): string => { const b = rec.plans?.find(p => p.name === rec.best); return b ? `«${b.name}» 착지 ${b.lands.mean}±${b.lands.sd} · 초록 ${b.greens.mean}±${b.greens.sd}(sim-world 시드 ${b.seeds.join(',')})` : '없음'; };
+
+export function opCard(stateRoot: string, c: { kind: 'decision' | 'info'; of: string; key: string; sig: string | null; body: string; refs: readonly string[] }, now: Date, deps: CosTickDeps): string {
+  const { policy, rows } = liveActive(stateRoot, now.getTime(), { write: false });
+  if (rows.some(r => r.type === 'op-card' && r.key === c.key)) return `카드 있음 ${c.key}`;
+  const deadlineAt = c.kind === 'decision' ? new Date(now.getTime() + policy.opCard.deadlineMin * MIN).toISOString() : null;
+  const mailId = (deps.mail ?? liveOpMail(stateRoot, policy.calibrator))({ key: c.key, to: policy.decider, body: c.body, decision: c.kind === 'decision', deadlineAt, refs: [...c.refs, c.key] });
+  const at = now.toISOString();
+  const row: OpCardRow = { v: 1, id: rowId('op-card', at, c.key.replace(/[^a-z0-9]/giu, '').slice(-8).toLowerCase()), type: 'op-card', at, by: policy.calibrator, why: c.body.split('\n')[0]!.slice(0, 200), kind: c.kind, of: c.of, key: c.key, sig: c.sig, mailId, deadlineAt };
+  appendRow(stateRoot, row);
+  return `${c.kind === 'decision' ? 'OP 결정 카드' : 'OP 정보 카드'} ${c.key}${mailId === null ? ' (우편 없음)' : ` 우편 #${mailId}`}${deadlineAt ? ` · 기한 ${deadlineAt.slice(11, 16)}Z` : ''}`;
+}
+
+/** An OP decision card for a calibration outside the delegation · deduped by the diff (an open unanswered card of the same diff = no second card). */
+function opDecisionCard(stateRoot: string, rec: CalibrationRow, route: Route, table: string, now: Date, deps: CosTickDeps): string {
+  const { policy, rows } = liveActive(stateRoot, now.getTime(), { write: false });
+  const sig = diffSig(rec);
+  const open = rows.find((r): r is OpCardRow => r.type === 'op-card' && r.kind === 'decision' && r.sig === sig && !cardAnswered(r, rows, policy.decider));
+  if (open) return `같은 보정안 카드 열림 ${open.key} — 새 카드 없음(${rec.id})`;
+  const body = `🔴 [OP 일급 결정 · COS 보정] ${rec.id} — 왜 OP 몫: ${route.why}\n무엇: ${fmtDiff(rec)}\n왜: ${rec.why.slice(0, 300)}\n시뮬 예측: ${predLine(rec)}\n결정: eln phase calibrate --adopt ${rec.id} · 기각: eln phase calibrate --reject ${rec.id} --why "<이유>" · 기한 ${policy.opCard.deadlineMin}분 넘기면 CEO 카드\n${table.slice(0, 1500)}`;
+  return opCard(stateRoot, { kind: 'decision', of: rec.id, key: `op-phase-decide:${rec.id}`, sig, body, refs: [`op-phase:${rec.id}`] }, now, deps);
+}
+
+/** COS adopts inside the signed caps: calibration approved (COS · delegated) ⊕ desired (COS · delegated · of · revert · predicted floor) ⊕ one info card. */
+export function adoptDelegated(stateRoot: string, rec: CalibrationRow, route: Route, baseline: Kpi, now: Date, deps: CosTickDeps = {}): DesiredRow {
+  const { policy, active } = liveActive(stateRoot, now.getTime());
+  const at = now.toISOString();
+  const floor = predictFloor(rec, baseline, policy);
+  const best = rec.plans?.find(p => p.name === rec.best);
+  const revert = `eln phase calibrate --reject ${rec.id} --why "<이유>"`;
+  appendRow(stateRoot, { v: 1, id: rowId('calibration', at, 'auto'), type: 'calibration', at, by: policy.calibrator, why: `위임 채택 ${rec.id} — ${route.why}`, decision: 'approved', phase: rec.phase, of: rec.id });
+  const verifyAt = new Date(now.getTime() + policy.delegation.verifyAfterMin * MIN).toISOString();
+  const row: DesiredRow = { v: 1, id: rowId('desired', at, 'auto'), type: 'desired', at, by: policy.calibrator, why: `보정 ${rec.id} 위임 채택(CEO 12-02 서명 상한 안) — ${route.why} · ${rec.why}`.slice(0, 600),
+    phase: active.phase, targets: active.targets, budgets: active.budgets, until: active.until, expiresAt: active.until, knobs: knobsAfter(rec, active), decision: 'approved', calibration: rec.id,
+    delegated: true, of: rec.id, revert, priorKnobs: active.knobs, predict: { baseline, floor, verifyAt, bestLands: best?.lands.mean ?? null, bestGreens: best?.greens.mean ?? null } };
+  appendRow(stateRoot, row);
+  const body = `ℹ [COS 보정 자동 적용 · 정보 · 회신 불필요] ${rec.id} → ${row.id}\n무엇: ${fmtDiff(rec)}\n왜: ${route.why} · ${rec.why.slice(0, 240)}\n시뮬 예측: ${predLine(rec)} · 실측 기준 착지 ${baseline.lands ?? '?'} 초록 ${baseline.greens ?? '?'} → 하한 착지 ${floor.lands ?? '-'} 초록 ${floor.greens ?? '-'}(${verifyAt.slice(11, 16)}Z 검증 · 밑돌면 자동 되돌림)\n되돌리기: ${revert}`;
+  opCard(stateRoot, { kind: 'info', of: rec.id, key: `op-phase-adopted:${rec.id}`, sig: diffSig(rec), body, refs: [`op-phase:${rec.id}`, `op-phase:${row.id}`] }, now, deps);
+  return row;
+}
+
+/** Undo one delegated adoption: the prior knobs (same phase · targets · until) by `by` ⊕ verify «reverted». */
+function revertDelegated(stateRoot: string, d: DesiredRow, by: string, why: string, after: Kpi | null, now: Date): DesiredRow {
+  const at = now.toISOString();
+  const row: DesiredRow = { v: 1, id: rowId('desired', at, 'rev'), type: 'desired', at, by, why: `되돌림 ${d.id}(보정 ${d.of}) — ${why}`.slice(0, 600), phase: d.phase, targets: d.targets, budgets: d.budgets,
+    until: d.until, expiresAt: d.until, knobs: d.priorKnobs ?? {}, decision: 'approved', ...(d.of ? { calibration: d.of } : {}), revertOf: d.id };
+  appendRow(stateRoot, row);
+  const rec = readRows(stateRoot).find((r): r is CalibrationRow => r.type === 'calibration' && r.id === d.of);
+  const v: VerifyRow = { v: 1, id: rowId('verify', at, 'rev'), type: 'verify', at, by, why, of: d.id, calibration: d.of ?? '', sig: rec ? diffSig(rec) : '', verdict: 'reverted', after: after ?? { lands: null, greens: null }, floor: d.predict?.floor ?? { lands: null, greens: null } };
+  appendRow(stateRoot, v);
+  return row;
+}
+
+/** One pass of the delegation duties (called from cosTick · never throws past a line). */
+export function delegationStep(stateRoot: string, now: Date, deps: CosTickDeps = {}): string[] {
+  const lines: string[] = [];
+  try {
+    const { policy, active, rows } = liveActive(stateRoot, now.getTime());
+    const verdicts = liveVerdicts(stateRoot);
+    const t = now.getTime();
+    // ③a adopt: the newest recommended calibration, unanswered, routed delegate (or wait), its reject window over
+    const answered = new Set(rows.filter((r): r is CalibrationRow => r.type === 'calibration' && r.decision !== 'recommended').map(r => r.of));
+    const newest = [...rows].reverse().find((r): r is CalibrationRow => r.type === 'calibration' && r.decision === 'recommended');
+    if (newest && !answered.has(newest.id) && (newest.route === 'delegate' || newest.route === 'wait')) {
+      const adoptAt = newest.adoptAt ? Date.parse(newest.adoptAt) : Date.parse(newest.at) + policy.delegation.rejectWindowMin * MIN;
+      if (t >= adoptAt) {
+        const baseline = baselineKpi(verdicts, policy, t);
+        const route = routeCalibration(newest, rows, policy, active, baseline, t);
+        if (route.kind === 'delegate') { const d = adoptDelegated(stateRoot, newest, route, baseline, now, deps); lines.push(`위임 채택 ${newest.id} → ${d.id} · 검증 ${d.predict!.verifyAt.slice(11, 16)}Z`); }
+        else if (route.kind === 'op') lines.push(opDecisionCard(stateRoot, newest, route, '', now, deps));
+        else lines.push(`위임 보류 ${newest.id} — ${route.kind}: ${route.why}`);
+      } else lines.push(`위임 대기 ${newest.id} — ${new Date(adoptAt).toISOString().slice(11, 16)}Z(기각 창)`);
+    }
+    // ③b verify: delegated adoptions past verifyAt → ok · revert (+ incident + OP decision card) · unknown
+    for (const d of unverifiedDelegations(readRows(stateRoot))) {
+      const p = d.predict;
+      if (!p || t < Date.parse(p.verifyAt)) continue;
+      const cur = liveActive(stateRoot, t, { write: false });
+      const at = now.toISOString();
+      const rec = readRows(stateRoot).find((r): r is CalibrationRow => r.type === 'calibration' && r.id === d.of);
+      const sig = rec ? diffSig(rec) : '';
+      if (cur.active.desiredId !== d.id) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'sup'), type: 'verify', at, by: policy.calibrator, why: `검증 전 다른 결정(${cur.active.desiredId ?? '기본 국면'})이 덮음`, of: d.id, calibration: d.of ?? '', sig, verdict: 'unknown', after: { lands: null, greens: null }, floor: p.floor }); continue; }
+      const after = kpiIn(verdicts, Date.parse(d.at), t + 1);
+      const v = verifyVerdict(after, p.floor);
+      if (v === null) {
+        if (t - Date.parse(d.at) >= policy.delegation.verifyWaitMaxMin * MIN) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'unk'), type: 'verify', at, by: policy.calibrator, why: `적용 뒤 실측 ${policy.delegation.verifyWaitMaxMin}분 없음 — 유지`, of: d.id, calibration: d.of ?? '', sig, verdict: 'unknown', after, floor: p.floor }); lines.push(`검증 모름 ${d.id}`); }
+        else lines.push(`검증 대기 ${d.id} — 적용 뒤 실측 없음`);
+        continue;
+      }
+      if (!v.worse) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'ok'), type: 'verify', at, by: policy.calibrator, why: v.why, of: d.id, calibration: d.of ?? '', sig, verdict: 'ok', after, floor: p.floor }); lines.push(`검증 통과 ${d.id} — ${v.why}`); continue; }
+      const r = revertDelegated(stateRoot, d, policy.calibrator, `KPI 하한 밑 — ${v.why}`, after, now);
+      lines.push(`자동 되돌림 ${d.id} → ${r.id} — ${v.why}`);
+      lines.push(raiseCard(stateRoot, `op-phase-revert:${d.of}`, policy.decider, policy.calibrator, `[COS 자동 되돌림] 보정 ${d.of} 적용(${d.id}) 뒤 ${v.why} → 직전 손잡이로 되돌림(${r.id})`, now));
+      lines.push(opCard(stateRoot, { kind: 'decision', of: d.of ?? d.id, key: `op-phase-reverted:${d.id}`, sig: null, refs: [`op-phase:${d.id}`, `op-phase:${r.id}`],
+        body: `🔴 [OP 일급 결정 · COS 자동 되돌림] 보정 ${d.of} → ${d.id} 적용 뒤 ${v.why} — 직전 손잡이로 되돌렸다(${r.id})\n무엇: ${rec ? fmtDiff(rec) : '-'} 취소\n예측 하한: 착지 ${p.floor.lands ?? '-'} 초록 ${p.floor.greens ?? '-'} · 실측 착지 ${after.lands ?? '?'} 초록 ${after.greens ?? '?'}\n결정: 그대로 두기 = 아무것도 안 함(같은 보정은 ${policy.delegation.revertedCooldownH}시간 OP 몫) · 다시 적용 = eln phase calibrate --adopt ${d.of} · 국면 바꾸기 = eln phase set …` }, now, deps));
+    }
+    // ③c escalate: the newest OP decision card unanswered past its deadline → one CEO card
+    if (policy.opCard.escalate) {
+      const cur = readRows(stateRoot);
+      const card = [...cur].reverse().find((r): r is OpCardRow => r.type === 'op-card' && r.kind === 'decision');
+      if (card && card.deadlineAt && t >= Date.parse(card.deadlineAt) && !cardAnswered(card, cur, policy.decider) && !cur.some(r => r.type === 'escalation' && r.of === card.id)) {
+        const receipt = (deps.escalate ?? liveCrownCard(stateRoot))({ key: card.key, title: `[OP 미결정 ${policy.opCard.deadlineMin}분] COS 보정 ${card.of}`, body: card.why, dueH: policy.opCard.crownDueH });
+        const at = now.toISOString();
+        const row: EscalationRow = { v: 1, id: rowId('escalation', at), type: 'escalation', at, by: policy.calibrator, why: `OP 카드 ${card.key} 기한 ${card.deadlineAt.slice(11, 16)}Z 넘김`, of: card.id, to: 'CROWN', receipt };
+        appendRow(stateRoot, row);
+        lines.push(`CEO 에스컬레이션 ${card.key} — ${receipt}`);
+      }
+    }
+    // ③d the old incident cards (one per calibration id → flood:COS after 12 open) are superseded by the OP cards above
+    lines.push(...clearFoldedCalibrationIncidents(stateRoot, policy.calibrator, now));
+  } catch (e) { lines.push(`위임 단계 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`); }
+  return lines;
+}
+
+/** Resolve the open per-calibration incidents and the COS flood roll-up (they hid every card since 12-01 21:06Z) · once (none open = no-op). */
+export function clearFoldedCalibrationIncidents(stateRoot: string, by: string, now: Date): string[] {
+  try {
+    const k = require('../incident/index.js') as typeof import('../incident/index.js');
+    const live = require('../incident/live.js') as typeof import('../incident/live.js');
+    const io = live.liveIncidentIo(stateRoot, () => null);
+    if (!io) return [];
+    const open = k.readIncidents(io).filter(i => i.state !== 'resolved' && (i.key.startsWith('op-phase-calibration:') || i.key === `flood:${by}`));
+    for (const i of open) k.resolve(io, i.key, { by, why: 'COS-CALIBRATE-AUTO-ADOPT — 보정 카드는 OP 일급 결정 우편(op-card)으로 이관 · 묶인 사건 정리' }, now);
+    return open.length ? [`묶인 보정 사건 ${open.length}건 정리(flood:${by} 포함)`] : [];
+  } catch { return []; }
 }
 
 // ── RECOVERY — the emergency path (대표 12-01 22:1x · pre-approved · skips the COS loop) ─────────────────────────────────────
 
-export interface RecoveryRequest { readonly cause: string; readonly count: number; readonly hands: readonly string[]; readonly owner: string; readonly kinds: readonly string[]; readonly by?: string; readonly why?: string }
+export interface RecoveryRequest { readonly cause: string; readonly count: number; readonly hands: readonly string[]; readonly owner: string; readonly kinds: readonly string[]; readonly cells?: readonly string[]; readonly prs?: readonly number[]; readonly by?: string; readonly why?: string }
 
 /** The run doctor's cluster: one incident row ⊕ one phase-request row · auto_enter → the RECOVERY desired row at once + an OP card
  *  it can cancel. A RECOVERY already open for the same cause → only the incident row (no second phase). */
@@ -402,7 +638,7 @@ export function requestRecovery(stateRoot: string, req: RecoveryRequest, now: Da
     return { incident: incident.id, desired: null, line: 'auto_enter 꺼짐 — OP 카드' };
   }
   const until = new Date(now.getTime() + policy.recovery.windowMin * MIN).toISOString();
-  const recovery = { cause: req.cause, count: req.count, hands: req.hands, owner: req.owner.toUpperCase(), kinds: req.kinds, incidentId: incident.id };
+  const recovery = { cause: req.cause, count: req.count, hands: req.hands, owner: req.owner.toUpperCase(), kinds: req.kinds, incidentId: incident.id, ...(req.cells?.length ? { cells: req.cells } : {}), ...(req.prs?.length ? { prs: req.prs } : {}) };
   const desired: DesiredRow = { v: 1, id: rowId('desired', at, 'rcv'), type: 'desired', at, by, why: `수습 — 원인 ${req.cause} ${req.count}건 (사전 승인 국면 · COS 보정 건너뜀)`, phase: 'RECOVERY', targets: active.targets, budgets: {}, until, expiresAt: until, decision: 'approved', recovery };
   appendRow(stateRoot, { v: 1, id: rowId('phase-request', at), type: 'phase-request', at, by, why: 'auto_enter', phase: 'RECOVERY', of: incident.id, cause: req.cause, decision: 'approved', desiredId: desired.id });
   appendRow(stateRoot, desired);

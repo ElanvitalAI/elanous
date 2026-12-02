@@ -42,7 +42,7 @@ import type { FeedbackEnvelope } from '../feedback/envelope.js';
 // ⛔⭐ 이 파일의 fake seam 은 «쿼터 갱신»을 기본으로 끈다(GATE-PREEXISTING-ZERO · 2026-10-16).
 //   runSelfImplement 는 seam 에 `refreshCodexQuotaSignals` 가 없으면 «실» 갱신을 탄다 — 정본 계정
 //   스토어를 읽고 계정마다 `codex app-server` 자식을 띄운다. HOME 이 없는 셸(env -i)에선 신호가
-//   «낡음»으로 읽혀 계정당 5초씩 기다려 시험이 5s 한도에 걸렸고(node-c 실측 25 fail), 키 있는 셸에선
+//   «낡음»으로 읽혀 계정당 5초씩 기다려 시험이 5s 한도에 걸렸고(minih 실측 25 fail), 키 있는 셸에선
 //   운영 쿼터를 건드린다. 공용 `test-seams.ts` 의 기본과 «같은» 무동작을 여기서도 깐다.
 //   ⭐ factory 가 스스로 `refreshCodexQuotaSignals` 를 주면 그것이 이긴다(스프레드 뒤).
 function _setSelfImplementSeamsFactoryForTesting(f: ((o: DefaultSeamsOptions) => SelfImplementSeams) | null): void {

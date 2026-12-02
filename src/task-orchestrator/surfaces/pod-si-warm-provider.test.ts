@@ -341,7 +341,7 @@ test('control plane cannot substitute a same-key gate Pod for an implementation 
 });
 
 test('busy Nexus pools on three hosts leave the fourth measured host available', async () => {
-  const hosts = ['node-b', 'host-a', 'elangram-wsl', 'host-e-wsl'];
+  const hosts = ['msb1', 'host-a', 'elangram-wsl', 'elanainuc-wsl'];
   const candidates = hosts.map(host => ({ host, tier: 'standard' as const, kind: 'implementation' as const,
     spec: { ...spec, name: `warm-${host}`, kubectlContext: host, workerId: `worker-${host}` } }));
   const last = candidates.at(-1)!.spec;
@@ -354,7 +354,7 @@ test('busy Nexus pools on three hosts leave the fourth measured host available',
     fetch: async (_url, init) => {
       const host = JSON.parse(String(init?.body)).machine;
       seen.push(host);
-      return host === 'host-e-wsl'
+      return host === 'elanainuc-wsl'
         ? Response.json({ name: last.workerId, attrs: { leaseId: 'lease-last', generation: 1,
           podUid: 'uid-last', key } }) : new Response('{}', { status: 409 });
     },

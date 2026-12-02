@@ -73,7 +73,7 @@ const ORDER_GROUPS = [
     ['run-receipts', '실행 ID와 결과 원문 경로를 남겨라.'],
   ],
   [
-    ['export-check', '정정: sim-node-b을 기본으로, 무응답이면 등록 대체 호스트를 써라.'],
+    ['export-check', '정정: sim-msb1을 기본으로, 무응답이면 등록 대체 호스트를 써라.'],
     ['onboard-sim', '정정: 합성 목록만 검증하라. 자격 동기와 실제 복원은 범위 밖이다.'],
     ['land-now', '현재 head에서 pregate와 리뷰를 대조해 착지 후보를 분류하라.'],
     ['side-badge', '배너 문구 회귀를 UX에 배정하라.'],

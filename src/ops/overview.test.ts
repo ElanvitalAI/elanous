@@ -119,20 +119,20 @@ describe('자원 지도 구속 조건 — 남은 비율 최소 축(RES-FLOOR-BIN
   const host = (name: string, load5: number, cpuCount: number, freeGb: number, totalGb: number) => ({
     name, load: okCell({ load1: load5, load5, load15: load5, cpuCount, freeGb, totalGb, ageSeconds: 5 }, 't', AT),
   });
-  test('10-08 표본 형태 — node-b 메모리가 남은 비율 최소라 구속 자원으로 뽑는다', () => {
+  test('10-08 표본 형태 — msb1 메모리가 남은 비율 최소라 구속 자원으로 뽑는다', () => {
     const s = base();
-    s.machines.hosts = [host('mbp', 25, 18, 90, 128), host('node-b', 8, 8, 5, 64)];
+    s.machines.hosts = [host('mbp', 25, 18, 90, 128), host('msb1', 8, 8, 5, 64)];
     const b = bindingResource(s);
     expect(b?.kind).toBe('memory');
-    expect(b?.label).toBe('node-b 메모리');
+    expect(b?.label).toBe('msb1 메모리');
     expect(b?.remainingRatio).toBeCloseTo(5 / 64, 5);
-    expect(bindingPhrase(b)).toBe('구속 자원 node-b 메모리 — 남은 비율 최소 8% (5/64GB)');
+    expect(bindingPhrase(b)).toBe('구속 자원 msb1 메모리 — 남은 비율 최소 8% (5/64GB)');
     const text = renderOverview(s, computeVerdict(s), { elapsedMs: 12 });
-    expect(text).toContain('✅ 흐름 정상 (flowing)\n   ↳ 구속 자원 node-b 메모리 — 남은 비율 최소 8% (5/64GB)');
+    expect(text).toContain('✅ 흐름 정상 (flowing)\n   ↳ 구속 자원 msb1 메모리 — 남은 비율 최소 8% (5/64GB)');
   });
-  test('10-08 node-b 포화 표본 — Pod 47/46이면 슬롯 0%가 메모리 8/512GB보다 구속적이다', () => {
+  test('10-08 msb1 포화 표본 — Pod 47/46이면 슬롯 0%가 메모리 8/512GB보다 구속적이다', () => {
     const s = base();
-    s.machines.hosts = [host('node-b', 19, 32, 8, 512)]; // 계획 §S 표본 CPU 19/32코어
+    s.machines.hosts = [host('msb1', 19, 32, 8, 512)]; // 계획 §S 표본 CPU 19/32코어
     s.tasks.capacity = okCell({ podUsed: 47, podTarget: 46, localUsed: 0, localMax: 0, free: 0 }, 't', AT);
     const binding = bindingResource(s);
     expect(binding).toMatchObject({ kind: 'slots', remainingRatio: 0 });
@@ -142,27 +142,27 @@ describe('자원 지도 구속 조건 — 남은 비율 최소 축(RES-FLOOR-BIN
     expect(renderOverview(s, verdict, { elapsedMs: 12 })).toContain('자원 포화 (saturated)');
   });
 
-  test('같은 node-b 표본에서 슬롯만 여유가 있으면 메모리 8/512GB가 구속 축이다', () => {
+  test('같은 msb1 표본에서 슬롯만 여유가 있으면 메모리 8/512GB가 구속 축이다', () => {
     const s = base();
-    s.machines.hosts = [host('node-b', 19, 32, 8, 512)];
+    s.machines.hosts = [host('msb1', 19, 32, 8, 512)];
     s.tasks.capacity = okCell({ podUsed: 45, podTarget: 46, localUsed: 0, localMax: 0, free: 1 }, 't', AT);
     const binding = bindingResource(s);
     expect(binding?.kind).toBe('memory');
-    expect(binding?.label).toBe('node-b 메모리');
+    expect(binding?.label).toBe('msb1 메모리');
     expect(binding?.remainingRatio).toBeCloseTo(8 / 512, 5);
     const verdict = computeVerdict(s);
     expect(verdict.verdict).toBe('flowing');
-    expect(verdict.reasons).toContain('구속 자원 node-b 메모리 — 남은 비율 최소 2% (8/512GB)');
-    expect(renderOverview(s, verdict, { elapsedMs: 12 })).toContain('구속 자원 node-b 메모리');
+    expect(verdict.reasons).toContain('구속 자원 msb1 메모리 — 남은 비율 최소 2% (8/512GB)');
+    expect(renderOverview(s, verdict, { elapsedMs: 12 })).toContain('구속 자원 msb1 메모리');
   });
 
-  test('잘못된 축 수치는 후보에서 제외해 유효한 node-b 메모리가 구속 조건이 된다', () => {
+  test('잘못된 축 수치는 후보에서 제외해 유효한 msb1 메모리가 구속 조건이 된다', () => {
     const s = base();
     s.machines.hosts = [
       { name: 'bad', load: okCell({ load1: 1, load5: Number.NaN, load15: 1, cpuCount: 8, freeGb: 1, totalGb: Number.POSITIVE_INFINITY, ageSeconds: 5 }, 't', AT) },
-      host('node-b', 8, 8, 5, 64),
+      host('msb1', 8, 8, 5, 64),
     ];
-    expect(bindingResource(s)).toMatchObject({ kind: 'memory', label: 'node-b 메모리', remainingRatio: 5 / 64 });
+    expect(bindingResource(s)).toMatchObject({ kind: 'memory', label: 'msb1 메모리', remainingRatio: 5 / 64 });
   });
   test('CPU 남은 비율은 압박선 기준 — 압박선에 닿으면 0%', () => {
     const s = base();
@@ -183,12 +183,12 @@ describe('자원 지도 구속 조건 — 남은 비율 최소 축(RES-FLOOR-BIN
   });
   test('소수 메모리 잔량 — 양수 0.4GB를 0으로 표시하지 않는다', () => {
     const s = base();
-    s.machines.hosts = [host('node-b', 8, 8, 0.4, 64)];
+    s.machines.hosts = [host('msb1', 8, 8, 0.4, 64)];
     const b = bindingResource(s);
     expect(b?.kind).toBe('memory');
     expect(b?.remainingRatio).toBeCloseTo(0.4 / 64, 5);
-    expect(bindingPhrase(b)).toBe('구속 자원 node-b 메모리 — 남은 비율 최소 1% (0.4/64GB)');
-    expect(renderOverview(s, computeVerdict(s), { elapsedMs: 12 })).toContain('구속 자원 node-b 메모리 — 남은 비율 최소 1% (0.4/64GB)');
+    expect(bindingPhrase(b)).toBe('구속 자원 msb1 메모리 — 남은 비율 최소 1% (0.4/64GB)');
+    expect(renderOverview(s, computeVerdict(s), { elapsedMs: 12 })).toContain('구속 자원 msb1 메모리 — 남은 비율 최소 1% (0.4/64GB)');
   });
   test('CPU 압박선 초과 — 남은 비율과 표기 잔량 모두 0', () => {
     const s = base();
@@ -220,33 +220,33 @@ describe('자원 지도 구속 조건 — 남은 비율 최소 축(RES-FLOOR-BIN
   test('I/O 압박 축 — 하트비트 PSI 가 남은 비율 최소면 구속 자원으로 뽑는다', () => {
     const s = base();
     s.tasks.capacity = roomyCapacity();
-    s.machines.hosts = [psiHost('node-b', 96, 61)];
+    s.machines.hosts = [psiHost('msb1', 96, 61)];
     const b = bindingResource(s);
     expect(b?.kind).toBe('io');
-    expect(b?.label).toBe('node-b I/O');
+    expect(b?.label).toBe('msb1 I/O');
     expect(b?.remainingRatio).toBeCloseTo(0.04, 5);
-    expect(bindingPhrase(b)).toBe('구속 자원 node-b I/O — 남은 비율 최소 4% (4/100(압박 96% · full 61% · 10초 평균))');
+    expect(bindingPhrase(b)).toBe('구속 자원 msb1 I/O — 남은 비율 최소 4% (4/100(압박 96% · full 61% · 10초 평균))');
     expect(renderOverview(s, computeVerdict(s), { elapsedMs: 12 }))
-      .toContain('↳ 구속 자원 node-b I/O — 남은 비율 최소 4% (4/100(압박 96% · full 61% · 10초 평균))');
+      .toContain('↳ 구속 자원 msb1 I/O — 남은 비율 최소 4% (4/100(압박 96% · full 61% · 10초 평균))');
   });
   test('I/O 가 넉넉하면 축 순서상 메모리가 이긴다 — I/O 는 늘 후보지만 이기지 않는다', () => {
     const s = base();
     s.tasks.capacity = roomyCapacity();
-    s.machines.hosts = [psiHost('node-b', 5, 1, 5)];
-    expect(bindingResource(s)?.label).toBe('node-b 메모리');
+    s.machines.hosts = [psiHost('msb1', 5, 1, 5)];
+    expect(bindingResource(s)?.label).toBe('msb1 메모리');
   });
   test('못 잰 I/O(null·항목 없음)는 «넉넉»이 아니라 후보 제외 — 슬롯이 이긴다', () => {
     for (const ioPressure of [null, undefined]) {
       const s = base();
       s.tasks.capacity = roomyCapacity();
-      s.machines.hosts = [{ name: 'node-b', load: okCell({ load1: 1, load5: 1, load15: 1, cpuCount: 8, freeGb: 60, totalGb: 64, ageSeconds: 5, ioPressure }, 't', AT) }];
+      s.machines.hosts = [{ name: 'msb1', load: okCell({ load1: 1, load5: 1, load15: 1, cpuCount: 8, freeGb: 60, totalGb: 64, ageSeconds: 5, ioPressure }, 't', AT) }];
       expect(bindingResource(s)?.label).toBe('슬롯');
     }
   });
   test('포화 띠에 구속 문구가 둘째 사유로 붙는다 — 첫 문면은 그대로', () => {
     const s = base();
     s.tasks.capacity = okCell({ podUsed: 46, podTarget: 46, localUsed: 1, localMax: 0, free: 0 }, 't', AT);
-    s.machines.hosts = [host('node-b', 8, 8, 5, 64)];
+    s.machines.hosts = [host('msb1', 8, 8, 5, 64)];
     const v = computeVerdict(s);
     expect(v.verdict).toBe('saturated');
     expect(v.reasons[0]).toBe('발사 가능 칸 2 · 빈 자리 0 (Pod 46/46 · 로컬 1/0)');
@@ -257,12 +257,12 @@ describe('자원 지도 구속 조건 — 남은 비율 최소 축(RES-FLOOR-BIN
 describe('표기 — 못 잼은 0 이 아니다', () => {
   test('사람 표기에 못 잼(사유) · unmeasuredCells 가 이름을 낸다', () => {
     const s = base();
-    s.machines.hosts = [{ name: 'node-c', load: unmeasured('ledger', '하트비트 없음') }];
+    s.machines.hosts = [{ name: 'minih', load: unmeasured('ledger', '하트비트 없음') }];
     const text = renderOverview(s, computeVerdict(s), { elapsedMs: 12 });
-    expect(text).toContain('node-c 못 잼(하트비트 없음)');
+    expect(text).toContain('minih 못 잼(하트비트 없음)');
     expect(text).toContain('끝 못 잼(not yet)');
     expect(text).not.toContain('스케줄(최근 1시간)');
-    expect(unmeasuredCells(s)).toEqual(['tasks.done: not yet', 'machines.node-c: 하트비트 없음']);
+    expect(unmeasuredCells(s)).toEqual(['tasks.done: not yet', 'machines.minih: 하트비트 없음']);
     expect(text.split('\n')[0]).toBe('✅ 흐름 정상 (flowing)');
     expect(text).not.toContain('처리량(');
   });
@@ -528,7 +528,7 @@ describe('collectOverview — 주입 원천으로 끝까지', () => {
       readRuns: () => [],
       readCards: () => [],
       ledger: () => [{ id: 'm', kind: 'machine', machine: 'mbp', name: 'mbp', owner: 'x', attrs: { load: { loadAvg: [1, 2, 3], observedAt: now } }, observedAt: now, ttlMs: 1, ageMs: 0, expired: false }],
-      poolSpec: () => 'pool-node-b@node-b:40',
+      poolSpec: () => 'pool-msb1@msb1:40',
       ps: () => { throw new Error('ps boom'); },
       gitLog: () => { throw new Error('no repo'); },
     });
@@ -538,39 +538,39 @@ describe('collectOverview — 주입 원천으로 끝까지', () => {
     expect(s.tasks.capacity.status).toBe('unmeasured');
     expect(s.machines.parents.value).toBeNull();
     expect(s.machines.hosts.map((h) => [h.name, h.load.value, h.load.reason])).toEqual([
-      ['mbp', null, '하트비트 항목 빠짐(loadAvg·cpuCount·freeMem·totalMem)'], ['node-b', null, '하트비트 없음']]);
+      ['mbp', null, '하트비트 항목 빠짐(loadAvg·cpuCount·freeMem·totalMem)'], ['msb1', null, '하트비트 없음']]);
     expect(s.machines.pods[0]!.occupied.value).toBeNull();
     expect(s.landings.reason).toBe('no repo');
     expect(computeVerdict(s).verdict).toBe('unobservable');
   });
 
-  test('10-08 node-b heartbeat가 생산 수집·판정·렌더 경로에서 구속 메모리와 판정 띠로 보인다', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'ovw-node-b-root-'));
-    const seat = mkdtempSync(join(tmpdir(), 'ovw-node-b-seat-'));
+  test('10-08 msb1 heartbeat가 생산 수집·판정·렌더 경로에서 구속 메모리와 판정 띠로 보인다', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ovw-msb1-root-'));
+    const seat = mkdtempSync(join(tmpdir(), 'ovw-msb1-seat-'));
     try {
       const now = Date.parse(AT);
       const snapshot = await collectOverview({ sinceMs: 3_600_000, sinceLabel: '최근 1h', now, root, seatEraDir: seat }, {
         listSchedules: () => [], listChecklist: () => ({ version: '', released: '', dev: '', history: [], items: [] }),
         readRuns: () => [], readCards: () => [], poolSpec: () => null, ps: () => '',
         ledger: () => [{
-          id: 'machine:node-b', kind: 'machine', machine: 'node-b', name: 'node-b', owner: 'test',
+          id: 'machine:msb1', kind: 'machine', machine: 'msb1', name: 'msb1', owner: 'test',
           attrs: { load: { loadAvg: [8, 8, 8], cpuCount: 8, freeMem: 5 * 1024 ** 3, totalMem: 64 * 1024 ** 3, observedAt: now } },
           observedAt: now, ttlMs: 600_000, ageMs: 0, expired: false,
         } as ResourceView],
         gitLog: () => ({ lines: [], observedAt: AT }),
       });
       const verdict = computeVerdict(snapshot);
-      expect(bindingResource(snapshot)).toMatchObject({ kind: 'memory', label: 'node-b 메모리' });
-      expect(verdict.reasons).toContain('구속 자원 node-b 메모리 — 남은 비율 최소 8% (5/64GB)');
+      expect(bindingResource(snapshot)).toMatchObject({ kind: 'memory', label: 'msb1 메모리' });
+      expect(verdict.reasons).toContain('구속 자원 msb1 메모리 — 남은 비율 최소 8% (5/64GB)');
       expect(renderOverview(snapshot, verdict, { elapsedMs: 1 }))
-        .toContain('↳ 구속 자원 node-b 메모리 — 남은 비율 최소 8% (5/64GB)');
+        .toContain('↳ 구속 자원 msb1 메모리 — 남은 비율 최소 8% (5/64GB)');
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(seat, { recursive: true, force: true });
     }
   });
 
-  test('비유한 heartbeat 측정값은 구속 후보에서 빠지고 유효한 node-b 메모리가 판정 띠를 결정한다', async () => {
+  test('비유한 heartbeat 측정값은 구속 후보에서 빠지고 유효한 msb1 메모리가 판정 띠를 결정한다', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ovw-nonfinite-root-'));
     const seat = mkdtempSync(join(tmpdir(), 'ovw-nonfinite-seat-'));
     try {
@@ -582,7 +582,7 @@ describe('collectOverview — 주입 원천으로 끝까지', () => {
           { id: 'machine:bad', kind: 'machine', machine: 'bad', name: 'bad', owner: 'test',
             attrs: { load: { loadAvg: [1, Number.NaN, 1], cpuCount: 8, freeMem: 5 * 1024 ** 3, totalMem: 64 * 1024 ** 3, observedAt: now } },
             observedAt: now, ttlMs: 600_000, ageMs: 0, expired: false } as ResourceView,
-          { id: 'machine:node-b', kind: 'machine', machine: 'node-b', name: 'node-b', owner: 'test',
+          { id: 'machine:msb1', kind: 'machine', machine: 'msb1', name: 'msb1', owner: 'test',
             attrs: { load: { loadAvg: [8, 8, 8], cpuCount: 8, freeMem: 5 * 1024 ** 3, totalMem: 64 * 1024 ** 3, observedAt: now } },
             observedAt: now, ttlMs: 600_000, ageMs: 0, expired: false } as ResourceView,
         ],
@@ -590,9 +590,9 @@ describe('collectOverview — 주입 원천으로 끝까지', () => {
       });
       expect(snapshot.machines.hosts.find((host) => host.name === 'bad')?.load).toMatchObject({ value: null, status: 'unmeasured' });
       const verdict = computeVerdict(snapshot);
-      expect(bindingResource(snapshot)).toMatchObject({ kind: 'memory', label: 'node-b 메모리' });
-      expect(verdict.reasons).toContain('구속 자원 node-b 메모리 — 남은 비율 최소 8% (5/64GB)');
-      expect(renderOverview(snapshot, verdict, { elapsedMs: 1 })).toContain('구속 자원 node-b 메모리 — 남은 비율 최소 8% (5/64GB)');
+      expect(bindingResource(snapshot)).toMatchObject({ kind: 'memory', label: 'msb1 메모리' });
+      expect(verdict.reasons).toContain('구속 자원 msb1 메모리 — 남은 비율 최소 8% (5/64GB)');
+      expect(renderOverview(snapshot, verdict, { elapsedMs: 1 })).toContain('구속 자원 msb1 메모리 — 남은 비율 최소 8% (5/64GB)');
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(seat, { recursive: true, force: true });
@@ -775,19 +775,19 @@ describe('게이트 예약 축 — 자원 지도 다섯째 축(RES-FLOOR-BINDING
     status: { allocatable: { memory: '128Gi', cpu }, conditions: [{ type: 'Ready', status: 'True' }] } })) });
   /** 생산 grid 경로(buildGridData → measurePoolLease)에 mock kubectl 무대만 끼운다 — 축을 고르는 코드는 그대로 돈다. */
   const gridFor = (jobs: unknown[], pods: unknown[], cpus: string[] = ['4']) => buildGridData({
-    readHq: () => ({ record: null, ageSeconds: null, expired: null }), poolSpec: () => 'node-b:4',
-    measure: () => measurePoolLease(parsePodPool('node-b:4'), { dns: () => 'ready', kubectl: (args) => {
+    readHq: () => ({ record: null, ageSeconds: null, expired: null }), poolSpec: () => 'msb1:4',
+    measure: () => measurePoolLease(parsePodPool('msb1:4'), { dns: () => 'ready', kubectl: (args) => {
       if (args.includes('nodes')) return { status: 0, stdout: JSON.stringify(nodes(cpus)), stderr: '' };
       if (args.includes('jobs')) return { status: 0, stdout: JSON.stringify({ items: jobs }), stderr: '' };
       return { status: 0, stdout: JSON.stringify({ items: pods }), stderr: '' };
     } }),
   });
-  /** 스냅숏 씨앗 — 기계 node-b(메모리 60/64GB · CPU 1/8코어) 과 풀 멤버 node-b 한 자리. */
+  /** 스냅숏 씨앗 — 기계 msb1(메모리 60/64GB · CPU 1/8코어) 과 풀 멤버 msb1 한 자리. */
   const seed = (): OverviewSnapshot => {
     const s = base();
     s.tasks.capacity = okCell({ podUsed: 1, podTarget: 10, localUsed: 0, localMax: 2, free: 11 }, 't', AT);
-    s.machines.hosts = [{ name: 'node-b', load: okCell({ load1: 1, load5: 1, load15: 1, cpuCount: 8, freeGb: 60, totalGb: 64, ageSeconds: 5 }, 't', AT) }];
-    s.machines.pods = [{ context: 'node-b', capacity: 4, occupied: unmeasured('pod pool', '측정 대기') }];
+    s.machines.hosts = [{ name: 'msb1', load: okCell({ load1: 1, load5: 1, load15: 1, cpuCount: 8, freeGb: 60, totalGb: 64, ageSeconds: 5 }, 't', AT) }];
+    s.machines.pods = [{ context: 'msb1', capacity: 4, occupied: unmeasured('pod pool', '측정 대기') }];
     return s;
   };
   /**
@@ -815,19 +815,19 @@ describe('게이트 예약 축 — 자원 지도 다섯째 축(RES-FLOOR-BINDING
   test('게이트가 쥔 몫이 남은 비율 최소면 구속 자원은 게이트 예약 — 판정 띠까지', async () => {
     // 게이트 2/4코어 예약(남은 50%) < 슬롯 11/12(92%) < 메모리 60/64(94%) < CPU 23/24(96%).
     const snap = await serveThrough(() => gridFor([gateJob('2')], [gatePod('2')]), seed());
-    expect(bindingResource(snap)).toMatchObject({ kind: 'gate', label: 'node-b 게이트 예약', remainingRatio: 0.5 });
-    expect(bindingPhrase(bindingResource(snap))).toBe('구속 자원 node-b 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
+    expect(bindingResource(snap)).toMatchObject({ kind: 'gate', label: 'msb1 게이트 예약', remainingRatio: 0.5 });
+    expect(bindingPhrase(bindingResource(snap))).toBe('구속 자원 msb1 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
     const verdict = computeVerdict(snap);
-    expect(verdict.reasons).toContain('구속 자원 node-b 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
-    expect(renderOverview(snap, verdict, { elapsedMs: 1 })).toContain('↳ 구속 자원 node-b 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
+    expect(verdict.reasons).toContain('구속 자원 msb1 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
+    expect(renderOverview(snap, verdict, { elapsedMs: 1 })).toContain('↳ 구속 자원 msb1 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
   });
 
   test('샤드가 아직 노드에 안 붙었으면 게이트가 CPU 를 먼저 쥔다 — 남은 비율 0%(fail-closed)', async () => {
     for (const pods of [[], [gatePod('2', null)]]) {
       const snap = await serveThrough(() => gridFor([gateJob('2')], pods, ['2', '2']), seed());
-      expect(bindingResource(snap)).toMatchObject({ kind: 'gate', label: 'node-b 게이트 예약', remainingRatio: 0 });
+      expect(bindingResource(snap)).toMatchObject({ kind: 'gate', label: 'msb1 게이트 예약', remainingRatio: 0 });
       expect(bindingPhrase(bindingResource(snap)))
-        .toBe('구속 자원 node-b 게이트 예약 — 남은 비율 최소 0% (0/4000밀리코어(게이트 샤드 1 · 예약 2000 · 미배치 1))');
+        .toBe('구속 자원 msb1 게이트 예약 — 남은 비율 최소 0% (0/4000밀리코어(게이트 샤드 1 · 예약 2000 · 미배치 1))');
     }
   });
 
@@ -842,7 +842,7 @@ describe('게이트 예약 축 — 자원 지도 다섯째 축(RES-FLOOR-BINDING
     const blind = await serveThrough(() => { throw new Error('kubectl down'); }, seed());
     expect(blind.machines.pods[0]!.gate).toMatchObject({ value: null, status: 'unmeasured', reason: 'kubectl down' });
     expect(bindingResource(blind)?.kind).not.toBe('gate');
-    expect(unmeasuredCells(blind)).toContain('pods.node-b.gate: kubectl down');
+    expect(unmeasuredCells(blind)).toContain('pods.msb1.gate: kubectl down');
   });
 
   test('fake-bin kubectl → 생산 백그라운드 측정기(워커) → 판정 띠 — 주입 없이 게이트 예약 축이 실물로 흐른다', async () => {
@@ -852,7 +852,7 @@ describe('게이트 예약 축 — 자원 지도 다섯째 축(RES-FLOOR-BINDING
     const previousPath = process.env.PATH;
     const previousPool = process.env.ELANOUS_POD_POOL;
     process.env.PATH = `${binDir}:${previousPath ?? ''}`;
-    process.env.ELANOUS_POD_POOL = 'node-b:4';
+    process.env.ELANOUS_POD_POOL = 'msb1:4';
     let clock = Date.parse(AT);
     let tick = (): void => {};
     // 측정기 주입 없음 — 캐시 기본값이 워커를 띄우고, 워커가 buildGridData() 로 실제 kubectl(=fake-bin)을 부른다.
@@ -870,9 +870,9 @@ describe('게이트 예약 축 — 자원 지도 다섯째 축(RES-FLOOR-BINDING
       expect(snapshot.machines.pods[0]!.gate).toMatchObject({
         status: 'ok', value: { jobs: 1, unbound: 0, reservedMillicores: 2000, schedulableMillicores: 4000 },
       });
-      expect(bindingResource(snapshot)).toMatchObject({ kind: 'gate', label: 'node-b 게이트 예약' });
+      expect(bindingResource(snapshot)).toMatchObject({ kind: 'gate', label: 'msb1 게이트 예약' });
       expect(computeVerdict(snapshot).reasons)
-        .toContain('구속 자원 node-b 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
+        .toContain('구속 자원 msb1 게이트 예약 — 남은 비율 최소 50% (2000/4000밀리코어(게이트 샤드 1 · 예약 2000))');
     } finally {
       cache.stop();
       if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;

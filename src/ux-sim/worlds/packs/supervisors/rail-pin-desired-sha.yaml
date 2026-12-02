@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RAIL-PIN-DESIRED-SHA, module: src/ux-sim/sim-world/supervisors/rail-pin-desired-sha.ts }

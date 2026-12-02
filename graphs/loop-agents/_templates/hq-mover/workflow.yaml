@@ -1,0 +1,53 @@
+# The HQ mover's own workflow (graph runner v2 YAML) — one approval card, then that one step, for every step in order; any rejected
+# card or failed step ends the move at «failed» (the receipt names the undo line of every step done so far). cap L1 — this Elan does not
+# grow its own graph while moving the HQ (a change is a proposal). Step texts = pack.yaml recipes.
+graph_id: elan-hq-mover
+version: 1
+entry_node: ask-freeze
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: ask-freeze, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE' } }
+  - { node_id: freeze, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [freeze] } }
+  - { node_id: ask-lease-transfer, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R1~R3 임대 이전 — eln hq handback --apply (주인 없는 순간 있음)' } }
+  - { node_id: lease-transfer, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [lease-transfer] } }
+  - { node_id: ask-tg-single-poller, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R4 텔레그램 폴러를 새 본부 하나로' } }
+  - { node_id: tg-single-poller, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [tg-single-poller] } }
+  - { node_id: ask-codex-owner, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R5 codex OAuth 주인 역이전(이전했을 때만)' } }
+  - { node_id: codex-owner, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [codex-owner] } }
+  - { node_id: ask-service-units, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R5b·R6 발행 호스트 설정·상태 링크 원복' } }
+  - { node_id: service-units, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [service-units] } }
+  - { node_id: ask-standby-backup, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R7 웜 스탠바이 지정 ⊕ 거울 백업' } }
+  - { node_id: standby-backup, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [standby-backup] } }
+  - { node_id: ask-receipt-sync, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R8 새 본부 확인(우편 왕복 · 칸 수 · 루프 틱 · 착지 1건 · 오류 로그)' } }
+  - { node_id: receipt-sync, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [receipt-sync] } }
+  - { node_id: ask-unfreeze, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R8b 쓰기 동결 해제 · 손 래퍼 HQ 주소' } }
+  - { node_id: unfreeze, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [unfreeze] } }
+  - { node_id: ask-vm-stop, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R9·R10 VM 정지 · keep-on 떼기(비용)' } }
+  - { node_id: vm-stop, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [vm-stop] } }
+  - { node_id: ask-guardian-sign, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: '영수 묶음 수호자 서명' } }
+  - { node_id: guardian-sign, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [guardian-sign] } }
+  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+edges:
+  - { from: ask-freeze, on: outcome, map: { ok: freeze, fail: failed } }
+  - { from: freeze, on: outcome, map: { ok: ask-lease-transfer, fail: failed } }
+  - { from: ask-lease-transfer, on: outcome, map: { ok: lease-transfer, fail: failed } }
+  - { from: lease-transfer, on: outcome, map: { ok: ask-tg-single-poller, fail: failed } }
+  - { from: ask-tg-single-poller, on: outcome, map: { ok: tg-single-poller, fail: failed } }
+  - { from: tg-single-poller, on: outcome, map: { ok: ask-codex-owner, fail: failed } }
+  - { from: ask-codex-owner, on: outcome, map: { ok: codex-owner, fail: failed } }
+  - { from: codex-owner, on: outcome, map: { ok: ask-service-units, fail: failed } }
+  - { from: ask-service-units, on: outcome, map: { ok: service-units, fail: failed } }
+  - { from: service-units, on: outcome, map: { ok: ask-standby-backup, fail: failed } }
+  - { from: ask-standby-backup, on: outcome, map: { ok: standby-backup, fail: failed } }
+  - { from: standby-backup, on: outcome, map: { ok: ask-receipt-sync, fail: failed } }
+  - { from: ask-receipt-sync, on: outcome, map: { ok: receipt-sync, fail: failed } }
+  - { from: receipt-sync, on: outcome, map: { ok: ask-unfreeze, fail: failed } }
+  - { from: ask-unfreeze, on: outcome, map: { ok: unfreeze, fail: failed } }
+  - { from: unfreeze, on: outcome, map: { ok: ask-vm-stop, fail: failed } }
+  - { from: ask-vm-stop, on: outcome, map: { ok: vm-stop, fail: failed } }
+  - { from: vm-stop, on: outcome, map: { ok: ask-guardian-sign, fail: failed } }
+  - { from: ask-guardian-sign, on: outcome, map: { ok: guardian-sign, fail: failed } }
+  - { from: guardian-sign, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: done, fail: failed } }

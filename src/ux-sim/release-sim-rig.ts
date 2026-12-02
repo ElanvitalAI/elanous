@@ -464,7 +464,7 @@ export async function runReleaseMacrophageIncidentSim(input: ReleaseMacrophageIn
               writeFileSync(join(artifactDir, publishedName), readFileSync(artifactSource), { mode: 0o600 });
               repairArtifactDirs.set(prNumber, artifactDir);
             }
-            return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+            return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
           },
           inspectRepairPr: async (prNumber) => {
             const file = repairPrFiles.get(prNumber);
@@ -1013,7 +1013,7 @@ async function runAppendReceiptCase(scenario: ReleaseSimRigScenario, item: Relea
   const carryRegressionFixture = {
     source: 'OPT #35384 draft body + preserved AWS evidence',
     expected: { carriedShardIds: ['pod-0', 'pod-1', 'pod-2', 'pod-3'], rerunShardIds: [], totalPods: 0 },
-    draftObserved: { head40: 'd79513b192c591a82c89ed80a617af4b314c9337', host: 'node-b', rerunShardIds: ['pod-0', 'pod-1', 'pod-2'], totalPods: 3 },
+    draftObserved: { head40: 'd79513b192c591a82c89ed80a617af4b314c9337', host: 'msb1', rerunShardIds: ['pod-0', 'pod-1', 'pod-2'], totalPods: 3 },
     optObserved: { head40: 'acb26b11af8dac1b4592d9b0f5081a5d48005212', host: 'aws1', cohort: 2,
       introduced: 1, preexisting: 3, failedIdentity: 'gate-radius-live.test.ts > GATE-RECEIPT-CARRY-ANY-RUN sim: regression + focused side pass carries across append-free resume; image drift remeasures all',
       reason: 'pinned graph or recipe SHA absent' },

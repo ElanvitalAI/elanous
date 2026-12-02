@@ -350,6 +350,7 @@ export type PtyEvent =
   | { type: 'exit';    id: string; exitCode: number | null; signal?: number }
   | { type: 'stalled'; id: string; silentMs: number }
   | { type: 'write-denied'; id: string; actor: PtyWriteActor; reason: string; bytes: number }
+  | { type: 'resize'; id: string; cols: number; rows: number }
   | { type: 'unregistered'; id: string };
 
 type PtyEventListener = (ev: PtyEvent) => void;
@@ -386,6 +387,8 @@ export function emitPtyEvent(ev: PtyEvent): void {
       publishElementEvent('pty', ev.id, 'stall', { silentMs: ev.silentMs });
       break;
     case 'write-denied':
+      break;
+    case 'resize':
       break;
     case 'unregistered':
       forgetPtyMouseMode(ev.id);
@@ -816,11 +819,19 @@ export function startPty(opts: StartOpts): PtyHandle {
       const c = Math.max(2, Math.floor(cols));
       const r = Math.max(2, Math.floor(rows));
       // The reported size (recording headers) follows the PTY only once the adapter took it.
+      let resized = false;
       try {
-        if (adapter.resize) { adapter.resize(c, r); currentCols = c; currentRows = r; }
+        if (adapter.resize) { adapter.resize(c, r); currentCols = c; currentRows = r; resized = true; }
       } catch { /* ignore */ }
       syncFrame = null;                                      // a held frame has the old size
-      if (term) { try { term.resize(c, r); } catch { /* ignore */ } }
+      if (term) {
+        try {
+          term.resize(c, r);
+          if (!adapter.resize) { currentCols = c; currentRows = r; resized = true; }
+        } catch { /* ignore */ }
+      }
+      // FU-MIRROR-REMOTE-GRID-RESIZE-EVENT: notify mirror byte-stream subscribers of the new remote grid.
+      if (resized) emitPtyEvent({ type: 'resize', id, cols: c, rows: r });
     },
   };
 

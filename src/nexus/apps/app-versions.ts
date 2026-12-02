@@ -119,7 +119,7 @@ export function createAppVersionStore(options: {
       const receipt = options.simulations.snapshot(appId).receipts.find(value => value.id === event.receiptId);
       if (!receipt || receipt.outcome !== 'passed' || receipt.appId !== appId || receipt.appFingerprint !== event.appFingerprint
         || (event.runId !== undefined && receipt.runId !== event.runId)) throw new AppVersionConflict('simulation receipt does not match version');
-      const thumbnailObjectKey = `apps/${appId}/versions/${event.appVersion}/${event.appFingerprint}/${receipt.id}.png`;
+      const thumbnailObjectKey = formatVersionThumbnailKey(appId, event.appVersion, event.appFingerprint, receipt.id);
       if (input.thumbnailObjectKey !== thumbnailObjectKey) throw new AppVersionConflict('thumbnail does not match version');
       const thumbnail = options.thumbnails.head(thumbnailObjectKey);
       if (!thumbnail.exists || !thumbnail.bytes) throw new AppVersionConflict('simulation thumbnail unavailable');
@@ -173,6 +173,88 @@ export function createAppVersionStore(options: {
     get(appId, versionId, environment) { return list(appId, environment).find(value => value.versionId === versionId) ?? null; },
     close() { db.close(); },
   };
+}
+
+/** Canonical immutable simulation thumbnail object key for an app version checkpoint. */
+export function formatVersionThumbnailKey(
+  appId: string,
+  versionId: string,
+  fingerprint: string,
+  receiptId: string,
+): string {
+  return `apps/${appId}/versions/${versionId}/${fingerprint}/${receiptId}.png`;
+}
+
+export interface AppVersionAutoSaveInput {
+  readonly appId: string;
+  readonly eventId: string;
+  readonly trigger: AppVersionTrigger;
+  readonly summary: string;
+  readonly thumbnailObjectKey?: string;
+  /** Optional installed versionId cross-check; mismatches fail closed with AppVersionConflict. */
+  readonly installedVersionId?: string;
+}
+
+export interface AppVersionAutoSaver {
+  onAgentTurn(input: Omit<AppVersionAutoSaveInput, 'trigger'>): AppVersionCheckpoint;
+  onDeploy(input: Omit<AppVersionAutoSaveInput, 'trigger'>): AppVersionCheckpoint;
+  onEdit(input: Omit<AppVersionAutoSaveInput, 'trigger'>): AppVersionCheckpoint;
+  onRestore(input: Omit<AppVersionAutoSaveInput, 'trigger'>): AppVersionCheckpoint;
+}
+
+/**
+ * APP-VERSION-HISTORY-LIVE: automatically save a verified version checkpoint after an
+ * agent turn, deploy, direct edit, or restore lifecycle event, deriving the canonical
+ * thumbnail key and cross-checking the installed versionId when provided.
+ */
+export function recordAutoAppVersionCheckpoint(options: {
+  store: Pick<AppVersionStore, 'checkpoint'>;
+  lifecycle: Pick<AppLifecycleStore, 'events'>;
+  input: AppVersionAutoSaveInput;
+}): AppVersionCheckpoint {
+  const { appId, eventId, trigger, summary, installedVersionId } = options.input;
+  const found = options.lifecycle.events(appId).find(event => event.id === eventId);
+  if (!found) throw new AppVersionConflict('lifecycle event unavailable');
+  const event = validateAppLifecycleEvent(found);
+  if (event.appId !== appId || event.outcome !== 'succeeded' || !event.appVersion || !event.appFingerprint || !event.receiptId) {
+    throw new AppVersionConflict('lifecycle event lacks version evidence');
+  }
+  if (!APP_VERSION_ACTIONS[trigger].includes(event.action)) {
+    throw new AppVersionConflict('lifecycle action does not match checkpoint trigger');
+  }
+  if (installedVersionId !== undefined && event.appVersion !== installedVersionId) {
+    throw new AppVersionConflict('installed version does not match checkpoint event');
+  }
+  const thumbnailObjectKey = options.input.thumbnailObjectKey
+    ?? formatVersionThumbnailKey(appId, event.appVersion, event.appFingerprint, event.receiptId);
+  return options.store.checkpoint(appId, { eventId, trigger, summary, thumbnailObjectKey });
+}
+
+/** Bind the four automatic checkpoint triggers (agent-turn, deploy, edit, restore) to a store. */
+export function createAppVersionAutoSaver(deps: {
+  store: Pick<AppVersionStore, 'checkpoint'>;
+  lifecycle: Pick<AppLifecycleStore, 'events'>;
+}): AppVersionAutoSaver {
+  const save = (trigger: AppVersionTrigger) =>
+    (input: Omit<AppVersionAutoSaveInput, 'trigger'>): AppVersionCheckpoint =>
+      recordAutoAppVersionCheckpoint({ store: deps.store, lifecycle: deps.lifecycle, input: { ...input, trigger } });
+  return {
+    onAgentTurn: save('agent-turn'),
+    onDeploy: save('deploy'),
+    onEdit: save('edit'),
+    onRestore: save('restore'),
+  };
+}
+
+/** Cross-check saved version checkpoints against the currently installed app versionId. */
+export function reconcileInstalledVersion(
+  versions: readonly AppVersionCheckpoint[],
+  installedVersionId: string,
+): AppVersionCheckpoint | null {
+  if (!installedVersionId.trim()) return null;
+  return versions.find(item => item.versionId === installedVersionId && item.environment === 'live')
+    ?? versions.find(item => item.versionId === installedVersionId)
+    ?? null;
 }
 
 /** Request-scoped production adapter: always closes its three SQLite handles. */

@@ -22,7 +22,9 @@ export interface RepoMaintenanceDeps {
   activeWorktreeRefs?: () => { refs: Set<string>; oids: Set<string> } | null;
   readRefLogText?: (repo: string, ref: string) => string | null;
 }
-export interface RepoMeasurement { packs: number; refs: number; fetchMs: number; }
+// 출처: #41848 감사 결함 ② — worktreesBefore/After가 ref 수를 대입하던 결함 수리.
+// 실측: `git worktree list --porcelain` 블록 수(파서 parseWorktreeRefs 재사용 — 이미 형식 검증 포함).
+export interface RepoMeasurement { packs: number; refs: number; fetchMs: number; worktrees: number; }
 export interface RefRow { name: string; oid: string; }
 export interface RefExpiryPlan {
   candidates: Array<{ ref: string; reason: 'merged-origin-branch-older-than-24h' | 'train-ref-older-than-24h' }>;
@@ -41,7 +43,7 @@ export interface RepoMaintenanceResult {
   capAlerts: RepoCapAlert[];
   maintenance: { applied: boolean; fetchAuto: 0; maintenanceAuto: false; refDeletion: boolean; deletedRefs: string[]; geometricRepack: 2; writeMidx: true; keepUnreachable: true; nice: 10 };
 }
-export function repoCapAlerts(measurement: RepoMeasurement): RepoCapAlert[] {
+export function repoCapAlerts(measurement: Pick<RepoMeasurement, 'packs' | 'refs'>): RepoCapAlert[] {
   const alerts: RepoCapAlert[] = [];
   if (measurement.packs > MAX_REPO_PACKS) alerts.push({ metric: 'packs', observed: measurement.packs, limit: MAX_REPO_PACKS });
   if (measurement.refs > MAX_REPO_REFS) alerts.push({ metric: 'refs', observed: measurement.refs, limit: MAX_REPO_REFS });
@@ -159,9 +161,15 @@ function measurement(git: GitRunner, repo: string, now: () => number): RepoMeasu
   const match = /^packs: (\d+)$/m.exec(countOutput);
   if (!match) throw new Error('git count-objects did not report packs');
   const refs = parseRefRows(command(git, repo, ['for-each-ref', '--format=%(refname)%09%(objectname)'])).length;
+  // 출처: #41848 결함 ② — worktrees 실측. parseWorktreeRefs 로 블록 형식을 검증하고,
+  // bare 저장소 자기 블록('bare' 표지)은 정비 관리 대상이 아니므로 제외한 연결 worktree 수를 잰다.
+  const wtOutput = command(git, repo, ['worktree', 'list', '--porcelain']);
+  if (parseWorktreeRefs(wtOutput) === null) throw new Error('git worktree list --porcelain produced unparseable output');
+  const worktrees = wtOutput.trim().split(/\n\s*\n/u).filter(Boolean)
+    .filter((block) => !block.split('\n').slice(1).includes('bare')).length;
   const start = now();
   command(git, repo, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'fetch', '--dry-run', '--no-write-fetch-head', '--no-tags', 'origin'], 120_000);
-  return { packs: Number(match[1]), refs, fetchMs: Math.max(0, now() - start) };
+  return { packs: Number(match[1]), refs, fetchMs: Math.max(0, now() - start), worktrees };
 }
 
 function runRepackWithArtifactDiagnostics(git: GitRunner, repo: string): void {

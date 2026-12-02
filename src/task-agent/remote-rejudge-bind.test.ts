@@ -9,7 +9,7 @@ import { readTaskAgentState, writeTaskCards, type TaskCard } from './task-hand.j
 
 const parent = 'run-11111111-1111-4111-8111-111111111111';
 const child = 'run-22222222-2222-4222-8222-222222222222';
-const url = 'https://github.com/ElanvitalAI/elanous/pull/26926';
+const url = 'https://github.com/joosung80/elanous-agent/pull/26926';
 const now = Date.parse('2026-10-12T12:00:00.000Z');
 const mirrored = { now: () => now, mirror: () => [] };
 
@@ -17,7 +17,7 @@ function setup() {
   const root = mkdtempSync(join(tmpdir(), 'remote-rejudge-bind-'));
   const statePath = join(root, 'task-agent-actions.json');
   const card: TaskCard = { id: 'ta-remote-parent', text: 'repair existing PR', status: 'launched', taLand: true,
-    runId: parent, parentHost: { host: 'node-b' }, createdAt: '2026-10-12T00:00:00.000Z', history: [] };
+    runId: parent, parentHost: { host: 'msb1' }, createdAt: '2026-10-12T00:00:00.000Z', history: [] };
   writeTaskCards(statePath, [card]);
   const ledger = (host: string, runId: string, rows: Array<{ event: string; data: Record<string, unknown> }>) => {
     const dir = remoteLedgerMirrorDir(root, host);
@@ -31,8 +31,8 @@ function setup() {
 test('remote parent mirror binds exact child PR before rejudge candidate selection; repeat is idempotent', async () => {
   const f = setup();
   try {
-    f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
-    f.ledger('node-b', child, [{ event: 'pr-opened', data: { number: 26926, url, goalId: 'a'.repeat(16) } },
+    f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
+    f.ledger('msb1', child, [{ event: 'pr-opened', data: { number: 26926, url, goalId: 'a'.repeat(16) } },
       { event: 'run-status', data: { runStatus: 'completed' } }]);
     expect(rejudgeCandidates(f.cards())).toEqual([]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 1, skipped: 0, pulledUnmirrored: 0 });
@@ -45,17 +45,17 @@ test('remote parent mirror binds exact child PR before rejudge candidate selecti
 test('child-only, wrong-host and incomplete mirrors do not bind or create cards', async () => {
   const f = setup();
   try {
-    f.ledger('node-b', child, [{ event: 'pr-opened', data: { number: 26926, url } }]);
+    f.ledger('msb1', child, [{ event: 'pr-opened', data: { number: 26926, url } }]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 0, skipped: 1, pulledUnmirrored: 0 });
     f.ledger('other-host', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 0, skipped: 1, pulledUnmirrored: 0 });
-    f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
-    rmSync(join(remoteLedgerMirrorDir(f.root, 'node-b'), `${child}.jsonl`));
+    f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
+    rmSync(join(remoteLedgerMirrorDir(f.root, 'msb1'), `${child}.jsonl`));
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 0, skipped: 1, pulledUnmirrored: 0 });
-    f.ledger('node-b', child, [{ event: 'pr-opened', data: { number: 26926, url } }]);
+    f.ledger('msb1', child, [{ event: 'pr-opened', data: { number: 26926, url } }]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 0, skipped: 1, pulledUnmirrored: 0 });
     expect(f.cards()[f.card.id]?.pr).toBeUndefined();
-    f.ledger('node-b', parent, [{ event: 'pod-ledger-incomplete', data: { reason: 'child-ledger-missing' } }]);
+    f.ledger('msb1', parent, [{ event: 'pod-ledger-incomplete', data: { reason: 'child-ledger-missing' } }]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 0, skipped: 1, pulledUnmirrored: 0 });
     writeTaskCards(f.statePath, [{ ...f.card, refSource: 'manual' }]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 0, bound: 0, skipped: 0, pulledUnmirrored: 0 });
@@ -71,15 +71,15 @@ test('fresh remote TA card pulls parent and child ledgers before PR selection', 
     const mirror = ((target: { host: string }, runId: string, root: string) => {
       calls.push(`${target.host}:${runId}`);
       expect(root).toBe(f.root);
-      f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
-      f.ledger('node-b', child, [{ event: 'pr-opened', data: { number: 26926, url } },
+      f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
+      f.ledger('msb1', child, [{ event: 'pr-opened', data: { number: 26926, url } },
         { event: 'run-status', data: { runStatus: 'completed' } }]);
       return [parent, child];
     }) as typeof import('./parent-host.js').mirrorRemoteRunLedgers;
     expect(rejudgeCandidates(f.cards())).toEqual([]);
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, { now: () => now, mirror }))
       .toEqual({ scanned: 1, bound: 1, skipped: 0, pulledUnmirrored: 0 });
-    expect(calls).toEqual(['node-b:' + parent]);
+    expect(calls).toEqual(['msb1:' + parent]);
     expect(rejudgeCandidates(f.cards())).toEqual([f.card.id]);
   } finally { f.cleanup(); }
 });
@@ -96,7 +96,7 @@ test('remote pulling is limited to unbound launched cards from the last 24 hours
     ];
     writeTaskCards(f.statePath, cards);
     // 거울이 이미 있으면 24h 밖 카드는 당기지 않는다(TA-BIND-PULL-ONCE 는 «거울 없음»일 때만).
-    f.ledger('node-b', parent, [{ event: 'start', data: {} }]);
+    f.ledger('msb1', parent, [{ event: 'start', data: {} }]);
     let pulls = 0;
     const mirror = (() => { pulls++; return []; }) as typeof import('./parent-host.js').mirrorRemoteRunLedgers;
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, { now: () => now, mirror }))
@@ -108,8 +108,8 @@ test('remote pulling is limited to unbound launched cards from the last 24 hours
 test('an older TA card binds from existing HQ parent and child mirrors without a remote pull', async () => {
   const f = setup();
   try {
-    f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
-    f.ledger('node-b', child, [{ event: 'pr-opened', data: { number: 26926, url } },
+    f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
+    f.ledger('msb1', child, [{ event: 'pr-opened', data: { number: 26926, url } },
       { event: 'run-status', data: { runStatus: 'completed' } }]);
     writeTaskCards(f.statePath, [{ ...f.card, createdAt: '2026-10-11T11:59:59.000Z' }]);
     let pulls = 0;
@@ -144,11 +144,11 @@ test('a child ledger read error is reported and does not prevent the next remote
     const failures: Array<{ card: string; runId: string; host: string; reason: string }> = [];
     const mirror = ((_: { host: string }, runId: string) => {
       if (runId === parent) {
-        f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
-        mkdirSync(join(remoteLedgerMirrorDir(f.root, 'node-b'), `${child}.jsonl`));
+        f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
+        mkdirSync(join(remoteLedgerMirrorDir(f.root, 'msb1'), `${child}.jsonl`));
       } else {
-        f.ledger('node-b', nextParent, [{ event: 'pod-child-run', data: { childRunId: nextChild } }]);
-        f.ledger('node-b', nextChild, [{ event: 'pr-opened', data: { number: 26926, url } },
+        f.ledger('msb1', nextParent, [{ event: 'pod-child-run', data: { childRunId: nextChild } }]);
+        f.ledger('msb1', nextChild, [{ event: 'pr-opened', data: { number: 26926, url } },
           { event: 'run-status', data: { runStatus: 'completed' } }]);
       }
       return [];
@@ -157,7 +157,7 @@ test('a child ledger read error is reported and does not prevent the next remote
       now: () => now, mirror, onFailure: failure => failures.push(failure),
     })).toEqual({ scanned: 2, bound: 1, skipped: 1, pulledUnmirrored: 0 });
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatchObject({ card: f.card.id, runId: parent, host: 'node-b' });
+    expect(failures[0]).toMatchObject({ card: f.card.id, runId: parent, host: 'msb1' });
     expect(failures[0]?.reason).toContain(child);
     expect(f.cards()[f.card.id]?.pr).toBeUndefined();
     expect(f.cards()[nextCard.id]?.pr).toMatchObject({ number: 26926, url });
@@ -167,9 +167,9 @@ test('a child ledger read error is reported and does not prevent the next remote
 test('TA-BIND-PR-TERMINAL: a blocked-draft child (no pr-opened) binds from the parent pr-terminal of that exact child', async () => {
   const f = setup();
   try {
-    f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } },
+    f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } },
       { event: 'pr-terminal', data: { childRunId: child, prNumber: 26926, prUrl: url, branch: 'self-impl/x-r222222' } }]);
-    f.ledger('node-b', child, [{ event: 'rework-blocked-draft-pr', data: { branch: 'self-impl/x-r222222', stage: 'gate-failed' } },
+    f.ledger('msb1', child, [{ event: 'rework-blocked-draft-pr', data: { branch: 'self-impl/x-r222222', stage: 'gate-failed' } },
       { event: 'pr.comment.mode', data: { number: 26926, mode: 'status-created' } },
       { event: 'run-status', data: { runStatus: 'completed' } }]);
     expect(rejudgeCandidates(f.cards())).toEqual([]);
@@ -185,14 +185,14 @@ test('TA-BIND-PR-TERMINAL: pr-terminal for another child, another number or a mi
   const cases: Array<Record<string, unknown>> = [
     { childRunId: other, prNumber: 26926, prUrl: url },
     { childRunId: child, prNumber: 26927, prUrl: url },
-    { childRunId: child, prNumber: 26926, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/26927' },
+    { childRunId: child, prNumber: 26926, prUrl: 'https://github.com/joosung80/elanous-agent/pull/26927' },
     { childRunId: child, prNumber: 26926 },
   ];
   for (const data of cases) {
     const f = setup();
     try {
-      f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }, { event: 'pr-terminal', data }]);
-      f.ledger('node-b', child, [{ event: 'rework-blocked-draft-pr', data: { stage: 'gate-failed' } },
+      f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }, { event: 'pr-terminal', data }]);
+      f.ledger('msb1', child, [{ event: 'rework-blocked-draft-pr', data: { stage: 'gate-failed' } },
         { event: 'run-status', data: { runStatus: 'completed' } }]);
       expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, mirrored)).toEqual({ scanned: 1, bound: 0, skipped: 1, pulledUnmirrored: 0 });
       expect(f.cards()[f.card.id]?.pr).toBeUndefined();
@@ -210,7 +210,7 @@ test('TA-BIND-PULL-ONCE: an older launch with no HQ mirror is pulled once, bound
     const pulled: string[] = [];
     const mirror = ((_: { host: string }, runId: string) => {
       pulled.push(runId);
-      f.ledger('node-b', runId, [{ event: 'start', data: {} }]);
+      f.ledger('msb1', runId, [{ event: 'start', data: {} }]);
       return [runId];
     }) as typeof import('./parent-host.js').mirrorRemoteRunLedgers;
     expect(await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, { now: () => now, mirror, unmirroredPullCap: 2 }))
@@ -228,14 +228,14 @@ test('TA-BIND-PULL-ONCE: an older launch with no HQ mirror is pulled once, bound
   } finally { f.cleanup(); }
 });
 
-// 실례(10-15 node-b 실측 원장 꼴) — 부모 run-28994d6b → 자식 run-0a04e0d6 → #28037.
+// 실례(10-15 msb1 실측 원장 꼴) — 부모 run-28994d6b → 자식 run-0a04e0d6 → #28037.
 const REAL_PARENT = 'run-28994d6b-ea3d-45c2-869a-35dc6bf3fcc7';
 const REAL_CHILD = 'run-0a04e0d6-4341-4b3e-8836-ac1ed93f947b';
-const REAL_URL = 'https://github.com/ElanvitalAI/elanous/pull/28037';
+const REAL_URL = 'https://github.com/joosung80/elanous-agent/pull/28037';
 const REAL_BRANCH = 'self-impl/goalid-0387a2b3fa629283-src-agent-runner-ts-src-intelligence-map-855b8a68-r0a04e0';
 const realParentRows = [
   { event: 'pod-child-run', data: { childRunId: REAL_CHILD, job: 'si-task-86b518db0a7b-9d408231', attempt: 1 } },
-  { event: 'pr-terminal', data: { childRunId: REAL_CHILD, prNumber: 28037, prUrl: REAL_URL, repository: 'ElanvitalAI/elanous', branch: REAL_BRANCH,
+  { event: 'pr-terminal', data: { childRunId: REAL_CHILD, prNumber: 28037, prUrl: REAL_URL, repository: 'joosung80/elanous-agent', branch: REAL_BRANCH,
     headSha: null, terminalClass: 'merge-ready-not-merged', stage: 'pr-opened', hostRegateFailure: null, owner: 'OP', ownerSource: 'seat', card: '없음', at: '2026-10-15T13:00:57.228Z' } },
 ];
 const realChildPrOpened = { event: 'pr-opened', data: { url: REAL_URL, number: 28037, branch: REAL_BRANCH, headCommit: '3776d4ac27c4654007dc80abb357eedd8128d3e0', autoMerge: false, autoReview: true } };
@@ -251,8 +251,8 @@ for (const [name, childRows] of [['child pr-opened', [realChildPrOpened, ...real
       const real = { ...f.card, id: 'ta-20261015-e1c17a', runId: REAL_PARENT, createdAt: '2026-10-15T12:43:08.346Z',
         history: [{ at: '2026-10-15T12:43:16.417Z', event: 'launch' }] } as TaskCard;
       writeTaskCards(f.statePath, [real]);
-      f.ledger('node-b', REAL_PARENT, realParentRows);
-      f.ledger('node-b', REAL_CHILD, [...childRows]);
+      f.ledger('msb1', REAL_PARENT, realParentRows);
+      f.ledger('msb1', REAL_CHILD, [...childRows]);
       const before = rejudgeCandidates(f.cards());
       expect(before).toEqual([]);
       const result = await bindMirroredRemoteRejudgeCards(f.cards(), f.statePath, { now: () => Date.parse('2026-10-15T14:00:00.000Z'), mirror: () => [] });
@@ -270,14 +270,14 @@ test('TA-BIND-WIDEN: a non-taLand launched card is bound, but rejudge/land candi
   try {
     const plainParent = 'run-55555555-5555-4555-8555-555555555555';
     const plainChild = 'run-66666666-6666-4666-8666-666666666666';
-    const plainUrl = 'https://github.com/ElanvitalAI/elanous/pull/26927';
+    const plainUrl = 'https://github.com/joosung80/elanous-agent/pull/26927';
     const plain: TaskCard = { ...f.card, id: 'plain-launched', taLand: undefined, runId: plainParent };
     writeTaskCards(f.statePath, [f.card, plain]);
-    f.ledger('node-b', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
-    f.ledger('node-b', child, [{ event: 'pr-opened', data: { number: 26926, url } },
+    f.ledger('msb1', parent, [{ event: 'pod-child-run', data: { childRunId: child } }]);
+    f.ledger('msb1', child, [{ event: 'pr-opened', data: { number: 26926, url } },
       { event: 'run-status', data: { runStatus: 'completed' } }]);
-    f.ledger('node-b', plainParent, [{ event: 'pod-child-run', data: { childRunId: plainChild } }]);
-    f.ledger('node-b', plainChild, [{ event: 'pr-opened', data: { number: 26927, url: plainUrl } },
+    f.ledger('msb1', plainParent, [{ event: 'pod-child-run', data: { childRunId: plainChild } }]);
+    f.ledger('msb1', plainChild, [{ event: 'pr-opened', data: { number: 26927, url: plainUrl } },
       { event: 'run-status', data: { runStatus: 'completed' } }]);
     expect(rejudgeCandidates(f.cards())).toEqual([]);
     // 묶기 수는 둘(taLand 하나 ⊕ 아닌 것 하나) — 옛 조건(taLand 만)이면 1 이었다.

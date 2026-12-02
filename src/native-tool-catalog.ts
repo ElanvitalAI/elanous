@@ -2627,7 +2627,7 @@ export const nativeToolCatalog: NativeToolCatalogEntry[] = [
     shouldDefer: true,
     aliases: ['AcpSessionCreate', 'acp_session_create'],
     displayName: 'AcpSessionCreate',
-    description: "Start an ACP client session against an external coding agent. Brands: 'claude' / 'cc' (claude-code-acp) · 'codex' / 'cx' / 'cas' (codex app-server · canonical) · 'gemini' / 'gm'. Returns a namespaced sessionId for AcpSessionSend / AcpSessionClose.",
+    description: "Start an ACP client session against an external coding agent. Brands: 'claude' / 'cc' (claude-code-acp) · 'codex' / 'cx' / 'cas' (codex app-server · canonical) · 'grok'. Returns a namespaced sessionId for AcpSessionSend / AcpSessionClose.",
     promptSummary: '`AcpSessionCreate` (brand, cwd? — spawn/reuse an external ACP agent session)',
     host: ['skill', 'tui'],
     safety: ['process', 'mutating'],

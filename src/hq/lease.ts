@@ -1,5 +1,5 @@
-// HQ lease (본부 임대) — single writer across mbp · node-b · cloud-vm with a 2-of-3 quorum (OP 10-04 08:33 · 08:40).
-// The arbiter (cloud-vm) keeps one record; promotion requires an explicit opt-in and consecutive
+// HQ lease (본부 임대) — single writer across mbp · msb1 · gcp-dream with a 2-of-3 quorum (OP 10-04 08:33 · 08:40).
+// The arbiter (gcp-dream) keeps one record; promotion requires an explicit opt-in and consecutive
 // checks in which neither the arbiter nor the standby can reach the holder. Fenced work carries the generation.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
@@ -174,7 +174,7 @@ export const defaultSshRunner: SshRunner = (host, script, input) => {
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 };
 
-/** The arbiter itself (cloud-vm) runs the same lease script locally — `hq.arbiter: "local"` (drill 10-04: gcp has no ssh to itself). */
+/** The arbiter itself (gcp-dream) runs the same lease script locally — `hq.arbiter: "local"` (drill 10-04: gcp has no ssh to itself). */
 export const localShellRunner: SshRunner = (_host, script, input) => {
   const r = spawnSync('bash', ['-c', script], { input: input ?? '', encoding: 'utf8', timeout: 30_000 });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };

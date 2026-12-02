@@ -16,6 +16,8 @@
 import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
 import { levelRank, LEVELS, type Condition, type Level, type LlmAccountPack, type PhaseRule } from '../kit/resource-facts/llm-accounts.js';
 import type { UsageAccount } from './fuel.js';
+import { gp } from './def.js';
+import { paceLevel, type PaceSample } from '../kit/resource-facts/credit-pace.js';
 
 /** Prepaid balances the usage snapshot already carries (`leftUsd` — OpenRouter) as `<provider>:<account>` → balance. */
 export function prepaidBalances(usage: readonly UsageAccount[] | null): Record<string, number> {
@@ -128,6 +130,10 @@ export interface FuelPhaseInput {
   readonly now: Date;
   /** The operator's day of `now` (credit budgets are per day). */
   readonly day: string;
+  /** Prior llm-state rows (oldest → latest, `latest` last) for the same ledger — the pace trend reads each row's `at`
+   *  as its observation time to rebuild the day's balance history (a pre-day history never judges today's trend).
+   *  Absent = plan from the current snapshot alone (the first pass of a day has no trend yet — L0). */
+  readonly history?: readonly LlmStateEvent[];
 }
 export interface Transition { readonly kind: 'level' | 'phase' | 'pending'; readonly target: string; readonly from: string; readonly to: string; readonly why: string }
 export interface FuelPhasePlan {
@@ -193,6 +199,21 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
       } else if (before) credits[cid] = before;
       levels[cid] = creditLevel(prev?.levels[cid], bal, spent, ap.creditFloor, ap.dailyCreditBudget, now);
       if (levels[cid]!.level === 'L3') floorBreached.push({ resource: cid, why: `credit balance ${bal ?? '?'} ≤ floor ${ap.creditFloor}` });
+      // FUEL-BUDGET-ENFORCE: the spend-trend resource of this account — its pace level rides the same ONE state. Samples =
+      // the balance history of this day, rebuilt from the ledger's llm-state rows (each row's `at` IS its observation
+      // time — the balance row is written every pass it moved), plus the current balance as the last sample. A pre-day
+      // history never judges today's trend; the day's first sample has no trend yet (L0).
+      if (ap.dailyCreditBudget !== null && (ap.credits === true || ap.credits === 'until_reset')) {
+        const pid = `${cid}:pace`;
+        const daySamples: Array<PaceSample> = [];
+        for (const h of input.history ?? []) {
+          const hr = h.credits?.[cid];
+          const atMs = Date.parse(h.at);
+          if (hr && hr.day === input.day && Number.isFinite(hr.balance) && Number.isFinite(atMs)) daySamples.push({ at: atMs, balance: hr.balance });
+        }
+        if (bal !== null) daySamples.push({ at: now.getTime(), balance: bal });
+        levels[pid] = paceLevel(prev?.levels[pid], daySamples, ap.dailyCreditBudget, now, gp('fuel_pace_min_window_min') * 60_000, gp('fuel_pace_trend_multiple'));
+      }
     }
   }
   const ph = pickPhase(pack, levels, input.maintenance, prev ? { phase: prev.phase, since: prev.phaseSince } : null, input.ceoApproved, now);

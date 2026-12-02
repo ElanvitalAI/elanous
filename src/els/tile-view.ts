@@ -7,6 +7,11 @@ import { STATUS } from './status-vocab.js';
 
 const ESC = '\u001b';
 export type TileGridSpec = 'auto' | '2x2' | '3x3' | '4x3';
+export type TileScopeLevel = 'all' | 'spaces' | 'space';
+export interface TileFilterState {
+  readonly activeOnly: boolean;
+  readonly includeRemote: boolean;
+}
 export const TILE_GRIDS: readonly TileGridSpec[] = ['auto', '2x2', '3x3', '4x3'];
 /** The most tiles one frame shows (4×3); further panes are counted in the status line. */
 export const MAX_TILES = 12;
@@ -118,12 +123,91 @@ export function modelOf(...texts: readonly (string | undefined)[]): string | und
   return undefined;
 }
 
+/** Deterministic ANSI background SGR code for a space's color band in ALL tile mode. */
+export function spaceBandSgr(space: string): string {
+  let hash = 0;
+  for (const ch of space) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
+  return SPACE_SGR[hash % SPACE_SGR.length]!;
+}
+
+/** ELS-TILE-ALL-MODE: sort rows deterministically by space (first appearance) → tab (first appearance within space). */
+export function sortAllModeRows<T extends { readonly wsId: string; readonly tabId?: string }>(rows: readonly T[]): T[] {
+  const spaceOrder = new Map<string, number>();
+  const tabOrder = new Map<string, Map<string, number>>();
+  for (const row of rows) {
+    if (!spaceOrder.has(row.wsId)) spaceOrder.set(row.wsId, spaceOrder.size);
+    let tabs = tabOrder.get(row.wsId);
+    if (!tabs) {
+      tabs = new Map<string, number>();
+      tabOrder.set(row.wsId, tabs);
+    }
+    const tabKey = row.tabId ?? '';
+    if (!tabs.has(tabKey)) tabs.set(tabKey, tabs.size);
+  }
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const wsDiff = spaceOrder.get(a.row.wsId)! - spaceOrder.get(b.row.wsId)!;
+      if (wsDiff !== 0) return wsDiff;
+      const tabs = tabOrder.get(a.row.wsId)!;
+      const tabDiff = tabs.get(a.row.tabId ?? '')! - tabs.get(b.row.tabId ?? '')!;
+      if (tabDiff !== 0) return tabDiff;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.row);
+}
+
+/** ELS-TILE-ALL-MODE: filter & order rows for the 3-step scope (all / spaces / space) and live filters (activeOnly · includeRemote). */
+export function filterTileRows<T extends {
+  readonly wsId: string;
+  readonly workspace: string;
+  readonly tabId?: string;
+  readonly state: string;
+  readonly remote?: boolean | string;
+}>(
+  rows: readonly T[],
+  opts: {
+    readonly level: TileScopeLevel;
+    readonly ws?: string;
+    readonly selectedWsId?: string;
+    readonly filters: TileFilterState;
+  },
+): T[] {
+  let filtered = rows;
+  if (!opts.filters.includeRemote) filtered = filtered.filter((row) => !row.remote);
+  if (opts.filters.activeOnly) filtered = filtered.filter((row) => row.state === 'working');
+  if (opts.level !== 'space') return sortAllModeRows(filtered);
+  const targetWsId = opts.ws !== undefined
+    ? filtered.find((row) => row.workspace === opts.ws || row.wsId === opts.ws)?.wsId
+      ?? rows.find((row) => row.workspace === opts.ws || row.wsId === opts.ws)?.wsId
+    : (opts.selectedWsId ?? filtered[0]?.wsId);
+  if (targetWsId === undefined) return [];
+  return sortAllModeRows(filtered.filter((row) => row.wsId === targetWsId));
+}
+
+/** 3-step scope navigation up: space → spaces → all (stays at all). */
+export function tileScopeStepUp(level: TileScopeLevel): TileScopeLevel {
+  return level === 'space' ? 'spaces' : 'all';
+}
+
+/** 3-step scope cycle: all → spaces → space → all. */
+export function tileScopeCycle(level: TileScopeLevel): TileScopeLevel {
+  return level === 'all' ? 'spaces' : level === 'spaces' ? 'space' : 'all';
+}
+
+/** Status-bar tags describing active tile filters (empty when default: all states + 🌐 remote included). */
+export function tileFilterTags(filters: TileFilterState): string[] {
+  const tags: string[] = [];
+  if (filters.activeOnly) tags.push('active only');
+  if (!filters.includeRemote) tags.push('local only');
+  return tags;
+}
+
 /** The colored lead of a tile title: ALL mode's space band «▌space» then the model badge « codex ». */
 export function titleLead(tile: TileInput): string {
   let lead = '';
   if (tile.space !== undefined) {
-    let hash = 0; for (const ch of tile.space) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
-    lead += `${ESC}[30;${SPACE_SGR[hash % SPACE_SGR.length]}m▌${tile.space} ${ESC}[0m`;
+    lead += `${ESC}[30;${spaceBandSgr(tile.space)}m▌${tile.space} ${ESC}[0m`;
   }
   if (tile.model) lead += `${MODEL_SGR[tile.model] ?? `${ESC}[7m`} ${tile.model} ${ESC}[0m`;
   return lead;
@@ -293,7 +377,7 @@ export interface StageFeed {
   /** GOAL-ORCHESTRATION-NL: layout command by voice/text (grid · page · level · zoom); applied once per new seq. */
   readonly layout?: StageLayout;
 }
-export interface StageLayout { readonly seq: number; readonly grid?: TileGridSpec; readonly page?: 'next' | 'prev' | number; readonly level?: 'all' | 'spaces' | 'space'; readonly zoom?: string }
+export interface StageLayout { readonly seq: number; readonly grid?: TileGridSpec; readonly page?: 'next' | 'prev' | number; readonly level?: TileScopeLevel; readonly zoom?: string; readonly active?: boolean; readonly remote?: boolean }
 
 function parseStageLayout(raw: unknown): StageLayout | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -303,7 +387,9 @@ function parseStageLayout(raw: unknown): StageLayout | undefined {
     ...(typeof r.grid === 'string' && (TILE_GRIDS as readonly string[]).includes(r.grid) ? { grid: r.grid as TileGridSpec } : {}),
     ...(r.page === 'next' || r.page === 'prev' || (typeof r.page === 'number' && r.page >= 0) ? { page: r.page as StageLayout['page'] } : {}),
     ...(r.level === 'all' || r.level === 'spaces' || r.level === 'space' ? { level: r.level } : {}),
-    ...(typeof r.zoom === 'string' ? { zoom: r.zoom.slice(0, 80) } : {}) };
+    ...(typeof r.zoom === 'string' ? { zoom: r.zoom.slice(0, 80) } : {}),
+    ...(typeof r.active === 'boolean' ? { active: r.active } : {}),
+    ...(typeof r.remote === 'boolean' ? { remote: r.remote } : {}) };
 }
 
 export function parseStageFeed(text: string | undefined): StageFeed | undefined {

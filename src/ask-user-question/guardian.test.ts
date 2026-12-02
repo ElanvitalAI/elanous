@@ -227,4 +227,34 @@ describe('guardian r9 — JUD 20261119-0658 ⓒ: 이스케이프 따옴표 · �
   test('OP #92652 회귀 유지: 프린터의 실제 인용 데이터는 계속 안전', () => {
     expect(classifyDestructive('echo "rm -rf x"')).toBeNull();
   });
+
+  test('APP-BUILD-DECLINE-NO-BYPASS-DEPLOY: tailscale serve/funnel and public tunnels require approval while read-only status stays allowed', () => {
+    expect(classifyDestructive('tailscale serve --bg --tls-terminated-tcp 31507 tcp://127.0.0.1:31507')).toMatchObject({
+      severity: 'escalated',
+      reason: 'tailscale serve (host exposure)',
+    });
+    expect(classifyDestructive('tailscale funnel 443 on')).toMatchObject({
+      severity: 'escalated',
+      reason: 'tailscale funnel (public host exposure)',
+    });
+    expect(classifyDestructive('bash -c "tailscale serve --bg 3000"')).toMatchObject({
+      severity: 'escalated',
+      reason: 'tailscale serve (host exposure)',
+    });
+    expect(classifyDestructive('nohup tailscale funnel --bg 8080 &')).toMatchObject({
+      severity: 'escalated',
+      reason: 'tailscale funnel (public host exposure)',
+    });
+    expect(classifyDestructive('ngrok http 3000')).toMatchObject({
+      severity: 'escalated',
+      reason: 'public tunnel (host exposure)',
+    });
+    expect(classifyDestructive('cloudflared tunnel --url http://localhost:3000')).toMatchObject({
+      severity: 'escalated',
+      reason: 'public tunnel (host exposure)',
+    });
+    expect(classifyDestructive('tailscale serve status --json')).toBeNull();
+    expect(classifyDestructive('tailscale funnel status')).toBeNull();
+    expect(classifyDestructive('echo "tailscale serve --bg 31507"')).toBeNull();
+  });
 });

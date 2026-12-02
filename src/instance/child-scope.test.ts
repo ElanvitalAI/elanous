@@ -160,7 +160,7 @@ describe('childInstanceScope', () => {
           console.log(JSON.stringify({ scope, argv, stateDir: env.ELANOUS_STATE_DIR }));
         })().catch((error) => { console.error(error); process.exit(1); });
       `;
-      // #25640 뒤 implement() 가 control brain 공급자를 먼저 푼다 — 빈 HOME 에 자격이 없으면 throw(node-b). 이 시험은 spawn 을 스텁해 brain 을 부르지 않으므로 가짜 키로 해석만 통과시킨다.
+      // #25640 뒤 implement() 가 control brain 공급자를 먼저 푼다 — 빈 HOME 에 자격이 없으면 throw(msb1). 이 시험은 spawn 을 스텁해 brain 을 부르지 않으므로 가짜 키로 해석만 통과시킨다.
       const result = spawnSync('bun', ['-e', script], {
         cwd: process.cwd(), encoding: 'utf8', timeout: 60_000,
         env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '', ELANOUS_NEXUS_DIR: '', ELANOUS_SESSION_ROOT: '', XAI_API_KEY: 'child-scope-test-dummy' },

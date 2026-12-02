@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-GRAPH-V2-LOWER-POLICY-KEYS, module: src/ux-sim/sim-world/supervisors/graph-v2-lower-policy-keys.ts }

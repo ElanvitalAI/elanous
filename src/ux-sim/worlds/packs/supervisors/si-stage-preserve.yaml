@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-SI-STAGE-PRESERVE
+    module: src/ux-sim/sim-world/supervisors/si-stage-preserve.ts

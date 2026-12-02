@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-MEMBER-DISTRIBUTION-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-MEMBER-DISTRIBUTION-GUARD",
+      "reason": "Member stock/signal distribution guard refuses without compliance decision ID and passes with decision ID + required disclaimer header across 5 seeds"
+    }
+  }
+}

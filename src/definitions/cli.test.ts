@@ -98,7 +98,7 @@ describe('definition CLI', () => {
     ['invalid policy field', 'version: 1\ncaps:\n  codex:\n    harness: 101\n', 4, 'policy.caps.codex.harness is invalid'],
     ['unknown policy field', 'version: 1\ncaps:\n  codex:\n    unknown: 1\n', 4, 'unknown field policy.caps.codex.unknown'],
     ['unknown key', 'apiVersion: elanous/loop-agent@3\nunknown_key: 1\n', 2, 'unknown agent key unknown_key'],
-    ['literal host', 'apiVersion: elanous/loop-agent@3\nhost: node-b\n', 2, 'literal host name is not portable'],
+    ['literal host', 'apiVersion: elanous/loop-agent@3\nhost: msb1\n', 2, 'literal host name is not portable'],
     ['missing fact', 'apiVersion: elanous/loop-agent@3\npolicies:\n  limit:\n    fact: absent_fact\n', 4, 'policies.limit: fact absent_fact is not declared in manifest.requires.facts'],
   ])('lint rejects %s with its source line and exit 1', (_name, yaml, line, message) => {
     const path = join(mkdtempSync(join(tmpdir(), 'def-cli-')), 'definition.yaml');

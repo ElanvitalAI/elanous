@@ -45,7 +45,7 @@ test('HEAL-AUTO-APPEND-REENTER: a landed independent repair appends to the cut a
       startRepairChild: async (featureFile, base) => {
         expect(base).toBe('main');
         expect(readFileSync(featureFile, 'utf8')).toContain('Attributed cause PR: #77');
-        return { ok: true, prNumber: 100, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/100' };
+        return { ok: true, prNumber: 100, prUrl: 'https://github.com/joosung80/elanous-agent/pull/100' };
       },
       inspectRepairPr: async () => ({ isDraft: false, files: ['src/one.ts'], headRefOid: sha('b') }),
       waitForLanded: async () => ({ schema: 1, prNumber: 100, repairRunId: runId, head: sha('b'),
@@ -71,7 +71,7 @@ test('HEAL-AUTO-APPEND-REENTER: failed append remains red', async () => {
       root, repo: root,
       attributeFailures: () => [{ failureId, testFile: 'test/one.test.ts', sourceFiles: ['src/one.ts'],
         causePrs: [77], confidence: 'high', method: 'first-parent-source-overlap', evidence: [], unresolvedImports: [] }],
-      startRepairChild: async () => ({ ok: true, prNumber: 100, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/100' }),
+      startRepairChild: async () => ({ ok: true, prNumber: 100, prUrl: 'https://github.com/joosung80/elanous-agent/pull/100' }),
       inspectRepairPr: async () => ({ isDraft: false, files: ['src/one.ts'], headRefOid: sha('b') }),
       waitForLanded: async () => ({ schema: 1, prNumber: 100, repairRunId: runId, head: sha('b'),
         mergeSha: sha('c'), base: 'main', mergedAt: '2026-11-08T00:00:00Z' }),
@@ -140,7 +140,7 @@ test('HEAL-AUTO-APPEND-REENTER sim: one release run consumes a landed repair and
         startRepairChild: async (featureFile, base) => {
           if (base !== 'main' || !readFileSync(featureFile, 'utf8').includes('Attributed cause PR: #77'))
             throw new Error('repair child did not receive attributed one-file input');
-          return { ok: true, prNumber: 100, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/100' };
+          return { ok: true, prNumber: 100, prUrl: 'https://github.com/joosung80/elanous-agent/pull/100' };
         },
         inspectRepairPr: async () => ({ isDraft: false, files: ['src/failing.ts'], headRefOid: sha('b') }),
         waitForLanded: async () => ({ schema: 1, prNumber: 100, repairRunId: runId, head: sha('b'),

@@ -1,7 +1,7 @@
 /**
  * K3S-SECRET-DB-LOCK-RETRY — kubectl 호출이 «일시 오류»로 거부되면 지수 백오프로 다시 친다.
  *
- * 근거: node-b k3d(k3s · sqlite 저장소)가 Pod Secret 생성 때
+ * 근거: msb1 k3d(k3s · sqlite 저장소)가 Pod Secret 생성 때
  *   `Error from server: error when creating "STDIN": rpc error: code = Unknown desc = database is locked`
  * 로 거부했다(10-15 02:11 KST 전후 4건 · TC #4186). sqlite 쓰기 잠금 경합이라 잠시 뒤 같은 apply 는 선다.
  *

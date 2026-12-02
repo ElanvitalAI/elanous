@@ -21,11 +21,12 @@ import { readSimWorldExpectTable } from './expect-load.js';
 import { checkSimWorldRatchet } from './ratchet.js';
 import { canonicalJson, createSimWorldRecorder, SIM_WORLD_RECORD_FILES, type SimWorldRecorderOptions } from './recorder.js';
 import { discoverShardPackScenarios } from './shard-registry.js';
-import { SIM_WORLD_IDS, type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable, type SimWorldPack,
+import { type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable, type SimWorldPack,
   type SimWorldPackId, type SimWorldReservedId, type SimWorldScenario, type SimWorldSummary, type SimWorldVerdict, type SimWorldVerdictRecord } from './types.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-registry.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
-export const SIM_WORLD_PACK_ROOT = join(REPO_ROOT, 'src/ux-sim/worlds');
+export const SIM_WORLD_PACK_ROOT = DEFAULT_SIM_WORLD_PACK_ROOT;
 const VERDICTS: readonly SimWorldVerdict[] = ['pass', 'xfail', 'promoted', 'promote-required', 'regression', 'ratchet-violation', 'infra-error', 'unlisted',
   'wrong-reason-red', 'unmeasured', 'malformed', 'contract-violation'];
 
@@ -61,7 +62,8 @@ export interface SimWorldRunOptions extends Omit<SimWorldPackRequest, 'world' | 
   readonly runPack?: (request: SimWorldPackRequest) => Promise<{ readonly rows: (SimWorldVerdictRecord & { readonly dir: string; readonly wallMs: number })[]; readonly events: SimWorldKernelEvent[] }>;
 }
 
-export const isReservedSimWorldId = (id: string): id is SimWorldReservedId => id === 'all' || (SIM_WORLD_IDS as readonly string[]).includes(id);
+export const isReservedSimWorldId = (id: string, packRoot: string = SIM_WORLD_PACK_ROOT): id is SimWorldReservedId =>
+  id === 'all' || discoverSimWorldIds(packRoot).includes(id);
 
 function kernelEvent(events: SimWorldKernelEvent[], kind: string, world: SimWorldPackId | null, detail: string): void {
   events.push({ kind, world, detail });
@@ -269,7 +271,7 @@ function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string): Prom
 const SIM_WORLD_WALL_BUDGET_MS = 180_000;
 
 /** Read a recorded run's summary.json and return the options that replay it (same world id, seed, engine, only, base table). */
-export function simWorldReplayOptions(stateRoot: string, replayOf: string):
+export function simWorldReplayOptions(stateRoot: string, replayOf: string, packRoot: string = SIM_WORLD_PACK_ROOT):
   Pick<SimWorldRunOptions, 'worldId' | 'seed' | 'engine' | 'only' | 'expectBaseFile' | 'worlds'> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(replayOf)) throw new Error(`sim world replay run id is invalid: ${replayOf}`);
   const file = join(stateRoot, 'sim-world', replayOf, 'summary.json');
@@ -279,7 +281,8 @@ export function simWorldReplayOptions(stateRoot: string, replayOf: string):
     throw new Error(`sim world replay summary is malformed: ${file}`);
   // A one-world record replays as that world; a longer one replays as `all` over the RECORDED list — comparing its length with the
   // current registry would restore only the first world once a world is added (JUD-B #114066).
-  const known = recorded.worlds.filter((world): world is SimWorldPackId => (SIM_WORLD_IDS as readonly string[]).includes(world));
+  const registered = new Set(discoverSimWorldIds(packRoot));
+  const known = recorded.worlds.filter((world): world is SimWorldPackId => registered.has(world));
   if (recorded.worlds.length === 0 || known.length !== recorded.worlds.length) throw new Error(`sim world replay summary names a world this build does not register: ${file}`);
   const worldId: SimWorldReservedId = known.length === 1 ? known[0]! : 'all';
   // A summary from before expectBase was recorded has none: replay then runs without a base table, as it did.
@@ -312,8 +315,8 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   const runDir = join(options.stateRoot, 'sim-world', options.runId);
   if (existsSync(runDir)) throw new Error(`sim world run already exists: ${runDir}`);
   mkdirSync(runDir, { recursive: true });
-  const worlds: SimWorldPackId[] = options.worldId === 'all' ? [...(options.worlds ?? SIM_WORLD_IDS)] : [options.worldId];
   const packRoot = options.packRoot ?? SIM_WORLD_PACK_ROOT;
+  const worlds: SimWorldPackId[] = options.worldId === 'all' ? [...(options.worlds ?? discoverSimWorldIds(packRoot))] : [options.worldId];
   const expectFile = options.expectFile ?? join(packRoot, 'sim-world-expect.json');
   const events: SimWorldKernelEvent[] = [];
   if (options.expectBaseFile) {

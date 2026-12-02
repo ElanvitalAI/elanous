@@ -143,12 +143,12 @@ describe('decisions (v3 §0b)', () => {
 describe('harness.decision (🅢 #21452 emitDecision)', () => {
   test('uses the kind, what, why, purpose, target and paths the harness emitted', () => {
     const board = buildLiveBoard([
-      row(2, 'harness.decision', 'decision', { kind: 'route', what: 'codex team 선택', reason: 'default 95%', purpose: '한도 보존', target: 'pod node-b', paths: 3, runId: 'run-z' }),
+      row(2, 'harness.decision', 'decision', { kind: 'route', what: 'codex team 선택', reason: 'default 95%', purpose: '한도 보존', target: 'pod msb1', paths: 3, runId: 'run-z' }),
       row(1, 'harness.decision', 'decision', { kind: 'bogus', what: 'x' }),
     ], [], { now, windowMinutes: 60 });
     expect(board.emitted).toBe(2);
     expect(board.stream).toHaveLength(1);
-    expect(board.stream[0]).toMatchObject({ kind: 'ROUTE', what: 'codex team 선택', why: 'default 95%', purpose: '한도 보존', target: 'pod node-b', paths: 3, runId: 'run-z' });
+    expect(board.stream[0]).toMatchObject({ kind: 'ROUTE', what: 'codex team 선택', why: 'default 95%', purpose: '한도 보존', target: 'pod msb1', paths: 3, runId: 'run-z' });
   });
 });
 

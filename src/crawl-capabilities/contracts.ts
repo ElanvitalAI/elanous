@@ -9,6 +9,8 @@ import { searchFirecrawl, scrapeFirecrawl, crawlSiteFirecrawl } from '../../skil
 import { searchGrok } from '../../skills/omni-crawl/src/grok-search.js';
 import { searchApifyTweets } from '../../skills/omni-crawl/src/apify.js';
 import { buildExaWebSearchProvider } from '../web-search/exa.js';
+import { buildBraveWebSearchProvider } from '../web-search/brave.js';
+import { buildFirecrawlDevWebSearchProvider } from '../web-search/firecrawl.js';
 import { validatePublicHttpUrl } from '../../skills/omni-crawl/src/url-safety.js';
 import { searchRedditPublicPosts } from './reddit.js';
 
@@ -83,6 +85,16 @@ export const CRAWL_PROVIDERS: readonly CrawlProvider[] = [
         return { engine: 'firecrawl', query, items: docs.map(doc => ({ engine: 'firecrawl', query, url: doc.url, text: doc.content, metadata: { title: doc.title } })), totalItems: docs.length };
       }
       return searchFirecrawl(query, { limit: context.limit ?? 5, sources: contract === 'search.news@1' ? ['news'] : undefined });
+    } },
+  { id: 'firecrawl-dev', provides: ['search.web@1'], tier: 'byok', latency: 20000, keyEnv: ['FIRECRAWL_API_KEY'], available: () => buildFirecrawlDevWebSearchProvider().available(),
+    run: async (query, context) => {
+      const response = await buildFirecrawlDevWebSearchProvider().search({ query, limit: context.limit ?? 5 });
+      return { engine: 'firecrawl-dev', query, items: response.hits.map(hit => ({ engine: 'firecrawl-dev', query, url: hit.url, text: hit.snippet, metadata: { title: hit.title } })), totalItems: response.hits.length };
+    } },
+  { id: 'brave', provides: ['search.web@1'], tier: 'byok', latency: 8000, keyEnv: ['BRAVE_API_KEY'], available: () => buildBraveWebSearchProvider().available(),
+    run: async (query, context) => {
+      const response = await buildBraveWebSearchProvider().search({ query, limit: context.limit ?? 5 });
+      return { engine: 'brave', query, items: response.hits.map(hit => ({ engine: 'brave', query, url: hit.url, text: hit.snippet, metadata: { title: hit.title } })), totalItems: response.hits.length };
     } },
   { id: 'exa', provides: ['search.web@1'], tier: 'byok', latency: 4500, keyEnv: ['EXA_API_KEY'], available: () => buildExaWebSearchProvider().available(),
     run: async (query, context) => {

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { createRequire } from 'node:module';
+import { parseTerminalSse, type TerminalStreamEvent } from '../../lib/terminal-stream';
 
 const require = createRequire(import.meta.url);
 const react = require('react');
@@ -18,36 +19,30 @@ let spawnCalls = 0;
 let focusCalls = 0;
 let trackingMode = 'none';
 let resizeCalls = 0;
+const resizedGrid: Array<[number, number]> = [];
+let lastTermInstance: { cols: number; rows: number } | null = null;
 
 // R-TST23 — 아래 mock.module 은 프로세스 전역이다. 원본을 잡아 두고 파일 끝에 되돌린다.
-const originalXterm = require('@xterm/xterm');
-const originalWebLinks = require('@xterm/addon-web-links');
-const originalUnicode11 = require('@xterm/addon-unicode11');
+const originalGhostty = require('@/components/terminal/ghostty/terminal');
 afterAll(() => {
-  mock.module('@xterm/xterm', () => originalXterm);
-  mock.module('@xterm/addon-web-links', () => originalWebLinks);
-  mock.module('@xterm/addon-unicode11', () => originalUnicode11);
+  mock.module('@/components/terminal/ghostty/terminal', () => originalGhostty);
 });
 
-mock.module('@xterm/xterm', () => ({
-  Terminal: class {
+mock.module('@/components/terminal/ghostty/terminal', () => ({
+  GhosttyTerminal: class {
     options: Record<string, unknown>;
-    unicode = { activeVersion: '' };
     get modes() { return { mouseTrackingMode: trackingMode }; }
     cols = 110; rows = 40;
-    element = { querySelector: () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 1100, height: 400 }) }) };
-    resize() { resizeCalls++; }
-    constructor(opts: Record<string, unknown>) { this.options = opts; options.push(opts); }
+    screenElement = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1100, height: 400 }) };
+    resize(cols: number, rows: number) { resizeCalls++; this.cols = cols; this.rows = rows; resizedGrid.push([cols, rows]); }
+    constructor(opts: Record<string, unknown>) { this.options = opts; options.push(opts); lastTermInstance = this; }
     focus() { focusCalls++; }
-    loadAddon() {}
     open() {}
     write(data: string) { writes.push(data); }
     onData(fn: (data: string) => void) { inputHandlers.push(fn); return { dispose() {} }; }
     dispose() {}
   },
 }));
-mock.module('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
-mock.module('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }));
 const priorActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const priorDocument = (globalThis as { document?: unknown }).document;
@@ -115,7 +110,7 @@ describe('PtyLiveView live read/takeover', () => {
       expect(mouseCalls).toBe(2); expect(textCalls).toEqual([]); expect(keyCalls).toEqual([]); expect(resizeCalls).toBe(0);
     } finally { trackingMode = 'none'; if (view) await act(async () => view.unmount()); }
   });
-  test('leaves ordinary wheel to xterm when the optional mouse API is absent', async () => {
+  test('leaves ordinary wheel to the terminal when the optional mouse API is absent', async () => {
     const listeners = new Map<string, (event: any) => void>();
     const host = { addEventListener: (name: string, fn: (event: any) => void) => listeners.set(name, fn), removeEventListener: (name: string) => listeners.delete(name) };
     let view!: import('react-test-renderer').ReactTestRenderer;
@@ -227,8 +222,6 @@ describe('PtyLiveView live read/takeover', () => {
       });
     });
     expect(options[0]?.disableStdin).toBe(true);
-    // Unicode11Addon 을 싣는 한 제안 API 를 켜야 한다(없으면 실제 xterm 이 첫 렌더에서 던진다 · 가짜 xterm 은 못 잡는다).
-    expect(options[0]?.allowProposedApi).toBe(true);
     expect(snapshotCalls).toContainEqual([terminal.id, { ansi: true, sourceRoot: terminal.sourceRoot.dbPath }]);
     expect(writes.some((s) => s.includes('\x1b[H\x1b[2J\x1b[31mHello'))).toBe(true);
     expect(spawnCalls).toBe(0);
@@ -465,6 +458,57 @@ describe('PtyLiveView live read/takeover', () => {
       if (view) await act(async () => view.unmount());
       if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
+  test('FU-MIRROR-REMOTE-GRID-RESIZE-EVENT: mirror grid matches remote PTY across two consecutive remote resize events', async () => {
+    let emitStreamEvent: ((ev: TerminalStreamEvent) => void) | null = null;
+    const streamClient = {
+      ...client,
+      streamTerminal: (
+        _id: string,
+        _opts: { sourceRoot?: string },
+        onEvent: (ev: TerminalStreamEvent) => void,
+      ) => {
+        emitStreamEvent = onEvent;
+        return () => {};
+      },
+    };
+    const host = { addEventListener() {}, removeEventListener() {} };
+    resizeCalls = 0;
+    resizedGrid.length = 0;
+    let view!: import('react-test-renderer').ReactTestRenderer;
+    try {
+      await act(async () => {
+        view = create(
+          react.createElement(PtyLiveView, { terminal, client: streamClient, onClose: () => {} }),
+          { createNodeMock: (el) => (el.props as Record<string, unknown>)['aria-label'] === `${terminal.id} 화면` ? host : null },
+        );
+      });
+      expect(lastTermInstance?.cols).toBe(110);
+      expect(lastTermInstance?.rows).toBe(40);
+
+      // Feed SSE frames parsed via parseTerminalSse: mode + reset + 2 remote resizes.
+      const sse = [
+        'event: mode\ndata: {"mode":"bytes"}\n\n',
+        'event: reset\ndata: {"screen":"ready"}\n\n',
+        'event: resize\ndata: {"cols":132,"rows":45}\n\n',
+        'event: data\ndata: "after-first-resize"\n\n',
+        'event: resize\ndata: {"cols":88,"rows":28}\n\n',
+        'event: data\ndata: "after-second-resize"\n\n',
+      ].join('');
+      const parsed = parseTerminalSse(sse);
+      expect(parsed.rest).toBe('');
+
+      await act(async () => {
+        for (const ev of parsed.events) emitStreamEvent?.(ev);
+      });
+
+      expect(resizedGrid).toEqual([[132, 45], [88, 28]]);
+      expect(lastTermInstance?.cols).toBe(88);
+      expect(lastTermInstance?.rows).toBe(28);
+    } finally {
+      if (view) await act(async () => view.unmount());
     }
   });
 

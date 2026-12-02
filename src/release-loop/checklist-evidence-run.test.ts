@@ -9,33 +9,33 @@ import {
   registryHostName, runEvidenceReceipt, runInIsolatedUniverse, type EvidenceRunRequest, type EvidenceSpawn, type RegistryHostEntry,
 } from './checklist-evidence-run.js';
 
-// 리터럴 출처: OP #112782 — 등록 시험 호스트 node-b · mbp · node-c, HQ mshq · 별칭 MacStudioB1 은 EVIDENCE-RUN-0331 README 의 node-b 자기 이름.
+// 리터럴 출처: OP #112782 — 등록 시험 호스트 msb1 · mbp · minih, HQ mshq · 별칭 MacStudioB1 은 EVIDENCE-RUN-0331 README 의 msb1 자기 이름.
 // sha 는 #39237 병합 커밋 · 칸·명령은 0.3.31 ELS-HERDR-IMPORT 원문 · 시각은 이 칸 작업일.
 const commit = 'ce760462e8476ed9e5a41dfb19e12fd600b39547';
 const mainSha = '2bdcf71cfc000000000000000000000000000000';
 const runId = '0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e';
 const at = '2026-11-20T09:00:00.000Z';
 const SUCCESS_RC = 0; // POSIX 성공 종료 코드
-const request: EvidenceRunRequest = { runId, cellId: 'ELS-HERDR-IMPORT', version: '0.3.31', host: 'node-b', ledgerHost: 'mshq', commit, argv: ['bun', 'test', 'src/els/'] };
+const request: EvidenceRunRequest = { runId, cellId: 'ELS-HERDR-IMPORT', version: '0.3.31', host: 'msb1', ledgerHost: 'mshq', commit, argv: ['bun', 'test', 'src/els/'] };
 const registry: RegistryHostEntry[] = [
-  { key: 'mshq', host: 'mshq' }, { key: 'node-b', host: 'node-b', aliases: ['MacStudioB1'] }, { key: 'mbp', host: 'mbp' }, { key: 'node-c', host: 'node-c' },
+  { key: 'mshq', host: 'mshq' }, { key: 'msb1', host: 'msb1', aliases: ['MacStudioB1'] }, { key: 'mbp', host: 'mbp' }, { key: 'minih', host: 'minih' },
 ];
 
 test('registryHostName maps a self-reported name to its registry entry through the entry aliases', () => {
-  expect(registryHostName('MacStudioB1', registry)).toBe('node-b');
-  expect(registryHostName('node-b', registry)).toBe('node-b');
+  expect(registryHostName('MacStudioB1', registry)).toBe('msb1');
+  expect(registryHostName('msb1', registry)).toBe('msb1');
   expect(registryHostName('unregistered', registry)).toBeNull();
 });
 
 test('evidenceTestHosts keeps registry order and drops the HQ host (by alias too)', () => {
-  expect(evidenceTestHosts(registry, ['mshq'])).toEqual(['node-b', 'mbp', 'node-c']);
-  expect(evidenceTestHosts(registry, ['MacStudioB1', 'mshq'])).toEqual(['mbp', 'node-c']);
+  expect(evidenceTestHosts(registry, ['mshq'])).toEqual(['msb1', 'mbp', 'minih']);
+  expect(evidenceTestHosts(registry, ['MacStudioB1', 'mshq'])).toEqual(['mbp', 'minih']);
   expect(evidenceTestHosts([], ['mshq'])).toEqual([]);
 });
 
 test('remote argv is bun + the repo entry + request fields + the allow-listed test argv — no shell', () => {
   const argv = evidenceRemoteArgv(request);
-  expect(argv).toEqual(['bun', EVIDENCE_REMOTE_ENTRY, runId, 'ELS-HERDR-IMPORT', '0.3.31', 'node-b', 'mshq', commit, 'bun', 'test', 'src/els/']);
+  expect(argv).toEqual(['bun', EVIDENCE_REMOTE_ENTRY, runId, 'ELS-HERDR-IMPORT', '0.3.31', 'msb1', 'mshq', commit, 'bun', 'test', 'src/els/']);
   for (const shell of ['sh', 'bash', 'zsh', '-c', 'eval']) expect(argv).not.toContain(shell);
 });
 
@@ -46,7 +46,7 @@ function fakeRunner(receiptJson: string) {
     local(cmd, args) {
       if (cmd === 'git' && args[0] === 'cat-file') return { rc: 0, stdout: 'commit\n', stderr: '' };
       if (cmd === 'git' && args[0] === 'rev-parse') return { rc: 0, stdout: `${mainSha}\n`, stderr: '' };
-      if (cmd === 'git' && args[0] === 'config') return { rc: 0, stdout: 'git@github.com:ElanvitalAI/elanous.git\n', stderr: '' };
+      if (cmd === 'git' && args[0] === 'config') return { rc: 0, stdout: 'git@github.com:joosung80/elanous-agent.git\n', stderr: '' };
       if (cmd === 'git' && args[0] === 'push') { pushes.push(args); return { rc: 0, stdout: '', stderr: '' }; }
       return { rc: 1, stdout: '', stderr: 'unexpected' };
     },
@@ -62,9 +62,9 @@ test('dispatchEvidenceRun reuses runOnRemote: pushes the HQ commit, checks it ou
   const receipt = { ...request, selfReportedHost: 'MacStudioB1', command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, at };
   const { runner, scripts, pushes } = fakeRunner(JSON.stringify(receipt));
   const outcome = dispatchEvidenceRun(request, process.cwd(), { settings: resolveGateRemoteSettings(undefined), runner });
-  expect(outcome).toEqual({ kind: 'ran', rc: SUCCESS_RC, receipt: expect.objectContaining({ runId, cellId: 'ELS-HERDR-IMPORT', host: 'node-b', commit }), outputTail: ' 3 pass\n 0 fail' });
+  expect(outcome).toEqual({ kind: 'ran', rc: SUCCESS_RC, receipt: expect.objectContaining({ runId, cellId: 'ELS-HERDR-IMPORT', host: 'msb1', commit }), outputTail: ' 3 pass\n 0 fail' });
   expect(pushes[0]).toContain(`${commit}:refs/elanous/gate/${commit}`);
-  expect(scripts.map((row) => row.host)).toEqual(['node-b']);
+  expect(scripts.map((row) => row.host)).toEqual(['msb1']);
   const script = scripts[0]!.script;
   expect(script).toContain(`git checkout -q --detach ${commit}`);
   const runLine = script.split('\n').find((line) => line.includes(`'${EVIDENCE_REMOTE_ENTRY}'`))!;
@@ -74,7 +74,7 @@ test('dispatchEvidenceRun reuses runOnRemote: pushes the HQ commit, checks it ou
 
 test('dispatchEvidenceRun reports an unreachable host (push/ssh failure) without a receipt', () => {
   const { runner } = fakeRunner('{}');
-  const failing: GateRemoteRunner = { ...runner, local: (cmd, args, cwd, options) => cmd === 'git' && args[0] === 'push' ? { rc: 128, stdout: '', stderr: 'ssh: connect to host node-b port 22: Operation timed out' } : runner.local(cmd, args, cwd, options) };
+  const failing: GateRemoteRunner = { ...runner, local: (cmd, args, cwd, options) => cmd === 'git' && args[0] === 'push' ? { rc: 128, stdout: '', stderr: 'ssh: connect to host msb1 port 22: Operation timed out' } : runner.local(cmd, args, cwd, options) };
   const outcome = dispatchEvidenceRun(request, process.cwd(), { settings: resolveGateRemoteSettings(undefined), runner: failing });
   expect(outcome.kind).toBe('unreachable');
 });
@@ -85,26 +85,26 @@ test('runEvidenceReceipt (test-host half): runs the allow-listed argv with a cre
   const parent = { PATH: '/usr/bin:/bin', LANG: 'ko_KR.UTF-8', HOME: '/Users/operator', GITHUB_TOKEN: 'ghp_fake_secret', ANTHROPIC_API_KEY: 'sk-ant-fake', SSH_AUTH_SOCK: '/tmp/agent.sock', ELANOUS_STATE_DIR: '/Users/operator/.elanous' };
   const logged: Record<string, unknown>[] = [];
   const printed: string[] = [];
-  const rc = runEvidenceReceipt([runId, 'ELS-HERDR-IMPORT', '0.3.31', 'node-b', 'mshq', commit, 'bun', 'test', 'src/els/'], {
+  const rc = runEvidenceReceipt([runId, 'ELS-HERDR-IMPORT', '0.3.31', 'msb1', 'mshq', commit, 'bun', 'test', './src/els/'], {
     execute: (argv, cwd) => runInIsolatedUniverse(argv, cwd, parent, spawn), log: (data) => { logged.push(data); },
     selfReportedHost: () => 'MacStudioB1', now: () => new Date(at), cwd: process.cwd(), print: (line) => { printed.push(line); },
   });
   expect(rc).toBe(SUCCESS_RC);
-  expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['bun', 'test', 'src/els/']]);
+  expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['bun', 'test', './src/els/']]);
   const env = calls[0]!.env;
   expect(Object.keys(env).sort()).toEqual(['ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'HOME', 'LANG', 'NODE_ENV', 'PATH', 'TMPDIR']);
   for (const secret of ['ghp_fake_secret', 'sk-ant-fake', '/tmp/agent.sock', '/Users/operator/.elanous']) expect(Object.values(env)).not.toContain(secret);
-  expect(logged).toEqual([expect.objectContaining({ runId, cellId: 'ELS-HERDR-IMPORT', rc: SUCCESS_RC, host: 'node-b', executedOn: 'node-b', selfReportedHost: 'MacStudioB1', ledgerHost: 'mshq', commit, layer: 'test', at })]);
-  expect(parseEvidenceReceipt(printed.join('\n'))).toMatchObject({ runId, rc: SUCCESS_RC, at, host: 'node-b' });
+  expect(logged).toEqual([expect.objectContaining({ runId, cellId: 'ELS-HERDR-IMPORT', rc: SUCCESS_RC, host: 'msb1', executedOn: 'msb1', selfReportedHost: 'MacStudioB1', ledgerHost: 'mshq', commit, layer: 'test', at })]);
+  expect(parseEvidenceReceipt(printed.join('\n'))).toMatchObject({ runId, rc: SUCCESS_RC, at, host: 'msb1' });
 });
 
-for (const argv of [['bun', 'test', '/etc/passwd'], ['sh', '-c', 'bun test src/els/'], ['bun', 'test', '--preload', 'evil.ts', 'src/els/'], ['bun', 'test']]) {
+for (const argv of [['bun', 'test', '/etc/passwd'], ['bun', 'test', './../etc/passwd'], ['sh', '-c', 'bun test src/els/'], ['bun', 'test', '--preload', 'evil.ts', 'src/els/'], ['bun', 'test']]) {
   test(`runEvidenceReceipt refuses a non-allow-listed argv (${argv.join(' ')}) — nothing executed or logged`, () => {
     const executed: (readonly string[])[] = [];
     const logged: Record<string, unknown>[] = [];
-    expect(() => runEvidenceReceipt([runId, 'ELS-HERDR-IMPORT', '0.3.31', 'node-b', 'mshq', commit, ...argv], {
+    expect(() => runEvidenceReceipt([runId, 'ELS-HERDR-IMPORT', '0.3.31', 'msb1', 'mshq', commit, ...argv], {
       execute: (run) => { executed.push(run); return { status: SUCCESS_RC }; }, log: (data) => { logged.push(data); },
-      selfReportedHost: () => 'node-b', now: () => new Date(at), cwd: process.cwd(), print: () => {},
+      selfReportedHost: () => 'msb1', now: () => new Date(at), cwd: process.cwd(), print: () => {},
     })).toThrow('evidence receipt');
     expect([executed, logged]).toEqual([[], []]);
   });
@@ -146,16 +146,16 @@ test('owningPackageDir walks up to the nearest package.json below the root — t
 
 test('evidence plan: a package path runs from the package dir with the path rewritten relative to it; install when its node_modules is absent', () => {
   const root = repoFixture();
-  expect(evidenceRunPlan(root, ['bun', 'test', pwaTest])).toEqual({ packageDir: 'apps/pwa', argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], install: true });
-  expect(evidenceRunPlan(root, ['bun', 'test', 'apps/pwa/src/app/', pwaTest])).toEqual({ packageDir: 'apps/pwa', argv: ['bun', 'test', 'src/app/', 'src/app/intake/page.test.tsx'], install: true });
+  expect(evidenceRunPlan(root, ['bun', 'test', pwaTest])).toEqual({ packageDir: 'apps/pwa', argv: ['bun', 'test', './src/app/intake/page.test.tsx'], install: true });
+  expect(evidenceRunPlan(root, ['bun', 'test', 'apps/pwa/src/app/', pwaTest])).toEqual({ packageDir: 'apps/pwa', argv: ['bun', 'test', './src/app/', './src/app/intake/page.test.tsx'], install: true });
   expect(evidenceRunPlan(repoFixture({ pwaInstalled: true }), ['bun', 'test', pwaTest])).toMatchObject({ packageDir: 'apps/pwa', install: false });
   // A package with no lockfile of its own is never installed by the run.
-  expect(evidenceRunPlan(root, ['bun', 'test', 'apps/desktop/src/main.test.ts'])).toEqual({ packageDir: 'apps/desktop', argv: ['bun', 'test', 'src/main.test.ts'], install: false });
+  expect(evidenceRunPlan(root, ['bun', 'test', 'apps/desktop/src/main.test.ts'])).toEqual({ packageDir: 'apps/desktop', argv: ['bun', 'test', './src/main.test.ts'], install: false });
 });
 
-test('evidence plan: root paths are unchanged', () => {
+test('evidence plan: root paths become explicit Bun path arguments', () => {
   const root = repoFixture();
-  expect(evidenceRunPlan(root, ['bun', 'test', 'src/els/'])).toEqual({ packageDir: null, argv: ['bun', 'test', 'src/els/'], install: false });
+  expect(evidenceRunPlan(root, ['bun', 'test', 'src/els/'])).toEqual({ packageDir: null, argv: ['bun', 'test', './src/els/'], install: false });
 });
 
 for (const [label, paths] of [
@@ -178,7 +178,7 @@ function receiptRun(root: string, argv: readonly string[], installRc = SUCCESS_R
   const runs: { argv: readonly string[]; cwd: string }[] = [];
   const logged: Record<string, unknown>[] = [];
   const printed: string[] = [];
-  const rc = runEvidenceReceipt([runId, 'PWA-INTAKE-N1-N5A-N6A', '0.3.31', 'node-b', 'mshq', commit, ...argv], {
+  const rc = runEvidenceReceipt([runId, 'PWA-INTAKE-N1-N5A-N6A', '0.3.31', 'msb1', 'mshq', commit, ...argv], {
     execute: (run, cwd) => { runs.push({ argv: run, cwd }); return { status: run[1] === 'install' ? installRc : SUCCESS_RC }; },
     log: (data) => { logged.push(data); }, selfReportedHost: () => 'MacStudioB1', now: () => new Date(at), cwd: root, print: (line) => { printed.push(line); },
   });
@@ -189,8 +189,8 @@ test('runEvidenceReceipt: a package path installs from the package lockfile, run
   const root = repoFixture();
   const { rc, runs, logged, receipt } = receiptRun(root, ['bun', 'test', pwaTest]);
   expect(rc).toBe(SUCCESS_RC);
-  expect(runs).toEqual([{ argv: [...EVIDENCE_PACKAGE_INSTALL_ARGV], cwd: join(root, 'apps/pwa') }, { argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], cwd: join(root, 'apps/pwa') }]);
-  expect(logged).toEqual([expect.objectContaining({ cwd: 'apps/pwa', argv: ['bun', 'test', 'src/app/intake/page.test.tsx'], installRc: SUCCESS_RC, command: `bun test ${pwaTest}`, rc: SUCCESS_RC })]);
+  expect(runs).toEqual([{ argv: [...EVIDENCE_PACKAGE_INSTALL_ARGV], cwd: join(root, 'apps/pwa') }, { argv: ['bun', 'test', './src/app/intake/page.test.tsx'], cwd: join(root, 'apps/pwa') }]);
+  expect(logged).toEqual([expect.objectContaining({ cwd: 'apps/pwa', argv: ['bun', 'test', './src/app/intake/page.test.tsx'], installRc: SUCCESS_RC, command: `bun test ${pwaTest}`, rc: SUCCESS_RC })]);
   expect(receipt).toMatchObject({ cwd: 'apps/pwa', command: `bun test ${pwaTest}` });
 });
 
@@ -204,7 +204,7 @@ test('runEvidenceReceipt: a failed package install is the run rc — the test is
 test('runEvidenceReceipt: a root path runs from the checkout root with no cwd field (unchanged)', () => {
   const root = repoFixture();
   const { runs, logged, receipt } = receiptRun(root, ['bun', 'test', 'src/els/']);
-  expect(runs).toEqual([{ argv: ['bun', 'test', 'src/els/'], cwd: root }]);
+  expect(runs).toEqual([{ argv: ['bun', 'test', './src/els/'], cwd: root }]);
   expect(logged[0]).not.toHaveProperty('cwd');
   expect(receipt).not.toHaveProperty('cwd');
 });
@@ -214,9 +214,9 @@ for (const [label, paths] of [['mixed packages', [pwaTest, 'apps/desktop/src/mai
     const root = repoFixture();
     const runs: (readonly string[])[] = [];
     const logged: Record<string, unknown>[] = [];
-    expect(() => runEvidenceReceipt([runId, 'PWA-INTAKE-N1-N5A-N6A', '0.3.31', 'node-b', 'mshq', commit, 'bun', 'test', ...paths], {
+    expect(() => runEvidenceReceipt([runId, 'PWA-INTAKE-N1-N5A-N6A', '0.3.31', 'msb1', 'mshq', commit, 'bun', 'test', ...paths], {
       execute: (run) => { runs.push(run); return { status: SUCCESS_RC }; }, log: (data) => { logged.push(data); },
-      selfReportedHost: () => 'node-b', now: () => new Date(at), cwd: root, print: () => {},
+      selfReportedHost: () => 'msb1', now: () => new Date(at), cwd: root, print: () => {},
     })).toThrow('evidence receipt');
     expect([runs, logged]).toEqual([[], []]);
   });

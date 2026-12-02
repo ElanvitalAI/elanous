@@ -150,7 +150,7 @@ test('pinned heavy typecheck drift reaches the operational refusal observer with
   git('add', '.gitignore', 'README.md');
   git('commit', '-m', 'base');
   const base = git('rev-parse', 'HEAD');
-  git('remote', 'add', 'origin', 'https://github.com/ElanvitalAI/elanous.git');
+  git('remote', 'add', 'origin', 'https://github.com/joosung80/elanous-agent.git');
   git('update-ref', 'refs/remotes/origin/main', base);
   git('switch', '-c', 'feat/typecheck-drift');
   writeFileSync(join(repo, 'README.md'), 'feature\n');
@@ -347,8 +347,8 @@ test('queue landing refusal → same cardId on the refusal, the recover@1 bindin
   const root = mkdtempSync(join(tmpdir(), 'land-refusal-exec-queue-'));
   const base = 'b'.repeat(40);
   const source: QueueLandingInput = { card: CARD, pr: PR, head: HEAD, cwd: root, statePath: join(root, 'tasks.json'),
-    reviewResult: join(root, 'review-results', 'r.json'), command: '/ops/land-enqueue.sh', remote: 'node-c', entry: '/ops/bin/elanous.mjs', configDir: root };
-  const summary = { head40: HEAD, base40: base, remoteHost: 'node-c', verdict: 'passed', exitCode: 0, introduced: 0, unknown: 0, preconditionUnmet: 0 };
+    reviewResult: join(root, 'review-results', 'r.json'), command: '/ops/land-enqueue.sh', remote: 'minih', entry: '/ops/bin/elanous.mjs', configDir: root };
+  const summary = { head40: HEAD, base40: base, remoteHost: 'minih', verdict: 'passed', exitCode: 0, introduced: 0, unknown: 0, preconditionUnmet: 0 };
   const calls: Array<{ command: string; args: string[]; env?: NodeJS.ProcessEnv }> = [];
   const { rows, off } = captureEdges();
   let result: Awaited<ReturnType<typeof runQueuedLanding>>;

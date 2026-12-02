@@ -1,6 +1,6 @@
 import { EVENT_PROTOCOL_VERSION, type AgentEvent, type AgentEventFrame } from '../../../agent-events/protocol.js';
 
-export type SimWorkerKind = 'shell' | 'inline-agent' | 'pane-agent' | 'cli';
+export type SimWorkerKind = 'shell' | 'script' | 'inline-agent' | 'pane-agent' | 'cli';
 /** Temporary adapter seam until nexus registry/watch contract lands. No in-memory registry is substituted. */
 export interface WorkerSimNexusPort {
   publish(kind: SimWorkerKind, frame: AgentEventFrame): Promise<void>;

@@ -54,11 +54,11 @@ describe('doctor-distro', () => {
   });
 
   test('harness remedies use the measured family and leave unknown families without guessed commands', () => {
-    expect(remediesFor('debian')).toMatchObject({ rg: 'sudo apt-get update && sudo apt-get install -y ripgrep', node: 'Install Node.js 20+ using the official distribution instructions at https://nodejs.org/en/download', codex: 'sudo npm install -g @openai/codex' });
+    expect(remediesFor('debian')).toMatchObject({ rg: 'sudo apt-get update && sudo apt-get install -y ripgrep', node: 'sudo apt-get update && sudo apt-get install -y ca-certificates curl && curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs', codex: 'sudo npm install -g @openai/codex' });
     const debian = checkReadiness({ distro: detectDistroFamily('linux', 'ID=debian\nVERSION_ID="12"'), rgOnPath: false, codexOnPath: false, nodeOnPath: false }).items.find((entry) => entry.id === 'harness-tools')!;
-    expect(debian.remedy?.match(/apt-get update/g)).toHaveLength(1);
-    expect(debian.remedy).not.toContain('apt-get install -y nodejs');
-    expect(`${debian.remedy} ${debian.evidence}`).toContain('https://nodejs.org');
+    // 12-02: Debian/Ubuntu install the latest Node LTS from NodeSource, then codex through npm, in one chain.
+    expect(debian.remedy?.match(/apt-get update/g)).toHaveLength(2);
+    expect(debian.remedy).toContain('curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs && sudo npm install -g @openai/codex');
     expect(`${debian.remedy} ${debian.evidence}`).not.toContain('RFC-');
     expect(remediesFor('fedora')).toMatchObject({ rg: 'sudo dnf install -y ripgrep', node: 'sudo dnf install -y nodejs npm', codex: 'sudo npm install -g @openai/codex' });
     // AL2: 기본 저장소에 ripgrep·nodejs 가 없다 — 제3자 저장소를 자동으로 붙이지 않는다(이름만).

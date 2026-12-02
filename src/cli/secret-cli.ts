@@ -31,7 +31,7 @@ import { registerSecretSupplyCommand } from './secret-supply-cli.js';
 import { appSecretId, appSecretIdForExistingApp } from '../nexus/config/secrets/app-secret-ledger.js';
 import type { SecretBackendId } from '../nexus/config/secrets/types.js';
 import { revokeAppSecretValues, setAppSecretValue, type AppSecretRevokeResult } from '../nexus/config/secrets/file-backend.js';
-import { credentialSlotTransferClass, deleteCredentialSlotAsync, listCredentialSlotsAsync, parseCredentialSlotId, setCredentialSlotAsync, setCredentialSlotBatchAsync } from '../nexus/config/secrets/cred-slots.js';
+import { credentialSlotTransferClass, deleteCredentialSlotAsync, listCredentialSlotsAsync, listDeclaredCredentialSlots, parseCredentialSlotId, setCredentialSlotAsync, setCredentialSlotBatchAsync } from '../nexus/config/secrets/cred-slots.js';
 import { credentialSlotWizardPlan, runCredentialSlotWizard } from '../nexus/config/secrets/cred-slot-wizard.js';
 import { savedSecretConfirmation, secretSetInputGuide } from '../nexus/config/secrets/secret-preview.js';
 
@@ -200,9 +200,15 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
     .filter((entry) => entry.kind === 'api-key')
     .flatMap((entry) => [entry.id, ...entry.envNames, ...(entry.storeIds ?? [])])
     .filter((id) => !id.startsWith('cred:') || credentialSlotTransferClass(id) === 'static'));
+  const isExportableSecretId = (id: string): boolean => (
+    exportableSecretIds.has(id) || (id.startsWith('cred:') && credentialSlotTransferClass(id) === 'static')
+  );
   const importableEnvNames = new Set(SERVICE_KEY_CATALOG
     .filter((entry) => entry.kind === 'api-key')
     .flatMap((entry) => entry.envNames));
+  const isImportableEnvName = (name: string): boolean => (
+    importableEnvNames.has(name) || listDeclaredCredentialSlots().some((slot) => slot.env === name)
+  );
   const secret = program.command('secret').description('Store and manage API keys without displaying their values.');
   // Commander shares output configuration across parent/child commands. Override
   // error handling on this command tree instead so sibling commands keep theirs.
@@ -325,8 +331,8 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
           }
           const secrets: Record<string, string> = {};
           for (const id of await cli.listSecrets()) {
-            // Only catalogued static API keys transfer. OAuth/session stores and unknown names fail closed.
-            if (!exportableSecretIds.has(id)) continue;
+            // Only catalogued static API keys (and user-declared encrypted-bundle slots) transfer.
+            if (!isExportableSecretId(id)) continue;
             const value = await cli.getSecret(id);
             if (value !== undefined) secrets[id] = value;
           }
@@ -370,7 +376,7 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
             cli.setExitCode(1);
             return;
           }
-          const unsupportedIds = Object.keys(bundle.secrets).filter((id) => !exportableSecretIds.has(id));
+          const unsupportedIds = Object.keys(bundle.secrets).filter((id) => !isExportableSecretId(id));
           if (unsupportedIds.length) {
             cli.output.error(`bundle contains unsupported secret names: ${unsupportedIds.join(', ')}`);
             cli.setExitCode(1);
@@ -483,7 +489,11 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
         }
         cli.initializeBackend();
         if (id.startsWith('cred:')) {
-          if (!parseCredentialSlotId(id)) throw new Error('unsupported credential slot');
+          if (!parseCredentialSlotId(id)) {
+            cli.output.error(`undeclared credential slot: ${id} (미선언 슬롯 — eln cred declare ${id} --type static-key --env <ENV> 로 먼저 선언하세요)`);
+            cli.setExitCode(1);
+            return;
+          }
           await cli.saveCredentialSlot(id, value);
         } else {
           await cli.saveSecret(id, value);
@@ -600,7 +610,7 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
         }
         const secrets: Record<string, string> = {};
         for (const id of await cli.listSecrets()) {
-          if (!exportableSecretIds.has(id)) continue;
+          if (!isExportableSecretId(id)) continue;
           const value = await cli.getSecret(id);
           if (value !== undefined) secrets[id] = value;
         }
@@ -634,7 +644,7 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
           cli.setExitCode(1);
           return;
         }
-        const unsupported = Object.keys(secrets).filter((name) => !importableEnvNames.has(name));
+        const unsupported = Object.keys(secrets).filter((name) => !isImportableEnvName(name));
         if (unsupported.length) {
           cli.output.error(`unsupported environment variable names: ${unsupported.join(', ')}`);
           cli.setExitCode(1);

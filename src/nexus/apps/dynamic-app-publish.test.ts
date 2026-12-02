@@ -346,6 +346,32 @@ serviceTest('grant issue preserves the pending requested expiry while enforcing 
   expect(f.issuedInputs[0]!.approvalId).toBe(pending.approvalId);
 });
 
+serviceTest('DOC-DEPLOY-PARITY: one default publish writes an independently observed parity-<id>.json record', async () => {
+  const f = await fixture();
+  const reserved = await f.call('reserve');
+  f.writeSource(reserved.body.sourceRoot as string);
+  const published = await f.call('publish');
+  expect(published.body.status).toBe('published');
+  const stateRoot = join(f.root, 'seals', '.deployment-state');
+  const parityName = `parity-${published.body.deploymentId}.json`;
+  expect(readdirSync(stateRoot)).toContain(parityName);
+  const parity = JSON.parse(readFileSync(join(stateRoot, parityName), 'utf8'));
+  expect(parity.identity).toMatchObject({
+    runId: 'run-a',
+    deploymentId: published.body.deploymentId,
+    artifactDigest: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    publicUrl: published.body.publicUrl,
+  });
+  const rows = Object.fromEntries(parity.rows.map((r: { dimension: string }) => [r.dimension, r])) as Record<string, { declared: string | null; observed: string | null; status: string }>;
+  expect(Object.keys(rows).sort()).toEqual(['container', 'db-schema', 'endpoint', 'port']);
+  // observed port is the real listening port (same source as the publish response), never copied from declared.
+  expect(rows.port!.observed).toBe(String(published.body.port));
+  expect(rows.port!.declared).toBeNull();
+  for (const row of Object.values(rows)) {
+    expect(['match', 'mismatch', 'unmeasured_required', 'observed-only']).toContain(row.status);
+  }
+});
+
 serviceTest('noncanonical requested expiry bytes stay pinned through approval and grant issue', async () => {
   const f = await fixture({ approvalFlow: true, noncanonicalExpiry: true });
   const reserved = await f.call('reserve');

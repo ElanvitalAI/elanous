@@ -1,0 +1,74 @@
+schema: 1
+scene_id: mkt-replay-2022-fed-krw
+title: "2022 Fed Rapid Hike Cycle to USD/KRW End-to-End Replay"
+clock:
+  start_epoch_ms: 1655251200000
+  day_ms: 86400000
+  speed_multiplier: 86400
+scoring:
+  directional_hit_weight: 0.50
+  timing_weight: 0.30
+  risk_discipline_weight: 0.20
+  min_score_pass: 70
+  scale: 100
+thresholds:
+  hike_alert_bp: 50
+  krw_breakout_delta: 25
+  foreign_outflow_trigger_bn: -400
+l3_policy:
+  live_execution_allowed: false
+  proposal_initial_status: pending_approval
+  disclaimer: "투자 권유 아님 — 2022 리플레이 장면 검증용 L3 승인 대기 제안"
+events:
+  - tick_index: 0
+    offset_days: 0
+    event_id: ev:2022-fomc-june-75bp
+    source_id: gdelt:20220615:104820220615001
+    kind: policy_shock
+    headline: "FOMC delivers 75bp hike as CPI hits four-decade high"
+    fed_hike_bp: 75
+    us2y_pct: 3.28
+    usdkrw: 1291
+    kr_foreign_net_bn: -620
+    predicted_krw_direction: up
+    outcome_delay_days: 7
+    realized_usdkrw_at_outcome: 1304
+  - tick_index: 1
+    offset_days: 42
+    event_id: ev:2022-fomc-july-75bp
+    source_id: gdelt:20220727:104820220727002
+    kind: policy_shock
+    headline: "Second consecutive 75bp FOMC hike reinforces USD strength"
+    fed_hike_bp: 75
+    us2y_pct: 3.01
+    usdkrw: 1313
+    kr_foreign_net_bn: -480
+    predicted_krw_direction: up
+    outcome_delay_days: 10
+    realized_usdkrw_at_outcome: 1331
+  - tick_index: 2
+    offset_days: 98
+    event_id: ev:2022-fomc-sept-75bp
+    source_id: gdelt:20220921:104820220921003
+    kind: policy_shock
+    headline: "Third 75bp hike pushes USD/KRW above 1400 psychological barrier"
+    fed_hike_bp: 75
+    us2y_pct: 4.11
+    usdkrw: 1409
+    kr_foreign_net_bn: -910
+    predicted_krw_direction: up
+    outcome_delay_days: 14
+    realized_usdkrw_at_outcome: 1436
+  - tick_index: 3
+    offset_days: 140
+    event_id: ev:2022-fomc-nov-75bp-pace-signal
+    source_id: gdelt:20221102:104820221102004
+    kind: regime_pivot
+    headline: "Fourth 75bp hike accompanied by slower-pace guidance"
+    fed_hike_bp: 75
+    us2y_pct: 4.62
+    usdkrw: 1418
+    kr_foreign_net_bn: 350
+    predicted_krw_direction: down
+    outcome_delay_days: 14
+    realized_usdkrw_at_outcome: 1326

@@ -3,6 +3,8 @@ import { evaluateOverlayCondition } from '../self-implement/graph-overlay-condit
 import { STATUSLINE_BREAKPOINTS } from './schema.js';
 import type {
   StatuslineBandBreakpoints,
+  StatuslineComputeDef,
+  StatuslineComputeGradeCase,
   StatuslineDefinition,
   StatuslineLayoutDef,
   StatuslineRuleDef,
@@ -12,7 +14,7 @@ import type {
 } from './schema.js';
 
 const SOURCES = new Set<StatuslineSourceName>([
-  'session', 'provider', 'machines', 'seats', 'loops', 'git', 'alerts', 'build',
+  'session', 'provider', 'machines', 'seats', 'loops', 'git', 'alerts', 'build', 'computed',
 ]);
 const BANDS = new Set<StatuslineWidthBand>(['xs', 'sm', 'md', 'lg']);
 const FORMATS = new Set(['text', 'count', 'ratio', 'dot']);
@@ -80,30 +82,111 @@ function refuseUnknownKeys(row: Record<string, unknown>, known: readonly string[
   for (const key of Object.keys(row)) if (!known.includes(key)) issues.push({ path: `${path}.${key}`, message: 'unknown key' });
 }
 
+function isScalarLiteral(value: unknown): value is string | number | boolean {
+  return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean';
+}
+
+function parseCompute(value: unknown, index: number, issues: StatuslineLoadIssue[]): StatuslineComputeDef | undefined {
+  const path = `compute[${index}]`;
+  if (!isRecord(value)) {
+    issues.push({ path, message: 'compute entry must be a map' });
+    return undefined;
+  }
+  refuseUnknownKeys(value, ['id', 'op', 'fields', 'numerator', 'denominator', 'cases', 'default'], path, issues);
+  const id = stringField(value, 'id', path, issues, true);
+  const op = stringField(value, 'op', path, issues, true);
+  if (op !== undefined && op !== 'sum' && op !== 'ratio' && op !== 'grade') {
+    issues.push({ path: `${path}.op`, message: `unknown compute op: ${op}` });
+    return undefined;
+  }
+  if (!id || !op) return undefined;
+  if (op === 'sum') {
+    const fields = stringList(value.fields, `${path}.fields`, issues);
+    if (!fields || fields.length === 0) {
+      if (value.fields === undefined) issues.push({ path: `${path}.fields`, message: 'fields is required for sum' });
+      else if (Array.isArray(value.fields) && value.fields.length === 0) issues.push({ path: `${path}.fields`, message: 'fields must not be empty' });
+      return undefined;
+    }
+    return { id, op: 'sum', fields };
+  }
+  if (op === 'ratio') {
+    const numerator = stringField(value, 'numerator', `${path}.numerator`, issues, true);
+    const denominator = stringField(value, 'denominator', `${path}.denominator`, issues, true);
+    if (!numerator || !denominator) return undefined;
+    return { id, op: 'ratio', numerator, denominator };
+  }
+  // op === 'grade'
+  if (!Array.isArray(value.cases) || value.cases.length === 0) {
+    issues.push({ path: `${path}.cases`, message: 'cases must be a non-empty list for grade' });
+    return undefined;
+  }
+  const cases: StatuslineComputeGradeCase[] = [];
+  let badCase = false;
+  for (let i = 0; i < value.cases.length; i += 1) {
+    const item = value.cases[i];
+    const itemPath = `${path}.cases[${i}]`;
+    if (!isRecord(item)) {
+      issues.push({ path: itemPath, message: 'grade case must be a map' });
+      badCase = true;
+      continue;
+    }
+    refuseUnknownKeys(item, ['when', 'value'], itemPath, issues);
+    const when = conditionField(item.when, `${itemPath}.when`, issues, true);
+    if (!isScalarLiteral(item.value)) {
+      issues.push({ path: `${itemPath}.value`, message: 'value must be a string, number, or boolean' });
+      badCase = true;
+      continue;
+    }
+    if (!when) { badCase = true; continue; }
+    cases.push({ when, value: item.value });
+  }
+  let defValue: string | number | boolean | undefined;
+  if (value.default !== undefined) {
+    if (!isScalarLiteral(value.default)) {
+      issues.push({ path: `${path}.default`, message: 'default must be a string, number, or boolean' });
+      badCase = true;
+    } else {
+      defValue = value.default;
+    }
+  }
+  if (badCase) return undefined;
+  return { id, op: 'grade', cases, ...(defValue !== undefined ? { default: defValue } : {}) };
+}
+
 function parseSegment(value: unknown, index: number, issues: StatuslineLoadIssue[]): StatuslineSegmentDef | undefined {
   const path = `segments[${index}]`;
   if (!isRecord(value)) {
     issues.push({ path, message: 'segment must be a map' });
     return undefined;
   }
-  refuseUnknownKeys(value, ['id', 'source', 'field', 'label', 'format', 'when'], path, issues);
+  refuseUnknownKeys(value, ['id', 'source', 'field', 'label', 'format', 'when', 'priority'], path, issues);
   const id = stringField(value, 'id', path, issues, true);
   const source = stringField(value, 'source', path, issues, true);
   const field = stringField(value, 'field', path, issues, true);
   const label = stringField(value, 'label', path, issues);
   const format = stringField(value, 'format', path, issues);
   const when = conditionField(value.when, `${path}.when`, issues);
+  let priority: number | undefined;
+  if (value.priority !== undefined) {
+    if (typeof value.priority !== 'number' || !Number.isInteger(value.priority)) {
+      issues.push({ path: `${path}.priority`, message: 'priority must be an integer' });
+    } else {
+      priority = value.priority;
+    }
+  }
   if (source !== undefined && !SOURCES.has(source as StatuslineSourceName)) {
     issues.push({ path, message: `unknown source: ${source}` });
   }
   if (format !== undefined && !FORMATS.has(format)) issues.push({ path, message: `unknown format: ${format}` });
   if (!id || !source || !field || !SOURCES.has(source as StatuslineSourceName)) return undefined;
   if (format !== undefined && !FORMATS.has(format)) return undefined;
+  if (value.priority !== undefined && priority === undefined) return undefined;
   return {
     id, source: source as StatuslineSourceName, field,
     ...(label !== undefined ? { label } : {}),
     ...(format !== undefined ? { format: format as StatuslineSegmentDef['format'] } : {}),
     ...(when !== undefined ? { when } : {}),
+    ...(priority !== undefined ? { priority } : {}),
   };
 }
 
@@ -195,7 +278,7 @@ export function parseStatuslineYaml(source: string, options?: { readonly partial
   }
   const raw: unknown = doc.toJS();
   if (!isRecord(raw)) return { ok: false, issues: [{ path: '', message: 'definition must be a map', line: 1 }] };
-  const known = new Set(['version', '$schema', 'segments', 'rules', 'layouts', 'bands', 'position']);
+  const known = new Set(['version', '$schema', 'compute', 'segments', 'rules', 'layouts', 'bands', 'position']);
   if (raw.position !== undefined && raw.position !== 'bottom' && raw.position !== 'above-input') {
     issues.push({ path: 'position', message: `position must be bottom or above-input (got ${String(raw.position)})` });
   }
@@ -207,12 +290,20 @@ export function parseStatuslineYaml(source: string, options?: { readonly partial
   for (const key of Object.keys(raw)) {
     if (!known.has(key)) issues.push({ path: key, message: 'unknown key' });
   }
+  const compute = Array.isArray(raw.compute) ? raw.compute.map((row, index) => parseCompute(row, index, issues)) : [];
   const segments = Array.isArray(raw.segments) ? raw.segments.map((row, index) => parseSegment(row, index, issues)) : [];
   const rules = Array.isArray(raw.rules) ? raw.rules.map((row, index) => parseRule(row, index, issues)) : [];
   const layouts = Array.isArray(raw.layouts) ? raw.layouts.map((row, index) => parseLayout(row, index, issues)) : [];
+  if (raw.compute !== undefined && !Array.isArray(raw.compute)) issues.push({ path: 'compute', message: 'compute must be a list' });
   if (raw.segments !== undefined && !Array.isArray(raw.segments)) issues.push({ path: 'segments', message: 'segments must be a list' });
   if (raw.rules !== undefined && !Array.isArray(raw.rules)) issues.push({ path: 'rules', message: 'rules must be a list' });
   if (raw.layouts !== undefined && !Array.isArray(raw.layouts)) issues.push({ path: 'layouts', message: 'layouts must be a list' });
+  const computeIds = new Set<string>();
+  for (const item of compute) {
+    if (!item) continue;
+    if (computeIds.has(item.id)) issues.push({ path: `compute.${item.id}`, message: 'duplicate compute id' });
+    computeIds.add(item.id);
+  }
   const ids = new Set<string>();
   for (const segment of segments) {
     if (!segment) continue;
@@ -233,12 +324,13 @@ export function parseStatuslineYaml(source: string, options?: { readonly partial
     if (seenBands.has(layout.band)) issues.push({ path: `layouts.${layout.band}`, message: 'duplicate band' });
     seenBands.add(layout.band);
   }
-  if (issues.length > 0 || segments.some((row) => !row) || rules.some((row) => !row) || layouts.some((row) => !row)) {
+  if (issues.length > 0 || compute.some((row) => !row) || segments.some((row) => !row) || rules.some((row) => !row) || layouts.some((row) => !row)) {
     return { ok: false, issues: issues.map((issue) => withLine(issue, doc.contents, lineCounter)) };
   }
   return {
     ok: true,
     definition: {
+      ...(compute.length > 0 ? { compute: compute as StatuslineComputeDef[] } : {}),
       segments: segments as StatuslineSegmentDef[],
       rules: rules as StatuslineRuleDef[],
       layouts: layouts as StatuslineLayoutDef[],
@@ -305,10 +397,12 @@ export function mergeStatuslineLayers(
   user?: StatuslineDefinition,
 ): StatuslineDefinition {
   const layers = [base, seat, user].filter((layer): layer is StatuslineDefinition => layer !== undefined);
+  const compute = new Map<string, StatuslineComputeDef>();
   const segments = new Map<string, StatuslineSegmentDef>();
   const rules = new Map<string, StatuslineRuleDef>();
   const layouts = new Map<string, StatuslineLayoutDef>();
   for (const layer of layers) {
+    for (const [id, row] of indexById(layer.compute ?? [])) compute.set(id, row);
     for (const [id, row] of indexById(layer.segments)) segments.set(id, row);
     for (const [id, row] of indexById(layer.rules)) rules.set(id, row);
     for (const row of layer.layouts) layouts.set(row.band, row);
@@ -328,6 +422,7 @@ export function mergeStatuslineLayers(
     throw new Error(`merged bands must increase xs < sm < md (got ${edges.xs} · ${edges.sm} · ${edges.md})`);
   }
   return {
+    ...(compute.size > 0 ? { compute: [...compute.values()] } : {}),
     segments: [...segments.values()],
     rules: [...rules.values()],
     layouts: [...layouts.values()],

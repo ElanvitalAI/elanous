@@ -125,14 +125,14 @@ if (import.meta.main) {
     const index = args.indexOf(flag);
     return index < 0 ? undefined : args[index + 1];
   };
-  const usage = 'Usage: bun scripts/measure-si-task-cpu.ts [--context pool-node-b] [--namespace elanous-test] [--date YYYY-MM-DD] [--pods-json FILE --metrics-json FILE]';
+  const usage = 'Usage: bun scripts/measure-si-task-cpu.ts [--context pool-msb1] [--namespace elanous-test] [--date YYYY-MM-DD] [--pods-json FILE --metrics-json FILE]';
   const known = new Set(['--context', '--namespace', '--date', '--pods-json', '--metrics-json']);
   if (args.includes('--help')) { console.log(usage); process.exit(0); }
   if (args.some((arg, index) => index % 2 === 0 ? !known.has(arg) : arg.startsWith('--')) || args.length % 2) throw new Error(usage);
   const podsPath = option('--pods-json');
   const metricsPath = option('--metrics-json');
   const offline = Boolean(podsPath || metricsPath);
-  const context = option('--context') ?? (offline ? 'unknown' : 'pool-node-b');
+  const context = option('--context') ?? (offline ? 'unknown' : 'pool-msb1');
   const namespace = option('--namespace') ?? (offline ? 'unknown' : 'elanous-test');
   const dateKst = option('--date') ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   if (Boolean(podsPath) !== Boolean(metricsPath)) throw new Error('both --pods-json and --metrics-json are required for offline input');

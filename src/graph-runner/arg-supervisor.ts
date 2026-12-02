@@ -11,6 +11,14 @@ import { proposeOpenArg, recordOpenArgMemory, validateOpenArgProposal, type ArgO
 import { ArgFeedbackDurabilityError, readArgFeedback, type ArgFeedbackLedgerPort, type ArgFeedbackSignature } from './arg-feedback-consumer.js';
 import { readGraphRun, runGraph, type GraphRunState } from './runner.js';
 import { assertReleaseKnownIssueWaiverApproval, T6_WAIVER_DOCUMENT_SHA, T6_WAIVER_TABLE_SHA } from './release-known-issue-waiver.js';
+import {
+  buildKnowhowPack,
+  fragmentFromClause,
+  type KnowhowFragment,
+  type KnowhowPack,
+  type KnowhowPackRequest,
+} from '../knowhow/pack.js';
+import type { KnowhowClause } from '../knowhow/clauses.js';
 
 export type ArgVerb = 'observe' | 'propose' | 'validate' | 'apply' | 'verify' | 'rollback';
 export type ArgOperation = 'reroute' | 'rewire-edge' | 'add-node' | 'repair' | 'hitl'
@@ -65,7 +73,13 @@ export interface ArgStepResult {
   readonly effect?: ArgEffect;
 }
 export type ArgSupervisorPorts = Readonly<Record<'observe' | 'propose' | 'validate' | 'verify',
-  (context: { readonly effect?: ArgEffect; readonly proposal?: ArgOpenProposal; readonly decision?: ArgOpenDecision }) => ArgStepResult | Promise<ArgStepResult>>> & {
+  (context: {
+    readonly effect?: ArgEffect;
+    readonly proposal?: ArgOpenProposal;
+    readonly decision?: ArgOpenDecision;
+    readonly knowhowPack?: KnowhowPack;
+    readonly knowhowClauseIds?: readonly string[];
+  }) => ArgStepResult | Promise<ArgStepResult>>> & {
   /** Only persistence is injected. The supervisor itself mutates a bounded state shape. */
   readonly persist?: () => void | Promise<void>;
 };
@@ -153,6 +167,13 @@ export interface ArgSupervisorTickRequest {
       { readonly outcome: 'verified' | 'rollback'; readonly effect: string } | 'absent' | 'unknown' |
       Promise<{ readonly outcome: 'verified' | 'rollback'; readonly effect: string } | 'absent' | 'unknown'> };
   readonly ports: ArgSupervisorPorts;
+  /** Optional knowhow pack query (ARG-KNOWHOW-PACK-WIRE): injects verified clauses into RLA reasoning & decision ledger. */
+  readonly knowhow?: {
+    readonly fragments?: readonly KnowhowFragment[];
+    readonly clauses?: readonly KnowhowClause[];
+    readonly request: KnowhowPackRequest;
+    readonly sourcePath?: string;
+  };
   /** Root whose `graphs/` declarations receive this supervisor's events; defaults to the loop root. */
   readonly eventTriggerRoot?: string;
 }
@@ -161,6 +182,7 @@ export interface ArgSupervisorTickResult {
   readonly resultType: 'complete' | 'input_required';
   readonly graphRun: GraphRunState;
   readonly graphRevision: number;
+  readonly knowhowClauseIds?: readonly string[];
   readonly requestState?: Readonly<Record<string, string | number>>;
   readonly inputRequests?: readonly { readonly kind: 'approval'; readonly prompt: string }[];
 }
@@ -357,8 +379,24 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   let openProposal: ArgOpenProposal | undefined;
   let openDecision: ArgOpenDecision | undefined;
   const feedback = request.feedback ? await readArgFeedback(request.feedback.ledger, request.feedback.signature) : undefined;
+  const knowhowPack: KnowhowPack | undefined = request.knowhow
+    ? buildKnowhowPack(
+        [
+          ...(request.knowhow.fragments ?? []),
+          ...(request.knowhow.clauses ?? []).map((clause) =>
+            fragmentFromClause(clause, request.knowhow?.sourcePath ? { sourcePath: request.knowhow.sourcePath } : {})),
+        ],
+        request.knowhow.request,
+      )
+    : undefined;
+  const knowhowClauseIds: readonly string[] = knowhowPack ? knowhowPack.snippets.map((snippet) => snippet.id) : [];
   const proposalMemory = [...(request.openProposal?.memory ?? []), ...(feedback?.candidates ?? [])];
-  const proposalPacks = [edgePack, healerPack, ...(feedback?.packs ?? [])];
+  const proposalPacks = [
+    edgePack,
+    healerPack,
+    ...(feedback?.packs ?? []),
+    ...(knowhowPack && knowhowPack.snippets.length > 0 ? [{ kind: 'knowhow-pack', snippets: knowhowPack.snippets }] : []),
+  ];
   const writeDecision = (verb: ArgVerb, result: ArgStepResult, beforeRevision: number): Promise<void> =>
     runWithIncidentClaim(activeClaim.claimToken, () => {
       mkdirSync(dirname(ledgerPath), { recursive: true });
@@ -366,6 +404,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
         targetRunId: request.targetRunId, gateEventId: request.gateEventId, verb,
         outcome: result.outcome, evidence: result.evidence, beforeRevision,
         graphRevision: durabilityUnknown ? null : revision,
+        ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}),
         ...(durabilityUnknown ? { durability: 'unknown' } : {}) }) + '\n');
     });
   // RLA claims before runGraph can invoke any observe/propose/apply port. The graph's supervisor order
@@ -478,6 +517,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
             targetRunId: request.targetRunId, gateEventId: request.gateEventId, verb: 'reason',
             outcome: decision.disposition, evidence: decision.reason, impact: decision.impact,
             proposal, risk: decision.risk,
+            ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}),
             beforeRevision: revision, graphRevision: revision }) + '\n');
         });
         if (!proposal || decision.disposition === 'rejected') throw new Error(decision.reason);
@@ -512,7 +552,8 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
             : await runWithIncidentClaim(activeClaim.claimToken, () => request.ports[verb]!({
             ...(plannedEffect ? { effect: plannedEffect } : {}),
             ...(openProposal ? { proposal: openProposal } : {}),
-            ...(openDecision ? { decision: openDecision } : {}) }));
+            ...(openDecision ? { decision: openDecision } : {}),
+            ...(knowhowPack ? { knowhowPack, knowhowClauseIds } : {}) }));
         await assertIncidentClaim(activeClaim.claimToken);
       }
       catch (error) {
@@ -583,11 +624,13 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   if (terminalNode === 'done' || terminalNode === 'needs-human')
     await routeSupervisorEvent(request, identity as string, resultType, graphRun, revision);
   if (resultType === 'input_required') return { resultType, graphRun,
-    graphRevision: revision, requestState: { supervisorId: identity as string, targetGraphId: request.targetGraphId,
+    graphRevision: revision,
+    ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}),
+    requestState: { supervisorId: identity as string, targetGraphId: request.targetGraphId,
       targetRunId: request.targetRunId, gateEventId: request.gateEventId, graphRevision: revision,
       ...(openProposal ? { proposal: JSON.stringify(openProposal) } : {}) },
     inputRequests: [{ kind: 'approval', prompt: openDecision?.reason ?? 'Approve the proposed release graph change' }] };
-  return { resultType, graphRun, graphRevision: revision };
+  return { resultType, graphRun, graphRevision: revision, ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}) };
 }
 
 /** Announce the tick outcome as `supervisor.<resultType>` to graphs declaring `triggers.event.from: <supervisorId>`.
@@ -608,3 +651,5 @@ async function routeSupervisorEvent(request: ArgSupervisorTickRequest, superviso
       targetRunId: request.targetRunId, eventId: request.gateEventId, type, error: String(error).slice(0, 300) }, { level: 'warn' });
   }
 }
+
+export * from './rla-signal-wire.js';

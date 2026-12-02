@@ -12,7 +12,14 @@ import {
   type MemoryType,
 } from '../memory.js';
 import { applyClaudeMemoryImport, claudeMemoryRoot, collectClaudeMemoryFiles } from '../context-bus/claude-memory-import.js';
+import {
+  generateCrossProjectProposals,
+  ingestExternalCliSessions,
+  listCrossProjectProposals,
+  loadProjectMemories,
+} from '../context-bus/cross-project-memory.js';
 import { importClaudeMemories } from '../context-bus/long-term-memory.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
 import {
   buildSeatMemoryIndexBlock, deleteSeatMemory, listSeatMemories, normalizeSeat, pinSeatMemory, readSeatMemoryIndex, rebuildSeatMemoryIndex,
   promoteSeatMemoryToCommon, saveSeatMemory, searchSeatMemories, seatMemoryDir, seatMemoryLedgerRoot, type SeatMemoryEntry,
@@ -22,7 +29,8 @@ import { PROXY_SEAT, PROXY_TARGET_SEAT, seatWriteAuthority, syncProxySession } f
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { applySeatMemoryImport, planSeatMemoryImport, summarizeSeatMemoryImport, type SeatMemoryImportPlan } from '../seat-memory/seat-memory-import.js';
-import { OP_SEED_ALLOWED_SOURCE_ROOTS, OP_SEED_DECISIONS_RECENT_DEFAULT, applyOpMemorySeed, planOpMemorySeed, summarizeOpMemorySeed, type OpMemorySeedPlan } from '../seat-memory/op-memory-seed.js';
+import { applyOpMemorySeed, OP_SEED_ALLOWED_SOURCE_ROOTS, OP_SEED_DECISIONS_RECENT_DEFAULT, planOpMemorySeed, summarizeOpMemorySeed, type OpMemorySeedPlan } from '../seat-memory/op-memory-seed.js';
+import { runCrownMemoryBackfillCli, type BackfillSourceKind } from '../kit/crown-directive/index.js';
 
 // 🧠 MEMORY-STORE-SPLIT — CLI 도 세션과 같은 해석기를 쓴다: 자리(ELANOUS_TRACK·cwd seats/<SEAT>) → 저장소 프로젝트 → 전역.
 //    자리·프로젝트 저장소면 아래 명령은 그 저장소(파일 하나 = 기억 하나 · MEMORY.md 색인)를 읽고 쓴다. 전역이면 옛 동작 그대로.
@@ -50,7 +58,7 @@ function cliCallerSeat(from?: string): string | null {
 }
 
 /** Subcommands that change a memory store — they register the logs.db sink before running. */
-export const MEMORY_CLI_WRITE_COMMANDS: ReadonlySet<string> = new Set(['add', 'pin', 'unpin', 'priority', 'delete', 'import', 'seed-op', 'promote', 'sync-proxy', 'import-claude']);
+export const MEMORY_CLI_WRITE_COMMANDS: ReadonlySet<string> = new Set(['add', 'backfill', 'pin', 'unpin', 'priority', 'delete', 'import', 'seed-op', 'promote', 'sync-proxy', 'import-claude']);
 
 export function registerMemoryCommands(program: Command): void {
   const memCmd = program.command('memory').description('Persistent memories injected into every chat turn (user / feedback / project / reference)');
@@ -382,7 +390,7 @@ export function registerMemoryCommands(program: Command): void {
   memCmd
   .command('seed-op')
   .description('Seed the OP seat memory store from Claude OP memories + OPS-RULES + recent DECISIONS + LANDING knowhow (dry-run unless --apply; sources read-only)')
-  .option('--claude-dir <dir>', 'Claude Code OP memory dir (read-only source)', join(homedir(), '.claude', 'projects', '-Users-user-elanous-hq-repo-git', 'memory'))
+  .option('--claude-dir <dir>', 'Claude Code OP memory dir (read-only source)', join(homedir(), '.claude', 'projects', '-Users-joosung-elanous-hq-repo-git', 'memory'))
   .option('--ops-rules <path>', 'OPS-RULES.md path (read-only source)', join(homedir(), 'elanous-hq', 'seat-state', 'OPS', 'OPS-RULES.md'))
   .option('--decisions <path>', 'DECISIONS-OP.tsv path (read-only source)', join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'DECISIONS-OP.tsv'))
   .option('--landing <path>', 'LANDING-KNOWHOW.md path (read-only source)', join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'LANDING-KNOWHOW.md'))
@@ -501,4 +509,98 @@ export function registerMemoryCommands(program: Command): void {
     ui.info(`claude-memory: ${result.saved} new · ${result.updated} overwritten · ${result.items.length} imported (${files.length} files from ${opts.root})`);
     for (const [reason, count] of Object.entries(result.skipped)) ui.info(`  skipped ${reason}:${count}`);
   });
+
+  // DESKTOP-CROSS-PROJECT-MEMORY (DESKTOP-APP §9.3): read-only external CLI session import + cross-project proposal cards
+  memCmd
+  .command('cross-project')
+  .description('Read-only import of Codex/Claude session JSONLs into project summaries and emit cross-project proposal cards')
+  .option('--ingest', 'read external Codex/Claude session JSONLs into project memories')
+  .option('--codex-dir <path>', 'Codex sessions root (repeatable via comma)')
+  .option('--claude-dir <path>', 'Claude projects root (repeatable via comma)')
+  .option('--project <path>', 'target project folder (Project B) for cross-project proposals', process.cwd())
+  .option('--context <text>', 'active context text in Project B to match against other projects')
+  .option('--limit <n>', 'max proposal cards to return', '5')
+  .option('--json', 'JSON output')
+  .action((opts: { ingest?: boolean; codexDir?: string; claudeDir?: string; project: string; context?: string; limit: string; json?: boolean }) => {
+    const stateRoot = effectiveInstanceRoot();
+    const splitRoots = (v?: string): string[] | undefined => (v ? v.split(',').map(s => s.trim()).filter(Boolean) : undefined);
+    const ingestResult = opts.ingest
+      ? ingestExternalCliSessions(stateRoot, {
+          ...(splitRoots(opts.codexDir) ? { codexRoots: splitRoots(opts.codexDir) } : {}),
+          ...(splitRoots(opts.claudeDir) ? { claudeRoots: splitRoots(opts.claudeDir) } : {}),
+        })
+      : null;
+    const limit = Number.parseInt(opts.limit, 10);
+    const proposals = opts.context?.trim()
+      ? generateCrossProjectProposals({ stateRoot, targetProjectPath: opts.project, contextText: opts.context, limit })
+      : listCrossProjectProposals(stateRoot, opts.project);
+    const out = {
+      ...(ingestResult ? { ingest: { discovered: ingestResult.discovered, ingested: ingestResult.ingested, updated: ingestResult.updated, skippedMalformedLines: ingestResult.skippedMalformedLines } } : {}),
+      memories: loadProjectMemories(stateRoot).length,
+      proposals,
+    };
+    if (opts.json) { console.log(JSON.stringify(out, null, 2)); return; }
+    if (ingestResult) ui.info(`cross-project ingest: discovered=${ingestResult.discovered} new=${ingestResult.ingested} updated=${ingestResult.updated} malformed=${ingestResult.skippedMalformedLines}`);
+    if (!proposals.length) { ui.info(`cross-project proposals: 0 for ${opts.project}`); return; }
+    for (const c of proposals) {
+      console.log(`${c.title} (score=${c.score}) · ${c.proposal} · 근거 ${c.evidence.link}`);
+    }
+  });
+
+  configureMemoryBackfillCommand(memCmd.command('backfill'));
+  configureMemoryBackfillCommand(program.command('memory-backfill'));
+}
+
+function configureMemoryBackfillCommand(cmd: Command): Command {
+  return cmd
+    .description('Retroactively backfill crown directives into seat memory, verify recall, and write MEMORY-BACKFILL.md')
+    .option('--seat <seat>', 'target seat id (e.g. eln-OP or OP)', 'eln-OP')
+    .option('--universe <u>', 'universe mode: test (isolated, default) | ops', 'test')
+    .option('--state-root <dir>', 'state root directory for sources/directive ledger/ledger output')
+    .option('--memory-base <dir>', 'memory base directory (default: <state-root>/elanous/memory)')
+    .option('--sources <path>', 'JSON file with backfill sources (contextBus/crownBus/crownDirectiveMail/claudeOpMemory)')
+    .option('--ledger <path>', 'output MEMORY-BACKFILL.md path')
+    .option('--sample-size <n>', 'recall sample size', '5')
+    .option('--seed <n>', 'deterministic recall seed', '1128')
+    .option('--fail-source <kind>', 'test-universe fault injection: simulate read failure for a source')
+    .option('--fail-write', 'test-universe fault injection: simulate card write failure')
+    .option('--json', 'JSON output')
+    .action((opts: {
+      seat: string;
+      universe: string;
+      stateRoot?: string;
+      memoryBase?: string;
+      sources?: string;
+      ledger?: string;
+      sampleSize: string;
+      seed: string;
+      failSource?: string;
+      failWrite?: boolean;
+      json?: boolean;
+    }) => {
+      try {
+        const result = runCrownMemoryBackfillCli({
+          seat: opts.seat,
+          universe: opts.universe,
+          ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}),
+          ...(opts.memoryBase ? { memoryBase: opts.memoryBase } : {}),
+          ...(opts.sources ? { sourcesJsonPath: opts.sources } : {}),
+          ...(opts.ledger ? { ledgerPath: opts.ledger } : {}),
+          sampleSize: Number.parseInt(opts.sampleSize, 10) || 5,
+          seed: Number.parseInt(opts.seed, 10) || 1128,
+          ...(opts.failSource ? { failSource: opts.failSource as BackfillSourceKind } : {}),
+          ...(opts.failWrite ? { failWrite: true } : {}),
+        });
+        if (opts.json) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        ui.header(`memory-backfill (${result.universe}) → ${result.seat}`);
+        console.log(`  recorded ${result.recordedNames.length} · pinned ${result.pinnedNames.length} · superseded ${result.supersededExistingNames.length} · unreadSources ${result.unreadSources.length} · failedWrites ${result.failedWrites.length}`);
+        console.log(`  recall ${result.recall.hits}/${result.recall.sampled} (${result.recall.passed ? 'PASS' : 'FAIL'}) · ledger ${result.ledgerPath ?? 'none'}`);
+      } catch (error) {
+        ui.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+      }
+    });
 }

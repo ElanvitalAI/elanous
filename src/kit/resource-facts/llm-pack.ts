@@ -298,7 +298,7 @@ const isTerraOrCodexHand = (h: Pick<ActivePoolHandLike, 'runtime' | 'model'>, al
  * HANDS-ACTIVE-POOL-WIRE (0.4.3 P1 · DSP):
  * Filters IDLE hands against `hands.yaml active_pool`:
  *   - Claude Code / agy main hands bypass the eln tab cap (paced by their own fuel).
- *   - codex / terra hands ALWAYS receive 0 new cells even when IDLE (`others: no-new-cell`).
+ *   - codex CLI hands receive 0 new cells even when IDLE · an eln terra tab only when `models` names terra (12-02 17:1x).
  *   - eln hand tabs are bounded to `active_pool.size` total and `active_pool.models[alias]` per model
  *     (e.g. grok: 2 + or-glm: 2 = 4), preferring `per-host` spread when configured.
  */
@@ -339,7 +339,10 @@ export function filterByActivePool<T extends ActivePoolHandLike>(
       continue;
     }
     const alias = resolveHandModelAlias(h, pool);
-    if (isTerraOrCodexHand(h, alias)) {
+    // 대표 12-02 17:1x «codex 테라 모델로 손탭들 세트»: an eln tab on terra takes cells when the pool names terra (uses.yaml
+    // terra.hands_when: subscription — lint) · a codex CLI hand stays out (hands.yaml runtimes.pause codex-hand).
+    const rtCodex = ['codex', 'codex-hand'].includes((h.runtime ?? '').trim().toLowerCase());
+    if (isTerraOrCodexHand(h, alias) && (rtCodex || !(alias && Object.hasOwn(pool.models, alias)))) {
       excluded.push({ seat: h.seat, reason: `active_pool: ${alias ?? h.runtime ?? 'terra'} excluded (no-new-cell)` });
       continue;
     }

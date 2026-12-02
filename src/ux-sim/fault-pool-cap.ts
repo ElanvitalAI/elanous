@@ -14,7 +14,7 @@ import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
 const GiB = 1024 ** 3;
 
 export interface PoolCapScenario {
-  /** `--pod-pool` 값 그대로(예: `pool-node-b@node-b` · `pool-node-b@node-b:20,pool-node-c@node-c`). */
+  /** `--pod-pool` 값 그대로(예: `pool-msb1@msb1` · `pool-msb1@msb1:20,pool-minih@minih`). */
   readonly spec: string;
   /** 멤버(컨텍스트)마다 지금 Running 인 하니스 Pod 수 — 멤버마다 «반드시» 준다(빠지면 0 으로 꾸미지 않고 던진다). */
   readonly running: Readonly<Record<string, number>>;
@@ -68,13 +68,13 @@ export function simPoolCap(scenario: PoolCapScenario): PoolCapObservation {
 /** 기본 훑기 — 상한 뺀 스펙이 Pod 둘에서 막히는 순간과, 상한을 적은 스펙의 대조. */
 export function poolCapSweep(): PoolCapObservation[] {
   return [
-    simPoolCap({ spec: 'pool-node-b@node-b', running: { 'pool-node-b': 0 } }),
-    simPoolCap({ spec: 'pool-node-b@node-b', running: { 'pool-node-b': 1 } }),
-    simPoolCap({ spec: 'pool-node-b@node-b', running: { 'pool-node-b': 2 } }),
-    simPoolCap({ spec: 'pool-node-b@node-b:20', running: { 'pool-node-b': 2 } }),
-    simPoolCap({ spec: 'pool-node-b@node-b:20', running: { 'pool-node-b': 20 } }),
-    simPoolCap({ spec: 'pool-node-b@node-b:20,pool-node-c@node-c', running: { 'pool-node-b': 20, 'pool-node-c': 2 } }),
-    simPoolCap({ spec: 'pool-node-b@node-b:20,pool-node-c@node-c', running: { 'pool-node-b': 20, 'pool-node-c': 0 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1', running: { 'pool-msb1': 0 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1', running: { 'pool-msb1': 1 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1', running: { 'pool-msb1': 2 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1:20', running: { 'pool-msb1': 2 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1:20', running: { 'pool-msb1': 20 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1:20,pool-minih@minih', running: { 'pool-msb1': 20, 'pool-minih': 2 } }),
+    simPoolCap({ spec: 'pool-msb1@msb1:20,pool-minih@minih', running: { 'pool-msb1': 20, 'pool-minih': 0 } }),
   ];
 }
 

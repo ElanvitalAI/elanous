@@ -513,7 +513,7 @@ nodes:
     call: cell-review@1
     budget: { inner_steps: 2 }
     terminal_stages: []
-    contract: { inputs: [goal_path, ask_text], tools: checklist-write, outputs: [criterion, requirements] }
+    contract: { inputs: [cell, version], tools: checklist-write, outputs: [criterion, requirements] }
 
   - node_id: pre-impl
     group: author
@@ -524,7 +524,7 @@ nodes:
     call: pre-impl@1
     budget: { inner_steps: 2 }
     terminal_stages: []
-    contract: { inputs: [pieces, requirements], tools: read-only, outputs: [core, edges] }
+    contract: { inputs: [cell, requirements], tools: read-only, outputs: [core, edges] }
 
   - node_id: post-impl
     group: verify
@@ -535,7 +535,7 @@ nodes:
     call: post-impl@1
     budget: { inner_steps: 2 }
     terminal_stages: []
-    contract: { inputs: [changed-files, requirements], tools: checklist-write, outputs: [judge_prediction, pr_comment] }
+    contract: { inputs: [cell, criterion, pr, head, facts], tools: checklist-write, outputs: [judge_prediction, pr_comment] }
 
 # ═══════════════════════════════════════════════════════════════════════
 # 엣지 — ⛔ 출처는 «코드 선언 ⊕ 원장 실측» 둘 다다. 어느 하나만 보면 틀린다.

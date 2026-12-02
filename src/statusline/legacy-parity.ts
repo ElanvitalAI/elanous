@@ -32,6 +32,8 @@ export function snapshotFromLegacyStatus(input: NextTuiStatusLineInput): Statusl
       ...(seconds(input.elapsedMs) !== undefined ? { elapsed: seconds(input.elapsedMs) } : {}),
       tokens: tokens(input),
       queue: steering > 0 ? `Steer ${steering} · Queue ${queued - steering}` : queued,
+      queued,
+      steering,
       background: Math.max(0, Math.floor(input.backgroundTasks)),
     },
   };

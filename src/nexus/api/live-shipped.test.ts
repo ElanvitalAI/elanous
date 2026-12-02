@@ -27,7 +27,7 @@ describe('GET /v1/live/shipped — SHIPPED = GitHub 병합 PR 수', () => {
   });
 
   test('remote URL → slug', () => {
-    expect(slugFromRemote('git@github.com:ElanvitalAI/elanous.git\n')).toBe('ElanvitalAI/elanous');
+    expect(slugFromRemote('git@github.com:joosung80/elanous-agent.git\n')).toBe('joosung80/elanous-agent');
     expect(slugFromRemote('https://github.com/o/n')).toBe('o/n');
     expect(slugFromRemote('https://gitlab.com/o/n')).toBeNull();
   });

@@ -20,6 +20,17 @@ export interface ActiveBlockedBanner {
   readonly bannerLine: string;
   readonly causeTools: readonly string[];
   readonly causeKey: string;
+  /** Fingerprint of the actual failed call, when the blocking turn supplied unambiguous evidence. */
+  readonly failedCall?: string;
+  /** Distinct failed-call fingerprints when the blocking turn had cause-group failures but ambiguous identity. */
+  readonly ambiguousCalls?: readonly string[];
+}
+
+function callFingerprint(row: BlockedBannerToolRow): string | undefined {
+  if (!row.toolName || row.toolArgs == null) return undefined;
+  const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, stable(v)])) : value;
+  try { return `${canonicalBlockedToolGroup(row.toolName)}:${JSON.stringify(stable(row.toolArgs))}`; } catch { return undefined; }
 }
 
 export type BlockedBannerTurnVerdict =
@@ -125,9 +136,17 @@ export function createActiveBlockedBanner(input: {
   readonly reasonText: string;
   readonly cause?: HandCause;
   readonly bannerLine: string;
+  readonly rows?: ReadonlyArray<BlockedBannerToolRow>;
+  readonly toolSucceeded?: (result: unknown) => boolean;
 }): ActiveBlockedBanner {
   const causeTools = extractBlockedCauseTools(input.reasonText);
+  const failures = (input.rows ?? []).filter((row) => row.role === 'tool' && row.toolName && causeTools.includes(canonicalBlockedToolGroup(row.toolName)) && input.toolSucceeded && !input.toolSucceeded(row.toolResult));
+  const fingerprints = [...new Set(failures.map(callFingerprint).filter((v): v is string => v !== undefined))];
+  const failedCall = failures.length > 0 && failures.every((row) => callFingerprint(row) !== undefined) && fingerprints.length === 1 ? fingerprints[0] : undefined;
+  const ambiguousCalls = fingerprints.length > 1 ? fingerprints : undefined;
   return {
+    ...(failedCall ? { failedCall } : {}),
+    ...(ambiguousCalls ? { ambiguousCalls } : {}),
     reasonCode: input.reasonCode,
     detail: input.detail,
     reasonText: input.reasonText,
@@ -203,21 +222,42 @@ export function evaluateBlockedBannerTurn(input: {
   if (active.causeTools.length === 0 && outcomes.hasAnyFailure) {
     return { action: 'keep', reason: 'tool-reverify-failed', turnSucceeded: false, causeKey: active.causeKey, failedGroups: outcomes.failedGroups };
   }
+  if (active.causeTools.length > 0 && active.failedCall) {
+    // Strongest evidence: the blocking turn pinned the exact failed call — only that call's own success
+    // resolves the banner (a completed plan or an unrelated call never clears it).
+    const matchingRows = (input.rows ?? []).filter((row) => row.role === 'tool' && callFingerprint(row) === active.failedCall);
+    const lastMatch = matchingRows.at(-1);
+    if (lastMatch && input.toolSucceeded(lastMatch.toolResult)) {
+      return { action: 'clear', reason: 'same-cause-reverify-succeeded', turnSucceeded: true, causeKey: active.causeKey, resolvedTools: [canonicalBlockedToolGroup(lastMatch.toolName!)] };
+    }
+    return { action: 'keep', reason: 'different-or-unverified-cause', turnSucceeded: false, causeKey: active.causeKey, failedGroups: [] };
+  }
+  if (active.causeTools.length > 0 && active.ambiguousCalls) {
+    // Ambiguous identity: every distinct failed call of the cause group must succeed — fail-closed on partial evidence.
+    const distinctSuccess = new Set((input.rows ?? []).filter((row) => row.role === 'tool' && input.toolSucceeded(row.toolResult)).map(callFingerprint).filter((v): v is string => v !== undefined));
+    if ([...active.ambiguousCalls].every((fp) => distinctSuccess.has(fp))) {
+      return { action: 'clear', reason: 'same-cause-reverify-succeeded', turnSucceeded: true, causeKey: active.causeKey, resolvedTools: outcomes.succeededGroups };
+    }
+    return { action: 'keep', reason: 'different-or-unverified-cause', turnSucceeded: false, causeKey: active.causeKey, failedGroups: [] };
+  }
+  if (active.causeTools.length > 0) {
+    // Banner pinned only a tool group (the blocking turn supplied no per-call rows) — a recovered call in the
+    // same group re-verifies the same cause (the 16:47 incident: RunShell re-verify passed after the banner).
+    const causeSucceeded = active.causeTools.filter((group) => outcomes.succeededGroups.includes(group));
+    if (causeSucceeded.length > 0) {
+      return { action: 'clear', reason: 'same-cause-reverify-succeeded', turnSucceeded: true, causeKey: active.causeKey, resolvedTools: causeSucceeded };
+    }
+  }
   if (input.goalComplete) {
     return { action: 'clear', reason: 'goal-completed', turnSucceeded: true, causeKey: active.causeKey, resolvedTools: outcomes.succeededGroups };
   }
-  if (input.planKind === 'done' || input.planKind === 'continue' || input.planKind === 'waiting') {
+  // Banners that pinned cause evidence (group or per-call) clear only through re-verification above — a bare
+  // successful plan must not erase them. Evidence-free banners (no tool named in the reason) fall back to plan signals.
+  if (active.causeTools.length === 0 && (input.planKind === 'done' || input.planKind === 'continue' || input.planKind === 'waiting')) {
     return { action: 'clear', reason: `plan-${input.planKind}`, turnSucceeded: true, causeKey: active.causeKey, resolvedTools: outcomes.succeededGroups };
   }
   if (input.replyAsksHuman) {
     return { action: 'keep', reason: 'reply-asks-human', turnSucceeded: false, causeKey: active.causeKey, failedGroups: [] };
-  }
-  if (active.causeTools.length > 0) {
-    const matched = active.causeTools.filter((group) => outcomes.succeededGroups.includes(group));
-    if (matched.length > 0) {
-      return { action: 'clear', reason: 'same-cause-reverify-succeeded', turnSucceeded: true, causeKey: active.causeKey, resolvedTools: matched };
-    }
-    return { action: 'keep', reason: 'different-or-unverified-cause', turnSucceeded: false, causeKey: active.causeKey, failedGroups: [] };
   }
   if ((active.detail === 'plan-limit' || active.detail === 'seat-cap-limit') && (input.madeProgress || outcomes.succeededGroups.length > 0)) {
     return { action: 'clear', reason: 'cap-turn-progressed', turnSucceeded: true, causeKey: active.causeKey, resolvedTools: outcomes.succeededGroups };

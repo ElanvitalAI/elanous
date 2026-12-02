@@ -60,7 +60,7 @@ test('classifyFailure: needs login, unknown host, unreachable, slow — never th
 });
 
 test('ssh config hosts: aliases only, wildcards and negations left out', () => {
-  expect(sshConfigHosts('Host *\n  User x\nHost node-b minim5 !bad\nHost gcp-*\nhost mbp\n  HostName 1.2.3.4\n')).toEqual(['node-b', 'minim5', 'mbp']);
+  expect(sshConfigHosts('Host *\n  User x\nHost msb1 minim5 !bad\nHost gcp-*\nhost mbp\n  HostName 1.2.3.4\n')).toEqual(['msb1', 'minim5', 'mbp']);
 });
 
 test('the hub: loading first, one call per miss, onReady re-hydrates; credential names never fetched; unknown host refused', async () => {
@@ -92,25 +92,25 @@ test('the hub: loading first, one call per miss, onReady re-hydrates; credential
 });
 
 test('host switcher keys, remote open argv (ssh -t, quoted path), attach and sidechat carry host:path', () => {
-  const props: FilesProps = { host: '', dir: '/x', cursor: 0, hidden: false, filter: '', filtering: false, scroll: 0, hosts: ['', 'node-b', 'minim5'], entries: [{ name: "a b'c.txt", dir: false }] };
-  expect(filesKey(props, ']')).toMatchObject({ host: 'node-b', dir: '', cursor: 0 });
-  expect(filesKey({ ...props, host: 'node-b' }, ']')).toMatchObject({ host: 'minim5' });
+  const props: FilesProps = { host: '', dir: '/x', cursor: 0, hidden: false, filter: '', filtering: false, scroll: 0, hosts: ['', 'msb1', 'minim5'], entries: [{ name: "a b'c.txt", dir: false }] };
+  expect(filesKey(props, ']')).toMatchObject({ host: 'msb1', dir: '', cursor: 0 });
+  expect(filesKey({ ...props, host: 'msb1' }, ']')).toMatchObject({ host: 'minim5' });
   expect(filesKey({ ...props, host: '' }, '[')).toMatchObject({ host: 'minim5' });
-  const remote = { ...props, host: 'node-b' };
+  const remote = { ...props, host: 'msb1' };
   const open = filesKey(remote, '\r') as { open: { host: string; path: string } };
-  expect(open.open).toMatchObject({ how: 'tab', host: 'node-b', path: "/x/a b'c.txt" });
-  expect(openCommand(open.open as never, {})).toEqual(['ssh', '-t', '--', 'node-b', `less -R '/x/a b'\\''c.txt'`]);
-  expect(filesKey(remote, 's')).toMatchObject({ open: { how: 'sidechat', context: "[file node-b:/x/a b'c.txt] " } });
+  expect(open.open).toMatchObject({ how: 'tab', host: 'msb1', path: "/x/a b'c.txt" });
+  expect(openCommand(open.open as never, {})).toEqual(['ssh', '-t', '--', 'msb1', `less -R '/x/a b'\\''c.txt'`]);
+  expect(filesKey(remote, 's')).toMatchObject({ open: { how: 'sidechat', context: "[file msb1:/x/a b'c.txt] " } });
   expect(filesKey(remote, 'R')).toMatchObject({ refresh: true });
   expect(filesProps({ host: 'bad host' })).toBeUndefined();
   const rows = renderFiles({ ...remote, loading: true, entries: [] }, { w: 90, h: 10 }, true).map(plain);
-  expect(rows[0]).toContain('📁 node-b:/x · ⏳');
-  expect(rows[1]).toContain(' local │ node-b │ minim5 ');
-  expect(rows[2]).toContain('⏳ reading node-b…');
+  expect(rows[0]).toContain('📁 msb1:/x · ⏳');
+  expect(rows[1]).toContain(' local │ msb1 │ minim5 ');
+  expect(rows[2]).toContain('⏳ reading msb1…');
   for (const row of rows) expect(Bun.stringWidth(row)).toBe(90);
   // a narrow box with many hosts keeps the current host in view
-  const many = { ...remote, hosts: ['', 'aws1-replacement-121799', 'node-b.tailnet-example.ts.net', 'minim5.tailnet-example.ts.net', 'mbp-hq', 'node-b'], host: 'node-b' };
+  const many = { ...remote, hosts: ['', 'aws1-replacement-121799', 'msb1.tail42c899.ts.net', 'minim5.tail42c899.ts.net', 'mbp-hq', 'msb1'], host: 'msb1' };
   const narrow = renderFiles(many, { w: 50, h: 8 }, true).map(plain);
   expect(narrow[1]).toContain('‹ ');
-  expect(narrow[1]).toContain(' node-b ');
+  expect(narrow[1]).toContain(' msb1 ');
 });

@@ -33,7 +33,7 @@ def evaluate(head_rc, head_output, base_rc, base_output):
 
 
 def run(repo, host, head, base):
-    if host not in ('node-b', 'minim5') or not SHA.fullmatch(head) or not SHA.fullmatch(base):
+    if host not in ('msb1', 'minim5') or not SHA.fullmatch(head) or not SHA.fullmatch(base):
         raise ValueError('host or commit identity invalid')
     tree = subprocess.run(['git', '-C', repo, 'merge-tree', '--write-tree', base, head], capture_output=True, text=True, timeout=60)
     if tree.returncode:
@@ -88,7 +88,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('head')
     parser.add_argument('base')
-    parser.add_argument('--host', choices=('node-b', 'minim5'), default='node-b')
+    parser.add_argument('--host', choices=('msb1', 'minim5'), default='msb1')
     parser.add_argument('--repo', default=str(Path.home() / 'elanous-hq/repo.git'))
     args = parser.parse_args()
     try:

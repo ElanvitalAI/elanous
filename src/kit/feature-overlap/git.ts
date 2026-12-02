@@ -6,12 +6,61 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface GitRun { readonly status: number | null; readonly out: string }
-export type GitRunner = (cwd: string, args: readonly string[], timeoutMs: number) => GitRun;
+/** `input` = stdin (a `--batch` read) · `noLazyFetch` = never fetch a missing object from the promisor remote (repo.git is a
+ *  partial clone: a lookup of an absent PR head otherwise turns into a network fetch per sha). */
+export interface GitCallOpts { readonly input?: string; readonly noLazyFetch?: boolean }
+export type GitRunner = (cwd: string, args: readonly string[], timeoutMs: number, opts?: GitCallOpts) => GitRun;
 
-export const spawnGit: GitRunner = (cwd, args, timeoutMs) => {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }); // not-policy: a buffer size, not a knob
+export const spawnGit: GitRunner = (cwd, args, timeoutMs, opts) => {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, // not-policy: a buffer size, not a knob
+    ...(opts?.input !== undefined ? { input: opts.input } : {}), ...(opts?.noLazyFetch ? { env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } } : {}) });
   return { status: r.error ? null : r.status, out: String(r.stdout ?? '') };
 };
+
+const SHA = /^[0-9a-f]{40}$/iu;
+// 출처: ~41 bytes a sha on the argv — 256 keeps one call well under every platform's ARG_MAX (macOS 1 MB).
+export const COMMIT_BATCH_ARGS = 256; // not-policy: an argv size bound, not a knob
+
+/**
+ * FED-SNAPSHOT-SINGLE-FLIGHT ④ — which of `shas` are commits here, and their commit times, in two git calls per batch of
+ * {@link COMMIT_BATCH_ARGS} (one `cat-file --batch-check` · one `log --no-walk=unsorted --format=%H %ct`), never one
+ * `cat-file -e` ⊕ one `log -1` per sha (12-02: the per-PR pair × every seat ran ~800% git CPU on mshq). No lazy fetch.
+ * Result: sha (lower case) → commit time ms (null = present but unreadable time). Absent = not a commit here (or git failed).
+ */
+export function commitTimesBatch(git: GitRunner, repo: string, shas: readonly string[], timeoutMs: number): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  const want = [...new Set(shas.map(s => s.toLowerCase()).filter(s => SHA.test(s)))];
+  for (let i = 0; i < want.length; i += COMMIT_BATCH_ARGS) {
+    const chunk = want.slice(i, i + COMMIT_BATCH_ARGS);
+    const check = git(repo, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], timeoutMs, { input: `${chunk.join('\n')}\n`, noLazyFetch: true });
+    if (check.status !== 0) continue;
+    const commits = check.out.split('\n').map(l => l.trim().split(' ')).filter(p => p[1] === 'commit' && SHA.test(p[0] ?? '')).map(p => p[0]!.toLowerCase());
+    if (!commits.length) continue;
+    for (const c of commits) out.set(c, null);
+    const log = git(repo, ['log', '--no-walk=unsorted', '--format=%H %ct', ...commits], timeoutMs, { noLazyFetch: true });
+    if (log.status !== 0) continue;
+    for (const line of log.out.split('\n')) {
+      const [h, t] = line.trim().split(' ');
+      const sec = Number(t);
+      if (h && out.has(h.toLowerCase()) && Number.isFinite(sec) && sec > 0) out.set(h.toLowerCase(), sec * 1000);
+    }
+  }
+  return out;
+}
+
+/** The synced local PR refs under `refPrefix` in one `for-each-ref` (PR number → head sha) — never one rev-parse per PR. */
+export function localPrRefHeads(git: GitRunner, repo: string, timeoutMs: number, refPrefix = 'refs/remotes/origin/pr'): Map<number, string> | null {
+  const prefix = refPrefix.replace(/\/+$/u, '');
+  const r = git(repo, ['for-each-ref', '--format=%(objectname) %(refname)', `${prefix}/`], timeoutMs);
+  if (r.status !== 0) return null;
+  const heads = new Map<number, string>();
+  for (const line of r.out.split('\n')) {
+    const [sha, ref] = line.trim().split(' ');
+    const n = ref?.startsWith(`${prefix}/`) ? Number(ref.slice(prefix.length + 1)) : NaN;
+    if (sha && SHA.test(sha) && Number.isInteger(n) && n > 0) heads.set(n, sha);
+  }
+  return heads;
+}
 
 /** `git merge-tree --write-tree --name-only -z --no-messages a b` → conflicted paths ([] = merges clean · null = not computed). */
 export function parseMergeTree(run: GitRun): string[] | null {

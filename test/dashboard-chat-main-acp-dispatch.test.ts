@@ -55,7 +55,7 @@ describe('dashboard chat main acp dispatch', () => {
           handlers.onError(new Error('boom'));
         },
       },
-      backend: 'gemini',
+      backend: 'claude',
       message: 'hi',
       attachments: [],
       debugEnabled: false,
@@ -74,8 +74,8 @@ describe('dashboard chat main acp dispatch', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(chatLines).toEqual([
-      'user:gemini:hi',
-      'error:gemini:boom',
+      'user:claude:hi',
+      'error:claude:boom',
     ]);
   });
 

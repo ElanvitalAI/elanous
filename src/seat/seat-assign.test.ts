@@ -25,7 +25,7 @@ function harness(over: Partial<SeatAssignDeps> = {}, writers: readonly WriterRow
     assign: (version, id, seat, options) => { calls.assign.push([version, id, seat, options]); return { from: 'TC', outcome: 'assigned' }; },
     post: (mail) => { calls.post.push(mail); return { id: 777 }; },
     wake: async (seat, id, from) => { calls.wake.push([seat, id, from]); return { result: 'injected' }; },
-    pool: () => ({ hosts: ['minim5', 'node-b', 'node-c'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' }),
+    pool: () => ({ hosts: ['minim5', 'msb1', 'minih'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' }),
     log: (event) => { calls.logs.push(event); },
     ...over,
   };
@@ -52,7 +52,7 @@ describe('seatAssign', () => {
     expect(mail.body).toContain('[SEAT-ASSIGN] cell IDLE-1 (0.3.36 · P1) → HAND-ELN-ELS · by OP');
     expect(mail.body).toContain('done-when: ElsControl send from OP returns 0');
     expect(mail.body).toContain("writer check is built in: open PRs/recent commits on the cell's paths shown below (checked)");
-    expect(mail.body).toContain('resources: pre-approved pool minim5 · node-b · node-c — test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host) need no RES approval and no per-case authorization');
+    expect(mail.body).toContain('resources: pre-approved pool minim5 · msb1 · minih — test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host) need no RES approval and no per-case authorization');
     expect(calls.logs).toEqual(['seat.assign']);
   });
 
@@ -133,18 +133,18 @@ describe('writer helpers', () => {
 describe('pre-approved pool (L5)', () => {
   const pool = preapprovedPool('/nowhere', () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); });
   test('code default when the RES ledger is absent', () => {
-    expect(pool).toEqual({ hosts: ['minim5', 'node-b', 'node-c'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' });
+    expect(pool).toEqual({ hosts: ['minim5', 'msb1', 'minih'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' });
   });
   test('the RES ledger replaces the default — only preApproved=true rows', () => {
-    const ledger = preapprovedPool('/state', () => JSON.stringify({ hosts: [{ host: 'minim5', preApproved: true }, { host: 'node-b', preApproved: false }, { host: 'aws1', preApproved: true }] }));
+    const ledger = preapprovedPool('/state', () => JSON.stringify({ hosts: [{ host: 'minim5', preApproved: true }, { host: 'msb1', preApproved: false }, { host: 'aws1', preApproved: true }] }));
     expect(ledger).toEqual({ hosts: ['minim5', 'aws1'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: '/state/RES/PREGATE-HOSTS.json' });
   });
   test('only test-universe runs on pool hosts skip RES (isolated temp writes count as read-only)', () => {
     expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, pool)).toEqual({ needsResApproval: false, reason: 'pre-approved: test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host) on minim5' });
     expect(runNeedsResApproval({ host: 'MSB1', universe: 'sim', readOnly: true }, pool).needsResApproval).toBe(false);
-    expect(runNeedsResApproval({ host: 'node-c', universe: 'prod', readOnly: true }, pool)).toEqual({ needsResApproval: true, reason: 'the production universe is never pre-approved' });
+    expect(runNeedsResApproval({ host: 'minih', universe: 'prod', readOnly: true }, pool)).toEqual({ needsResApproval: true, reason: 'the production universe is never pre-approved' });
     expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: false }, pool)).toEqual({ needsResApproval: true, reason: 'a run that writes shared state is never pre-approved' });
-    expect(runNeedsResApproval({ host: 'mshq', universe: 'test', readOnly: true }, pool)).toEqual({ needsResApproval: true, reason: 'host mshq is not in the pre-approved pool (minim5 · node-b · node-c)' });
+    expect(runNeedsResApproval({ host: 'mshq', universe: 'test', readOnly: true }, pool)).toEqual({ needsResApproval: true, reason: 'host mshq is not in the pre-approved pool (minim5 · msb1 · minih)' });
   });
 });
 

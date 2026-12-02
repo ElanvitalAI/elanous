@@ -1,0 +1,148 @@
+# HAND-SPAWN-CLI (0.4.4 P0 · owner GUARDIAN · ref 내부 문서 `WORKER-UNIFY` · 대표 12-02 «터미널을 직접 컨트롤하지 않은 상황에서도
+# 손탭을 알아서 띄워서 진행 가능?»). ONE reader: src/kit/hand-spawn (pure) ⊕ src/kit/hand-spawn/live.ts (ssh · els · ledgers).
+#
+# S: a remote hand tab was opened by hand all day 12-02 — five ad-hoc scripts (new-hand · codex-hand · move-hand · vm-hand ·
+#    bind-row) each wrote the seat folder, the HQ wrapper, a launch line, `els new --host` and the registry row their own way.
+# C: the same day showed what a launch must check first — a Claude hand ran 3 h on «usage credits» (an old keychain login on the
+#    host), codex hands need the pinned build and one account home each, OPENAI_API_KEY / ANTHROPIC_* in the environment bill the
+#    API instead of the subscription, agy needs the GUI session — and none of the scripts refused anything.
+# Q: one command that opens a remote hand, checks all of that before it starts, and leaves it registered and claiming?
+# A: `eln hand spawn --host <h> --model <word> [--account <a>] [--name HAND-…]` — probe (one ssh) → preflight (refuse with one
+#    line, nothing opened) → hand folder (`eln hand workspace ensure`) ⊕ HQ wrapper (kit/remote-hand · lease holder ⊕ query gate) ⊕
+#    launch line → `els new --host` (retry on a dropped remote els) → in-tab gate file → registry row ⊕ federation.yaml
+#    (seats ⊕ spaces.<space>) ⊕ lint → first claim seen. `eln hand stop --seat <S>` is the reverse.
+# 세 얼굴: 관측 = the spawn result line (JSON with --json) ⊕ registry row ⊕ federation.yaml ⊕ the first `work/claimed` fact ·
+#          판단 근거 = this file ⊕ llm/hands.yaml (model ids) ⊕ llm/accounts.yaml (codex accounts) ⊕ llm/mix.yaml pace ⊕ the probe ·
+#          수복과 인계 = a refused preflight opens nothing · a failed gate / screen / lint closes the pane and removes what it wrote.
+version: 1
+
+# The words `--model` takes → the agent body that runs the hand and where its model id comes from (one source each):
+#   hands: <id>  graphs/policies/llm/hands.yaml models.<id> (provider · model)
+#   runtime claude → hands.yaml claude_code.launch (command · args · model) · runtime agy → runtimes.agy.model below
+# name = the seat name when --name is not given: <prefix><n>, the first n unused by the registry, its aliases and federation.yaml.
+# runtime = the default body · runtimes = the bodies `--runtime` may pick. terra · luna run on eln by default (대표 12-02 17:1x «eln 에
+# codex 모델 쓰는 게 맞을까요?» — a codex CLI tab has no mail wake hook, the 0.173 daemon mixed names, no Seat trailer; eln with the
+# openai-codex provider bills the same subscription and picks the account by llm/mix.yaml pace).
+# The codex CLI is off the hand list (대표 12-02 21:1x «codex cli 는 정리 · eln 이 일을 더 잘한다» — 19:52~20:55 pilot: 6 eln hands
+# claimed 3 cells, 10–50 % busy · 3 codex CLI hands sat at their prompt the whole 63 min, claim 0 — a finished codex turn has
+# nothing that types the next one). runtimes.codex stays for `--runtime codex` once a model lists it again; review · authoring
+# paths do not read this file.
+models:
+  terra:     { runtime: eln, runtimes: [eln], hands: terra, name: { prefix: HAND-T, pad: 1 } }
+  luna:      { runtime: eln, runtimes: [eln], hands: luna, name: { prefix: HAND-L, pad: 1 } }
+  glm:       { runtime: eln, hands: glm, name: { prefix: HAND-, pad: 2 } }
+  glm-flash: { runtime: eln, hands: glm-flash, name: { prefix: HAND-, pad: 2 } }
+  grok:      { runtime: eln, hands: grok, name: { prefix: HAND-, pad: 2 } }
+  agy:       { runtime: agy, name: { prefix: HAND-AGY-, pad: 1 } }
+  claude:    { runtime: claude, name: { prefix: HAND-CC-, pad: 1 } }
+
+# One hand's resident memory per agent body (MB). Source: 12-02 15:5x one host's `ps rss` averages — codex 202 (n 10) · claude 505
+# (n 3) · agy not measured (estimate). eln = 2026-12-02 pilot (19:52~21:47 · 6 hands × 20 samples · all processes of one
+# ELANOUS_TRACK) median 446 · first hour 574 · range 102–1260 · evidence seat-state/OP/evidence/20261202/pilot-eln-vs-codex.jsonl;
+# the 15:5x bun average (352) counted single processes, not a hand. codex in the same pilot: median 252 (n 60, own daemon included).
+memory_mb: { codex: 200, claude: 500, eln: 446, agy: 300 }
+
+# How many hands one host takes: count + 1 ≤ min(max, floor(cores × per_core)) AND Σ memory_mb of its hands + the new one ≤
+# memory × memory_share. The hands counted = live els panes of that host whose seat matches `match` (registry rows when els does
+# not answer). `hosts.<name>.max` lowers one host's max.
+host_cap:
+  per_core: 1.0
+  memory_share: 0.5
+  max: 24
+  match: ['HAND-*']
+  hosts: {}
+
+# The els space hand tabs open in and the federation.yaml spaces.<space>.seats list they join.
+space: HND
+
+# Agent bodies. strip_env = names removed from the hand's environment at launch (`env -u`); a key that would still reach the hand
+# (a name missing here but set in the host's login env · Claude settings.json env / apiKeyHelper · a codex auth.json API key) is a
+# refusal — the hand would bill the API, not the subscription.
+runtimes:
+  codex:
+    strip_env: [OPENAI_API_KEY, ANTHROPIC_API_KEY]
+    # The pinned build (CODEX-VERSION-PIN-ALL-HOSTS · 대표 12-02 «모두 173») — relative to the host's HOME.
+    pin: { version: 0.173.0, bin: '.local/share/codex-pin/{version}/bin/codex' }
+    # The account homes the credential keeper mirrors onto every host (kit/credential-keeper remote-mirror) — relative to HOME.
+    # The account list and order = llm/accounts.yaml providers.openai-codex.order · --account auto = the lowest live pace first
+    # (llm/mix.yaml pacing · at_cap never) — «먼저 끝나는 창 먼저 · 섞어 쓰기».
+    homes: { mirror: '.elanous/remote-parent-credentials/cli-mirror', default: codex-default, named: 'codex-accounts/{account}' }
+    args: [-s, danger-full-access, -a, never]
+    # codex 0.173 runs ONE «app-server daemon» per CODEX_HOME and every TUI of that home runs its shell commands inside it — with
+    # the environment of the FIRST hand that started it (12-02 16:11 live: a new luna hand on the shared account home ran
+    # `eln work next` with the older hand's ELANOUS_TRACK / ELANOUS_HQ_ELN and claimed a cell under that hand's name).
+    # Each hand gets its own home in its seat folder: these entries of the account home are linked in (login · config · the
+    # daemon binaries, so nothing is downloaded again); sessions, logs and the daemon (its pid · its env) stay per hand.
+    seat_home: { dir: .codex-home, links: [auth.json, config.toml, packages] }
+  claude:
+    strip_env: [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN]
+    # `claude auth status --json` must say these. Over ssh a macOS keychain is locked and the CLI reads its plain fallback copy,
+    # which may carry no subscriptionType — then the in-tab gate (same check inside the els tab, keychain unlocked) decides.
+    auth_methods: [claude.ai]
+    api_providers: [firstParty]
+    subscriptions: [max, pro, team, enterprise]
+    # --account <a> other than default → CLAUDE_CONFIG_DIR = HOME/<named> (llm/accounts.yaml claude.home_rule shape).
+    homes: { default: .claude, named: '.claude-{account}' }
+  agy:
+    bin: /opt/homebrew/bin/agy
+    model: gemini-4-hydrogen-high   # 대표 12-02 09:4x NEON-TO-HYDROGEN
+    args: [--dangerously-skip-permissions, --effort, high]
+    gui_session: true               # agy drives a GUI app — the host must have a logged-in GUI session
+    trust_file: '.gemini/antigravity-cli/settings.json'
+  eln:
+    strip_env: []
+
+# HAND-ENV-VIA-ELN-SECRET (0.4.4 P1 · GUARDIAN · CEO 12-02 20:5x «손탭이 다양한 곳에서 활약 → 새너타이징·환경 인터랙션을 eln secret 으로
+# 최대한 커버 → 매우 가벼운 환경»): the vault items a hand of each body needs on its host, supplied from HQ right before launch —
+# `eln secret supply <item> --to host:<host> --ttl <ttl>` (lease · ledger · revoke · per-target allow-list · values never printed)
+# instead of a long-lived copy pushed to the host. A supply that fails is a refusal (nothing opened). Empty = the host's own copy
+# (today's behaviour) — items move here one by one as the vault carries them.
+secrets:
+  ttl: 12h
+  items: { codex: [], claude: [], agy: [], eln: [] }
+
+# After `els new`: the launch line writes <seat>/.hq-bin/spawn-gate («ok …» or «refused …») before it execs the agent. No file in
+# gate_wait_sec = the line never ran → the pane is closed. Then the screen is read once (graphs/policies/hand-tab-screen.yaml
+# classes in refuse_screen → closed). Then the first `work/claimed` fact of the seat is awaited claim_wait_min (0 = do not wait).
+first_turn:
+  gate_wait_sec: 120
+  gate_poll_sec: 5
+  screen_after_sec: 20
+  refuse_screen: [credits-mode]
+  claim_wait_min: 10
+  claim_poll_sec: 20
+
+# A remote els that drops (a restarting server · ssh reset) is retried; anything else stops at once.
+retry:
+  els_new: { attempts: 3, backoff_sec: [10, 30] }
+  transient: ['connect', 'Connection reset', 'Connection refused', 'timed out', 'timeout', 'Broken pipe', 'not reachable', 'ECONNREFUSED', 'ECONNRESET', 'socket']
+
+# The first prompt (codex · claude · agy) — {seat} {model} {host} {account}.
+prompt: >-
+  너는 손 자리 {seat} 이다({model} · {host}{account}). 이 폴더의 지시 파일을 먼저 읽어라.
+  eln msg list --to {seat} 로 우편을 확인한 뒤 eln work next 로 칸을 집어 구현하라(worktree → 구현 → pregate → DSP 보고).
+  착지 대기 칸은 eln work block <칸> --on TRAIN-MANAGER 로 주차하고 묻지 말고 다음 칸으로 계속.
+
+# The seat file each body reads first ({seat}): codex AGENTS.md · claude CLAUDE.local.md · agy GEMINI.md ⊕ AGENTS.local.md.
+brief: |
+  # 이 자리 = {seat} (손 · `eln hand spawn` 이 띄움)
+  - 일감: `eln work next` 로 집는다(DSP 배정 우편이 오면 그 칸) · 우편 `eln msg list --to {seat}` · 보고 `eln msg post --from {seat} …`
+  - 구현은 칸마다 새 git worktree(`eln hand workspace path --seat {seat} --id <칸>`) · 본부(HQ)에서 bun test/tsc/pregate 금지 — pregate 는 손 호스트 또는 시험 호스트에서 --light
+  - ⛔ force push · pkill · gh pr merge 금지 · 막히면 ✋ 대신 `eln work block <칸> --why "<한 줄>"`
+  - 막히거나 같은 실패가 반복되면 먼저 `eln recipe find <증상 단어>` → `eln recipe show <id>`
+  - ⛔ 사람에게 선택지를 묻고 멈추지 마라 — 추천 1안으로 진행하고 이유를 DSP 보고 한 줄에 남긴다 · 일감 0 이면 DSP 에 한 줄 후 10분 뒤 재시도
+  - ⛔ «나중에 다시 불러 달라» 로 턴을 끝내지 마라 — 기다릴 일은 `eln work block` 으로 주차하고 바로 다음 칸
+
+# HAND-SPAWN-CLI PR2 · GUARDIAN 수렴 (대표 12-02 «COS = 연방 용량 결정 · 수호자 = 공급»). graphs/triggers/hand-converge.yaml runs
+# src/kit/hand-spawn/converge-tick.ts every 10 min: desired = the op-phase knob GUARDIAN.<knob> in force (a COS adoption inside the
+# signed caps · #42005) — NOT a number written here: desired_default -1 = no decision = nothing moves. live = the hand panes now
+# (host_cap.match). Fewer → spawn (model word = a weighted draw over llm/mix.yaml <models_use> limited to `models` · host = the
+# declared hosts, fewest hands first · a refused host → the next) · more → stop at the turn boundary, only hands this door spawned
+# (managed ledger) that are idle with no open cell. At most step_max moves per tick.
+converge:
+  knob: hands_desired
+  desired_default: -1
+  step_max: 3
+  models_use: hand-medium
+  models: [terra, luna, glm, glm-flash, grok, agy, claude]
+  claim_wait_min: 0

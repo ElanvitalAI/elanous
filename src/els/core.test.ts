@@ -66,6 +66,22 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const paneOf = (result: { message: string }) => (JSON.parse(result.message) as { pane: string }).pane;
 const machineLine = (text: string): string => `\x1b[200~${text}\x1b[201~\r`;
 
+test('els new binds an agent pane to its seat cwd, while shells and worker children do not inherit seat identity', () => {
+  const { core, stored } = owner();
+  core.start();
+  const created = core.newPane({ ws: 'HQ', cwd: '/hq/seats/UX', command: ['eln'], title: 'UX' });
+  expect(created.exitCode).toBe(0);
+  expect(JSON.parse(created.message)).toMatchObject({ seat: 'UX', cwd: '/hq/seats/UX' });
+  const pane = paneOf(created);
+  expect(stored().panes.find((row) => row.id === pane)?.seatIdentity).toBe('UX');
+  expect(JSON.parse(core.list().message).panes.find((row: { pane: string }) => row.pane === pane)?.seat).toBe('UX');
+
+  const terminal = core.newPane({ ws: 'HQ', cwd: '/hq/seats/REVIEW-1', command: ['zsh'], title: 'terminal' });
+  expect(JSON.parse(terminal.message)).not.toHaveProperty('seat');
+  const worker = core.newPane({ ws: 'HQ', cwd: '/hq/seats/UX', command: ['eln'], parentPane: pane });
+  expect(JSON.parse(worker.message)).not.toHaveProperty('seat');
+});
+
 test('new records the pane only after its PTY exists; ls, read and send work on the live pane', async () => {
   const { core, ptys, stored } = owner();
   expect(core.start()).toBeUndefined();

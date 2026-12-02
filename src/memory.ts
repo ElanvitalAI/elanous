@@ -451,8 +451,8 @@ export function listMemories(opts: ListMemoriesOpts = {}, root: string = memoryR
     if (opts.type && entry.type !== opts.type) continue;
     out.push(entry);
   }
-  // Newest first (updatedAt DESC).
-  out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  // Newest first (updatedAt DESC), deterministic filename tie-break across filesystems/VMs.
+  out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.filename.localeCompare(b.filename));
   return typeof opts.limit === 'number' ? out.slice(0, opts.limit) : out;
 }
 
@@ -530,7 +530,9 @@ export function searchMemories(
     if (score >= 2 && entry.priority > 0) score += entry.priority * 2;
     if (score > 0) hits.push({ entry, score });
   }
-  hits.sort((a, b) => b.score - a.score);
+  hits.sort((a, b) => b.score - a.score
+    || (b.entry.updatedAt || '').localeCompare(a.entry.updatedAt || '')
+    || a.entry.filename.localeCompare(b.entry.filename));
   const result = typeof opts.limit === 'number' ? hits.slice(0, opts.limit) : hits;
   // ⛔⭐⭐ **「불렀다」가 아니라 「무엇을 얻었다」를 남긴다**(2026-08-19 · `OBS-T116`).
   //   🚨 종전엔 질의만 남아서 ***「부를 곳이 비었다」와 「불러서 찾았다」를 못 갈랐다***(`F42`).

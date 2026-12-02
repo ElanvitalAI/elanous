@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RNR-A-EXECUTION-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-02 RNR-A-EXECUTION-KPI (sim-world E4)",
+      "reason": "RNR-A-EXECUTION-KPI: 1-hour correlation binding across executed/unexecuted/waiting/pending_deadline/duplicate/unobserved, ack-only non-execution, absent-event unobserved classification, retro + situation board + CLI + existing-meter cross-check parity, and read-failure / concurrent-duplicate / empty-event failure paths pass across 5 seeds on legacy+graph engines"
+    }
+  }
+}

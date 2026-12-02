@@ -507,7 +507,7 @@ test('runL8ShadowQueue groups a pinned queue by reach, bisects on the fake host 
   const integratedBatches: TrainCandidate[][] = [];
   const execute: NonNullable<L8ShadowQueueDeps['command']> = (bin, args, dir) => {
     calls.push([bin, ...args].join(' '));
-    if (bin === 'ssh' || bin === 'kubectl' || args.includes('node-b')) hostCalls++;
+    if (bin === 'ssh' || bin === 'kubectl' || args.includes('msb1')) hostCalls++;
     if (bin === 'gh' && args[0] === 'pr' && args[1] === 'view') {
       const number = Number(args[2]);
       return { status: 0, stdout: JSON.stringify({

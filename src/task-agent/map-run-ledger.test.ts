@@ -17,7 +17,7 @@ function start(overrides: Partial<MapRunStart> = {}): MapRunStart {
   return { event: 'start', mapRunId: 'map-001', recipe: 'green-close', recipeSha: 'a'.repeat(40),
     snapshotTime: '2026-10-24T00:00:00Z', snapshotRef: 'inventory-001',
     mainSha: 'd'.repeat(40), checklistSnapshotPath: '/tmp/checklist-snapshot.json', inventoryComplete: true,
-    itemIds: ['cell-a', 'cell-b', 'cell-c'], requestedPool: 'node-b:6', selectedPool: 'node-b:6',
+    itemIds: ['cell-a', 'cell-b', 'cell-c'], requestedPool: 'msb1:6', selectedPool: 'msb1:6',
     imageCommit: 'b'.repeat(12), dryRun: true, ...overrides };
 }
 function row(itemId: string | null, overrides: Partial<MapRunRow> = {}): MapRunRow {
@@ -26,7 +26,7 @@ function row(itemId: string | null, overrides: Partial<MapRunRow> = {}): MapRunR
     e1: { verdict: 'pass', mergeSha: 'c'.repeat(40), mainAncestor: true },
     e2: { verdict: 'pass', command: 'bun test src/example.test.ts', exitCode: 0 },
     e2Source: 'completion-boundary', e3: { verdict: 'pass', reason: 'test reaches production entry' },
-    pr: 42, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/42', ...overrides };
+    pr: 42, prUrl: 'https://github.com/joosung80/elanous-agent/pull/42', ...overrides };
 }
 
 describe('map-run ledger', () => {

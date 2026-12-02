@@ -44,11 +44,11 @@ test('a broken rail YAML is refused with the field named (shared head ⊕ rail r
 
 test('actor: first env name wins · a terminal person is human:<user> · a script with nothing is null · free text is refused', () => {
   const p = rail();
-  expect(resolveActor(p, { ELANOUS_TRACK: 'OP', ELANOUS_ACTOR: 'RAIL-CANARY' }, { tty: false, user: 'user' })).toEqual({ actor: 'RAIL-CANARY', basis: 'env:ELANOUS_ACTOR' });
-  expect(resolveActor(p, { ELANOUS_TRACK: 'OP' }, { tty: false, user: 'user' })).toEqual({ actor: 'OP', basis: 'env:ELANOUS_TRACK' });
-  expect(resolveActor(p, {}, { tty: true, user: 'user' })).toEqual({ actor: 'human:user', basis: 'terminal' });
-  expect(resolveActor(p, {}, { tty: false, user: 'user' })).toBe(null);
-  expect(resolveActor(p, { ELANOUS_ACTOR: 'rm -rf /' }, { tty: true, user: 'user' })).toBe(null);
+  expect(resolveActor(p, { ELANOUS_TRACK: 'OP', ELANOUS_ACTOR: 'RAIL-CANARY' }, { tty: false, user: 'joosung' })).toEqual({ actor: 'RAIL-CANARY', basis: 'env:ELANOUS_ACTOR' });
+  expect(resolveActor(p, { ELANOUS_TRACK: 'OP' }, { tty: false, user: 'joosung' })).toEqual({ actor: 'OP', basis: 'env:ELANOUS_TRACK' });
+  expect(resolveActor(p, {}, { tty: true, user: 'joosung' })).toEqual({ actor: 'human:joosung', basis: 'terminal' });
+  expect(resolveActor(p, {}, { tty: false, user: 'joosung' })).toBe(null);
+  expect(resolveActor(p, { ELANOUS_ACTOR: 'rm -rf /' }, { tty: true, user: 'joosung' })).toBe(null);
 });
 
 test('no actor → one refused row ⊕ one incident to RELEASE-ROCKET · the work never runs', async () => {

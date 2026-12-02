@@ -62,14 +62,27 @@ describe('PLUGIN-FIRST-RATCHET — synthetic PRs', () => {
     expect(checkPluginFirstRatchet(root)).toEqual([`plugin-first:new-function:src/guardian-agent/hosts.ts#hostsLadder — ${GUIDE}`]);
   });
 
-  test('tests and deletions never count; a rename inside the roots is a new file', () => {
+  test('tests and deletions never count; a rename inside the roots re-baselines (PLUGIN-FIRST-RENAME)', () => {
     const root = syntheticMain();
     put(root, 'src/guardian-agent/foo.test.ts', 'export function fixture() { return 1; }\n');
     rmSync(join(root, 'src/guardian-agent/hosts.ts'));
     expect(checkPluginFirstRatchet(root)).toEqual([]);
     git(root, 'checkout', '-q', '--', 'src/guardian-agent/hosts.ts');
+    // rename only (hosts.ts → hosts2.ts, same exported set) is GREEN
     renameSync(join(root, 'src/guardian-agent/hosts.ts'), join(root, 'src/guardian-agent/hosts2.ts'));
-    expect(checkPluginFirstRatchet(root)).toEqual([`plugin-first:new-file:src/guardian-agent/hosts2.ts — ${GUIDE}`]);
+    expect(checkPluginFirstRatchet(root)).toEqual([]);
+    commit(root, 'rename hosts.ts to hosts2.ts');
+    // a new exported function slipped into the renamed file is still RED
+    put(root, 'src/guardian-agent/hosts2.ts', 'export function hostsTick(n: number) { return n + 1; }\nexport const hostsMore = async () => 2;\n');
+    expect(checkPluginFirstRatchet(root)).toEqual([`plugin-first:new-function:src/guardian-agent/hosts2.ts#hostsMore — ${GUIDE}`]);
+  });
+
+  test('a brand-new supervisor file next to a rename is still RED (rename never whitewashes a third file)', () => {
+    const root = syntheticMain();
+    renameSync(join(root, 'src/guardian-agent/hosts.ts'), join(root, 'src/guardian-agent/hosts2.ts'));
+    put(root, 'src/guardian-agent/extra.ts', 'export function extraTick() { return 1; }\n');
+    commit(root, 'rename + a new agent-specific file');
+    expect(checkPluginFirstRatchet(root)).toEqual([`plugin-first:new-file:src/guardian-agent/extra.ts — ${GUIDE}`]);
   });
 
   test('a supervisor file TypeScript cannot parse is RED (fail-closed)', () => {

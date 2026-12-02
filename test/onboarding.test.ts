@@ -530,7 +530,7 @@ describe('onboarding wizard', () => {
     const io = scriptedIO(['10', '1', root, 'n', 'n', '1']);
     try {
       await runOnboarding({ grokDeps: NO_SUBSCRIPTION_DETECT, io, path: cfgPath, continueHereDeps: {
-        probeTailscale: async () => ({ installed: true, alive: true, magicDnsHost: 'mbp.tailnet-example.ts.net', hostname: 'mbp' }),
+        probeTailscale: async () => ({ installed: true, alive: true, magicDnsHost: 'mbp.tail42c899.ts.net', hostname: 'mbp' }),
         showNexus: async () => ({ status: 'unregistered', urls: {
           pwa: { loopback: 'http://127.0.0.1:31415/app/', tailnet: 'https://machine.ts.net/app/' },
           rest: { loopback: 'http://127.0.0.1:31415/v1/', tailnet: 'https://machine.ts.net/v1/' },
@@ -546,7 +546,7 @@ describe('onboarding wizard', () => {
       expect(new URL(link).searchParams.get('token')).toBe(token);
       const output = io.outputs.join('\n');
       expect(output).toContain('브라우저: https://machine.ts.net/app/');
-      expect(output).toContain('  어디서든(Tailscale): `elanous nexus pwa share enable` → https://mbp.tailnet-example.ts.net/app/');
+      expect(output).toContain('  어디서든(Tailscale): `elanous nexus pwa share enable` → https://mbp.tail42c899.ts.net/app/');
       expect(output).toContain(`폰: ${link}`);
       expect(output).toContain('QR IMAGE');
       expect(io.outputs.filter(line => line.includes(link))).toEqual([`  폰: ${link}`]);
@@ -555,7 +555,7 @@ describe('onboarding wizard', () => {
       expect(logged).toContainEqual(['onboarding.continue-here', 'shown', { daemonRunning: true, interactive: true, phoneLinkIssued: true, telegramEnabled: false }]);
       expect(JSON.stringify(logged)).not.toContain(token);
       expect(JSON.stringify(logged)).not.toContain('elanous://connect');
-      expect(JSON.stringify(logged)).not.toContain('mbp.tailnet-example.ts.net');
+      expect(JSON.stringify(logged)).not.toContain('mbp.tail42c899.ts.net');
       expect(buildUserConfig(cfgPath).onboarding.completed).toBe(true);
     } finally { logSpy.mockRestore(); }
   });
@@ -582,8 +582,8 @@ describe('onboarding wizard', () => {
 
   test('post-save Tailscale offer requires installed, alive and a host', async () => {
     for (const status of [
-      { installed: false, alive: true, magicDnsHost: 'mbp.tailnet-example.ts.net' },
-      { installed: true, alive: false, magicDnsHost: 'mbp.tailnet-example.ts.net' },
+      { installed: false, alive: true, magicDnsHost: 'mbp.tail42c899.ts.net' },
+      { installed: true, alive: false, magicDnsHost: 'mbp.tail42c899.ts.net' },
     ]) {
       const io = scriptedIO(['10', '1', root, 'n', 'n', '1']);
       await runOnboarding({ grokDeps: NO_SUBSCRIPTION_DETECT, io, path: cfgPath, continueHereDeps: {

@@ -1,0 +1,68 @@
+# HARNESS-TOOL-CALL-REPAIR (0.4.12 P1 · src/core-turn/tool-call-repair.ts)
+# Declarative policy for model tool-call name repair, sensitive-tool refusal, and edit-snippet suggestions.
+version: 1
+max_auto_repair_distance: 2
+max_suggestion_distance: 3
+max_suggestions: 3
+min_fuzzy_length: 4
+edit_snippet_max_lines: 12
+edit_snippet_min_similarity: 0.45
+namespace_prefixes:
+  - "functions."
+  - "tools."
+  - "tool."
+  - "builtin:"
+  - "builtin."
+  - "default_api:"
+  - "default_api."
+  - "elanous:"
+  - "elanous."
+sensitive_exact_names:
+  - bash
+  - runshell
+  - shell
+  - exec
+  - write
+  - edit
+  - multiedit
+  - notebookedit
+  - delete
+  - remove
+  - rm
+  - kill
+  - terminate
+  - deploy
+  - publish
+  - merge
+  - push
+  - reset
+  - sudo
+sensitive_keywords:
+  - secret
+  - cred
+  - credential
+  - vault
+  - token
+  - oauth
+  - auth
+  - keychain
+  - password
+  - passwd
+  - delete
+  - remove
+  - destroy
+  - drop
+  - purge
+  - kill
+  - exec
+  - shell
+  - bash
+  - write
+  - edit
+  - patch
+  - deploy
+  - publish
+  - merge
+  - revoke
+  - approve
+  - sudo

@@ -14,10 +14,10 @@ test('graph and policy definitions cannot introduce host literals', () => {
     for (const dir of ['src', 'graphs/loop-agents/x', 'packs/release-ops']) mkdirSync(join(root, dir), { recursive: true });
     writeFileSync(join(root, 'agent.yaml'), 'host: gcp2\n');
     writeFileSync(join(root, 'src/agent.yaml'), 'host: mbp\n');
-    writeFileSync(join(root, 'src/config.js'), "const host = 'node-c';\n");
+    writeFileSync(join(root, 'src/config.js'), "const host = 'minih';\n");
     writeFileSync(join(root, 'packs/release-ops/policy.py'), "host = 'aws2'\n");
     writeFileSync(join(root, 'graphs/loop-agents/x/binary.pdf'), Buffer.from([0, 109, 115, 98, 49]));
-    writeFileSync(join(root, 'graphs/loop-agents/x/agent.yaml'), 'host: node-b\n');
+    writeFileSync(join(root, 'graphs/loop-agents/x/agent.yaml'), 'host: msb1\n');
     writeFileSync(join(root, 'packs/release-ops/policy.yaml'), 'host: minim5\n');
     expect(growth(scanRepo(root), emptyCounts())).toEqual([
       'agent.yaml: host 1 > 0',
@@ -31,9 +31,9 @@ test('graph and policy definitions cannot introduce host literals', () => {
 });
 
 test('a new host literal is caught (and only the line kinds that apply)', () => {
-  expect(kindsInLine("const HOSTS = ['node-b', 'minim5'];")).toEqual(['host']);
+  expect(kindsInLine("const HOSTS = ['msb1', 'minim5'];")).toEqual(['host']);
   expect(kindsInLine("  const h = 'gcp7';")).toEqual(['host']);
-  expect(kindsInLine('// node-b is fine in a comment')).toEqual([]);
+  expect(kindsInLine('// msb1 is fine in a comment')).toEqual([]);
   expect(kindsInLine(' * aws1 doc line')).toEqual([]);
   expect(kindsInLine("const name = 'mbpHost';")).toEqual([]);
 });
@@ -59,13 +59,13 @@ test('codex account names, model ids and expiry dates are caught', () => {
 });
 
 test('growth over the baseline fails; a file at or under it passes; registry files are exempt', () => {
-  const base = countSource('src/x.ts', "const a = 'node-b';\n");
-  const now = countSource('src/x.ts', "const a = 'node-b';\nconst b = 'node-c';\n");
+  const base = countSource('src/x.ts', "const a = 'msb1';\n");
+  const now = countSource('src/x.ts', "const a = 'msb1';\nconst b = 'minih';\n");
   expect(growth(now, base)).toEqual(['src/x.ts: host 2 > 1']);
   expect(growth(base, base)).toEqual([]);
   const fresh = countSource('src/new.ts', "const h = 'aws9';\n");
   expect(growth(fresh, emptyCounts())).toEqual(['src/new.ts: host 1 > 0']);
-  expect(countSource('src/kit/resource-facts/defaults.ts', "{ host: 'node-b' }\n").host).toEqual({});
+  expect(countSource('src/kit/resource-facts/defaults.ts', "{ host: 'msb1' }\n").host).toEqual({});
   expect(countSource('src/model-tier/llm-tier-map.ts', "model: '" + 'gpt-' + "6-sol',\n").model).toEqual({});
 });
 
@@ -84,7 +84,7 @@ test('--update only shrinks: a migrated file drops out, a grown file keeps its o
   try {
     mkdirSync(join(root, 'src'), { recursive: true });
     for (const name of ['unit.test.ts', 'world.sim.test.ts', 'production.ts', 'not-test.ts'])
-      writeFileSync(join(root, 'src', name), "const host = 'node-b';\nconst expiry = '2026-11-21';\nconst seat = 'TC-H-CX-5';\nconst path = '/Users/example/elanous-hq/seat-state';\n");
+      writeFileSync(join(root, 'src', name), "const host = 'msb1';\nconst expiry = '2026-11-21';\nconst seat = 'TC-H-CX-5';\nconst path = '/Users/example/elanous-hq/seat-state';\n");
     const found = growth(scanRepo(root), emptyCounts());
     expect(found).toHaveLength(8);
     expect(found.every(x => x.startsWith('src/production.ts:') || x.startsWith('src/not-test.ts:'))).toBe(true);

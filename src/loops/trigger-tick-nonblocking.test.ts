@@ -47,9 +47,9 @@ function install(base: string, sha: string, ids: readonly string[]): string {
   return join(base, 'versions', sha);
 }
 
-test('shipped pack: run_timeout block reads default 1200 s · land-graph 1800 s · gate-desk 300 s · lag warn 120 s · defer 30 s', () => {
+test('shipped pack: run_timeout block reads default 1200 s · land-graph 2700 s · gate-desk 300 s · lag warn 120 s · defer 30 s', () => {
   const p = loadRunTimeoutPolicy();
-  expect([p.defaultSec, p.perGraph['land-graph'], p.perGraph['gate-desk'], p.lagWarnSec, p.deferSec]).toEqual([1200, 1800, 300, 120, 30]);
+  expect([p.defaultSec, p.perGraph['land-graph'], p.perGraph['gate-desk'], p.lagWarnSec, p.deferSec]).toEqual([1200, 2700, 300, 120, 30]);
   expect(() => parseRunTimeoutPolicy('version: 1\nrun_timeout: { default_sec: 0, lag_warn_sec: 1, defer_sec: 1 }\n')).toThrow('run_timeout.default_sec must be a positive number');
   expect(() => parseRunTimeoutPolicy('version: 1\n')).toThrow('run_timeout block is required');
 });

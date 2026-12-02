@@ -34,6 +34,7 @@ import { preapprovalLine, type PreapprovedPool } from './resource-preapproval.js
 import { isJudgeHand, pickPoolHand, POOL_SEAT, type HandPoolEntry } from './hand-pool.js';
 import { freeHands, noIdleHandLine, wip1Decide, type CellActivity, type HeldCell, type Wip1Decision, type Wip1Policy } from './seat-assign-wip1.js';
 import type { AreaFit } from '../kit/seat-area/index.js';
+import { extractDataPointer, formatDataPointerLine } from '../kit/cell-data-pointer/index.js';
 import type { WriterHold } from '../kit/work-pull/index.js';
 
 export const ASSIGN_DUE_MS = 30 * 60_000;
@@ -123,6 +124,8 @@ export interface SeatAssignDeps {
   /** `spaces` = known space coordinator seats; `isCoordinator` = the live ladder's answer (depth HQ or space coordinator). */
   readonly coordinators: () => { readonly hq?: string; readonly spaces: readonly string[]; readonly isCoordinator?: (seat: string) => boolean };
   readonly federationSeats: () => ReadonlySet<string>;
+  /** FED-DYNAMIC-HANDS-SEAT-LOOKUP: dynamic hand matching `federation.yaml` `dynamic.hands.match` globs. */
+  readonly isDynamicHand?: (seat: string) => boolean;
   readonly findCell: (cellId: string, version?: string) => { readonly version: string; readonly item: ChecklistItem } | undefined;
   /** Open PRs and recent main commits touching any of these paths. A throw = the check is unavailable (never a refusal). */
   readonly writers: (paths: readonly string[]) => readonly WriterRow[];
@@ -254,6 +257,7 @@ export function assignmentMailBody(input: { seat: string; item: ChecklistItem; v
     `[SEAT-ASSIGN] cell ${input.item.id} (${input.version}${input.item.priority ? ` · ${input.item.priority}` : ''}) → ${input.seat} · by ${input.actor}`,
     `title: ${input.item.title.slice(0, 160)}`,
     `done-when: ${done.slice(0, 240)}`,
+    formatDataPointerLine(extractDataPointer(input.item)),
     `due: ${input.due.toISOString()} (${hhmm(input.due)}, +30m) — first PR or a blocked line by then`,
     ...(input.why?.trim() ? [`why: ${input.why.trim().slice(0, 200)}`] : []),
     ...(input.directiveConflictLine ? [input.directiveConflictLine] : []),
@@ -328,11 +332,12 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
     log('seat.assign.refused', { seat, cellId, actor, code: 'judge-hand' });
     return { ok: false, code: 'judge-hand', reason: `seat assign: ${seat} is a judge hand (judiciary kingdom only) — it is not in the federation hand pool` };
   }
-  const seats = deps.federationSeats();
-  if (!seats.has(seat)) {
+  const declared = deps.federationSeats();
+  if (!declared.has(seat) && deps.isDynamicHand?.(seat) !== true) {
     log('seat.assign.refused', { seat, cellId, actor, code: 'unknown-seat' });
     return { ok: false, code: 'unknown-seat', reason: `seat assign: ${seat} is not a registered federation seat (seat registry ⊕ federation.yaml)` };
   }
+  const seats = declared.has(seat) ? declared : new Set([...declared, seat]);
   const cell = deps.findCell(cellId, input.version);
   if (!cell) {
     log('seat.assign.refused', { seat, cellId, actor, code: 'unknown-cell' });

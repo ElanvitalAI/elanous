@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 //   · no cache is «not» the cause — the harness image carries a warm Bun cache, and a Pod that installed alone
 //     (10-07 10:48–10:55 · 12:13 · 12:16) took 2.4–5.0 s with `pod-bun-cache source=none`;
 //   · the same install took 150–340 s when 24 shard Pods (or ~20 isolation Pods) started together on the one 32-CPU
-//     node-b node (09:3x round 1: 221–337 s · 11:4x round 3: 150–240 s · 10:34 isolation wave: 124–188 s).
+//     msb1 node (09:3x round 1: 221–337 s · 11:4x round 3: 150–240 s · 10:34 isolation wave: 124–188 s).
 //   ⇒ concurrent installs thrash the node (24 × copying node_modules out of the image cache + CPU), so a shared
 //   hostPath Bun cache would not help (the bytes are already local) — fewer installs «at once» does.
 //
@@ -34,7 +34,7 @@ export function podInstallSlotsVolume(hostPath: string = POD_INSTALL_SLOTS_HOST_
 
 // GATE-WARM-BOOT-NO-INIT (10-15) — the root hand-over of the hostPath directories left the Pod. It was an init container
 // (`host-dirs`, then folded into `isolation-gate` by GATE-WARM-BOOT), and every init container cost a container
-// transition on a loaded k3d node (#27805 on node-b: init 2 → 354 s · init 1 → 41 s · none → 1 s to the child start).
+// transition on a loaded k3d node (#27805 on msb1: init 2 → 354 s · init 1 → 41 s · none → 1 s to the child start).
 // The directories live on the node and outlive every Pod, so the hand-over is a node fact: done once per node from the
 // pool host (`docker exec` into each k3d node container · idempotent `mkdir -p`/`chown`/`chmod`), and the child shell only
 // reports a directory it still cannot write. Never fails the Pod: an unwritable directory means the child falls back

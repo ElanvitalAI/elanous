@@ -1,0 +1,50 @@
+# TRIGGER-PRED-EXHAUSTION (C · unit 13 · LLM quota):
+# Alerts 30 minutes before LLM subscription quota reaches 95% cap based on burn slope.
+# Owned by loop:guardian@1 (fuel/연료).
+graph_id: quota-exhaustion-forecast
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: LLM quota exhaustion forecast — alert 30m before 95% account cap
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `forecast` (predicate C): watches `{stateRoot}/loop-agents/guardian/fuel-usage.json`
+    field `quotaUsedPct` against 95% cap with a 30-minute horizon. Fires once per exhaustion episode
+    so guardian fuel can proactively step down tiers or rotate accounts before hard exhaustion.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: forecast
+        name: llm-quota
+        series: { json: '{stateRoot}/loop-agents/guardian/fuel-usage.json', field: quotaUsedPct }
+        cap: 95
+        horizon_min: 30
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/forecast-exhaustion.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-forecast
+      to: GUARDIAN
+      kind: alert
+      receipt: '{stateRoot}/loops/forecast-exhaustion.jsonl'
+      body: '🚨 [예측 고갈 · LLM 할당량 30분 내 95% 도달] 계정 사용량 기울기가 30분 내 상한(95%)에 도달한다 — 수호자 연료관 계정 전환/단계 하향 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

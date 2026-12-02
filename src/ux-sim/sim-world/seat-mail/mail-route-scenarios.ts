@@ -84,12 +84,12 @@ const mr2: SimWorldScenario = {
   title: 'dormant reroute respects the live probe at the msg post entrance',
   async run(ctx) {
     const live = cliUniverse(ctx, liveRes);
-    await live.post(['msg', 'post', '--from', 'TC', '--to', 'RES', '--kind', 'report', '--body', 'node-b load 60 (live)']);
+    await live.post(['msg', 'post', '--from', 'TC', '--to', 'RES', '--kind', 'report', '--body', 'msb1 load 60 (live)']);
     const liveRows = live.rows().filter((r) => r.body.includes('(live)'));
     const deadCtx = { ...ctx, universeRoot: join(ctx.universeRoot, 'dead') };
     mkdirSync(deadCtx.universeRoot, { recursive: true });
     const dead = cliUniverse(deadCtx, deadRes);
-    await dead.post(['msg', 'post', '--from', 'TC', '--to', 'RES', '--kind', 'report', '--body', 'node-b load 60 (dead)']);
+    await dead.post(['msg', 'post', '--from', 'TC', '--to', 'RES', '--kind', 'report', '--body', 'msb1 load 60 (dead)']);
     const deadToRes = dead.rows().filter((r) => r.recipient === 'RES').length;
     const note = dead.stderr.some((line) => line.includes('RES has no live tab'));
     const facts = { liveRecipient: liveRows[0]?.recipient ?? null, liveRows: liveRows.length, deadToRes, note, exits: [...live.exits, ...dead.exits] };
@@ -146,13 +146,13 @@ const mr5: SimWorldScenario = {
   title: 'repl path first, TUI bundle second: the mail is still folded once',
   async run(ctx) {
     const fold = createMailFoldLedger('OP', { file: mailFoldFile('OP', join(ctx.universeRoot, 'diverted')) });
-    const repl = buildInterjectionMessage([{ kind: 'seat-mail', msgId: 9101, from: 'GUARDIAN', intent: 'info', text: 'node-b ok', viaLedger: true }],
+    const repl = buildInterjectionMessage([{ kind: 'seat-mail', msgId: 9101, from: 'GUARDIAN', intent: 'info', text: 'msb1 ok', viaLedger: true }],
       'mid-turn', new Set(['GUARDIAN']), fold) ?? '';
     const tui = seatMailBundleText([
-      { text: 'node-b ok', source: 'seat-mail', msgId: 9101, passive: true, digest: '#9101 · GUARDIAN · status · node-b ok', mail: { sender: 'GUARDIAN' } },
+      { text: 'msb1 ok', source: 'seat-mail', msgId: 9101, passive: true, digest: '#9101 · GUARDIAN · status · msb1 ok', mail: { sender: 'GUARDIAN' } },
       { text: 'please decide on #40020', source: 'seat-mail', msgId: 9102, passive: false, digest: '#9102 · TC · request · please decide on #40020', mail: { sender: 'TC' } },
     ], fold);
-    const facts = { repl: repl.includes('#9101 · GUARDIAN · info · node-b ok'), tuiLine: tui.includes('#9101 · GUARDIAN · status'), tuiAlready: tui.includes('#9101 — not repeated'), action: tui.includes('please decide on #40020') };
+    const facts = { repl: repl.includes('#9101 · GUARDIAN · info · msb1 ok'), tuiLine: tui.includes('#9101 · GUARDIAN · status'), tuiAlready: tui.includes('#9101 — not repeated'), action: tui.includes('please decide on #40020') };
     ctx.recorder.event('mr5-folds', facts);
     if (facts.repl && !facts.tuiLine && facts.tuiAlready && facts.action) return { ok: true };
     return fail('reverse-order fold listed the mail twice or dropped the action mail', JSON.stringify(facts));
@@ -179,7 +179,7 @@ const mr7: SimWorldScenario = {
   title: 'OP mail to a dormant RES goes to GUARDIAN, never back to OP',
   async run(ctx) {
     const u = cliUniverse(ctx, deadRes);
-    await u.post(['msg', 'post', '--from', 'OP', '--to', 'RES', '--kind', 'report', '--body', 'node-b disk 92% — clean?']);
+    await u.post(['msg', 'post', '--from', 'OP', '--to', 'RES', '--kind', 'report', '--body', 'msb1 disk 92% — clean?']);
     const rows = u.rows();
     const store = new MsgStore(u.msgPath);
     let parked = 0;
@@ -247,9 +247,9 @@ const mr10: SimWorldScenario = {
   title: 'env / host / spend-lease hand blocks route to GUARDIAN',
   async run(ctx) {
     const a = handRig('TC-H-2', 'TC');
-    a.push.blocked('DEPENDENCY_WAIT', 'need a RES approval to run pregate on node-b', 'res-approval');
+    a.push.blocked('DEPENDENCY_WAIT', 'need a RES approval to run pregate on msb1', 'res-approval');
     const b = handRig('TC-H-3', 'TC', fakeJev('guardian'));
-    b.push.blocked('DEPENDENCY_WAIT', 'node-b disk full and my spend lease expired');
+    b.push.blocked('DEPENDENCY_WAIT', 'msb1 disk full and my spend lease expired');
     await b.push.routing();
     const facts = { cause: a.posted[0]?.to ?? null, text: b.posted[0]?.to ?? null };
     ctx.recorder.event('mr10-env', facts);
@@ -307,7 +307,7 @@ const mr12: SimWorldScenario = {
 const POOL1_ECHO = [
   'RES가 기존 발사 기록과 종료 영수의 존재 및 경로를 확인해야 하며 종료 추정과 중복 발사는 금지됨.',
   'RES 기록 회신 부재로 #194732 대기 취소; 실행 종료를 추정할 수 없음.',
-  '기존 node-c 실행의 종료 기록과 새 HEAD 영수가 미확인이다. RES 기록 및 JUD 독립 판정이 필요하며 중복 pregate는 금지됐다.',
+  '기존 minih 실행의 종료 기록과 새 HEAD 영수가 미확인이다. RES 기록 및 JUD 독립 판정이 필요하며 중복 pregate는 금지됐다.',
   '발사 주체의 실행 ID 및 종료 영수 미확인; OP가 RES에 기록 조회를 연결했고 중복 실행은 금지됨.',
 ];
 const POOL1_CELL = 'TSC-AFFECTED-ROOTS-1';
@@ -347,7 +347,7 @@ const mr13: SimWorldScenario = {
       const hands = store.db.query("SELECT id, recipient, refs_json, repeat_count FROM msg_messages WHERE sender = 'TC-H-POOL-1'").all() as Array<{ id: number; recipient: string; refs_json: string; repeat_count: number | null }>;
       const first = hands[0];
       // GUARDIAN answers the one ✋ once (its mail reply) — the 4th reworded turn is answered by reference, nothing is sent.
-      if (first) store.post({ from: 'GUARDIAN', to: 'TC-H-POOL-1', replyTo: first.id, kind: 'reply', body: 'node-c run 77 exited 0 · receipt runs/77/exit.json · no relaunch' });
+      if (first) store.post({ from: 'GUARDIAN', to: 'TC-H-POOL-1', replyTo: first.id, kind: 'reply', body: 'minih run 77 exited 0 · receipt runs/77/exit.json · no relaunch' });
       const last = poolHand(store, { classifyHand: guardianModel, resumed });
       last.blocked('DEPENDENCY_WAIT', POOL1_ECHO[3]!);
       await last.routing();
@@ -358,7 +358,7 @@ const mr13: SimWorldScenario = {
       ctx.recorder.event('mr13-pool1-echo', facts);
       if (beforeToTc === 4 && facts.handRows === 1 && toTc === 0 && facts.firstTo === 'GUARDIAN'
         && facts.firstRefs.includes(`hand-ask:env:${POOL1_CELL}`) && facts.firstRefs.includes('hand-routed-from:TC') && facts.repeatCount === 4
-        && resumed.length === 1 && resumed[0] === `[✋ answered by reference #${first!.id}] node-c run 77 exited 0 · receipt runs/77/exit.json · no relaunch`) return { ok: true };
+        && resumed.length === 1 && resumed[0] === `[✋ answered by reference #${first!.id}] minih run 77 exited 0 · receipt runs/77/exit.json · no relaunch`) return { ok: true };
       return fail('POOL-1↔TC echo did not close in one hop', JSON.stringify(facts));
     } finally { store.close(); }
   },
@@ -371,7 +371,7 @@ const mr14: SimWorldScenario = {
   title: 'dormant RES → GUARDIAN; unanswered for 10 min → one OP card (answered/young → none · idempotent)',
   async run(ctx) {
     const u = cliUniverse(ctx, deadRes);
-    await u.post(['msg', 'post', '--from', 'TC-H-POOL-2', '--to', 'RES', '--kind', 'request', '--body', 'lease node-b for pregate #40502?']);
+    await u.post(['msg', 'post', '--from', 'TC-H-POOL-2', '--to', 'RES', '--kind', 'request', '--body', 'lease msb1 for pregate #40502?']);
     await u.post(['msg', 'post', '--from', 'TC-H-CX-1', '--to', 'RES', '--kind', 'request', '--body', 'free slot for isolation path?']);
     await u.post(['msg', 'post', '--from', 'TC-H-CX-2', '--to', 'RES', '--kind', 'request', '--body', 'disk on minim5?']);
     const store = new MsgStore(u.msgPath);

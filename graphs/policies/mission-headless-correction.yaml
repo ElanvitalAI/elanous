@@ -1,0 +1,5 @@
+# MISSION-CORRECTION-HEADLESS (0.4.12 · P1):
+# Policy for durable headless parent->child correction re-runs inside runMissionOutWorker.
+version: 1
+headless_correction:
+  max_reruns: 3

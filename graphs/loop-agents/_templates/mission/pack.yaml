@@ -1,0 +1,42 @@
+# Elan pack — mission (the els right-side shell workbench · ELS-SIDE-SHELL-PTY-LOOP #42049). Places come from the world: shell (the
+# workbench the hand organ drives) · window (where the evidence row goes back). No recipe matched + a short goal = feather (core only).
+version: 1
+domain: mission
+needs: [shell, window]
+knowledge:
+  - "결과 줄 = «evidence: <한 일> · attach: <id,…>» — 판정(evidence-row)이 이 줄을 본다"
+  - "첨부 = 멀티 파일 ⊕ paste · 첨부 저장소 id 로 되찾는다 · 첨부 하나 = 일감 하나"
+  - "없는 도구는 설치 제안(카드)으로 멈춘다 — 직접 설치하지 않는다"
+recipes:
+  - id: clone-check
+    when: [clone, 저장소, repo]
+    steps: ["git clone into the shell's scratch dir", "read the README / run the documented check", "evidence row"]
+    rung: hand
+  - id: tool-install-check
+    when: [install, 설치, tool, 도구]
+    steps: ["check the tool is on PATH (which · --version)", "missing → proposal card (install) and stop", "present → run the asked command", "evidence row"]
+    rung: hand
+  - id: crawl
+    when: [crawl, firecrawl, scrape, 크롤]
+    steps: ["run the crawl in the shell", "save the output as an attachment", "evidence row with the attachment id"]
+    rung: hand
+  - id: api-script
+    when: [api, script, 스크립트, curl]
+    steps: ["write the script in the shell's scratch dir", "run it", "save the output as an attachment", "evidence row"]
+    rung: hand
+  - id: record
+    when: [record, 녹화, recording]
+    steps: ["check the recorder is present (missing → proposal and stop)", "record the shell session", "attach the recording", "evidence row"]
+    rung: hand
+verbs:
+  execute: shell-mission
+  verify: evidence-row
+capabilities: []
+tools: [git, sh]
+judges:
+  evidence-row:
+    describe: "the organ answered one evidence row («evidence: …») — with the attachment ids when there were attachments"
+    result_contains: "evidence:"
+examples:
+  - { goal: "README 요약 한 줄", done_when: ["probe:evidence-row"] }
+  - { goal: "clone the repo and run its check, attach the log", done_when: ["probe:evidence-row"] }

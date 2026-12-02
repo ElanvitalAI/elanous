@@ -1,0 +1,9 @@
+collect-probes:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/member-api-probe/index.ts" collect'
+  dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/member-api-probe/index.ts" collect'
+classify-verdict:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/member-api-probe/index.ts" classify'
+  dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/member-api-probe/index.ts" classify'
+emit-report:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/member-api-probe/index.ts" report'
+  dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/member-api-probe/index.ts" report'

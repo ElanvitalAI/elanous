@@ -8,6 +8,7 @@ import {
   harnessChildNotice,
   seatMailNotice,
   sidetabResultNotice,
+  type CapsuleDoneNoticeInput,
 } from './notice-producers.js';
 
 const quietQueue = () => createNextTuiQueue({ log: () => {} });
@@ -49,7 +50,7 @@ test('137 capsule completions occupy one pending summary, keep failures, and yie
   const producers = createChildNoticeProducers(queue);
   let wakes = 0;
   for (let i = 0; i < 137; i++) {
-    const event = { capsuleId: `cap-${i}`, kind: 'agent', status: i < 3 ? 'failed' : 'ok', summary: `job ${i}` };
+    const event: CapsuleDoneNoticeInput = { capsuleId: `cap-${i}`, kind: 'agent', status: i < 3 ? 'failed' : 'ok', summary: `job ${i}` };
     if (producers.capsuleDone(event, i)) wakes++;
   }
   expect(wakes).toBe(1);

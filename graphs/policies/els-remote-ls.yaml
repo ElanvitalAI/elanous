@@ -1,5 +1,5 @@
 # ELS-REMOTE-LS-TOLERANCE (대표 12-01 19:2x «원격 목록은 조회 타이밍을 늘려주거나 맥스 대기 시간도 늘려주세요»).
-# 출처: node-b /els/ls 실측 0.02~2.35 s (load 30) — 옛 2 s 상한에서 4번 중 1번 down 으로 보여 사이드탭 줄이 사라졌다 돌아왔다.
+# 출처: msb1 /els/ls 실측 0.02~2.35 s (load 30) — 옛 2 s 상한에서 4번 중 1번 down 으로 보여 사이드탭 줄이 사라졌다 돌아왔다.
 version: 1
 remote_ls:
   # One registered host's /els/ls (and read) may take this long before it counts as one failed answer.

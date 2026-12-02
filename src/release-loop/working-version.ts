@@ -102,6 +102,11 @@ export function liveCutEvidence(version: string, input: { roots?: readonly strin
   const repo = input.repo !== undefined ? input.repo : liveDevRepo();
   if (!repo) return null;
   const refs = [`refs/remotes/origin/release/${version}`, `refs/heads/release/${version}`];
+  // WORK-NEXT-GIT-SINGLE-FLIGHT — the ref files first (no git process per hand poll); git only when the refs are unreadable.
+  try {
+    const kit = require('../kit/git-read-cache/index.js') as typeof import('../kit/git-read-cache/index.js');
+    if (kit.refsReadable(repo)) return refs.some((ref) => kit.readRefSha(repo, ref) !== null) ? 'release-branch' : null;
+  } catch { /* git below */ }
   for (const ref of refs) {
     try {
       const r = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', ref], { encoding: 'utf8', timeout: 5_000 });

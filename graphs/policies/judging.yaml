@@ -125,3 +125,26 @@ hold:
 
 # Expiring policy restrictions; no restriction when the list is empty.
 restrictions: []
+
+# REVIEW-ROUND1-REQUIREMENT-CHECK (대표 11-23 20:4x · OPS-RULES §리뷰 1라운드):
+# Round 1 of both `eln self review` (Terra/ACP) and judge-bureau review checks the
+# requirement itself before code findings across 4 fixed fields. Missing fields become
+# round-1 mustFix blockers ahead of code findings; omitted from round 2+.
+round1_requirement_check:
+  source: 'OPS-RULES §리뷰 1라운드'
+  required_on_round: 1
+  omit_from_round: 2
+  missing_action: mustFix
+  items:
+    - key: goal
+      label: '골·판정식'
+      guidance: '칸 완료선(판정식)이 관측 가능한 결과로 적혔는지, PR이 그 판정식을 겨냥하는지, 과하거나 모자라면 수정안을 적는다.'
+    - key: split
+      label: '골 쪼개기·기존 구현 중복'
+      guidance: '한 PR = 한 골인지, 범위가 크면 쪼갤 선을 제시하고, 이미 있는 구현과 중복되지 않는지(IMPL-EXISTING-PRECHECK) 점검한다.'
+    - key: universe
+      label: '시험 우주·시뮬 우주·이벤트 합성 활용'
+      guidance: '시험 우주(트리 bun bin/elanous.mjs · --config-dir 격리)·시뮬 우주·이벤트 합성으로 검증했는지, 운영 우주 의존 검증이면 합성 경로를 제시한다.'
+    - key: coreEdge
+      label: '핵심/엣지 분리'
+      guidance: '핵심(필수)은 이 PR에서 닫고 엣지는 FU 칸 이름으로 분리했는지, 핵심만으로 PASS 가능한지 점검한다.'

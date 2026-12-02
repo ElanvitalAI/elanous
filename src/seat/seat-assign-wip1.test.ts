@@ -49,7 +49,7 @@ function world(hands: readonly string[], cells: readonly { id: string; priority:
     },
     post: () => ({ id: ++mailId }),
     wake: async () => ({ result: 'injected' }),
-    pool: () => ({ hosts: ['node-b'], scope: 'x', source: 'code-default' }),
+    pool: () => ({ hosts: ['msb1'], scope: 'x', source: 'code-default' }),
     handPool: () => pool(),
     log: (event, data) => { logs.push({ event, data }); },
     targetVersion: () => '0.3.38',

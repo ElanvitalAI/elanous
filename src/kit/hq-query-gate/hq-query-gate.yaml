@@ -1,0 +1,19 @@
+# hq-query-gate · HQ 조회 관문 (HQ-QUERY-GATE · 대표 12-02 11:3x «조회 관문을 둬서 캐시가 쓰이도록 · git 관련 부하가 여기저기 · 원격손들»)
+# The only numbers of the gate — change them here, not in TypeScript (kit/hq-query-gate/index.ts parseHqGatePolicy).
+version: 1
+# The git/gh/pane-derived part of a `work next` read (owners' activity · open PRs ⊕ receipts ⊕ verdicts · park facts · lanes)
+# is reused for this long across every seat that asks. 출처: the shell gate's 45 s cache (seat-state hq-eln-gate.sh) held the
+# load at bay on 12-02; 30 s keeps one hand pool sweep (~30 hands knocking) on one computation.
+slowTtlSeconds: 30
+# Ledger files (board · blocks · roster · priority) are re-stat'ed on every query; a change rebuilds the ledger view at once.
+# A ledger view is also rebuilt at least this often even when no stamp moved (policy YAMLs · ladder · roles).
+ledgerMaxAgeSeconds: 30
+# One query's wall-clock budget inside nexus; over it the caller gets 503 and takes the ssh path (fallback, never a wait).
+# 출처: the wrapper's curl --max-time (6 s) minus a margin.
+queryTimeoutMs: 5000
+# A worker that has not answered for this long is ended and a new one starts on the next query (a wedged child read).
+workerWedgeMs: 20000
+# Queries the gate answers. Everything else (claims · acks · posts · sets) stays on the ssh + CLI path.
+queries:
+  - work-next
+  - msg-list

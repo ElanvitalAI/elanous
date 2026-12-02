@@ -51,8 +51,8 @@ test('T-cell shadow classifier separates five health states and groups infection
     card('slow', { progressAt: now - 11 * 60_000 }),
     card('stalled', { startedAt: now - 31 * 60_000, progressAt: now - 30 * 60_000 }),
     card('zombie', { parentPresent: false }),
-    card('infected-a', { stopClass: 'pod-died', site: 'launch', signatureTail: 'sig-tail-a', hostname: 'node-b' }),
-    card('infected-b', { stopClass: 'pod-died', site: 'launch', signatureTail: 'sig-tail-a', hostname: 'node-c' }),
+    card('infected-a', { stopClass: 'pod-died', site: 'launch', signatureTail: 'sig-tail-a', hostname: 'msb1' }),
+    card('infected-b', { stopClass: 'pod-died', site: 'launch', signatureTail: 'sig-tail-a', hostname: 'minih' }),
     card('infected-c', { stopClass: 'pod-died', site: 'launch', signatureTail: 'sig-tail-a', hostname: 'wsl' }),
     card('unmeasured', { heartbeatAt: Number.NaN }),
   ];
@@ -79,58 +79,58 @@ test('seven signal exits in a minute form exactly one burst; spread unknown exit
 test('same hostname and reason form a 60-minute common-cause burst across seats', () => {
   const at = Date.parse('2026-10-02T13:49:07.000Z');
   const rows: RunExit[] = [
-    { ...row('run-a', 'signal', at), hostname: 'node-b', seat: 'MK', entrance: 'cli-harness-ask' },
-    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'node-b', seat: 'UX', entrance: 'cli-dev-ask' },
-    { ...row('run-c', 'signal', at + 50 * 60_000), hostname: 'node-b', seat: 'TC', entrance: 'cli-harness-say' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1', seat: 'MK', entrance: 'cli-harness-ask' },
+    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb1', seat: 'UX', entrance: 'cli-dev-ask' },
+    { ...row('run-c', 'signal', at + 50 * 60_000), hostname: 'msb1', seat: 'TC', entrance: 'cli-harness-say' },
   ];
   expect(detectBursts(rows)).toEqual([{
     reason: 'signal', count: 3, firstAt: rows[0]!.at, lastAt: rows[2]!.at,
-    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'node-b',
+    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'msb1',
   }]);
 });
 
 test('hostname common-cause burst requires three exits, one host, one reason, and a 60-minute window', () => {
   const at = Date.parse('2026-10-02T13:49:07.000Z');
   expect(detectBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb1' },
   ])).toEqual([]);
   expect(detectBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
     { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb2' },
     { ...row('run-c', 'signal', at + 40 * 60_000), hostname: 'msb3' },
   ])).toEqual([]);
   expect(detectBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'unknown', at + 20 * 60_000), hostname: 'node-b' },
-    { ...row('run-c', 'pod-error', at + 40 * 60_000), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'unknown', at + 20 * 60_000), hostname: 'msb1' },
+    { ...row('run-c', 'pod-error', at + 40 * 60_000), hostname: 'msb1' },
   ])).toEqual([]);
   expect(detectBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'node-b' },
-    { ...row('run-c', 'signal', at + 60 * 60_000 + 1), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb1' },
+    { ...row('run-c', 'signal', at + 60 * 60_000 + 1), hostname: 'msb1' },
   ])).toEqual([]);
   const onWindow = [
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'node-b' },
-    { ...row('run-c', 'signal', at + 60 * 60_000), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb1' },
+    { ...row('run-c', 'signal', at + 60 * 60_000), hostname: 'msb1' },
   ];
   expect(detectBursts(onWindow)).toEqual([{
     reason: 'signal', count: 3, firstAt: onWindow[0]!.at, lastAt: onWindow[2]!.at,
-    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'node-b',
+    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'msb1',
   }]);
 });
 
 test('hostname grouping remains visible beside a same-seat burst inside the default one-minute window', () => {
   const at = Date.parse('2026-10-02T13:49:07.000Z');
   const rows = Array.from({ length: 3 }, (_, n) => ({
-    ...row(`run-${n}`, 'signal', at + n), hostname: 'node-b', seat: 'MK', entrance: 'cli-harness-ask',
+    ...row(`run-${n}`, 'signal', at + n), hostname: 'msb1', seat: 'MK', entrance: 'cli-harness-ask',
   }));
   expect(detectBursts(rows)).toEqual([
     { reason: 'signal', count: 3, firstAt: rows[0]!.at, lastAt: rows[2]!.at,
       runIds: ['run-0', 'run-1', 'run-2'], seat: 'MK', entrance: 'cli-harness-ask' },
     { reason: 'signal', count: 3, firstAt: rows[0]!.at, lastAt: rows[2]!.at,
-      runIds: ['run-0', 'run-1', 'run-2'], hostname: 'node-b' },
+      runIds: ['run-0', 'run-1', 'run-2'], hostname: 'msb1' },
   ]);
 });
 
@@ -138,10 +138,10 @@ test('recorded cross-seat host burst does not enter the existing retry warning p
   const dir = root();
   const at = Date.now() - 60_000;
   for (const [index, seat] of ['MK', 'UX', 'TC'].entries()) {
-    recordRunExit({ ...row(`host-${index}`, 'signal', at + index), hostname: 'node-b', seat,
+    recordRunExit({ ...row(`host-${index}`, 'signal', at + index), hostname: 'msb1', seat,
       entrance: 'cli-harness-ask' }, dir);
   }
-  expect(detectBursts(readRunExits(dir)).find((burst) => burst.hostname === 'node-b')).toMatchObject({ count: 3 });
+  expect(detectBursts(readRunExits(dir)).find((burst) => burst.hostname === 'msb1')).toMatchObject({ count: 3 });
   const lines: string[] = [];
   expect(warnRecentIncidentBurst(dir, new Date(), (line) => lines.push(line))).toBe(false);
   expect(lines).toEqual([]);
@@ -150,57 +150,57 @@ test('recorded cross-seat host burst does not enter the existing retry warning p
 test('host common cause keeps its three-exit threshold when seat threshold changes', () => {
   const at = Date.parse('2026-10-15T00:00:00Z');
   const rows = [0, 1, 2].map((index) => ({ ...row(`host-${index}`, 'signal', at + index * 60_000),
-    hostname: 'node-b', seat: `seat-${index}` }));
-  expect(detectBursts(rows, { threshold: 2 }).filter((burst) => burst.hostname === 'node-b'))
-    .toMatchObject([{ count: 3, hostname: 'node-b' }]);
+    hostname: 'msb1', seat: `seat-${index}` }));
+  expect(detectBursts(rows, { threshold: 2 }).filter((burst) => burst.hostname === 'msb1'))
+    .toMatchObject([{ count: 3, hostname: 'msb1' }]);
 });
 
 test('detectCommonCauseBursts bundles same host+reason exits at 0/30/59 minutes across seats and entrances', () => {
   const at = Date.parse('2026-10-15T00:00:00Z');
   const rows: RunExit[] = [
-    { ...row('run-a', 'signal', at), hostname: 'node-b', seat: 'MK', entrance: 'cli-harness-ask' },
-    { ...row('run-b', 'signal', at + 30 * 60_000), hostname: 'node-b', seat: 'UX', entrance: 'cli-dev-ask' },
-    { ...row('run-c', 'signal', at + 59 * 60_000), hostname: 'node-b', seat: 'TC', entrance: 'cli-harness-say' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1', seat: 'MK', entrance: 'cli-harness-ask' },
+    { ...row('run-b', 'signal', at + 30 * 60_000), hostname: 'msb1', seat: 'UX', entrance: 'cli-dev-ask' },
+    { ...row('run-c', 'signal', at + 59 * 60_000), hostname: 'msb1', seat: 'TC', entrance: 'cli-harness-say' },
   ];
   expect(detectCommonCauseBursts(rows)).toEqual([{
     reason: 'signal', count: 3, firstAt: rows[0]!.at, lastAt: rows[2]!.at,
-    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'node-b',
+    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'msb1',
   }]);
 });
 
 test('detectCommonCauseBursts needs three same-host same-reason exits', () => {
   const at = Date.parse('2026-10-15T00:00:00Z');
   expect(detectCommonCauseBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb1' },
   ])).toEqual([]);
   expect(detectCommonCauseBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
     { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb2' },
     { ...row('run-c', 'signal', at + 40 * 60_000), hostname: 'msb3' },
   ])).toEqual([]);
   expect(detectCommonCauseBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'unknown', at + 20 * 60_000), hostname: 'node-b' },
-    { ...row('run-c', 'pod-error', at + 40 * 60_000), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'unknown', at + 20 * 60_000), hostname: 'msb1' },
+    { ...row('run-c', 'pod-error', at + 40 * 60_000), hostname: 'msb1' },
   ])).toEqual([]);
 });
 
 test('detectCommonCauseBursts merges inside 60 minutes and not one millisecond beyond', () => {
   const at = Date.parse('2026-10-15T00:00:00Z');
   expect(detectCommonCauseBursts([
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-b', 'signal', at + 30 * 60_000), hostname: 'node-b' },
-    { ...row('run-c', 'signal', at + 60 * 60_000 + 1), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-b', 'signal', at + 30 * 60_000), hostname: 'msb1' },
+    { ...row('run-c', 'signal', at + 60 * 60_000 + 1), hostname: 'msb1' },
   ])).toEqual([]);
   const onWindow: RunExit[] = [
-    { ...row('run-on-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-on-b', 'signal', at + 30 * 60_000), hostname: 'node-b' },
-    { ...row('run-on-c', 'signal', at + 60 * 60_000), hostname: 'node-b' },
+    { ...row('run-on-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-on-b', 'signal', at + 30 * 60_000), hostname: 'msb1' },
+    { ...row('run-on-c', 'signal', at + 60 * 60_000), hostname: 'msb1' },
   ];
   expect(detectCommonCauseBursts(onWindow)).toEqual([{
     reason: 'signal', count: 3, firstAt: onWindow[0]!.at, lastAt: onWindow[2]!.at,
-    runIds: ['run-on-a', 'run-on-b', 'run-on-c'], hostname: 'node-b',
+    runIds: ['run-on-a', 'run-on-b', 'run-on-c'], hostname: 'msb1',
   }]);
 });
 
@@ -214,22 +214,22 @@ test('detectCommonCauseBursts never judges hostname-unobserved rows a common cau
   expect(detectCommonCauseBursts(hostless)).toEqual([]);
   expect(detectCommonCauseBursts([
     ...hostless,
-    { ...row('run-d', 'signal', at + 50 * 60_000), hostname: 'node-b' },
-    { ...row('run-e', 'signal', at + 55 * 60_000), hostname: 'node-b' },
+    { ...row('run-d', 'signal', at + 50 * 60_000), hostname: 'msb1' },
+    { ...row('run-e', 'signal', at + 55 * 60_000), hostname: 'msb1' },
   ])).toEqual([]);
 });
 
 test('detectCommonCauseBursts lets one runId contribute to one bundle only', () => {
   const at = Date.parse('2026-10-15T00:00:00Z');
   const rows: RunExit[] = [
-    { ...row('run-a', 'signal', at), hostname: 'node-b' },
-    { ...row('run-a', 'signal', at + 10 * 60_000), hostname: 'node-b' },
-    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'node-b' },
-    { ...row('run-c', 'signal', at + 30 * 60_000), hostname: 'node-b' },
+    { ...row('run-a', 'signal', at), hostname: 'msb1' },
+    { ...row('run-a', 'signal', at + 10 * 60_000), hostname: 'msb1' },
+    { ...row('run-b', 'signal', at + 20 * 60_000), hostname: 'msb1' },
+    { ...row('run-c', 'signal', at + 30 * 60_000), hostname: 'msb1' },
   ];
   expect(detectCommonCauseBursts(rows)).toEqual([{
     reason: 'signal', count: 3, firstAt: rows[0]!.at, lastAt: rows[3]!.at,
-    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'node-b',
+    runIds: ['run-a', 'run-b', 'run-c'], hostname: 'msb1',
   }]);
 });
 
@@ -371,7 +371,7 @@ test('CLI incidents reads rows and bursts in JSON or human format and distinguis
 test('Pod launch after a burst warns once and still dispatches; stale burst does not warn', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   delete process.env.ELANOUS_HARNESS_SEAT;
   for (let n = 0; n < 3; n++) recordRunExit({ ...row(`run-${n}`, 'signal', Date.now() - 10 * 60_000), entrance: 'cli-harness-ask' }, dir);
   let dispatched = 0;
@@ -399,7 +399,7 @@ test('Pod launch after a burst warns once and still dispatches; stale burst does
 test('failed Pod exit records the classified reason, status and signal once without changing the classified line', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation((_input, deps) => {
     deps?.onOutput?.('[self-dev] 1 goal 병렬 실행 · run run-recorded\n');
     return 143;
@@ -421,7 +421,7 @@ test('failed Pod exit records the classified reason, status and signal once with
 test('Pod launch warns only for its own seat and entrance burst', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   delete process.env.ELANOUS_HARNESS_SEAT;
   for (let n = 0; n < 3; n++) recordRunExit({ ...row(`run-mk-warning-${n}`, 'pod-error', Date.now() - 30_000 + n),
     seat: 'MK', entrance: 'cli-harness-ask' }, dir);
@@ -441,7 +441,7 @@ test('Pod launch warns only for its own seat and entrance burst', async () => {
 test('Pod ask records plain pod-error tail with its flagged seat and entrance before any run ledger exists', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation((_input, deps) => {
     deps?.onOutput?.('[self-dev] 1 goal 병렬 실행 · run run-before-ledger\npod-error: pool unavailable\n');
     return 1;
@@ -458,7 +458,7 @@ test('Pod ask records plain pod-error tail with its flagged seat and entrance be
 test('Pod launch retains an inherited harness seat in its incident', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   process.env.ELANOUS_HARNESS_SEAT = 'TC';
   const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation((_input, deps) => {
     deps?.onOutput?.('[self-dev] 1 goal 병렬 실행 · run run-env-seat\npod-error: pool unavailable\n');
@@ -474,7 +474,7 @@ test('Pod launch retains an inherited harness seat in its incident', async () =>
 test('Pod launch uses a flagged seat over an inherited seat when recording incidents', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   process.env.ELANOUS_HARNESS_SEAT = 'TC';
   const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation((_input, deps) => {
     deps?.onOutput?.('[self-dev] 1 goal 병렬 실행 · run run-flag-seat\npod-error: pool unavailable\n');
@@ -490,7 +490,7 @@ test('Pod launch uses a flagged seat over an inherited seat when recording incid
 test('unwritable incident path leaves classified output and exit untouched', async () => {
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
-  process.env.ELANOUS_POD_POOL = 'pool-node-b@node-b:8';
+  process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:8';
   writeFileSync(join(dir, 'incidents'), 'not a directory');
   recordClassifiedHarnessPodExit('run-written', 'signal', 143);
   const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation((_input, deps) => {

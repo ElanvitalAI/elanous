@@ -28,6 +28,8 @@ export interface GhGovernorPolicy {
     readonly graphqlPerActorPerHour: number; readonly actorOverrides: Readonly<Record<string, number>>;
     /** LATEST-LOCAL-GIT-SOURCE safety net: global sum cap across every seat + reserved lane per rolling hour. */
     readonly graphqlGlobalPerHour: number;
+    /** GH-BUDGET-DIRECT-LAND-GIT: slice of global cap reserved for land lanes (non-lane seats stop at global - reserve). */
+    readonly landLaneReservePerHour?: number;
   };
   /** Local git single source of truth (LATEST-LOCAL-GIT-SOURCE · open-pr-snapshot.ts). */
   readonly localGitLatest: {
@@ -101,6 +103,7 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       graphqlPerSeatPerHour: num('budget', 'graphql_per_seat_per_hour', 0), overrides,
       graphqlPerActorPerHour: num('budget', 'graphql_per_actor_per_hour', 0), actorOverrides,
       graphqlGlobalPerHour: num('budget', 'graphql_global_per_hour', 0),
+      ...(v?.budget?.land_lane_reserve_per_hour !== undefined ? { landLaneReservePerHour: num('budget', 'land_lane_reserve_per_hour', 0) } : {}),
     },
     localGitLatest: {
       refreshIntervalSec: num('local_git_latest', 'refresh_interval_sec'),
@@ -174,7 +177,7 @@ export interface RateLimitHit { readonly secondary: boolean; readonly retryAfter
 /** GitHub's own words for a limit hit (primary or secondary) in gh's stderr/stdout · null = no limit hit. */
 export function detectRateLimit(output: string): RateLimitHit | null {
   const secondary = /secondary rate limit|abuse detection|exceeded a secondary/i.test(output);
-  const primary = /API rate limit (already )?exceeded|rate limit exceeded|HTTP 429|was submitted too quickly/i.test(output);
+  const primary = /API rate limit (already )?exceeded|rate limit exceeded|RESOURCE_LIMITS_EXCEEDED|HTTP 429|was submitted too quickly/i.test(output);
   if (!secondary && !primary) return null;
   const ra = /retry[- ]after[":=\s]+(\d{1,5})/i.exec(output);
   const line = output.split(/\r?\n/).find(l => /rate limit|abuse|too quickly|429/i.test(l)) ?? '';
@@ -200,8 +203,17 @@ export interface Cooldown {
 
 export const governorHome = (stateRoot: string): string => join(stateRoot, 'gh-governor');
 export const cooldownPath = (stateRoot: string): string => join(governorHome(stateRoot), 'cooldown.json');
+export const budgetSnapshotPath = (stateRoot: string): string => join(governorHome(stateRoot), 'budget-snapshot.json');
 const ymd = (ms: number): string => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
 export const ledgerPath = (stateRoot: string, ms: number): string => join(governorHome(stateRoot), 'ledger', `${ymd(ms)}.jsonl`);
+
+export interface GhBudgetSnapshot {
+  readonly at: string;
+  readonly globalUsed: number;
+  readonly globalCap: number;
+  readonly perSeatCap: number;
+  readonly perActorCap: number;
+}
 
 function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(join(path, '..'), { recursive: true });
@@ -282,17 +294,18 @@ export function graphqlUsedLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, 
   return lastHour(d).filter(r => r.s === seat && !r.ln).length;
 }
 
-export interface GraphqlUse { readonly seat: number; readonly actor: number; readonly lane: number; readonly global: number }
-/** One ledger read → this caller's four counters for the last hour (seat ceiling · actor cap · lane · global sum). */
+export interface GraphqlUse { readonly seat: number; readonly actor: number; readonly lane: number; readonly global: number; readonly nonLane: number }
+/** One ledger read → this caller's counters for the last hour (seat ceiling · actor cap · lane · global sum · non-lane sum). */
 export function graphqlUseLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, who: GovernorWho): GraphqlUse {
   const rows = lastHour(d);
-  let seat = 0; let actor = 0; let lane = 0;
+  let seat = 0; let actor = 0; let lane = 0; let nonLane = 0;
   for (const r of rows) {
+    if (!r.ln) nonLane++;
     if (r.s === who.seat && !r.ln) seat++;
     if (rowActor(r) === who.actor && !r.ln) actor++;
     if (who.lane && r.ln === who.lane.name) lane++;
   }
-  return { seat, actor, lane, global: rows.length };
+  return { seat, actor, lane, global: rows.length, nonLane };
 }
 
 export const seatBudget = (policy: GhGovernorPolicy, seat: string): number => policy.budget.overrides[seat.toUpperCase()] ?? policy.budget.graphqlPerSeatPerHour;
@@ -399,6 +412,13 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
     if (who.lane) {
       if (use.lane >= who.lane.graphqlPerHour) return refuse(`lane ${who.lane.name} (${who.actor}) GraphQL budget ${use.lane}/${who.lane.graphqlPerHour}`);
     } else if (d.seat !== 'unattributed') {
+      const reserve = d.policy.budget.landLaneReservePerHour ?? 0;
+      if (reserve > 0 && globalCap > reserve) {
+        const nonLaneCap = globalCap - reserve;
+        if (use.nonLane >= nonLaneCap) {
+          return refuse(`non-land GraphQL budget ${use.nonLane}/${nonLaneCap} (land-lane reserve ${reserve}/h)`);
+        }
+      }
       const actorCap = actorBudget(d.policy, who.actor);
       if (use.actor >= actorCap) return refuse(`actor ${who.actor} GraphQL budget ${use.actor}/${actorCap} (seat ${d.seat} ${use.seat}/${seatBudget(d.policy, d.seat)})`);
       const cap = seatBudget(d.policy, d.seat);
@@ -408,11 +428,27 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
   return { allow: true };
 }
 
+/** TRIGGER-PRED-EXHAUSTION: write the rolling 1h global GraphQL usage snapshot for declarative `forecast` triggers. */
+export function writeBudgetSnapshot(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 'policy'>): GhBudgetSnapshot {
+  const snap: GhBudgetSnapshot = {
+    at: new Date(d.now()).toISOString(),
+    globalUsed: lastHour(d).length,
+    globalCap: d.policy.budget.graphqlGlobalPerHour,
+    perSeatCap: d.policy.budget.graphqlPerSeatPerHour,
+    perActorCap: d.policy.budget.graphqlPerActorPerHour,
+  };
+  writeJsonAtomic(budgetSnapshotPath(d.stateRoot), snap);
+  return snap;
+}
+
 /** After one gh call that reached GitHub: the ledger row, and a limit hit → the global cooldown. Returns the hit, if any. */
 export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exitCode: number; readonly output: string }): Cooldown | null {
   if (c.kind === 'meta') return null;
   const hit = r.exitCode === 0 ? null : detectRateLimit(r.output);
   appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : 'fail' });
+  if (c.kind === 'graphql') {
+    try { writeBudgetSnapshot(d); } catch { /* snapshot must never fail a gh call */ }
+  }
   return hit ? noteRateLimit(d, hit, c.label) : null;
 }
 

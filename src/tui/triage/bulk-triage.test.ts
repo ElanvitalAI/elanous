@@ -144,11 +144,12 @@ describe('burst of 10 / 20 / cap+5 mails → ONE bundle turn, ONE card, no mail 
     expect(r.out.text.split('\n').filter((l) => /^\d+\. \[P[01]\]/u.test(l)).length).toBe(8);
     expect(r.out.text).toContain('[P3] 정보 7건 · 흡수만');
   });
-  test('cap + 5 crosses the notice cap: overflow folds into the same bundle and card (crown in the folded tail still P0)', () => {
+  test('cap + 5 crosses the notice cap: overflow folds into the same bundle and card (crown past the cap keeps its own row · P0)', () => {
     // The cap is the boundary under test (main moved it 20 → 100) — the burst is sized from it so it always crosses.
     const n = NEXT_TUI_NOTICE_CAP + 5;
     const r = burst(n, { crownAt: n - 2 });
-    expect([r.turns, r.remaining, r.again, r.notices]).toEqual([1, 0, 'none', NEXT_TUI_NOTICE_CAP + 1]); // cap mails + 1 overflow guide
+    // cap mails + 1 overflow guide + the crown mail past the cap: OP-FIRST-CLASS-DECISION-LANE never folds a first-class mail.
+    expect([r.turns, r.remaining, r.again, r.notices]).toEqual([1, 0, 'none', NEXT_TUI_NOTICE_CAP + 2]);
     expect(r.out.card!.received).toBe(n);
     expect(r.out.card!.counts).toEqual({ p0: 4, p1: 5, p2: 5, p3: n - 14, noise: 0 });
     expect([...r.out.card!.accountedIds].sort()).toEqual(r.ids);

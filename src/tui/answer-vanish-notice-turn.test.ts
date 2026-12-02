@@ -16,7 +16,7 @@ import { chatRowsOnScreen, createTranscriptVanishDetector, type TranscriptVanish
 
 const ANSWER = 'REVIEW-2 handoff is done but the tab is not closed yet.';
 const mail = (n: number) => `[from JUD-${n} · action]\nmsg:14098${n} · review request for PR #3991${n}\n`
-  + `${'Please re-run the focused tests on node-b and post the receipt path with the head sha. '.repeat(4)}`;
+  + `${'Please re-run the focused tests on msb1 and post the receipt path with the head sha. '.repeat(4)}`;
 const DIGEST = `[seat-mail digest] 7 mails — 7 need action · 0 info (every mail below needs a reply)\n\n${
   [1, 2, 3, 4, 5, 6, 7].map(mail).join('\n\n')}`;
 

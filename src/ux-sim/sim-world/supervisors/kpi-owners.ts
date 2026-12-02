@@ -1,4 +1,4 @@
-// SIM-WORLD supervisors · KPI-OWNERS (대표 11-29 16:2x «관측만 하고 책임은 없던 현상, 지금 다 개선되었나요?» · D-20261129-04 감독
+// SIM-WORLD supervisors · KPI-OWNERS (CEO 11-29 16:2x «관측만 하고 책임은 없던 현상, 지금 다 개선되었나요?» · D-20261129-04 감독
 //구조 변경 = 시뮬 필수). Every scene drives the REAL doors on a temp universe: the real `eln loop trigger register` action
 // (commander · src/loops/trigger-cli.ts), the real trigger registry (temp sqlite), the real run-doctor body with its real loop
 // lane reader (liveLoopDeps — only retry/rail/post are ports), the real kit/case-ledger and kit/supervisor-index/owners over the
@@ -43,7 +43,7 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 /** Shipped owned detectors the seeds rotate through (graph id → its owner supervisor · literal, rule 11). */
 const SHIPPED: ReadonlyArray<readonly [string, string]> = [['world-sweep', 'guardian'], ['board-steward', 'dsp'], ['dev-review-post-impl', 'judge-butler'], ['gh-mirror', 'guardian'], ['op-pulse', 'guardian']];
 
-/** A temp tree: the shipped detector verbatim ⊕ an unowned copy ⊕ one naming a demoted agent · the owner's agent.yaml only. */
+/** A temp tree: the shipped detector verbatim + unowned + unknown + multi-owner + empty-owner copies · the owner's agent.yaml only. */
 function tree(root: string, graph: string, owner: string): void {
   const t = join(root, 'graphs', 'triggers');
   mkdirSync(t, { recursive: true });
@@ -52,6 +52,14 @@ function tree(root: string, graph: string, owner: string): void {
   const stripped = text.replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, '\n').replace(`graph_id: ${graph}`, 'graph_id: orphan-watch');
   writeFileSync(join(t, 'orphan-watch.yaml'), stripped);
   writeFileSync(join(t, 'ghost-watch.yaml'), text.replace(`graph_id: ${graph}`, 'graph_id: ghost-watch').replace(`loop:${owner}@1`, 'loop:macrophage@1'));
+  const twoOwners = text
+    .replace(`graph_id: ${graph}`, 'graph_id: two-owners-watch')
+    .replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, `\nsupervisors:\n  - { ref: 'loop:${owner}@1', role: primary }\n  - { ref: 'loop:rival@1', role: primary }\n`);
+  writeFileSync(join(t, 'two-owners-watch.yaml'), twoOwners);
+  const emptyOwner = text
+    .replace(`graph_id: ${graph}`, 'graph_id: empty-owner-watch')
+    .replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, `\nsupervisors:\n  - { ref: '', role: primary }\n`);
+  writeFileSync(join(t, 'empty-owner-watch.yaml'), emptyOwner);
   mkdirSync(join(root, 'graphs', 'loop-agents', owner), { recursive: true });
   copyFileSync(join(REPO, 'graphs', 'loop-agents', owner, 'agent.yaml'), join(root, 'graphs', 'loop-agents', owner, 'agent.yaml'));
 }
@@ -103,7 +111,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ctx.recorder.event('sup:kpi-owners-refuse', { seed, graph, ...r });
         if (r.exit !== 1) return fail('exit', `seed ${seed}: exit ${r.exit}`);
         if (JSON.stringify(r.rows) !== JSON.stringify([`${graph}:${owner}`])) return fail('rows', `seed ${seed}: ${JSON.stringify(r.rows)}`);
-        if (r.refused.length !== 2 || !r.refused.some(l => l.includes('orphan-watch: no owner supervisor')) || !r.refused.some(l => l.includes('owner supervisor macrophage has no')))
+        if (
+          r.refused.length !== 4
+          || !r.refused.some(l => l.includes('orphan-watch: no owner supervisor'))
+          || !r.refused.some(l => l.includes('owner supervisor macrophage has no'))
+          || !r.refused.some(l => l.includes('two-owners-watch: no owner supervisor'))
+          || !r.refused.some(l => l.includes('empty-owner-watch: no owner supervisor'))
+        )
           return fail('refused', `seed ${seed}: ${JSON.stringify(r.refused)}`);
       }
       return { ok: true };
@@ -133,7 +147,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (cases[0]!.history.map(h => h.state).join('>') !== 'detected>acting>escalated') return fail('ladder', `seed ${seed}: ${cases[0]!.history.map(h => h.state).join('>')}`);
         if (JSON.stringify(retries) !== JSON.stringify([`${graph}@${window}`])) return fail('one-retry', `seed ${seed}: ${JSON.stringify(retries)}`);
         if (posts.length !== 1) return fail('one-card', `seed ${seed}: ${JSON.stringify(posts.map(p => p.key))}`);
-        const seat = String((parse(readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8')) as { loop: { owner: string } }).loop.owner).toUpperCase();
+        const rawOwner = String((parse(readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8')) as { loop: { owner: string } }).loop.owner).toUpperCase();
+        // DECISION-TIERS-COORDINATOR-OWN (#42011 · decision-routing.yaml loop-exception): OP-owned trigger exceptions route to TC.
+        const seat = rawOwner === 'OP' ? 'TC' : rawOwner;
         if (posts[0]!.to !== seat) return fail('card-seat', `seed ${seed}: ${posts[0]!.to} ≠ ${seat}`);
         if (!posts[0]!.body.includes(`책임 감독 loop:${owner}`)) return fail('card-names-owner', `seed ${seed}: ${posts[0]!.body.slice(0, 160)}`);
       }
@@ -191,18 +207,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           for (const s of j.supervises ?? []) rows.set(s.graph, (rows.get(s.graph) ?? 0) + 1);
         }
         const twice = [...rows].filter(([, n]) => n > 1).map(([g]) => g);
-        const guardian = readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8');
+        const guardianDoc = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8')) as { subs?: Array<{ id?: string; absorbs?: readonly string[] }> };
         const [gone, sub] = DELETED[seed % DELETED.length]!;
         ctx.recorder.event('sup:kpi-owners-shipped', { seed, top: a.top, unownedKpis: a.unownedKpis, dup: a.duplicateOwnerKpis, unownedDetectors: a.unownedDetectors, twice, gone });
         if (a.unownedKpis.length) return fail('unowned-kpis', JSON.stringify(a.unownedKpis));
         if (a.duplicateOwnerKpis.length) return fail('two-owners', JSON.stringify(a.duplicateOwnerKpis));
         if (a.unownedDetectors.length) return fail('unowned-detectors', JSON.stringify(a.detectors.filter(d => !d.ok)));
         if (twice.length) return fail('supervised-twice', JSON.stringify(twice));
-        // ⊕ memory-steward (MEMORY-STEWARD-LOOP · landed without this list) ⊕ brd (BRD-LOOP-AGENT 12-01 · the BRD tab → loop agent)
-        if (JSON.stringify(a.top) !== '["admin","brd","dsp","guardian","judge-butler","memory-steward","release-rocket","review-loop","run-doctor","steward-mail","train-manager"]') return fail('top-eleven', JSON.stringify(a.top));
+        // ⊕ memory-steward ⊕ brd ⊕ gate-desk (GATE-DESK 2b) ⊕ tc/mk/ux-super-agent (COORD-TEMPLATE-MK-UX)
+        if (JSON.stringify(a.top) !== '["admin","brd","dsp","gate-desk","guardian","judge-butler","memory-steward","mk-super-agent","release-rocket","review-loop","run-doctor","steward-mail","tc-super-agent","train-manager","ux-super-agent"]') return fail('top-fifteen', JSON.stringify(a.top));
         if (existsSync(join(REPO, 'graphs', 'ops', `${gone}.yaml`))) return fail('deleted', `${gone}.yaml still ships`);
-        const subBlock = guardian.slice(guardian.indexOf(`id: ${sub}`));
-        if (guardian.indexOf(`id: ${sub}`) < 0 || !/absorbs: \[[^\]]*\]/u.exec(subBlock)?.[0].includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);
+        const subRow = guardianDoc.subs?.find(entry => entry.id === sub);
+        if (!subRow || !(subRow.absorbs ?? []).includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);
       }
       return { ok: true };
     },

@@ -50,7 +50,7 @@ export interface CompatSummary {
 }
 
 export interface CompatOpts {
-  /** Endpoint root, e.g. `http://192.168.0.50:1234`. The tester
+  /** Endpoint root, e.g. `http://192.168.0.132:1234`. The tester
    *  appends `/v1/...` itself, tolerating trailing slashes or an
    *  already-present `/v1`. */
   baseUrl: string;

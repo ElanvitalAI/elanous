@@ -25,15 +25,16 @@ test('worker device emits existing wire frames and deterministic injected anomal
   expect(simWorldScenarios.map(item => item.id)).toEqual(['WORKER-STALL', 'WORKER-DEATH', 'WORKER-APPROVAL', 'WORKER-REORDER', 'WORKER-FLOOD', 'WORKER-MIXED', 'WORKER-BINDINGS', 'WORKER-WIRE-ACCEPT', 'WORKER-WIRE-REJECT']);
 });
 
-test('four kinds forward their frames to the supplied nexus port without replacing it', async () => {
+test('five kinds forward their frames to the supplied nexus port without replacing it', async () => {
   const calls: Array<{ kind: string; pane: string | undefined; seq: number }> = [];
   const port = { async publish(kind: string, frame: { pane?: string; seq: number }) { calls.push({ kind, pane: frame.pane, seq: frame.seq }); } };
-  for (const kind of ['shell', 'inline-agent', 'pane-agent', 'cli'] as const) {
+  for (const kind of ['shell', 'script', 'inline-agent', 'pane-agent', 'cli'] as const) {
     const worker = createWorkerSim(`pane-${kind}`, () => 42, kind);
     await worker.publish(port, { kind: 'state', state: 'working' });
   }
   expect(calls).toEqual([
     { kind: 'shell', pane: 'pane-shell', seq: 1 },
+    { kind: 'script', pane: 'pane-script', seq: 1 },
     { kind: 'inline-agent', pane: 'pane-inline-agent', seq: 1 },
     { kind: 'pane-agent', pane: 'pane-pane-agent', seq: 1 },
     { kind: 'cli', pane: 'pane-cli', seq: 1 },
@@ -65,6 +66,7 @@ test('worker world through the kernel: all 7 worker scenarios + wire accept/reje
         'WORKER-BINDINGS:legacy:pass', 'WORKER-BINDINGS:graph:pass',
         'WORKER-WIRE-ACCEPT:legacy:pass', 'WORKER-WIRE-ACCEPT:graph:pass',
         'WORKER-WIRE-REJECT:legacy:pass', 'WORKER-WIRE-REJECT:graph:pass',
+        'WORKER-S5-MISSION-LIFECYCLE:legacy:pass', 'WORKER-S5-MISSION-LIFECYCLE:graph:pass',
       ]);
       expect(summary.ok).toBe(true);
     }

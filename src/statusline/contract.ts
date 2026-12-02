@@ -22,15 +22,31 @@ export const STATUSLINE_JSON_SCHEMA = {
     position: { enum: ['bottom', 'above-input'] },
     bands: { type: 'object', additionalProperties: false,
       properties: { xs: { type: 'integer', minimum: 1 }, sm: { type: 'integer', minimum: 1 }, md: { type: 'integer', minimum: 1 } } },
+    compute: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['id', 'op'],
+      properties: {
+        id: ID,
+        op: { enum: ['sum', 'ratio', 'grade'] },
+        fields: IDS,
+        numerator: ID,
+        denominator: ID,
+        cases: { type: 'array', items: {
+          type: 'object', additionalProperties: false, required: ['when', 'value'],
+          properties: { when: ID, value: { type: ['string', 'number', 'boolean'] } },
+        } },
+        default: { type: ['string', 'number', 'boolean'] },
+      },
+    } },
     segments: { type: 'array', items: {
       type: 'object', additionalProperties: false, required: ['id', 'source', 'field'],
       properties: {
         id: ID,
-        source: { enum: ['session', 'provider', 'machines', 'seats', 'loops', 'git', 'alerts', 'build'] },
+        source: { enum: ['session', 'provider', 'machines', 'seats', 'loops', 'git', 'alerts', 'build', 'computed'] },
         field: ID,
         label: { type: 'string' },
         format: { enum: ['text', 'count', 'ratio', 'dot'] },
         when: ID,
+        priority: { type: 'integer' },
       },
     } },
     rules: { type: 'array', items: {

@@ -26,6 +26,7 @@ import { crownRecordInput, pointDecisionToBus } from '../kit/decision-bus/index.
 import { BUS_HQ_SPACE } from '../op-context-bus/spaces.js';
 import { BUS_COORDINATOR_SEAT } from '../op-context-bus/seat-turn.js';
 import { registerCrownConflictLint } from './crown-conflict-cli.js';
+import { routeDecisionLive, routeHead } from '../kit/decision-routing/index.js';
 // Preserve the formatter export for existing consumers of this CLI module.
 export { formatDecisionRow } from './decision-list-format.js';
 
@@ -146,8 +147,9 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     .option('--resume-question <qid>').option('--run <runId>')
     .option('--ref <url>', '참조 (반복)', repeat, [] as string[])
     .option('--due <when>', '기한 — UTC ISO(2026-10-04T09:00:00Z) 또는 +Nh(지금부터 N시간) · 기한 2시간 전 텔레그램·디스코드로 다시 알린다')
+    .option('--kind <kind>', '결정 종류(graphs/policies/decision-routing.yaml kinds) — 자리 제안이 조율자 몫이면 OP 대신 그 주인에게 간다')
     .option('--json').option('--hq-override')
-    .action((o: { due?: string; title: string; category: DecisionCategory; s: string; c: string; q?: string; a?: string; pendingQuestion?: string; option: string[]; recommend?: string; why?: string; skipRecommend?: string; xcheck: string[]; noXcheck?: string; alternative?: string; dissent?: string; track?: DecisionTrack; agent?: string; session?: string; resumeQuestion?: string; run?: string; ref: string[]; json?: boolean; hqOverride?: boolean }) => fail(() => {
+    .action((o: { kind?: string; due?: string; title: string; category: DecisionCategory; s: string; c: string; q?: string; a?: string; pendingQuestion?: string; option: string[]; recommend?: string; why?: string; skipRecommend?: string; xcheck: string[]; noXcheck?: string; alternative?: string; dissent?: string; track?: DecisionTrack; agent?: string; session?: string; resumeQuestion?: string; run?: string; ref: string[]; json?: boolean; hqOverride?: boolean }) => fail(() => {
       if (o.run !== undefined && o.resumeQuestion === undefined) throw new Error('--run requires --resume-question');
       if (o.skipRecommend !== undefined && (o.recommend !== undefined || o.why !== undefined)) throw new Error('choose recommendation or skip, not both');
       if (o.skipRecommend === undefined && (!o.recommend || !o.why)) throw new Error('--recommend and --why required, or --skip-recommend <reason>');
@@ -216,11 +218,16 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
           ...(validated.dueAt ? [`기한: ${validated.dueAt}`] : []),
           ...((validated.raisedBy.track || validated.raisedBy.session) ? [`발신 맥락: track=${validated.raisedBy.track ?? '-'} · session=${validated.raisedBy.session ?? '-'}`] : []),
         ].join('\n');
+        // DECISION-TIERS-COORDINATOR-OWN (대표 12-02 14:4x): a seat proposal whose kind is a coordinator's goes to that owner, not OP ·
+        // a crown category (money · security · secret · irreversible · publish) stays first_class through OP · no --kind = OP as before.
+        const route = routeDecisionLive({ ...(o.kind ? { kind: o.kind } : {}), category: validated.category, from: seat, fallback: 'OP' });
+        const to = route.to;
+        const routedBody = `${routeHead(route)}${body}${route.rerouted ? `\n결정 라우팅: ${route.reason} · 기한 ${route.dueMin}분 · 넘기면 사다리 한 칸 위(주인 → up → OP)` : ''}`;
         const store = openMsgStore(join(config.stateDir ?? elanousStateRoot(), 'msg', 'messages.db'));
         try {
-          const message = store.append({ from: seat, to: 'OP', kind: 'question', body });
-          recordAction({ kind: 'decision', verb: 'propose', by: seat, to: 'OP', ref: `msg:${message.id}`, why: validated.title, source: 'decisions' });
-          return emit({ routedTo: 'OP', messageId: message.id, body }, o.json, `OP 우편으로 제안 전달: #${message.id}`);
+          const message = store.append({ from: seat, to, kind: 'question', body: routedBody });
+          recordAction({ kind: 'decision', verb: 'propose', by: seat, to, ref: `msg:${message.id}`, why: validated.title, source: 'decisions' });
+          return emit({ routedTo: to, messageId: message.id, body: routedBody, route }, o.json, `${to} 우편으로 제안 전달: #${message.id}${route.rerouted ? ` (${route.reason})` : ''}`);
         } finally { store.close(); }
       }
       const entry = new DecisionLedger(config).raise(validated);

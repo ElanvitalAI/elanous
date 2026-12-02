@@ -22,7 +22,9 @@ import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
 import { frozenBy, holdsCovering } from '../hold-ledger/hold-ledger.js';
 import { GREEN_RULES, isE4Cell, judgeCell, RULES_VERSION, signWithoutE4, simEvidenceLine, type CellIn, type PrFacts, type Verdict } from './done-when.js';
 import { evidenceCommandOf } from '../release-loop/checklist.js';
+import { evidencePrRefs } from '../release-loop/green-triage.js';
 import { pv } from '../loop-agent/policy-context.js';
+import { recoveryCovers, type RecoveryHold } from '../kit/op-phase/index.js';
 import { emptyQueueLedger, loadJudgeQueuePolicy, planJudgeQueue, queueReasonFor, wakeBody, type QueueIn, type QueueKpi, type QueueRow } from '../kit/judge-queue/index.js';
 import { BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel, type ButlerMemory, type ButlerState, type Case } from './memory.js';
 import { cardBody, decideStanding, disputeOf, loadJudgeStandards, strictRefusal, type EvidenceStandard, type JudgeStandardsPolicy, type StandardCase } from '../kit/judge-standards/index.js';
@@ -81,12 +83,17 @@ export interface ButlerView {
    *  build, so a run that failed on the old build is tried again at once on a new one (11-28 11:44Z: «10:54Z 뒤 대기» after
    *  the rail that carried the fix). Absent = one window per cell (as before). */
   readonly build?: string | null;
+  /** OP-PHASE RECOVERY (kit/op-phase recoveryHold): the run doctor's cause in force — its cells / PRs are not signed while it holds
+   *  (the owner's fix first · a receipt of a failing cause is not evidence yet). Absent / null = no hold. */
+  readonly recovery?: RecoveryHold | null;
 }
 
 export type Action =
   | { kind: 'sign'; cell: string; why: string; evidence: readonly string[]; expected: { title: string; status: string; evidence: string }; doneBy: string | null; e4Run?: boolean }
   /** NO-AUTO-PAPER-CELLS: a green cell carrying «E4 대기» — the butler's own evidence run attaches E4 to that same cell. */
   | { kind: 'e4-attach'; cell: string }
+  /** GATE-DESK-PREGATE-LIGHT-KIND: yellow cell whose bound merged PR lacks a same-head receipt → auto-submit pregate-light to the desk. */
+  | { kind: 'pregate-light'; cell: string; pr: number; head: string; why: string }
   | { kind: 'escalate-cell'; cell: string; why: string; key: string }
   | { kind: 'policy-review'; cell: string; why: string; key: string }
   | { kind: 'withdraw-escalation'; cell: string; key: string; verdict: Verdict }
@@ -193,6 +200,35 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
     if (at && nowMs - Date.parse(at) < pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000) { e4.cooldown++; continue; }
     if (e4.candidates >= e4Cap) { e4.cap++; continue; }
     actions.push({ kind: 'e4-attach', cell: c.id }); e4.candidates++;
+  }
+  // GATE-DESK-PREGATE-LIGHT-KIND: yellow cell whose bound merged PR lacks a same-head receipt → request pregate-light via GATE-DESK
+  if (opts.desk) {
+    const pregateCap = pv('desk_submit_per_tick', 40);
+    const retryWindowMs = pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000;
+    const seenPrHead = new Set<string>();
+    let pregatePlanned = 0;
+    for (const c of view.cells) {
+      if (pregatePlanned >= pregateCap) break;
+      if (c.status !== 'yellow' || isE4Cell(c.id) || state.reversed[c.id] || namedByHold(view.holds, c.id, now)) continue;
+      const v = verdicts.get(c.id);
+      if (!v || v.kind !== 'missing') continue;
+      const refs = evidencePrRefs(c.evidence ?? '');
+      const cited = refs.map(pr => view.prFacts.get(pr)).filter((f): f is PrFacts => !!f && f.merged);
+      if (!cited.length) continue;
+      const split = boundPrs(c.id, cited.map(f => f.pr), pr => view.prFacts.get(pr)?.binding ?? null, GREEN_RULES.prBinding);
+      for (const f of cited) {
+        if (pregatePlanned >= pregateCap) break;
+        if (!split.bound.includes(f.pr) || !f.landedHead) continue;
+        if (f.receipt && f.receipt.head === f.landedHead) continue;
+        const prHead = `${f.pr}:${f.landedHead.slice(0, 12)}`;
+        if (seenPrHead.has(prHead)) continue;
+        const at = state.sent[selfRunKey('pregate-light', prHead, view.build)];
+        if (at && nowMs - Date.parse(at) < retryWindowMs) continue;
+        seenPrHead.add(prHead);
+        actions.push({ kind: 'pregate-light', cell: c.id, pr: f.pr, head: f.landedHead, why: v.why });
+        pregatePlanned++;
+      }
+    }
   }
   // BUTLER-RESCAN (rail 78): a cell escalated as security-4 is re-judged when the rules changed or the escalation is ≥ 30 min
   // old with the cell still yellow; no longer security-4 → withdraw the escalation (signed now, or what is still missing).
@@ -312,6 +348,8 @@ export interface ButlerPorts {
   readCell(cell: string): CellIn | null;
   /** AUTHOR-RESOLVE test seam — the writer rules (absent = the land-steward pack · kit/writer-seat/live). */
   readonly writerRules?: WriterRules;
+  /** CELL-WRITER-LEASE-LEDGER — active nexus lease seat for a cell, checked before checklist/owner fallback. */
+  readonly leaseOf?: (cellId: string) => string | undefined;
   /** Fresh PR facts (receipt · focused · files/security-4 · Terra) for a cell's cited PRs — read immediately before signing. */
   freshFacts(cell: CellIn): ReadonlyMap<number, PrFacts>;
   /** Semantic classification and evidence judgment. Missing, malformed or failed judgment never authorizes a sign. */
@@ -377,8 +415,9 @@ export interface DeskJobView {
   readonly host?: string;
   readonly result?: { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string };
 }
+export type DeskJobKind = 'e4-evidence' | 'sim-scene' | 'pregate-light';
 export interface DeskPort {
-  submit(kind: 'e4-evidence' | 'sim-scene', params: Readonly<Record<string, string>>): { key: string; status: string; reused: boolean; requeued: boolean; attempt: number };
+  submit(kind: DeskJobKind, params: Readonly<Record<string, string>>): { key: string; status: string; reused: boolean; requeued: boolean; attempt: number };
   collect(): readonly DeskJobView[];
 }
 
@@ -463,11 +502,13 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     for (const j of got) {
       desk.collected++;
       const subject = j.params.cell || j.key;
-      const caseKind = j.kind === 'sim-scene' ? 'sim-run' : 'e4-run';
-      const fact = j.kind === 'sim-scene' ? view.prFacts.get(Number(j.params.pr)) : undefined;
+      const caseKind: Case['kind'] = j.kind === 'sim-scene' ? 'sim-run' : j.kind === 'pregate-light' ? 'pregate-light' : 'e4-run';
+      const fact = j.kind === 'sim-scene' || j.kind === 'pregate-light' ? view.prFacts.get(Number(j.params.pr)) : undefined;
       const stale = j.kind === 'e4-evidence' ? !!view.build && j.params.build !== view.build
         : !!fact?.landedHead && !(fact.landedHead.startsWith(j.params.head ?? '') || (j.params.head ?? '').startsWith(fact.landedHead));
-      const what = j.kind === 'sim-scene' ? `${j.params.world}/${j.params.scene} #${j.params.pr}@${(j.params.head ?? '').slice(0, 12)}` : `E4 @${(j.params.build ?? '').slice(0, 12)}`;
+      const what = j.kind === 'sim-scene' ? `${j.params.world}/${j.params.scene} #${j.params.pr}@${(j.params.head ?? '').slice(0, 12)}`
+        : j.kind === 'pregate-light' ? `pregate-light #${j.params.pr}@${(j.params.head ?? '').slice(0, 12)}`
+        : `E4 @${(j.params.build ?? '').slice(0, 12)}`;
       if (stale) { desk.stale++; mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} — 지금 빌드/head 가 아니라 버림(서명 근거 아님)`, now, [`job:${j.key}`])); continue; }
       if (j.status === 'done') {
         desk.done++; r.e4.tried++; if (j.result?.rc === 0) r.e4.ok++; else r.e4.fail++;
@@ -477,13 +518,13 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       if (j.status === 'cancelled') continue;
       if (j.status === 'lost') desk.lost++; else desk.failed++;
       let again: ReturnType<DeskPort['submit']> | null = null;
-      try { again = ports.desk.submit(j.kind as 'e4-evidence' | 'sim-scene', j.params); } catch { again = null; }
+      try { again = ports.desk.submit(j.kind as DeskJobKind, j.params); } catch { again = null; }
       if (again?.requeued) { desk.resubmitted++; mem.appendCase(kase(caseKind, subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) → 재의뢰 ${again.attempt}회째`, now, [`job:${j.key}`])); }
       else { r.e4.fail++; mem.appendCase(kase('verify-failed', subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) — 재의뢰 상한(${j.attempt}회) · 칸 주인에게 남은 실행 요청`, now, [`job:${j.key}`])); }
     }
   }
   /** GATE-DESK submit: one job (idempotent) — the note for the case line, or null when this tick's submit cap is spent. */
-  const deskSubmit = (kind: 'e4-evidence' | 'sim-scene', params: Record<string, string>): string | null => {
+  const deskSubmit = (kind: DeskJobKind, params: Record<string, string>): string | null => {
     if (!ports.desk) return null;
     if (desk.submitted + desk.reused >= pv('desk_submit_per_tick', 40)) return null;
     try {
@@ -501,7 +542,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const writerRules = ports.writerRules ?? liveWriterRules();
   const writerOfCell = (cellId: string, cell?: CellIn | null): WriterPick => {
     const c = cell ?? view.cells.find(x => x.id === cellId) ?? null;
-    return resolveWriterSeat({ cell: c ? { writer: c.writerSeat ?? null, owner: c.owner ?? null } : null }, writerRules);
+    let leasedSeat: string | undefined;
+    try { leasedSeat = ports.leaseOf?.(cellId); } catch { leasedSeat = undefined; }
+    const writer = leasedSeat ?? c?.writerSeat ?? null;
+    return resolveWriterSeat({ cell: (c || writer) ? { writer, owner: c?.owner ?? null } : null }, writerRules);
   };
   const toExtra = (w: WriterPick): Record<string, unknown> => ({ to: w.seat, toBasis: w.basis, toPath: w.path });
   const ownerOf = (cellId: string): string | null => { const o = view.cells.find(c => c.id === cellId)?.owner ?? ports.readCell(cellId)?.owner; return o ? o.split('/')[0]! : null; };
@@ -708,6 +752,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       { ...(doneBy ? { doneBy } : {}), criterion: decision.basis, ...(decision.model ? { model: decision.model } : {}) }));
     return true;
   };
+  let signPassAt: string | null = null; // OP-PHASE sign_every_min: this tick opened a sign pass (every sign in it goes on)
   for (const a of plan.actions) {
     if (opts.signOnly && !((a.kind === 'sign' || a.kind === 'lesson' || a.kind === 'dispute') && a.cell === opts.signOnly)) continue;
     try {
@@ -739,6 +784,16 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           // No negative cache: repaired evidence is reconsidered on the next tick. Security
           // still follows the executor's existing escalation path; it rechecks before signing.
           const current = ports.readCell(a.cell);
+          // OP-PHASE RECOVERY: a cell (or a PR) of the cause in force waits — no sign, no E4 submit · the hold lifts with the phase
+          const hold = view.recovery ?? null;
+          const held = hold ? recoveryCovers(hold, a.cell, hold.prs.size && current ? [...ports.freshFacts(current).keys()] : []) : null;
+          if (held) { r.notSigned.push({ cell: a.cell, why: `${held} — 서명 보류` }); break; }
+          // OP-PHASE sign_every_min (MAINT · BUDGET-TIGHT): the sign pass runs at most this often (0 = every tick · the shipped NORMAL)
+          const gapMin = pv('sign_every_min', 0);
+          if (gapMin > 0 && state.lastSignPassAt && signPassAt !== now.toISOString() && now.getTime() - Date.parse(state.lastSignPassAt) < gapMin * 60_000) {
+            r.notSigned.push({ cell: a.cell, why: `서명 틱 간격 ${gapMin}분 안(국면 손잡이 · 마지막 ${state.lastSignPassAt.slice(11, 16)}Z)` }); break;
+          }
+          signPassAt = now.toISOString(); state.lastSignPassAt = signPassAt;
           if (current?.status === 'yellow') {
             const door = judgeCell(current, ports.freshFacts(current));
             if (door.kind === 'missing') {
@@ -770,6 +825,16 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           const run = ports.runEvidence(a.cell, view.version, Math.max(30_000, roomMs()));
           r.e4.tried++; if (run.rc === 0) r.e4.ok++; else r.e4.fail++;
           mem.appendCase(kase('e4-run', a.cell, `E4 대기 → evidence run rc ${run.rc} — ${run.out.slice(-160)}`, now, [`cell:${a.cell}`]));
+          break;
+        }
+        case 'pregate-light': { // GATE-DESK-PREGATE-LIGHT-KIND: missing same-head receipt on a bound merged PR → auto-submit to desk
+          if (!ports.desk) break;
+          const prHead = `${a.pr}:${a.head.slice(0, 12)}`;
+          const note = deskSubmit('pregate-light', { pr: String(a.pr), head: a.head, cell: a.cell, merged: 'true' });
+          if (note !== null) {
+            state.sent[selfRunKey('pregate-light', prHead, view.build)] = now.toISOString();
+            mem.appendCase(kase('pregate-light', a.cell, `같은 head 영수 없음 #${a.pr}@${a.head.slice(0, 12)} → ${note}`, now, [`cell:${a.cell}`, `pr:${a.pr}`]));
+          }
           break;
         }
         case 'policy-review': {

@@ -91,7 +91,7 @@ export const simWorldDevices: readonly (SimWorldDeviceDef<GuardianWorld> | SimWo
     const memory = fileMemory(root, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
     const posts: GuardianWorld['posts'] = []; const wakes: GuardianWorld['wakes'] = [];
     const post = (key: string, to: string, body: string): number | null => { if (posts.some(p => p.key === key)) return 0; posts.push({ key, to, body }); return 700 + posts.length; };
-    const probes: HostProbe[] = [{ host: 'node-b', reachable: true, load1: 4, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 2, ncpu: 18 }, { host: 'node-c', reachable: true, load1: 2, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 3, ncpu: 18 }];
+    const probes: HostProbe[] = [{ host: 'msb1', reachable: true, load1: 4, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 2, ncpu: 18 }, { host: 'minih', reachable: true, load1: 2, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 3, ncpu: 18 }];
     const fuelSent: Record<string, string> = {};
     const w: GuardianWorld = {
       root, memory, posts, wakes,
@@ -114,7 +114,7 @@ export const simWorldDevices: readonly (SimWorldDeviceDef<GuardianWorld> | SimWo
       deps(now, o = {}) {
         const supervisors = (): SupervisorIn[] => w.triggers.map(t => ({ id: t.id, owner: t.owner, everyMin: 10, lastAt: new Date(now.getTime() - (t.lastAgeMin ?? 2) * MIN).toISOString(), lastStatus: 'done',
           badSince: t.badSinceMin ? new Date(now.getTime() - t.badSinceMin * MIN).toISOString() : null, via: 'trigger' as const }));
-        const view = (n: Date): GuardianView => ({ now: n, probes, procs: new Map([['node-b', []]]), registry: new Map(), ready: null, hands: null });
+        const view = (n: Date): GuardianView => ({ now: n, probes, procs: new Map([['msb1', []]]), registry: new Map(), ready: null, hands: null });
         const ports: GuardianPorts = { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post, audit: () => {} };
         return {
           stateRoot: root, now, memory, ...(o.defDir ? { defDir: o.defDir } : {}), probes: () => probes,

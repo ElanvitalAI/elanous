@@ -63,6 +63,9 @@ import { DISPATCH_SHADOW_COMPARE_ENV, recordDispatchShadowCompareFromEnv } from 
 import { parseDoorSince, queryLaunchDoors, renderLaunchDoors, resolveLaunchStamp, type DoorTable } from './launch-stamp.js';
 import { resolveHarnessSubstrate, type ResolvedHarnessSubstrate } from './harness-substrate-default.js';
 import { podChildProviderRefusal } from '../task-orchestrator/surfaces/pod-child-providers.js';
+import { runEntryStage, type EntryStageAsk, type EntryStageResult } from '../self-implement/stages/entry.js';
+import type { StageContext } from '../self-implement/stages/context.js';
+import type { StageOutput, StagePrior } from '../self-implement/stages/envelope.js';
 import { runHarnessPlanRfc } from './harness-plan-rfc.js';
 import { classifyGarbage, isGarbageProcessTarget, type GarbageProcess } from './process-garbage.js';
 import { formatAxis, formatAxisObservations, inspectAskMarkers, inspectUnpressedDecisionSignals } from '../../scripts/ask-marker-check.js';
@@ -928,6 +931,15 @@ function podExitDetail(runId: string, status: number, output: string | undefined
  */
 export function podChildProviderLaunchRefusal(substrate: ResolvedHarnessSubstrate['substrate'], childLlmProvider: string | undefined): string | undefined {
   return substrate === 'pod' ? podChildProviderRefusal(childLlmProvider) : undefined;
+}
+
+/** W4 4a entry stage bridge for harness CLI launch paths (`SI-STAGE-ENTRY`). */
+export async function evaluateHarnessEntryStage(
+  ask: EntryStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<EntryStageResult>> {
+  return runEntryStage({ ask, context, prior });
 }
 
 function refusePodChildProviderBeforeLaunch(resolved: ResolvedHarnessSubstrate, opts: { readonly childLlmProvider?: string }): boolean {

@@ -1,0 +1,85 @@
+# DECISION-ROUTING · 결정 라우팅 (DECISION-TIERS-COORDINATOR-OWN · 0.4.4 P0 · 대표 12-02 14:4x «조율자가 충분히 처리해야 할 것들은
+# 직접 처리가 되게 하고 OP 가 결정해야 할 것을 줄여주세요 · OP 는 조직, KPI 그리고 커뮤니케이션 문제를 가장 챙겨야»).
+# 우산 = 내부 문서 `DECISION-TIERS` (CONDUCTOR §6 분배·회복 층).
+#
+# S: 12-02 하루(00:00~14:1x KST) OP 우편함에 intent=decision 302통 — 수호자 86 · 런 닥터 67 · 판정 집사 45 · COS 39 · DSP 27 ·
+#    행정관 19 · BLOCK-CLOCK 12. 그중 «LLM 오류로 목소리 접힘» · «배정 실패 예외» · «pregate 멈춤» · «루프 예외» · «기술 막힘은 TC»
+#    처럼 OP 가 아니라 조율자 한 곳이 닫을 일이 절반을 넘었다.
+# C: 루프 에이전트의 «권한 밖 → L0» 가 전부 OP 한 주소로 갔다(모든 감독자의 L0 = OP). 결정의 «종류» 가 아니라 «보낸 이의 위» 로 갔다.
+# Q: 결정의 종류마다 닫는 주인 ⊕ 등급 ⊕ 기한 ⊕ 올림 사다리를 한 장에 두고, 보내는 코드가 그 한 장을 읽게 하려면?
+# A: 이 파일 — kinds(종류 → 주인·등급·기한) ⊕ signals(옛 생산자의 신호 머리 → 종류) ⊕ first_class(OP·대표 몫). 읽는 곳 = src/kit/decision-routing
+#    (순수 · 캐시 로더 fail-open: 못 읽으면 지금처럼 보낸 이의 L0 로 간다). 바꿀 것은 여기서 — TypeScript 가 아니다.
+#
+# 등급 셋:
+#   auto        = 서명된 상한 안 — 주인 루프가 즉시 적용 · 보고는 원장 한 줄(카드 없음)
+#   delegated   = 주인 조율자·루프가 결정 · 기한(due_min) 안에 닫는다 · 기한 넘기면 사다리 한 칸 위
+#   first_class = OP(조직·KPI·연락 구조·국면·예산 초과) · 대표(되돌릴 수 없는 것·돈·보안·외부) — 이 등급만 OP 에 카드가 선다
+# owner = 닫는 주인(A) — domain 을 적으면 그 R&R 영역(liaison-map.yaml rnr)의 A 와 같아야 한다(lint).
+# self_fallback = 보낸 이가 바로 그 주인일 때(자기 자신에게 올릴 수 없음) 갈 곳.
+schema: decision-routing/1
+
+tiers:
+  auto:        { due_min: 0,  means: '서명 상한 안 · 주인 루프 즉시 적용 · 원장 한 줄' }
+  delegated:   { due_min: 30, means: '주인 조율자·루프 결정 · 기한 안 닫음 · 넘기면 사다리 한 칸 위' }
+  first_class: { due_min: 30, means: 'OP(조직·KPI·연락·국면·예산 초과) · 대표(비가역·돈·보안·외부)' }
+
+# 결정 카드 category(eln decisions raise --category) 중 무조건 일급 — 종류가 무엇이든 OP 를 거쳐 대표 로 간다(지금 동작 그대로).
+first_class:
+  crown_categories: [money, security, secret, irreversible, publish]
+  op_topics: [조직, KPI, 연락 구조, 국면, 예산 초과]
+
+# 올림 사다리: 주인 → (기한 넘김) 주인의 up(liaison-map actors.up) → OP → 대표. OP 는 일급과 «사다리 끝» 만 받는다.
+escalation:
+  ladder: [owner, up, OP, CROWN]
+  kpi:
+    first_class_latency_p95_min: 30     # 일급 결정 지연 p95 ≤ 30분 (OP 결정 레인)
+    ownerless_signals: 0                # 주인 없는 신호 0 (eln federation lint)
+
+kinds:
+  # ── auto · 서명 상한 안 즉시 적용 ──
+  capacity-knob:  { tier: auto,        owner: COS,            due_min: 0,  means: '용량 손잡이(국면 안 보정 · 서명 상한 안)' }
+  # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): 파이프라인 단계마다 주인 하나(graphs/contracts/pipeline.yaml decision_kind) — 단계 A 가 1차 · 용량은 COS
+  stage-capacity: { tier: auto,        owner: COS,            domain: 파이프라인 용량, due_min: 0, means: '파이프라인 단계 상한(포화 지속 · 서명 상한 안 자동 · 밖 = OP 일급)' }
+  capsule-failing: { tier: auto,       owner: RUN-DOCTOR,     due_min: 15, means: '스케일아웃 캡슐 연속 실패(문·도구·argv) — 런 실패 진단 · 상한 고정' }
+  hand-health:    { tier: auto,        owner: RUN-DOCTOR,     domain: 손 정지, due_min: 10, means: '손 정상 상태 · 멈춘 손 확인·해소 · 깨움 무응답' }
+  voice-folded:   { tier: auto,        owner: RUN-DOCTOR,     self_fallback: TC, due_min: 15, means: '루프 목소리 접힘(수준·중복·예산) — 판단이 아니라 루프 건강(LLM 원인은 llm-supply)' }
+  # ── delegated · 조율자 몫 ──
+  hand-assign:    { tier: delegated,   owner: DSP,            domain: 배정, due_min: 10, means: '손 배정 · claim 실패 · 재결속 · 배정 무응답' }
+  board-priority: { tier: delegated,   owner: BRD,            domain: 공급, due_min: 15, means: '판 칸 우선순위 · 로스터 · 칸 쪼개기' }
+  land-slot:      { tier: delegated,   owner: TRAIN-MANAGER,  domain: 착지, due_min: 15, means: '착지 · 슬롯 · pregate 멈춤 · 핫파일 직렬' }
+  gate-capacity:  { tier: delegated,   owner: GATE-DESK,      domain: 게이트 실행, due_min: 10, means: '게이트 용량 · 증설·축소 요청(집행 = 수호자)' }
+  pregate:        { tier: delegated,   owner: GATE-DESK,      domain: pregate, due_min: 10, self_fallback: COS, means: 'pregate 단계 · 같은 head 영수 · pregate-light 의뢰 줄(PIPELINE-RNR)' }
+  review:         { tier: delegated,   owner: REVIEW-LOOP,    domain: 리뷰, due_min: 30, self_fallback: COS, means: '보안 4종 리뷰 · 리뷰어 막힘 · 결과 없음(리뷰어 공급 = 수호자 · 기준 waiver = 판정 집사)' }
+  resource:       { tier: delegated,   owner: GUARDIAN,       domain: 머신 관리, self_fallback: OP, due_min: 15, means: '호스트 · VM(월 예산 안) · 슬롯 · 손 풀' }
+  llm-supply:     { tier: delegated,   owner: GUARDIAN,       domain: LLM 배분, self_fallback: RUN-DOCTOR, due_min: 15, means: 'LLM 공급 · 계정 · 401/한도 · 폴백 · LLM 오류로 접힌 목소리' }
+  judge:          { tier: delegated,   owner: JUDGE-BUTLER,   domain: 판정, due_min: 15, means: '판정 · 서명 · HOLD · E4 영수' }
+  release:        { tier: delegated,   owner: RELEASE-ROCKET, domain: 레일, due_min: 30, means: '발행 · 레일 · 컷 준비' }
+  act-parked:     { tier: delegated,   owner: RUN-DOCTOR,     self_fallback: TC, due_min: 30, means: '루프 행동 연속 실패로 멈춤 — 런 실패 진단' }
+  loop-exception: { tier: delegated,   owner: TC,             due_min: 30, means: '루프 그래프 예외(정책 밖) — 기술 1차 응답' }
+  tech:           { tier: delegated,   owner: TC,             due_min: 30, means: 'TC 영역 기술 결정 · 기술 막힘 · 게이트 실패 원인' }
+  ux-surface:     { tier: delegated,   owner: UX,             due_min: 60, means: '데스크톱·UX 표면 계약' }
+  brand-copy:     { tier: delegated,   owner: MK,             due_min: 60, means: '홈 · 문구 · 브랜드' }
+  # ── first_class · OP / 대표 ──
+  org:            { tier: first_class, owner: OP,             means: '조직 · 보직 · 배치 · R&R · 행동권(rights) 변경' }
+  kpi:            { tier: first_class, owner: OP,             means: 'KPI 목표 · KPI 나무 · 주인 KPI 위반 지속' }
+  liaison:        { tier: first_class, owner: OP,             domain: 연락, means: '연락 구조 · 우편/버스 경로 · 사건 구독' }
+  phase:          { tier: first_class, owner: OP,             means: '국면(NORMAL·ACCEL·SURGE) 전환 · 보정 채택' }
+  budget-over:    { tier: first_class, owner: OP,             means: '예산 초과(서명 상한 밖) — 대표 카드 앞 OP 기안' }
+  crown:          { tier: first_class, owner: CROWN,          means: '되돌릴 수 없는 것 · 돈 · 보안 · 외부 게시' }
+
+# 옛 생산자의 신호 머리 → 종류. 신호 = 루프·감독이 올리는 이유 문자열(행정관 예외 줄 reason · 사건 키 머리 · 우편 머리).
+# match = 정규식(대소문자 무시) — 위에서부터 첫 일치. 여기 없는 신호는 지금처럼 보낸 이의 L0 로 간다(lint: 주인 없는 신호 경고).
+signals:
+  - { match: '^(claim-for-failed|reclaim-failed|assign-not-picked)', kind: hand-assign }
+  - { match: '^(wake-failed|wake-unanswered|wake-not-answered)', kind: hand-health }
+  - { match: '^pregate-stuck', kind: land-slot }
+  # PIPELINE-RNR-ONE-STREAM: 리뷰·캡슐·파이프라인 용량 신호
+  - { match: '^capsule-failing', kind: capsule-failing }
+  - { match: '^(review-required|review-no-result|review-overload|review-waiver)', kind: review }
+  - { match: '^pipeline-capacity', kind: stage-capacity }
+  - { match: '^cut-readiness', kind: release }
+  - { match: '^vm-pressure', kind: resource }
+  - { match: '^voice-folded:llm', kind: llm-supply }
+  - { match: '^(voice-folded|voice-action-folded)', kind: voice-folded }
+  - { match: '^act-parked', kind: act-parked }
+  - { match: '^loop-exception', kind: loop-exception }

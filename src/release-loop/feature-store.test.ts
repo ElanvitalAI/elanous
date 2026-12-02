@@ -53,7 +53,7 @@ test('board fencing: shadow observes stale, enforce rolls back, current generati
     expect(features.list('0.2.19').items.map((item) => item.id)).toEqual(['SHADOW']);
     writeFileSync(seenPath, '5\n');
     expect(() => features.mutate('0.2.19', '', '', (data) => {
-      writeFileSync(leasePath, JSON.stringify({ holder: 'node-b', generation: 6, acquiredAt: 1, renewedAt: 1, ttlSeconds: 1500 }));
+      writeFileSync(leasePath, JSON.stringify({ holder: 'msb1', generation: 6, acquiredAt: 1, renewedAt: 1, ttlSeconds: 1500 }));
       data.items.push({ id: 'RACED', title: '늦게 깬 쓰기', status: 'yellow', updatedAt: '2026-10-07T00:00:00Z', updatedBy: 'OP' });
       return true;
     })).toThrow(new CliUserError('낡은 세대 5 < 6 — 쓰기 거부'));

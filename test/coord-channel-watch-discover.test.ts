@@ -3,7 +3,7 @@
 // ⛔ 왜 이 파일이 있나 (2026-08-17 · `[T]` 99차 실측):
 //    `status --track T` 가 이렇게 말했다:
 //      ⚠️ 등록 안 된 #8328 감시자가 argv 에 보인다 — 중복의 씨앗이다:
-//        pid=61304  gh api --paginate repos/user…
+//        pid=61304  gh api --paginate repos/joosung…
 //    🚨 그런데 그 pid 는 감시자가 «아니라» ***등록된 감시자 자신이 매 주기 띄우는 조회 자식***이었다
 //       (argv 의 jq 필터가 「[T] 접두 제외」 = 바로 그 감시자의 질의였다).
 //    ⇒ `discover_untracked` 가 제외하는 것이 holder pid 와 `$$` «둘뿐»이고 holder 의 «자손»을 안 뺐다.

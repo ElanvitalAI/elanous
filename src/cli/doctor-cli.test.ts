@@ -2292,13 +2292,13 @@ name="${'${0##*/}'}"
 case "$name:$1" in sudo:-n) exit 0 ;; esac
 printf '%s|%s\\n' "$name" "$*" >> "$DOCTOR_CALLS"
 case "$name" in
-  sudo) if [ "$1" = -n ]; then exit 0; fi; DOCTOR_SUDO=1 "$@" ;;
+  sudo) if [ "$1" = -n ]; then exit 0; fi; [ "$1" = -E ] && shift; DOCTOR_SUDO=1 "$@" ;;
   apt-get) [ "$DOCTOR_SUDO" = 1 ] || exit 20
     if [ "$1" = update ]; then : > "$DOCTOR_APT_INDEX"; else [ -f "$DOCTOR_APT_INDEX" ] || exit 21; fi ;;
   npm) [ "$DOCTOR_SUDO" = 1 ] && [ -f "$DOCTOR_APT_INDEX" ] || exit 22 ;;
 esac
 `;
-    for (const name of ['sudo', 'apt-get', 'npm']) writeFileSync(join(sandbox, name), script, { mode: 0o755 });
+    for (const name of ['sudo', 'apt-get', 'npm', 'curl']) writeFileSync(join(sandbox, name), script, { mode: 0o755 });
     const program = new Command();
     program.exitOverride();
     registerDoctorCommand(program, {
@@ -2321,18 +2321,24 @@ esac
     });
     try {
       await program.parseAsync(['doctor', '--fix', '--yes', '--sudo'], { from: 'user' });
-      const command = 'sudo apt-get update && sudo apt-get install -y ripgrep';
+      const command = 'sudo apt-get update && sudo apt-get install -y ripgrep && sudo apt-get update && sudo apt-get install -y ca-certificates curl && curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs && sudo npm install -g @openai/codex';
       expect(lines.join('\n')).toContain('Fix plan:');
       expect(lines.join('\n')).toContain('Applied:');
       expect(lines.join('\n')).toContain(`Sudo installation: ran — ${command}`);
       expect(lines.join('\n')).not.toContain('sudo 설치:');
       expect(lines.join('\n')).toContain(`harness-tools: manual — ${command}`);
-      expect(lines.join('\n')).toContain('https://nodejs.org/en/download');
+      expect(lines.join('\n')).toContain('https://deb.nodesource.com/setup_lts.x');
       expect(sudoPlans).toEqual([[command]]);
       expect(lines.join('\n')).toContain(`ran — ${command}`);
-      expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual([
+      // The two ends of `curl … | sudo -E bash -` start together, so their order in the log is not fixed.
+      const logged = readFileSync(calls, 'utf8').trim().split('\n');
+      const piped = ['curl|-fsSL https://deb.nodesource.com/setup_lts.x', 'sudo|-E bash -'];
+      expect(logged.filter((line) => !piped.includes(line))).toEqual([
         'sudo|apt-get update', 'apt-get|update', 'sudo|apt-get install -y ripgrep', 'apt-get|install -y ripgrep',
+        'sudo|apt-get update', 'apt-get|update', 'sudo|apt-get install -y ca-certificates curl', 'apt-get|install -y ca-certificates curl',
+        'sudo|apt-get install -y nodejs', 'apt-get|install -y nodejs', 'sudo|npm install -g @openai/codex', 'npm|install -g @openai/codex',
       ]);
+      expect(logged.filter((line) => piped.includes(line)).sort()).toEqual([...piped].sort());
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }

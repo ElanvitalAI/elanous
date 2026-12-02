@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { agentsListView, type AgentsListRow } from '../src/els/agents-list-view.js';
+import { parsePaneRows, parseRemoteRows } from '../src/els/attach-view.js';
+import { runTabMenuDoorAction, type DoorRequest } from '../src/els/migrate-door.js';
+import { agentPanelRows, withCommands } from '../src/els/space-tabs-view.js';
+import { TAB_MENU_ACTIONS } from '../src/els/tab-badge.js';
 import { SimDesktopFixture } from './fixtures/sim-desktop-fixture';
 
 describe('isolated synthetic desktop world', () => {
@@ -51,5 +56,60 @@ describe('isolated synthetic desktop world', () => {
     expect(readdirSync(a.home)).toEqual([]);
     expect(readdirSync(a.config)).toEqual(['events.json']);
     expect(existsSync(join(a.root, 'seat-state'))).toBe(false);
+  });
+
+  test('DESKTOP-AGENTS-LIST E4: local/up/down hosts, asking/unread badges, door-only stop, approve/reject, and zero duplicate list', async () => {
+    const world = new SimDesktopFixture();
+    world.approval('approval-1', 'echo safe');
+    const fedJson = world.federatedList();
+    const view = agentsListView(fedJson);
+
+    const brief = (row: AgentsListRow) => [
+      row.pane, row.host, row.reach, `${row.activity}${row.attention}`, row.asking, row.unread, row.exited, row.stale,
+    ];
+    expect(view.hosts).toEqual([
+      { name: 'host-a', reach: 'local', badge: '' },
+      { name: 'host-b', reach: 'up', badge: '' },
+      { name: 'host-c', reach: 'down', badge: '✕' },
+    ]);
+    expect(view.agents.map(brief)).toEqual([
+      ['pa1', 'host-a', 'local', '⚪✋', true, 0, false, false],
+      ['pa2', 'host-a', 'local', '🟢✉2', false, 2, false, false],
+      ['host-b:wb/tb1/pb1', 'host-b', 'up', '🟢', false, 0, false, false],
+    ]);
+    expect(view.counts).toEqual({ live: 3, asking: 1, unread: 2, stale: 0, down: 1 });
+
+    // No duplicate list: row order and pane identities match agentPanelRows directly.
+    const parsed = JSON.parse(fedJson) as { panes: unknown[] };
+    const localOnly = JSON.stringify({ ...parsed, panes: (parsed.panes as Array<{ reach?: string }>).filter((p) => p.reach === 'local') });
+    const shown = withCommands([...parsePaneRows(localOnly), ...parseRemoteRows(fedJson)], localOnly);
+    const panelRows = agentPanelRows(shown.map((row) => ({ row })), shown);
+    expect(view.agents.map((row) => row.pane)).toEqual(panelRows.map(({ entry }) => entry.row.pane));
+
+    // Reject clears asking state without bypass; duplicate decision is refused fail-closed.
+    world.reject('approval-1');
+    expect(() => world.approve('approval-1')).toThrow('invalid approval');
+    const afterReject = agentsListView(world.federatedList());
+    expect(afterReject.agents[0]!.asking).toBe(false);
+    expect(afterReject.agents[0]!.actions.map((a) => a.kind)).toEqual(['stop']);
+
+    // Stop goes exclusively through the existing els control door (`mode: 'quit'`).
+    const stopSpec = TAB_MENU_ACTIONS.find((spec) => spec.action === 'stop')!;
+    const sent: DoorRequest[] = [];
+    await runTabMenuDoorAction(stopSpec, 'SEAT-A1', { send: async (request) => { sent.push(request); return 'ok'; } });
+    expect(sent).toEqual([{ action: 'stop', target: { workspace: 'SEAT-A1', pane: 'seat:SEAT-A1' }, mode: 'quit' }]);
+    world.stop('pa1', sent[0]!.mode as 'quit');
+
+    const lastKnown = [{ ...view.agents[2]!, pane: 'host-c:wc/tc1/pc1', host: 'host-c', seat: 'SEAT-C1', title: 'stale-row' }];
+    const afterStop = agentsListView(world.federatedList(), { lastKnown });
+    expect(afterStop.agents.map(brief)).toEqual([
+      ['pa1', 'host-a', 'local', '✅', false, 0, true, false],
+      ['pa2', 'host-a', 'local', '🟢✉2', false, 2, false, false],
+      ['host-b:wb/tb1/pb1', 'host-b', 'up', '🟢', false, 0, false, false],
+      ['host-c:wc/tc1/pc1', 'host-c', 'down', '🟢', false, 0, false, true],
+    ]);
+    expect(afterStop.agents[0]!.actions).toEqual([]);
+    expect(afterStop.agents[3]!.actions).toEqual([]);
+    expect(afterStop.counts).toEqual({ live: 2, asking: 0, unread: 2, stale: 1, down: 1 });
   });
 });

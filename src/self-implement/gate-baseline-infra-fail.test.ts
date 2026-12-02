@@ -235,7 +235,7 @@ describe('GATE-BASELINE-INFRA-FAIL ② — detached HEAD receipt identity via he
       expect(git(['branch', '--show-current'])).toBe('');
 
       process.env.ELANOUS_GATE_REMOTE_CHILD = '1';
-      process.env.ELANOUS_GATE_REPOSITORY_IDENTITY = 'https://github.com/ElanvitalAI/elanous';
+      process.env.ELANOUS_GATE_REPOSITORY_IDENTITY = 'https://github.com/joosung80/elanous-agent';
       const executed: string[][] = [];
       const deps = {
         changedFiles: () => ({ files: ['src/a.ts'], baseRef: baseSha }),

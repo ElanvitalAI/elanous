@@ -295,6 +295,7 @@ export function redecideSinglePr(
       action: dec.action,
       ...(dec.cls ? { cls: dec.cls } : {}),
       why,
+      ...(dec.action === 'refuse' && gateRefusal?.autoMerge ? { autoMerge: true } : {}),
       ...(next ? { next } : {}),
       ...(d.synthetic ? { synthetic: true } : {}),
     });

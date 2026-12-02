@@ -217,7 +217,7 @@ function installCmd(runtime: LlmRuntime, modelName: string): readonly string[] |
     case 'lmstudio':
       // `lms get <model>` downloads to the user's LM Studio models dir. ★ 2026-07-15 — HF repo id
       // (`org/model`)는 **전체 HF URL 로 변환**해 넘긴다: `lms get org/model` 형식은 LM Studio 카탈로그/
-      // staff-picks 경유(대소문자 소문자화 → "artifact 없음"·node-b 실증)라 임의 mlx-community 레포를 못
+      // staff-picks 경유(대소문자 소문자화 → "artifact 없음"·msb1 실증)라 임의 mlx-community 레포를 못
       // 받는다. help 명시대로 전체 URL 이면 HF 직접 다운로드. `-y`로 비대화(스크립트·SSH 무프롬프트).
       return ['lms', 'get', toLmsGetArg(modelName), '-y'];
     case 'ollama':
@@ -357,7 +357,7 @@ async function runRemoteDefault(
   opts: { timeoutMs: number; user?: string },
 ): Promise<{ stdout: string; stderr: string }> {
   const target = opts.user ? `${opts.user}@${host}` : host;
-  // ⚠️ 비로그인 SSH PATH 에는 `lms`(~/.lmstudio/bin) · `ollama`(~/.local/bin 등)가 없다(node-b 실측
+  // ⚠️ 비로그인 SSH PATH 에는 `lms`(~/.lmstudio/bin) · `ollama`(~/.local/bin 등)가 없다(msb1 실측
   //   2026-07-15). 로그인 셸(`bash -lc`)로 감싸고 런타임 CLI 디렉터리를 PATH 앞에 붙여 full-path 없이도
   //   해석되게 한다. 원격 명령은 단일 인용으로 이스케이프해 원문 그대로 전달.
   const remoteCmd = argv.map(shSingleQuote).join(' ');

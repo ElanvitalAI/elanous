@@ -1,0 +1,69 @@
+# 손탭 정상화 책임·감지·복구 결속 원장 (hand-tab-accountability) — CEO-HAND-NORMALIZATION-ACCOUNTABILITY
+# (대표 12-02 #269787 [Claude OP 진단 → eln OP 조직 집행] «손탭 정상화 책임·감지·복구 경로 결속»).
+#
+# 이 팩은 기계를 복제하지 않는다 — 감지·조치·복구 사다리는 graphs/triggers/hand-tab-health.yaml(kind
+# tab-health.observe ⊕ src/kit/tab-health ⊕ src/loop-agent/v3/tab-health-kind.ts)에 그대로 살아 있고,
+# 이 팩은 그 각 단계의 단일 책임자·인계·기한을 한 장으로 결속해 src/kit/tab-health/accountability.ts 가
+# 실제 그래프·supervisor YAML 과 어긋나면 throw 한다(텍스트 주석이 아니라 기계 검증 — 결속이 깨지면 시험이 빨간색).
+# 합성 장애 주입 영수: src/ux-sim/hand-tab-accountability-sim.test.ts (감지→조치→복구 case-ledger 영수 5시드).
+#
+# ① 단일 책임자 — 손 정상 상태 A = RUN-DOCTOR 하나 (hand-tab-health 결정자 DSP → RUN-DOCTOR 이행 완료).
+#    dsp = 배정만 · 수호자 = 손 풀 크기·호스트(③).
+# ③ 수호자 경계 — guardian_boundary: host-sanitize-only: 수호자는 호스트 새너타이즈만 하고 손탭 상태의
+#    주인이 아니다(guardian agent.yaml supervises 에 hand-tab-health 가 없음이 기계 검증됨).
+# 기한 숫자의 원천은 그래프 body.policies 하나 — 이 팩은 정책 «이름»만 결속한다(숫자 복제 0).
+schema: hand-tab-accountability/1
+graph: hand-tab-health
+owner_seat: RUN-DOCTOR            # ① 단일 책임자 — 그래프 body.address 와 일치해야 함
+owner_loop: loop:run-doctor@1     # supervisors primary — run-doctor agent.yaml supervises 가 이 그래프를 되찾는다
+escalation_seat: OP               # 인계 종착 — 그래프 loop.owner(예외·KPI 카드) · incident coordinator
+kpi: hand_tab_healthy
+tick_cron: '*/5 * * * *'          # 감지 주기(틱)
+guardian_boundary: host-sanitize-only
+guardian_not_owner_of:            # ③ 이 그래프들은 guardian agent.yaml supervises 에 있으면 안 된다
+  - hand-tab-health
+stages:
+  detect:
+    owner: RUN-DOCTOR
+    by: 'loop:hand-tab-health'
+    next: act
+    sla_policy: tab_sustain_min           # 감지된 사건의 SLA(15분+ 아픔 = KPI 위반)
+  act:
+    owner: RUN-DOCTOR
+    by: 'loop:hand-tab-health'
+    next: recover
+    settle_policy: tab_restart_settle_min # 재기동 뒤 다음 사다리까지(5분)
+    max_policy: tab_restarts_per_tick     # 한 틱 재기동 상한
+  recover:
+    owner: RUN-DOCTOR
+    by: 'loop:hand-tab-health'
+    next: done
+    wakes_per_restart: 1                  # 재기동 뒤 «eln work next» 깨움 1회
+handover:
+  incident:                                # 사다리가 다했을 때의 인계 — 사건 한 건
+    from: RUN-DOCTOR
+    to: OP                                 # HITL·예외 카드·KPI 위반 카드는 OP(coordinator)
+    severity: P1
+    when_policies:
+      - tab_restarts_before_incident       # 재기동 2회에도 안 나으면
+      - tab_kpi_breach_ticks_incident      # KPI 위반 3틱 연속이면
+      - tab_bg_defer_deadline_min          # bg 이주 지연 기한 초과면(HITL · 강제 종료 없음)
+  provider_switch:                         # LLM 오류 이어가기가 안 되면 — 공급자 전환 제안
+    from: RUN-DOCTOR
+    to: RUN-DOCTOR
+    decide: OP                             # 전환·유료 크레딧은 대표 결정
+    when_policies:
+      - tab_llm_fail_max                   # 이어가기 3회에도
+      - tab_llm_fail_window_min            # 30분 창 안에서 다시 멈추면
+deadlines_bind:                            # 결속되는 기한 정책 이름(값은 그래프 body.policies 가 원천)
+  - tab_sustain_min
+  - tab_restart_settle_min
+  - tab_restarts_per_tick
+  - tab_restarts_before_incident
+  - tab_bg_defer_deadline_min
+  - tab_llm_resume_backoff_min
+  - tab_llm_resume_per_tick
+  - tab_llm_fail_window_min
+  - tab_llm_fail_max
+  - tab_kpi_breach_ticks_incident
+  - tab_escalated_retry_min

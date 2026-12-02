@@ -32,7 +32,7 @@ function machine(me: string, store: ReturnType<typeof memory>, beforeWrite?: () 
 }
 
 test('two machines claim, renew for ten ticks, stall, take over at rank times five and never auto-return', () => {
-  const store = memory(), mbp = machine('mbp', store, undefined, 1), gateMember = machine('node-b', store, undefined, 2);
+  const store = memory(), mbp = machine('mbp', store, undefined, 1), gateMember = machine('msb1', store, undefined, 2);
   mbp.tick(); gateMember.tick();
   expect(store.doc?.holder).toBe('mbp');
   expect(gateMember.events).toEqual(['observe']);
@@ -41,15 +41,15 @@ test('two machines claim, renew for ten ticks, stall, take over at rank times fi
   expect(gateMember.events).not.toContain('takeover');
   for (let i = 0; i < 9; i++) expect(gateMember.tick().action).toBe('observe');
   expect(gateMember.tick().action).toBe('takeover');
-  expect(store.doc).toMatchObject({ holder: 'node-b', state: 'held' });
+  expect(store.doc).toMatchObject({ holder: 'msb1', state: 'held' });
   expect(mbp.tick().action).toBe('observe');
-  expect(store.doc?.holder).toBe('node-b');
+  expect(store.doc?.holder).toBe('msb1');
   expect(store.doc?.generation).toBe(store.gen);
 });
 
 test('intervening renewal defeats takeover CAS; candidate resets observation', () => {
   const store = memory(), mbp = machine('mbp', store, undefined, 1);
-  const gateMember = machine('node-b', store, () => mbp.tick(), 2);
+  const gateMember = machine('msb1', store, () => mbp.tick(), 2);
   mbp.tick();
   for (let i = 0; i < 10; i++) expect(gateMember.tick().action).toBe('observe');
   expect(gateMember.tick().action).toBe('takeover');
@@ -59,7 +59,7 @@ test('intervening renewal defeats takeover CAS; candidate resets observation', (
 });
 
 test('60-second observer before every 60-second renewal cannot take over after one unchanged read', () => {
-  const store = memory(), mbp = machine('mbp', store, undefined, 1), gateMember = machine('node-b', store, undefined, 2);
+  const store = memory(), mbp = machine('mbp', store, undefined, 1), gateMember = machine('msb1', store, undefined, 2);
   mbp.tick(0);
   gateMember.tick(0, 2);
   for (let minute = 1; minute <= 10; minute++) {
@@ -75,16 +75,16 @@ test('60-second observer before every 60-second renewal cannot take over after o
 });
 
 test('pending handoff only recipient accepts; corrupt or unreadable lease never takes over', () => {
-  const store = memory(), mbp = machine('mbp', store, undefined, 1), gateMember = machine('node-b', store, undefined, 2);
+  const store = memory(), mbp = machine('mbp', store, undefined, 1), gateMember = machine('msb1', store, undefined, 2);
   expect(gateMember.tick().action).toBe('observe');
   expect(store.doc).toBeUndefined();
   mbp.tick();
-  store.write({ holder: 'node-b', from: 'mbp', state: 'handing-off', generation: 2, renewedAt: 10 }, String(store.gen));
+  store.write({ holder: 'msb1', from: 'mbp', state: 'handing-off', generation: 2, renewedAt: 10 }, String(store.gen));
   for (let i = 0; i < 10; i++) expect(mbp.tick().action).toBe('observe');
-  expect(store.doc).toMatchObject({ state: 'handing-off', holder: 'node-b' });
+  expect(store.doc).toMatchObject({ state: 'handing-off', holder: 'msb1' });
   expect(gateMember.tick().action).toBe('accept');
-  expect(store.doc).toMatchObject({ holder: 'node-b', state: 'held' });
-  const cfg = { me: 'node-b', rank: 2, takeoverTicks: 5, now: 0 };
+  expect(store.doc).toMatchObject({ holder: 'msb1', state: 'held' });
+  const cfg = { me: 'msb1', rank: 2, takeoverTicks: 5, now: 0 };
   expect(() => decideTick(initialWatchState, { kind: 'unmeasured', why: 'offline' }, cfg)).toThrow('offline');
   expect(() => decideTick(initialWatchState, { kind: 'present', text: '{', gen: '3' }, cfg)).toThrow('invalid lease JSON');
 });

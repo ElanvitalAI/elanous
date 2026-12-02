@@ -61,31 +61,71 @@ function defOf(c: CompiledAgent, source: GuardianDef['source'], errors: readonly
 }
 
 let cache: { dir: string; def: GuardianDef } | null = null;
+/** State roots this process already wrote the last-known-good copy to (one write per clean load per root). */
+const remembered = new Set<string>();
 
 /** The guardian's definition (memoized per process and package dir). `stateRoot` = where the last-known-good copy lives (the
  *  pulse passes its own; read-only callers leave it out). */
 export function guardianDef(opts: { dir?: string; stateRoot?: string; fresh?: boolean } = {}): GuardianDef {
   const dir = opts.dir ?? guardianPkgDir();
-  if (!opts.fresh && cache?.dir === dir && (cache.def.source === 'agent.yaml' || !opts.stateRoot)) return cache.def;
+  if (!opts.fresh && cache?.dir === dir && (cache.def.source === 'agent.yaml' || !opts.stateRoot)) {
+    // LKG-REFRESH (12-02): the tick begins with a state-root-less read (op-phase · guardian-cli) — a clean load cached there must
+    // still be remembered when the pulse asks with its state root, else the last-known-good copy freezes (it stayed at 12-01
+    // 17:38 while the shipped yaml gained keys — the copy the 12-02 10:36 refusal fell back to).
+    if (opts.stateRoot && cache.def.source === 'agent.yaml' && cache.def.compiled && !remembered.has(opts.stateRoot)) {
+      rememberGuardianDef(opts.stateRoot, cache.def.compiled); remembered.add(opts.stateRoot);
+    }
+    return cache.def;
+  }
   const { lintAgentDir } = require('../loop-agent/v3/agent-yaml.js') as typeof import('../loop-agent/v3/agent-yaml.js');
   const r = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') });
   let def: GuardianDef;
   if (r.ok && r.compiled) {
     def = defOf(r.compiled, 'agent.yaml', []);
-    if (opts.stateRoot) rememberGuardianDef(opts.stateRoot, r.compiled);
+    if (opts.stateRoot) { rememberGuardianDef(opts.stateRoot, r.compiled); remembered.add(opts.stateRoot); }
   } else {
     const errors = r.present ? r.errors : [`no agent.yaml in ${dir}`];
     const lkg = opts.stateRoot ? readLkg(opts.stateRoot) : null;
-    def = lkg ? defOf(lkg, 'last-known-good', errors)
+    def = lkg ? mergeNewPolicyKeys(defOf(lkg, 'last-known-good', errors), dir)
       : { source: 'none', errors, policies: {}, subs: [], soul: null, goal: '', kpis: [], doneWhen: [], neverAuto: [], voicePerHour: 0, compiled: null };
   }
   cache = { dir, def };
   return def;
 }
 /** Tests: forget the memoized definition. */
-export function resetGuardianDef(): void { cache = null; }
+export function resetGuardianDef(): void { cache = null; mergedWarned.clear(); remembered.clear(); }
 
-/** One policy number (agent.yaml `policies:`). Missing = the definition is refused with no last-known-good → throw with why. */
+// GUARDIAN-STATE-STALE-CREDITS ⊕ LLM-PICK-RESOLVER ③ (대표 12-02): 12-02 10:36 a rail shipped an agent.yaml the lint refused
+// (supervises: gate-desk twice) together with code reading three NEW policy keys (fuel_pace_*). The pulse ran on the 12-01
+// last-known-good copy, which predates those keys → gp() threw inside planFuelPhase on every pass and the 연료관's llm-state
+// froze for 5 h on «credits-default». A frozen copy must not freeze the key SET: on a last-known-good load every policy key the
+// copy lacks is merged from the shipped agent.yaml's own `policies:` block (parsed, NOT linted — the refusal still stands and
+// still cards the L0) · one warn row per key set per process · the copy's own values win. A key in neither = gp() throws.
+const mergedWarned = new Set<string>();
+/** The shipped agent.yaml `policies:` numbers (no lint) · {} = absent / unreadable. */
+function shippedPolicyNumbers(dir: string): Record<string, number> {
+  try {
+    const { parse } = require('yaml') as typeof import('yaml');
+    const doc = parse(readFileSync(join(dir, 'agent.yaml'), 'utf8')) as { policies?: unknown } | null;
+    const pol = doc && typeof doc.policies === 'object' && doc.policies !== null && !Array.isArray(doc.policies) ? doc.policies as Record<string, unknown> : {};
+    return Object.fromEntries(Object.entries(pol).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])));
+  } catch { return {}; }
+}
+function mergeNewPolicyKeys(def: GuardianDef, dir: string): GuardianDef {
+  const shipped = shippedPolicyNumbers(dir);
+  const added = Object.keys(shipped).filter(k => !(k in def.policies));
+  if (!added.length) return def;
+  const key = `${dir}|${added.join(',')}`;
+  if (!mergedWarned.has(key)) {
+    mergedWarned.add(key);
+    try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.def', 'lkg-merged-new-keys', { added, errors: def.errors.slice(0, 2) }, { level: 'warn' }); } catch { /* observation only */ }
+  }
+  return { ...def, policies: { ...Object.fromEntries(added.map(k => [k, shipped[k]!])), ...def.policies },
+    errors: [...def.errors, `last-known-good predates ${added.length} policy key(s) — merged from the shipped agent.yaml: ${added.join(', ')}`] };
+}
+
+/** One policy number (agent.yaml `policies:` · on a last-known-good load ⊕ the shipped yaml's keys the copy predates).
+ *  Missing = the definition is refused with no usable value → throw with why. */
 export function gp(name: string): number {
   const def = cache?.def ?? guardianDef(); // the definition this process loaded (the pulse loads it first, with its state root)
   const v = def.policies[name];

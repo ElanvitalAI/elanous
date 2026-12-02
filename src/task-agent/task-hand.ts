@@ -31,7 +31,8 @@ import { withFileLockSync } from '../storage/file-lock.js';
 import { checkCompletionEvidence, deliverableReceiptEvidence } from './completion-evidence.js';
 import { judgeNextMove } from './judge.js';
 import { listChecklist } from '../release-loop/checklist.js';
-import { loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
+import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
+import { resolveSelfImplementEngine } from '../self-implement/stages/si-engine.js';
 import { POD_DISTRIBUTOR_ENTRY_ENV, TASK_HAND_POD_DISTRIBUTOR_ENTRY } from './pod-distributor-entry.js';
 // Keep doctor-visit recording synchronous: updateTaskCard callers observe it before the transition returns.
 import { recordTaskAgentNeedsOwnerVisit } from '../self-implement/doctor-visit.js';
@@ -163,6 +164,8 @@ export type CompletionKind = typeof COMPLETION_KINDS[number];
 
 /** «실행·조사» 손의 조합 — 종결 종류별 조합이 아직 없을 때 그 손이 기본으로 쓰는 판(조사 make-doc ⊕ 확인 verify). */
 export const RUN_RESEARCH_COMPOSITION = 'graphs/work/run-research.yaml';
+/** WORK-WEBAPP-GRAPH-RUN — web-app 작업 그래프 경로(직접 harness-say 은퇴, graph-run 전용). */
+export const WORK_WEB_APP_COMPOSITION = 'graphs/work/web-app.yaml';
 
 /** 기본 손 묶음 — «개발»(자식 구현 런·PR 착지 = 코드 하니스) 또는 «실행·조사»(비코드 종결 다섯 ⊕ 콘텐츠·전달). */
 export type DefaultHand = 'develop' | 'run-research';
@@ -215,31 +218,12 @@ export interface CompositionSelection {
 /** 조합 저장소 루트(기본) — `graphs/work/<completion>.yaml` 는 이 루트에서 읽는다. */
 export const COMPOSITION_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** 1판은 조합을 고르고 단위 해석 결과를 기록한다. 단위 실행은 2판의 몫이다. */
-export function selectTaskComposition(completion: CompletionKind, root?: string): CompositionSelection;
-export function selectTaskComposition(completion: CompletionKind, root: string, mission: {
-  text: string; ledgerPath: string; cardId: string; callLLM?: GraphWizardDeps['callLLM']; onPersist?: (persist: () => void) => void;
-  pluginWizard?: PluginWizardInput; pluginWizardDeps?: PluginWizardDeps;
-}): Promise<CompositionSelection>;
-export function selectTaskComposition(completion: CompletionKind, root = COMPOSITION_ROOT, mission?: {
-  text: string; ledgerPath: string; cardId: string; callLLM?: GraphWizardDeps['callLLM']; onPersist?: (persist: () => void) => void;
-  pluginWizard?: PluginWizardInput; pluginWizardDeps?: PluginWizardDeps;
-}): CompositionSelection | Promise<CompositionSelection> {
-  if (mission) {
-    const standard = selectTaskComposition(completion, root);
-    return import('../graph-wizard/mission-compose.js').then(async ({ composeMissionGraph }) => {
-      const result = await composeMissionGraph({ text: mission.text, completion, root, ledgerPath: mission.ledgerPath,
-        cardId: mission.cardId, standard, ...(mission.pluginWizard ? { pluginWizard: mission.pluginWizard } : {}) },
-      { callLLM: mission.callLLM, deferPersistence: mission.onPersist !== undefined,
-        ...(mission.pluginWizardDeps ? { pluginWizard: mission.pluginWizardDeps } : {}) });
-      mission.onPersist?.(result.persist);
-      return result.selection;
-    });
-  }
-  const requested = `graphs/work/${completion}.yaml`;
-  // DEFAULT-HANDS — 종류별 조합이 없으면 그 손의 기본 조합(«실행·조사»)으로 내려간다.
-  // 비개발 종결이 «조합 없음»으로 막히면 사람별 표본이 과제 담당에 닿지도 못한다.
-  let file = requested;
+/** Work-graph composition inspection — parses YAML, enforces launcher policy, and resolves unit calls. */
+export function inspectWorkCompositionFile(
+  file: string,
+  root = COMPOSITION_ROOT,
+  completion?: CompletionKind,
+): CompositionSelection {
   let path = join(root, file);
   let source: string;
   try { source = readFileSync(path, 'utf8'); } catch (error) {
@@ -248,8 +232,8 @@ export function selectTaskComposition(completion: CompletionKind, root = COMPOSI
       return { composition: { file, version: null }, unitsResolved: false, missingUnits: [],
         error: `조합 읽기 오류: ${file}: ${error instanceof Error ? error.message : String(error)}` };
     }
-    const fallback = DEFAULT_HANDS[completion].composition;
-    if (fallback === requested) return { unitsResolved: false, missingUnits: [] };
+    const fallback = completion ? DEFAULT_HANDS[completion].composition : file;
+    if (fallback === file) return { unitsResolved: false, missingUnits: [] };
     file = fallback;
     path = join(root, file);
     try { source = readFileSync(path, 'utf8'); } catch (fallbackError) {
@@ -277,9 +261,14 @@ export function selectTaskComposition(completion: CompletionKind, root = COMPOSI
     return { composition: { file, version: parsed.template.version }, unitsResolved: false, missingUnits: [],
       error: `조합 오류: ${file}: 모르는 launcher` };
   }
-  if (completion === 'code-pr' && launcher === undefined) {
+  const isWebAppComposition = file === WORK_WEB_APP_COMPOSITION;
+  if ((completion === 'code-pr' || isWebAppComposition) && launcher === undefined) {
     return { composition: { file, version: parsed.template.version }, unitsResolved: false, missingUnits: [],
       error: `조합 오류: ${file}: launcher 없음` };
+  }
+  if (isWebAppComposition && launcher === 'harness-say') {
+    return { composition: { file, version: parsed.template.version }, unitsResolved: false, missingUnits: [],
+      error: `조합 실행기 은퇴: ${file} — work-web-app 은 graph-run 으로만 발사한다(launcher: harness-say 직접 발사는 닫힘)` };
   }
   const missingUnits: string[] = [];
   let unitError: string | undefined;
@@ -292,6 +281,30 @@ export function selectTaskComposition(completion: CompletionKind, root = COMPOSI
     ...(launcher === 'harness-say' || launcher === 'graph-run' ? { launcher } : {}),
     ...(unitError ? { error: `조합 단위 해석 오류: ${file}: ${unitError}` } : {}),
   };
+}
+
+/** 1판은 조합을 고르고 단위 해석 결과를 기록한다. 단위 실행은 2판의 몫이다. */
+export function selectTaskComposition(completion: CompletionKind, root?: string): CompositionSelection;
+export function selectTaskComposition(completion: CompletionKind, root: string, mission: {
+  text: string; ledgerPath: string; cardId: string; callLLM?: GraphWizardDeps['callLLM']; onPersist?: (persist: () => void) => void;
+  pluginWizard?: PluginWizardInput; pluginWizardDeps?: PluginWizardDeps;
+}): Promise<CompositionSelection>;
+export function selectTaskComposition(completion: CompletionKind, root = COMPOSITION_ROOT, mission?: {
+  text: string; ledgerPath: string; cardId: string; callLLM?: GraphWizardDeps['callLLM']; onPersist?: (persist: () => void) => void;
+  pluginWizard?: PluginWizardInput; pluginWizardDeps?: PluginWizardDeps;
+}): CompositionSelection | Promise<CompositionSelection> {
+  if (mission) {
+    const standard = selectTaskComposition(completion, root);
+    return import('../graph-wizard/mission-compose.js').then(async ({ composeMissionGraph }) => {
+      const result = await composeMissionGraph({ text: mission.text, completion, root, ledgerPath: mission.ledgerPath,
+        cardId: mission.cardId, standard, ...(mission.pluginWizard ? { pluginWizard: mission.pluginWizard } : {}) },
+      { callLLM: mission.callLLM, deferPersistence: mission.onPersist !== undefined,
+        ...(mission.pluginWizardDeps ? { pluginWizard: mission.pluginWizardDeps } : {}) });
+      mission.onPersist?.(result.persist);
+      return result.selection;
+    });
+  }
+  return inspectWorkCompositionFile(`graphs/work/${completion}.yaml`, root, completion);
 }
 
 /**
@@ -1124,6 +1137,78 @@ export interface HandTaskOptions {
    * 생산은 기본 문(이 우주의 인스턴스 루트)을 쓰고, 시험은 격리 루트의 문을 주입해 같은 생산 경로로 검증한다.
    */
   launchRequestDoor?: LaunchRequestDoor;
+  /** 시험·격리 런장부 경로 override(미지정 시 `opts.statePath` 기준 `runLedgerDir`). */
+  ledgerDir?: string;
+}
+
+/** `handTask` 가 발사 직전 `run-ledger` 에 남기는 계약 행 이벤트(`engine` · `imageDigest` · `source` · `tier`). */
+export const PRELAUNCH_CONTRACT_EVENT = 'task-hand-launch-contract';
+
+function resolveTaskHandEngine(input: {
+  graphRun: boolean;
+  makeCodeGraph: boolean;
+  launcher?: 'harness-say' | 'graph-run';
+  selfImplementEngine: 'legacy' | 'graph';
+}): string {
+  if (input.makeCodeGraph) return `graph-run:${input.selfImplementEngine}`;
+  if (input.graphRun) return 'graph-run';
+  return input.launcher ?? input.selfImplementEngine;
+}
+
+function recordPrelaunchLaunchContract(input: {
+  ledgerDir: string;
+  persistFailed: (card: TaskCard) => void;
+  runId: string;
+  launchId: string;
+  card: TaskCard;
+  engine: string;
+  completion: CompletionKind;
+  launcher?: string;
+  now: Date;
+}): void {
+  const engine = input.engine.trim();
+  const launcher = input.launcher?.trim() || (engine.startsWith('graph-run') ? 'graph-run' : 'harness-say');
+  const source = input.card.source?.trim() || 'unpinned';
+  const tier = input.card.tier?.trim() || 'unknown';
+  if (!engine || !launcher || !source || !tier) {
+    throw new Error('prelaunch launch contract requires non-empty engine, launcher, source, and tier');
+  }
+  try {
+    appendRunLedgerEntry({
+      runId: input.runId,
+      timestamp: input.now.toISOString(),
+      event: PRELAUNCH_CONTRACT_EVENT,
+      data: {
+        cardId: input.card.id,
+        launchId: input.launchId,
+        engine,
+        imageDigest: input.card.imageDigest ?? null,
+        source,
+        tier,
+        launcher,
+        completion: input.completion,
+        ...(input.card.composition ? { compositionFile: input.card.composition.file, compositionVersion: input.card.composition.version } : {}),
+        ...(input.card.checklistId ? { checklistId: input.card.checklistId } : {}),
+        ...(input.card.seat ? { seat: input.card.seat } : {}),
+      },
+    }, input.ledgerDir);
+  } catch (error) {
+    const reason = `prelaunch ledger write failed: ${error instanceof Error ? error.message : String(error)}`;
+    try {
+      debug.log('task-agent', 'prelaunch-ledger-unavailable', {
+        taskId: input.card.id, runId: input.runId, reason,
+      }, { level: 'warn' });
+    } catch { /* fail-soft observation */ }
+    const failed: TaskCard = {
+      ...input.card,
+      status: 'launch-failed',
+      runId: input.runId,
+      launchId: input.launchId,
+      history: [...input.card.history, { at: input.now.toISOString(), event: 'launch-failed', detail: reason, runId: input.runId }],
+    };
+    input.persistFailed(failed);
+    throw new TaskLaunchError(failed, reason);
+  }
 }
 
 /** MAKE-CODE-UNIT-THIN — make-code@1 의 노드 처리기 이름(`graphs/units/verbs/make-code.yaml` `handler:make-code-harness-say`). */
@@ -1468,6 +1553,14 @@ export async function handTask(opts: HandTaskOptions): Promise<HandTaskResult> {
         ? `조합 실행기 없음: ${selected.composition.file} — ${completion} 은 «실행·조사» 손이라 코드 하니스(harness-say)를 쓰지 않는다(개발자 팩 전용)`
         : selected.launcher === undefined
           ? `조합 실행기 없음: ${selected.composition.file} (발사 가능한 launcher: harness-say · graph-run)` : undefined);
+  const selfImplementEngine = resolveSelfImplementEngine(undefined, getUserConfig().tools.selfImplement.engine);
+  const launchEngine = resolveTaskHandEngine({
+    graphRun: Boolean(graphRun && graphRunPath),
+    makeCodeGraph: Boolean(makeCodeGraph),
+    launcher: selected.launcher,
+    selfImplementEngine,
+  });
+  const ledgerDir = opts.ledgerDir ?? (opts.statePath ? runLedgerDir(dirname(path)) : runLedgerDir());
   let card: TaskCard = {
     id, text,
     ...(!targetPathHints.labelMissing ? { targetPaths } : {}),
@@ -1669,6 +1762,10 @@ export async function handTask(opts: HandTaskOptions): Promise<HandTaskResult> {
     const runId = mintRunId();
     const launchId = newLaunchUtteranceId();
     recordLaunchUtterance({ source: 'hand', utterance: opts.text, launchId });
+    recordPrelaunchLaunchContract({
+      ledgerDir, persistFailed: (failed) => writeCard(path, failed), runId, launchId, card, engine: launchEngine, completion, launcher: selected.launcher,
+      now: (opts.now ?? (() => new Date()))(),
+    });
     let state: GraphRunState;
     try {
       // Graph-run unit contracts consume all three envelope fields. `make-doc` forwards
@@ -1804,6 +1901,10 @@ export async function handTask(opts: HandTaskOptions): Promise<HandTaskResult> {
   const runId = mintRunId();
   const launchId = newLaunchUtteranceId();
   recordLaunchUtterance({ source: 'hand', utterance: opts.text, launchId });
+  recordPrelaunchLaunchContract({
+    ledgerDir, persistFailed: (failed) => writeCard(path, failed), runId, launchId, card, engine: launchEngine, completion, launcher: selected.launcher,
+    now: (opts.now ?? (() => new Date()))(),
+  });
   const context: TaskLaunchContext = { runId, launchId, launchUtterance: opts.text, env: { [HARNESS_RUN_ID_ENV]: runId, ELANOUS_TASK_CARD_ID: card.id, ELANOUS_TASK_STATE_PATH: path,
     ...parentRoleEnv,
     ...(inheritedLaunchDoorReceipt !== undefined ? { [LAUNCH_DOOR_RECEIPT_ENV]: inheritedLaunchDoorReceipt } : {}),

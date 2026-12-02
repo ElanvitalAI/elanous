@@ -1,0 +1,101 @@
+# PIPELINE CONTRACT · 파이프라인 계약 (PIPELINE-RNR-ONE-STREAM · 0.4.4 P0 · 대표 12-02 16:5x «리뷰 루프·판정 루프·수호자·게이트 데스크 사이 소통
+# 개선 및 책임을 확실하게 · COS 도 잘 통합 · bloom 4,5» · «스케일링·계약·KPI 확인»). 우산 = 내부 문서 `PIPELINE-RNR`.
+#
+# S: 12-02 16:5x — 단계 인계 계약 파일 0(«착지 가능» = land-graph decide() 안에만) · 리뷰 대기 정의 넷 · 착지 대기 0 ↔ ready 124 · 리뷰 상한
+#    8 리터럴(누가 올리나 없음) · 리뷰·판정 캡슐 200/200 실패 10시간을 아무도 «실패» 로 읽지 않음(수호자는 «상한 걸림»).
+# C: 단계마다 책임(A)·인계 조건·KPI·용량 손잡이가 연락 지도·결정 표·KPI 나무·stage-slots·agent.yaml 에 흩어져 서로 달랐다.
+# Q: 단계 = (A · 계약 · KPI · 손잡이) 를 한 장에 두고 모두가 거기서 파생·검증하려면?
+# A: 이 파일 — 단계마다 A · 입력/출력 원장 · SLA · KPI(측정 원천) · 수요(A 의 op-phase capacity 행) · 공급(수호자 stage-slots) · 상한 손잡이
+#    (결정 COS → 공급 수호자) · 예외 사다리 · 결정 종류 ⊕ «착지 가능» 정의 하나 ⊕ 단계 균형 숫자. 읽는 곳 = src/kit/pipeline
+#    (parse · lint · foldPipelineBoard · decideStageCapacity) · 각 agent.yaml `contract: { file, stage }` 가 이 파일을 가리킨다.
+#    lint(eln federation lint): A = 연락 지도 rnr 영역의 A · SLA = actors.<A>.sla_min · KPI = A 의 agent.yaml KPI ⊕ KPI 나무 measure 비지 않음 ·
+#    결정 종류 주인 = A · 손잡이 = 그 actor 의 policies 키 · «착지 가능» 조항이 land-graph RefusalClass 를 전부 덮음(시험).
+schema: pipeline-contract@1
+umbrella: docs/conductor/PIPELINE-RNR.md
+
+# 한 PR 의 길. judge(칸 초록)는 착지 «뒤» — src/judge-butler/done-when.ts 는 merged PR 의 같은 head 영수로 서명한다.
+order: [pregate, review, land, judge]
+
+# 단계 균형 — 단계판 상태 규칙의 숫자(COS 의 KPI stage_balance_breaches · 수호자의 KPI supply_lag_min 정의).
+balance:
+  wait_per_slot_max: 2        # 출처: 대표 11-29 21:1x «대기 ÷ 슬롯 > 2» — graphs/policies/stage-slots.yaml wait_per_slot_up 과 같은 값(lint)
+  saturation_min: 0.8         # running ÷ cap 이 이 이상 = 포화(상한이 묶음) · 그 밑 = 대기인데 안 돈다(A 의 몫)
+  sustain_min: 30             # 포화가 이만큼 지속돼야 COS 가 상한을 올린다 · 같은 단계 재결정 간격도 이것
+  failing_rate: 0.5           # A 의 직전 capacity 행 failed ÷ executed 가 이 이상 …
+  failing_min_runs: 3         # … ∧ executed ≥ 이것 = 실패(상한 고정 · A 1차 · 캡슐 연속 실패 = RUN-DOCTOR)
+  silent_after_min: 30        # A 의 capacity 행이 이만큼 없으면 무응답 = graphs/policies/op-phase.yaml observed.stale_after_min(lint)
+  relax_wait_per_slot: 0.5    # 대기 ÷ 슬롯 이 밑으로 …
+  relax_after_min: 60         # … 이만큼 = COS 가 올린 상한을 국면 기본값으로 되돌림
+  supply_lag_max_min: 15      # COS desired 상한 → 수호자 관측 cap 이 닿기까지(수호자 KPI supply_lag_min 목표)
+
+# 스케일아웃 캡슐(리뷰·판정) — 10시간 침묵 재발 방지(대표 12-02 17:0x). 읽는 곳 = src/loop-agent/v3/scale-dispatch.ts(last-scale.json ·
+# 사건 capsule-failing:<agent>).
+capsule:
+  success_window: 50          # 최근 이만큼의 캡슐 영수로 성공률(capsule_success_ratio)
+  fail_streak_incident: 8     # 연속 실패가 이만큼 = 사건 capsule-failing:<agent>(주인 incident_owner · 성공 한 번이면 해소)
+  incident_owner: RUN-DOCTOR
+
+stages:
+  pregate:
+    liaison_stage: pregate
+    A: GATE-DESK
+    input:  { ledger: gate-desk/jobs, rows: [queued], from: [HANDS, TRAIN-MANAGER, JUDGE-BUTLER] }
+    output: { ledger: seat-state/RES/evidence/PREGATE-GREEN, rows: [receipt], to: [TRAIN-MANAGER, JUDGE-BUTLER] }
+    kpi: { name: pregate_waiting, measure: awaitingPregate }
+    demand: GATE-DESK
+    supply: { slots_stage: test }
+    knob: { actor: GATE-DESK, name: scale_slots_max, step: 4 }   # 자원 손잡이(임대 슬롯) — 서명 상한 = 수호자 서명 자원 계획 plans
+    decision_kind: pregate
+    exceptions: { first: GATE-DESK, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
+  review:
+    liaison_stage: 리뷰
+    A: REVIEW-LOOP
+    input:  { ledger: stage-ledger/review, rows: [requested], from: [TRAIN-MANAGER] }
+    output: { ledger: stage-ledger/review, rows: [result], to: [TRAIN-MANAGER, JUDGE-BUTLER] }
+    kpi: { name: review_waiting, measure: reviewWaitingOverSlots }   # 슬롯 한 바퀴로 못 받는 대기(상황판 · 리뷰 단계 원장) — 0 이어야
+    demand: REVIEW-LOOP
+    supply: { slots_stage: review }
+    # 상한 손잡이 = 리뷰 루프의 동시 리뷰 상한 — stage-slots review 할당기가 이 값을 ceiling 으로 쓴다(ceiling_knob) · 수호자는 계정 room 으로
+    # 공급(리뷰어 반쪽 × per_reviewer_slots) · 서명 상한 = 자원 계획 simCaps(max) — 수호자 서명
+    knob: { actor: REVIEW-LOOP, name: scale_max_parallel, step: 4, max: 16 }
+    decision_kind: review
+    exceptions: { first: REVIEW-LOOP, capacity: COS, resource: GUARDIAN, standard: JUDGE-BUTLER, agent_down: loop-exception, first_class: OP }
+  land:
+    liaison_stage: 착지
+    A: TRAIN-MANAGER
+    input:  { ledger: land-graph, rows: [ready], from: [GATE-DESK, REVIEW-LOOP] }
+    output: { ledger: land-graph, rows: [landed], to: [JUDGE-BUTLER, RELEASE-ROCKET] }
+    kpi: { name: lands_per_hour, measure: landsPerH }
+    demand: TRAIN-MANAGER       # 수요 원천(열차 ready 원장)으로 바꾸기 = LAND-CAPACITY-AUTOSCALE · 수호자 land waiting 은 읽기만
+    supply: { slots_stage: land }
+    knob: null                  # 착지 슬롯 = 상한 없음(LAND-SLOTS-NO-FIXED-BOUNDS · 레인 room) — COS 결정 대상 아님
+    decision_kind: land-slot
+    exceptions: { first: TRAIN-MANAGER, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
+  judge:
+    liaison_stage: 판정
+    A: JUDGE-BUTLER
+    input:  { ledger: land-graph, rows: [landed], from: [TRAIN-MANAGER] }
+    output: { ledger: release-checklist, rows: [green], to: [BRD, RELEASE-ROCKET] }
+    kpi: { name: greens_per_hour, measure: greensPerH }   # 판정 단계 KPI(초록/h) · 판정-대기 judge_queue_median_wait 은 같은 A 의 둘째 줄(kpi_tree 판정-대기)
+    demand: JUDGE-BUTLER
+    supply: { from_demand: ceiling }   # 판정 캡슐 동시 상한 = 집사 자신의 capacity ceiling(last-scale maxParallel · 수호자 host room 이 묶음)
+    knob: { actor: JUDGE-BUTLER, name: scale_max_parallel, step: 4, max: 16 }
+    decision_kind: judge
+    exceptions: { first: JUDGE-BUTLER, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
+
+# 파이프라인 용량(COS) · 공급(수호자) — 단계 밖 두 영역의 KPI 와 결정 종류.
+capacity_owner: { A: COS, liaison_stage: 파이프라인 용량, kpi: stage_balance_breaches, decision_kind: stage-capacity }
+supply_owner:   { A: GUARDIAN, kpi: supply_lag_min }
+
+# «착지 가능» — 정의 하나. land-graph decide() 의 거절·대기 분류(RefusalClass)가 조항 하나씩에 매인다(시험: 빠진 분류 = 빨강).
+# 칸 초록은 조건이 아니다(판정은 착지 뒤). land_time = 착지 몸의 결과(병합 결과 위 검사 · 일시 사건 · 마무리) — «착지 가능» 다음, 착지 단계 A 의 몫.
+landable:
+  - { id: not-held,            refuse: [held],                    owner: OP }
+  - { id: base-main,           refuse: [base-not-main],           owner: AUTHOR }
+  - { id: same-head-receipt,   refuse: [no-receipt, stale-head],  owner: GATE-DESK }
+  - { id: receipt-green,       refuse: [pregate-red, baseline-failing-focused, no-focused-stage, focused-unreadable, tsc-timeout], owner: AUTHOR }
+  - { id: no-security-finding, refuse: [security-finding],        owner: JUDGE-BUTLER }
+  - { id: no-must-fix,         refuse: [review-must-fix],         owner: AUTHOR }
+  - { id: security4-reviewed,  refuse: [review-required],         owner: REVIEW-LOOP }
+land_time: [head-moved, gh-error, main-moved-overlap, land-error, merge-conflict, stale-base-revert, needs-finisher,
+  isolation-gate, test-interference, ratchet-preflight, tsc, review-disposition]

@@ -48,7 +48,7 @@ test('five snapshot items run as host graphs at concurrency two and bind five le
   } });
   const inventory: MapInventory<HostMapItem> = { items, complete: true, snapshotTime: '2026-10-24T00:00:00Z',
     snapshotRef: 'drafts@fixture', recipeSha: sha, mainSha: sha, checklistSnapshotPath: null,
-    requestedPool: 'node-b', selectedPool: 'node-b', imageCommit: null };
+    requestedPool: 'msb1', selectedPool: 'msb1', imageCommit: null };
   const result = await mapInventory({ recipe: 'draft-close', source: 'drafts', mapRunId,
     root: ledgerRoot, dryRun: false, concurrency: 2 }, {
     inventory: async () => inventory,

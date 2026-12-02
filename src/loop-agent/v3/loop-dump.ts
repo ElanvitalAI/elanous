@@ -19,12 +19,13 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import type { Job } from '../../kit/gate-desk/index.js';
 import type { LoopLiveness } from './loop-view.js';
 
 // ── policy (graphs/policies/loop-dump.yaml) ──────────────────────────────────────────────────────────────────────────
 
 export interface LoopDumpPolicy {
-  readonly sinceDefaultMin: number; readonly timelineRows: number; readonly mailRows: number; readonly fireRows: number; readonly tailBytes: number;
+  readonly sinceDefaultMin: number; readonly timelineRows: number; readonly mailRows: number; readonly fireRows: number; readonly childJobRows: number; readonly tailBytes: number;
   readonly stallSuspectMin: number; readonly unreadOldMin: number; readonly voiceWindowMin: number; readonly excerptChars: number;
   readonly logRows: number; readonly logsTimeoutSec: number; readonly remoteTimeoutSec: number;
   readonly mask: readonly string[];
@@ -32,7 +33,7 @@ export interface LoopDumpPolicy {
   readonly remoteCommand: readonly string[];
 }
 const FIELDS: ReadonlyArray<readonly [Exclude<keyof LoopDumpPolicy, 'mask' | 'remoteCommand'>, string]> = [
-  ['sinceDefaultMin', 'since_default_min'], ['timelineRows', 'timeline_rows'], ['mailRows', 'mail_rows'], ['fireRows', 'fire_rows'], ['tailBytes', 'tail_bytes'],
+  ['sinceDefaultMin', 'since_default_min'], ['timelineRows', 'timeline_rows'], ['mailRows', 'mail_rows'], ['fireRows', 'fire_rows'], ['childJobRows', 'child_job_rows'], ['tailBytes', 'tail_bytes'],
   ['stallSuspectMin', 'stall_suspect_min'], ['unreadOldMin', 'unread_old_min'], ['voiceWindowMin', 'voice_window_min'], ['excerptChars', 'excerpt_chars'],
   ['logRows', 'log_rows'], ['logsTimeoutSec', 'logs_timeout_sec'], ['remoteTimeoutSec', 'remote_timeout_sec'],
 ];
@@ -97,7 +98,35 @@ export interface CaseRow { readonly at: string; readonly kind: string; readonly 
 export interface ExecRow { readonly at: string; readonly agent: string; readonly by?: string; readonly profile?: string; readonly unit?: string; readonly argv: readonly string[]; readonly rc: number | null; readonly ms?: number; readonly why?: string; readonly out?: string; readonly ref?: string }
 export interface TriggerFact { readonly graphId: string; readonly stage: string; readonly lastStatus: string | null; readonly lastAt: string | null; readonly lastWindow: string | null; readonly schedule: string }
 export interface FireFact { readonly graphId: string; readonly window: string; readonly status: string; readonly attempt: number; readonly dispatchedAt: string | null; readonly nextRetryAt: string | null; readonly error: string | null }
-export interface LastTick { readonly at: string | null; readonly acted: readonly string[]; readonly refused: readonly string[]; readonly failed: readonly string[]; readonly deferred: readonly string[]; readonly kpiLine: string | null; readonly kpiOk: boolean | null }
+export interface LastTick {
+  readonly at: string | null; readonly acted: readonly string[]; readonly refused: readonly string[]; readonly failed: readonly string[]; readonly deferred: readonly string[];
+  readonly kpiLine: string | null; readonly kpiOk: boolean | null;
+  readonly budget?: { readonly limitSec: number; readonly usedSec: number; readonly deferredRuns: number } | null;
+  readonly desk?: { readonly submitted: number; readonly done: number; readonly stale: number; readonly resubmitted: number; readonly failed: number } | null;
+}
+export interface ChildRunFact {
+  readonly key: string; readonly kind: string; readonly by: string; readonly cell: string | null; readonly head: string | null; readonly host: string | null;
+  readonly status: string; readonly attempt: number; readonly queuedAt: string; readonly startedAt: string | null; readonly endedAt: string | null; readonly updatedAt: string;
+  readonly rc: number | null; readonly why: string | null; readonly receiptPath: string | null;
+}
+export interface ChildRunRow {
+  readonly launchKey: string; readonly kind: string; readonly cell: string | null; readonly head: string | null; readonly host: string | null;
+  readonly status: string; readonly attempt: number; readonly ageMin: number | null; readonly queuedAt: string; readonly startedAt: string | null; readonly endedAt: string | null;
+  readonly rc: number | null; readonly why: string | null; readonly receiptPath: string | null;
+}
+export function childRunFactFromJob(
+  job: Pick<Job, 'key' | 'kind' | 'by' | 'params' | 'status' | 'attempt' | 'queuedAt' | 'startedAt' | 'endedAt' | 'updatedAt' | 'host' | 'result'>,
+): ChildRunFact {
+  return {
+    key: job.key, kind: job.kind, by: job.by,
+    cell: job.params.cell ?? job.params.scene ?? null,
+    head: job.params.head ?? job.params.build ?? null,
+    host: job.host ?? null,
+    status: job.status, attempt: job.attempt,
+    queuedAt: job.queuedAt, startedAt: job.startedAt ?? null, endedAt: job.endedAt ?? null, updatedAt: job.updatedAt,
+    rc: job.result?.rc ?? null, why: job.result?.why ?? null, receiptPath: job.result?.receiptPath ?? null,
+  };
+}
 export interface MailRowFact { readonly id: number; readonly at: string; readonly peer: string; readonly kind: string | null; readonly body: string }
 /** `unread` = what the agent owes an answer (a loop agent: its own-inbox door's pending mail · a seat: the ledger's unacked) ·
  *  `ledgerUnread` = the msg ledger's unacked count (the `els ls` number — a loop agent folds instead of acking, so it only grows). */
@@ -126,6 +155,7 @@ export interface AgentFacts {
   readonly cases: readonly CaseRow[] | null;
   readonly exec: readonly ExecRow[] | null;
   readonly lastTick: LastTick | null;
+  readonly childRuns?: readonly ChildRunFact[] | null;
   /** JUDGE-SCALE-OUT-WIRE: the scale-out dispatcher's one line (last-scale.json · capsules · hosts · queue age) · absent = no scale: */
   readonly scale?: string | null;
   readonly voiceTurnsMs: readonly number[] | null;
@@ -164,6 +194,7 @@ export interface AgentDump {
   readonly counts: { readonly acted: number; readonly refused: number; readonly denied: number; readonly failed: number; readonly deferred: number; readonly execs: number; readonly execFailed: number };
   readonly lastAction: { readonly at: string; readonly what: string; readonly ageMin: number } | null;
   readonly lastTick: LastTick | null;
+  readonly childRuns: readonly ChildRunRow[] | null;
   readonly scale: string | null;
   readonly inbox: {
     readonly unread: number | null; readonly ledgerUnread: number | null; readonly oldestUnreadMin: number | null; readonly answered: number | null; readonly escalated: number | null;
@@ -233,12 +264,36 @@ export function buildAgentDump(f: AgentFacts, now: Date, policy: LoopDumpPolicy,
   const answered = f.cases ? winCases.filter(c => c.kind === 'voice' && c.extra?.escalated !== true).length : null;
   const escalated = f.cases ? winCases.filter(c => c.kind === 'voice' && c.extra?.escalated === true).length : null;
   const triggers = f.triggers.map(t => ({ ...t, fires: f.fires.filter(r => r.graphId === t.graphId).sort((a, b) => b.window.localeCompare(a.window)).slice(0, policy.fireRows) }));
+  const childOrder = (status: string): number => (status === 'running' ? 0 : status === 'queued' ? 1 : 2);
+  const childTs = (c: ChildRunFact): number => {
+    const t = ms(c.updatedAt || c.endedAt || c.startedAt || c.queuedAt);
+    return Number.isFinite(t) ? t : -Infinity;
+  };
+  const childRuns: readonly ChildRunRow[] | null = f.childRuns === null ? null
+    : f.childRuns === undefined ? []
+    : [...f.childRuns]
+      .filter(c => c.status === 'running' || c.status === 'queued' || inWin(c.endedAt || c.updatedAt || c.startedAt || c.queuedAt))
+      .sort((a, b) => {
+        const oa = childOrder(a.status), ob = childOrder(b.status);
+        if (oa !== ob) return oa - ob;
+        const ta = childTs(a), tb = childTs(b);
+        if (ta !== tb) return tb - ta;
+        return a.key.localeCompare(b.key);
+      })
+      .slice(0, policy.childJobRows)
+      .map(c => ({
+        launchKey: c.key, kind: c.kind, cell: c.cell, head: c.head, host: c.host,
+        status: c.status, attempt: c.attempt,
+        ageMin: ageMin(c.startedAt || c.queuedAt, now),
+        queuedAt: c.queuedAt, startedAt: c.startedAt, endedAt: c.endedAt,
+        rc: c.rc, why: c.why, receiptPath: c.receiptPath,
+      }));
   const base = {
     v: 1 as const, kind: 'loop' as const, at: now.toISOString(), sinceMin,
     identity: { id: f.id, address: f.address, name: f.name, host: f.host, space: f.space, l0: f.l0, rank: f.rank, level: f.level, levelBy: f.levelBy, liveness: f.liveness,
       lastTickAt: f.lastTickAt, lastTickAgeMin: ageMin(f.lastTickAt, now), cadenceMin: f.cadenceMin, staleAfterMin: f.staleAfterMin, refused: f.refused,
       rightsProfile: f.rightsProfile, llm: { voiceModel: f.llm.voiceModel, turnsPerHour: f.llm.turnsPerHour, modelsUsed: models } },
-    triggers, timeline: timeline.slice(0, policy.timelineRows), counts, lastAction, lastTick: f.lastTick, scale: f.scale ?? null,
+    triggers, timeline: timeline.slice(0, policy.timelineRows), counts, lastAction, lastTick: f.lastTick, scale: f.scale ?? null, childRuns,
     inbox: { unread: f.mail ? f.mail.unread : null, ledgerUnread: f.mail?.ledgerUnread ?? null, oldestUnreadMin: f.mail ? ageMin(f.mail.oldestUnreadAt, now) : null, answered, escalated,
       unreadRows: (f.mail?.unreadRows ?? []).slice(0, policy.mailRows), sent: (f.mail?.sent ?? []).slice(0, policy.mailRows),
       bus: (f.speak ?? []).filter(s => inWin(s.at)).slice(-policy.mailRows).reverse() },
@@ -386,7 +441,14 @@ export function renderAgentMd(d: AgentDump, policy: LoopDumpPolicy): string {
     `행동 ${c.acted} · 거절(판단) ${c.refused} · 권한 거부 ${c.denied} · 실패 ${c.failed} · 보류 ${c.deferred} · 실행 ${c.execs}(rc≠0 ${c.execFailed})`, '');
   if (d.lastTick) {
     const lt = d.lastTick;
-    o.push(`마지막 틱 ${lt.at ?? '?'}: 행동 [${lt.acted.join(', ') || '—'}] · 거부 [${lt.refused.join(', ') || '—'}] · 실패 [${lt.failed.join(', ') || '—'}] · 보류 [${lt.deferred.map(s => x(s)).join(' / ') || '—'}]`, '');
+    o.push(`마지막 틱 ${lt.at ?? '?'}: 행동 [${lt.acted.join(', ') || '—'}] · 거부 [${lt.refused.join(', ') || '—'}] · 실패 [${lt.failed.join(', ') || '—'}] · 보류 [${lt.deferred.map(s => x(s)).join(' / ') || '—'}]`);
+    if (lt.budget) {
+      const b = lt.budget;
+      const dk = lt.desk;
+      const deskPart = dk ? ` · 접수처 의뢰 ${dk.submitted} · 완료 ${dk.done} · 옛head ${dk.stale} · 재의뢰 ${dk.resubmitted} · 실패 ${dk.failed}` : '';
+      o.push(`틱 예산: ${b.usedSec}/${b.limitSec}s · 미룸 ${b.deferredRuns}${deskPart}`);
+    }
+    o.push('');
   }
   if (d.scale) o.push(`스케일: ${x(d.scale)}`, '');
   if (!d.timeline.length) o.push('- (창 안 기록 없음)');
@@ -395,6 +457,22 @@ export function renderAgentMd(d: AgentDump, policy: LoopDumpPolicy): string {
     if (r.why) o.push(`  - 판단: ${x(r.why)}`);
     if (r.refs.length) o.push(`  - 근거: ${r.refs.slice(0, 6).join(' · ')}`);
     if (r.error) o.push(`  - 오류: ${x(r.error)}`);
+  }
+  o.push('', '## 자식 런', '');
+  if (d.childRuns === null) {
+    o.push('- 모름(게이트 접수처 원장 읽기 실패)');
+  } else if (!d.childRuns.length) {
+    o.push('- (자식 런 없음)');
+  } else {
+    o.push('| launchKey | 종류 | 칸 | head | 호스트 | 상태 | 시도 | 나이 | 비고 |', '|---|---|---|---|---|---|---|---|---|');
+    for (const r of d.childRuns) {
+      const noteParts: string[] = [];
+      if (r.rc !== null) noteParts.push(`rc=${r.rc}`);
+      if (r.why) noteParts.push(x(r.why));
+      if (r.receiptPath) noteParts.push(x(r.receiptPath));
+      const note = noteParts.length ? noteParts.join(' · ') : '—';
+      o.push(`| ${cell(r.launchKey)} | ${cell(r.kind)} | ${cell(r.cell ?? '—')} | ${cell(r.head ? r.head.slice(0, 12) : '—')} | ${cell(r.host ?? '—')} | ${cell(r.status)} | ${r.attempt} | ${r.ageMin === null ? '—' : `${r.ageMin}분`} | ${cell(note)} |`);
+    }
   }
   const ib = d.inbox;
   o.push('', '## 받은편지함', '', `- 미답(문이 답 빚짐) ${n(ib.unread)} · 원장 미확인(ack 안 됨) ${n(ib.ledgerUnread)} · 가장 오래 ${ib.oldestUnreadMin === null ? '—' : `${ib.oldestUnreadMin}분`} · 창 안 답함 ${n(ib.answered)} · 위임(L0 올림) ${n(ib.escalated)}`);
@@ -410,7 +488,7 @@ export function renderAgentMd(d: AgentDump, policy: LoopDumpPolicy): string {
   o.push('', '## 목소리(own-inbox) 턴 · 판단 LLM', '', `- 목소리: 최근 ${v.windowMin}분 턴 ${n(v.turns)} / voice.per_hour_max ${n(v.perHourMax)}(지표 · 문 아님) · 채널 거부·실패 ${n(v.failures)}`,
     `- 판단 LLM(v3): 최근 ${v.windowMin}분 턴 ${n(v.judgeTurns)} / budget.llm_turns_per_hour ${n(v.judgeBudgetPerHour)}(문)`, '- 토큰·지연: 원장에 기록 없음(모름)');
   o.push('', '## 로그 (warn↑)', '', ...(d.logs === null ? ['- 모름(조회 안 함 또는 실패)'] : d.logs.length ? d.logs.map(l => `- ${l.at.slice(0, 19)} ${l.level} ${l.category} ${l.event} — ${x(l.text)}`) : ['- 창 안 0건']), '');
-  return o.join('\n');
+  return maskText(o.join('\n'), policy.mask);
 }
 
 export function renderSeatMd(s: SeatDump, policy: LoopDumpPolicy): string {
@@ -452,9 +530,29 @@ export function journalFilesFor(dir: string, fromMs: number, nowMs: number): str
 export const readJsonFile = (p: string): Record<string, unknown> | null => { try { const v = JSON.parse(readFileSync(p, 'utf8')) as unknown; return v && typeof v === 'object' ? v as Record<string, unknown> : null; } catch { return null; } };
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
 
-/** last-tick.json → the tick's acted/refused/failed/deferred lists. Pure on the parsed object. */
+const nonNegNum = (obj: Record<string, unknown>, k: string): number | null =>
+  typeof obj[k] === 'number' && Number.isFinite(obj[k]) && (obj[k] as number) >= 0 ? (obj[k] as number) : null;
+
+/** last-tick.json → the tick's acted/refused/failed/deferred lists (+ optional budget/desk counters). Pure on the parsed object. */
 export function lastTickOf(j: Record<string, unknown> | null): LastTick | null {
   if (!j) return null;
-  return { at: typeof j.at === 'string' ? j.at : null, acted: strList(j.acted), refused: strList(j.refused), failed: strList(j.failed), deferred: strList(j.deferred),
-    kpiLine: typeof j.kpiLine === 'string' ? j.kpiLine : null, kpiOk: typeof j.kpiOk === 'boolean' ? j.kpiOk : null };
+  let budget: NonNullable<LastTick['budget']> | undefined;
+  if (j.budget && typeof j.budget === 'object' && !Array.isArray(j.budget)) {
+    const b = j.budget as Record<string, unknown>;
+    const usedSec = nonNegNum(b, 'usedSec'), limitSec = nonNegNum(b, 'limitSec'), deferredRuns = nonNegNum(b, 'deferredRuns');
+    if (usedSec !== null && limitSec !== null && deferredRuns !== null) budget = { usedSec, limitSec, deferredRuns };
+  }
+  let desk: NonNullable<LastTick['desk']> | undefined;
+  if (j.desk && typeof j.desk === 'object' && !Array.isArray(j.desk)) {
+    const dk = j.desk as Record<string, unknown>;
+    const submitted = nonNegNum(dk, 'submitted'), done = nonNegNum(dk, 'done'), stale = nonNegNum(dk, 'stale'), resubmitted = nonNegNum(dk, 'resubmitted'), failed = nonNegNum(dk, 'failed');
+    if (submitted !== null && done !== null && stale !== null && resubmitted !== null && failed !== null) desk = { submitted, done, stale, resubmitted, failed };
+  }
+  return {
+    at: typeof j.at === 'string' ? j.at : null,
+    acted: strList(j.acted), refused: strList(j.refused), failed: strList(j.failed), deferred: strList(j.deferred),
+    kpiLine: typeof j.kpiLine === 'string' ? j.kpiLine : null, kpiOk: typeof j.kpiOk === 'boolean' ? j.kpiOk : null,
+    ...(budget ? { budget } : {}),
+    ...(desk ? { desk } : {}),
+  };
 }

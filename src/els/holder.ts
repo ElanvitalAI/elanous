@@ -17,6 +17,7 @@ import { loginEnvForSpawn } from './login-env-handoff.js';
 import { stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { osc7CwdParser } from './osc7-cwd.js';
+import { holderScopePrefix } from './holder-cgroup.js';
 
 // 출처: sockaddr_un.sun_path 상한 — src/els/server.ts MAX_SOCKET_PATH_BYTES 와 같은 값(holder 소켓 경로가
 // els.sock 보다 길어 서버와 같은 상한으로 거부해야 한다; server.ts 를 import 하면 2번 조각과 순환이 생겨 값 고정).
@@ -594,7 +595,9 @@ export function liveHoldersSpawnedHere(): readonly { readonly pid: number; kill(
 /** els 서버가 pane 자식 대신 띄우는 detached holder 프로세스. 환경 = 서버 env ⊕ pane env(그대로 자식에게 내려간다). */
 export function spawnHolderDetached(start: HolderStart & { readonly execPath?: string; readonly scriptPath?: string; readonly loginEnv?: string }): { readonly pid: number } {
   const scriptPath = start.scriptPath ?? fileURLToPath(new URL('./holder-main.ts', import.meta.url));
-  const argv = [start.execPath ?? process.execPath, scriptPath,
+  // ELS-LINUX-RESTART-KEEPS-PANES: inside a systemd service cgroup the holder starts in its own transient scope
+  // (holder-cgroup.ts) — `systemctl restart` ends the server's cgroup, never the panes (launchd parity: setsid).
+  const argv = [...holderScopePrefix(start.paneId), start.execPath ?? process.execPath, scriptPath,
     '--state-root', start.stateRoot, '--pane', start.paneId, '--cwd', start.cwd, '--title', start.title,
     ...(start.cols !== undefined ? ['--cols', String(start.cols)] : []),
     ...(start.rows !== undefined ? ['--rows', String(start.rows)] : []),

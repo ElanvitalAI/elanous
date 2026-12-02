@@ -8,7 +8,7 @@ import { mayLookupRemotePodRun, SELF_SEND_LOCAL_ONLY_ENV } from './self-send-rou
 
 const parent = 'run-12984d48-dd72-40c2-a985-a8e6607ea4d0';
 const child = 'run-966c0266-2fee-4c1c-abf6-9242e9b210fd';
-const card = { id: 'ta-20261022-d7f55d', runId: parent, parentHost: { host: 'node-b' } };
+const card = { id: 'ta-20261022-d7f55d', runId: parent, parentHost: { host: 'msb1' } };
 
 test('remote Pod control requires exactly one action before any SSH call', () => {
   expect(() => remotePodControlForOptions({})).toThrow('--stop 또는 --memo 한 가지만');
@@ -25,7 +25,7 @@ test('remote child command disables the next SSH lookup', () => {
 });
 
 test('F6: an HQ card with no runChildId still routes its parent and mirrored child to the same remote Pod host', () => {
-  const cards = [card, { id: 'ta-other', runId: 'run-other', parentHost: { host: 'node-c' } }];
+  const cards = [card, { id: 'ta-other', runId: 'run-other', parentHost: { host: 'minih' } }];
   const children = (candidate: typeof cards[number]) => candidate.id === card.id ? [child] : [];
   expect(remotePodCardForRun(parent, cards, children)).toEqual(card);
   expect(remotePodCardForRun(child, cards, children)).toEqual(card);
@@ -45,7 +45,7 @@ test('remote send uses only the exact card owner host and preserves the Pod read
     return { status: 0, stdout: 'Pod 조각에 감독 메모 기록: task-x\n자식이 메모 기록을 수거함: record-abc\n', stderr: '' };
   });
   expect(calls).toHaveLength(1);
-  expect(calls[0]?.host).toBe('node-b');
+  expect(calls[0]?.host).toBe('msb1');
   expect(calls[0]?.script).toContain(`self send --run ${child} --memo 'F6 `);
   expect(calls[0]?.script).toStartWith('ELANOUS_SELF_SEND_LOCAL_ONLY=1 ');
   expect(calls[0]?.script).toContain("--read-wait 10");
@@ -59,7 +59,7 @@ test('remote refusal remains a failure and cannot silently target another local 
   }))).toThrow('Pod 조각 기록도 0');
   expect(() => remotePodCardForRun(parent, [card, { ...card, id: 'duplicate' }], () => []))
     .toThrow(RemotePodOwnershipAmbiguousError);
-  expect(() => remotePodCardForRun(parent, [card, { id: 'other', runId: 'run-other', parentHost: { host: 'node-c' } }],
+  expect(() => remotePodCardForRun(parent, [card, { id: 'other', runId: 'run-other', parentHost: { host: 'minih' } }],
     (candidate) => candidate.id === 'other' ? [parent] : [])).toThrow(RemotePodOwnershipAmbiguousError);
   expect(() => sendRemotePodRun(card, parent, { memo: 'memo', readWait: '0' }, () => ({
     status: 0, stdout: '감독 메모 기록: local.inbox.ready/record-x', stderr: '',

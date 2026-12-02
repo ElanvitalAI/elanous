@@ -12,7 +12,7 @@ async function runTasksCli(args: string[], deps: TasksCliDeps): Promise<{ lines:
   const lines: string[] = [];
   const program = new Command().name('elanous').exitOverride();
   registerTasksCommands(program, { handOpenPrRun: () => ({ status: 0, stdout: '[]' }),
-    handOriginRepo: () => 'https://github.com/ElanvitalAI/elanous', ...deps, output: (line) => lines.push(line) });
+    handOriginRepo: () => 'https://github.com/joosung80/elanous-agent', ...deps, output: (line) => lines.push(line) });
   const previous = process.exitCode;
   process.exitCode = undefined;
   try {

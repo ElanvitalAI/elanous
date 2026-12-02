@@ -5,7 +5,7 @@ loop:
   root: 조율자
   description: Condense yesterday's context into project/seat memory and OP conflict-card candidates; never publish cards.
   trigger:
-    cron: '30 3 * * *'
+    cron: '0 1 * * *'
 entry_node: collect
 terminal_nodes: [done, failed]
 nodes:

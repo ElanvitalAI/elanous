@@ -13,9 +13,10 @@
 import type { UpdateAllIncidentDoor } from './update-all-incident.js';
 import { recordRemoteUpdateIncidents, recordUnidentifiedTabIncidents, updateAllIncidentOwner, updateAllRunIncidentKey,
   UPDATE_ALL_INCIDENT_DETECTOR } from './update-all-incident.js';
-import { updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
+import { railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
   type UpdateAllDeps, type UpdateResultRow } from './update-all.js';
 import { heldByOther, newWave, type UpdateWave, type WaveIo } from './update-all-wave.js';
+import { seatUpdateHoldLine, type SeatUpdateHold } from './seat-update-hold.js';
 import { HERDR_HOST_NAME } from './herdr-host.js';
 import { AUTO_ACTING_SEATS, opBackOnDesired } from './baton.js';
 
@@ -66,6 +67,8 @@ export interface UpdateAllGraphPorts {
   readonly log?: (line: string) => void;
   /** The els server's OP acting lease (status · auto-return). Absent = nothing to return (sims without a baton). */
   readonly baton?: BatonPort;
+  /** SEAT-UPDATE-HOLD-KNOB: while this returns a hold the migrate step moves nothing — the wave keeps its carries and stays resumable. */
+  readonly hold?: () => SeatUpdateHold | null;
 }
 
 export interface BatonPort {
@@ -184,6 +187,10 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     return { outcome: 'ok', detail: `${hosts.length} host(s)${failed.length ? ` · failed ${failed.join(', ')}` : ''}` };
   }
   if (step === 'migrate') {
+    // SEAT-UPDATE-HOLD-KNOB: a held migrate moves nothing. The carries and the waiting phase stay
+    // exactly as they are, so the tick after the hold lifts (or its deadline passes) resumes the wave.
+    const hold = p.hold?.();
+    if (hold) return { outcome: 'waiting', detail: `0 row(s) moved · ${seatUpdateHoldLine(hold)}` };
     const deps = engineDeps(w, p);
     const remote = Object.values(w.remote);
     const result = await updateAllElsTabs({
@@ -195,7 +202,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
       carryDeferredOp: true,
     });
     w.rows = result.rows; w.requested = result.requested ?? null; w.waits = result.waits ?? {}; w.engineOk = result.ok;
-    if (result.reason && !(result.reason === 'no-tabs' && Object.keys(w.waits).length)) w.reason = result.reason;
+    if (result.reason && !(result.reason === 'no-tabs' && (Object.keys(w.waits).length || result.ok))) w.reason = result.reason;
     p.wave.write(touch(w, p));
     const waiting = Object.keys(w.waits).length;
     return { outcome: waiting ? 'waiting' : 'ok', detail: `${result.rows.length} row(s)${waiting ? ` · ${waiting} seat(s) carried to the next tick` : ''}` };
@@ -233,9 +240,11 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   // A run that cannot say how many seats it asked never reports success (12-01 «unknown number of seats» with rc 0) — unless a
   // failed remote host already explains it (that host is its own incident).
   if (w.requested === null && w.rows.length && !w.reason && !failedRows) w.reason = 'target-count-unknown';
+  // RAIL-UPDATE-RC-SEMANTICS + RAIL-UPDATE-RC-NON-ELN: carried turn-boundary waits and all-skipped waves (non-eln / exited /
+  // loop-view) stay rc 0, while empty zero-tab hosts (no rows and no carried waits) fail closed with reason='no-tabs' / rc 1.
   const allSkipped = w.rows.length > 0 && w.rows.every(row => row.result === 'skipped');
   const progressed = w.rows.some(row => row.result === 'updated') || waiting > 0 || allSkipped;
-  if (!w.reason && !w.rows.length && w.desired) w.reason = 'no-tabs';
+  if (!w.reason && !w.rows.length && !waiting && w.desired) w.reason = 'no-tabs';
   const failed = !!w.reason || failedRows || !progressed;
   // Incidents: remote hosts · unidentified tabs (rows) ⊕ the run reasons above (one key per reason) — all one owner.
   lines.push(...recordRemoteUpdateIncidents(w.rows, p.incidents, now, ownerOf));
@@ -257,15 +266,17 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   const exhausted = w.reason === 'turn-boundary-wait-exhausted';
   w.phase = waiting && !exhausted ? 'waiting' : failed ? 'failed' : 'done';
   w.rc = failed ? 1 : 0;
+  const summaryLine = railUpdateSummaryLine(w.rows, waiting);
+  const railDetail = `${summaryLine} · ${w.phase}${w.reason ? ` · ${w.reason}` : ''}`;
   if (w.railRequestId && w.actor) {
-    try { p.rail.close(w.railRequestId, w.actor, { rc: w.rc, outcome: failed ? 'failed' : 'ok', detail: `${w.phase}${w.reason ? ` · ${w.reason}` : ''} · ${w.rows.length} row(s) · waiting ${waiting}`, target: w.desired }); }
+    try { p.rail.close(w.railRequestId, w.actor, { rc: w.rc, outcome: failed ? 'failed' : 'ok', detail: railDetail, target: w.desired }); }
     catch { /* the wave ledger is the record */ }
   }
   for (const line of lines) p.log?.(line);
   w.lock = null;
   w.updatedAt = now.toISOString();
   p.wave.write(w);
-  return { outcome: failed ? 'fail' : w.phase === 'waiting' ? 'waiting' : 'ok', detail: `${w.phase}${w.reason ? ` · ${w.reason}` : ''}` };
+  return { outcome: failed ? 'fail' : w.phase === 'waiting' ? 'waiting' : 'ok', detail: railDetail };
 }
 
 /** The CLI door's text from the wave ledger: the same reason line · summary · table as before ⊕ one line for carried seats. */
