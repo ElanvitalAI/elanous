@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SMART-MERGE-V2": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SMART-MERGE-V2 (PR #41276)",
+      "reason": "SMART-MERGE-V2: patch-id receipt carry & dedupe, 4 conflict recipes (generated/lockfile/append/semantic+rejudge), speculative candidate restack on concurrent main move, disjoint bundle PR with source trailers (1 gate+1 judge, security-4 excluded, original PRs auto-closed), hotspot serial train + structural repair cell, metrics (conflictParked/autoResolveRate/carryRate), and all 4 failure paths (5 seeds · legacy+graph)"
+    }
+  }
+}

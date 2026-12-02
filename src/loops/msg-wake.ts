@@ -710,7 +710,8 @@ export function syncSeatRegistryFromEls(live: readonly LiveSeatPane[], opened: R
  * REMOTE-HAND-TABS — bind a hand row to a pane on another els host (host · `els:<ws/tab/pane>` of that host · wake els ·
  * opt-in · runtime eln). A row already bound elsewhere is replaced; its aliases stay. Same lock · atomic write as every writer.
  */
-export function bindRemoteSeatRow(seatRaw: string, host: string, target: string, deps: WakeDeps = {}, opts: { keepRuntime?: boolean } = {}): { registryFile: string; row: SeatRegistryEntry } {
+export function bindRemoteSeatRow(seatRaw: string, host: string, target: string, deps: WakeDeps = {},
+  opts: { keepRuntime?: boolean; /** HAND-SPAWN-CLI: the spawned body (null = none · agy) */ runtime?: SeatAgentRuntime | null; optIn?: boolean } = {}): { registryFile: string; row: SeatRegistryEntry } {
   const seat = seatRaw.trim().toUpperCase();
   const registryFile = deps.registryPath ?? seatRegistryPath(resolveSeatStateRoot(deps));
   const unlock = acquireLockSync(`${registryFile}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
@@ -719,7 +720,9 @@ export function bindRemoteSeatRow(seatRaw: string, host: string, target: string,
     if (current.status === 'invalid') throw new Error(`invalid seat registry: ${current.reason}`);
     const rows = current.status === 'ready' ? current.registry.seats : [];
     const old = rows.find((r) => r.address === seat);
-    const row = { ...(old ?? {}), address: seat, host, target, wake: 'els', replyBody: 'agent', optIn: true, runtime: opts.keepRuntime ? old?.runtime ?? 'eln' : 'eln' } as SeatRegistryEntry;
+    const runtime = opts.runtime !== undefined ? opts.runtime : opts.keepRuntime ? old?.runtime ?? 'eln' : 'eln';
+    const kept: Partial<SeatRegistryEntry> = { ...(old ?? {}) }; delete (kept as { runtime?: unknown }).runtime;
+    const row = { ...kept, address: seat, host, target, wake: 'els', replyBody: 'agent', optIn: opts.optIn ?? true, ...(runtime ? { runtime } : {}) } as SeatRegistryEntry;
     const seats = [...rows.filter((r) => r.address !== seat), row].sort((a, b) => a.address.localeCompare(b.address));
     atomicPrivateWrite(registryFile, JSON.stringify({ version: 1, seats }, null, 2) + '\n', current.status === 'ready');
     debug.log('loops.msg-wake', 'seat-registry-remote-bind', { registryFile, seat, host, target });
@@ -897,7 +900,7 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
     // ELN-SEAT-LIVE 11-18: every eln seat TUI watches its inbox (seat-mail notice queue, #38031/#38193) whether or not the
     // `autowake` opt-in file exists — typing into it as well made ONE mail two turns (HAND-ELN-ELS-API #87012: herdr turn,
     // then the queued notice; the duplicate read-only work hit the 60-tool turn cap twice). runtime=eln alone now decides.
-    // REMOTE-HAND-TABS (11-29): the eln TUI watches ITS host's inbox — a remote-host eln seat (node-b hand) never sees an HQ
+    // REMOTE-HAND-TABS (11-29): the eln TUI watches ITS host's inbox — a remote-host eln seat (msb1 hand) never sees an HQ
     // mail that way, so a remote els seat is typed into like any other runtime (one knock; its mail lives here).
     if (!message.fallback && resolution.runtime === 'eln' && resolution.wake !== 'tmux' && isLocalWakeHost(resolution.host, deps)) return done('eln-mail-watch', seatHasIdleMailWatch(address, deps) ? IDLE_WATCH_WAKE : ELN_SEAT_MAIL_QUEUE);
     if (!isLive(deps)) return done('skipped-test-universe');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-ATTRACTIVENESS-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-ATTRACTIVENESS-PATH",
+      "reason": "6-tier attractiveness graph nodes, causal path explanations, and shock-adjusted cross-rank are byte-identical across repeated runs and 5 seeds"
+    }
+  }
+}

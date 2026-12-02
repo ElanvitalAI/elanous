@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MACROPHAGE-RLA-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "MACROPHAGE-RLA-ONLY (S4): mutating macrophage cleanups fail closed to retain without an explicit RLA request and execute with rlaRequestId when authorized"
+    }
+  }
+}

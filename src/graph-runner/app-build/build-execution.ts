@@ -163,15 +163,15 @@ export function createBuildExecution(options: Options = {}) {
       // APP-BUILD-SANDBOX-TMPDIR-CANONICAL: the profile allows the real path only.
       // macOS mkdtemp returns the /var alias; os.tmpdir() then EPERMs inside the sandbox.
       const home = realpathSync(app);
-      const profile = (options.sandboxProfile ?? macAppSandboxProfile)({ readRoot: app, writeRoot: app,
-        wrapper: join(app, 'source-artifact.json'), bunBinary: runtime });
+      const profile = (options.sandboxProfile ?? macAppSandboxProfile)({ readRoot: home, writeRoot: home,
+        wrapper: join(home, 'source-artifact.json'), bunBinary: runtime });
       const execute = async (testArgs: string[]) => {
         const result = await (options.shell ?? runShell)({
-          command: ['/usr/bin/env', '-i', 'HOME=' + home, 'TMPDIR=' + home, 'PATH=/usr/bin:/bin',
-          '/usr/bin/sandbox-exec', '-p', profile, runtime, ...testArgs],
+          command: ['/usr/bin/env', '-i', 'HOME=' + home, 'TMPDIR=' + home, 'TEMP=' + home, 'TMP=' + home,
+          'PATH=/usr/bin:/bin', '/usr/bin/sandbox-exec', '-p', profile, runtime, ...testArgs],
         // The argv already invokes sandbox-exec with the private policy. A second
         // runShell wrapper makes sandbox_apply fail on macOS; never run bare Bun.
-        cwd: app, sandbox: 'off', network: 'off', approval: 'none', signal,
+        cwd: home, sandbox: 'off', network: 'off', approval: 'none', signal,
         timeoutMs: DEFAULT_TIMEOUT_MS, maxOutputChars: SHELL_MAX_OUTPUT,
       });
         if (signal?.aborted) throw new Error('BUILD_CANCELLED');

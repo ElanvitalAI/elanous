@@ -102,7 +102,11 @@ export function liveRollupSink(id: string, store: () => import('../msg/msg-store
   const { JOURNAL_SENDER } = require('./journal.js') as typeof import('./journal.js');
   const { channelSpeaker, SUPERVISORS_CHANNEL } = require('./speak.js') as typeof import('./speak.js');
   const speak = channelSpeaker(id, [SUPERVISORS_CHANNEL]);
+  // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml SUPERVISOR-JOURNAL per_day 0): the journal is the record — no OP mail (the ws line stays ·
+  // the rollup cursor keeps it once per window). An unreadable budget table mails as before (fail-open).
+  const { opMailAllowed } = require('../kit/mail-door/op-inbound-budget.js') as typeof import('../kit/mail-door/op-inbound-budget.js');
   return (key, line) => {
+    if (!opMailAllowed(JOURNAL_SENDER, 'OP')) { speak(line); return; }
     try {
       const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       const w = appendOnce(store(), key, () => ({ from: JOURNAL_SENDER, to: 'OP', body: line, kind: 'info', intent: 'info', refs: [key.slice(0, 200)] }));

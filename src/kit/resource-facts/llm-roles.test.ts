@@ -47,7 +47,7 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
   expect(aliases(p, { address: 'RUN-DOCTOR' }, 'subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:luna-openrouter']);
   expect(aliases(p, { address: 'ADMIN' }, 'subscription')).toEqual(['route:luna-openrouter', '|', 'route:glm-plan']);
   // hands · review · author
-  expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'glm', 'grok', 'or-neon']);
+  expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'luna', 'glm', 'grok', 'or-neon']);
   expect(aliases(p, { use: 'hand-medium' }, 'no-subscription')).toEqual(['glm', 'glm-flash', '|', 'grok', 'or-glm']);
   expect(modelForIn(p, { use: 'hand-medium' }, 'no-subscription')!.mix).toEqual({ glm: 50, 'glm-flash': 50 });
   expect(modelForIn(p, { use: 'review' }, 'no-subscription')!.mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
@@ -61,11 +61,15 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
   expect([agents.cos, agents['steward-mail'], agents.guardian, agents['train-manager'], agents['memory-steward'], agents['run-doctor']]).toEqual(['super', 'super', 'super', 'high', 'base', 'super']);
 });
 
-test('phase judge: no / stale sample → no-subscription · one codex account under L3 → subscription · all at L3 → no-subscription', () => {
+test('phase judge: no sample → no-subscription · stale sample = unknown → subscription first · one codex account under L3 → subscription · all at L3 → no-subscription', () => {
   const pol = phasePolicyOf(shipped());
   expect([pol.provider, pol.fullAt, pol.default]).toEqual(['openai-codex', 'L3', 'no-subscription']);
   expect(judgePhase(pol, null, T0).want).toBe('no-subscription');
-  expect(judgePhase(pol, sample(T0 - min(31), { 'openai-codex:acct-a': 'L0' }), T0)).toMatchObject({ want: 'no-subscription', why: 'guardian sample 31 min old (> 30)' });
+  // GUARDIAN-STATE-STALE-CREDITS (12-02): a frozen «all L3» sample is not a confirmed exhaustion — subscription first
+  expect(judgePhase(pol, sample(T0 - min(31), { 'openai-codex:acct-a': 'L0' }), T0)).toMatchObject({ want: 'subscription', why: 'guardian sample 31 min old (> 30) — unknown: subscription first (credits only on a confirmed exhaustion)' });
+  expect(judgePhase(pol, sample(T0 - min(300), { 'openai-codex:acct-a': 'L3', 'openai-codex:acct-b': 'L3' }), T0).want).toBe('subscription');
+  // the credit pace trend rows (`:credits:pace`) are credit rows — never an open subscription window
+  expect(judgePhase(pol, sample(T0 - min(5), { 'openai-codex:acct-a': 'L3', 'openai-codex:acct-b': 'L3', 'openai-codex:acct-a:credits:pace': 'L0', 'openai-codex:acct-b:credits': 'L0' }), T0)).toMatchObject({ want: 'no-subscription', why: 'every openai-codex account at/above L3 (acct-a L3 · acct-b L3)' });
   expect(judgePhase(pol, sample(T0 - min(5), { 'openai-codex:acct-a': 'L3', 'openai-codex:acct-b': 'L2', 'openai-codex:acct-b:credits': 'L0' }), T0).want).toBe('subscription');
   expect(judgePhase(pol, sample(T0 - min(5), { 'openai-codex:acct-a': 'L3', 'openai-codex:acct-b': 'L3', 'openai-codex:acct-a:credits': 'L0' }), T0).want).toBe('no-subscription');
   expect(judgePhase(pol, sample(T0 - min(5), { 'openrouter:default': 'L0' }), T0)).toMatchObject({ want: 'no-subscription', why: 'no openai-codex account in the sample' });
@@ -100,8 +104,8 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
   expect(said.length).toBe(1);
   // the views follow the phase
   const tiers = (ph: SubscriptionPhase) => (composeLlmAccounts(p, ph).hand_models as { tiers: Record<string, string[]> }).tiers;
-  expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-neon'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'glm', 'grok', 'or-glm-flash'] });
-  expect(tiers(now.phase)).toEqual({ hard: ['terra', 'glm', 'grok', 'or-neon'], medium: ['terra', 'glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'grok', 'or-glm-flash'] });
+  expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-neon'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
+  expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-neon'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash'] });
   expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
   expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 50, 'claude-acp': 50 });
   expect(aliases(p, { address: 'TC' }, now.phase)).toEqual(['terra']);
@@ -170,13 +174,26 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
   expect(subHard.via).toBe('subscription-headroom');
   expect(subHard.model).toBe(subHm.models.terra!.model);
 
-  const subMed = pickHandModel('medium', healthy, { plan: subPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
-  expect(subMed.via).toBe('subscription-headroom');
-  expect(subMed.model).toBe(subHm.models.grok!.model);
-
-  const subEasy = pickHandModel('easy', healthy, { plan: subPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
-  expect(subEasy.via).toBe('subscription-headroom');
-  expect(subEasy.model).toBe(subHm.models.grok!.model);
+  // the expected pick is derived from the live plan, never pinned (LLM-COST-DOWN #41681 moved medium · easy from grok to zai GLM
+  // and the no-subscription walk to or-glm* — a policy edit, not a rule change): in a codex-protected tier the non-protected
+  // models go first, then the step's rule — subscription-headroom = the first subscription-paid model · credits-by-balance = the
+  // first credits-allowed model (in policy order).
+  const expectedPick = (plan: HandPlan, t: 'hard' | 'medium' | 'easy', step: 'subscription-headroom' | 'credits-by-balance') => {
+    const guarded = plan.protect?.tiers.includes(t) ? plan.protect.payers : [];
+    const chain = plan.tiers[t].filter(m => m.uses.implementation !== false);
+    const ordered = [...chain.filter(m => !guarded.includes(m.accounts)), ...chain.filter(m => guarded.includes(m.accounts))];
+    const m = ordered.find(x => (step === 'subscription-headroom' ? paysSub(x.accounts) : creditsOk(x.accounts)));
+    expect(m).toBeDefined();
+    return m!.model;
+  };
+  for (const t of ['medium', 'easy'] as const) {
+    expect(subPlan.protect?.tiers).toContain(t);
+    expect(subPlan.protect?.payers).toContain('openai-codex');
+    const got = pickHandModel(t, healthy, { plan: subPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
+    expect(got.via).toBe('subscription-headroom');
+    expect(got.provider).not.toBe('openai-codex');   // codex protection: the subscription pick in a protected tier is never codex
+    expect(got.model).toBe(expectedPick(subPlan, t, 'subscription-headroom'));
+  }
 
   const subShow = llmPolicyShowLines(p, { dir: PACK, lint: [], nowMs: T0, phase: { phase: 'subscription', since: '2026-12-02T07:00:00.000Z', why: 'L0', changed: false, held: false, from: null } });
   expect(subShow.find(l => l.startsWith('implement '))).toContain('subscription-headroom → credits-by-balance');
@@ -188,22 +205,17 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
   expect(noSubAcc.errors).toEqual([]);
   const noSubHm = noSubAcc.pack!.handModels!;
   expect(noSubHm.fallback).toEqual(['credits-by-balance', 'subscription-headroom']);
-  expect(noSubHm.tiers.hard[0]).toBe('or-neon');
+  expect(noSubHm.tiers.hard[0]).toBe(aliases(p, { use: 'hand-hard' }, 'no-subscription')![0]);   // roles.yaml hand-hard no-subscription order
 
   const noSubPlan = toHandPlan(noSubHm);
   const codexOut = (prov: string) => (prov === subHm.models.terra!.provider ? 1.0 : 0.1);
 
-  const noSubHard = pickHandModel('hard', codexOut, { plan: noSubPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
-  expect(noSubHard.via).toBe('credits-by-balance');
-  expect(noSubHard.model).toBe(noSubHm.models['or-neon']!.model);
-
-  const noSubMed = pickHandModel('medium', codexOut, { plan: noSubPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
-  expect(noSubMed.via).toBe('credits-by-balance');
-  expect(noSubMed.model).toBe(noSubHm.models['or-glm']!.model);
-
-  const noSubEasy = pickHandModel('easy', codexOut, { plan: noSubPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
-  expect(noSubEasy.via).toBe('credits-by-balance');
-  expect(noSubEasy.model).toBe(noSubHm.models['or-glm']!.model);
+  for (const t of ['hard', 'medium', 'easy'] as const) {
+    const got = pickHandModel(t, codexOut, { plan: noSubPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
+    expect(got.via).toBe('credits-by-balance');
+    expect(got.provider).not.toBe('openai-codex');
+    expect(got.model).toBe(expectedPick(noSubPlan, t, 'credits-by-balance'));
+  }
 
   const noSubShow = llmPolicyShowLines(p, { dir: PACK, lint: [], nowMs: T0, phase: { phase: 'no-subscription', since: '2026-12-02T08:00:00.000Z', why: 'L3', changed: false, held: false, from: null } });
   expect(noSubShow.find(l => l.startsWith('implement '))).toContain('credits-by-balance → subscription-headroom');

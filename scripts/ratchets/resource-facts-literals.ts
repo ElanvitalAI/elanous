@@ -3,7 +3,7 @@
  * 고정값으로 쓰는 게 큰 문제»). Facts are read from `src/kit/resource-facts` (world registry ⊕ policy file ⊕ defaults).
  *
  * Six kinds, counted per file on non-comment lines of text files (excluding TypeScript tests, including scenario data):
- *   host     — host names (node-b · minim5 · node-c · mbp · mshq · gcpN · awsN)
+ *   host     — host names (msb1 · minim5 · minih · mbp · mshq · gcpN · awsN)
  *   account  — codex account names (team · third) as literals
  *   model    — model ids (gpt-N · grok-N · claude-opus/sonnet/haiku-… · glm-N) outside the tier map
  *   expiry   — ISO date literals on a line that reads as an expiry (expir · until · deadline · sunset · END)
@@ -35,7 +35,7 @@ export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
   path: new Set(['src/kit/resource-facts/defaults.ts']),
 };
 
-const HOST = /\b(?:node-b|minim5|node-c|mbp|mshq|gcp\d|aws\d)\b/;
+const HOST = /\b(?:msb1|minim5|minih|mbp|mshq|gcp\d|aws\d)\b/;
 const ACCOUNT_LIT = /(['"`])(?:team|third)\1/;
 const ACCOUNT_CTX = /codex|account/i;
 const ACCOUNT_YAML = /^\s*(?:codex[_-]?)?account\s*:\s*(?:team|third)\s*(?:#.*)?$/i;

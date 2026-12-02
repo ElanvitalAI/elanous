@@ -11,13 +11,13 @@ test('private ledger writers refuse a foreign HQ, while isolated instance writes
     const instance = dir;
   const outside = join(dirname(dir), `${basename(dir)}-outside`);
     const store = fileLeaseStore(join(dir, 'lease.json'), () => 100);
-    const hq = { store, config: { hostName: 'mbp', standby: 'node-b' }, hostPath: join(dir, 'host'), localPath: join(dir, 'local.json'), seenPath: join(dir, 'seen-generation'), now: () => 100, log: (() => {}) as never };
+    const hq = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(dir, 'host'), localPath: join(dir, 'local.json'), seenPath: join(dir, 'seen-generation'), now: () => 100, log: (() => {}) as never };
     const oldExit = process.exitCode;
     const errors: string[] = [];
     const error = spyOn(console, 'error').mockImplementation((line: string) => { errors.push(line); });
     const output = spyOn(console, 'log').mockImplementation(() => {});
     try {
-      expect(store.cas(null, serializeLease({ holder: 'node-b', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+      expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
       const cli = new Command();
       registerPrivateLedgerCommands(cli, hq);
       const run = (...args: string[]) => cli.parseAsync(args, { from: 'user' });

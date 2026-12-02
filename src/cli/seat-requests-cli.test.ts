@@ -86,7 +86,7 @@ test('seat requests close refuses foreign HQ holder before writing, while list a
     f.append('known', 'queued');
     const store = fileLeaseStore(join(f.root, 'lease.json'), () => 100);
     expect(store.cas(null, serializeLease({ holder: 'other', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
-    const hq = { store, config: { hostName: 'mbp', standby: 'node-b' }, hostPath: join(f.root, 'host'),
+    const hq = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(f.root, 'host'),
       localPath: join(f.root, 'local.json'), seenPath: join(f.root, 'seen-generation'), now: () => 100,
       log: (() => {}) as never };
     const cli = new Command();

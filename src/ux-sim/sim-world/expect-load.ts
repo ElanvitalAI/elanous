@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseSimWorldExpectTable } from './expect.js';
 import type { SimWorldExpectEntry, SimWorldExpectTable } from './types.js';
+import { discoverSimWorldIds } from './world-registry.js';
 
 // Bun's JSON.parse SyntaxError reports the caller's location, not the JSON input.
 // Walk only malformed JSON to locate the first invalid token without guessing from that stack.
@@ -54,10 +55,10 @@ function jsonErrorLine(text: string): number {
   return text.slice(0, i).split('\n').length;
 }
 
-function readExpectFile(file: string): SimWorldExpectTable {
+function readExpectFile(file: string, knownWorlds: ReadonlySet<string>): SimWorldExpectTable {
   const text = readFileSync(file, 'utf8');
   try {
-    return parseSimWorldExpectTable(text);
+    return parseSimWorldExpectTable(text, { knownWorlds });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const position = /position (\d+)/u.exec(message);
@@ -70,8 +71,10 @@ function readExpectFile(file: string): SimWorldExpectTable {
 
 /** Load the expectation table: legacy single file first, else discover `expect/<world>.json` and `expect/<world>/*.json` shards. */
 export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable {
-  if (existsSync(legacyFile)) return readExpectFile(legacyFile);
-  const fragmentDir = join(dirname(legacyFile), 'expect');
+  const worldsDir = dirname(legacyFile);
+  const knownWorlds = new Set<string>([...discoverSimWorldIds(), ...discoverSimWorldIds(worldsDir)]);
+  if (existsSync(legacyFile)) return readExpectFile(legacyFile, knownWorlds);
+  const fragmentDir = join(worldsDir, 'expect');
   if (!existsSync(fragmentDir)) throw new Error(`sim-world expect table not found: ${legacyFile} (and no ${fragmentDir} fragments)`);
   const dirEntries = readdirSync(fragmentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   const jsonFiles = dirEntries.filter((e) => e.isFile() && e.name.endsWith('.json'));
@@ -79,7 +82,7 @@ export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable
   if (jsonFiles.length === 0 && shardDirs.length === 0) throw new Error(`sim-world expect fragment dir is empty: ${fragmentDir}`);
   const entries: Record<string, SimWorldExpectEntry> = {};
   const mergeFile = (world: string, label: string, filePath: string, requireNonEmpty: boolean): void => {
-    const table = readExpectFile(filePath);
+    const table = readExpectFile(filePath, knownWorlds);
     const rows = Object.entries(table.entries);
     if (requireNonEmpty && rows.length === 0) throw new Error(`sim-world expect shard is empty: ${filePath}`);
     for (const [key, row] of rows) {

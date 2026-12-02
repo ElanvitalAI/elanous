@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GATE-POOL-ELASTIC, module: src/ux-sim/sim-world/supervisors/gate-pool-elastic.ts }

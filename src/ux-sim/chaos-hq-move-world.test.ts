@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { runChaosHqMoveWorld, runChaosHqMoveMatrix, type ChaosHqMoveKind } from './chaos-hq-move-world.js';
 
-const expectedHost = { monkey: 'mshq', gorilla: 'node-b', kong: 'aws1' } as const;
+const expectedHost = { monkey: 'mshq', gorilla: 'msb1', kong: 'aws1' } as const;
 for (const kind of ['monkey', 'gorilla', 'kong'] as const satisfies readonly ChaosHqMoveKind[]) {
   for (const repetition of [1, 2, 3] as const) {
     test(`A36 real hqArbiterCheck ${kind}-${repetition} preserves tasks and one writer`, () => {

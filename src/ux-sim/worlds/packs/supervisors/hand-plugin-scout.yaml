@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HAND-PLUGIN-SCOUT, module: src/ux-sim/sim-world/supervisors/hand-plugin-scout.ts }

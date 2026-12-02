@@ -59,6 +59,21 @@ export interface SupervisorDef {
   readonly smart?: ShellSmart | null; readonly soul?: AgentSoul;
   /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract declared under agent.yaml memory:. */
   readonly memory?: AgentMemoryConfig | null;
+  /** OP-PHASE: the policy name the card's KPI target reads ($policies.<name>) — a phase knob on it moves the target too. */
+  readonly kpiRef?: string | null;
+}
+
+/** OP-PHASE (구독 확장 · 대표 12-01 «가속 → 국면»): the card numbers that cardFromCompiled froze from the base policies (rights
+ *  max_per_tick · cooldown_min · escalate_after_min · the KPI target behind $policies.<ref>) follow the phase overlay too —
+ *  otherwise a phase knob on max_per_tick would only reach pv() readers, never the runtime's own action cap. */
+export function phaseCard(card: AgentCard, policies: Readonly<Record<string, number>>, kpiRef: string | null | undefined): AgentCard {
+  const t = kpiRef ? policies[kpiRef] : undefined;
+  return {
+    ...card,
+    rights: { ...card.rights, maxPerTick: num(policies, 'max_per_tick', card.rights.maxPerTick), cooldownMin: num(policies, 'cooldown_min', card.rights.cooldownMin) },
+    escalateAfterMin: num(policies, 'escalate_after_min', card.escalateAfterMin),
+    kpi: typeof t === 'number' && Number.isFinite(t) ? { ...card.kpi, target: t } : card.kpi,
+  };
 }
 
 /** What `eln loop agent <id> tick|voice` runs: the agent.yaml when present and clean, else the v2 card (+ a refusal card). */
@@ -74,6 +89,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
     smart: cfg ? { cfg } : null,
     soul: r.compiled.soul,
     memory: r.compiled.memory ?? null,
+    kpiRef: (r.compiled.kpis.find(k => k.name === card.kpi.name) ?? r.compiled.kpis[0])?.ref ?? null,
   };
 }
 
@@ -88,7 +104,8 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
   const phase = def.policies && root === cardsRoot() && process.env.ELANOUS_PHASE_OFF !== '1'
     ? (require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js')).phaseTickBegin(def.card.address || card.id, def.policies, { now }) : null;
   const policies = phase?.sub ? phase.policies : def.policies;
-  const report = await tickAgent(def.card, body, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
+  const tickCard = phase?.sub ? phaseCard(def.card, phase.policies, def.kpiRef) : def.card;
+  const report = await tickAgent(tickCard, body, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
   phase?.finish();
   return { def, report };
 }

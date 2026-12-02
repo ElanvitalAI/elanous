@@ -1,0 +1,25 @@
+schema: 1
+world: worker
+scenarios:
+  - id: V5-CORE-LIFE
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-WARM-LESSON
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-SELF-DESTRUCT
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-FLEET-SIX
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-WORLDS
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-WEIGHT
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-GROW
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-SKILL
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-PACK
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-STEER
+    module: src/ux-sim/sim-world/worker/elan-core.ts
+  - id: V5-CORE-ARG
+    module: src/ux-sim/sim-world/worker/elan-core.ts

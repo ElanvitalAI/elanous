@@ -9,7 +9,7 @@ import { negotiateMcpProtocolVersion, type JsonRpcRequest, type JsonRpcResponse 
 import { parseAddress } from './address.js';
 import { withNewDefaults } from './cli-args.js';
 import { requestEls } from './client.js';
-import { createControl, type ControlAction, type ControlOutcome, type ControlTarget, type HitlAsk, type Principal } from './control.js';
+import { authorize, createControl, loadAllowList, type ControlAction, type ControlOutcome, type ControlTarget, type HitlAsk, type Principal } from './control.js';
 import type { ElsResult } from './core.js';
 import { createLineDecoder } from './wire.js';
 
@@ -40,6 +40,8 @@ export interface ElsMcpBackend {
   newPane(principal: ElsMcpPrincipal, input: ElsMcpNewInput): Promise<ElsMcpResult>;
   status(principal: ElsMcpPrincipal, address?: string): Promise<ElsMcpResult>;
   events?(principal: ElsMcpPrincipal, address: string): Promise<ElsMcpResult>;
+  /** Set by createControlledBackend({ readOnly: true }) so sessions know write attempts are door-audited & refused. */
+  readonly isReadOnlyControlled?: true;
 }
 
 /** JSON-RPC error for a control refusal (ELS-EXTERNAL-SURFACES §3.3: 허용 목록 밖 → MCP -32001). */
@@ -54,6 +56,12 @@ export interface ElsMcpControlDeps {
   readonly lookup: (pane: string) => Promise<{ readonly workspace: string; readonly pane: string; readonly shell: boolean } | undefined>;
   /** Ask a person out-of-band about a dangerous shell `do` (confirm channels; stdin is the protocol). Absent → held. */
   readonly hitl?: HitlAsk;
+  /** ASIDE-ELS-MCP-READONLY: when true, every write action (do/input/new) is refused at the control door (-32001 + audit). */
+  readonly readOnly?: boolean;
+  /** ASIDE-ELS-MCP-READONLY: optional workspace allowlist scoping who may see/read which workspaces. */
+  readonly allowedWorkspaces?: readonly string[];
+  /** ASIDE-ELS-MCP-READONLY: optional pane allowlist scoping who may see/read which panes. */
+  readonly allowedPanes?: readonly string[];
   readonly env?: Record<string, string | undefined>;
   readonly cwd?: string;
   readonly now?: () => number;
@@ -79,17 +87,54 @@ const outcomeToResult = (outcome: ControlOutcome): ElsMcpResult => {
 export function createControlledBackend(deps: ElsMcpControlDeps): ElsMcpBackend {
   const env = deps.env ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
+  const readOnly = deps.readOnly === true;
+  const allowedWs = deps.allowedWorkspaces && deps.allowedWorkspaces.length > 0 ? new Set(deps.allowedWorkspaces) : null;
+  const allowedPanes = deps.allowedPanes && deps.allowedPanes.length > 0 ? new Set(deps.allowedPanes) : null;
   const toPrincipal = (principal: ElsMcpPrincipal): Principal => ({ id: principal.id, kind: principal.kind });
-  /** A door-front refusal reason (e.g. the els_new allowlist): the door audits `denied` and answers -32001;
-   *  the executor never runs. */
+  const scopeViolation = (target: ControlTarget): string | undefined => {
+    if (allowedWs && target.workspace !== '*' && !allowedWs.has(target.workspace)) {
+      return 'pane workspace outside MCP read-only scope';
+    }
+    if (allowedPanes && target.pane !== '*' && !allowedPanes.has(target.pane)) {
+      return 'pane outside MCP read-only scope';
+    }
+    return undefined;
+  };
+  const filterListedPanes = (result: ElsResult): ElsResult => {
+    if (result.exitCode !== 0 || (!allowedWs && !allowedPanes)) return result;
+    try {
+      const parsed = JSON.parse(result.message) as { panes?: PaneStatusRow[]; [key: string]: unknown };
+      if (!Array.isArray(parsed.panes)) return result;
+      const filtered = parsed.panes.filter((row) => {
+        if (allowedWs && !allowedWs.has(row.workspace)) return false;
+        if (allowedPanes && !allowedPanes.has(row.pane)) return false;
+        return true;
+      });
+      return { ...result, message: JSON.stringify({ ...parsed, panes: filtered }) };
+    } catch {
+      return result;
+    }
+  };
+  /** A door-front refusal reason (e.g. the els_new allowlist or read-only / scope boundary):
+   *  the door audits `denied` and answers -32001; the executor never runs. */
   const through = async (principal: ElsMcpPrincipal, action: ControlAction, target: ControlTarget, call: () => Promise<ElsResult>, text?: string, violation?: string): Promise<ElsMcpResult> => {
+    const writeViolation = readOnly && (action === 'do' || action === 'input' || action === 'new')
+      ? 'read-only MCP surface: write actions (do/input/new) are forbidden'
+      : undefined;
+    // ASIDE-ELS-MCP-READONLY: browser MCP principals never inherit the local seatless operator relaxation
+    // in control.ts — read-only MCP stays strictly default-deny against control-allow.json.
+    const explicitAllowViolation = readOnly && !writeViolation
+      && !authorize(loadAllowList(deps.stateDir), toPrincipal(principal), target, action)
+      ? 'read-only MCP surface: principal not authorized in control-allow.json'
+      : undefined;
+    const effectiveViolation = writeViolation ?? explicitAllowViolation ?? violation;
     // One door per call: its executor is exactly this call, run at most once and only after authorize (+ HITL).
     let ran: (() => Promise<ElsResult>) | undefined = call;
     const door = createControl({
       stateDir: deps.stateDir,
       ...(deps.now ? { now: deps.now } : {}),
-      ...(deps.hitl ? { hitl: deps.hitl } : {}),
-      ...(violation !== undefined ? { guard: () => violation } : {}),
+      ...(deps.hitl && !readOnly ? { hitl: deps.hitl } : {}),
+      ...(effectiveViolation !== undefined ? { guard: () => effectiveViolation } : {}),
       execute: async () => { const once = ran; ran = undefined; return once ? once() : { exitCode: 2, message: 'els mcp: executor ran twice' }; },
     });
     return outcomeToResult(await door.run({ principal: toPrincipal(principal), action, target, ...(text !== undefined ? { text } : {}) }));
@@ -111,20 +156,21 @@ export function createControlledBackend(deps: ElsMcpControlDeps): ElsMcpBackend 
   };
   const limit = (limitation: ElsResult | undefined, call: () => Promise<ElsResult>) => limitation ? Promise.resolve(limitation) : call();
   return {
-    ls: (principal) => through(principal, 'list', ALL, () => deps.inner.ls(principal)),
+    ...(readOnly ? { isReadOnlyControlled: true as const } : {}),
+    ls: (principal) => through(principal, 'list', ALL, async () => filterListedPanes(await deps.inner.ls(principal))),
     read: async (principal, address) => {
       const { target, limitation } = await pane(address, 'els read');
-      return through(principal, 'read', target, () => limit(limitation, () => deps.inner.read(principal, address)));
+      return through(principal, 'read', target, () => limit(limitation, () => deps.inner.read(principal, address)), undefined, scopeViolation(target));
     },
     // OP #17 OP-DIRECT-SEAT-INPUT: the operator's direct seat line — the door's `input` gate (OP/RES-INFRA only)
     // runs before the executor, and the common path audits chars + sha256 (never the text itself).
     input: async (principal, address, text) => {
       const { target, limitation } = await pane(address, 'els input');
-      return through(principal, 'input', target, () => limit(limitation, () => deps.inner.input(principal, address, text)), text);
+      return through(principal, 'input', target, () => limit(limitation, () => deps.inner.input(principal, address, text)), text, scopeViolation(target));
     },
     do: async (principal, address, text) => {
       const { target, limitation } = await pane(address, 'els do');
-      return through(principal, 'do', target, () => limit(limitation, () => deps.inner.do(principal, address, text)), text);
+      return through(principal, 'do', target, () => limit(limitation, () => deps.inner.do(principal, address, text)), text, scopeViolation(target));
     },
     newPane: (principal, input) => {
       const args = withNewDefaults({ ws: input.ws, cwd: input.cwd, title: input.title, command: input.command ?? [] }, env, cwd);
@@ -136,14 +182,14 @@ export function createControlledBackend(deps: ElsMcpControlDeps): ElsMcpBackend 
       return through(principal, 'new', { workspace: args.ws, pane: NEW_PANE, shell: false }, () => deps.inner.newPane(principal, defaulted), args.command.join(' '), violation);
     },
     status: async (principal, address) => {
-      if (address === undefined) return through(principal, 'status', ALL, () => deps.inner.status(principal));
+      if (address === undefined) return through(principal, 'status', ALL, async () => filterListedPanes(await deps.inner.status(principal)));
       const { target, limitation } = await pane(address, 'els status');
-      return through(principal, 'status', target, () => limit(limitation, () => deps.inner.status(principal, address)));
+      return through(principal, 'status', target, () => limit(limitation, () => deps.inner.status(principal, address)), undefined, scopeViolation(target));
     },
     ...(deps.inner.events ? {
       events: async (principal: ElsMcpPrincipal, address: string) => {
         const { target, limitation } = await pane(address, 'els events');
-        return through(principal, 'read', target, () => limit(limitation, () => deps.inner.events!(principal, address)));
+        return through(principal, 'read', target, () => limit(limitation, () => deps.inner.events!(principal, address)), undefined, scopeViolation(target));
       },
     } : {}),
   };
@@ -264,6 +310,54 @@ export const ELS_MCP_TOOLS = [
   { name: 'els_status', description: 'Pane status.', inputSchema: { type: 'object', properties: { address: ADDRESS } } },
 ] as const;
 
+export const ELS_MCP_READONLY_TOOL_NAMES = ['els_ls', 'els_read', 'els_status'] as const;
+export const ELS_MCP_READONLY_TOOLS = ELS_MCP_TOOLS.filter(
+  (tool) => (ELS_MCP_READONLY_TOOL_NAMES as readonly string[]).includes(tool.name),
+);
+
+export const ASIDE_ELS_MCP_SERVER_NAME = 'els-readonly' as const;
+
+export interface AsideElsMcpConfig {
+  readonly name: typeof ASIDE_ELS_MCP_SERVER_NAME;
+  readonly transport: 'stdio';
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly readOnly: true;
+  readonly tools: readonly (typeof ELS_MCP_READONLY_TOOL_NAMES)[number][];
+  readonly allowedWorkspaces?: readonly string[];
+  readonly allowedPanes?: readonly string[];
+}
+
+/** ASIDE-ELS-MCP-READONLY: build the read-only `els mcp serve --read-only` connection config for Aside. */
+export function buildAsideElsMcpConfig(opts: {
+  readonly elnBin?: string;
+  readonly allowedWorkspaces?: readonly string[];
+  readonly allowedPanes?: readonly string[];
+} = {}): AsideElsMcpConfig {
+  const args: string[] = ['els', 'mcp', 'serve', '--read-only'];
+  if (opts.allowedWorkspaces && opts.allowedWorkspaces.length > 0) {
+    args.push('--allow-ws', ...opts.allowedWorkspaces);
+  }
+  if (opts.allowedPanes && opts.allowedPanes.length > 0) {
+    args.push('--allow-pane', ...opts.allowedPanes);
+  }
+  return {
+    name: ASIDE_ELS_MCP_SERVER_NAME,
+    transport: 'stdio',
+    command: opts.elnBin ?? 'eln',
+    args,
+    readOnly: true,
+    tools: ELS_MCP_READONLY_TOOL_NAMES,
+    ...(opts.allowedWorkspaces?.length ? { allowedWorkspaces: [...opts.allowedWorkspaces] } : {}),
+    ...(opts.allowedPanes?.length ? { allowedPanes: [...opts.allowedPanes] } : {}),
+  };
+}
+
+export interface ElsMcpSessionOpts {
+  /** Expose only ls/read/status in tools/list and refuse write tools with -32001. */
+  readonly readOnly?: boolean;
+}
+
 const RESOURCE_URI = /^els:\/\/pane\/(.+)\/(screen|events)$/;
 
 type Handled = JsonRpcResponse | undefined;
@@ -284,7 +378,8 @@ const denied = (id: JsonRpcResponse['id'], result: ElsMcpResult): JsonRpcRespons
 const toolResult = (result: ElsResult) => ({ content: [{ type: 'text', text: result.message }], ...(result.exitCode !== 0 ? { isError: true } : {}) });
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
-export function createElsMcpSession(backend: ElsMcpBackend): ElsMcpSession {
+export function createElsMcpSession(backend: ElsMcpBackend, opts: ElsMcpSessionOpts = {}): ElsMcpSession {
+  const readOnly = opts.readOnly === true;
   let principal: ElsMcpPrincipal = { kind: 'mcp-stdio', id: 'mcp-stdio:unknown' };
 
   const callTool = async (name: unknown, args: Record<string, unknown>): Promise<ElsMcpResult | undefined> => {
@@ -295,11 +390,34 @@ export function createElsMcpSession(backend: ElsMcpBackend): ElsMcpSession {
         return address ? backend.read(principal, address) : { exitCode: 2, message: 'els_read: address is required' };
       }
       case 'els_do': {
+        if (readOnly) {
+          if (backend.isReadOnlyControlled) {
+            const address = text(args.address) ?? '*';
+            const attempt = await backend.do(principal, address, typeof args.text === 'string' ? args.text : '');
+            if (attempt.denied) return attempt;
+          }
+          return {
+            exitCode: 1,
+            message: 'els_do: forbidden on read-only MCP surface',
+            denied: { reason: 'read-only MCP surface: write actions (do/input/new) are forbidden' },
+          };
+        }
         const address = text(args.address);
         if (!address || typeof args.text !== 'string') return { exitCode: 2, message: 'els_do: address and text are required' };
         return backend.do(principal, address, args.text);
       }
       case 'els_new': {
+        if (readOnly) {
+          if (backend.isReadOnlyControlled) {
+            const attempt = await backend.newPane(principal, {});
+            if (attempt.denied) return attempt;
+          }
+          return {
+            exitCode: 1,
+            message: 'els_new: forbidden on read-only MCP surface',
+            denied: { reason: 'read-only MCP surface: write actions (do/input/new) are forbidden' },
+          };
+        }
         if (args.command !== undefined && (!Array.isArray(args.command) || !args.command.every((word) => typeof word === 'string')))
           return { exitCode: 2, message: 'els_new: command must be an array of strings' };
         const command = args.command as string[] | undefined;
@@ -347,7 +465,7 @@ export function createElsMcpSession(backend: ElsMcpBackend): ElsMcpSession {
         });
       }
       case 'ping': return ok(id, {});
-      case 'tools/list': return ok(id, { tools: ELS_MCP_TOOLS });
+      case 'tools/list': return ok(id, { tools: readOnly ? ELS_MCP_READONLY_TOOLS : ELS_MCP_TOOLS });
       case 'tools/call': {
         const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, unknown>;
         const result = await callTool(params.name, args);
@@ -437,8 +555,8 @@ export function createElsMcpSession(backend: ElsMcpBackend): ElsMcpSession {
  *  has one — fsync for file outputs) completes before the returned promise settles. Write/input errors
  *  propagate to the caller. */
 export function serveElsMcpStdio(backend: ElsMcpBackend, input: Readable = process.stdin, output: Writable = process.stdout,
-  opts: { readonly pollMs?: number } = {}): Promise<void> {
-  const session = createElsMcpSession(backend);
+  opts: { readonly pollMs?: number; readonly readOnly?: boolean } = {}): Promise<void> {
+  const session = createElsMcpSession(backend, { ...(opts.readOnly !== undefined ? { readOnly: opts.readOnly } : {}) });
   const writeAll = (data: string) => new Promise<void>((resolve, reject) => output.write(data, (error) => (error ? reject(error) : resolve())));
   // Subscriptions are push: poll every pollMs and hand each changed-resource notification to the OS in order.
   const pollMs = opts.pollMs ?? 1_000;

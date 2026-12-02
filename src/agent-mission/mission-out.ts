@@ -15,6 +15,12 @@ import {
   appendMissionWorkerEvent, parseMissionStreamWorkerEvents, readMissionWorkerEvents, resolveMissionLiveWorkerView,
   toWorkerArtifact,
 } from './mission-worker-events.js';
+import {
+  headlessCorrectionRerunBudget,
+  markHeadlessCorrectionsConsumed,
+  readPendingHeadlessCorrections,
+  renderHeadlessCorrectionPrompt,
+} from './headless-correction.js';
 
 const MISSION_CONTEXT_ENV = 'ELANOUS_MISSION_CONTEXT';
 const HAND_CHILD_ENV_KEYS = [
@@ -228,14 +234,27 @@ function atomicJson(path: string, value: unknown): void {
   renameSync(temp, path);
 }
 
-export async function waitForMissionAnswer(store: ReturnType<typeof createMissionOutStore>, missionId: string, ask: Pick<MissionReplyEvent, 'sequence' | 'deadline'>, defaults: string, deps: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ text: string; usedDefault: boolean }> {
+export async function waitForMissionAnswer(store: ReturnType<typeof createMissionOutStore>, missionId: string, ask: Pick<MissionReplyEvent, 'sequence' | 'deadline'>, defaults: string, deps: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ text: string; usedDefault: boolean; kind?: 'answer' | 'correct'; scope?: string; stop?: boolean; priority?: string; lineId?: string }> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolveDelay) => setTimeout(resolveDelay, ms)));
   const parsedDeadline = ask.deadline ? Date.parse(ask.deadline) : Number.NaN;
   const deadline = Number.isFinite(parsedDeadline) ? parsedDeadline : now() + 2 * 60_000;
   while (now() < deadline) {
-    const answer = store.replies(missionId).find((event) => event.kind === 'answer' && event.replyTo === ask.sequence);
-    if (answer) return { text: answer.text, usedDefault: false };
+    const match = store.replies(missionId).find((event) => (event.kind === 'answer' || event.kind === 'correct') && event.replyTo === ask.sequence);
+    if (match) {
+      if (match.kind === 'correct') {
+        return {
+          text: match.text,
+          usedDefault: false,
+          kind: 'correct',
+          ...(match.scope ? { scope: match.scope } : {}),
+          ...(match.stop !== undefined ? { stop: match.stop } : {}),
+          ...(match.priority ? { priority: match.priority } : {}),
+          ...(match.lineId ? { lineId: match.lineId } : {}),
+        };
+      }
+      return { text: match.text, usedDefault: false };
+    }
     await sleep(Math.min(250, Math.max(1, deadline - now())));
   }
   return { text: defaults, usedDefault: true };
@@ -422,8 +441,29 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
   try {
     await store.setPids(missionId, { workerPid: process.pid });
     if (store.read(missionId)?.status !== 'running') return;
-    const prompt = `${record.prompt}${renderMissionAgentInstructions(missionId, root)}\n\nWrite the final answer to the requested output file: ${record.outputPath}`;
-    const result = await (runAgent ?? createProcessAgentRunner(root))(record, prompt);
+    const basePrompt = `${record.prompt}${renderMissionAgentInstructions(missionId, root)}\n\nWrite the final answer to the requested output file: ${record.outputPath}`;
+    const runner = runAgent ?? createProcessAgentRunner(root);
+    let currentPrompt = basePrompt;
+    let currentRecord = record;
+    let result = await runner(currentRecord, currentPrompt);
+    const rerunBudget = headlessCorrectionRerunBudget();
+    let reruns = 0;
+    while (reruns < rerunBudget) {
+      const liveRecord = store.read(missionId);
+      if (!liveRecord || liveRecord.status !== 'running') break;
+      const pendingCorrections = readPendingHeadlessCorrections(root, missionId);
+      if (pendingCorrections.length === 0) break;
+      markHeadlessCorrectionsConsumed(root, missionId, pendingCorrections.map((entry) => entry.lineId));
+      appendMissionWorkerEvent(root, missionId, {
+        kind: 'state',
+        state: 'working',
+        message: `applying ${pendingCorrections.length} headless parent correction(s) (rerun ${reruns + 1}/${rerunBudget})`,
+      });
+      currentRecord = liveRecord;
+      currentPrompt = renderHeadlessCorrectionPrompt(basePrompt, pendingCorrections);
+      reruns += 1;
+      result = await runner(currentRecord, currentPrompt);
+    }
     if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}`);
     if (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
     const latest = store.read(missionId);
@@ -573,6 +613,10 @@ const missionUsage = {
     reply: {
       args: ['[missionId]', '[text|stdin]'], flags: ['--mission <missionId>', '--done', '--kind <kind>', '--defaults <text>', '--deadline <value>', '--reply-to <sequence>', '--scope <text>', '--[no-]stop', '--priority <value>'],
       responseSchema: { type: 'object', required: ['missionId', 'accepted', 'sequence', 'done'], properties: { missionId: { type: 'string', format: 'uuid' }, accepted: { const: true }, sequence: { type: 'integer', minimum: 1 }, done: { type: 'boolean' } } },
+    },
+    correct: {
+      args: ['[missionId]', '[text|stdin]'], flags: ['--mission <missionId>', '--scope <text>', '--[no-]stop', '--priority <value>', '--reply-to <sequence>', '--actor <agent|human>', '--run-id <runId>', '--pty-id <ptyId>'],
+      responseSchema: { type: 'object', required: ['missionId', 'ok', 'recorded', 'delivered'], properties: { missionId: { type: 'string', format: 'uuid' }, ok: { type: 'boolean' }, recorded: { type: 'boolean' }, delivered: { type: 'boolean' }, delivery: { enum: ['headless-apply', 'pty-arbiter', 'record-only', 'ask-ledger'] }, lineId: { type: 'string' }, stopped: { type: 'boolean' }, state: { type: 'string' }, reason: { type: 'string' } } },
     },
     cancel: {
       args: ['<missionId>'],
@@ -866,6 +910,68 @@ export function registerMissionOutCommand(program: Command, deps: {
           const answer = await waitForMissionAnswer(replyStore, missionId, event, opts.defaults!);
           out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done, answer: answer.text, usedDefault: answer.usedDefault });
         } else out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done });
+      } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
+    });
+
+  cmd.command('correct [args...]')
+    .description('Send a parent->child correction to a running external mission (outside classic dashboard; headless apply when no PTY)')
+    .option('--mission <missionId>', 'Explicit mission ID')
+    .option('--scope <text>', 'Correction scope (required)')
+    .option('--stop', 'Stop the current child turn and re-apply correction')
+    .option('--no-stop', 'Apply correction without stopping the current child turn')
+    .option('--priority <value>', 'Correction priority (required, e.g. P0/P1)')
+    .option('--reply-to <sequence>', 'Optional ask sequence being corrected')
+    .option('--actor <actor>', 'Correction actor: agent or human', 'agent')
+    .option('--run-id <runId>', 'Child runId for PTY-bound correction routing')
+    .option('--pty-id <ptyId>', 'Child ptyId for PTY-bound correction routing')
+    .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
+    .action(async (rawArgs: string[], opts: { mission?: string; scope?: string; stop?: boolean; priority?: string; replyTo?: string; actor?: string; runId?: string; ptyId?: string; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+      if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.correct); return; }
+      const args = [...rawArgs];
+      const missionId = opts.mission?.trim() || args.shift();
+      if (!missionId) { error('--mission <missionId> 또는 positional <missionId> 가 필요합니다\n'); process.exitCode = 2; return; }
+      let text = args.join(' ');
+      if (!text.trim()) text = await (deps.readStdin ?? (async () => (await import('../cli/piped-stdin.js')).readPipedStdin()))();
+      try {
+        if (!opts.scope?.trim() || opts.stop === undefined || !opts.priority?.trim()) {
+          throw new Error('mission correct 에는 --scope, --stop/--no-stop, --priority 가 필요합니다');
+        }
+        const replyTo = opts.replyTo === undefined ? undefined : Number(opts.replyTo);
+        if (opts.replyTo !== undefined && (!Number.isInteger(replyTo) || (replyTo ?? 0) < 1)) {
+          throw new Error('--reply-to 는 양의 정수여야 합니다');
+        }
+        const actor = opts.actor === 'human' ? 'human' : 'agent';
+        const stateRoot = missionContextForEnv(process.env, missionId)?.storeRoot ?? await root();
+        const store = await replyStoreAt(missionId);
+        const { dispatchParentMissionCorrection } = await import('./mission-hand-reply.js');
+        const lineToken = process.env.ELANOUS_HAND_TOKEN?.trim();
+        const lineAttemptId = process.env.ELANOUS_HAND_ATTEMPT_ID?.trim();
+        const lineAgent = process.env.ELANOUS_HAND_AGENT === 'claude' ? 'claude' : 'codex';
+        const nexusUrl = process.env.ELANOUS_NEXUS_URL?.trim();
+        const target = opts.ptyId && opts.runId && lineToken && lineAttemptId && nexusUrl
+          ? { missionId, attemptId: lineAttemptId, agent: lineAgent as 'codex' | 'claude', token: lineToken, nexusUrl, ptyId: opts.ptyId, runId: opts.runId }
+          : undefined;
+        const result = await dispatchParentMissionCorrection(
+          {
+            stateRoot,
+            missionId,
+            text,
+            scope: opts.scope,
+            stop: opts.stop,
+            priority: opts.priority,
+            actor,
+            ...(replyTo !== undefined ? { replyTo } : {}),
+            ...(opts.runId ? { runId: opts.runId } : {}),
+            ...(target ? { target } : {}),
+          },
+          { store },
+        );
+        if (!result.ok) {
+          out(opts, { missionId, ...result });
+          process.exitCode = 1;
+          return;
+        }
+        out(opts, { missionId, ...result });
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
     });
 

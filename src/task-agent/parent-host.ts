@@ -24,7 +24,7 @@ import type { ProviderAccessMirror } from '../oauth/provider-access-mirror.js';
 
 /** `taskAgent.parentHost` 설정 칸. */
 export interface ParentHostConfig {
-  /** ssh 대상(예: `node-b`). */
+  /** ssh 대상(예: `msb1`). */
   host: string;
   /** 원격에서 부모를 띄울 git 작업 트리(절대 경로 · 원격 기준). */
   cwd: string;
@@ -309,8 +309,8 @@ export function remoteParentAlive(parentHost: { host: string; pid?: number; runI
   if (!Number.isSafeInteger(parentHost.pid) || !parentHost.pid || parentHost.pid <= 0 || !/^run-[A-Za-z0-9_-]{4,64}$/.test(parentHost.runId)) return 'unknown';
   try {
     // `env ELANOUS_RUN_ID=… nohup` 은 exec 뒤 argv 에 남지 않는다. ps eww 가 부모의 환경을 command 와 함께 보여 준다.
-    // ⚠️ `eww` 는 «앞»에 둔다 — macOS(node-b) ps 는 `-o command= eww` 꼴을 `illegal argument: eww`(rc=1)로 거부해
-    // 늘 'unknown' 이 된다(10-10 node-b 실측). 없는 pid 는 rc=1 · 빈 출력 → 'dead'.
+    // ⚠️ `eww` 는 «앞»에 둔다 — macOS(msb1) ps 는 `-o command= eww` 꼴을 `illegal argument: eww`(rc=1)로 거부해
+    // 늘 'unknown' 이 된다(10-10 msb1 실측). 없는 pid 는 rc=1 · 빈 출력 → 'dead'.
     const result = ssh(parentHost.host, `ps eww -p ${parentHost.pid} -o command=`, 10_000);
     if (result.status === 0) return result.stdout.trim() ? (result.stdout.split(/[^A-Za-z0-9_-]+/).includes(parentHost.runId) ? 'alive' : 'dead') : 'dead';
     if (result.status === 1 && !result.stdout.trim() && !result.stderr.trim()) return 'dead';

@@ -1,0 +1,91 @@
+# RELEASE-WINDOW-QUIET (0.4.5 P1 · SCHEDULE-TIME-MAP.md ALIGN):
+# Single policy SSOT for keeping the release cut/publish window (cut T-1h 03:00 through
+# publish+30m 06:30 KST) quiet of non-release wallclock firings, shifting the night chain
+# (00:30), durability backup (02:20), internal distribution (install event), Monday 06:00 pair
+# (07:30 / 07:45), and spreading top-of-hour (:00) stampedes across non-:00 offsets.
+version: 1
+quiet_window:
+  start: '03:00'
+  end: '06:30'
+  timezone: Asia/Seoul
+exempt_graphs:
+  - release-loop
+  - release-rocket
+  - release-traffic
+  - release-rehearsal
+  - release-day
+  - op-pulse
+  - board-steward
+  - guardian
+  - watchers-check
+align_rules:
+  - id: memory-lifecycle
+    group: night-chain
+    from_cron: '0 3 * * *'
+    to_kind: cron
+    to_cron: '30 0 * * *'
+    to_time: '00:30'
+  - id: knowhow-sweep
+    group: night-chain
+    from_cron: '0 3 * * *'
+    to_kind: cron
+    to_cron: '35 0 * * *'
+    to_time: '00:35'
+  - id: orphan-pty-observe
+    group: night-chain
+    from_cron: '10 3 * * *'
+    to_kind: cron
+    to_cron: '45 0 * * *'
+    to_time: '00:45'
+  - id: nightly-condense
+    group: night-chain
+    from_cron: '30 3 * * *'
+    to_kind: cron
+    to_cron: '0 1 * * *'
+    to_time: '01:00'
+  - id: nightly-docops
+    group: night-chain
+    from_cron: '30 3 * * *'
+    to_kind: cron
+    to_cron: '15 1 * * *'
+    to_time: '01:15'
+  - id: doc-gen-daily
+    group: night-chain
+    from_cron: '40 4 * * *'
+    to_kind: cron
+    to_cron: '40 1 * * *'
+    to_time: '01:40'
+  - id: image-bake
+    group: night-chain
+    from_cron: '40 3 * * *'
+    to_kind: cron
+    to_cron: '40 1 * * *'
+    to_time: '01:40'
+  - id: elanous-backup
+    group: backup
+    from_cron: '20 4 * * *'
+    to_kind: cron
+    to_cron: '20 2 * * *'
+    to_time: '02:20'
+  - id: publish-internal-dist
+    group: internal-dist
+    from_cron: '50 4 * * *'
+    to_kind: event
+    events:
+      - installed-version.changed
+      - version.published
+  - id: verify-restore
+    group: monday-publish-slot
+    from_cron: '0 6 * * 1'
+    to_kind: cron
+    to_cron: '30 7 * * 1'
+    to_time: '07:30'
+  - id: buzz-dict-evolve
+    group: monday-publish-slot
+    from_cron: '0 6 * * 1'
+    to_kind: cron
+    to_cron: '45 7 * * 1'
+    to_time: '07:45'
+hourly_zero_spread:
+  max_per_minute: 4
+  candidate_minutes: [3, 7, 11, 13, 17, 19, 23, 27, 29, 31, 33, 37, 41, 43, 47, 51, 53, 57]

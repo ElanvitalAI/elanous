@@ -17,7 +17,7 @@ cases:
   - id: rehearsal-host-differs-from-cut-host
     event: clean-full-rehearsal-receipt
     rehearsalHost: aws1-rehearsal
-    cutHost: node-b
+    cutHost: msb1
     expect: { decision: partial-rerun, rerunFiles: [src/a.test.ts] }
   - id: host-disconnect-while-saving
     event: rehearsal-host-disconnect-before-stamp-commit

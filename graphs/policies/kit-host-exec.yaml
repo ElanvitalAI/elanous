@@ -1,0 +1,14 @@
+# KIT-HOST-EXEC (0.4.3 P2 · src/kit/host-exec/index.ts)
+# Declarative defaults and bounds for routed SSH exec & probe receipts.
+version: 1
+exec_timeout_ms: 60000
+probe_timeout_ms: 15000
+connect_timeout_sec: 10
+max_output_bytes: 65536
+min_timeout_ms: 100
+min_output_bytes: 256
+reason_snippet_max_chars: 140
+timeout_exit_code: 124
+ssh_transport_fail_exit_code: 255
+server_alive_interval_sec: 15
+server_alive_count_max: 3

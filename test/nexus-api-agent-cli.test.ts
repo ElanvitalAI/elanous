@@ -10,7 +10,7 @@
 //   - auth gate (bearer set + missing/correct header)
 //
 // Test seam: __setDualRoleManagerForTest injects a fake manager so
-// we never spawn real codex/claude/gemini sub-processes.
+// we never spawn real codex/claude/grok sub-processes.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
@@ -199,7 +199,7 @@ describe('handleAgentCliCreateSession', () => {
   });
 
   test('all 3 supported backends accepted', async () => {
-    for (const backend of ['codex-app-server', 'claude', 'gemini']) {
+    for (const backend of ['codex-app-server', 'claude', 'grok']) {
       __setDualRoleManagerForTest(makeFakeManager() as never);
       const res = await handleAgentCliCreateSession(
         postJson('http://localhost/v1/agent-cli/sessions', { backend }),
@@ -251,7 +251,7 @@ describe('handleAgentCliCloseSession', () => {
   test('200 — close ok', async () => {
     const fake = makeFakeManager();
     const rec = await fake.clientSessionCreate({
-      backendId: 'gemini',
+      backendId: 'grok',
       cwd: '/tmp',
     });
     __setDualRoleManagerForTest(fake as never);

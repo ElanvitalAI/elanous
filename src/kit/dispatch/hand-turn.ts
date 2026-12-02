@@ -207,6 +207,8 @@ export class HandInstanceClaimStore {
         input.policy,
         input.claudeDispatchKinds,
         input.recentByKind ?? {},
+        Date.now(),
+        (kind: string) => { try { return (require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js')).liveKindFactor(kind); } catch { return 1; } },
       );
 
       if (picked.seat === null) {

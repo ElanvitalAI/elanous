@@ -35,7 +35,7 @@ function fakeRunner(opts: { dirty?: boolean; push?: number; ssh?: SshResult | ((
         const ref = args.at(-1)!;
         return { rc: 0, stdout: `${ref.startsWith('HEAD') ? HEAD : ref.startsWith('feature') ? 'c'.repeat(40) : MAIN}\n`, stderr: '' };
       }
-      if (args[0] === 'push') return { rc: opts.push ?? 0, stdout: '', stderr: opts.push ? 'ssh: connect to host node-b port 22: Operation timed out' : '' };
+      if (args[0] === 'push') return { rc: opts.push ?? 0, stdout: '', stderr: opts.push ? 'ssh: connect to host msb1 port 22: Operation timed out' : '' };
       return { rc: 0, stdout: '', stderr: '' };
     },
     ssh(host, script) {
@@ -84,7 +84,7 @@ describe('dispatch decision', () => {
       .toContain('--no-inherit');
   });
   test('load above the threshold goes remote; at or below stays local', () => {
-    expect(decideGateDispatch({ flags: { local: false }, settings, load1: 25, env: {} })).toMatchObject({ mode: 'remote', host: 'node-b' });
+    expect(decideGateDispatch({ flags: { local: false }, settings, load1: 25, env: {} })).toMatchObject({ mode: 'remote', host: 'msb1' });
     expect(decideGateDispatch({ flags: { local: false }, settings, load1: 20, env: {} })).toMatchObject({ mode: 'local' });
   });
   test('--local always wins; config off stays local; explicit --remote overrides config off', () => {
@@ -103,32 +103,32 @@ describe('dispatch decision', () => {
     expect(resolveGateRemoteSettings(undefined, { ELANOUS_GATE_REMOTE_LOAD: '9'.repeat(400) }).loadThreshold).toBe(20);
     expect(resolveGateRemoteSettings({ enabled: true, loadThreshold: 30, host: 'msb9' }, { ELANOUS_GATE_REMOTE: 'off', ELANOUS_GATE_REMOTE_LOAD: '12' }))
       .toMatchObject({ enabled: true, loadThreshold: 30, host: 'msb9' });
-    expect(parseGateRemoteConfig({ enabled: false, hostCap: 1, host: ' node-b ', junk: 1 })).toEqual({ enabled: false, hostCap: 1, host: 'node-b' });
+    expect(parseGateRemoteConfig({ enabled: false, hostCap: 1, host: ' msb1 ', junk: 1 })).toEqual({ enabled: false, hostCap: 1, host: 'msb1' });
     expect(parseGateRemoteConfig('x')).toBeUndefined();
     expect(parseGateRemoteConfig({ hostCap: 0 })).toBeUndefined();
     expect(parseGateRemoteConfig({ hostCap: 1.5 })).toBeUndefined();
-    expect(parseGateRemoteConfig({ hostCap: 3, hostCaps: { 'node-b': 4, 'node-c': 1, 'bad host': 5, wsl: 9, zero: 0 } }))
-      .toEqual({ hostCaps: { 'node-b': 4, 'node-c': 1 } });
-    expect(parseGateRemoteConfig({ hostCaps: { 'node-b': 8 } })).toEqual({ hostCaps: { 'node-b': 8 } });
-    expect(parseGateRemoteConfig({ hostCaps: { 'node-b': 1.5 } })).toBeUndefined();
+    expect(parseGateRemoteConfig({ hostCap: 3, hostCaps: { 'msb1': 4, 'minih': 1, 'bad host': 5, wsl: 9, zero: 0 } }))
+      .toEqual({ hostCaps: { 'msb1': 4, 'minih': 1 } });
+    expect(parseGateRemoteConfig({ hostCaps: { 'msb1': 8 } })).toEqual({ hostCaps: { 'msb1': 8 } });
+    expect(parseGateRemoteConfig({ hostCaps: { 'msb1': 1.5 } })).toBeUndefined();
     expect(resolveGateRemoteSettings({ hostCap: 9 }, {}).hostCap).toBe(2);
-    const perHost = resolveGateRemoteSettings({ hostCaps: { 'node-b': 6, 'node-c': 3, bad: 9 } }, {});
-    expect(gateRemoteHostCap(perHost, 'node-b')).toBe(6);
-    expect(gateRemoteHostCap(perHost, 'ubuntu@node-b')).toBe(6);
-    expect(gateRemoteHostCap(perHost, 'node-c')).toBe(3);
+    const perHost = resolveGateRemoteSettings({ hostCaps: { 'msb1': 6, 'minih': 3, bad: 9 } }, {});
+    expect(gateRemoteHostCap(perHost, 'msb1')).toBe(6);
+    expect(gateRemoteHostCap(perHost, 'ubuntu@msb1')).toBe(6);
+    expect(gateRemoteHostCap(perHost, 'minih')).toBe(3);
     expect(gateRemoteHostCap(perHost, 'other')).toBe(2);
     expect(hostSlotScript(9).join('\n')).toContain('while [ $n -le 8 ]');
   });
   test('flag extraction leaves the tool arguments alone', () => {
-    expect(extractGateRemoteFlags(['--remote', 'node-b', '--json', 'src/a.test.ts'])).toMatchObject({ remote: 'node-b', local: false, rest: ['--json', 'src/a.test.ts'] });
+    expect(extractGateRemoteFlags(['--remote', 'msb1', '--json', 'src/a.test.ts'])).toMatchObject({ remote: 'msb1', local: false, rest: ['--json', 'src/a.test.ts'] });
     expect(extractGateRemoteFlags(['--remote', 'src/a.test.ts'])).toMatchObject({ remote: true, rest: ['src/a.test.ts'] });
     expect(extractGateRemoteFlags(['--local', '--base', 'x']).rest).toEqual(['--base', 'x']);
     expect(extractGateRemoteFlags(['--remote', '--local']).error).toContain('cannot be combined');
     expect(extractGateRemoteFlags(['--remote', 'foo.test.js'])).toMatchObject({ remote: true, rest: ['foo.test.js'] });
     expect(extractGateRemoteFlags(['--remote', 'README'])).toMatchObject({ remote: 'README' });
-    expect(extractGateRemoteFlags(['--remote=user@node-b.lan', 'a.test.ts'])).toMatchObject({ remote: 'user@node-b.lan', rest: ['a.test.ts'] });
-    expect(extractGateRemoteFlags(['--remote', 'node-b.lan', 'a.test.ts'])).toMatchObject({ remote: 'node-b.lan', rest: ['a.test.ts'] });
-    expect(extractGateRemoteFlags(['--remote', 'user@node-b.lan', '--json'])).toMatchObject({ remote: 'user@node-b.lan', rest: ['--json'] });
+    expect(extractGateRemoteFlags(['--remote=user@msb1.lan', 'a.test.ts'])).toMatchObject({ remote: 'user@msb1.lan', rest: ['a.test.ts'] });
+    expect(extractGateRemoteFlags(['--remote', 'msb1.lan', 'a.test.ts'])).toMatchObject({ remote: 'msb1.lan', rest: ['a.test.ts'] });
+    expect(extractGateRemoteFlags(['--remote', 'user@msb1.lan', '--json'])).toMatchObject({ remote: 'user@msb1.lan', rest: ['--json'] });
     expect(looksLikeHost('package.json')).toBe(false);
     expect(looksLikeHost('list.txt')).toBe(false);
     expect(looksLikeHost('Makefile', () => true)).toBe(false);
@@ -201,15 +201,15 @@ describe.each([['lockf'], ['flock']] as const)('host lock (on the host) — %s p
 });
 
 test('remote gate transports canonical repository identity instead of the host-local mirror origin', () => {
-  const runner = fakeRunner({ origin: 'https://user:secret@GitHub.com/ElanvitalAI/elanous.git?token=private' });
-  const result = runOnRemote({ repo: '/repo', host: 'node-b', mirror: '~/mirror/elanous-agent.git', argv: ['bun', 'bin/elanous.mjs', 'self', 'gate', '--local'], refs: [], installPwa: false }, runner);
+  const runner = fakeRunner({ origin: 'https://user:secret@GitHub.com/joosung80/elanous-agent.git?token=private' });
+  const result = runOnRemote({ repo: '/repo', host: 'msb1', mirror: '~/mirror/elanous-agent.git', argv: ['bun', 'bin/elanous.mjs', 'self', 'gate', '--local'], refs: [], installPwa: false }, runner);
   expect(result.kind).toBe('ran');
-  expect(runner.scripts[0]).toContain(`ELANOUS_GATE_REPOSITORY_IDENTITY='https://github.com/ElanvitalAI/elanous'`);
+  expect(runner.scripts[0]).toContain(`ELANOUS_GATE_REPOSITORY_IDENTITY='https://github.com/joosung80/elanous-agent'`);
   expect(runner.scripts[0]).not.toContain('secret');
-  const scpRunner = fakeRunner({ origin: 'git@GitHub.com:ElanvitalAI/elanous.git?token=private#fragment' });
-  const scpResult = runOnRemote({ repo: '/repo', host: 'node-b', mirror: '~/mirror/elanous-agent.git', argv: ['bun', 'bin/elanous.mjs', 'self', 'gate', '--local'], refs: [], installPwa: false }, scpRunner);
+  const scpRunner = fakeRunner({ origin: 'git@GitHub.com:joosung80/elanous-agent.git?token=private#fragment' });
+  const scpResult = runOnRemote({ repo: '/repo', host: 'msb1', mirror: '~/mirror/elanous-agent.git', argv: ['bun', 'bin/elanous.mjs', 'self', 'gate', '--local'], refs: [], installPwa: false }, scpRunner);
   expect(scpResult.kind).toBe('ran');
-  expect(scpRunner.scripts[0]).toContain(`ELANOUS_GATE_REPOSITORY_IDENTITY='github.com/ElanvitalAI/elanous'`);
+  expect(scpRunner.scripts[0]).toContain(`ELANOUS_GATE_REPOSITORY_IDENTITY='github.com/joosung80/elanous-agent'`);
   expect(scpRunner.scripts[0]).not.toContain('private');
   expect(scpRunner.scripts[0]).not.toContain('fragment');
   expect(runner.scripts[0]).toContain('git clone -q --shared --no-checkout');
@@ -217,7 +217,7 @@ test('remote gate transports canonical repository identity instead of the host-l
 
 test('remote gate omits repository identity when the caller origin cannot be normalized', () => {
   const runner = fakeRunner({ origin: 'local-mirror-without-url-shape' });
-  const result = runOnRemote({ repo: '/repo', host: 'node-b', mirror: '~/mirror/elanous-agent.git', argv: ['bun', 'bin/elanous.mjs', 'self', 'gate', '--local'], refs: [], installPwa: false }, runner);
+  const result = runOnRemote({ repo: '/repo', host: 'msb1', mirror: '~/mirror/elanous-agent.git', argv: ['bun', 'bin/elanous.mjs', 'self', 'gate', '--local'], refs: [], installPwa: false }, runner);
   expect(result.kind).toBe('ran');
   expect(runner.scripts[0]).not.toContain('ELANOUS_GATE_REPOSITORY_IDENTITY=');
 });
@@ -363,7 +363,7 @@ describe('host lock wiring', () => {
 
   test('busy marker carries the host-observed occupied slots and load', () => {
     const runner = fakeRunner({ ssh: { rc: 98, stdout: '', stderr: '__GATE_REMOTE_BUSY=4;load1=31.5\n' } });
-    expect(runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', argv: ['x'], hostCap: 4 }, runner))
+    expect(runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', argv: ['x'], hostCap: 4 }, runner))
       .toEqual({ kind: 'busy', occupied: 4, load1: 31.5, rc: 98 });
     expect(runner.scripts[0]).toContain('while [ $n -le 4 ]');
     expect(runner.scripts[0]).toContain('load1=$(load1)');
@@ -371,7 +371,7 @@ describe('host lock wiring', () => {
 
   test('an empty optional load sample preserves the legacy busy classification', () => {
     const runner = fakeRunner({ ssh: { rc: 98, stdout: '', stderr: '__GATE_REMOTE_BUSY=4;load1=\n' } });
-    expect(runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', argv: ['x'], hostCap: 4 }, runner))
+    expect(runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', argv: ['x'], hostCap: 4 }, runner))
       .toEqual({ kind: 'busy', occupied: 4, load1: null, rc: 98 });
   });
 
@@ -390,27 +390,27 @@ describe('host lock wiring', () => {
     } });
     const io = sink();
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' }, explicitRemoteOnly: true,
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' }, explicitRemoteOnly: true,
       remoteArgv: ['x'], runLocal: () => { throw new Error('must not run locally'); } },
     { runner, settings: { ...settings, loadThreshold: threshold, slotWaitSeconds: 30 }, env: {}, load1: 1, write: io.write,
       now: () => clock, sleep: async (ms) => { clock += ms; }, log: (event, data) => events.push({ event, data }) });
     expect(rc).toBe(0);
     expect(io.err.slice(0, 2)).toEqual([
-      '[gate.remote] waiting on node-b — reason=host-busy load=' + load1 + '/' + threshold + ' slots=2/2 elapsed=0s\n',
-      '[gate.remote] wait ended on node-b — reason=slot-open elapsed=15s\n',
+      '[gate.remote] waiting on msb1 — reason=host-busy load=' + load1 + '/' + threshold + ' slots=2/2 elapsed=0s\n',
+      '[gate.remote] wait ended on msb1 — reason=slot-open elapsed=15s\n',
     ]);
     expect(io.err.slice(2)).toEqual(['']);
     expect(events).toEqual([
-      { event: 'wait-reason', data: { tool: 'self-gate', host: 'node-b', reason: 'host-busy', load1, loadThreshold: threshold, occupied: 2, cap: 2, elapsedMs: 0 } },
-      { event: 'wait-ended', data: { tool: 'self-gate', host: 'node-b', reason: 'slot-open', elapsedMs: 15000 } },
+      { event: 'wait-reason', data: { tool: 'self-gate', host: 'msb1', reason: 'host-busy', load1, loadThreshold: threshold, occupied: 2, cap: 2, elapsedMs: 0 } },
+      { event: 'wait-ended', data: { tool: 'self-gate', host: 'msb1', reason: 'slot-open', elapsedMs: 15000 } },
     ]);
   });
 
   test('an explicit host uses its own configured cap and reports observed occupancy on busy', async () => {
     const runner = fakeRunner({ ssh: { rc: 98, stdout: '', stderr: '__GATE_REMOTE_BUSY=3\n' } });
     const io = sink();
-    const configured = resolveGateRemoteSettings({ hostCaps: { 'node-b': 6, 'node-c': 3 }, slotWaitSeconds: 0 }, {});
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-c' }, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('local gate must not run'); } },
+    const configured = resolveGateRemoteSettings({ hostCaps: { 'msb1': 6, 'minih': 3 }, slotWaitSeconds: 0 }, {});
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'minih' }, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('local gate must not run'); } },
       { runner, settings: configured, env: {}, load1: 1, write: io.write });
     expect(rc).toBe(1);
     expect(runner.scripts[0]).toContain('while [ $n -le 3 ]');
@@ -428,7 +428,7 @@ describe('host lock wiring', () => {
     expect(local).toBe(0);
     // Attempts at t=0 and t=15s; the wait to t=30s reaches the deadline, so no third attempt.
     expect(runner.calls.filter((c) => c[0] === 'ssh').length).toBe(2);
-    expect(io.err.join('')).toContain('remote unmeasured on node-b (stage=host-busy, rc=98) — host-busy');
+    expect(io.err.join('')).toContain('remote unmeasured on msb1 (stage=host-busy, rc=98) — host-busy');
   });
 
   test('a slot that frees exactly at the deadline is not used — the expired wait stays remote-unmeasured', async () => {
@@ -443,7 +443,7 @@ describe('host lock wiring', () => {
       { runner, settings: { ...settings, slotWaitSeconds: 20 }, env: {}, load1: 1, write: io.write, now: () => clock, sleep: async (ms) => { clock += ms; } });
     expect(calls).toBe(2);
     expect(local).toBe(0);
-    expect(io.err.join('')).toContain('remote unmeasured on node-b (stage=host-busy, rc=98) — host-busy');
+    expect(io.err.join('')).toContain('remote unmeasured on msb1 (stage=host-busy, rc=98) — host-busy');
     expect(io.out.join('')).toBe('');
   });
 });
@@ -453,11 +453,11 @@ describe('onRemoteOutcome hook (self gate --artifact-dir fetch)', () => {
     const runner = fakeRunner({ ssh: { rc: 0, stdout: 'out', stderr: '\n__GATE_REMOTE_RC=1\n' } });
     const io = sink();
     const seen: string[] = [];
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-c' }, remoteArgv: ['x'], runLocal: () => { throw new Error('no local'); },
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'minih' }, remoteArgv: ['x'], runLocal: () => { throw new Error('no local'); },
       onRemoteOutcome: (outcome, host, r) => { seen.push(`${outcome.kind}@${host}`); expect(r).toBe(runner); } },
       { runner, settings, env: {}, load1: 1, write: io.write });
     expect(rc).toBe(1);
-    expect(seen).toEqual(['ran@node-c']);
+    expect(seen).toEqual(['ran@minih']);
     expect(io.out.join('')).toBe('out');
   });
 
@@ -512,7 +512,7 @@ describe('self gate explicit remote placement', () => {
 
   test('production probe resolves the configured Pod pool and reads its ledger without an injected runner', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'production-probe-seed', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'production-probe-seed', ['msb1']);
     release();
     const leaseRoot = slotDir();
     const previousLeaseDir = process.env.ELANOUS_POD_LEASE_DIR;
@@ -520,14 +520,14 @@ describe('self gate explicit remote placement', () => {
     try {
       await withFakeBins({ kubectl: { stdout: '{"items":[]}' } }, async (fakeBins) => {
         const io = sink();
-        const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: process.cwd(), flags: { local: false, remote: 'node-b' },
+        const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: process.cwd(), flags: { local: false, remote: 'msb1' },
           reservationRoot: root, explicitRemoteOnly: true, localOnlyReason: 'intentional fixture stop', remoteArgv: ['x'], runLocal: () => 0 },
-        { settings, env: { ...fakeBins.env, ELANOUS_POD_POOL: 'probe-node-b@node-b:1', NODE_ENV: 'test' }, load1: 1, write: io.write });
+        { settings, env: { ...fakeBins.env, ELANOUS_POD_POOL: 'probe-msb1@msb1:1', NODE_ENV: 'test' }, load1: 1, write: io.write });
         expect(rc).toBe(1);
         expect(io.err.join('')).toContain('intentional fixture stop');
         expect(io.err.join('')).not.toContain('host-reserved');
         expect(fakeBins.calls().filter(call => call.name === 'kubectl')).toContainEqual(expect.objectContaining({
-          argv: expect.arrayContaining(['--context', 'probe-node-b', 'get', 'pods', '--all-namespaces']),
+          argv: expect.arrayContaining(['--context', 'probe-msb1', 'get', 'pods', '--all-namespaces']),
         }));
       });
     } finally {
@@ -538,51 +538,51 @@ describe('self gate explicit remote placement', () => {
 
   test('the selected gate host is probed from resource ledgers before dispatch', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'test-probe-seed', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'test-probe-seed', ['msb1']);
     release();
     const measured = readGateHostResources({ leases: [], activeJobs: [] });
     const hosts: string[] = [];
     const runner = fakeRunner();
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
       reservationRoot: root, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('remote only'); } },
     { runner, settings, env: {}, load1: 1, write: sink().write, readHostResources: host => { hosts.push(host); return measured; } });
     expect(rc).toBe(0);
-    expect(hosts).toEqual(['node-b']);
-    expect(runner.calls.some(([kind, host]) => kind === 'ssh' && host === 'node-b')).toBe(true);
+    expect(hosts).toEqual(['msb1']);
+    expect(runner.calls.some(([kind, host]) => kind === 'ssh' && host === 'msb1')).toBe(true);
   });
 
   test('an unreadable Pod ledger does not hide a concrete release reservation owner', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'graph-run-live', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'graph-run-live', ['msb1']);
     try {
       const runner = fakeRunner();
       const io = sink();
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         reservationRoot: root, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('remote only'); } },
       { runner, settings, env: {}, load1: 1, write: io.write,
         readHostResources: () => ({ status: 'unmeasurable', empty: null, reason: 'pod-list-unavailable' }) });
       expect(rc).toBe(1);
       expect(runner.calls.some(([kind]) => kind === 'ssh')).toBe(false);
-      expect(io.err.join('')).toContain('graph-run-live holds node-b');
+      expect(io.err.join('')).toContain('graph-run-live holds msb1');
       expect(io.err.join('')).toContain('owner=graph-run-live');
     } finally { release(); }
   });
 
   test('an unavailable Pod probe without a release claim warns and proceeds remotely', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'probe-seed', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'probe-seed', ['msb1']);
     release();
     const runner = fakeRunner();
     const io = sink();
     let localCalls = 0;
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
       reservationRoot: root, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { localCalls++; return 0; } },
     { runner, settings, env: {}, load1: 1, write: io.write,
       readHostResources: () => ({ status: 'unmeasurable', empty: null, reason: 'pod-list-unavailable' }) });
     expect(rc).toBe(0);
     expect(localCalls).toBe(0);
-    expect(runner.calls).toContainEqual(['ssh', 'node-b']);
-    expect(io.err.join('')).toContain('host reservation probe unavailable on node-b: pod-list-unavailable; no active release claim — proceeding remotely');
+    expect(runner.calls).toContainEqual(['ssh', 'msb1']);
+    expect(io.err.join('')).toContain('host reservation probe unavailable on msb1: pod-list-unavailable; no active release claim — proceeding remotely');
     expect(io.err.join('')).not.toContain('host-reserved');
   });
 
@@ -590,11 +590,11 @@ describe('self gate explicit remote placement', () => {
     const reasons = ['pod-pool-unconfigured', 'host-not-in-pod-pool', 'kubectl-unavailable', 'kubectl-context-missing', 'kubectl-api-unavailable'] as const;
     for (const reason of reasons) {
       const reservedRoot = slotDir();
-      const release = reserveReleaseGateHosts(reservedRoot, `claim-${reason}`, ['node-b']);
+      const release = reserveReleaseGateHosts(reservedRoot, `claim-${reason}`, ['msb1']);
       try {
         const reservedRunner = fakeRunner();
         const reserved = sink();
-        const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+        const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
           explicitRemoteOnly: true, reservationRoot: reservedRoot, remoteArgv: ['x'], runLocal: () => 0 },
         { runner: reservedRunner, settings, env: {}, load1: 1, write: reserved.write,
           readHostResources: () => ({ status: 'unmeasurable', empty: null, reason }) });
@@ -605,59 +605,59 @@ describe('self gate explicit remote placement', () => {
         const free = sink();
         const freeRoot = slotDir();
         mkdirSync(join(freeRoot, 'release', 'gate-host-reservations'), { recursive: true });
-        const freeRc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+        const freeRc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
           explicitRemoteOnly: true, reservationRoot: freeRoot, remoteArgv: ['x'], runLocal: () => 1 },
         { runner: freeRunner, settings, env: {}, load1: 1, write: free.write,
           readHostResources: () => ({ status: 'unmeasurable', empty: null, reason }) });
         if (freeRc !== 0) throw new Error(`${reason}: ${free.err.join('')}`);
         expect(freeRc).toBe(0);
-        expect(freeRunner.calls).toContainEqual(['ssh', 'node-b']);
-        expect(free.err.join('')).toContain(`host reservation probe unavailable on node-b: ${reason}; no active release claim — proceeding remotely`);
+        expect(freeRunner.calls).toContainEqual(['ssh', 'msb1']);
+        expect(free.err.join('')).toContain(`host reservation probe unavailable on msb1: ${reason}; no active release claim — proceeding remotely`);
       } finally { release(); }
     }
   });
 
   test('an empty Pod probe failure reason still warns and permits a claim-free host', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'probe-seed', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'probe-seed', ['msb1']);
     release();
     const runner = fakeRunner();
     const io = sink();
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
       reservationRoot: root, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('remote only'); } },
     { runner, settings, env: {}, load1: 1, write: io.write,
       readHostResources: () => ({ status: 'unmeasurable', empty: null, reason: '' } as unknown as GateHostResourceReading) });
     expect(rc).toBe(0);
-    expect(io.err.join('')).toContain('host reservation probe unavailable on node-b: unspecified; no active release claim — proceeding remotely');
-    expect(runner.calls).toContainEqual(['ssh', 'node-b']);
+    expect(io.err.join('')).toContain('host reservation probe unavailable on msb1: unspecified; no active release claim — proceeding remotely');
+    expect(runner.calls).toContainEqual(['ssh', 'msb1']);
   });
 
   test('a free but unmeasured alternate is rejected and reports its probe reason', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1']);
     try {
       const runner = fakeRunner();
       const io = sink();
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         explicitRemoteOnly: true, reservationRoot: root, reservationWaitSeconds: 0, remoteArgv: ['x'], runLocal: () => 0 },
       { runner, settings, env: {}, load1: 1, write: io.write,
         readHostResources: () => ({ status: 'unmeasurable', empty: null, reason: '' } as unknown as GateHostResourceReading) });
       expect(rc).toBe(1);
       expect(runner.calls.some(([kind]) => kind === 'ssh')).toBe(false);
-      expect(io.err.join('')).toContain('host reservation probe unavailable on host-e-wsl: unspecified; alternate not selected');
+      expect(io.err.join('')).toContain('host reservation probe unavailable on elanainuc-wsl: unspecified; alternate not selected');
       expect(io.err.join('')).toContain('owner=gate-run');
     } finally { release(); }
   });
 
   test('a Pod probe failure after a release claim clears warns and then proceeds', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1']);
     let clock = Date.parse('2026-10-27T00:00:00.000Z');
     let probeCount = 0;
     const runner = fakeRunner();
     const io = sink();
     try {
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         explicitRemoteOnly: true, reservationRoot: root, reservationAltHosts: [], reservationWaitSeconds: 10, remoteArgv: ['x'],
         runLocal: () => { throw new Error('remote only'); } },
       { runner, settings, env: {}, load1: 1, write: io.write, now: () => clock,
@@ -666,15 +666,15 @@ describe('self gate explicit remote placement', () => {
           ? readGateHostResources({ leases: [], activeJobs: [] })
           : ({ status: 'unmeasurable', empty: null, reason: 'pod-list-unavailable' }) });
       expect(rc).toBe(0);
-      expect(runner.calls).toContainEqual(['ssh', 'node-b']);
-      expect(io.err.join('')).toContain('host reservation probe unavailable on node-b: pod-list-unavailable; no active release claim — proceeding remotely');
+      expect(runner.calls).toContainEqual(['ssh', 'msb1']);
+      expect(io.err.join('')).toContain('host reservation probe unavailable on msb1: pod-list-unavailable; no active release claim — proceeding remotely');
       expect(io.err.join('')).not.toContain('host-reserved released');
     } finally { release(); }
   });
 
   test('an occupied Pod ledger reroutes the selected gate host to a measured free pool host', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'resource-probe-seed', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'resource-probe-seed', ['msb1']);
     release();
     const occupied = readGateHostResources({ leases: [{ pid: 44, startedAt: 'start', at: 'now', stage: 'authoring' }], activeJobs: [] });
     const free = readGateHostResources({ leases: [], activeJobs: [] });
@@ -687,20 +687,20 @@ describe('self gate explicit remote placement', () => {
       if (category === 'gate.remote') observations.push({ event, data });
     }) as typeof debug.log;
     try {
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         reservationRoot: root, explicitRemoteOnly: true, remoteArgv: ['x'], runLocal: () => { throw new Error('remote only'); } },
       { runner, settings, env: {}, load1: 1, write: io.write, readHostResources: host => {
         probed.push(host);
-        return host === 'node-b' ? occupied : free;
+        return host === 'msb1' ? occupied : free;
       } });
       expect(rc).toBe(0);
-      expect(probed).toEqual(['node-b', 'host-e-wsl']);
-      expect(runner.calls).toContainEqual(['ssh', 'host-e-wsl']);
-      expect(io.err.join('')).toContain('Pod resource pool occupied (1 reservations) on node-b');
-      expect(io.err.join('')).toContain('rerouting to host-e-wsl');
+      expect(probed).toEqual(['msb1', 'elanainuc-wsl']);
+      expect(runner.calls).toContainEqual(['ssh', 'elanainuc-wsl']);
+      expect(io.err.join('')).toContain('Pod resource pool occupied (1 reservations) on msb1');
+      expect(io.err.join('')).toContain('rerouting to elanainuc-wsl');
       expect(observations).toContainEqual(expect.objectContaining({
         event: 'host-reserved-reroute',
-        data: expect.objectContaining({ reason: 'Pod resource pool occupied (1 reservations) on node-b', podReservations: 1 }),
+        data: expect.objectContaining({ reason: 'Pod resource pool occupied (1 reservations) on msb1', podReservations: 1 }),
       }));
     } finally { debug.log = originalLog; }
   });
@@ -723,21 +723,21 @@ describe('self gate explicit remote placement', () => {
     expect(io.err.join('')).not.toContain('owner=unknown');
   });
 
-  test('changed typecheck keeps node-b fixed and becomes unmeasured during a release reservation', async () => {
+  test('changed typecheck keeps msb1 fixed and becomes unmeasured during a release reservation', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1']);
     try {
       const runner = fakeRunner();
       const io = sink();
       let localCalls = 0;
-      const rc = await dispatchHeavyCheck({ tool: 'ci-typecheck-changed', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'ci-typecheck-changed', repo: '/r', flags: { local: false, remote: 'msb1' },
         explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], runLocal: () => { localCalls++; return 0; } },
       { runner, settings, env: {}, load1: 1, write: io.write });
       expect(rc).toBe(1);
       expect(localCalls).toBe(0);
       expect(runner.calls.some(([kind]) => kind === 'ssh')).toBe(false);
       expect(io.err.join('')).toContain('remote unmeasured');
-      expect(io.err.join('')).not.toContain('using node-c');
+      expect(io.err.join('')).not.toContain('using minih');
     } finally { release(); }
   });
 
@@ -761,7 +761,7 @@ describe('self gate explicit remote placement', () => {
       expect(runner.calls.some(([kind, host]) => kind === 'ssh' && host === 'aws1')).toBe(true);
     });
 
-  test.each([['node-b', 'node-b'], [true, 'node-b']] as const)(
+  test.each([['msb1', 'msb1'], [true, 'msb1']] as const)(
     'a release reservation reroutes self gate %s to the free WSL host without local execution', async (remote, reservedHost) => {
       const root = slotDir();
       const release = reserveReleaseGateHosts(root, 'gate-run', [reservedHost]);
@@ -775,56 +775,56 @@ describe('self gate explicit remote placement', () => {
         { runner, settings, env: {}, load1: 1, write: io.write });
         expect(rc).toBe(0);
         expect(localCalls).toBe(0);
-        expect(runner.calls).toContainEqual(['ssh', 'host-e-wsl']);
+        expect(runner.calls).toContainEqual(['ssh', 'elanainuc-wsl']);
         expect(runner.calls.some(([kind, target]) => kind === 'ssh' && target === reservedHost)).toBe(false);
         expect(io.err.join('')).toContain(`host-reserved: ${reservedHost} (release gate gate-run holds ${reservedHost})`);
         expect(io.err.join('')).toContain('owner=gate-run');
         expect(io.err.join('')).toMatch(/reserved-at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
-        expect(io.err.join('')).toContain('rerouting to host-e-wsl');
-        expect(io.err.join('')).not.toContain('using node-c');
+        expect(io.err.join('')).toContain('rerouting to elanainuc-wsl');
+        expect(io.err.join('')).not.toContain('using minih');
       } finally { release(); }
   });
 
-  test('an explicitly selected WSL host stays selected while node-b is reserved', async () => {
+  test('an explicitly selected WSL host stays selected while msb1 is reserved', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1']);
     try {
       const runner = fakeRunner();
       const io = sink();
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'host-e-wsl' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'elanainuc-wsl' },
         explicitRemoteOnly: true, reportRemoteHost: true, reservationRoot: root, remoteArgv: ['x'],
         runLocal: () => { throw new Error('must stay remote'); } },
       { runner, settings, env: {}, load1: 1, write: io.write });
       expect(rc).toBe(0);
-      expect(runner.calls).toContainEqual(['ssh', 'host-e-wsl']);
-      expect(io.err.join('')).toContain('executed on host-e-wsl (rc=0)');
+      expect(runner.calls).toContainEqual(['ssh', 'elanainuc-wsl']);
+      expect(io.err.join('')).toContain('executed on elanainuc-wsl (rc=0)');
     } finally { release(); }
   });
 
   test('an SSH user prefix still matches the reserved machine and reroutes with the prefix kept', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1']);
     try {
       const runner = fakeRunner();
       const io = sink();
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'agent@node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'agent@msb1' },
         explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], runLocal: () => { throw new Error('must stay remote'); } },
       { runner, settings, env: {}, load1: 1, write: io.write });
       expect(rc).toBe(0);
-      expect(runner.calls).toContainEqual(['ssh', 'agent@host-e-wsl']);
-      expect(io.err.join('')).toContain('host-reserved: agent@node-b');
-      expect(io.err.join('')).toContain('rerouting to agent@host-e-wsl');
+      expect(runner.calls).toContainEqual(['ssh', 'agent@elanainuc-wsl']);
+      expect(io.err.join('')).toContain('host-reserved: agent@msb1');
+      expect(io.err.join('')).toContain('rerouting to agent@elanainuc-wsl');
     } finally { release(); }
   });
 
-  test('a reserved node-b whose alternative is reserved too ends unmeasured with owner and stamp', async () => {
+  test('a reserved msb1 whose alternative is reserved too ends unmeasured with owner and stamp', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b', 'host-e-wsl']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1', 'elanainuc-wsl']);
     try {
       const runner = fakeRunner();
       const io = sink();
       let localCalls = 0;
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         explicitRemoteOnly: true, reportRemoteHost: true, reservationRoot: root, remoteArgv: ['x'],
         runLocal: () => { localCalls++; return 0; } },
       { runner, settings, env: {}, load1: 1, write: io.write });
@@ -832,7 +832,7 @@ describe('self gate explicit remote placement', () => {
       expect(localCalls).toBe(0);
       expect(runner.calls).toEqual([]);
       const err = io.err.join('');
-      expect(err).toContain('remote unmeasured on node-b (stage=host-reserved, rc=unknown)');
+      expect(err).toContain('remote unmeasured on msb1 (stage=host-reserved, rc=unknown)');
       expect(err).toContain('owner=gate-run');
       const stamp = /reserved-at=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/.exec(err);
       expect(stamp).toBeTruthy();
@@ -841,9 +841,9 @@ describe('self gate explicit remote placement', () => {
     } finally { release(); }
   });
 
-  test('a reserved node-b waits bounded for the release and then runs on the reserved host', async () => {
+  test('a reserved msb1 waits bounded for the release and then runs on the reserved host', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b', 'host-e-wsl']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1', 'elanainuc-wsl']);
     let released = false;
     const drop = () => { if (!released) { released = true; release(); } };
     try {
@@ -852,7 +852,7 @@ describe('self gate explicit remote placement', () => {
       let clock = Date.parse('2026-10-27T00:00:00.000Z');
       const sleeps: number[] = [];
       let localCalls = 0;
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], reservationWaitSeconds: 30,
         runLocal: () => { localCalls++; return 0; } },
       { runner, settings, env: {}, load1: 1, write: io.write, now: () => clock,
@@ -860,23 +860,23 @@ describe('self gate explicit remote placement', () => {
       expect(rc).toBe(0);
       expect(localCalls).toBe(0);
       expect(sleeps).toEqual([15_000, 15_000]);
-      expect(runner.calls).toContainEqual(['ssh', 'node-b']);
+      expect(runner.calls).toContainEqual(['ssh', 'msb1']);
       const err = io.err.join('');
-      expect(err).toMatch(/waiting for host-reserved release on node-b — owner=gate-run reserved-at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z elapsed=0s\/30s/);
-      expect(err).toContain('host-reserved released on node-b after 30s — proceeding remotely');
+      expect(err).toMatch(/waiting for host-reserved release on msb1 — owner=gate-run reserved-at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z elapsed=0s\/30s/);
+      expect(err).toContain('host-reserved released on msb1 after 30s — proceeding remotely');
     } finally { drop(); }
   });
 
   test('a reservation that never releases ends unmeasured after the bounded wait', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b', 'host-e-wsl']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1', 'elanainuc-wsl']);
     try {
       const runner = fakeRunner();
       const io = sink();
       let clock = Date.parse('2026-10-27T00:00:00.000Z');
       const sleeps: number[] = [];
       let localCalls = 0;
-      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+      const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
         explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], reservationWaitSeconds: 10,
         runLocal: () => { localCalls++; return 0; } },
       { runner, settings, env: {}, load1: 1, write: io.write, now: () => clock,
@@ -886,36 +886,36 @@ describe('self gate explicit remote placement', () => {
       expect(sleeps).toEqual([10_000]);
       expect(runner.calls).toEqual([]);
       const err = io.err.join('');
-      expect(err).toContain('remote unmeasured on node-b (stage=host-reserved, rc=unknown)');
+      expect(err).toContain('remote unmeasured on msb1 (stage=host-reserved, rc=unknown)');
       expect(err).toContain('owner=gate-run');
       expect(err).toContain('waited=10s');
     } finally { release(); }
   });
 
-  test('gateReservationAlternateHosts defaults to the WSL host for node-b and drops unusable entries', () => {
-    expect(gateReservationAlternateHosts('node-b')).toEqual(['host-e-wsl']);
+  test('gateReservationAlternateHosts defaults to the WSL host for msb1 and drops unusable entries', () => {
+    expect(gateReservationAlternateHosts('msb1')).toEqual(['elanainuc-wsl']);
     expect(gateReservationAlternateHosts('msb2')).toEqual([]);
-    expect(gateReservationAlternateHosts('node-b', ['host-e-wsl', 'node-b', 'node-b', '', '../bad'])).toEqual(['host-e-wsl']);
+    expect(gateReservationAlternateHosts('msb1', ['elanainuc-wsl', 'msb1', 'msb1', '', '../bad'])).toEqual(['elanainuc-wsl']);
   });
 
   test('unreadable reservation evidence blocks the requested host without local fallback', async () => {
     const root = slotDir();
-    const release = reserveReleaseGateHosts(root, 'gate-run', ['node-b']);
+    const release = reserveReleaseGateHosts(root, 'gate-run', ['msb1']);
     release();
     writeFileSync(join(root, 'release', 'gate-host-reservations', 'broken.json'), '{broken');
     const runner = fakeRunner();
     const io = sink();
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-b' },
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb1' },
       explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], runLocal: () => { throw new Error('must not run locally'); } },
     { runner, settings, env: {}, load1: 1, write: io.write,
       readHostResources: () => ({ status: 'unmeasurable', empty: null, reason: 'pod-list-unavailable' }) });
     expect(rc).toBe(1);
     expect(runner.calls.some(call => call[0] === 'ssh')).toBe(false);
-    expect(io.err.join('')).toContain('remote unmeasured on node-b (stage=host-reserved, rc=unknown) — host-reserved: node-b');
+    expect(io.err.join('')).toContain('remote unmeasured on msb1 (stage=host-reserved, rc=unknown) — host-reserved: msb1');
     expect(io.err.join('')).not.toContain('no active release claim');
   });
 
-  test('a reserved non-node-b request is refused without changing its explicit host', async () => {
+  test('a reserved non-msb1 request is refused without changing its explicit host', async () => {
     const root = slotDir();
     const release = reserveReleaseGateHosts(root, 'gate-run', ['msb2']);
     try {
@@ -927,8 +927,8 @@ describe('self gate explicit remote placement', () => {
       expect(rc).toBe(1);
       expect(runner.calls.some(call => call[0] === 'ssh')).toBe(false);
       expect(io.err.join('')).toContain('host-reserved: msb2');
-      expect(io.err.join('')).not.toContain('using node-c');
-      expect(io.err.join('')).not.toContain('host-e-wsl');
+      expect(io.err.join('')).not.toContain('using minih');
+      expect(io.err.join('')).not.toContain('elanainuc-wsl');
     } finally { release(); }
   });
 
@@ -940,7 +940,7 @@ describe('self gate explicit remote placement', () => {
       { runner: fakeRunner(), settings, env: { ELANOUS_GATE_REMOTE_CHILD: '1' }, load1: 1, write: io.write });
     expect(rc).toBe(1);
     expect(local).toBe(0);
-    expect(io.err).toEqual(['[gate.remote] remote unmeasured on node-b (stage=placement, rc=unknown) — remote-child\n']);
+    expect(io.err).toEqual(['[gate.remote] remote unmeasured on msb1 (stage=placement, rc=unknown) — remote-child\n']);
   });
 
   test.each([
@@ -959,13 +959,13 @@ describe('self gate explicit remote placement', () => {
     if (_case === 'SSH/remote infra') {
       expect(io.err[0]).toContain(reason);
       expect(io.err[0]!.trimEnd().split('\n')).toHaveLength(1);
-      expect(io.err[0]).toContain('remote unmeasured on node-b');
+      expect(io.err[0]).toContain('remote unmeasured on msb1');
       expect(io.err[1]).toBe('ssh: timed out\nconnection lost\n');
     } else {
-      expect(io.err[0]).toContain('[gate.remote] waiting on node-b — reason=host-busy');
-      expect(io.err[1]).toContain('[gate.remote] wait ended on node-b — reason=deadline-slot-still-busy');
+      expect(io.err[0]).toContain('[gate.remote] waiting on msb1 — reason=host-busy');
+      expect(io.err[1]).toContain('[gate.remote] wait ended on msb1 — reason=deadline-slot-still-busy');
       expect(io.err[2]).toContain(reason);
-      expect(io.err[2]).toContain('remote unmeasured on node-b');
+      expect(io.err[2]).toContain('remote unmeasured on msb1');
     }
   });
 
@@ -976,7 +976,7 @@ describe('self gate explicit remote placement', () => {
     const runner = fakeRunner();
     const deps = { runner, settings, env: {}, load1: 1, write: io.write };
     expect(await dispatchHeavyCheck({ ...options, flags: { local: false } }, deps)).toBe(0);
-    expect(runner.calls).toContainEqual(['ssh', 'node-b']);
+    expect(runner.calls).toContainEqual(['ssh', 'msb1']);
     expect(local).toBe(0);
     expect(await dispatchHeavyCheck({ ...options, flags: { local: true } }, deps)).toBe(7);
     expect(local).toBe(1);
@@ -1004,26 +1004,26 @@ describe('self gate explicit remote placement', () => {
       { runner: fakeRunner({ ssh: { rc: 255, stdout: '', stderr: 'ssh: timed out' } }), settings, env: {}, load1: 25, write: io.write });
     expect(rc).toBe(1);
     expect(local).toBe(0);
-    expect(io.err.join('')).toContain('remote unmeasured on node-b (stage=ssh, rc=255) — ssh rc=255');
+    expect(io.err.join('')).toContain('remote unmeasured on msb1 (stage=ssh, rc=255) — ssh rc=255');
     expect(io.err.join('')).toContain('ssh: timed out');
   });
 
   test('remote success names its execution host without overriding the remote return code', async () => {
     const io = sink();
     let local = 0;
-    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'node-c' }, explicitRemoteOnly: true, reportRemoteHost: true,
+    const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'minih' }, explicitRemoteOnly: true, reportRemoteHost: true,
       remoteArgv: ['x'], runLocal: () => { local++; return 0; } },
       { runner: fakeRunner({ ssh: { rc: 0, stdout: 'remote check\n', stderr: '\n__GATE_REMOTE_RC=3\n' } }), settings, env: {}, load1: 1, write: io.write });
     expect(rc).toBe(3);
     expect(local).toBe(0);
     expect(io.out.join('')).toBe('remote check\n');
-    expect(io.err.join('')).toBe('[gate.remote] executed on node-c (rc=3)\n');
+    expect(io.err.join('')).toBe('[gate.remote] executed on minih (rc=3)\n');
     const auto = sink();
     const autoRc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false }, reportRemoteHost: true, remoteArgv: ['x'],
       runLocal: () => { throw new Error('unexpected local check'); } },
       { runner: fakeRunner({ ssh: { rc: 0, stdout: 'automatic\n', stderr: '\n__GATE_REMOTE_RC=4\n' } }), settings, env: {}, load1: 25, write: auto.write });
     expect(autoRc).toBe(4);
-    expect(auto.err.join('')).toBe('[gate.remote] executed on node-b (rc=4)\n');
+    expect(auto.err.join('')).toBe('[gate.remote] executed on msb1 (rc=4)\n');
   });
 });
 
@@ -1031,18 +1031,18 @@ describe('remote run and fallback', () => {
   test('remote result: rc and JSON shape are the tool\'s own, plus host and remote:true', async () => {
     const runner = fakeRunner();
     const io = sink();
-    const rc = await dispatchHeavyCheck({ tool: 'public-export-test-run', repo: '/r', json: true, flags: { local: false, remote: 'node-b' }, remoteArgv: ['bun', 'scripts/public-export-test-run.ts', '--local', '--json'], runLocal: () => { throw new Error('must not run locally'); } },
+    const rc = await dispatchHeavyCheck({ tool: 'public-export-test-run', repo: '/r', json: true, flags: { local: false, remote: 'msb1' }, remoteArgv: ['bun', 'scripts/public-export-test-run.ts', '--local', '--json'], runLocal: () => { throw new Error('must not run locally'); } },
       { runner, settings, env: {}, load1: 1, write: io.write });
     expect(rc).toBe(0);
     const local = { exportOnly: [], preexisting: [], notExported: [], exportRan: 3, privateRan: 3 };
     const remote = JSON.parse(io.out.join(''));
-    expect(remote).toEqual({ ...local, host: 'node-b', remote: true });
+    expect(remote).toEqual({ ...local, host: 'msb1', remote: true });
     expect(Object.keys(remote).slice(0, 5)).toEqual(Object.keys(local));
     // stderr is exactly the tool's own (marker stripped, nothing added).
     expect(io.err.join('')).toBe('Ran 3 tests\nwarn: x\n');
     const push = runner.calls.find((c) => c[1] === 'push')!;
     expect(push).toContain(`${HEAD}:refs/elanous/gate/${HEAD}`);
-    expect(push).toContain('node-b:mirror/elanous-agent.git');
+    expect(push).toContain('msb1:mirror/elanous-agent.git');
   });
 
   test('a failing check on the host is a real result (rc 1), not a fallback', async () => {
@@ -1056,7 +1056,7 @@ describe('remote run and fallback', () => {
   });
 
   test.each([
-    ['ssh unreachable (no rc marker)', { ssh: { rc: 255, stdout: '', stderr: 'ssh: connect to host node-b: timed out' } }, 'ssh rc=255'],
+    ['ssh unreachable (no rc marker)', { ssh: { rc: 255, stdout: '', stderr: 'ssh: connect to host msb1: timed out' } }, 'ssh rc=255'],
     ['remote clone failure', { ssh: { rc: 97, stdout: '', stderr: '__GATE_REMOTE_INFRA=clone\n' } }, 'remote-clone'],
     ['push failure', { push: 128 }, 'push-failed'],
     ['rc marker cut before its newline', { ssh: { rc: 0, stdout: 'x', stderr: '\n__GATE_REMOTE_RC=1' } }, 'rc-unparsed'],
@@ -1088,7 +1088,7 @@ describe('remote run and fallback', () => {
     expect(script).toContain('dependency-scratch.cleanup-failed');
     expect(script).not.toContain('$W/t/src/git-fs/worktree.ts');
     expect(script).not.toContain('apps/pwa');
-    const outcome = runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/mirror/elanous-agent.git', argv: ['x'], refs: ['origin/main'] }, fakeRunner());
+    const outcome = runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/mirror/elanous-agent.git', argv: ['x'], refs: ['origin/main'] }, fakeRunner());
     expect(outcome).toMatchObject({ kind: 'ran', rc: 0, commit: HEAD });
   });
 
@@ -1104,7 +1104,7 @@ describe('remote run and fallback', () => {
   test('transport heartbeats before and after the RC marker leave tool bytes unchanged', () => {
     const beat = '\n__GATE_REMOTE_HEARTBEAT=/var/tmp/elanous-gate-remote-Ab12Cd34\n';
     const stderr = Buffer.concat([Buffer.from([0xff, 0x00]), Buffer.from(`${beat}tool err\n__GATE_REMOTE_RC=1\n${beat}`)]);
-    const outcome = runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', argv: ['x'] }, fakeRunner({ ssh: { rc: 0, stdout: '', stderr } }));
+    const outcome = runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', argv: ['x'] }, fakeRunner({ ssh: { rc: 0, stdout: '', stderr } }));
     expect(outcome.kind).toBe('ran');
     if (outcome.kind === 'ran') expect(outcome.stderr).toEqual(Buffer.concat([Buffer.from([0xff, 0x00]), Buffer.from('tool err')]));
   });
@@ -1129,7 +1129,7 @@ describe('remote run and fallback', () => {
     expect(rc).toBe(1);
     expect(local).toBe(0);
     expect(runner.calls.length).toBe(0);
-    expect(io.err.join('')).toContain('remote unmeasured on node-b (stage=reproducibility, rc=unknown) — self gate without --base');
+    expect(io.err.join('')).toContain('remote unmeasured on msb1 (stage=reproducibility, rc=unknown) — self gate without --base');
     // --local stays quiet: nothing was asked of a remote host.
     const quiet = sink();
     await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', localOnlyReason: 'x', flags: { local: true }, remoteArgv: ['x'], runLocal: () => 0 }, { runner, settings, env: {}, load1: 99, write: quiet.write });
@@ -1155,7 +1155,7 @@ describe('remote run and fallback', () => {
 
   test('explicit commit on a dirty worktree uses cat-file and pushes and checks out that commit without status or HEAD lookup', () => {
     const runner = fakeRunner({ dirty: true });
-    const outcome = runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', commit: MAIN, argv: ['x'] }, runner);
+    const outcome = runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', commit: MAIN, argv: ['x'] }, runner);
     expect(outcome).toMatchObject({ kind: 'ran', rc: 0, commit: MAIN });
     expect(runner.calls[0]).toEqual(['git', 'cat-file', '-t', MAIN]);
     expect(runner.calls.some((call) => call[1] === 'status' || call.includes('HEAD^{commit}'))).toBe(false);
@@ -1170,7 +1170,7 @@ describe('remote run and fallback', () => {
     ['non-commit object', MAIN, 'commit-missing'],
   ])('explicit commit %s returns infra without push or ssh', (label, commit, reason) => {
     const runner = fakeRunner({ object: label === 'missing' ? 'missing' : label === 'non-commit object' ? 'tree' : 'commit' });
-    expect(runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', commit, argv: ['x'] }, runner)).toEqual({ kind: 'infra', reason });
+    expect(runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', commit, argv: ['x'] }, runner)).toEqual({ kind: 'infra', reason });
     expect(runner.calls.find((call) => call[1] === 'push')).toBeUndefined();
     expect(runner.scripts).toEqual([]);
   });
@@ -1181,7 +1181,7 @@ describe('remote run and fallback', () => {
       if (args[0] === 'rev-parse' && args.at(-1)!.startsWith('origin/main')) return { rc: 1, stdout: '', stderr: '' };
       return base.local(cmd, args, cwd, options);
     } };
-    expect(runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', argv: ['x'] }, runner)).toEqual({ kind: 'infra', reason: 'origin-main-unresolved' });
+    expect(runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', argv: ['x'] }, runner)).toEqual({ kind: 'infra', reason: 'origin-main-unresolved' });
     expect(base.calls.find((c) => c[1] === 'push')).toBeUndefined();
   });
 
@@ -1191,8 +1191,8 @@ describe('remote run and fallback', () => {
 
   test('outside-repo arguments and bad hosts are detected', () => {
     expect(outsideRepoArgs(['/r/src/a.test.ts', '/tmp/x.test.ts', 'b.ts', '../external.test.ts', 'src/../../y.ts', '--json'], '/r')).toEqual(['/tmp/x.test.ts', '../external.test.ts', 'src/../../y.ts']);
-    expect(isValidGateHost('node-b')).toBe(true);
-    expect(isValidGateHost('user@node-b.lan')).toBe(true);
+    expect(isValidGateHost('msb1')).toBe(true);
+    expect(isValidGateHost('user@msb1.lan')).toBe(true);
     expect(isValidGateHost('-oProxyCommand=x')).toBe(false);
     expect(isValidGateHost('a b')).toBe(false);
   });
@@ -1230,18 +1230,18 @@ describe('remote run and fallback', () => {
 
   test('refs are resolved locally and the remote argv names the sha, not the ref', () => {
     const runner = fakeRunner();
-    const outcome = runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', refs: ['feature/x'], argv: (sha) => ['gate', '--base', sha('feature/x')] }, runner);
+    const outcome = runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', refs: ['feature/x'], argv: (sha) => ['gate', '--base', sha('feature/x')] }, runner);
     expect(outcome.kind).toBe('ran');
     expect(runner.scripts[0]).toContain(`'--base' '${'c'.repeat(40)}'`);
     expect(runner.calls.find((c) => c[1] === 'push')).toContain(`${'c'.repeat(40)}:refs/elanous/gate/${'c'.repeat(40)}`);
   });
 
   test('helpers: JSON annotation passes non-JSON through; absolute repo paths become relative', () => {
-    expect(annotateJsonStdout('plain\n', 'node-b')).toBe('plain\n');
+    expect(annotateJsonStdout('plain\n', 'msb1')).toBe('plain\n');
     const pretty = '{\n  "a": "\\u00e9",\n  "b": [1, 2]\n}\n';
-    expect(annotateJsonStdout(pretty, 'node-b')).toBe('{\n  "a": "\\u00e9",\n  "b": [1, 2]\n,"host":"node-b","remote":true}\n');
-    expect(JSON.parse(annotateJsonStdout(pretty, 'node-b'))).toEqual({ a: 'é', b: [1, 2], host: 'node-b', remote: true });
-    expect(annotateJsonStdout('{}\n', 'node-b')).toBe('{"host":"node-b","remote":true}\n');
+    expect(annotateJsonStdout(pretty, 'msb1')).toBe('{\n  "a": "\\u00e9",\n  "b": [1, 2]\n,"host":"msb1","remote":true}\n');
+    expect(JSON.parse(annotateJsonStdout(pretty, 'msb1'))).toEqual({ a: 'é', b: [1, 2], host: 'msb1', remote: true });
+    expect(annotateJsonStdout('{}\n', 'msb1')).toBe('{"host":"msb1","remote":true}\n');
     expect(relativizeArgs(['/r/src/a.test.ts', '/elsewhere/x', 'b.ts', '/r/..fixture.test.ts'], '/r')).toEqual(['src/a.test.ts', '/elsewhere/x', 'b.ts', '..fixture.test.ts']);
     expect(outsideRepoArgs(['..fixture.test.ts'], '/r')).toEqual([]);
   });
@@ -1331,7 +1331,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     const both = run(['run', 'scripts/ci-typecheck-changed.ts', '--remote', '--local']);
     expect(both.status).toBe(2);
     expect(both.stderr).toContain('cannot be combined');
-    const other = run(['run', 'scripts/ci-typecheck-changed.ts', '--remote', 'node-b', '--base', 'x']);
+    const other = run(['run', 'scripts/ci-typecheck-changed.ts', '--remote', 'msb1', '--base', 'x']);
     expect(other.status).toBe(2);
     expect(other.stderr).toContain('--base x');
   });
@@ -1350,18 +1350,18 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     const env = { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: join(scratch, '.state') };
     mkdirSync(join(env.ELANOUS_STATE_DIR, 'release', 'gate-host-reservations'), { recursive: true });
     mkdirSync(join(scratch, '.elanous-test', 'release', 'gate-host-reservations'), { recursive: true });
-    const tsc = spawnSync('bun', [join(repoRoot, 'scripts/ci-typecheck-changed.ts'), '--remote', 'node-b'], { cwd: scratch, encoding: 'utf8', env });
+    const tsc = spawnSync('bun', [join(repoRoot, 'scripts/ci-typecheck-changed.ts'), '--remote', 'msb1'], { cwd: scratch, encoding: 'utf8', env });
     expect(tsc.stderr).toContain('[tsc-gate] ⛔ 원격 판정 실패 원인 [base-env]');
     expect(tsc.stderr).toContain('merge-base(HEAD, origin/main) 을 이 트리에서 풀 수 없다');
-    expect(tsc.stderr).toContain('node-b 를 띄우지 않는다');
+    expect(tsc.stderr).toContain('msb1 를 띄우지 않는다');
     expect(tsc.status).toBe(2);
     await withFakeBins({ kubectl: { stdout: '{"items":[]}' } }, async (fakeBins) => {
       const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = fakeBins.env;
-      const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'node-b'], {
+      const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'msb1'], {
         cwd: scratch, encoding: 'utf8', env: { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: env.ELANOUS_STATE_DIR,
-          ELANOUS_POD_LEASE_DIR: slotDir(), ELANOUS_POD_POOL: 'probe-node-b@node-b:1' },
+          ELANOUS_POD_LEASE_DIR: slotDir(), ELANOUS_POD_POOL: 'probe-msb1@msb1:1' },
       });
-      expect(gate.stderr).toContain('[gate.remote] remote unmeasured on node-b (stage=preflight, rc=unknown) — origin-main-unresolved');
+      expect(gate.stderr).toContain('[gate.remote] remote unmeasured on msb1 (stage=preflight, rc=unknown) — origin-main-unresolved');
       expect(gate.status).toBe(1);
       expect(`${gate.stdout}${gate.stderr}`).not.toContain('gate: no changed files');
       expect(fakeBins.calls().filter(call => call.name === 'kubectl')).toHaveLength(1);
@@ -1378,7 +1378,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     writeFileSync(join(scratch, '.git', 'info', 'exclude'), 'bin/\n.elanous-test/\nlog/\n');
     const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = fakeBins.env;
     const podLeaseDir = slotDir();
-    const podPool = 'probe-node-b@node-b:1,probe-isolated@isolated-host:1';
+    const podPool = 'probe-msb1@msb1:1,probe-isolated@isolated-host:1';
     const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'isolated-host'], {
       cwd: scratch, encoding: 'utf8', env: { ...inherited, NODE_ENV: 'test', ELANOUS_POD_LEASE_DIR: podLeaseDir, ELANOUS_POD_POOL: podPool },
     });
@@ -1394,7 +1394,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
       cwd: scratch, encoding: 'utf8', env: { ...inherited, NODE_ENV: 'test', ELANOUS_POD_LEASE_DIR: podLeaseDir, ELANOUS_POD_POOL: podPool },
     });
     expect(automatic.status).toBe(1);
-    expect(automatic.stderr).toContain('remote unmeasured on node-b (stage=push, rc=128)');
+    expect(automatic.stderr).toContain('remote unmeasured on msb1 (stage=push, rc=128)');
     expect(automatic.stderr).toContain('ssh: isolated gate failure\noriginal detail: connection refused\n');
     expect(automatic.stdout).toBe('');
     const local = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD', '--local'], {
@@ -1407,7 +1407,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     const sshCalls = fakeBins.calls().filter((call) => call.name === 'ssh');
     expect(sshCalls).toHaveLength(2);
     expect(sshCalls[0]?.argv).toContain('isolated-host');
-    expect(sshCalls[1]?.argv).toContain('node-b');
+    expect(sshCalls[1]?.argv).toContain('msb1');
     });
   });
 
@@ -1436,7 +1436,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
       // Keep the normal production CLI path; NODE_ENV=test activates test-only routing seams.
       const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD', '--pr', '123', '--remote', 'isolated-host'], {
         cwd: scratch, encoding: 'utf8', env: { ...inherited, NODE_ENV: 'development', ELANOUS_POD_LEASE_DIR: slotDir(),
-          ELANOUS_POD_POOL: 'probe-node-b@node-b:1,probe-isolated@isolated-host:1' },
+          ELANOUS_POD_POOL: 'probe-msb1@msb1:1,probe-isolated@isolated-host:1' },
       });
       expect(gate.status).toBe(1);
       expect(gate.stdout).toBe('');
@@ -1491,7 +1491,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
       const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = fakeBins.env;
       const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--pr', '123', '--remote', 'isolated-host'], {
         cwd: scratch, encoding: 'utf8', env: { ...inherited, PATH: `${sshDir}:${inherited.PATH}`, SSH_CAPTURE_FILE: sshCapture, NODE_ENV: 'development', ELANOUS_POD_LEASE_DIR: slotDir(),
-          ELANOUS_POD_POOL: 'probe-node-b@node-b:1,probe-isolated@isolated-host:1' },
+          ELANOUS_POD_POOL: 'probe-msb1@msb1:1,probe-isolated@isolated-host:1' },
       });
       if (gate.status !== 0) throw new Error(`pinned PR gate failed: stdout=${gate.stdout} stderr=${gate.stderr}`);
       expect(gate.status).toBe(0);
@@ -1508,29 +1508,29 @@ describe('entry-point wiring (spawned, no remote work)', () => {
       const leaseRoot = slotDir();
       expect(spawnSync('git', ['init', '-q'], { cwd: scratch }).status).toBe(0);
       expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: scratch }).status).toBe(0);
-      const release = reserveReleaseGateHosts(state, 'graph-run-live', ['node-b']);
+      const release = reserveReleaseGateHosts(state, 'graph-run-live', ['msb1']);
       try {
         const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = fakeBins.env;
-        const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--config-dir', state, 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'node-b'], {
+        const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--config-dir', state, 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'msb1'], {
           cwd: scratch, encoding: 'utf8', timeout: 60_000,
           env: { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: state, ELANOUS_POD_LEASE_DIR: leaseRoot,
-            ELANOUS_POD_POOL: 'probe-node-b@node-b:1,probe-wsl@host-e-wsl:1' },
+            ELANOUS_POD_POOL: 'probe-msb1@msb1:1,probe-wsl@elanainuc-wsl:1' },
         });
         expect(gate.status).toBe(1);
-        expect(gate.stderr).toContain('host-reserved: node-b (release gate graph-run-live holds node-b)');
+        expect(gate.stderr).toContain('host-reserved: msb1 (release gate graph-run-live holds msb1)');
         expect(gate.stderr).toContain('owner=graph-run-live');
         const stamp = /reserved-at=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/.exec(gate.stderr);
         expect(stamp).toBeTruthy();
         expect(Math.abs(Date.parse(`${stamp![1]}Z`) - Date.now())).toBeLessThan(120_000);
-        expect(gate.stderr).toContain('rerouting to host-e-wsl');
-        expect(gate.stderr).toContain('remote unmeasured on host-e-wsl (stage=preflight, rc=unknown) — origin-main-unresolved');
+        expect(gate.stderr).toContain('rerouting to elanainuc-wsl');
+        expect(gate.stderr).toContain('remote unmeasured on elanainuc-wsl (stage=preflight, rc=unknown) — origin-main-unresolved');
         expect(fakeBins.calls().filter(call => call.name === 'kubectl')).toHaveLength(2);
       } finally { release(); }
     });
   });
 
   test('self gate: --remote with --local, or an invalid host, is refused (rc 2)', () => {
-    const both = run(['bin/elanous.mjs', 'self', 'gate', '--changed', '--base', 'origin/main', '--remote', 'node-b', '--local']);
+    const both = run(['bin/elanous.mjs', 'self', 'gate', '--changed', '--base', 'origin/main', '--remote', 'msb1', '--local']);
     expect(both.status).toBe(2);
     expect(`${both.stdout}${both.stderr}`).toContain('cannot be combined');
     const bad = run(['bin/elanous.mjs', 'self', 'gate', '--changed', '--base', 'origin/main', '--remote', 'a b']);

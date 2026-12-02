@@ -1,5 +1,5 @@
 // ELS-TEST-PTY-LEAK-FU — els tests that start servers or pane holders must not leave them behind (each holder pins a PTY;
-// node-b hit 510/511). Structural registry, not a ps scan: holders come from holder.ts's own spawn ledger
+// msb1 hit 510/511). Structural registry, not a ps scan: holders come from holder.ts's own spawn ledger
 // (liveHoldersSpawnedHere), server child processes are registered by the test that spawned them (trackElsServer).
 // reapElsProcesses = the cleanup a test runs in afterEach/afterAll · guardElsProcesses = the file-level check that FAILS
 // the run (and still reaps) when anything is alive at the end.

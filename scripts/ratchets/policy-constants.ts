@@ -43,7 +43,7 @@ const PLACE_TOKENS = new Set(['HOST', 'HOSTS', 'DIR', 'PATH', 'ROOT', 'FILE', 'H
 const UNIT_NAME = /^(?:ONE_)?(?:MS|SEC|SECOND|MIN|MINUTE|HOUR|DAY|WEEK)S?(?:_(?:MS|SEC|IN_MS|PER_(?:SEC|SECOND|MIN|MINUTE|HOUR|DAY|WEEK)))?$/u;
 const PROTOCOL_NAME = /^(?:HTTP|EXIT|ANSI|SIG[A-Z]*|ERRNO|UTF\d*|ASCII|KEYCODE|ESC)_/u;
 const NOT_POLICY = /\/\/\s*not-policy:\s*\S/u;
-const HOST_LIT = /(['"`])(?:node-b|minim5|node-c|mbp|mshq|gcp\d|aws\d)\1/u;
+const HOST_LIT = /(['"`])(?:msb1|minim5|minih|mbp|mshq|gcp\d|aws\d)\1/u;
 const ABS_PATH_LIT = /(['"`])(?:\/(?:Users|home|var|opt|tmp|private)\/|~\/)/u;
 const FN_WORDS = new Set(['Math', 'max', 'min', 'round', 'floor', 'ceil', 'Number', 'as', 'const']);
 

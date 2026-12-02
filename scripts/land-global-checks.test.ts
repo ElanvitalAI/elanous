@@ -216,3 +216,79 @@ test('SIM-AT-LAND-NOT-RAIL: land-global-checks skips unrelated PRs, reuses valid
   expect(failErrors.join('\n')).toContain('[sim-at-land] FAIL');
   expect(failErrors.join('\n')).toContain('supervisors/SUP-1 seed=1 engine=legacy');
 });
+
+test('RELEASE-DEVBUMP-NEXTMD-CHECK-FU: a901a630 reproduction exempts version-dev-bump PR from next.md B11 while keeping B11 enforced for non-dev-bump PRs', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'land-devbump-nextmd-'));
+  try {
+    mkdirSync(join(cwd, 'release'), { recursive: true });
+    // Reproduce release/next.md after dev-bump removes 15 shipped bullets and leaves existing `## 알려진 문제`.
+    writeFileSync(join(cwd, 'release', 'next.md'), '# Next\n\n## What you get\n\n## Feat\n\n## Fix\n\n## 알려진 문제\n');
+    const removed15 = Array.from({ length: 15 }, (_, i) => `-- shipped bullet ${i + 1}`); // 출처: #39519 a901a630 +0/-15 reproduction
+    const devBumpDiff = [
+      'diff --git a/package.json b/package.json',
+      '--- a/package.json',
+      '+++ b/package.json',
+      '@@ -3 +3 @@',
+      '-  "version": "0.4.5",',
+      '+  "version": "0.4.6-dev.0",',
+      'diff --git a/release/next.md b/release/next.md',
+      '--- a/release/next.md',
+      '+++ b/release/next.md',
+      '@@ -5,15 +4,0 @@',
+      ...removed15,
+    ].join('\n');
+
+    // 1) Release-pipeline version-dev-bump PR identity passes despite pre-existing `## 알려진 문제`
+    const exemptLogs: string[] = [];
+    const exemptErrors: string[] = [];
+    expect(runLandGlobalChecksGate({
+      changedFiles: ['package.json', 'release/next.md'],
+      cwd,
+      log: (m) => exemptLogs.push(m),
+      error: (m) => exemptErrors.push(m),
+      runTests: () => ({ status: 0, output: '' }),
+      prIdentity: {
+        branch: 'release-version-dev-bump-1763790000000-4242',
+        title: 'version: 0.4.6-dev.0',
+        diff: devBumpDiff,
+      },
+    })).toBe(true);
+    expect(exemptLogs.join('\n')).toContain('version-dev-bump PR 신원 — release/next.md B11 검사 면제');
+    expect(exemptErrors).toEqual([]);
+
+    // 2) Ordinary non-dev-bump PR touching release/next.md STILL fails B11 on `## 알려진 문제`
+    const regularErrors: string[] = [];
+    expect(runLandGlobalChecksGate({
+      changedFiles: ['package.json', 'release/next.md'],
+      cwd,
+      log: () => {},
+      error: (m) => regularErrors.push(m),
+      runTests: () => ({ status: 0, output: '' }),
+      prIdentity: {
+        branch: 'feat/edit-next-md',
+        title: 'docs: edit release notes',
+        diff: devBumpDiff,
+      },
+    })).toBe(false);
+    expect(regularErrors.join('\n')).toContain('B11');
+    expect(regularErrors.join('\n')).toContain('## 알려진 문제');
+
+    // 3) Spoofed dev-bump PR that adds a line to release/next.md STILL fails B11
+    const spoofErrors: string[] = [];
+    expect(runLandGlobalChecksGate({
+      changedFiles: ['package.json', 'release/next.md'],
+      cwd,
+      log: () => {},
+      error: (m) => spoofErrors.push(m),
+      runTests: () => ({ status: 0, output: '' }),
+      prIdentity: {
+        branch: 'release-version-dev-bump-1763790000000-4242',
+        title: 'version: 0.4.6-dev.0',
+        diff: `${devBumpDiff}\n+- sneaked line`,
+      },
+    })).toBe(false);
+    expect(spoofErrors.join('\n')).toContain('B11');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

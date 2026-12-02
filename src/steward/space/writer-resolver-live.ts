@@ -58,5 +58,18 @@ export function liveWriterCheckPorts(seats: readonly string[], repo = liveRepoRo
     openPrs: (): OpenPr[] => (JSON.parse(run('gh', ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,headRefName,files'], repo)) as { number: number; headRefName: string; files?: { path: string }[] }[])
       .map((p) => ({ number: p.number, branch: p.headRefName, files: (p.files ?? []).map((f) => f.path) })),
     recentCommits: () => parseRecentLog(run('git', ['log', '--all', `--since=${Math.round(RECENT_COMMIT_MS / 60_000)} minutes ago`, '--name-only', '--format=@@%H%x09%S'], repo), seats),
+    leaseOf: (seat, cell) => liveLeaseAnswer(seat, cell),
   };
+}
+
+/** CELL-WRITER-LEASE-LEDGER — the ✋ answer from the nexus row, before PR / commit guesses. No cell ref = no answer. */
+function liveLeaseAnswer(seat: string, cell: string | undefined): string | undefined {
+  if (!cell?.trim()) return undefined;
+  try {
+    const { activeLease, fileLeaseStore, leaseAnswer } = require('../../nexus/cell-writer-lease.js') as typeof import('../../nexus/cell-writer-lease.js');
+    const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+    const { workingBoardVersion } = require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js');
+    const store = fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl'));
+    return leaseAnswer(activeLease(store.read(), workingBoardVersion(), cell, Date.now()), seat);
+  } catch { return undefined; }
 }

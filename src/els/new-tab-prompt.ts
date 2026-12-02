@@ -12,6 +12,7 @@ import { EditView } from '../ui/widgets/edit-view.js';
 import { Printer } from '../ui/printer.js';
 import type { View, Size } from '../ui/view.js';
 import { spliceCells, type DialogBox } from './attach-view.js';
+import type { RetryVerificationVerdict } from './reopen-fail-closed-policy.js';
 
 /** The name's length cap in terminal cells (a wide glyph is two). */
 export const NEW_TAB_NAME_MAX_CELLS = 40;
@@ -33,6 +34,11 @@ export interface NewTabPromptDeps {
   /** The row changed: repaint. */
   readonly changed: () => void;
   readonly title?: () => string;
+  /**
+   * FU-39389-REOPEN-FAIL-CLOSED: fail-closed gate evaluated before an `r -> Enter` retry
+   * submits a second `new` request. Refuses retry when `ls` fails or workspace state conflicts.
+   */
+  readonly verifyBeforeRetry?: () => Promise<RetryVerificationVerdict>;
 }
 
 export function createNewTabPrompt(deps: NewTabPromptDeps) {
@@ -43,12 +49,13 @@ export function createNewTabPrompt(deps: NewTabPromptDeps) {
   let saving = false;
   let unknown = false;
   let duplicateRisk = false;
+  let blockedReason: string | undefined;
   const close = (): void => {
     open = false;
     // A risky retry selection is not a resolution: cancelling it must not
     // turn a later reopen into an unguarded fresh creation.
     if (duplicateRisk) unknown = true;
-    if (!unknown) { text = ''; cursor = 0; duplicateRisk = false; }
+    if (!unknown) { text = ''; cursor = 0; duplicateRisk = false; blockedReason = undefined; }
     deps.changed();
   };
   const insert = (char: string): void => {
@@ -67,17 +74,18 @@ export function createNewTabPrompt(deps: NewTabPromptDeps) {
     else if (sequence === '3~' && cursor < parts.length) { parts.splice(cursor, 1); text = parts.join(''); }
   };
   const prompt = {
-    openPrompt(): void { open = true; if (!unknown) { text = ''; cursor = 0; } deps.changed(); },
+    openPrompt(): void { open = true; if (!unknown) { text = ''; cursor = 0; blockedReason = undefined; } deps.changed(); },
     isOpen: (): boolean => open,
     isSaving: (): boolean => saving,
     value: (): string => text,
+    retryBlockedReason: (): string | undefined => blockedReason,
     /** Keys while open: every byte is consumed here (a stray escape sequence is dropped, never typed). */
     feed(bytes: string): void {
       if (saving) return;
       if (!fits) { if (bytes === ESC) close(); return; }
       if (unknown) {
         if (bytes === ESC) close();
-        else if (bytes[0] === 'r' || bytes[0] === 'R') { unknown = false; duplicateRisk = true; deps.changed(); } // discard the rest: retry requires a fresh Enter
+        else if (bytes[0] === 'r' || bytes[0] === 'R') { unknown = false; duplicateRisk = true; blockedReason = undefined; deps.changed(); } // discard the rest: retry requires a fresh Enter
         return;
       }
       // A risky retry must target the unresolved name and require a distinct Enter.
@@ -93,12 +101,49 @@ export function createNewTabPrompt(deps: NewTabPromptDeps) {
           edit(chars.slice(at + 2, end + 1).join(''));
           at = end;
         } else if (char === '\r' || char === '\n') {
-          const result = deps.save(clean(text));
-          if (result === undefined) { unknown = false; duplicateRisk = false; close(); }
-          else {
+          const submit = (): void => {
+            const result = deps.save(clean(text));
+            if (result === undefined) { unknown = false; duplicateRisk = false; blockedReason = undefined; close(); }
+            else {
+              saving = true;
+              void result.then((ok) => {
+                saving = false;
+                if (ok === true) { unknown = false; duplicateRisk = false; blockedReason = undefined; close(); }
+                else { unknown = ok === 'unknown'; deps.changed(); }
+              }, () => { saving = false; unknown = true; deps.changed(); });
+            }
+          };
+          if (duplicateRisk && deps.verifyBeforeRetry) {
             saving = true;
-            void result.then((ok) => { saving = false; if (ok === true) { unknown = false; duplicateRisk = false; close(); } else { unknown = ok === 'unknown'; deps.changed(); } }, () => { saving = false; unknown = true; deps.changed(); });
+            void deps.verifyBeforeRetry().then((verdict) => {
+              saving = false;
+              if (verdict === 'allow') {
+                blockedReason = undefined;
+                submit();
+              } else if (verdict === 'already-exists') {
+                unknown = false;
+                duplicateRisk = false;
+                blockedReason = undefined;
+                close();
+              } else {
+                // Fail-closed: keep unknown guard active until listing succeeds and workspace is confirmed.
+                unknown = true;
+                duplicateRisk = false;
+                blockedReason = verdict === 'workspace-conflict'
+                  ? 'Workspace changed; retry refused'
+                  : 'List check failed; retry refused';
+                deps.changed();
+              }
+            }, () => {
+              saving = false;
+              unknown = true;
+              duplicateRisk = false;
+              blockedReason = 'List check failed; retry refused';
+              deps.changed();
+            });
+            return;
           }
+          submit();
           return;
         }
         else if (char === '\u0003') { text = ''; cursor = 0; }                // Ctrl+C = clear the buffer (the prompt stays)
@@ -136,7 +181,7 @@ export function createNewTabPrompt(deps: NewTabPromptDeps) {
         draw(p) {
           p.text(0, 0, 'Name');
           input.draw(p.sub(1, 1, Math.max(0, p.width - 2), 1, { focused: true }));
-          p.text(0, 2, unknown ? (p.width < 31 ? 'Outcome unknown' : 'Outcome unknown: duplicate risk') : duplicateRisk ? (p.width < 30 ? 'Duplicate risk' : 'Duplicate risk: Enter to retry') : 'Enter save  ^C clear');
+          p.text(0, 2, blockedReason ? blockedReason.slice(0, p.width) : unknown ? (p.width < 31 ? 'Outcome unknown' : 'Outcome unknown: duplicate risk') : duplicateRisk ? (p.width < 30 ? 'Duplicate risk' : 'Duplicate risk: Enter to retry') : 'Enter save  ^C clear');
           p.text(0, 3, unknown ? (p.width < 31 ? 'R duplicate risk Esc' : 'Inspect tabs; R retry; Esc close') : duplicateRisk && p.width < 30 ? 'Enter retry; Esc' : 'Esc cancel');
         },
         onEvent: (ev) => input.onEvent(ev),

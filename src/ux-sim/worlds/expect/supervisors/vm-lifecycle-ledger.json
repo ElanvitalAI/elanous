@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-VM-LIFECYCLE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Durable VM lifecycle ledger records who/why/when, enforces restartCommand and diskPreserved on stop, projects running/stopped states, and renders Markdown tables"
+    }
+  }
+}

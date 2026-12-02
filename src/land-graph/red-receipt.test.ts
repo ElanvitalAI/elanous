@@ -39,12 +39,12 @@ describe('guard error / host rotation', () => {
     expect(legacyGuardError('stale-base-revert', 'src/a.ts←79f1f2f709')).toBe(false);
   });
   test('nextHost skips the timed-out host · tsc hosts rotate per attempt · config list validated', () => {
-    expect(nextHost('node-b')).toBe('minim5');
-    expect(nextHost('minim5')).toBe('node-b');
-    expect(tscHostsFor(0, ['minim5', 'node-b', 'mbp'])).toBe('minim5 node-b mbp');
-    expect(tscHostsFor(1, ['minim5', 'node-b', 'mbp'])).toBe('node-b mbp minim5');
-    expect(retryHosts({}, 'minim5')).toEqual(['minim5', 'node-b', 'mbp']);
-    expect(retryHosts({ retryHosts: ['a;rm', 'b'] })).toEqual(['node-b', 'minim5', 'mbp']);
+    expect(nextHost('msb1')).toBe('minim5');
+    expect(nextHost('minim5')).toBe('msb1');
+    expect(tscHostsFor(0, ['minim5', 'msb1', 'mbp'])).toBe('minim5 msb1 mbp');
+    expect(tscHostsFor(1, ['minim5', 'msb1', 'mbp'])).toBe('msb1 mbp minim5');
+    expect(retryHosts({}, 'minim5')).toEqual(['minim5', 'msb1', 'mbp']);
+    expect(retryHosts({ retryHosts: ['a;rm', 'b'] })).toEqual(['msb1', 'minim5', 'mbp']);
     expect(classifyLandExit(10, 'STOP tsc-preflight rc=2 (land-enqueue …)')).toBe('tsc-timeout');
     expect(classifyLandExit(10, 'STOP tsc-preflight rc=1 (land-enqueue …)')).toBe('tsc');
   });

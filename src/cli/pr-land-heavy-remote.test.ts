@@ -35,7 +35,7 @@ test('a matching remote heavy-gate failure carries its pinned typecheck drift ve
   try {
     const result = ensurePrLandHeavyRemote({ pr: 92, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from(`[tsc-main-delta] base=${MAIN} base_rc=1 head=${HEAD} head_rc=1 baseline_errors=3 head_errors=5 new_errors=2\n`),
         stderr: Buffer.from('error: main-baseline tsc introduced 2 TypeScript diagnostic(s)\n') }),
     });
@@ -51,8 +51,8 @@ test('typecheck drift evidence does not cross a remote head or host identity mis
   try {
     const output = Buffer.from(`[tsc-main-delta] base=${MAIN} base_rc=1 head=${HEAD} head_rc=1 baseline_errors=3 head_errors=5 new_errors=2\nerror: main-baseline tsc introduced 2 TypeScript diagnostic(s)`);
     for (const runRemote of [
-      () => ({ kind: 'ran' as const, rc: 1, commit: NEXT_MAIN, host: 'node-b', ms: 1, stdout: output, stderr: Buffer.alloc(0) }),
-      () => ({ kind: 'ran' as const, rc: 1, commit: HEAD, host: 'node-c', ms: 1, stdout: output, stderr: Buffer.alloc(0) }),
+      () => ({ kind: 'ran' as const, rc: 1, commit: NEXT_MAIN, host: 'msb1', ms: 1, stdout: output, stderr: Buffer.alloc(0) }),
+      () => ({ kind: 'ran' as const, rc: 1, commit: HEAD, host: 'minih', ms: 1, stdout: output, stderr: Buffer.alloc(0) }),
     ]) {
       const result = ensurePrLandHeavyRemote({ pr: 93, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
         settings: GATE_REMOTE_DEFAULTS, observe: () => {}, runRemote,
@@ -64,9 +64,9 @@ test('typecheck drift evidence does not cross a remote head or host identity mis
 
 test('remote git receipt contract requires matching pinned identity and result SHAs', () => {
   const request: PrLandRemoteGitRequest = {
-    schema: 2, pr: 123, repository: 'ElanvitalAI/elanous',
-    baseRepository: 'ElanvitalAI/elanous', headRef: 'refs/heads/feature/topic',
-    head: HEAD, main: MAIN, phase: 'rebase', host: 'node-b',
+    schema: 2, pr: 123, repository: 'joosung80/elanous-agent',
+    baseRepository: 'joosung80/elanous-agent', headRef: 'refs/heads/feature/topic',
+    head: HEAD, main: MAIN, phase: 'rebase', host: 'msb1',
   };
   const receipt = { ...request, ok: true, resultHead: HEAD, mergeSha: MAIN };
   expect(validatePrLandRemoteGitReceipt(request, receipt)).toEqual({ ok: true, resultHead: HEAD, mergeSha: MAIN, remoteHeadVerification: 'pending-push' });
@@ -124,14 +124,14 @@ test('a remote pass is reused only for the same PR head and main tip', () => {
   const input = { pr: 51, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const runRemote = (options: RemoteRunOptions) => {
     calls.push(options);
-    return { kind: 'ran' as const, rc: 0, stdout: Buffer.from('[tsc-gate] root-plan {"mode":"affected","roots":534,"promoted":false,"reason":"large-affected-kept"}\n[pr-land-extra-gates] pass global=measured interference=measured files=6\n'), stderr: Buffer.alloc(0), commit: options.commit!, host: 'node-b', ms: 32 };
+    return { kind: 'ran' as const, rc: 0, stdout: Buffer.from('[tsc-gate] root-plan {"mode":"affected","roots":534,"promoted":false,"reason":"large-affected-kept"}\n[pr-land-extra-gates] pass global=measured interference=measured files=6\n'), stderr: Buffer.alloc(0), commit: options.commit!, host: 'msb1', ms: 32 };
   };
   const deps = { settings: GATE_REMOTE_DEFAULTS, runRemote, observe: () => {} };
   try {
     expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'remote' });
     expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'cached', interferenceMeasured: true, rootPlan: { mode: 'affected', roots: 534, promoted: false, reason: 'large-affected-kept' } });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ host: 'node-b', commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
+    expect(calls[0]).toMatchObject({ host: 'msb1', commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
     const argv = (calls[0]!.argv as (sha: (ref: string) => string) => string[])((ref) => ref);
     expect(argv).toEqual(['sh', '-c', expect.stringContaining('merge --no-ff --no-edit "$1"'), 'sh', MAIN]);
     expect(argv.join(' ')).toContain('bash scripts/ci-typecheck-main-delta.sh "$1"');
@@ -139,7 +139,7 @@ test('a remote pass is reused only for the same PR head and main tip', () => {
     expect(argv.join(' ')).toContain('bun scripts/pr-land-extra-remote-gates.ts "$1"');
     expect(ensurePrLandHeavyRemote({ ...input, main: NEXT_MAIN }, deps)).toMatchObject({ ok: true, source: 'remote' });
     expect(calls).toHaveLength(2);
-    expect(JSON.parse(readFileSync(join(evidenceDir, '51.json'), 'utf8'))).toMatchObject({ head: HEAD, main: NEXT_MAIN, host: 'node-b' });
+    expect(JSON.parse(readFileSync(join(evidenceDir, '51.json'), 'utf8'))).toMatchObject({ head: HEAD, main: NEXT_MAIN, host: 'msb1' });
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -148,7 +148,7 @@ test('old heavy-gate evidence cannot skip the main-baseline TSC check', () => {
   const input = { pr: 79, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const path = join(evidenceDir, '79.json');
   writeFileSync(path, JSON.stringify({
-    schema: 2, pr: 79, head: HEAD, main: MAIN, host: 'node-b', passedAt: '2026-10-30T00:00:00.000Z',
+    schema: 2, pr: 79, head: HEAD, main: MAIN, host: 'msb1', passedAt: '2026-10-30T00:00:00.000Z',
     elapsedMs: 1, rootPlan: null, interferenceMeasured: true,
   }));
   let remoteCalls = 0;
@@ -157,7 +157,7 @@ test('old heavy-gate evidence cannot skip the main-baseline TSC check', () => {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
       runRemote: (options: RemoteRunOptions) => {
         remoteCalls++;
-        return { kind: 'ran', rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: options.commit!, host: 'node-b', ms: 2 };
+        return { kind: 'ran', rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: options.commit!, host: 'msb1', ms: 2 };
       },
     });
     expect(result).toMatchObject({ ok: true, source: 'remote' });
@@ -175,14 +175,14 @@ test('unreachable host and failed gate refuse without a local fallback or reusab
     expect(ensurePrLandHeavyRemote(input, { settings: { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 0 }, observe: () => {}, runRemote: () => ({ kind: 'busy' }) }))
       .toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy' });
     expect(ensurePrLandHeavyRemote(input, { settings: GATE_REMOTE_DEFAULTS, observe: () => {}, runRemote: () => ({
-      kind: 'ran', rc: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'node-b', ms: 2,
+      kind: 'ran', rc: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 2,
     }) })).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-rc-1 · remote-log:') });
     expect(ensurePrLandHeavyRemote(input, { settings: { ...GATE_REMOTE_DEFAULTS, host: 'unknown-host' } }))
       .toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-mismatch (unknown-host)' });
     expect(ensurePrLandHeavyRemote(input, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'node-c', ms: 2 }),
-    })).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-host-mismatch (node-c) · remote-log:') });
+      runRemote: () => ({ kind: 'ran', rc: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'minih', ms: 2 }),
+    })).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-host-mismatch (minih) · remote-log:') });
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -191,7 +191,7 @@ test('typecheck failure carries its redacted cause into the landing refusal', ()
   try {
     const result = ensurePrLandHeavyRemote({ pr: 64, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from('[tsc-gate] failed API_KEY=supersecretvalue12345 compile error at end\n'),
         stderr: Buffer.alloc(0) }),
     });
@@ -206,7 +206,7 @@ test('failed gate names introduced and preexisting test files and preserves a re
   try {
     const result = ensurePrLandHeavyRemote({ pr: 68, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from('[gate-baseline] introduced=2, preexisting=1\n- introduced: test/cli-dev-command.test.ts > repository reader\n- introduced: src/git-fs/spawn-discipline.test.ts > waits\n- preexisting: test/preview-terminal.test.ts > terminal\n'),
         stderr: Buffer.from('error: API_KEY=supersecretvalue12345 gate failed\n') }),
     });
@@ -227,7 +227,7 @@ test('large remote output keeps its final failure lines in the preserved log', (
   try {
     const result = ensurePrLandHeavyRemote({ pr: 69, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from(`${'가'.repeat(800_000)}\n- introduced: test/last.test.ts > final failure\n`), stderr: Buffer.alloc(0) }),
     });
     expect(result.reason).toContain('introduced-files=test/last.test.ts');
@@ -243,10 +243,10 @@ test('a failed gate on an unexpected host still names its preserved log in the r
   try {
     const result = ensurePrLandHeavyRemote({ pr: 70, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-c', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'minih', ms: 3,
         stdout: Buffer.from('- introduced: test/untrusted.test.ts\nerror: wrong host'), stderr: Buffer.alloc(0) }),
     });
-    expect(result.reason).toContain('gate-host-mismatch (node-c)');
+    expect(result.reason).toContain('gate-host-mismatch (minih)');
     expect(result.reason).toContain(`remote-log: ${result.failureLogPath}`);
     expect(result.reason).not.toContain('test/untrusted.test.ts');
     expect(existsSync(result.failureLogPath!)).toBe(true);
@@ -259,7 +259,7 @@ test('a mismatched head after rc=0 preserves the remote output and replaces the 
     const input = { pr: 70, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
     const run = (output: string) => ensurePrLandHeavyRemote(input, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 0, commit: MAIN, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 0, commit: MAIN, host: 'msb1', ms: 3,
         stdout: Buffer.from(output), stderr: Buffer.alloc(0) }),
     });
     const first = run('first refusal');
@@ -277,7 +277,7 @@ test('a failed run from a different head does not attribute its files to the req
   try {
     const result = ensurePrLandHeavyRemote({ pr: 70, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: MAIN, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: MAIN, host: 'msb1', ms: 3,
         stdout: Buffer.from('- introduced: test/other-head.test.ts'), stderr: Buffer.alloc(0) }),
     });
     expect(result.reason).toContain('head-mismatch');
@@ -292,7 +292,7 @@ test('a passed remote gate whose evidence cannot be written retains its output l
     mkdirSync(join(evidenceDir, '71.json'));
     const result = ensurePrLandHeavyRemote({ pr: 71, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 0, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 0, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from('[pr-land-extra-gates] pass global=measured interference=measured files=1\n'), stderr: Buffer.alloc(0) }),
     });
     expect(result.reason).toContain('evidence-write-failed');
@@ -306,7 +306,7 @@ test('an unrecognized remote failure still carries a bounded redacted output tai
   try {
     const result = ensurePrLandHeavyRemote({ pr: 65, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from(`unrecognized preamble ${'x'.repeat(400)} tail cause`),
         stderr: Buffer.from('unknown failure API_KEY=supersecretvalue12345'), }),
     });
@@ -322,7 +322,7 @@ test('typecheck root plan does not conceal an unprefixed TypeScript error', () =
   try {
     const result = ensurePrLandHeavyRemote({ pr: 66, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from('[tsc-gate] root-plan {"mode":"affected"}\nsrc/main.ts(12,3): TS2322: Type string is not assignable to number\n'),
         stderr: Buffer.alloc(0) }),
     });
@@ -335,7 +335,7 @@ test('typecheck information cannot displace an earlier gate baseline verdict', (
   try {
     const result = ensurePrLandHeavyRemote({ pr: 67, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from(['[gate-baseline] failure on changed test', ...Array.from({ length: 6 }, (_, i) => `[tsc-gate] root-plan info ${i}`)].join('\n')),
         stderr: Buffer.alloc(0) }),
     });
@@ -349,7 +349,7 @@ test('failed heavy remote gate carries bounded redacted shard verdict lines into
   try {
     const result = ensurePrLandHeavyRemote(input, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from([
           'shard attempt: shard-2 #2 · 지금 exit 2 · junit 없음 · 기준 exit 2 · junit 없음 · 파일 src/a.test.ts',
           'shard diagnostic: shard-2 #2 지금 · stderr: API_KEY=supersecretvalue12345 bootstrap failed',
@@ -376,7 +376,7 @@ test('a long shard stderr keeps its final cause in the bounded landing refusal',
   try {
     const result = ensurePrLandHeavyRemote({ pr: 62, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from([
           'shard attempt: shard-2 #2 · 지금 exit 2 · junit 없음 · 기준 exit 2 · junit 없음',
           `shard diagnostic: shard-2 #2 지금 · stdout: ${'x'.repeat(400)} · stderr: ${'y'.repeat(400)} root cause at end`,
@@ -394,7 +394,7 @@ test('a long shard stderr does not displace the stdout cause', () => {
   try {
     const result = ensurePrLandHeavyRemote({ pr: 63, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from([
           'shard attempt: shard-2 #2 · 지금 exit 2 · junit 없음 · 기준 exit 2 · junit 없음',
           `shard diagnostic: shard-2 #2 지금 · stdout: boot failed ${'x'.repeat(400)} · stderr: ${'y'.repeat(400)} stderr tail`,
@@ -432,7 +432,7 @@ test('real Bun exit 2 retains stderr cause through injected self-gate and heavy-
     expect(gate.exitCode).toBe(1);
     const refusal = ensurePrLandHeavyRemote({ pr: 58, head: HEAD, main: MAIN, repo: cwd, evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: gate.exitCode, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: gate.exitCode, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from(gate.lines.join('\n')), stderr: Buffer.alloc(0) }),
     });
     expect(refusal.reason).toContain('bootstrap failed before JUnit');
@@ -450,7 +450,7 @@ test('a recovered no-JUnit shard does not hide the later PWA gate failure', () =
   try {
     const result = ensurePrLandHeavyRemote({ pr: 59, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from([
           'shard attempt: shard-2 #1 · 지금 exit 2 · junit 없음 · 기준 exit 2 · junit 없음',
           'shard diagnostic: shard-2 #1 지금 · stderr: old bootstrap error',
@@ -470,7 +470,7 @@ test('an unmeasured shard keeps its diagnostics when another shard later recover
   try {
     const result = ensurePrLandHeavyRemote({ pr: 60, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from([
           'shard attempt: shard-1 #1 · 지금 exit 2 · junit 없음 · 기준 exit 2 · junit 없음',
           'shard diagnostic: shard-1 #1 지금 · stderr: active failure',
@@ -493,7 +493,7 @@ test('a signalled unmeasured shard reaches the remote refusal without a JUnit wo
   try {
     const result = ensurePrLandHeavyRemote({ pr: 61, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'node-b', ms: 3,
+      runRemote: () => ({ kind: 'ran', rc: 1, commit: HEAD, host: 'msb1', ms: 3,
         stdout: Buffer.from([
           'shard attempt: shard-2 #2 · 지금 signal SIGTERM · 기준 signal SIGTERM',
           'shard diagnostic: shard-2 #2 지금 · stderr: current terminated',
@@ -512,7 +512,7 @@ test('a valid matching cache does not bypass a configured host outside the allow
   const input = { pr: 51, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   mkdirSync(evidenceDir, { recursive: true });
   writeFileSync(join(evidenceDir, '51.json'), `${JSON.stringify({
-    schema: 3, pr: 51, head: HEAD, main: MAIN, host: 'node-b', passedAt: '2026-10-14T00:00:00.000Z',
+    schema: 3, pr: 51, head: HEAD, main: MAIN, host: 'msb1', passedAt: '2026-10-14T00:00:00.000Z',
     elapsedMs: 12, rootPlan: null, interferenceMeasured: true,
   })}\n`);
   let remoteCalls = 0;
@@ -536,8 +536,8 @@ test('a successful remote run outside the allowlist is not pass evidence', () =>
       observe: (_event, data) => { events.push(data); },
       runRemote: () => ({ kind: 'ran', rc: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'unknown-host', ms: 4 }),
     });
-    expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-host-mismatch (unknown-host) · remote-log:'), host: 'unknown-host', attemptedHost: 'node-b' });
-    expect(events[0]).toMatchObject({ host: 'unknown-host', attemptedHost: 'node-b' });
+    expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-host-mismatch (unknown-host) · remote-log:'), host: 'unknown-host', attemptedHost: 'msb1' });
+    expect(events[0]).toMatchObject({ host: 'unknown-host', attemptedHost: 'msb1' });
     expect(existsSync(join(evidenceDir, '51.json'))).toBe(false);
     expect(ensurePrLandHeavyRemote(input, {
       settings: GATE_REMOTE_DEFAULTS,
@@ -551,7 +551,7 @@ test('schema 3 success without new extra-gate status cannot skip remote gates', 
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 51, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   writeFileSync(join(evidenceDir, '51.json'), `${JSON.stringify({
-    schema: 3, pr: 51, head: HEAD, main: MAIN, host: 'node-b', passedAt: '2026-10-14T00:00:00.000Z',
+    schema: 3, pr: 51, head: HEAD, main: MAIN, host: 'msb1', passedAt: '2026-10-14T00:00:00.000Z',
     elapsedMs: 12, rootPlan: null,
   })}\n`);
   let called = false;
@@ -570,7 +570,7 @@ test('LAND-HEAVY-MULTIHOST-FU: WSL production gate requires the complete measure
   const calls: RemoteRunOptions[] = [];
   try {
     const passing = ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl', hostCaps: { 'host-e-wsl': 2 } },
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl', hostCaps: { 'elanainuc-wsl': 2 } },
       observe: () => {},
       runRemote: (options: RemoteRunOptions) => {
         calls.push(options);
@@ -581,19 +581,19 @@ test('LAND-HEAVY-MULTIHOST-FU: WSL production gate requires the complete measure
         };
       },
     });
-    expect(passing).toMatchObject({ ok: true, source: 'remote', host: 'host-e-wsl', interferenceMeasured: true });
+    expect(passing).toMatchObject({ ok: true, source: 'remote', host: 'elanainuc-wsl', interferenceMeasured: true });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ host: 'host-e-wsl', hostCap: 2, commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
+    expect(calls[0]).toMatchObject({ host: 'elanainuc-wsl', hostCap: 2, commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
     const argv = (calls[0]!.argv as (sha: (ref: string) => string) => string[])((ref) => ref);
     expect(argv[2]).toContain('git -c user.name=elanous-gate');
     expect(argv[2]).toContain('bash scripts/ci-typecheck-main-delta.sh "$1"');
     expect(argv[2]).toContain('self gate --changed --base "$1" --local --shards 4');
     expect(argv[2]).toContain('bun scripts/pr-land-extra-remote-gates.ts "$1"');
     expect(JSON.parse(readFileSync(join(evidenceDir, '74.json'), 'utf8')))
-      .toMatchObject({ schema: 3, host: 'host-e-wsl', head: HEAD, main: MAIN, interferenceMeasured: true });
+      .toMatchObject({ schema: 3, host: 'elanainuc-wsl', head: HEAD, main: MAIN, interferenceMeasured: true });
 
     const unmeasured = ensurePrLandHeavyRemote({ ...input, pr: 75 }, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl' }, observe: () => {},
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: () => {},
       runRemote: (options: RemoteRunOptions) => ({
         kind: 'ran', rc: 0, stdout: Buffer.from('self gate passed without extra gate measurement'),
         stderr: Buffer.alloc(0), commit: HEAD, host: options.host, ms: 9,
@@ -605,7 +605,7 @@ test('LAND-HEAVY-MULTIHOST-FU: WSL production gate requires the complete measure
 });
 
 test('the WSL host is allowlisted third and its run is reusable landing evidence', () => {
-  expect(PR_LAND_HEAVY_HOSTS).toEqual(['node-b', 'node-c', 'host-e-wsl']);
+  expect(PR_LAND_HEAVY_HOSTS).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 54, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
     const hosts: string[] = [];
@@ -613,27 +613,27 @@ test('the WSL host is allowlisted third and its run is reusable landing evidence
     let wslRun: RemoteRunOptions | undefined;
   try {
     const result = ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl' }, observe: (_event, data) => { events.push(data); },
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: (_event, data) => { events.push(data); },
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);
-        if (options.host !== 'host-e-wsl') return { kind: 'busy' };
+        if (options.host !== 'elanainuc-wsl') return { kind: 'busy' };
         wslRun = options;
         return { kind: 'ran', rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: HEAD, host: options.host, ms: 7 };
       },
     });
-    expect(result).toMatchObject({ ok: true, source: 'remote', host: 'host-e-wsl' });
-    expect(hosts).toEqual(['host-e-wsl']);
-    expect(wslRun).toMatchObject({ host: 'host-e-wsl', commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
+    expect(result).toMatchObject({ ok: true, source: 'remote', host: 'elanainuc-wsl' });
+    expect(hosts).toEqual(['elanainuc-wsl']);
+    expect(wslRun).toMatchObject({ host: 'elanainuc-wsl', commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
     const wslArgv = wslRun!.argv as (sha: (ref: string) => string) => string[];
     expect(wslArgv((ref) => ref)).toEqual(['sh', '-c', expect.stringContaining('git -c user.name=elanous-gate') , 'sh', MAIN]);
     expect(wslArgv((ref) => ref).join(' ')).toContain('self gate --changed --base "$1" --local --shards 4');
-    expect(events[0]).toMatchObject({ host: 'host-e-wsl', attemptedHost: 'host-e-wsl', outcome: 'pass' });
+    expect(events[0]).toMatchObject({ host: 'elanainuc-wsl', attemptedHost: 'elanainuc-wsl', outcome: 'pass' });
     expect(JSON.parse(readFileSync(join(evidenceDir, '54.json'), 'utf8')))
-      .toMatchObject({ schema: 3, host: 'host-e-wsl', head: HEAD, main: MAIN, interferenceMeasured: true });
+      .toMatchObject({ schema: 3, host: 'elanainuc-wsl', head: HEAD, main: MAIN, interferenceMeasured: true });
     expect(ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl' }, observe: () => {},
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: () => {},
       runRemote: () => { throw new Error('cached WSL pass must be reused, not re-run'); },
-    })).toMatchObject({ ok: true, source: 'cached', host: 'host-e-wsl' });
+    })).toMatchObject({ ok: true, source: 'cached', host: 'elanainuc-wsl' });
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -643,16 +643,16 @@ test('a busy WSL primary falls back through stable hosts in allowlist order', ()
   const hosts: string[] = [];
   try {
     const result = ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl' }, observe: () => {},
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: () => {},
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);
-        return options.host === 'node-b'
-          ? { kind: 'ran' as const, rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: HEAD, host: 'node-b', ms: 5 }
+        return options.host === 'msb1'
+          ? { kind: 'ran' as const, rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 5 }
           : { kind: 'busy' as const };
       },
     });
-    expect(result).toMatchObject({ ok: true, source: 'remote', host: 'node-b' });
-    expect(hosts).toEqual(['host-e-wsl', 'node-b']);
+    expect(result).toMatchObject({ ok: true, source: 'remote', host: 'msb1' });
+    expect(hosts).toEqual(['elanainuc-wsl', 'msb1']);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -678,7 +678,7 @@ test('remote success without global completion marker is unmeasured', () => {
   try {
     const result = ensurePrLandHeavyRemote(input, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-      runRemote: () => ({ kind: 'ran', rc: 0, stdout: Buffer.from('incomplete gate output'), stderr: Buffer.alloc(0), commit: HEAD, host: 'node-b', ms: 2 }),
+      runRemote: () => ({ kind: 'ran', rc: 0, stdout: Buffer.from('incomplete gate output'), stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 2 }),
     });
     expect(result).toMatchObject({ ok: false, source: 'unmeasured' });
     expect(result.reason).toContain('extra-global-unmeasured');
@@ -692,7 +692,7 @@ test('remote interference unmeasured warning is cached as unmeasured without blo
   const input = { pr: 51, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const deps = {
     settings: GATE_REMOTE_DEFAULTS, observe: () => {},
-    runRemote: () => ({ kind: 'ran' as const, rc: 0, stdout: Buffer.from('[pr-land-extra-gates] pass global=measured interference=unmeasured files=2\n'), stderr: Buffer.alloc(0), commit: HEAD, host: 'node-b', ms: 2 }),
+    runRemote: () => ({ kind: 'ran' as const, rc: 0, stdout: Buffer.from('[pr-land-extra-gates] pass global=measured interference=unmeasured files=2\n'), stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 2 }),
   };
   try {
     expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'remote', interferenceMeasured: false });
@@ -700,28 +700,28 @@ test('remote interference unmeasured warning is cached as unmeasured without blo
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('busy node-b selects node-c and caches only its exact head/main evidence', () => {
+test('busy msb1 selects minih and caches only its exact head/main evidence', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 52, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: Array<[string, number | undefined]> = [];
   const deps = {
-    settings: { ...GATE_REMOTE_DEFAULTS, hostCaps: { 'node-b': 6, 'node-c': 3 } }, observe: () => {},
+    settings: { ...GATE_REMOTE_DEFAULTS, hostCaps: { 'msb1': 6, 'minih': 3 } }, observe: () => {},
     runRemote: (options: RemoteRunOptions) => {
       hosts.push([options.host, options.hostCap]);
-      return options.host === 'node-b' ? { kind: 'busy' as const } : {
+      return options.host === 'msb1' ? { kind: 'busy' as const } : {
         kind: 'ran' as const, rc: 0, stdout: Buffer.from('[pr-land-extra-gates] pass global=measured interference=measured files=2\n'),
-        stderr: Buffer.alloc(0), commit: HEAD, host: 'node-c', ms: 8,
+        stderr: Buffer.alloc(0), commit: HEAD, host: 'minih', ms: 8,
       };
     },
   };
   try {
-    expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'remote', host: 'node-c' });
-    expect(hosts).toEqual([['node-b', 6], ['node-c', 3]]);
-    expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'cached', host: 'node-c' });
+    expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'remote', host: 'minih' });
+    expect(hosts).toEqual([['msb1', 6], ['minih', 3]]);
+    expect(ensurePrLandHeavyRemote(input, deps)).toMatchObject({ ok: true, source: 'cached', host: 'minih' });
     expect(hosts).toHaveLength(2);
-    expect(JSON.parse(readFileSync(join(evidenceDir, '52.json'), 'utf8'))).toMatchObject({ host: 'node-c', head: HEAD, main: MAIN });
-    expect(ensurePrLandHeavyRemote({ ...input, main: NEXT_MAIN }, deps)).toMatchObject({ ok: true, source: 'remote', host: 'node-c' });
-    expect(hosts).toEqual([['node-b', 6], ['node-c', 3], ['node-b', 6], ['node-c', 3]]);
+    expect(JSON.parse(readFileSync(join(evidenceDir, '52.json'), 'utf8'))).toMatchObject({ host: 'minih', head: HEAD, main: MAIN });
+    expect(ensurePrLandHeavyRemote({ ...input, main: NEXT_MAIN }, deps)).toMatchObject({ ok: true, source: 'remote', host: 'minih' });
+    expect(hosts).toEqual([['msb1', 6], ['minih', 3], ['msb1', 6], ['minih', 3]]);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -731,7 +731,7 @@ test('LAND-HEAVY-MULTIHOST-FU: configured WSL is tried first before allowlisted 
   const hosts: string[] = [];
   try {
     const result = ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl', slotWaitSeconds: 0 },
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl', slotWaitSeconds: 0 },
       observe: () => {},
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);
@@ -739,7 +739,7 @@ test('LAND-HEAVY-MULTIHOST-FU: configured WSL is tried first before allowlisted 
       },
     });
     expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy' });
-    expect(hosts).toEqual(['host-e-wsl', 'node-b', 'node-c']);
+    expect(hosts).toEqual(['elanainuc-wsl', 'msb1', 'minih']);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -769,13 +769,13 @@ test('LAND-HEAVY-MULTIHOST-FU: production argv executes in an isolated remote mo
     chmodSync(join(binDir, 'bun'), 0o755);
     chmodSync(join(binDir, 'bash'), 0o755);
     const result = ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl' }, observe: () => {}, runRemote,
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: () => {}, runRemote,
     });
     return { result, argvRuns };
   };
   try {
     const passed = execute(false);
-    expect(passed.result).toMatchObject({ ok: true, source: 'remote', host: 'host-e-wsl' });
+    expect(passed.result).toMatchObject({ ok: true, source: 'remote', host: 'elanainuc-wsl' });
     expect(passed.argvRuns[0]).toEqual(['sh', '-c', expect.any(String), 'sh', MAIN]);
     expect(passed.argvRuns[0]![2]).toContain('self gate --changed --base "$1" --local --shards 4');
     expect(readFileSync(join(evidenceDir, 'commands.log'), 'utf8')).toContain(`bun bin/elanous.mjs self gate --changed --base ${MAIN} --local --shards 4`);
@@ -783,7 +783,7 @@ test('LAND-HEAVY-MULTIHOST-FU: production argv executes in an isolated remote mo
     rmSync(join(evidenceDir, '74.json'));
     writeFileSync(join(evidenceDir, 'commands.log'), '');
     const failed = execute(true);
-    expect(failed.result).toMatchObject({ ok: false, source: 'unmeasured', attemptedHost: 'host-e-wsl', reason: expect.stringContaining('gate-rc-19') });
+    expect(failed.result).toMatchObject({ ok: false, source: 'unmeasured', attemptedHost: 'elanainuc-wsl', reason: expect.stringContaining('gate-rc-19') });
     expect(existsSync(join(evidenceDir, '74.json'))).toBe(false);
     expect(failed.argvRuns).toHaveLength(1);
     const failedCommands = readFileSync(join(evidenceDir, 'commands.log'), 'utf8');
@@ -791,16 +791,16 @@ test('LAND-HEAVY-MULTIHOST-FU: production argv executes in an isolated remote mo
     expect(failedCommands).not.toContain('pr-land-extra-remote-gates.ts');
     expect(failedCommands).toContain('bash scripts/ci-typecheck-main-delta.sh');
     expect(failedCommands).toContain('git -c user.name=elanous-gate');
-    expect(PR_LAND_HEAVY_HOSTS).toEqual(['node-b', 'node-c', 'host-e-wsl']);
+    expect(PR_LAND_HEAVY_HOSTS).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
     const landingAttemptHosts: string[] = [];
     expect(ensurePrLandHeavyRemote({ ...input, pr: 75 }, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl', slotWaitSeconds: 0 }, observe: () => {},
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl', slotWaitSeconds: 0 }, observe: () => {},
       runRemote: (options: RemoteRunOptions) => {
         landingAttemptHosts.push(options.host);
         return { kind: 'busy' };
       },
     })).toMatchObject({ ok: false, reason: 'gate-host-busy' });
-    expect(landingAttemptHosts).toEqual(['host-e-wsl', 'node-b', 'node-c']);
+    expect(landingAttemptHosts).toEqual(['elanainuc-wsl', 'msb1', 'minih']);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -835,10 +835,10 @@ test('all three allowlisted hosts busy block landing and a failed gate never tri
       settings: { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 0 }, observe: (_event, data) => { busyEvents.push(data); },
       runRemote: (options: RemoteRunOptions) => { busyHosts.push(options.host); return { kind: 'busy' }; },
     });
-    expect(busy).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: 'host-e-wsl' });
+    expect(busy).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: 'elanainuc-wsl' });
     expect(busy.host).toBeUndefined();
-    expect(busyEvents[0]).toMatchObject({ host: null, attemptedHost: 'host-e-wsl' });
-    expect(busyHosts).toEqual(['node-b', 'node-c', 'host-e-wsl']);
+    expect(busyEvents[0]).toMatchObject({ host: null, attemptedHost: 'elanainuc-wsl' });
+    expect(busyHosts).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
     expect(existsSync(join(evidenceDir, '53.json'))).toBe(false);
     const failedHosts: string[] = [];
     expect(ensurePrLandHeavyRemote(input, {
@@ -848,7 +848,7 @@ test('all three allowlisted hosts busy block landing and a failed gate never tri
         return { kind: 'ran', rc: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: options.host, ms: 1 };
       },
     })).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-rc-1 · remote-log:') });
-    expect(failedHosts).toEqual(['node-b']);
+    expect(failedHosts).toEqual(['msb1']);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
@@ -866,9 +866,9 @@ test('busy hosts wait slotWaitSeconds then retry before gate-host-busy', () => {
       sleep: (ms) => { clock += ms; },
       runRemote: (options: RemoteRunOptions) => { hosts.push(options.host); return { kind: 'busy' }; },
     });
-    expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: 'host-e-wsl' });
+    expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: 'elanainuc-wsl' });
     // Rounds at t=0 and t=15s; the wait to t=30s hits the deadline, so no third round (same cadence as self gate).
-    expect(hosts).toEqual(['node-b', 'node-c', 'host-e-wsl', 'node-b', 'node-c', 'host-e-wsl']);
+    expect(hosts).toEqual(['msb1', 'minih', 'elanainuc-wsl', 'msb1', 'minih', 'elanainuc-wsl']);
     expect(clock).toBe(30_000);
     expect(existsSync(join(evidenceDir, '70.json'))).toBe(false);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
@@ -891,9 +891,9 @@ test('a busy host that frees within slotWaitSeconds is used for landing', () => 
         return { kind: 'ran' as const, rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: HEAD, host: options.host, ms: 8 };
       },
     });
-    expect(result).toMatchObject({ ok: true, source: 'remote', host: 'node-b' });
-    expect(hosts).toEqual(['node-b', 'node-c', 'host-e-wsl', 'node-b']);
-    expect(JSON.parse(readFileSync(join(evidenceDir, '71.json'), 'utf8'))).toMatchObject({ host: 'node-b' });
+    expect(result).toMatchObject({ ok: true, source: 'remote', host: 'msb1' });
+    expect(hosts).toEqual(['msb1', 'minih', 'elanainuc-wsl', 'msb1']);
+    expect(JSON.parse(readFileSync(join(evidenceDir, '71.json'), 'utf8'))).toMatchObject({ host: 'msb1' });
     expect(clock).toBe(15_000);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
@@ -903,19 +903,19 @@ test('LAND-HEAVY-MULTIHOST-FU: malformed cached root-plan evidence is remeasured
   const input = { pr: 73, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   mkdirSync(evidenceDir, { recursive: true });
   writeFileSync(join(evidenceDir, '73.json'), `${JSON.stringify({
-    schema: 3, pr: 73, head: HEAD, main: MAIN, host: 'host-e-wsl', passedAt: '2026-10-14T00:00:00.000Z',
+    schema: 3, pr: 73, head: HEAD, main: MAIN, host: 'elanainuc-wsl', passedAt: '2026-10-14T00:00:00.000Z',
     elapsedMs: 12, rootPlan: { mode: 'affected', roots: -1, promoted: 'false', reason: 7 }, interferenceMeasured: true,
   })}\n`);
   const hosts: string[] = [];
   try {
     expect(ensurePrLandHeavyRemote(input, {
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'host-e-wsl' }, observe: () => {},
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: () => {},
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);
         return { kind: 'ran', rc: 0, stdout: extraPass, stderr: Buffer.alloc(0), commit: HEAD, host: options.host, ms: 7 };
       },
-    })).toMatchObject({ ok: true, source: 'remote', host: 'host-e-wsl' });
-    expect(hosts).toEqual(['host-e-wsl']);
+    })).toMatchObject({ ok: true, source: 'remote', host: 'elanainuc-wsl' });
+    expect(hosts).toEqual(['elanainuc-wsl']);
     expect(JSON.parse(readFileSync(join(evidenceDir, '73.json'), 'utf8')).rootPlan).toBeNull();
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
@@ -939,7 +939,7 @@ test('a slot that frees exactly at the deadline is not used', () => {
       },
     });
     expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy' });
-    expect(hosts).toEqual(['node-b', 'node-c', 'host-e-wsl', 'node-b', 'node-c', 'host-e-wsl']);
+    expect(hosts).toEqual(['msb1', 'minih', 'elanainuc-wsl', 'msb1', 'minih', 'elanainuc-wsl']);
     expect(clock).toBe(20_000);
     expect(existsSync(join(evidenceDir, '72.json'))).toBe(false);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
@@ -950,7 +950,7 @@ test('WARM-REUSE-LAND-CONSUMER-WIRE: heavy land gate decides warm reuse once per
   const LOCK = 'sha256:pod-land-lock';
   const passRemote = () => ({ kind: 'ran' as const, rc: 0, stdout: Buffer.from(
     '[tsc-gate] root-plan {"mode":"affected","roots":12,"promoted":false,"reason":null}\n[pr-land-extra-gates] pass global=measured interference=measured files=2\n'),
-    stderr: Buffer.alloc(0), commit: HEAD, host: 'node-b', ms: 5 });
+    stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 5 });
   const sample = (agree: boolean): LandingShadowSample => ({ head: HEAD, main: MAIN, lock: LOCK, leaseValid: true, canaryPassed: true, agree });
   const gateRecheckLive = { consecutiveMatchSamples: 3, recentMismatchCount: 0, leaseValid: true, canaryPassed: true,
     expected: { head: HEAD, main: MAIN, lock: LOCK }, worker: { head: HEAD, main: MAIN, lock: LOCK } };
@@ -1075,7 +1075,7 @@ test('WARM-REUSE-LAND-CONSUMER-WIRE: heavy remote consumes three exact journal r
       readWarmEvidence: ({ consumer }) => [0, 1, 2].map((n) => row(consumer, n)),
       observe: () => {}, runRemote: () => ({ kind: 'ran', rc: 0,
         stdout: Buffer.from('[tsc-gate] root-plan {"mode":"affected","roots":1,"promoted":false,"reason":null}\n[pr-land-extra-gates] pass global=measured interference=measured files=1\n'),
-        stderr: Buffer.alloc(0), commit: HEAD, host: 'node-b', ms: 1 }),
+        stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 1 }),
     });
     expect(result).toMatchObject({ ok: true, source: 'remote' });
     expect(spy.mock.calls.some(([category, event, data]) => category === 'pod.warm' && event === 'switch-decision'

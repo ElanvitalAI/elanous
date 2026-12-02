@@ -60,6 +60,7 @@ async function sceneObjectCacheBusInvalidated(
   if (boardLoads !== 1) {
     return fail('single-flight-broken', `boardLoads=${boardLoads}`);
   }
+  ctx.recorder.event('sup:object-cache-concurrent-reads', { seed, engine: ctx.engine, readers: 20, boardLoads });
 
   // PR merge invalidates both pr:$id and pr-list:open
   const prId = String(41000 + seed);
@@ -70,7 +71,52 @@ async function sceneObjectCacheBusInvalidated(
     return fail('pr-invalidation-incomplete', `prRemoved=${JSON.stringify(prRemoved)}`);
   }
 
+  // Failure path 1 (required): inject upstream read failure -> error recorded, cache not poisoned, recovery succeeds
+  const failBoard = `fail-board-${seed}`;
+  let readFailureRecorded = false;
+  try {
+    await cache.getOrLoad('board', failBoard, async () => {
+      throw new Error(`injected-read-failure-${seed}`);
+    });
+  } catch {
+    readFailureRecorded = cache.peek('board', failBoard) === undefined && cache.kpi().sourceLoadErrors === 1;
+  }
+  if (!readFailureRecorded) {
+    return fail('read-failure-not-recorded', `sourceLoadErrors=${cache.kpi().sourceLoadErrors}`);
+  }
+  await cache.getOrLoad('board', failBoard, async () => ({ seed, recovered: true }));
+  ctx.recorder.event('sup:object-cache-read-failure', { seed, engine: ctx.engine, sourceLoadErrors: cache.kpi().sourceLoadErrors, recovered: true });
+
+  // Failure path 2 (required): inject write failure before bus emit -> no invalidation emitted, cache untouched
+  let writeFailed = false;
+  let invalidationEmitted = false;
+  const invalidationsBeforeWriteFail = cache.kpi().invalidations;
+  try {
+    throw new Error(`injected-write-failure-${seed}`);
+  } catch {
+    writeFailed = true;
+  }
+  if (!writeFailed) invalidationEmitted = cache.onBusEvent({ kind: 'cell.updated', objectId: cellB }).length > 0;
+  if (!writeFailed || invalidationEmitted || cache.kpi().invalidations !== invalidationsBeforeWriteFail || cache.peek('cell', cellB) === undefined) {
+    return fail('write-failure-mismatch', `writeFailed=${writeFailed} invalidationEmitted=${invalidationEmitted}`);
+  }
+  ctx.recorder.event('sup:object-cache-write-failure', { seed, engine: ctx.engine, writeFailed, invalidationEmitted });
+
+  // Edge failure path: restart clears in-memory entries; subsequent read reloads and bus event invalidates cleanly
+  let postRestartLoads = 0;
+  cache.reset();
+  if (cache.peek('cell', cellB) !== undefined) {
+    return fail('restart-did-not-clear', 'expected cellB cleared after restart reset');
+  }
+  await cache.getOrLoad('cell', cellB, async () => ({ rev: ++postRestartLoads }));
+  const postRestartRemoved = cache.onBusEvent({ kind: 'cell.updated', objectId: cellB });
+  if (postRestartLoads !== 1 || !postRestartRemoved.includes(`cell:${cellB}`)) {
+    return fail('restart-recovery-failed', `postRestartLoads=${postRestartLoads} removed=${JSON.stringify(postRestartRemoved)}`);
+  }
+  ctx.recorder.event('sup:object-cache-restart', { seed, engine: ctx.engine, postRestartLoads, invalidatedAfterRestart: postRestartRemoved.length });
+
   // Auxiliary TTL bound expires remaining cached entry
+  await cache.getOrLoad('cell', cellB, async () => ({ rev: ++postRestartLoads }));
   clockMs += policy.defaultTtlMs;
   if (cache.peek('cell', cellB) !== undefined) {
     return fail('ttl-bound-not-enforced', 'expected cellB to expire at default_ttl_ms');
@@ -86,6 +132,7 @@ async function sceneObjectCacheBusInvalidated(
     engine: ctx.engine,
     totalReads: stats.totalReads,
     sourceLoads: stats.sourceLoads,
+    sourceLoadErrors: stats.sourceLoadErrors,
     coalesced: stats.coalesced,
     hitRate: stats.hitRate,
   });

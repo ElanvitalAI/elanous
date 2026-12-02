@@ -13,10 +13,11 @@ import { dirname, join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { capOf } from '../kit/resource-facts/index.js';
 import { llmDifficultyRules, type DifficultyRules } from '../kit/resource-facts/llm-pack.js';
+import { liveSeatUse, seatUseOf, type SeatRolesPolicy } from '../kit/seat-area/index.js';
 
 export type DifficultyTier = 'hard' | 'medium' | 'easy';
 
-// LLM-ROUTING-POLICY-PACK (대표 12-01 08:0x): the thresholds and the hot-file list are graphs/policies/llm/hands.yaml `difficulty`
+// LLM-ROUTING-POLICY-PACK (CEO 12-01 08:0x): the thresholds and the hot-file list are graphs/policies/llm/hands.yaml `difficulty`
 // (were the code constants DIFFICULTY_HARD_AT 5 · DIFFICULTY_MEDIUM_AT 2 · WIDE_CHANGE_FILES 5 · HOT_FILES — source: the
 // MODEL-BY-DIFFICULTY brief, coordinator 11-27 07:4x · CEO 11-27 hot list). Read through kit/resource-facts/llm-pack (cached by
 // the files' stat signature). `rules` lets a test or a sim pass its own.
@@ -68,7 +69,7 @@ const GLM = { provider: 'glm', model: 'glm-5.3' } as const;
 const OR_GLM = { provider: 'openrouter', model: 'z-ai/glm-5.3' } as const;
 
 /** Tier → the models to try — the code default used only when the pack has no `hand_models` (the pre-11-30 plan). The live
- *  order is graphs/policies/llm/hands.yaml `tiers` (HAND-MODEL-MIX 대표 11-30: flash · glm before codex). */
+ *  order is graphs/policies/llm/hands.yaml `tiers` (HAND-MODEL-MIX CEO 11-30: flash · glm before codex). */
 export const TIER_CHAIN: Readonly<Record<DifficultyTier, readonly { provider: string; model: string }[]>> = {
   hard: [TERRA, LUNA, GLM, OR_GLM],
   medium: [LUNA, GLM, OR_GLM, TERRA],
@@ -82,17 +83,17 @@ export const TIER_MODEL: Readonly<Record<DifficultyTier, HandModel>> = {
 // RESOURCE-FACTS-FROM-LEDGER: the cap is a resource fact (policy file `caps.accountCap` · default in kit/resource-facts).
 export const accountCap = (): number => capOf('accountCap');
 
-// FALLBACK-SUBSCRIPTION-FIRST (0.3.39 P0 · 대표 11-28 12:3x «구독 여유 → 유료 크레딧»): 11-27 21:59 HAND-ELN-TA went to paid
+// FALLBACK-SUBSCRIPTION-FIRST (0.3.39 P0 · CEO 11-28 12:3x «구독 여유 → 유료 크레딧»): 11-27 21:59 HAND-ELN-TA went to paid
 // openrouter/z-ai/glm-5.3 when the zai week hit 100 % while codex team (11 %) and third (3 %) had headroom — the chain was one
 // list walked once, so the paid entry right after glm won. Now the list is walked once per policy step: every subscription
 // with headroom first, then paid credits — the steps, lists and payers are the pack's `hand_models` (YAML), this is the default.
 export type HandUse = 'implementation' | 'review' | 'judge' | 'chat';
 export type HandFallbackStep = 'subscription-headroom' | 'credits-by-balance';
-export interface HandPlanModel { readonly provider: string; readonly model: string; readonly accounts: string; readonly uses: Readonly<Record<HandUse, boolean>> }
+export interface HandPlanModel { readonly provider: string; readonly model: string; readonly accounts: string; readonly uses: Readonly<Record<HandUse, boolean>>; /** hands.yaml models key (the mix.yaml member name) */ readonly id?: string }
 export interface HandPlan {
   readonly tiers: Readonly<Record<DifficultyTier, readonly HandPlanModel[]>>; readonly fallback: readonly HandFallbackStep[]; readonly source: 'pack' | 'code';
   /** codex 보호 (pack hand_models.protect_subscription): in `tiers`, the models `payers` bill come after every other model's steps. */
-  readonly protect?: { readonly payers: readonly string[]; readonly tiers: readonly DifficultyTier[] } | null;
+  readonly protect?: { readonly payers: readonly string[]; readonly tiers: readonly DifficultyTier[]; readonly unlessPaceBelow?: number } | null;
 }
 const ALL_USES = { implementation: true, review: true, judge: true, chat: true, authoring: true } as const;
 const NO_REVIEW = { ...ALL_USES, review: false } as const;
@@ -109,7 +110,7 @@ export function handPlan(): HandPlan {
     const { loadLlmAccountPack } = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
     const hm = loadLlmAccountPack().pack?.handModels;
     if (!hm) return CODE_HAND_PLAN;
-    const list = (t: DifficultyTier) => hm.tiers[t].map(id => hm.models[id]!).map(m => ({ provider: m.provider, model: m.model, accounts: m.accounts, uses: m.uses }));
+    const list = (t: DifficultyTier) => hm.tiers[t].map(id => ({ id, m: hm.models[id]! })).map(({ id, m }) => ({ provider: m.provider, model: m.model, accounts: m.accounts, uses: m.uses, id }));
     return { tiers: { hard: list('hard'), medium: list('medium'), easy: list('easy') }, fallback: hm.fallback, source: 'pack', protect: hm.protectSubscription };
   } catch { return CODE_HAND_PLAN; }
 }
@@ -143,6 +144,14 @@ export interface PickHandOptions {
   readonly paysBySubscription?: (payer: string) => boolean;
   /** may this payer spend credits now? (default: the llm-accounts decision) */
   readonly creditsAllowed?: (payer: string) => boolean;
+  /** LLM-SUBSCRIPTION-PACING (mix.yaml): the draw seed (the cell id) — with it the tier's mix row (base × pace × phase) picks
+   *  which model goes first; the rest keep the plan order. Absent = the plan order as written. */
+  readonly seed?: string;
+  /** The effective weights (member → %) instead of the live mix.yaml row — null = no mix (tests and sims pass literals). */
+  readonly mix?: Readonly<Record<string, number>> | null;
+  /** A payer's subscription pace (mix.yaml · best account) — protect_subscription.unless_pace_below reads it. Default: live for the
+   *  live plan · null (unknown → protected as before) for an injected plan. */
+  readonly paceOf?: (payer: string) => number | null;
 }
 
 /**
@@ -163,7 +172,15 @@ export function pickHandModel(tier: DifficultyTier, usedShare: (provider: string
   const cap = accountCap();
   const skipped: string[] = [];
   const say = (line: string) => { if (!skipped.includes(line)) skipped.push(line); };
-  const chain = plan.tiers[tier].filter(m => { if (m.uses[use] === false) { say(`${m.provider}/${m.model} never for ${use}`); return false; } return true; });
+  let chain = plan.tiers[tier].filter(m => { if (m.uses[use] === false) { say(`${m.provider}/${m.model} never for ${use}`); return false; } return true; });
+  // LLM-SUBSCRIPTION-PACING: the tier's mix row (mix.yaml hand-<tier> · base × pace × eln phase) draws the first model per cell;
+  // the plan's own order follows (a zero-weight member — its window at cap — goes last). No seed / no row = the plan order.
+  let mixW: Readonly<Record<string, number>> | null = null;
+  if (opts.seed) {
+    if (opts.mix !== undefined) mixW = opts.mix;
+    else if (!opts.plan) { try { mixW = (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).liveMixWeights(`hand-${tier}`); } catch { mixW = null; } }
+    if (mixW) chain = (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).mixedOrder(chain, m => m.id ?? m.model, mixW, opts.seed).order;
+  }
   // Terra #40656 r1 ⑤: no model may serve this use → none — a forbidden model is never returned
   if (!chain.length) return { none: true, tier, note: `budget: no model of ${tier} may serve ${use} (${skipped.join(' · ')}) — no directive` };
   // LLM-ACCOUNT-POLICY-YAML: a level/override `tier_down` on every routable account of the tier's first provider steps one model
@@ -186,7 +203,14 @@ export function pickHandModel(tier: DifficultyTier, usedShare: (provider: string
   // HAND-MODEL-MIX codex 보호 (OP 11-30): in a protected tier the protected payers' models are a second pass — every other model
   // of the tier gets both steps first (OpenRouter credits before codex headroom); the general fallback order is untouched.
   const rest = chain.slice(start);
-  const guarded = plan.protect && plan.protect.tiers.includes(tier) ? plan.protect.payers : [];
+  // A live mix row replaces codex 보호: the pace (mix.yaml) is what keeps a subscription from running out early. Without one, a
+  // protected payer burning slower than protect_subscription.unless_pace_below is not put last (대표 12-02 17:2x — protect never
+  // fights the pace rule: an under-used codex window is used, not saved).
+  const paceOf = opts.paceOf ?? (opts.plan ? () => null : (p: string) => { try { return (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).livePayerPace(p); } catch { return null; } });
+  const below = plan.protect?.unlessPaceBelow;
+  const guarded = !mixW && plan.protect && plan.protect.tiers.includes(tier)
+    ? plan.protect.payers.filter(p => { if (below === undefined) return true; const pc = paceOf(p); if (pc !== null && pc < below) { say(`${p} pace ${pc} < ${below} — not protected`); return false; } return true; })
+    : [];
   const kept = rest.filter(m => guarded.includes(m.accounts));
   const passes = kept.length ? [rest.filter(m => !guarded.includes(m.accounts)), kept] : [rest];
   const keptPayers = [...new Set(kept.map(m => m.accounts))].join(',');
@@ -254,11 +278,18 @@ export function readSeatModelDirective(root: string, seat: string): SeatModelDir
   } catch { return null; }
 }
 
+/** MODEL-PICK-USE-FROM-ROLE (Terra #40656 r2 ② FU): resolve `pickHandModel`'s `use` from the seat-role ledger fact
+ *  (graphs/policies/seat-roles.yaml via kit/seat-area — never keyword grounding over seat names). */
+export function seatUseFor(seat: string, seatRoles?: SeatRolesPolicy): HandUse {
+  return seatRoles ? seatUseOf(seat, seatRoles) : liveSeatUse(seat);
+}
+
 /** Compute and describe the directive for a seat taking a cell. */
 /** null = no acceptable model (budget/use) — no directive is written; the hand keeps its model; logged as seat.model-directive-none. */
-export function directiveFor(input: { seat: string; cell: string; facts: DifficultyFacts; usedShare: (provider: string) => number | null; by: string; now: Date; pick?: PickHandOptions }): SeatModelDirective | null {
+export function directiveFor(input: { seat: string; cell: string; facts: DifficultyFacts; usedShare: (provider: string) => number | null; by: string; now: Date; pick?: PickHandOptions; seatRoles?: SeatRolesPolicy }): SeatModelDirective | null {
   const d = cellDifficulty(input.facts);
-  const m = pickHandModel(d.tier, input.usedShare, input.pick);
+  const use = input.pick?.use ?? seatUseFor(input.seat, input.seatRoles);
+  const m = pickHandModel(d.tier, input.usedShare, { seed: input.cell, ...input.pick, use });
   if (m.none) {
     try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('seat', 'seat.model-directive-none', { seat: input.seat.toUpperCase(), cell: input.cell, tier: m.tier, note: m.note, by: input.by }, { level: 'warn' }); } catch { /* observation only */ }
     return null;
@@ -267,7 +298,7 @@ export function directiveFor(input: { seat: string; cell: string; facts: Difficu
     ...(m.note ? { note: m.note } : {}), by: input.by, at: input.now.toISOString() };
 }
 
-// HAND-MODEL-MIX (대표 11-30 08:0x «난이도별로 배정») — the model directive is written by the ONE claim row every `work next` door
+// HAND-MODEL-MIX (CEO 11-30 08:0x «난이도별로 배정») — the model directive is written by the ONE claim row every `work next` door
 // shares (CLI · TUI knock · dsp/steward/idle-wake claim-for · board walk — steward/space/work-next-cli record), not only
 // by the CLI: before, the knock and claim-for doors claimed a cell and left the hand on its previous model, and the claim
 // event's fingerprint had no model.
@@ -285,6 +316,8 @@ export interface ClaimModelOptions {
   readonly usedShare?: (provider: string) => number | null;
   readonly priorAttempts?: (cell: string) => number;
   readonly pick?: PickHandOptions;
+  /** Optional seat-role ledger override (default: graphs/policies/seat-roles.yaml via liveSeatRoles). */
+  readonly seatRoles?: SeatRolesPolicy;
   readonly now?: Date;
 }
 /** The model directive for `seat` claiming `cellId` — written once per claim · the mail line and the fingerprint
@@ -299,7 +332,12 @@ export function claimModelDirective(seat: string, cellId: string, cell: { readon
     const { cellTargetPaths } = require('./seat-assign.js') as typeof import('./seat-assign.js');
     const prior = opts.priorAttempts ?? (require('./seat-assign-live.js') as typeof import('./seat-assign-live.js')).priorAttempts;
     const paths = cell ? cellTargetPaths(cell) : [];
-    const d = directiveFor({ seat, cell: cellId, facts: { cellId, paths, priorAttempts: prior(cellId) }, usedShare: opts.usedShare ?? liveUsedShare, by, now, ...(opts.pick ? { pick: opts.pick } : {}) });
+    const d = directiveFor({
+      seat, cell: cellId, facts: { cellId, paths, priorAttempts: prior(cellId) },
+      usedShare: opts.usedShare ?? liveUsedShare, by, now,
+      ...(opts.pick ? { pick: opts.pick } : {}),
+      ...(opts.seatRoles ? { seatRoles: opts.seatRoles } : {}),
+    });
     let out: ClaimModel;
     if (!d) {
       noModelFallback({ root: opts.root, seat, cell: cellId, note: 'no acceptable model under the budget', by, now });

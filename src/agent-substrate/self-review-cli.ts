@@ -44,6 +44,7 @@ import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js
 import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } from '../kit/smart-merge/delta.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
+import { judSeatForSavePrefix, signJudVerdict } from '../kit/verdict-sign/index.js';
 
 /** SUBSCRIPTION-EXHAUST-REROUTE — API reviewer when the configured `roleLlm.reviewer` lane is unavailable (off codex). */
 export const ROLE_REVIEWER_FALLBACK_MODEL = 'openrouter/z-ai/glm-5.3';
@@ -1309,6 +1310,16 @@ type LocalHeadComparison =
 const COMMIT_OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
 function prHeadCommit(pr: string, deps: SelfReviewCliDeps): CommitIdentity {
+  // GH-BUDGET-DIRECT-LAND-GIT: prefer `git ls-remote origin refs/pull/<N>/head` (0 gh GraphQL calls) when deps.git is present.
+  if (deps.git && /^\d+$/.test(pr)) {
+    const ref = `refs/pull/${pr}/head`;
+    const ls = deps.git(['ls-remote', 'origin', ref], 15_000);
+    if (ls.status === 0) {
+      const hit = ls.stdout.split('\n').find(l => l.trim().endsWith(`\t${ref}`));
+      const sha = hit ? hit.split('\t')[0]?.trim() : undefined;
+      if (sha && COMMIT_OID.test(sha)) return { value: sha, state: 'known' };
+    }
+  }
   const view = deps.gh(['pr', 'view', pr, '--json', 'headRefOid'], 15_000);
   if (view.status !== 0) return { value: 'unknown', state: 'absent' };
   try {
@@ -1614,8 +1625,42 @@ function readDiffPinnedToSha(pr: string, head: CommitIdentity, deps: SelfReviewC
   };
 }
 
+/**
+ * GH-BUDGET-DIRECT-LAND-GIT: read SHA-pinned 3-dot PR diff directly from local git
+ * (`git ls-remote origin refs/pull/<N>/head` · `git merge-base origin/main <head>` · `git diff <mergeBase>..<head>`)
+ * with 0 gh GraphQL calls when `deps.git` can resolve both merge-base and head commit.
+ */
+function readDiffViaGit(pr: string, head: CommitIdentity, deps: SelfReviewCliDeps): DiffRead | null {
+  if (!deps.git || head.state !== 'known' || !/^\d+$/.test(pr)) return null;
+  const hasHead = deps.git(['cat-file', '-e', `${head.value}^{commit}`], 10_000);
+  if (hasHead.status !== 0) {
+    const fetched = deps.git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`], 25_000);
+    if (fetched.status !== 0) return null;
+  }
+  let mb = deps.git(['merge-base', 'origin/main', head.value], 15_000);
+  if (mb.status !== 0) mb = deps.git(['merge-base', 'main', head.value], 15_000);
+  const mergeBase = mb.status === 0 ? mb.stdout.trim() : '';
+  if (!COMMIT_OID.test(mergeBase)) return null;
+  const diff = deps.git(['diff', `${mergeBase}..${head.value}`], 25_000);
+  if (diff.status !== 0 || !diff.stdout.trim()) return null;
+  const after = prHeadCommit(pr, deps);
+  return {
+    diff,
+    headCommit: head.value,
+    headCommitState: 'known',
+    currentHeadCommit: after.value,
+    currentHeadCommitState: after.state,
+    stale: after.state === 'known' && after.value !== head.value,
+    refetched: false,
+    source: 'sha-pinned',
+    baseCommit: mergeBase,
+  };
+}
+
 function readDiffAtHead(pr: string, deps: SelfReviewCliDeps): DiffRead {
   const pinnedHead = prHeadCommit(pr, deps);
+  const viaGit = readDiffViaGit(pr, pinnedHead, deps);
+  if (viaGit) return viaGit;
   const pinned = readDiffPinnedToSha(pr, pinnedHead, deps);
   if ('read' in pinned) return pinned.read;
   const pinFallbackReason = pinned.fallback;
@@ -4147,10 +4192,21 @@ async function runSelfReviewCliCommandPinned(
           : { result: {}, count: 0 };
         try {
           if (!rawResult || typeof rawResult !== 'object') throw new Error('--save 저장할 리뷰 결과 원본이 없습니다');
+          let saveNormalized = normalized;
+          const requiredJudSeat = judSeatForSavePrefix(opts.save);
+          if (requiredJudSeat) {
+            const callerSeat = (process.env.ELANOUS_SEAT ?? process.env.ELANOUS_TRACK ?? '').trim();
+            const prNum = Number(pr);
+            const signedResult = signJudVerdict(
+              { ...normalized.result, pr: prNum, headCommit: diffRead.headCommit, reviewer: requiredJudSeat },
+              { seat: requiredJudSeat, callerSeat, stateRoot: effectiveInstanceRoot() },
+            );
+            saveNormalized = { ...normalized, result: signedResult };
+          }
           // r22 — JUD-C #128865/OP #128881: 믹스 lane 자식의 --save 저장은 발화하지 않는다 —
           // 이 head 의 must-fix 신호는 믹스 집계 저장(persistReviewedResult)이 유일하게 발화한다.
-          await persistReviewedResult({ enriched: rawResult, pinnedHead: diffRead.headCommit, pr,
-            canonicalResultPath: path, normalized, lessonSignal: !opts.reviewerMixPrimaryLane,
+          await persistReviewedResult({ enriched: saveNormalized.result, pinnedHead: diffRead.headCommit, pr,
+            canonicalResultPath: path, normalized: saveNormalized, lessonSignal: !opts.reviewerMixPrimaryLane,
             ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
           if (normalized.count > 0) deps.log('mustfix-normalized', { pr, head: diffRead.headCommit, count: normalized.count });
         } catch (error) {

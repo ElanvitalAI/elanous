@@ -33,10 +33,10 @@ process.env.ELANOUS_WEBCHAT_HANDOFF_HMAC_KEY ??= "x".repeat(32);
  * ⓑ: webChatServing 핀 레저는 pin 성공 뒤에만 기록 · 실패 시 제거 · 끊김 시 clear.
  */
 
-const BARE_ORIGIN_HOST = "user.elanous.app"; // 출처: #39003 — 핀된 회원 bare 원점
-const APP_ORIGIN_HOST = "myapp--user.elanous.app"; // 출처: #39003 — app 공개 호스트(회귀용)
+const BARE_ORIGIN_HOST = "joosung.elanous.app"; // 출처: #39003 — 핀된 회원 bare 원점
+const APP_ORIGIN_HOST = "myapp--joosung.elanous.app"; // 출처: #39003 — app 공개 호스트(회귀용)
 const STATIC_DIR = mkdtempSync(join(tmpdir(), "bare-webchat-pwa-")); // 출처: #39003
-const PINNED_HANDLES = new Set<string>(["user", "muse"]); // 출처: #39003 — 성공 핀 레저
+const PINNED_HANDLES = new Set<string>(["joosung", "muse"]); // 출처: #39003 — 성공 핀 레저
 
 mkdirSync(join(STATIC_DIR, "chat", "assets"), { recursive: true });
 writeFileSync(
@@ -158,38 +158,38 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ bare origin routing (출처: #3900
 describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓑ pin ledger (출처: #39003)", () => {
   test("① pin success records the handle — webChatServing true direction", async () => {
     const ledger = createRelayWebChatLedger({});
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
     await new Promise((resolve) => setTimeout(resolve, 0)); // 출처: #39003
-    expect(ledger.handles.has("user")).toBe(true); // 출처: #39003
+    expect(ledger.handles.has("joosung")).toBe(true); // 출처: #39003
   });
 
   test("② pin failure records nothing — the serving link never appears", async () => {
     const ledger = createRelayWebChatLedger({});
     ledger.recordPin(
-      "user",
+      "joosung",
       "member-owner", // 출처: #39024 — recordPin(handle, memberId, pin)
       Promise.reject(new Error("relay refused the pin")), // 출처: #39003
     );
     await new Promise((resolve) => setTimeout(resolve, 0)); // 출처: #39003
-    expect(ledger.handles.has("user")).toBe(false); // 출처: #39003
+    expect(ledger.handles.has("joosung")).toBe(false); // 출처: #39003
   });
 
   test("②b a failed re-pin removes the stale record (dead origin must not stay linked)", async () => {
     const ledger = createRelayWebChatLedger({});
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
     await new Promise((resolve) => setTimeout(resolve, 0)); // 출처: #39003
     ledger.recordPin(
-      "user",
+      "joosung",
       "member-owner", // 출처: #39024 — recordPin(handle, memberId, pin)
       Promise.reject(new Error("relay refused the re-pin")), // 출처: #39003
     );
     await new Promise((resolve) => setTimeout(resolve, 0)); // 출처: #39003
-    expect(ledger.handles.has("user")).toBe(false); // 출처: #39003
+    expect(ledger.handles.has("joosung")).toBe(false); // 출처: #39003
   });
 
   test("③ relay connection close clears every recorded handle", async () => {
     const ledger = createRelayWebChatLedger({});
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
     await new Promise((resolve) => setTimeout(resolve, 0)); // 출처: #39003
     ledger.onConnectionClosed();
     expect(ledger.handles.size).toBe(0); // 출처: #39003
@@ -204,7 +204,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓑ pin ledger (출처: #39003)", () =
 
   test("ⓑ×ⓐ interlock: ledger-pinned handle routes 200, failed pin routes 404", async () => {
     const ledger = createRelayWebChatLedger({});
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // 출처: #39003 · #39024 — recordPin(handle, memberId, pin)
     ledger.recordPin(
       "failedpin",
       "member-owner", // 출처: #39024 — recordPin(handle, memberId, pin)
@@ -228,11 +228,11 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ serving gate — appHost 없는 �
   test("① candidate 없는 해상도 핀 성공 핸들이면 true — 홈 webChatUrl 링크 노출", async () => {
     const appHostKey = {}; // OP #103381 — 릴레이 배선이 채우는 appHost 원장 키
     const ledger = createRelayWebChatLedger(appHostKey);
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // OP #103381
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // OP #103381
     ledger.setPinQueryChannel(async () => true); // OP #105017 ⓐ① — 질의 채널 배선(없으면 fail-closed false)
     await new Promise((resolve) => setTimeout(resolve, 0));
     const gate = membersApiWebChatServingGate(undefined, appHostKey); // OP #103381 — candidate 없는 해상
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(true); // OP #103381 — recordPin 이 캐시를 예열
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(true); // OP #103381 — recordPin 이 캐시를 예열
     expect(gate({ appSlug: "myapp", handle: "unpinned", memberId: "member-owner" })).toBe(false); // OP #103381 — 첫 질의는 fail-closed, 다음 틱에 true 캐시
   });
 
@@ -255,25 +255,25 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ serving gate — appHost 없는 �
     const candidateLedger = createRelayWebChatLedger(candidateHost);
     candidateLedger.setPinQueryChannel(async () => true); // OP #105017 ⓐ① — candidate 질의 채널 배선
     createRelayWebChatLedger(fallbackHost).recordPin(
-      "user",
+      "joosung",
       "member-owner",
       Promise.resolve(),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
     const gate = membersApiWebChatServingGate(candidateHost, fallbackHost); // OP #103381
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(false); // OP #103381 — candidate 캐시엔 없다
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(false); // OP #103381 — candidate 캐시엔 없다
     candidateLedger.recordPin(
-      "user",
+      "joosung",
       "member-owner",
       Promise.resolve(),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(true); // OP #103381 — recordPin 이 candidate 캐시를 예열
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(true); // OP #103381 — recordPin 이 candidate 캐시를 예열
   });
 
   test("④ 원장 키가 아예 없으면 false — 기본은 숨김", () => {
     const gate = membersApiWebChatServingGate(undefined, undefined); // OP #103381
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(false); // OP #103381
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(false); // OP #103381
   });
 });
 
@@ -290,38 +290,38 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ relay «핀 질의» 게이트 리
     const ledger = createRelayWebChatLedger(appHostKey);
     ledger.setPinQueryChannel(async () => true); // OP #105017 ⓐ① — relay 회답은 불리언 true
     const gate = membersApiWebChatServingGate(undefined, appHostKey); // OP #103381 — candidate 없는 해상
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(false); // 첫 회답 전 — fail-closed
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(false); // 첫 회답 전 — fail-closed
     await settle();
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(true); // tick 후 캐시 회답 — 링크 보임
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(true); // tick 후 캐시 회답 — 링크 보임
   });
 
   test("(2) 끊김→숨김 — onConnectionClosed() 가 채널·캐시를 지우면 즉시 false", async () => {
     const appHostKey = {}; // OP #105017
     const ledger = createRelayWebChatLedger(appHostKey);
     ledger.setPinQueryChannel(async () => true); // OP #105017 ⓐ①
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // OP #105017 — 소유자 true 캐시 예열
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // OP #105017 — 소유자 true 캐시 예열
     await settle();
     const gate = membersApiWebChatServingGate(undefined, appHostKey); // OP #103381
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(true); // 살아 있음 — 링크 보임
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(true); // 살아 있음 — 링크 보임
     ledger.onConnectionClosed(); // OP #105017 ⓐ② — 채널·캐시 삭제
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(false); // 즉시 false — fail-closed
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(false); // 즉시 false — fail-closed
     await settle();
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(false); // 채널이 지워져 회답은 오지 않는다
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(false); // 채널이 지워져 회답은 오지 않는다
   });
 
   test("(3) 위조 질의→false — 회답 반영 후에도 false, 소유자 엔트리·원장 무오염", async () => {
     const appHostKey = {}; // OP #105017
     const ledger = createRelayWebChatLedger(appHostKey);
     ledger.setPinQueryChannel(async (_handle, memberId) => memberId === "member-owner"); // OP #105017 ⓐ③ — relay 소유 대조 이중 흉내(남의 memberId → false)
-    ledger.recordPin("user", "member-owner", Promise.resolve()); // OP #105017 — 소유자 true 유지(캐시 예열)
+    ledger.recordPin("joosung", "member-owner", Promise.resolve()); // OP #105017 — 소유자 true 유지(캐시 예열)
     await settle();
     const gate = membersApiWebChatServingGate(undefined, appHostKey); // OP #103381
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(true); // 소유자 — true 유지
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-forger" })).toBe(false); // 위조 질의 — 첫 회답 전 fail-closed
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(true); // 소유자 — true 유지
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-forger" })).toBe(false); // 위조 질의 — 첫 회답 전 fail-closed
     await settle(); // 위조 회답 캐시 반영 대기
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-forger" })).toBe(false); // 회답 반영 후에도 false — 소유 대조 이중
-    expect(gate({ appSlug: "myapp", handle: "user", memberId: "member-owner" })).toBe(true); // 소유자 엔트리 무오염
-    expect(ledger.pinOwners.get("user")).toBe("member-owner"); // 원장도 무오염
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-forger" })).toBe(false); // 회답 반영 후에도 false — 소유 대조 이중
+    expect(gate({ appSlug: "myapp", handle: "joosung", memberId: "member-owner" })).toBe(true); // 소유자 엔트리 무오염
+    expect(ledger.pinOwners.get("joosung")).toBe("member-owner"); // 원장도 무오염
   });
 });
 
@@ -804,7 +804,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
       handoffExchangeRequest(token, hostname),
       {
         pinnedHandles: PINNED_HANDLES,
-        pinOwners: new Map<string, string>([["user", HANDOFF_MEMBER_ID]]), // 출처: #39056 — 핀 소유자 결속
+        pinOwners: new Map<string, string>([["joosung", HANDOFF_MEMBER_ID]]), // 출처: #39056 — 핀 소유자 결속
         staticDir: STATIC_DIR,
         webChatHandoff: ledger,
       },
@@ -813,7 +813,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
 
   test("① 같은 토큰 2회 교환 — 두 번째는 401 webchat-handoff-unknown(일회용)", async () => {
     const ledger = handoffLedger();
-    const token = ledger.issue(HANDOFF_MEMBER_ID, "user")!; // 출처: #39056 — 발급
+    const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056 — 발급
     const first = await exchangeOn(ledger, token);
     expect(first?.status).toBe(303); // 출처: #39056 — 첫 교환은 성공
     const second = await exchangeOn(ledger, token);
@@ -823,7 +823,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
 
   test("② 타 핸들 원점 교환 — 401 webchat-handoff-handle-mismatch", async () => {
     const ledger = handoffLedger();
-    const token = ledger.issue(HANDOFF_MEMBER_ID, "user")!; // 출처: #39056 — user 핀에 발급
+    const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056 — joosung 핀에 발급
     const response = await exchangeOn(ledger, token, "muse.elanous.app"); // 출처: #39056 — 타 핸들 원점
     expect(response?.status).toBe(401); // 출처: #39056
     expect(await response?.json()).toEqual({
@@ -834,7 +834,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
   test("③ clock +61s 교환 — 401 webchat-handoff-expired(60초 만료)", async () => {
     let clockMs = HANDOFF_CLOCK_BASE_MS; // 출처: #39056
     const ledger = handoffLedger(() => clockMs);
-    const token = ledger.issue(HANDOFF_MEMBER_ID, "user")!; // 출처: #39056
+    const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056
     clockMs += 61_000; // 출처: #39056 — 만료 시험 가속(+61초)
     const response = await exchangeOn(ledger, token);
     expect(response?.status).toBe(401); // 출처: #39056
@@ -843,7 +843,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
 
   test("④ 교환 성공 — 303 + __Secure- 3-Path Set-Cookie, 값은 wcs_ 파생 토큰(원본 미포함)", async () => {
     const ledger = handoffLedger();
-    const token = ledger.issue(HANDOFF_MEMBER_ID, "user")!; // 출처: #39056
+    const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056
     const response = await exchangeOn(ledger, token);
     expect(response?.status).toBe(303); // 출처: #39056
     expect(response?.headers.get("Location")).toBe("/app/chat/"); // 출처: #39056
@@ -885,7 +885,7 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
 
   test("⑥ 파생 wcs_ 토큰은 member-store 세션이 아니다 — memberForSession = null", async () => {
     const ledger = handoffLedger();
-    const token = ledger.issue(HANDOFF_MEMBER_ID, "user")!; // 출처: #39056
+    const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056
     const response = await exchangeOn(ledger, token);
     const cookies = response?.headers.getSetCookie() ?? []; // 출처: #39056
     const derivedToken = /__Secure-elanous_webchat_session=(wcs_[^;]+)/.exec(
@@ -907,23 +907,23 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
   test("⑧ FU 만료 정리·상한 — 발급 시 만료 레코드 소거, 상한 512 치환", () => {
     let clockMs = HANDOFF_CLOCK_BASE_MS; // 출처: #39056
     const ledger = handoffLedger(() => clockMs);
-    ledger.issue(HANDOFF_MEMBER_ID, "user"); // 출처: #39056 — 1건 발급
+    ledger.issue(HANDOFF_MEMBER_ID, "joosung"); // 출처: #39056 — 1건 발급
     clockMs += 61_000; // 출처: #39056 — 만료 경과
-    ledger.issue(HANDOFF_MEMBER_ID, "user"); // 출처: #39056 — 만료 레코드 정리 후 재발급
+    ledger.issue(HANDOFF_MEMBER_ID, "joosung"); // 출처: #39056 — 만료 레코드 정리 후 재발급
     expect(ledger.stats().handoffs).toBe(1); // 출처: #39056 — 만료 레코드 소거
     for (let i = 0; i < 600; i += 1)
-      ledger.issue(HANDOFF_MEMBER_ID, "user"); // 출처: #39056 — 상한 초과 발급
+      ledger.issue(HANDOFF_MEMBER_ID, "joosung"); // 출처: #39056 — 상한 초과 발급
     expect(ledger.stats().handoffs).toBeLessThanOrEqual(512); // 출처: #39056 — 상한(오래된 것부터 치환)
-    ledger.issueDerivedSession(HANDOFF_MEMBER_ID, "user"); // 출처: #39056 — 파생 1건
+    ledger.issueDerivedSession(HANDOFF_MEMBER_ID, "joosung"); // 출처: #39056 — 파생 1건
     clockMs += 2 * 60 * 60_000 + 1_000; // 출처: JUD #104249 ⓑ — 파생 유휴 창 2시간 + 1초 경과
-    ledger.issueDerivedSession(HANDOFF_MEMBER_ID, "user"); // 출처: #39056 — 파생 만료 정리 후 재발급
+    ledger.issueDerivedSession(HANDOFF_MEMBER_ID, "joosung"); // 출처: #39056 — 파생 만료 정리 후 재발급
     expect(ledger.stats().derivedSessions).toBe(1); // 출처: #39056 — 파생 만료 레코드 소거
   });
 
   test("⑨ FU 원장 메모리 최소화 — 교환 레코드에 원본 세션 토큰 없음", () => {
     const ledger = handoffLedger();
-    const token = ledger.issue(HANDOFF_MEMBER_ID, "user")!; // 출처: #39056
-    const consumed = ledger.consume(token, "user", HANDOFF_MEMBER_ID); // 출처: #39056 — 성공 교환
+    const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056
+    const consumed = ledger.consume(token, "joosung", HANDOFF_MEMBER_ID); // 출처: #39056 — 성공 교환
     expect(consumed.ok).toBe(true); // 출처: #39056
     if (consumed.ok)
       expect("sessionToken" in consumed.record).toBe(false); // 출처: #39056 — 원본 세션 토큰 미보관

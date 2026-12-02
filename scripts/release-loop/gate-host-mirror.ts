@@ -1,7 +1,7 @@
 // GATE-HOSTMIRROR-EXPLICIT (10-16 · seat-state/OPC/GATE-POD-PRECHECKOUT-LAG-1016.md):
 // a gate run under an isolated config dir (`setElanousConfigDir(<run root>)` — the HARD run book) resolved
 // `pod.hostMirror` inside runPodCommand from the isolated config, found nothing, and every gate Pod cloned from
-// GitHub (157/157 `SOURCE_VIA github` · node-b clone p50 252s). The gate now resolves the mirror once and passes it
+// GitHub (157/157 `SOURCE_VIA github` · msb1 clone p50 252s). The gate now resolves the mirror once and passes it
 // to every podCommand explicitly. Order: gate option → env ELANOUS_POD_HOST_MIRROR → current config pod.hostMirror
 // → (isolated config only) the operating config's pod.hostMirror, read-only → none. A failed operating read is none.
 import { readFileSync } from 'node:fs';

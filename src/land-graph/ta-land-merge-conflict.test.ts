@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { detectStaleBaseRevert } from '../land-guard/stale-base-revert.js';
-import { appendLedger, classifyLandExit, stickyRefusal, tickLand, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
-import { extractLandRefusalDeaths, guardErrorClass, legacyGuardError } from './red-receipt.js';
+import { appendLedger, classifyLandExit, readLedger, stickyRefusal, tickLand, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
+import { extractLandRefusalDeaths, extractLandRefusalDeathsWithRepairs, guardErrorClass, legacyGuardError, legacyRc3Misclassification } from './red-receipt.js';
 import { mergeYamlFlowMapLine, resolveFileStructurally } from '../kit/smart-merge/conflict-ladder.js';
 import { validStructured } from '../kit/smart-merge/structured-merge.js';
 
@@ -139,5 +139,89 @@ describe('TA-LAND-LAND-MERGE-CONFLICT upstream fixes', () => {
     // Same key edited differently by both sides → fail closed (null / conflict preserved)
     const conflictTheirs = "    - { stage: 구현,     owner: OP,            kpi: hand_utilization,             sign: '+', measure: blockedHands,   want: { at_most: 0 } }";
     expect(mergeYamlFlowMapLine(base, ours, conflictTheirs)).toBeNull();
+  });
+
+  test('AUTOPSY-LAND-MERGE-CONFLICT: extractLandRefusalDeaths filters autoMerge handoffs, sticky re-broadcasts, repair/smart-merge healed heads, and legacy rc=3', () => {
+    const since = Date.parse('2026-12-01T00:00:00Z');
+    const confirmedWhy = `guard error: Error: git merge-tree --write-tree ${'a'.repeat(40)} ${'b'.repeat(40)} failed: exit=1 signal=none conflicts=src/x.ts stdout="CONFLICT" stderr=""`;
+    expect(legacyRc3Misclassification('merge-conflict', 'rc=3')).toBe(true);
+    expect(legacyRc3Misclassification('merge-conflict', 'gate refused this head: rc=3')).toBe(true);
+    expect(legacyRc3Misclassification('merge-conflict', 'STOP merge rc=1')).toBe(false);
+
+    const rows: LedgerRow[] = [
+      // #41276 pattern: autoMerge=true handoff + subsequent sticky `gate refused this head:` re-broadcast
+      { at: '2026-12-02T00:47:16Z', pr: 41276, head: hx(41276), mode: 'live', event: 'refused', cls: 'merge-conflict', why: confirmedWhy, autoMerge: true },
+      { at: '2026-12-02T00:55:00Z', pr: 41276, head: hx(41276), mode: 'live', event: 'decision', action: 'refuse', cls: 'merge-conflict', why: `gate refused this head: ${confirmedWhy}` },
+      // #41815 pattern: STOP merge rc=1 repaired in repair-lane before the repaired head landed
+      { at: '2026-12-02T00:47:16Z', pr: 41815, head: hx(41815, 'a'), mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'STOP merge rc=1' },
+      // smart-merge auto-merged pattern without autoMerge flag
+      { at: '2026-12-02T00:48:00Z', pr: 41820, head: hx(41820, 'a'), mode: 'live', event: 'refused', cls: 'merge-conflict', why: confirmedWhy },
+      { at: '2026-12-02T01:00:00Z', pr: 41820, head: hx(41820, 'a'), mode: 'live', event: 'smart-merge', result: 'auto-merged', why: 'merged main' },
+      // legacy rc=3 fetch error misclassified as merge-conflict
+      { at: '2026-12-01T20:42:40Z', pr: 41595, head: hx(41595), mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'rc=3' },
+      { at: '2026-12-01T21:00:00Z', pr: 41595, head: hx(41595), mode: 'live', event: 'decision', action: 'refuse', cls: 'merge-conflict', why: 'gate refused this head: rc=3' },
+      // Genuine unhealed non-autoMerge conflict still counted
+      { at: '2026-12-02T01:10:00Z', pr: 41999, head: hx(41999), mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'STOP merge rc=1' },
+    ];
+    const repairRows = [{ pr: 41815, head: hx(41815, 'a'), result: 'repaired' }];
+    const { deaths } = extractLandRefusalDeathsWithRepairs(rows, since, classifyLandExit, repairRows);
+    expect(deaths.map((d) => [d.ref, d.cls])).toEqual([['pr:41999', 'merge-conflict']]);
+    // Without repairRows, #41815 (no autoMerge flag on this synthetic row) stays reported, proving repair-lane wiring filters it.
+    expect(extractLandRefusalDeaths(rows, since, classifyLandExit).deaths.map((d) => [d.ref, d.cls])).toEqual([
+      ['pr:41815', 'merge-conflict'],
+      ['pr:41999', 'merge-conflict'],
+    ]);
+  });
+
+  test('AUTOPSY-LAND-MERGE-CONFLICT: tickLand treats rc=3 as gh-error, skips blind retry on confirmed conflict, and propagates autoMerge on sticky decision', async () => {
+    const confirmedWhy = `guard error: Error: git merge-tree --write-tree ${'a'.repeat(40)} ${'b'.repeat(40)} failed: exit=1 signal=none conflicts=src/x.ts stdout="CONFLICT" stderr=""`;
+    const s = mkdtempSync(join(tmpdir(), 'tmc-rc3-'));
+    try {
+      const fetchErrPr = mk(41595);
+      const conflictPr = mk(41815);
+      let conflictCalls = 0;
+      let retrySeen = false;
+      const d: LandDeps = {
+        now: () => new Date('2026-12-02T02:00:00Z'), stateRoot: s, mode: 'live', slots: 2, org: { path: ORG },
+        listPrs: async () => [fetchErrPr, conflictPr],
+        prNow: async (n) => (n === 41595 ? fetchErrPr : conflictPr),
+        receipt: (n, h) => rc(n, h), olderReceiptHead: () => null, focused: () => ({ pass: 3, fail: 0 }), security: () => [],
+        staleRevert: (p) => {
+          // Clean before initial land; on afterLand re-check of conflictPr, confirm real conflict so blind retry is skipped
+          if (p.number === 41815 && conflictCalls > 0) return { ok: false, why: confirmedWhy };
+          return { ok: true };
+        },
+        smartMerge: { mergedHeads: () => [], mergedBaseHead: () => null },
+        finisher: { launchPregate: () => ({ ok: true, pid: 1 }), alive: () => false, refresh: () => ({ result: 'conflict', why: 'still conflicting' }) },
+        land: async (p) => {
+          if (p.number === 41595) return { rc: 3, text: '' };
+          conflictCalls++;
+          if (conflictCalls > 1) retrySeen = true;
+          return { rc: 7, text: 'STOP merge rc=1' };
+        },
+        post: () => {}, record: () => {},
+      };
+      await tickLand(d);
+      expect(conflictCalls).toBe(1);
+      expect(retrySeen).toBe(false);
+      const rowsAfterT1 = readLedger(s);
+      expect(rowsAfterT1.find((r) => r.pr === 41595 && r.event === 'refused')?.cls).toBe('gh-error');
+      expect(rowsAfterT1.some((r) => r.pr === 41595 && r.cls === 'merge-conflict')).toBe(false);
+      expect(rowsAfterT1.find((r) => r.pr === 41815 && r.event === 'refused')?.autoMerge).toBe(true);
+
+      // Tick 2: rc=3 PR retries landing cleanly instead of sticking as merge-conflict; conflictPr carries autoMerge onto sticky decision
+      let landedFetchErr = false;
+      const t2 = await tickLand({
+        ...d,
+        now: () => new Date('2026-12-02T02:15:00Z'),
+        prNow: async (n) => ({ ...(n === 41595 ? fetchErrPr : conflictPr), state: n === 41595 && landedFetchErr ? 'MERGED' : 'OPEN' }),
+        land: async (p) => { if (p.number === 41595) { landedFetchErr = true; return { rc: 0, text: '' }; } return { rc: 7, text: 'STOP merge rc=1' }; },
+      });
+      expect(t2.landed).toEqual([41595]);
+      const stickyDec = readLedger(s).find((r) => r.pr === 41815 && r.event === 'decision' && r.action === 'refuse');
+      expect(stickyDec?.autoMerge).toBe(true);
+    } finally {
+      rmSync(s, { recursive: true, force: true });
+    }
   });
 });

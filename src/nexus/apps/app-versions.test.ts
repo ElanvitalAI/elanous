@@ -4,7 +4,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createObjectStore } from '../../storage/object-store.js';
-import { createAppVersionStore, openAppVersionStore, type AppVersionTrigger } from './app-versions.js';
+import {
+  createAppVersionAutoSaver,
+  createAppVersionStore,
+  formatVersionThumbnailKey,
+  openAppVersionStore,
+  reconcileInstalledVersion,
+  type AppVersionTrigger,
+} from './app-versions.js';
 import { createAppLifecycleStore } from './app-db.js';
 import { createAppLifecycleEvent, type AppLifecycleAction } from './app-lifecycle-ledger.js';
 import { createAppSimulationStore } from './app-simulation-db.js';
@@ -36,7 +43,7 @@ function world() {
   return { root, lifecycle, simulations, thumbnails, store, seed, close() { store.close(); simulations.close(); lifecycle.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
-test('node-b history simulation persists all four checkpoint triggers with exact ledger identity', () => {
+test('msb1 history simulation persists all four checkpoint triggers with exact ledger identity', () => {
   const w = world();
   try {
     for (const [index, trigger] of (['agent-turn', 'deploy', 'edit', 'restore'] as const).entries()) {
@@ -219,4 +226,48 @@ test('mf1 mapping-write rollback permits retry of a same-version event and prese
       expect(reopened.list('notes')).toHaveLength(2);
     } finally { reopened.close(); }
   } finally { db.close(); w.close(); }
+});
+
+test('APP-VERSION-HISTORY-LIVE: auto-saver wires agent-turn, deploy, edit and restore triggers with installed versionId reconciliation', () => {
+  const w = world();
+  try {
+    const autoSaver = createAppVersionAutoSaver({ store: w.store, lifecycle: w.lifecycle });
+    const turnInput = w.seed(1, 'agent-turn', { environment: 'simulation' });
+    const savedTurn = autoSaver.onAgentTurn({
+      appId: 'notes', eventId: turnInput.eventId, summary: '에이전트 첫 화면 생성', installedVersionId: 'version-1',
+    });
+
+    const editInput = w.seed(2, 'edit', { environment: 'simulation' });
+    const savedEdit = autoSaver.onEdit({
+      appId: 'notes', eventId: editInput.eventId, summary: '직접 헤더 문구 수정', installedVersionId: 'version-2',
+    });
+
+    const deployInput = w.seed(3, 'deploy', { environment: 'live' });
+    const savedDeploy = autoSaver.onDeploy({
+      appId: 'notes', eventId: deployInput.eventId, summary: '운영 배포 완료', installedVersionId: 'version-3',
+    });
+
+    const restoreInput = w.seed(4, 'restore', { environment: 'live', action: 'restored' });
+    const savedRestore = autoSaver.onRestore({
+      appId: 'notes', eventId: restoreInput.eventId, summary: '안정 버전으로 되돌림', installedVersionId: 'version-4',
+    });
+
+    expect(savedTurn.trigger).toBe('agent-turn');
+    expect(savedEdit.trigger).toBe('edit');
+    expect(savedDeploy.trigger).toBe('deploy');
+    expect(savedRestore.trigger).toBe('restore');
+    expect(savedDeploy.thumbnailObjectKey).toBe(
+      formatVersionThumbnailKey('notes', savedDeploy.versionId, savedDeploy.fingerprint, savedDeploy.receiptId),
+    );
+
+    const mismatchInput = w.seed(5, 'deploy', { environment: 'live', versionId: 'version-5' });
+    expect(() => autoSaver.onDeploy({
+      appId: 'notes', eventId: mismatchInput.eventId, summary: '불일치 설치본', installedVersionId: 'version-999',
+    })).toThrow('installed version does not match checkpoint event');
+
+    const listed = w.store.list('notes');
+    expect(listed).toHaveLength(4);
+    expect(reconcileInstalledVersion(listed, 'version-4')?.eventId).toBe(savedRestore.eventId);
+    expect(reconcileInstalledVersion(listed, 'version-missing')).toBeNull();
+  } finally { w.close(); }
 });

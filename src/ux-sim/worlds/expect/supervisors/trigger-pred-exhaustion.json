@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIGGER-PRED-EXHAUSTION-GH-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRIGGER-PRED-EXHAUSTION",
+      "reason": "Forecast predicate C fires 15m before pump exhausts gh GraphQL budget (plus disk & quota unit-13 triggers under guardian fuel) with single-episode dedupe and rolling-window reset across seeds 1-5 on both engines"
+    }
+  }
+}

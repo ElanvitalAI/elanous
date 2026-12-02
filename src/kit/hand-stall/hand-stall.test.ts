@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallMarkKey, stallStep, tempVariables, type HandView } from './index.js';
 import { parseApprovalRequest } from './live.js';
+import { answersByBlock, type BlockAnswerRow } from '../work-pull/block-answers.js';
 
 const P = readHandStallPolicy();
 const NOW = Date.parse('2026-12-01T11:00:00Z');
@@ -136,5 +137,44 @@ describe('parseApprovalRequest — the seat TUI request mail', () => {
     const body = '[승인 요청 · HAND-02] Bash · 큰 비가역 보류 (OP 확인이 필요한 유일한 경우) · 이유 destructive: recursive rm outside temp dirs ($ISO_ROOT)\n명령(비밀 가림): ISO_ROOT=/tmp/a\nrm -rf "$ISO_ROOT"\n명령 이름: rm · 감사 해시 sha256:ab\n답: eln msg receipt <이 우편 id> accepted --to OP';
     expect(parseApprovalRequest(41, 'hand-02', body, 1)).toEqual({ mailId: 41, seat: 'HAND-02', command: 'ISO_ROOT=/tmp/a\nrm -rf "$ISO_ROOT"', reason: 'destructive: recursive rm outside temp dirs ($ISO_ROOT)', atMs: 1 });
     expect(parseApprovalRequest(42, 'HAND-02', '[승인 요청 · HAND-02] 그래프 · 이유 graph approval\n명령(비밀 가림): x', 1)).toBeNull();
+  });
+});
+
+describe('HAND-STALL-SKIP-ANSWERED-BLOCKS — a block with an answer row is no stall signal', () => {
+  const bAt = '2026-12-01T10:20:00.000Z';
+  const open = (over: { cell?: string; by?: string; at?: string }): { version: string; cell: string; by: string; on: string; at: string } =>
+    ({ version: '0.4.3', cell: 'CELL-A', by: 'HAND-09', on: 'TC', at: bAt, ...over });
+  const answered = (action: BlockAnswerRow['action'], over: { cell?: string; blockAt?: string; source?: BlockAnswerRow['source'] } = {}): BlockAnswerRow =>
+    ({ op: 'answer', at: '2026-12-01T10:41:00.000Z', version: '0.4.3', cell: 'CELL-A', blockAt: bAt, on: 'TC', by: 'TC', pattern: 'manual', action, auto: false, source: 'work-answer', ...over });
+
+  test('신원 (version·cell·blockAt) 일치 답변만 제외한다 — 재블록·다른 칸은 그대로 신호', async () => {
+    const { blockSignalsBySeat } = await import('./live.js');
+    const answers = answersByBlock([answered('proceed')]);
+    expect(blockSignalsBySeat([open({})], answers).size).toBe(0);                                                        // 동일 신원 proceed 답변 = 신호 0건
+    expect(blockSignalsBySeat([open({ at: '2026-12-01T10:55:00.000Z' })], answers).get('HAND-09')?.cell).toBe('CELL-A');  // 재블록(at 갱신) = 새 신원
+    expect(blockSignalsBySeat([open({ cell: 'CELL-B' })], answers).get('HAND-09')?.cell).toBe('CELL-B');                   // 다른 칸 = 미답변
+    expect(blockSignalsBySeat([open({})], answersByBlock([answered('proceed', { cell: 'CELL-B' })])).get('HAND-09')?.cell).toBe('CELL-A'); // 답이 다른 칸 것 = 이 칸은 미답변
+    expect(blockSignalsBySeat([open({})], answersByBlock([answered('proceed', { source: 'block-door' })])).size).toBe(0); // block-door 출신 답변도 동일
+  });
+
+  test('답변된 손은 decision stall 아님(기한 카드 0건) — 미답변 open block 만 decision stall+기한 카드', async () => {
+    const { blockSignalsBySeat } = await import('./live.js');
+    const answers = answersByBlock([answered('proceed')]);
+    const signals = blockSignalsBySeat([
+      open({ cell: 'CELL-A', by: 'HAND-09', at: bAt }),                          // HAND-09 의 유일한 블록 = 답변됨
+      open({ cell: 'CELL-C', by: 'HAND-19', at: '2026-12-01T10:30:00.000Z' }),   // 같은 답변 맵 위 미답변(다른 손)
+      open({ cell: 'CELL-B', by: 'HAND-10', at: '2026-12-01T10:25:00.000Z' }),    // HAND-10 의 미답변 블록
+    ], answers);
+    expect(signals.has('HAND-09')).toBe(false);              // 답변된 블록만 있던 손 — 블록 신호 0건
+    expect(signals.get('HAND-19')?.cell).toBe('CELL-C');      // 미답변 open block 은 그대로
+    expect(signals.get('HAND-10')?.cell).toBe('CELL-B');
+    // 답변돼 블록 신호가 사라진 손의 뷰(liveHandStall 은 이 맵으로 뷰를 조립) → decision 아님 · 카드 0건
+    const done = classifyHand(v('HAND-09', { activity: 'idle' }), NOW, P)!;
+    expect(done.kind).toBe('idle');
+    expect(stallStep(done, NOW, P, {})).toBeNull();
+    // 미답변 open block 을 가진 손 → decision stall + 기한 카드(on TC 는 owner_kinds 미등록 = 외부 결정)
+    const waiting = classifyHand(v('HAND-10', { activity: 'idle', block: { cell: 'CELL-B', on: 'TC', sinceMs: min(31) } }), NOW, P)!;
+    expect([waiting.kind, waiting.owner]).toEqual(['decision', 'TC']);
+    expect(stallStep(waiting, NOW, P, {})).toEqual({ action: 'deadline-card', to: 'TC', why: 'HAND-10 decision 대기 31분 — 주인 TC 에 기한' });
   });
 });

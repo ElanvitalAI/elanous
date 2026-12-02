@@ -14,6 +14,7 @@
 //          infra-class REDs (timeouts · fetch/checkout/install) are re-run on another admitted host. Content REDs go to
 //          the author through the card; if the ratio stays low the KPI breach is carded to TC. Repeated classes
 //          (`changed-tsc-timeout@minim5`, `interference-ratchet`) become candidate lessons.
+import { createHash } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
@@ -21,11 +22,13 @@ import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subj
 import { agentHome } from '../memory.js';
 import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scanRunLedgers, seatStateRoot } from './run-lifecycle-shared.js';
 import { pn } from '../policy-context.js';
+import { deskRepeatDiagnosis, type RepeatedWhy } from '../../kit/gate-desk/index.js';
 import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault } from './loop-exceptions.js';
 import { attemptsOf, moveCase, readCases, type Case } from '../../kit/case-ledger/index.js';
 import { questionIncidentKey, questionVerdict, repromptIncidentKey, repromptVerdict, type HandQuestion, type HandReprompt, type InFlightWork } from '../../kit/stuck-hands/index.js';
+import { routeDecisionLive } from '../../kit/decision-routing/index.js';
 import { alertRow, appendHotRow, doctorAlerts, hotRecords, readHotRows, type HotRow, type OverlapAlert } from '../../kit/feature-overlap/hot-record.js';
-import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, stallStep, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
+import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, stallStep, retargetTextFor, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
 import {
   evaluateDoctorCoachingAndRecovery,
   type CoachKnowledge,
@@ -76,6 +79,12 @@ export interface RunDoctorDeps {
   /** LAND-SMART-MERGE-NOT-REFUSE ③(b) (kit/feature-overlap/hot-record): the ONE overlap record DSP wrote at assignment ⊕ the
    *  land graph's actual files — a hand whose real files overlap an earlier in-flight PR gets one line. Absent = lane off. */
   hot?: { rows(): HotRow[]; append(row: HotRow): void; post(seat: string, body: string): number | string | null | false } | null;
+  /** WORKSPACE-BY-NEED ④ (대표 12-02 13:3x): GATE-DESK jobs that failed for the same folded reason ≥ desk_why_repeat_min times in
+   *  the window (12-02 07:03: 81 «launch failed» — one spawn ENOENT nobody saw). Absent = lane off · null = unreadable. */
+  deskRepeats?(now: Date): readonly RepeatedWhy[] | null;
+  /** COS-LOOP-V4 (kit/loop-threads): loop agents that declare `threads:` whose main tick stopped past their stall_after_min
+   *  (COS · steward-mail first) → one incident each (`loop-stalled:<agent>` · owner = the declaration's incident_owner). Absent = lane off. */
+  loopStalls?(now: Date): readonly import('../../kit/loop-threads/index.js').LoopStall[] | null;
   /** RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 «손이 멈춰 있는 것은 누가 확인? 런닥터»): every hand's view (kit/hand-stall/live) ⊕ the
    *  policy · the approval door (OP receipt on the seat TUI's request mail — never keys) · the deadline card post · the ledger.
    *  Absent = lane off. */
@@ -229,6 +238,19 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
         const cli = await import('../../cli/els-cli.js');
         return await cli.federationDo(paneAddress, text, address);
       } catch (e) { return { ok: false, line: String(e).slice(0, 160) }; }
+    },
+    loopStalls(now) {
+      try {
+        const lt = require('../../kit/loop-threads/index.js') as typeof import('../../kit/loop-threads/index.js');
+        return lt.stalledLoopAgents(stateRoot, join(import.meta.dir, '../../../graphs/loop-agents'), now.getTime());
+      } catch { return null; }
+    },
+    deskRepeats(now) {
+      try {
+        const live = require('../../kit/gate-desk/live.js') as typeof import('../../kit/gate-desk/live.js');
+        const desk = require('../../kit/gate-desk/index.js') as typeof import('../../kit/gate-desk/index.js');
+        return desk.repeatedFailureWhys(live.liveDeskStore(stateRoot).list(), now.getTime() - pn('window_h') * 3_600_000, pn('desk_why_repeat_min'));
+      } catch { return null; }
     },
     hot: {
       rows: () => readHotRows(stateRoot),
@@ -393,7 +415,19 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     const obs = observeSync(ctx);
-    return { ...obs, subjects: [...obs.subjects, ...stallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...coachFacts], ...(questionCards.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...questionCards] } : {}) };
+    // COS-LOOP-V4: a stopped loop agent (threads: · stall_after_min) is the run doctor's case — one incident per agent (merged while open)
+    const loopStallCards: NonNullable<Observation['incidents']>[number][] = [];
+    if (deps.loopStalls) {
+      const ls = deps.loopStalls(ctx.now);
+      if (ls === null) stallFacts.push('루프 에이전트 틱 정지 점검 실패(모름)');
+      else if (ls.length) {
+        const lt = await import('../../kit/loop-threads/index.js');
+        for (const s of ls) loopStallCards.push(lt.stallIncident(s));
+        stallFacts.push(`루프 에이전트 메인 틱 정지 ${ls.map(s => `${s.agent} ${s.ageMin ?? '?'}분`).join(' · ')}`);
+      }
+    }
+    const extra = [...questionCards, ...loopStallCards];
+    return { ...obs, subjects: [...obs.subjects, ...stallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}) };
   };
   const observeSync = (ctx: BodyCtx): Observation => {
     const nowMs = ctx.now.getTime();
@@ -456,6 +490,19 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         subjects.push({ id: c.id, kind: 'loop-exception', summary: `${graphId} 미정상화 사건 SLA ${c.slaMin}분 초과 (${c.state})`, ageMin: (nowMs - Date.parse(c.detectedAt)) / 60_000 });
       }
     }
+    // WORKSPACE-BY-NEED ④: one GATE-DESK failure reason repeating is one incident (a diagnosis card with the reason) — not N silent rows.
+    if (deps.deskRepeats) {
+      const reps = deps.deskRepeats(ctx.now);
+      if (reps === null) facts.push('GATE-DESK 작업 원장 읽기 실패(모름)');
+      else {
+        if (reps.length) facts.push(`GATE-DESK 같은 실패 이유 반복 ${reps.length}꼴 (최다 ${reps[0]!.count}회)`);
+        for (const r of reps) {
+          const id = `desk:${createHash('sha256').update(r.why).digest('hex').slice(0, 12)}`;
+          subjects.push({ id, kind: 'desk-repeat', summary: `GATE-DESK ${r.kinds.join('·')} 같은 이유로 ${r.count}회 실패 — ${r.why.slice(0, 160)}`, ageMin: (nowMs - Date.parse(r.lastAt)) / 60_000 });
+          if (Date.parse(r.lastAt) > lastTick) patterns.push({ key: id, lesson: `GATE-DESK 작업이 같은 이유로 반복 실패한다 — ${r.why.slice(0, 120)} · 이유의 뿌리(경로·자격·폴더)를 고친다` });
+        }
+      }
+    }
     // ③(b) overlap while implementing: the record's real files vs the earlier in-flight PRs (kit/feature-overlap/hot-record).
     hotAlerts = new Map();
     if (deps.hot) {
@@ -507,10 +554,22 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     return [...repairs, ...cards];
   };
 
-  /** Mark a hand-stall step done for this wait (once per hand × kind × since × action) and write the ledger row. */
-  const stallDone = (ctx: BodyCtx, s: HandStall, action: Parameters<typeof stallMarkKey>[1], r: { ok: boolean; line: string }, extra: { owner?: string; mailId?: number } = {}): void => {
+  /** Write the receipt ledger row FIRST (fail-closed: a receipt write failure never marks the wait done or reports ok). */
+  const stallDone = (
+    ctx: BodyCtx,
+    s: HandStall,
+    action: Parameters<typeof stallMarkKey>[1],
+    r: { ok: boolean; line: string },
+    extra: { owner?: string; mailId?: number } = {},
+  ): { ok: boolean; line: string } => {
+    try {
+      deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...extra });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return { ok: false, line: `${r.line} — 영수 쓰기 실패(${msg.slice(0, 120)})` };
+    }
     if (r.ok && ctx.state) (ctx.state.marks ??= {})[stallMarkKey(s, action)] = ctx.now.toISOString();
-    try { deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...extra }); } catch { /* fail-soft: the journal row stays */ }
+    return r;
   };
   const actions: AgentBody['actions'] = {
     'safe-approve': {
@@ -519,12 +578,12 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const s = stalls.get(target);
         if (!s || s.kind !== 'approval' || !s.approval || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 승인 요청이 아니다` };
         const v = approvalVerdict(s.approval.command, s.approval.reason, deps.handStall.policy());
-        if (!v.ok) { const r = { ok: false, line: `${s.seat} #${s.approval.mailId} 자동 승인 거부 — ${v.why}` }; stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId }); return r; }
+        if (!v.ok) { const r = { ok: false, line: `${s.seat} #${s.approval.mailId} 자동 승인 거부 — ${v.why}` }; return stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId }); }
         const again = await deps.handStall.recheck(s.approval).catch((e: unknown) => ({ ok: false, why: String(e).slice(0, 80) }));
-        if (!again.ok) { const r = { ok: false, line: `${s.seat} #${s.approval.mailId} 재확인 실패 — ${again.why} · 영수 안 함` }; stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId }); return r; }
+        if (!again.ok) { const r = { ok: false, line: `${s.seat} #${s.approval.mailId} 재확인 실패 — ${again.why} · 영수 안 함` }; return stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId }); }
         const r = await deps.handStall.approve(s.approval, v.rule);
-        stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId, owner: 'OP' });
-        return { ok: r.ok, line: `${s.seat} ${r.line}`, ref: `msg:${s.approval.mailId}`, ...(r.ok ? { undo: '없음 — 승인된 명령은 이미 돈다(안전 목록만 자동) · 다음 관측에서 승인 창이 닫혔는지 확인' } : {}) };
+        const rec = stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId, owner: 'OP' });
+        return { ok: rec.ok, line: `${s.seat} ${rec.line}`, ref: `msg:${s.approval.mailId}`, ...(rec.ok ? { undo: '없음 — 승인된 명령은 이미 돈다(안전 목록만 자동) · 다음 관측에서 승인 창이 닫혔는지 확인' } : {}) };
       },
     },
     'retarget-hand': {
@@ -533,9 +592,11 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const s = stalls.get(target);
         if (!s || !deps.handStall || !deps.continueHand) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
         if (s.kind === 'approval') return { ok: false, line: `${target}: 승인 창에는 입력하지 않는다` };
-        const r = await deps.continueHand(s.address, deps.handStall.policy().retargetText).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
-        stallDone(ctx, s, 'retarget-hand', r);
-        return { ok: r.ok, line: `${s.seat} 대상 바꾸기 — ${r.line}`, ref: target, ...(r.ok ? { undo: '없음 — 안내 한 줄' } : {}) };
+        const policy = deps.handStall.policy();
+        const text = s.resolvedWait ? s.resolvedWait.unblockText : retargetTextFor(s, policy);
+        const r = await deps.continueHand(s.address, text).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
+        const rec = stallDone(ctx, s, 'retarget-hand', r);
+        return { ok: rec.ok, line: `${s.seat} 대상 바꾸기 — ${rec.line}`, ref: target, ...(rec.ok ? { undo: '없음 — 안내 한 줄' } : {}) };
       },
     },
     'deadline-card': {
@@ -547,8 +608,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const to = s.owner ?? policy.ladder[s.kind]?.owner ?? policy.escalateTo;
         const id = deps.handStall.post(stallCardKey(s, to), to, deadlineCardBody(s, ctx.now.getTime(), policy));
         const r = { ok: id !== false, line: id === false ? `${s.seat} → ${to} 기한 카드 우편 실패` : `${s.seat} → ${to} 기한 카드${id === null ? '(이미 보냄)' : ` #${id}`}` };
-        stallDone(ctx, s, 'deadline-card', r, { owner: to });
-        return { ...r, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(r.ok ? { undo: '없음 — 카드 한 장(멱등 키)' } : {}) };
+        const rec = stallDone(ctx, s, 'deadline-card', r, { owner: to });
+        return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(rec.ok ? { undo: '없음 — 카드 한 장(멱등 키)' } : {}) };
       },
     },
     'escalate-stall': {
@@ -559,8 +620,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const policy = deps.handStall.policy();
         const id = deps.handStall.post(`${stallCardKey(s, policy.escalateTo)}:escalate`, policy.escalateTo, `[RUN-DOCTOR · 멈춘 손 기한 넘김] ${s.seat} ${policy.labels[s.kind]} ${s.minutes}분 · 주인 ${s.owner ?? '?'} 이 기한 안에 풀지 않음 — ${s.why} · 손 주소 ${s.address}`);
         const r = { ok: id !== false, line: id === false ? `${s.seat} → ${policy.escalateTo} 올림 실패` : `${s.seat} → ${policy.escalateTo} 올림${id === null ? '(이미 보냄)' : ` #${id}`}` };
-        stallDone(ctx, s, 'escalate-stall', r, { owner: policy.escalateTo });
-        return { ...r, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(r.ok ? { undo: '없음 — 카드 한 장' } : {}) };
+        const rec = stallDone(ctx, s, 'escalate-stall', r, { owner: policy.escalateTo });
+        return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(rec.ok ? { undo: '없음 — 카드 한 장' } : {}) };
       },
     },
     'retry-loop': {
@@ -580,11 +641,14 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const f = loops.get(target);
         if (!f || !deps.loops) return { ok: false, line: `${target}: 방금 관측에서 예외 루프가 아니다` };
         const c = cases.find(x => x.id === target);
-        const id = deps.loops.post(loopCardKey(f), f.owner, loopCardBody(f, c ? attemptsOf(c) : 0, ctx.now.getTime()), 'request');
-        if (id === false) return { ok: false, line: `${target}: ${f.owner} 카드 우편 실패 — 다음 틱에 다시` };
-        moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'escalated', { by: env.card.address, why: `escalated to ${f.owner}${typeof id === 'number' || typeof id === 'string' ? ` #${id}` : ''} — ${c && attemptsOf(c) ? `ladder exhausted (${attemptsOf(c)} normalize)` : 'out of policy or SLA'}${f.tail ? '' : ' · no-reason'}` }, ctx.now);
+        // DECISION-TIERS-COORDINATOR-OWN (대표 12-02): a loop exception owned by OP (the default trigger owner) is a technical first
+        // response (TC) — a trigger a seat owns keeps its owner
+        const to = f.owner.toUpperCase() === 'OP' ? routeDecisionLive({ kind: 'loop-exception', from: env.card.address, fallback: f.owner }).to : f.owner;
+        const id = deps.loops.post(loopCardKey(f), to, loopCardBody(f, c ? attemptsOf(c) : 0, ctx.now.getTime(), to), 'request');
+        if (id === false) return { ok: false, line: `${target}: ${to} 카드 우편 실패 — 다음 틱에 다시` };
+        moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'escalated', { by: env.card.address, why: `escalated to ${to}${typeof id === 'number' || typeof id === 'string' ? ` #${id}` : ''} — ${c && attemptsOf(c) ? `ladder exhausted (${attemptsOf(c)} normalize)` : 'out of policy or SLA'}${f.tail ? '' : ' · no-reason'}` }, ctx.now);
         const noReason = f.tail ? '' : ' · no-reason(관측 결함: 노드가 실패 이유를 남기지 않음)';
-        return { ok: true, line: `${f.graphId} 예외 → ${f.owner} 카드${id === null ? '(이미 보냄)' : ` #${id}`}${noReason}`, ref: id === null ? `loop:${f.graphId}` : `msg:${id}`, undo: '없음 — 알림 한 장(창당 멱등 키)' };
+        return { ok: true, line: `${f.graphId} 예외 → ${to} 카드${id === null ? '(이미 보냄)' : ` #${id}`}${noReason}`, ref: id === null ? `loop:${f.graphId}` : `msg:${id}`, undo: '없음 — 알림 한 장(창당 멱등 키)' };
       },
     },
     'overlap-notice': {
@@ -608,6 +672,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         } else if (target.startsWith('run:')) {
           const r = deps.failedRuns(ctx.now)?.find(x => `run:${x.runId}` === target);
           if (r) { d = diagnoseRun(r); subject = `${r.graphId} ${r.runId}`; deps.recordRunVisit(r, d); }
+        } else if (target.startsWith('desk:')) {
+          const r = deps.deskRepeats?.(ctx.now)?.find(x => `desk:${createHash('sha256').update(x.why).digest('hex').slice(0, 12)}` === target);
+          if (r) { d = deskRepeatDiagnosis(r); subject = `GATE-DESK ${r.kinds.join('·')} ×${r.count}`; }
         }
         if (!d) return { ok: false, line: `${target}: 다시 읽으니 실패 대상이 없다` };
         deps.writeDiagnosis({ id: target, at: ctx.now.toISOString(), subject, cls: d.cls, kind: d.kind, rx: d.rx });

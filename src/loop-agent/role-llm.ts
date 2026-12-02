@@ -168,8 +168,20 @@ export function loopVoicePolicySteps(): string[] { return [...loopVoicePolicy().
 
 /** Pure: one agent's voice steps — agent.yaml voice.model (a grade name → that grade · a route id → it, then the default) ·
  *  else the policy's agents table grade · else the default steps. `grade` names the grade used (null = none). */
-export function agentVoiceSteps(agentId: string, voiceModel: string | null | undefined, policy: LoopVoicePolicy): { grade: string | null; override: string | null; steps: string[] } {
-  const m = voiceModel?.trim() || null;
+/** WORLD-DESIRED voice overlay — <stateRoot>/loop-agents/<id>/voice-model.json (RuntimeApplier 가 씀).
+ *  없으면 null. 다음 틱의 voice.model 보다 앞선다(desired 가 선언보다 우선). */
+export function readWorldVoiceOverlay(stateRoot: string, agentId: string): string | null {
+  try {
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    const { join } = require('node:path') as typeof import('node:path');
+    const j = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', agentId.toLowerCase(), 'voice-model.json'), 'utf8')) as { model?: string };
+    const model = j.model?.trim();
+    return model ? model : null;
+  } catch { return null; }
+}
+
+export function agentVoiceSteps(agentId: string, voiceModel: string | null | undefined, policy: LoopVoicePolicy, worldModel?: string | null): { grade: string | null; override: string | null; steps: string[] } {
+  const m = worldModel?.trim() || voiceModel?.trim() || null;
   if (m && policy.grades[m]) return { grade: m, override: m, steps: [...policy.grades[m]!] };
   const g = policy.agents[agentId.toLowerCase()];
   // A route override is asked first; the agent's own grade follows (CEO 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — a
@@ -319,6 +331,9 @@ export interface AgentVoiceDeps {
   readonly sample?: () => VoiceSample;
   readonly now?: () => number;
   readonly levelOrder?: readonly string[];
+  /** LLM-SUBSCRIPTION-PACING (mix.yaml loop-voice-<grade>): the effective weights (route id → %) for the grade — null = the grade's
+   *  own order. Default: the live mix.yaml row when the turn runs on live samples (no `sample` seam). */
+  readonly mix?: (grade: string) => Readonly<Record<string, number>> | null;
 }
 
 interface ResolvedVoiceCandidate {
@@ -335,7 +350,13 @@ interface ResolvedVoiceCandidate {
 export function agentVoiceLlm(card: { readonly id: string; readonly voice: { readonly role: string; readonly model?: string | null } }, opts: { maxTokens?: number; site: string; timeoutMs?: number },
   deps: RoleLlmDeps = liveRoleLlmDeps(), policy: LoopVoicePolicy = loopVoicePolicy(), routes?: RouteTable, vdeps: AgentVoiceDeps = {}): { llm: VoiceLlm | null; chain: VoiceRoute[]; grade: string | null } {
   const table = routes ?? (require('../kit/resource-facts/defaults.js') as typeof import('../kit/resource-facts/defaults.js')).DEFAULT_LLM.routes as RouteTable;
-  const pick = agentVoiceSteps(card.id, card.voice.model, policy);
+  const worldModel = ((): string | null => {
+    try {
+      const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+      return readWorldVoiceOverlay(effectiveInstanceRoot(), card.id);
+    } catch { return null; }
+  })();
+  const pick = agentVoiceSteps(card.id, card.voice.model, policy, worldModel);
   const chain = voiceRouteChain(null, pick.steps, table);
   if (!chain.length) return { llm: roleLlm(card.voice.role, opts, deps), chain, grade: pick.grade };
   const levelOrder = vdeps.levelOrder ?? (require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js')).LEVELS;
@@ -351,7 +372,17 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         seen.add(key);
         candidates.push({ provider, model, account, pay, key });
       };
-      for (const c of chain) {
+      // LLM-SUBSCRIPTION-PACING: a grade's mix row draws the first route per turn (seed = agent · minute) — the grade's order follows.
+      let turnChain: readonly VoiceRoute[] = chain;
+      if (pick.grade && !pick.override) {
+        let w: Readonly<Record<string, number>> | null = null;
+        try {
+          const mixMod = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
+          w = vdeps.mix ? vdeps.mix(pick.grade) : vdeps.sample ? null : mixMod.liveMixWeights(`loop-voice-${pick.grade}` as import('../kit/resource-facts/llm-mix.js').MixUse, nowMs);
+          if (w) turnChain = mixMod.mixedOrder(chain, c => c.id, w, `${card.id}:${Math.floor(nowMs / 60_000)}`).order;
+        } catch { turnChain = chain; }
+      }
+      for (const c of turnChain) {
         const sel = voiceStepSelect(c, policy.condition, sample, nowMs, levelOrder);
         if (!sel.ok) continue;
         pushCandidate(c.provider, c.model, sel.account, c.pay);

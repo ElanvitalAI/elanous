@@ -23,6 +23,18 @@ import {
 import { REVIEW_DEFERRED_TO_HOST_MERGE_REASON } from './review-deferred-to-host.js';
 import { assessImplementationArtifactCompleteness } from './implementation-artifact-completeness.js';
 import { runContractAtNode, type RunContract } from './graph-run-contract.js';
+import type { StageContext } from './stages/context.js';
+import type { StageOutput, StagePrior } from './stages/envelope.js';
+import { runImplementStage, type ImplementStageAsk, type ImplementStageResult } from './stages/implement.js';
+import {
+  runMergeStage,
+  runOpenPrStage,
+  type MergeStageAsk,
+  type MergeStageResult,
+  type OpenPrStageAsk,
+  type OpenPrStageResult,
+} from './stages/open-pr.js';
+import { runPreserveStage, type PreserveStageAsk, type PreserveStageResult } from './stages/preserve.js';
 export {
   PR_EVIDENCE_AXES,
   composePrEvidenceArtifact,
@@ -124,6 +136,7 @@ import { debug, redactSecretText } from '../debug/log.js';
 import { enterJourneyNode, exitJourneyNode, journeyJoinFields, withJourneyNode } from '../self-dev/graph-journey-nodes.js';
 import { classifyGateEnvDeficit, DEFAULT_GATE_ENV_RETRY, GATE_ENV_DEFICIT_HARVESTABLE_MARK, type GateEnvDeficitKind } from './gate-env-retry.js';
 import { driveSiPipeline, resolveSelfImplementEngine, type SelfImplementEngine } from './stages/si-engine.js';
+import { recordLegacyEngineShadow, resolveEngineSelectionSource } from './stages/legacy-delete-prep.js';
 import { recordFailureEvent } from './heal-intake.js';
 import { classifyReworkCapExhaustion, type ReworkCapHealDecision } from './heal-triage.js';
 import { releasePathHold, releasePathHoldComment, RELEASE_PATH_LABEL } from '../self-dev/release-path-guard.js';
@@ -10085,6 +10098,13 @@ async function runSelfImplementInner(
 
   // ⭐ PR-3 (TA-GRAPH-1124) — `selfImplement.engine` 선택에 따라 legacy 드라이버 또는 `runGraph(si-pipeline)` 드라이버로 8노드를 걷는다.
   const selectedEngine = resolveSelfImplementEngine(opts.engine, selfImplementConfig.engine);
+  recordLegacyEngineShadow({
+    runId,
+    engine: selectedEngine,
+    source: resolveEngineSelectionSource(opts.engine, selfImplementConfig.engine),
+    recordedAt: new Date().toISOString(),
+    caller: 'runSelfImplement',
+  });
   return driveSiPipeline({
     engine: selectedEngine,
     runId,
@@ -10110,4 +10130,40 @@ export function isDeterministicRequestRejection(message: string): boolean {
   if (!message) return false;
   if (/\b(?:429|408|5\d\d)\b|rate[_ -]?limit|overloaded|timeout|timed out/i.test(message)) return false;
   return /invalid_request_error|\b(?:API|HTTP)\s*(?:400|404|422)\b|model[^.]{0,40}not supported|is deprecated for this model|unsupported (?:parameter|value)/i.test(message);
+}
+
+/** W3 3b failure-preservation stage bridge (`SI-STAGE-PRESERVE`). */
+export async function executeOrchestratorPreserveStage(
+  ask: PreserveStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<PreserveStageResult>> {
+  return runPreserveStage({ ask, context, prior });
+}
+
+/** W3 3a implementation stage bridge (`SI-STAGE-IMPLEMENT`). */
+export async function executeOrchestratorImplementStage(
+  ask: ImplementStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<ImplementStageResult>> {
+  return runImplementStage({ ask, context, prior });
+}
+
+/** W3 3d open-pr stage bridge (`SI-STAGE-OPENPR-MERGE`). */
+export async function executeOrchestratorOpenPrStage(
+  ask: OpenPrStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<OpenPrStageResult>> {
+  return runOpenPrStage({ ask, context, prior });
+}
+
+/** W3 3d merge stage bridge (`SI-STAGE-OPENPR-MERGE`). */
+export async function executeOrchestratorMergeStage(
+  ask: MergeStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<MergeStageResult>> {
+  return runMergeStage({ ask, context, prior });
 }

@@ -343,7 +343,7 @@ test('tasks adopt-pr binds an existing OPEN PR once without relaunch and queues 
       releaseVersions: () => ['0.2.26'],
       adoptRunTerminal: () => true,
       adoptChecklist: (version) => ({ version, released: '', dev: '', items: version === '0.2.26' ? [{ id: card.checklistId!, title: 'work', status: 'yellow', updatedAt: '', updatedBy: '' }] : [], history: [] }),
-      adoptPrView: () => ({ number: 26619, url: 'https://github.com/ElanvitalAI/elanous/pull/26619', state: 'OPEN', baseRefName: 'main', headRefOid: 'a'.repeat(40) }),
+      adoptPrView: () => ({ number: 26619, url: 'https://github.com/joosung80/elanous-agent/pull/26619', state: 'OPEN', baseRefName: 'main', headRefOid: 'a'.repeat(40) }),
     };
     const first = await run(['tasks', 'adopt-pr', '26619', '--card', card.id, '--json'], deps);
     const second = await run(['tasks', 'adopt-pr', '26619', '--card', card.id, '--json'], deps);
@@ -356,7 +356,7 @@ test('tasks adopt-pr binds an existing OPEN PR once without relaunch and queues 
     expect(afterClose.code).toBe(1);
     expect(afterClose.lines[0]).toContain('이미 닫힌 입양 카드');
     writeTaskCards(path, [bound]);
-    expect(bound.pr).toEqual({ number: 26619, url: 'https://github.com/ElanvitalAI/elanous/pull/26619' });
+    expect(bound.pr).toEqual({ number: 26619, url: 'https://github.com/joosung80/elanous-agent/pull/26619' });
     expect(bound.checklistVersion).toBe('0.2.26');
     expect(bound.history.filter((item) => item.event === 'pr-adopted')).toHaveLength(1);
     expect(rejudgeCandidates({ [card.id]: bound })).toEqual([card.id]);
@@ -428,18 +428,18 @@ test('new-card PR adoption pins the selected checklist version and rejects a sec
   const dir = mkdtempSync(join(tmpdir(), 'ta-adopt-version-'));
   try {
     const path = join(dir, 'cards.json');
-    const pr = { number: 80, url: 'https://github.com/ElanvitalAI/elanous/pull/80', state: 'OPEN', baseRefName: 'main', headRefOid: 'b'.repeat(40) };
-    const result = adoptExistingPr({ pr, repo: 'ElanvitalAI/elanous', statePath: path, checklist: { version: '0.2.26', id: 'CELL', title: 'work', status: 'yellow' } });
+    const pr = { number: 80, url: 'https://github.com/joosung80/elanous-agent/pull/80', state: 'OPEN', baseRefName: 'main', headRefOid: 'b'.repeat(40) };
+    const result = adoptExistingPr({ pr, repo: 'joosung80/elanous-agent', statePath: path, checklist: { version: '0.2.26', id: 'CELL', title: 'work', status: 'yellow' } });
     expect(result.card.checklistVersion).toBe('0.2.26');
     expect(result.card.status).toBe('launched');
-    expect(() => adoptExistingPr({ pr, repo: 'ElanvitalAI/elanous', statePath: path, checklist: { version: '0.2.26', id: 'CELL', title: 'work', status: 'yellow' } })).toThrow('이미 카드');
+    expect(() => adoptExistingPr({ pr, repo: 'joosung80/elanous-agent', statePath: path, checklist: { version: '0.2.26', id: 'CELL', title: 'work', status: 'yellow' } })).toThrow('이미 카드');
     expect(() => adoptExistingPr({ pr, repo: 'another/repo', statePath: path, checklist: { version: '0.2.26', id: 'CELL', title: 'work', status: 'yellow' } })).toThrow('OPEN/main');
     const second: TaskCard = { id: 'ta-second', text: 'same cell', checklistId: 'CELL', createdAt: '2026-10-13T00:00:00Z', status: 'launched', history: [] };
     writeTaskCards(path, [result.card, second]);
-    expect(() => adoptExistingPr({ pr: { ...pr, number: 81, url: pr.url.replace('/80', '/81') }, repo: 'ElanvitalAI/elanous', statePath: path,
+    expect(() => adoptExistingPr({ pr: { ...pr, number: 81, url: pr.url.replace('/80', '/81') }, repo: 'joosung80/elanous-agent', statePath: path,
       cardId: second.id, version: '0.2.26', observedRun: {} })).toThrow('이미 TA 착지 후보');
     writeFileSync(path, JSON.stringify({ tasks: { [second.id]: second } }));
-    expect(() => adoptExistingPr({ pr: { ...pr, number: 82, url: pr.url.replace('/80', '/82') }, repo: 'ElanvitalAI/elanous', statePath: path,
+    expect(() => adoptExistingPr({ pr: { ...pr, number: 82, url: pr.url.replace('/80', '/82') }, repo: 'joosung80/elanous-agent', statePath: path,
       checklist: { version: '0.2.26', id: 'CELL', title: 'work', status: 'yellow' } })).toThrow('--card로 그 카드를 선택');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -448,7 +448,7 @@ test('tasks adopt-pr --rebind atomically moves a failed old-version PR to a new 
   const dir = mkdtempSync(join(tmpdir(), 'ta-adopt-rebind-'));
   try {
     const path = join(dir, 'cards.json');
-    const url = 'https://github.com/ElanvitalAI/elanous/pull/31230';
+    const url = 'https://github.com/joosung80/elanous-agent/pull/31230';
     const old: TaskCard = { id: 'ta-old-version', text: 'old cell', checklistId: 'OLD-CELL', checklistVersion: '0.2.36',
       status: 'failed', taLand: true, runId: 'run-old', createdAt: '2026-10-22T00:00:00Z',
       pr: { number: 31230, url }, adoptedPr: { pr: 31230, url, head: 'a'.repeat(40), at: '2026-10-22T01:00:00Z' },
@@ -485,7 +485,7 @@ test('tasks adopt-pr --rebind refuses a live old-card run without exact terminal
   const dir = mkdtempSync(join(tmpdir(), 'ta-adopt-rebind-live-'));
   try {
     const path = join(dir, 'cards.json');
-    const url = 'https://github.com/ElanvitalAI/elanous/pull/31230';
+    const url = 'https://github.com/joosung80/elanous-agent/pull/31230';
     const old: TaskCard = { id: 'ta-old-live', text: 'old cell', checklistId: 'OLD-CELL', checklistVersion: '0.2.36',
       status: 'launched', taLand: true, runId: 'run-old', createdAt: '2026-10-22T00:00:00Z', history: [], pr: { number: 31230, url } };
     writeTaskCards(path, [old]);
@@ -504,7 +504,7 @@ test('tasks adopt-pr promotes a registry-bound PR only with terminal proof and t
   const dir = mkdtempSync(join(tmpdir(), 'ta-adopt-bound-'));
   try {
     const path = join(dir, 'cards.json');
-    const url = 'https://github.com/ElanvitalAI/elanous/pull/26619';
+    const url = 'https://github.com/joosung80/elanous-agent/pull/26619';
     const card: TaskCard = { id: 'ta-registry-bound', text: 'existing', checklistId: 'CELL', status: 'launched',
       runId: 'run-parent', createdAt: '2026-10-13T00:00:00Z', history: [], pr: { number: 26619, url } };
     writeTaskCards(path, [card]);
@@ -555,7 +555,7 @@ test('tasks adopt-pr promotes a registry-bound PR only with terminal proof and t
 });
 
 test('adoption of a launched run requires the exact child PR and terminal status', () => {
-  const pr = { number: 80, url: 'https://github.com/ElanvitalAI/elanous/pull/80', state: 'OPEN', baseRefName: 'main', headRefOid: 'b'.repeat(40) };
+  const pr = { number: 80, url: 'https://github.com/joosung80/elanous-agent/pull/80', state: 'OPEN', baseRefName: 'main', headRefOid: 'b'.repeat(40) };
   const card: TaskCard = { id: 'ta-running', text: 'work', checklistId: 'CELL', createdAt: '2026-10-13T00:00:00Z', status: 'launched', history: [], runId: 'run-parent' };
   const parent: RunLedgerEntry[] = [{ runId: 'run-parent', timestamp: '', event: 'pod-child-run', data: { childRunId: 'run-child' } }];
   const child: RunLedgerEntry[] = [{ runId: 'run-child', timestamp: '', event: 'pr-opened', data: { number: 80, url: pr.url } }];
@@ -615,7 +615,7 @@ async function run(args: string[], deps: TasksCliDeps, readRealGoalLedgers = fal
   registerTasksCommands(program, {
     ...(args.includes('cover') && !readRealGoalLedgers ? { coverGoalAsks: () => [], coverGoalRuns: () => [] } : {}),
     handOpenPrRun: () => ({ status: 0, stdout: '[]' }),
-    handOriginRepo: () => 'https://github.com/ElanvitalAI/elanous',
+    handOriginRepo: () => 'https://github.com/joosung80/elanous-agent',
     ...deps, output: (line) => lines.push(line),
   });
   const previous = process.exitCode;
@@ -756,7 +756,7 @@ test('tasks map --live runs one real read-only draft graph in an isolated state 
           graphInput: { mapRunId, snapshotTime, inventoryComplete: true,
             inventory: { complete: true, snapshotTime, mainSha: sha, items: [item] }, mainSha: sha, item } }],
           complete: true, snapshotTime, snapshotRef: 'fixture@protected-draft', recipeSha: sha,
-          mainSha: sha, checklistSnapshotPath: null, requestedPool: 'node-b', selectedPool: 'node-b', imageCommit: null };
+          mainSha: sha, checklistSnapshotPath: null, requestedPool: 'msb1', selectedPool: 'msb1', imageCommit: null };
       },
     });
     expect(result.code ?? 0).toBe(0);
@@ -783,7 +783,7 @@ test('tasks map --ids selects only requested inventory IDs and records absent ID
     return { items: [{ id: 'OTHER', text: 'other' }, { id: 'TARGET', text: 'target' }],
       complete: true, snapshotTime: '2026-10-24T00:00:00Z', snapshotRef: 'fixture',
       recipeSha: sha, mainSha: sha, checklistSnapshotPath: join(dir, 'checklist.json'),
-      requestedPool: 'node-b', selectedPool: null, imageCommit: null };
+      requestedPool: 'msb1', selectedPool: null, imageCommit: null };
   } };
   try {
     const mapped = await run(['tasks', 'map', '--recipe', 'green-close', '--from', 'landed-but-yellow',
@@ -1568,9 +1568,9 @@ test('tasks hand reuses one OPEN PR for its release cell and fails closed on an 
       { id: cell, level: 'task', title, status: 'open' },
     ] }],
     adoptChecklist: (foundVersion) => ({ version: foundVersion, released: '', dev: '', items: [{ id: cell, title, status: 'yellow', updatedAt: '', updatedBy: '' }], history: [] }),
-    adoptPrView: () => ({ number: 30262, url: 'https://github.com/ElanvitalAI/elanous/pull/30262', state: 'OPEN', baseRefName: 'main', headRefOid: 'a'.repeat(40) }),
+    adoptPrView: () => ({ number: 30262, url: 'https://github.com/joosung80/elanous-agent/pull/30262', state: 'OPEN', baseRefName: 'main', headRefOid: 'a'.repeat(40) }),
     taskLauncher: (_args, _cwd, launchContext) => { launched++; return { runId: launchContext?.runId }; },
-    handOriginRepo: () => 'https://github.com/ElanvitalAI/elanous',
+    handOriginRepo: () => 'https://github.com/joosung80/elanous-agent',
   };
   try {
     for (const result of [
@@ -1587,7 +1587,7 @@ test('tasks hand reuses one OPEN PR for its release cell and fails closed on an 
     }
     const wrongNumber = await run(['tasks', 'hand', '--checklist', cell, '--version', version, '--live'], {
       ...base, handOpenPrRun: () => ({ status: 0, stdout: JSON.stringify([row(30262)]) }),
-      adoptPrView: () => ({ number: 30263, url: 'https://github.com/ElanvitalAI/elanous/pull/30263', state: 'OPEN', baseRefName: 'main', headRefOid: 'a'.repeat(40) }),
+      adoptPrView: () => ({ number: 30263, url: 'https://github.com/joosung80/elanous-agent/pull/30263', state: 'OPEN', baseRefName: 'main', headRefOid: 'a'.repeat(40) }),
     });
     expect(wrongNumber.code).toBe(1);
     expect(wrongNumber.lines.join('\n')).toContain('조회 PR 번호가 다르다');
@@ -1606,8 +1606,8 @@ test('tasks hand reuses one OPEN PR for its release cell and fails closed on an 
     expect(adopted.code ?? 0).toBe(0);
     const response = JSON.parse(adopted.lines[0]!);
     expect(response).toMatchObject({ pr: 30262, head: 'a'.repeat(40), launched: false });
-    expect(readTaskCard(response.card, statePath)?.pr).toEqual({ number: 30262, url: 'https://github.com/ElanvitalAI/elanous/pull/30262' });
-    expect(censusArgs.every((args) => args.includes('--repo') && args[args.indexOf('--repo') + 1] === 'ElanvitalAI/elanous')).toBe(true);
+    expect(readTaskCard(response.card, statePath)?.pr).toEqual({ number: 30262, url: 'https://github.com/joosung80/elanous-agent/pull/30262' });
+    expect(censusArgs.every((args) => args.includes('--repo') && args[args.indexOf('--repo') + 1] === 'joosung80/elanous-agent')).toBe(true);
     expect(censusArgs.every((args) => args.includes('--search') && args[args.indexOf('--search') + 1] === `in:body "${cell}"`
       && args.includes('--limit') && args[args.indexOf('--limit') + 1] === '1000')).toBe(true);
     expect(launched).toBe(0);
@@ -2456,7 +2456,7 @@ test('tasks rejudge --all requests at most one review across remote cards in one
   const head = 'a'.repeat(40);
   const cards: TaskCard[] = [30, 31].map((pr) => ({ id: `ta-review-${pr}`, text: 'review', createdAt: new Date().toISOString(),
     status: 'launched', taLand: true, runId: `run-${pr}`, runChildId: `child-${pr}`,
-    parentHost: { host: 'node-b' }, pr: { number: pr, url: `https://github.com/o/r/pull/${pr}` }, history: [] }));
+    parentHost: { host: 'msb1' }, pr: { number: pr, url: `https://github.com/o/r/pull/${pr}` }, history: [] }));
   writeTaskCards(statePath, cards);
   const requested: number[] = [];
   try {
@@ -2498,7 +2498,7 @@ test('tasks rejudge --all queues one exact-head mf0 card and caps the next land 
         live: { repoCandidates: () => [{ source: 'host', cwd: root }],
           prHead: async (pr) => ({ head, state: 'OPEN', branch: 'feature', url: `https://github.com/o/r/pull/${pr}` }),
           landPrHead: async (pr) => ({ head, state: 'OPEN', branch: 'feature', isDraft: false, url: `https://github.com/o/r/pull/${pr}` }),
-          landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'node-b' },
+          landQueueConfig: { command: '/ops/land-enqueue.sh', remote: 'msb1' },
           landWorktree: { localHead: () => head, localBranch: () => 'feature' },
           queueLanding: async ({ pr }) => { queued.push(pr); return { status: 0, stdout: `OK #${pr} queued` }; } } },
     });
@@ -2549,7 +2549,7 @@ test('tasks rejudge --all selects a formerly unbound remote parent after HQ mirr
   const parent = 'run-11111111-1111-4111-8111-111111111111';
   const child = 'run-22222222-2222-4222-8222-222222222222';
   const url = 'https://github.com/o/r/pull/30';
-  const dir = remoteLedgerMirrorDir(root, 'node-b');
+  const dir = remoteLedgerMirrorDir(root, 'msb1');
   const parentRow = { runId: parent, event: 'pod-child-run', data: { childRunId: child } };
   const childPr = { runId: child, event: 'pr-opened', data: { number: 30, url } };
   const remote = new Map([[parent, JSON.stringify(parentRow) + '\n'], [child, JSON.stringify(childPr) + '\n']]);
@@ -2561,7 +2561,7 @@ test('tasks rejudge --all selects a formerly unbound remote parent after HQ mirr
   };
   writeFileSync(taskStatePath, JSON.stringify({ tasks: { 'ta-remote': {
     id: 'ta-remote', text: 'repair', createdAt: new Date().toISOString(), status: 'launched', taLand: true,
-    runId: parent, parentHost: { host: 'node-b' }, history: [],
+    runId: parent, parentHost: { host: 'msb1' }, history: [],
   } } }));
   const deps: TasksCliDeps = { taskStatePath, registerSink: async () => true,
     cardRunEvidence: { ssh }, remoteLedgerMirror: () => {}, rejudge: { liveMoves: new Set(['review']), remoteRunTerminal: () => true,
@@ -2590,8 +2590,8 @@ test('TA-CARD-OUTCOMES-CLI — tasks outcomes --since 24h --json 은 카드·PR 
     const ledgerDir = join(dir, 'run-ledger');
     const now = Date.parse('2026-10-21T02:00:00.000Z');
     const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
-    const url = 'https://github.com/ElanvitalAI/elanous/pull/123';
-    const urlRecovered = 'https://github.com/ElanvitalAI/elanous/pull/456';
+    const url = 'https://github.com/joosung80/elanous-agent/pull/123';
+    const urlRecovered = 'https://github.com/joosung80/elanous-agent/pull/456';
     writeTaskCards(statePath, [
       { id: 'ta-out-pr', text: 'PR 성공', seat: 'TC', checklistId: 'CELL-PR', status: 'launched',
         runId: 'run-out-a', createdAt: ago(30), pr: { number: 123, url },
@@ -2602,7 +2602,7 @@ test('TA-CARD-OUTCOMES-CLI — tasks outcomes --since 24h --json 은 카드·PR 
         ] },
       // 종료 시각은 «종결 사건 줄»이 정한다 — 창 밖 run-bound(30시간 전)가 아니라 1시간 전 실패 줄이 종료 시각이다.
       { id: 'ta-out-samecell', text: 'same-cell 거부', seat: 'TC', checklistId: 'CELL-SAME', status: 'failed',
-        runId: 'run-out-b', parentHost: { host: 'node-b' }, createdAt: ago(30),
+        runId: 'run-out-b', parentHost: { host: 'msb1' }, createdAt: ago(30),
         history: [{ at: ago(30), event: 'run-bound', runId: 'run-out-b' }, { at: ago(1), event: 'failed' }] },
       { id: 'ta-out-noprogress', text: 'no-progress', seat: 'TC', checklistId: 'CELL-NP', status: 'failed',
         runId: 'run-out-c', createdAt: ago(30),
@@ -2634,7 +2634,7 @@ test('TA-CARD-OUTCOMES-CLI — tasks outcomes --since 24h --json 은 카드·PR 
     appendRunLedgerEntry({ runId: 'run-out-a', event: 'pod-child-run', data: { childRunId: 'run-out-a-child' } }, ledgerDir);
     appendRunLedgerEntry({ runId: 'run-out-a-child', event: 'pr-opened', data: { number: 123, url } }, ledgerDir);
     appendRunLedgerEntry({ runId: 'run-out-a-child', event: 'run-status', data: { runStatus: 'completed' } }, ledgerDir);
-    const remoteLedgerDir = remoteLedgerMirrorDir(dir, 'node-b');
+    const remoteLedgerDir = remoteLedgerMirrorDir(dir, 'msb1');
     appendRunLedgerEntry({ runId: 'run-out-b', event: 'pod-child-run', data: { childRunId: 'run-out-b-child' } }, remoteLedgerDir);
     appendRunLedgerEntry({ runId: 'run-out-b-child', event: 'child-error', data: { error: 'runs stopped: same-cell 가드 — 카드 ta-other 가 CELL-SAME 을 이미 잡고 있다' } }, remoteLedgerDir);
     appendRunLedgerEntry({ runId: 'run-out-c', event: 'pod-child-run', data: { childRunId: 'run-out-c-child' } }, ledgerDir);
@@ -2646,7 +2646,7 @@ test('TA-CARD-OUTCOMES-CLI — tasks outcomes --since 24h --json 은 카드·PR 
     expect(result.code ?? 0).toBe(0);
     const body = JSON.parse(result.lines[0]!);
     expect(body.rows).toMatchObject([
-      { cell: 'CELL-SAME', card: 'ta-out-samecell', runId: 'run-out-b', childRunId: 'run-out-b-child', host: 'node-b',
+      { cell: 'CELL-SAME', card: 'ta-out-samecell', runId: 'run-out-b', childRunId: 'run-out-b-child', host: 'msb1',
         endedAt: ago(1), cardStatus: 'failed', pr: null,
         reason: 'runs stopped: same-cell 가드 — 카드 ta-other 가 CELL-SAME 을 이미 잡고 있다', reasonFrom: 'child-ledger:child-error' },
       { cell: 'CELL-NP', card: 'ta-out-noprogress', runId: 'run-out-c', childRunId: 'run-out-c-child', host: null,
@@ -2728,8 +2728,8 @@ test('TA-CARD-OUTCOMES-LIVE — 실물 CLI 프로세스가 --test 우주의 세 
       { id: 'ta-live-failed', text: '실패', seat: 'TC', checklistId: 'CELL-LIVE-FAIL', status: 'failed', createdAt: ago(30),
         history: [{ at: ago(30), event: 'run-bound' }, { at: ago(0.5), event: 'failed', detail: 'same-cell 가드 — 자식 런 실패\u001b[31m' }] },
       { id: 'ta-live-merged', text: '종결', seat: 'TC', checklistId: 'CELL-LIVE-MERGE', status: 'launched', createdAt: ago(30),
-        pr: { number: 777, url: 'https://github.com/ElanvitalAI/elanous/pull/777' },
-        prTerminal: { pr: 777, url: 'https://github.com/ElanvitalAI/elanous/pull/777', head: 'c'.repeat(40), state: 'MERGED', at: ago(1) },
+        pr: { number: 777, url: 'https://github.com/joosung80/elanous-agent/pull/777' },
+        prTerminal: { pr: 777, url: 'https://github.com/joosung80/elanous-agent/pull/777', head: 'c'.repeat(40), state: 'MERGED', at: ago(1) },
         history: [{ at: ago(1.5), event: 'postland', detail: 'MERGED #777 · 칸 green' }] },
       { id: 'ta-live-noprogress', text: '진척 없음', seat: 'TC', checklistId: 'CELL-LIVE-NP', status: 'failed', createdAt: ago(30),
         runChildId: 'run-live-noprogress-child', history: [{ at: ago(2), event: 'failed' }] },
@@ -2769,7 +2769,7 @@ test('PROVE-DRAFT-PR-FAIL-1052: 증거 명령: bun test src/cli/tasks-clitestts'
     const statePath = join(universe, 'task-agent-actions.json');
     const now = Date.now();
     const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
-    const url = (n: number) => `https://github.com/ElanvitalAI/elanous/pull/${n}`;
+    const url = (n: number) => `https://github.com/joosung80/elanous-agent/pull/${n}`;
     writeTaskCards(statePath, [
       // PR 성공 — 자식 원장에 종결 오류 꼬리가 없다: 종결 사유 원문 없음.
       { id: 'ta-reason-pr', text: 'PR 성공', seat: 'TC', checklistId: 'CELL-REASON-PR', status: 'launched',
@@ -2779,7 +2779,7 @@ test('PROVE-DRAFT-PR-FAIL-1052: 증거 명령: bun test src/cli/tasks-clitestts'
         history: [{ at: ago(1), event: 'postland', detail: 'MERGED #511 · 칸 green' }] },
       // same-cell 거부 — 자식 원장 child-error 꼬리가 이 행의 종결 사유 원문이다.
       { id: 'ta-reason-samecell', text: 'same-cell 거부', seat: 'TC', checklistId: 'CELL-REASON-SAME', status: 'failed',
-        runId: 'run-reason-same', runChildId: 'run-reason-same-child', parentHost: { host: 'node-b' }, createdAt: ago(30),
+        runId: 'run-reason-same', runChildId: 'run-reason-same-child', parentHost: { host: 'msb1' }, createdAt: ago(30),
         history: [{ at: ago(30), event: 'run-bound', runId: 'run-reason-same' }, { at: ago(2), event: 'failed' }] },
       // no-progress — 자식 원장 pr-open-failed 꼬리가 이 행의 종결 사유 원문이다.
       { id: 'ta-reason-noprogress', text: 'no-progress', seat: 'TC', checklistId: 'CELL-REASON-NP', status: 'failed',
@@ -2789,7 +2789,7 @@ test('PROVE-DRAFT-PR-FAIL-1052: 증거 명령: bun test src/cli/tasks-clitestts'
     const ledgerDir = join(universe, 'run-ledger');
     appendRunLedgerEntry({ runId: 'run-reason-pr', event: 'pod-child-run', data: { childRunId: 'run-reason-pr-child' } }, ledgerDir);
     appendRunLedgerEntry({ runId: 'run-reason-pr-child', event: 'pr-opened', data: { number: 511, url: url(511) } }, ledgerDir);
-    const remoteLedgerDir = remoteLedgerMirrorDir(universe, 'node-b');
+    const remoteLedgerDir = remoteLedgerMirrorDir(universe, 'msb1');
     appendRunLedgerEntry({ runId: 'run-reason-same', event: 'pod-child-run', data: { childRunId: 'run-reason-same-child' } }, remoteLedgerDir);
     appendRunLedgerEntry({ runId: 'run-reason-same-child', event: 'child-error',
       data: { error: 'runs stopped: same-cell 가드 — 카드 ta-other 가 CELL-REASON-SAME 을 이미 잡고 있다' } }, remoteLedgerDir);
@@ -2815,7 +2815,7 @@ test('PROVE-DRAFT-PR-FAIL-1052: 증거 명령: bun test src/cli/tasks-clitestts'
         host: null, endedAt: ago(1.5), cardStatus: 'failed', pr: null,
         reason: 'no-progress: 구현 자식이 세 번 연속 같은 파일만 고쳤다', reasonFrom: 'child-ledger:pr-open-failed' },
       { cell: 'CELL-REASON-SAME', card: 'ta-reason-samecell', runId: 'run-reason-same', childRunId: 'run-reason-same-child',
-        host: 'node-b', endedAt: ago(2), cardStatus: 'failed', pr: null,
+        host: 'msb1', endedAt: ago(2), cardStatus: 'failed', pr: null,
         reason: 'runs stopped: same-cell 가드 — 카드 ta-other 가 CELL-REASON-SAME 을 이미 잡고 있다', reasonFrom: 'child-ledger:child-error' },
     ]);
     expect(report.aggregate).toMatchObject({ cards: 3, cardTerminals: 2, prTerminals: 1, failedCardTerminals: 2, missingReason: 0,
@@ -3053,7 +3053,7 @@ test('RUN-DOCTOR-RELAUNCH-PREFLIGHT — 카드 문면만으로 환경 원인을 
 const modelSizeUniverse = (now: number) => {
   const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
   const head = 'a'.repeat(40);
-  const url = (n: number) => `https://github.com/ElanvitalAI/elanous/pull/${n}`;
+  const url = (n: number) => `https://github.com/joosung80/elanous-agent/pull/${n}`;
   const smallText = '대상 경로: src/one.ts\n바꿀 것: 한 동작만 바꾼다';
   const largeText = '대상 경로: src/one.ts · src/two.ts · src/three.ts\n바꿀 것:\n- 첫째 동작\n- 둘째 동작';
   const small = { text: smallText, targetPaths: ['src/one.ts'] };
@@ -3239,8 +3239,8 @@ test('TA-CARD-OUTCOMES-PR-CHRONOLOGY — 재결속 전후 사건은 시각만 �
     const statePath = join(dir, 'task-agent-actions.json');
     const now = Date.parse('2026-10-21T02:00:00.000Z');
     const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
-    const url = 'https://github.com/ElanvitalAI/elanous/pull/789';
-    const mergedUrl = 'https://github.com/ElanvitalAI/elanous/pull/790';
+    const url = 'https://github.com/joosung80/elanous-agent/pull/789';
+    const mergedUrl = 'https://github.com/joosung80/elanous-agent/pull/790';
     writeTaskCards(statePath, [{ id: 'ta-old-failure', text: '옛 실패', checklistId: 'CELL-OLD',
       status: 'failed', createdAt: ago(30), pr: { number: 789, url },
       prTerminal: { pr: 789, url, head: 'd'.repeat(40), state: 'CLOSED', at: ago(1) },
@@ -3269,7 +3269,7 @@ test('TA-OUTCOMES-TERMINAL-REASON 실물 두 건 — 옛 손종결 카드의 오
   const universe = mkdtempSync(join(tmpdir(), 'ta-outcomes-terminal-universe-'));
   try {
     const statePath = join(universe, 'task-agent-actions.json');
-    const url = (n: number) => `https://github.com/ElanvitalAI/elanous/pull/${n}`;
+    const url = (n: number) => `https://github.com/joosung80/elanous-agent/pull/${n}`;
     const closedAt = '2026-10-20T06:00:00.000Z';
     const prClosedAt = '2026-10-22T07:00:00.000Z';
     const prMergedAt = '2026-10-22T08:00:00.000Z';
@@ -3330,9 +3330,9 @@ test('TA-OUTCOMES-TERMINAL-REASON 원격 — 호스트 거울의 자식 오류�
     const card = (id: string, runId: string, host: string): TaskCard => ({ id, text: '원격 실패', status: 'failed',
       runId, runChildId: `${runId}-child`, parentHost: { host }, createdAt: '2026-10-21T00:00:00.000Z',
       history: [{ at: endedAt, event: 'failed' }] });
-    writeTaskCards(statePath, [card('ta-remote-mirrored', 'run-remote-mirrored', 'node-b'),
+    writeTaskCards(statePath, [card('ta-remote-mirrored', 'run-remote-mirrored', 'msb1'),
       card('ta-remote-unmirrored', 'run-remote-unmirrored', 'wsl')]);
-    const mirror = remoteLedgerMirrorDir(root, 'node-b');
+    const mirror = remoteLedgerMirrorDir(root, 'msb1');
     appendRunLedgerEntry({ runId: 'run-remote-mirrored', event: 'pod-child-run',
       data: { childRunId: 'run-remote-mirrored-child' } }, mirror);
     appendRunLedgerEntry({ runId: 'run-remote-mirrored-child', event: 'child-error',
@@ -3364,7 +3364,7 @@ test('MODEL-SIZE-OUTCOME-MEASURE 반례 — 실행·성공이 명시되지 않�
     const now = Date.parse('2026-10-21T02:00:00.000Z');
     const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
     const head = 'f'.repeat(40);
-    const url = (n: number) => `https://github.com/ElanvitalAI/elanous/pull/${n}`;
+    const url = (n: number) => `https://github.com/joosung80/elanous-agent/pull/${n}`;
     const trimLine = (executed?: boolean, ok?: boolean) => ({ at: ago(2), event: 'hand-move' as const, kind: 'trim-scope',
       ...(executed === undefined ? {} : { executed }), ...(ok === undefined ? {} : { ok }), detail: '범위를 잘랐다는 기록' });
     const card = (id: string, executed?: boolean, ok?: boolean): TaskCard => ({

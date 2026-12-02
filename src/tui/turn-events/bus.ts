@@ -1,8 +1,12 @@
 import { createTurnEventRing, type CompletedTurnEvent } from './ring.js';
+import { retryBackoffMs } from './retry-backoff.js';
 import { debug } from '../../debug/log.js';
 import { compareTurnEvents, type TurnEvent, type TurnEventBus, type TurnEventSource } from '../../turn-capsule/contract.js';
+import { createNoticeDedupeGate, type NoticeDedupeGate } from './notice-dedupe.js';
 
 export interface TurnEventBusOptions {
+  /** INBOX-1D — a shared dedupe judge (bus + notice producers + mid-turn box). Absent = a private gate (old behavior). */
+  readonly dedupe?: NoticeDedupeGate;
   readonly now?: () => number;
   readonly history?: { record(entry: CompletedTurnEvent): boolean; snapshot(): { rows: CompletedTurnEvent[]; evicted: number } };
   readonly log?: (event: string, data: Record<string, unknown>) => void;
@@ -25,10 +29,10 @@ export function createTurnEventBus(options: TurnEventBusOptions = {}): TurnEvent
   const log = (event: string, row: Entry, extra: Record<string, unknown> = {}): void => {
     try { logger(event, { eventId: row.event.id, source: row.event.source, ...extra }); } catch { /* observation must not change delivery */ }
   };
-  const defaultBackoff = (_source: TurnEventSource, failures: number): number => Math.min(60_000, 1000 * 2 ** Math.min(failures - 1, 6));
+  const defaultBackoff = (_source: TurnEventSource, failures: number): number => retryBackoffMs(failures, 1_000, 60_000);
   const backoff = options.backoffMs ?? defaultBackoff;
   const byId = new Map<string, Entry>();
-  const keys = new Set<string>();
+  const dedupe = options.dedupe ?? createNoticeDedupeGate();
   const ready = (): Entry[] => {
     const time = now();
     return [...byId.values()].filter(row => row.state === 'waiting' && row.readyAt <= time)
@@ -38,9 +42,10 @@ export function createTurnEventBus(options: TurnEventBusOptions = {}): TurnEvent
   return {
     history: () => history.snapshot(),
     publish(event) {
-      if (keys.has(event.dedupeKey) || byId.has(event.id)) return { duplicate: true };
+      if (byId.has(event.id)) return { duplicate: true };
+      // INBOX-1D — the dedupeKey judge is the shared gate: a queue notice or mid-turn box may have claimed it first.
+      if (!dedupe.claim(event.dedupeKey, event.id)) return { duplicate: true };
       const entry: Entry = { event: snapshot(event), state: 'waiting', readyAt: Number.NEGATIVE_INFINITY, failures: 0 };
-      keys.add(event.dedupeKey);
       byId.set(event.id, entry);
       log('turn-life:event-queued', entry);
       return { duplicate: false };

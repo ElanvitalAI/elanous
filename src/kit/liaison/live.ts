@@ -14,7 +14,12 @@ export function situationDir(): string {
 }
 
 /** Build ⊕ write `<snapshots>/situation.json` (atomic). Returns the situation (null = write failed). */
-export function writeSituation(stateRoot: string, tp: TpSnap, dir: string = situationDir(), options: { reviewCap?: () => number | null; handSwitch?: HandSwitchRead; resourceLedger?: string } = {}): Situation | null {
+export function writeSituation(
+  stateRoot: string,
+  tp: TpSnap,
+  dir: string = situationDir(),
+  options: { reviewCap?: () => number | null; handSwitch?: HandSwitchRead; resourceLedger?: string; aExecutionKpi?: () => Situation['aExecutionKpi'] } = {},
+): Situation | null {
   try {
     let openBlocks: Record<string, number> | null = null; let judgeWaitMin: number | null = null;
     try {
@@ -75,14 +80,30 @@ export function writeSituation(stateRoot: string, tp: TpSnap, dir: string = situ
     // WIP-GUARD-AUTOPARK «손 전환 지연» (배정 A = DSP · numbers = dsp agent.yaml policies) — local files only.
     let handSwitch: Situation['handSwitch'] = null;
     try { handSwitch = readHandSwitch(stateRoot, dir, options.handSwitch); } catch { handSwitch = null; }
+    let aExecutionKpi: Situation['aExecutionKpi'] = undefined;
+    if (options.aExecutionKpi) { try { aExecutionKpi = options.aExecutionKpi(); } catch { aExecutionKpi = null; } }
     // REPAIR-LANE «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» (landing-heal's board · local file · unread → no line)
     let repairLane: Situation['repairLane'] = null;
     try { repairLane = (require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js')).readRepairBoard(stateRoot); } catch { repairLane = null; }
     // GUARDIAN-CAPACITY-DOOR: resource KPI numbers (A = GUARDIAN) from the guardian's own snapshots — local files only
     const readJ = (f: string): unknown => { try { return JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'guardian', f), 'utf8')); } catch { return null; } };
     const res = resourceMeasures(readJ('last-pulse.json'), readJ('burst-ready.json'));
-    const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue,
-      handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, maintenance, ...res };
+    // PIPELINE-RNR-ONE-STREAM: the judge stage's wait from its A's own tick file first (one writer · graphs/contracts/pipeline.yaml) —
+    // the fed snapshot's judge median is the fallback · the pipeline board (kit/pipeline · a pure fold of the op-phase capacity rows ⊕
+    // the guardian's stage-slots.json) gives the COS balance breaches and the guardian supply lag.
+    try {
+      const jt = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'judge-butler', 'last-tick.json'), 'utf8')) as { kpi?: { judgeQueueMedianWaitMin?: unknown } };
+      if (typeof jt.kpi?.judgeQueueMedianWaitMin === 'number') judgeWaitMin = jt.kpi.judgeQueueMedianWaitMin;
+    } catch { /* fed snapshot value stands */ }
+    const reviewWaitingOverSlots = reviewWaiting !== null && reviewSlots !== null ? Math.max(0, reviewWaiting - reviewSlots) : null;
+    let pipe: { pipelineBalanceBreaches: number | null; pipelineSupplyLagMaxMin: number | null; pipeline: string | null } = { pipelineBalanceBreaches: null, pipelineSupplyLagMaxMin: null, pipeline: null };
+    try {
+      const pl = require('../pipeline/live.js') as typeof import('../pipeline/live.js');
+      const b = pl.livePipelineBoard(stateRoot, Date.parse(tp.now) || Date.now());
+      if (b) pipe = { pipelineBalanceBreaches: b.balanceBreaches.length, pipelineSupplyLagMaxMin: b.supplyLagMaxMin, pipeline: (require('../pipeline/index.js') as typeof import('../pipeline/index.js')).boardLine(b) };
+    } catch { /* board unread → «?» */ }
+    const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, ...pipe,
+      handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);
     writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(dir, SITUATION_FILE));

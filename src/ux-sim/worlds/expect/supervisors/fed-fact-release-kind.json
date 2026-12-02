@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-FED-FACT-RELEASE-KIND": {
+      "expect": "green",
+      "greenSince": "2026-12-01 FED-FACT-RELEASE-KIND",
+      "reason": "Board returns record cell:release (separate from cell:veto), do not inflate OP achievement or inbound mail, and collapse into one digest line"
+    }
+  }
+}

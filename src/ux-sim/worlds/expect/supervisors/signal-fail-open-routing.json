@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SIGNAL-FAIL-OPEN-ROUTING": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Unknown sources and agent_status=unknown route fail-open to top-priority check with zero drops, unknown wake triggers retry+alert, and silent-drop allowlists are rejected"
+    }
+  }
+}

@@ -1,8 +1,8 @@
 # 수호자 · 기준선관 — 연방 호스트의 «원하는 상태» (STATE-CONVERGE · 대표 12-01 09:5x «수호자는 본부뿐 아니라 원격 머신 전체의 새너타이징» ·
 # 10:1x «yaml 내에서 · 플러그인 내의 정의로써»).
-# S: 12-01 원격 드리프트 실례 — node-b ~/.zshenv·launchctl 에 ELANOUS_CODEX_ACCOUNT=third 고정(계정 회전 막힘) · minim5 에
+# S: 12-01 원격 드리프트 실례 — msb1 ~/.zshenv·launchctl 에 ELANOUS_CODEX_ACCOUNT=third 고정(계정 회전 막힘) · minim5 에
 #    ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 없음(미러 대신 기기 로그인) · 원격 els 서버 plist 에 COLORTERM 없음(원격 탭 색 깨짐) ·
-#    node-c 는 els 서버 없음(--http 수기 편입).
+#    minih 는 els 서버 없음(--http 수기 편입).
 # C: 각각 사람이 ssh 로 고쳤고, 수호자는 «허용 명령 밖» 이라 OP 로 올렸다.
 # Q: 새 기준선 한 줄을 어떻게 코드 0 으로 더하나?
 # A: 아래 items 에 한 줄. 어휘 = src/loop-agent/v3/state-converge.ts 머리(sense · expect · fix · gate · restart · applies · notify).
@@ -73,3 +73,52 @@ items:
     when: { sense: { file-exists: { file: ~/Library/LaunchAgents/dev.elanous.els.plist } }, expect: { equals: true } }
     sense: { plist-key: { file: ~/Library/LaunchAgents/dev.elanous.els.plist, key: ProgramArguments } }
     expect: { contains: '--http' }
+  # ── 홈 루트 디렉토리 정책 (HOST-DIR-POLICY-YAML · 대표 12-01 09:4x «원격 디렉토리 정책부터» — cc2·cx4 류 루트 얼룩) ──
+  - id: home-dirs-new
+    why: 홈 루트의 새 최상위 디렉토리는 허용 뿌리 아래에만 생긴다(루트 생성 금지) — 원격 탭의 새 체크아웃·스크래치는 ~/worktrees·~/tmp 아래에
+    sense:
+      dirs:
+        root: '~'
+        window_h: 24        # 이 창 안에 손을 댄 것만 «새» 위반(생성·수정 mtime) — 낡은 얼룩은 카드 없다(사람이 한 번 정리)
+        allow:              # 허용 뿌리 = 정책. 새 뿌리가 필요하면 이 목록에 한 줄(사람의 결정)
+          - Applications    # macOS 기본 사용자 뿌리
+          - Desktop
+          - Documents
+          - Downloads
+          - Library
+          - Movies
+          - Music
+          - Pictures
+          - Public
+          - Developer       # 앱·도구가 만든 사용자 뿌리
+          - Obsidian
+          - obsidian
+          - OrbStack
+          - Media
+          - 'Screen Studio Projects'
+          - 'DaVinci Resolve Media'
+          - worktrees      # 연방: 새 체크아웃은 이 아래
+          - work
+          - tmp
+          - temp
+          - source
+          - mirror
+          - log
+          - outbox
+          - scratchpad
+          - docs
+          - src
+          - development
+          - dotfiles
+          - backups
+          - go
+          - bin
+          - node_modules
+          - elanous-hq     # 연방 상태 뿌리
+          - elanous-hq-standby
+          - elanous-evidence
+          - elanous-quota-backup
+          - elanous-stale
+          - elanous-test-backup
+    expect: { equals: 0 }  # 깨끗한 루트 = 0 · 위반 «N: 이름» 은 카드에 실린다
+    # fix 를 선언하지 않는다 — 살아 있는 작업을 건드리지 않는다(수호자 soul). 칸마다 사람/수호자(GUARDIAN)가 처분한다

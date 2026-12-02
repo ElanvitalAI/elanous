@@ -5,7 +5,6 @@ import {
   ChannelRouter,
   codexChannelHook,
   claudeChannelHook,
-  geminiChannelHook,
   registerDefaultPatterns,
 } from '../src/agent/channel-router.js';
 
@@ -190,54 +189,5 @@ describe('claudeChannelHook', () => {
     const m = r.classify('just a response from the model', { adapterId: 'claude-pty' });
     expect(m.channel).toBe('message');
     expect(m.matchedBy).not.toMatch(/^claude-/);
-  });
-});
-
-describe('geminiChannelHook', () => {
-  test('JSON-stream tool_call maps to tool-call', () => {
-    const r = new ChannelRouter();
-    r.registerAdapterHook('gemini-pty', geminiChannelHook());
-    const m = r.classify('{"type":"tool_call","name":"bash"}', { adapterId: 'gemini-pty' });
-    expect(m.channel).toBe('tool-call');
-    expect(m.matchedBy).toBe('gemini-json-tool');
-  });
-
-  test('JSON-stream thought maps to reasoning', () => {
-    const r = new ChannelRouter();
-    r.registerAdapterHook('gemini-pty', geminiChannelHook());
-    const m = r.classify('{"type":"thought","content":"..."}', { adapterId: 'gemini-pty' });
-    expect(m.channel).toBe('reasoning');
-  });
-
-  test('JSON-stream role=model maps to message', () => {
-    const r = new ChannelRouter();
-    r.registerAdapterHook('gemini-pty', geminiChannelHook());
-    const m = r.classify('{"role":"model","text":"hi"}', { adapterId: 'gemini-pty' });
-    expect(m.channel).toBe('message');
-  });
-
-  test('plain-text prefix · "Running: ls -la"', () => {
-    const r = new ChannelRouter();
-    r.registerAdapterHook('gemini-pty', geminiChannelHook());
-    const m = r.classify('Running: ls -la', { adapterId: 'gemini-pty' });
-    expect(m.channel).toBe('tool-call');
-    expect(m.matchedBy).toBe('gemini-prefix-tool');
-  });
-
-  test('plain-text prefix · "Thinking..."', () => {
-    const r = new ChannelRouter();
-    r.registerAdapterHook('gemini-pty', geminiChannelHook());
-    const m = r.classify('Thinking. Let me look at the file', { adapterId: 'gemini-pty' });
-    expect(m.channel).toBe('reasoning');
-    expect(m.matchedBy).toBe('gemini-prefix-thinking');
-  });
-
-  test('unmatched falls through · default patterns take over', () => {
-    const r = new ChannelRouter();
-    registerDefaultPatterns(r);
-    r.registerAdapterHook('gemini-pty', geminiChannelHook());
-    const m = r.classify('plain response', { adapterId: 'gemini-pty' });
-    expect(m.channel).toBe('message');
-    expect(m.matchedBy).not.toMatch(/^gemini-/);
   });
 });

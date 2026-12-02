@@ -1,3 +1,4 @@
+import { compareTurnEvents, type TurnEvent } from '../turn-capsule/contract.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -340,10 +341,17 @@ function defaultQueuePriority(cellId: string | undefined, root: string, deps: Ha
 
 /** Seat head order: priority descending (none = lowest), then arrival ascending, then file order. RUN-IDENTITY — 신분에서 온 `runPriority` 가 여기서 승인·선점 순서를 정한다. */
 export function queueHeadBefore(a: QueueItem, b: QueueItem): boolean {
+  // Compare the two independent keys through the bus, keeping file order on ties
+  // and on malformed dates exactly as before. Seat rotation and admission gates
+  // remain outside this ordering adapter.
+  const event = (arrivedAt: number): TurnEvent => ({
+    id: '', dedupeKey: '', text: '', source: 'mail', arrivedAt,
+  });
   const pa = a.priority ?? -Infinity, pb = b.priority ?? -Infinity;
-  if (pa !== pb) return pa > pb;
+  if (pa !== pb) return compareTurnEvents(event(-pa), event(-pb)) < 0;
   const ta = Date.parse(a.at), tb = Date.parse(b.at);
-  return Number.isFinite(ta) && Number.isFinite(tb) && ta < tb;
+  return Number.isFinite(ta) && Number.isFinite(tb)
+    && compareTurnEvents(event(ta), event(tb)) < 0;
 }
 
 export class HarnessQueueDuplicateError extends Error {

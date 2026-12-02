@@ -37,6 +37,8 @@ export interface PaneIn {
   readonly sessionId?: string | null;
   /** The workspace says this seat is its coordinator. */
   readonly coordinator?: boolean;
+  /** HND-ONE-SPACE: the host the pane runs on (a column, never a space). */
+  readonly host?: string;
 }
 
 export interface PoolIn { readonly seat: string; readonly home: string; readonly state: 'idle' | 'working' | 'no-pane'; readonly cell?: string; readonly since?: number }
@@ -60,6 +62,8 @@ export interface FedSources {
   readonly installedSha: string | null;
   readonly panes: readonly PaneIn[] | null;
   readonly pool: readonly PoolIn[] | null;
+  /** HND-ONE-SPACE (대표 12-02): seat-roles.yaml hands.home_workspace — every pool hand's space (HND), whichever host its pane runs on. */
+  readonly handsHome?: string | null;
   readonly turns: readonly TurnIn[] | null;
   readonly errors: readonly ErrorIn[] | null;
   readonly queues: readonly QueueIn[] | null;
@@ -120,7 +124,10 @@ export interface FedWorld { readonly line: string; readonly stale: boolean; read
 export interface SeatRow {
   readonly seat: string;
   readonly role: SeatRole;
+  /** HND-ONE-SPACE (대표 12-02): the seat's space — a pool hand's is the pool home (HND) whichever host its pane runs on. */
   readonly workspace: string | null;
+  /** HND-ONE-SPACE: the host its pane runs on (null = no pane · unknown). */
+  readonly host?: string | null;
   readonly pane: string;
   readonly since: string | null;
   readonly build: { readonly sha: string | null; readonly age: string | null; readonly desired: string | null };
@@ -140,6 +147,10 @@ export interface Anomaly { readonly rule: string; readonly seat?: string; readon
 
 export interface FedSnapshot {
   readonly at: string;
+  /** FED-SNAPSHOT-SINGLE-FLIGHT — light (default · no git) or advanced (`--advanced` · git ⊕ board walk). Absent = before the split. */
+  readonly mode?: 'light' | 'advanced';
+  /** light: age (min) of the advanced run its git-derived fields came from · null = none fresh (those fields unmeasured). */
+  readonly advancedAgeMin?: number | null;
   readonly installedSha: string | null;
   readonly seats: readonly SeatRow[];
   readonly totals: { readonly seats: number; readonly hands: { readonly idle: number; readonly holding: number; readonly working: number; readonly noPane: number } | null;
@@ -314,7 +325,7 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
     const paneState = pane ? (pane.status?.state ?? 'UNKNOWN') : 'NO-PANE';
     const holding = !!pool && pool.state === 'idle' && lastBlockBy.has(seat);
     return {
-      seat, role: roleOf(pane, seat, poolSeats), workspace: pane?.workspace ?? pool?.home ?? null,
+      seat, role: roleOf(pane, seat, poolSeats), workspace: (pool && src.handsHome ? src.handsHome : null) ?? pane?.workspace ?? pool?.home ?? null, host: pane?.host ?? null,
       pane: paneState, since: pane?.status?.since ? new Date(pane.status.since).toISOString() : null,
       build: { sha: pane?.build?.sha ?? null, age: pane?.build?.age ?? null, desired: pane?.build?.desired ?? null }, stalled: pane?.stalled === true,
       queue: src.queues ? (queueBySeat.get(seat) ?? 0) : null,
@@ -462,8 +473,8 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
   // work was ready (a hand idle on its own claimed cell counts there, «working» here). Both are named on the head line.
   const iww = s.kpi ? String(s.kpi.idleWithWork.length) : '?';
   const la = s.totals.loopAgents;
-  out.push(`fed snapshot ${s.at} · build ${(s.installedSha ?? '?').slice(0, 10)} · seats ${s.totals.seats}${la === undefined ? '' : ` · loop agents ${la ?? '?'}`}${h ? ` · hands free ${h.idle} (no cell) · holding ${h.holding} · working ${h.working} (cell or busy) · no-pane ${h.noPane}` : ' · hands ?'} · idle-with-work ${iww} (pane idle · work ready · = fed kpi)`);
-  out.push(`${pad('SEAT', 14)}${pad('ROLE', 6)}${pad('PANE', 8)}${pad('BUILD', 9)}${pad('Q', 3)}${pad('LAST TURN', 16)}${pad('ERR f/c/o', 9)}${pad('MAIL', 10)}HAND`);
+  out.push(`fed snapshot ${s.at}${s.mode === 'light' ? ` · light (git-derived from --advanced ${s.advancedAgeMin === null || s.advancedAgeMin === undefined ? 'none' : `${s.advancedAgeMin}m ago`})` : s.mode === 'advanced' ? ' · advanced' : ''} · build ${(s.installedSha ?? '?').slice(0, 10)} · seats ${s.totals.seats}${la === undefined ? '' : ` · loop agents ${la ?? '?'}`}${h ? ` · hands free ${h.idle} (no cell) · holding ${h.holding} · working ${h.working} (cell or busy) · no-pane ${h.noPane}` : ' · hands ?'} · idle-with-work ${iww} (pane idle · work ready · = fed kpi)`);
+  out.push(`${pad('SEAT', 14)}${pad('ROLE', 6)}${pad('SPACE', 6)}${pad('HOST', 8)}${pad('PANE', 8)}${pad('BUILD', 9)}${pad('Q', 3)}${pad('LAST TURN', 16)}${pad('ERR f/c/o', 9)}${pad('MAIL', 10)}HAND`);
   const hidden = opts.all ? 0 : s.seats.filter(r => r.pane === 'NO-PANE' && r.role === 'hand').length;
   // LOOP-TAB-PARITY ②: with loop agent rows the «↻ LOOPS (n)» tab line says nothing more (--all keeps it)
   const loopTabHidden = !opts.all && s.seats.some(r => r.loop);
@@ -477,7 +488,8 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
     const build = r.build.sha ? `${r.build.sha.slice(0, 7)}${r.build.desired && r.build.desired !== r.build.sha ? '!' : ''}` : '-';
     const hand = r.hand ? `${r.hand.state}${r.hand.cell ? ` ${r.hand.cell}` : ''}` : '';
     const loopTail = r.loop ? `${hand ? ' · ' : ''}${r.loop.space}/L0 ${r.loop.l0}${r.loop.action ? ` · ${r.loop.action}` : ''}` : '';
-    out.push(`${pad(r.seat, 14)}${pad(r.role.slice(0, 5), 6)}${pad(r.pane.slice(0, 7) + (r.stalled ? '!' : ''), 8)}${pad(build, 9)}${pad(r.queue === null ? '?' : String(r.queue), 3)}${pad(turn, 16)}${pad(err, 9)}${pad(mail, 10)}${hand}${loopTail}`);
+    // HND-ONE-SPACE: SPACE = the logical space (every host's hands read HND) · HOST = where the pane runs (a badge, not a space).
+    out.push(`${pad(r.seat, 14)}${pad(r.role.slice(0, 5), 6)}${pad(r.workspace ?? '-', 6)}${pad(r.host ?? '-', 8)}${pad(r.pane.slice(0, 7) + (r.stalled ? '!' : ''), 8)}${pad(build, 9)}${pad(r.queue === null ? '?' : String(r.queue), 3)}${pad(turn, 16)}${pad(err, 9)}${pad(mail, 10)}${hand}${loopTail}`);
   }
   if (hidden) out.push(`(${hidden} declared hands without a pane hidden — --all shows them)`);
   const u = (v: unknown) => (v === null || v === undefined ? '?' : String(v));

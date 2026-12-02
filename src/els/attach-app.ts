@@ -8,20 +8,22 @@ import { buttonsLayout, hitButton } from './attach-buttons.js';
 import { planVoice, type VoiceDoor } from './voice-control.js';
 import { createVoicePopup } from './voice-popup.js';
 import { createNewTabPrompt } from './new-tab-prompt.js';
+import { verifyWorkspaceListingForRetry } from './reopen-fail-closed-policy.js';
 import { createMoveTabPicker } from './move-tab-picker.js';
 import { tabName } from './space-tabs-view.js';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { elsJournalPath } from './journal.js';
 import { readActiveBaton } from './baton.js';
 import { isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachFrame, type AttachHandlers, type Attached } from './attach-client.js';
 import { createKeyRouter, type KeyAction } from './attach-keys.js';
 import { AFTER_PREFIX, tileActionOf, type ShortcutContext } from './key-bindings.js';
-import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, NARROW_BELOW_COLS, parsePaneRows, parseRemoteRows, hostReachVerdict, sidebarWidthFor, type PaneRow } from './attach-view.js';
+import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, NARROW_BELOW_COLS, SIDE_HIDDEN_HINT, parsePaneRows, parseRemoteRows, hostReachVerdict, sidebarWidthFor, type PaneRow } from './attach-view.js';
 import { withLoopStates } from './loop-agents.js';
 import { createActiveIdleGrace } from './active-idle-grace.js';
-import { buildTabDropdown, layoutSpaceList, isActiveSeat, spaceTabKey, buildTabRow, dropdownTargets, withCommands, type DropdownTarget } from './space-tabs-view.js';
+import { buildTabDropdown, layoutSpaceList, isActiveSeat, spaceTabKey, buildTabRow, dropdownTargets, logicalSpaceRows, withCommands, type DropdownTarget } from './space-tabs-view.js';
 import { interpretMouse, wheelBytes, type MouseLayout, type MouseReport } from './attach-mouse.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
+import { clampCell, copyText, highlightSelection, selectionText, type PaneSelection } from './pane-selection.js';
 import { withNewDefaults } from './cli-args.js';
 import type { ElsResult } from './core.js';
 import type { ElsRequest } from './server.js';
@@ -29,10 +31,17 @@ import { closeLayer, emptyStack, focusLayer, focusTop, updateLayer, visibleLayer
 import { composeLayers, createLayerPainter, overlayMouse, type LayerRenderer } from './overlay-compose.js';
 import type { KeyAnswer, OpenAnswer } from './elements/element.js';
 import { openCommand, type FilesOpen } from './elements/files-view.js';
+import { createRightViews, resizedWant, rightNeedsCols, rightWidthFor, type RightAnswer, type RightViewDef, type RightViewDeps } from './right-panel.js';
+import { loadRightPanelPolicy, type RightPanelPolicy } from './right-panel-policy.js';
+import { RIGHT_VIEWS } from './right-views/index.js';
+export { liveRightPanelDeps } from './right-views/live.js';
+import { SIDE_SHELL_TITLE, SIDE_SHELL_WS } from './right-views/shell.js';
+import { missionLine, type MissionSummary } from './side-mission.js';
 import { createPopupTerm, isPopupRow } from './popup-term-client.js';
 import { POPUP_WS } from './elements/term.js';
 import { resolveRect, shownIn } from './overlay-stack.js';
-import { assignSlots, drawTileFrame, modelOf, parseStageFeed, spaceTile, stageHeader, stageLane, stageRibbon, tileLayout, type StageFeed, moveFocus, tileGrid, MAX_TILES, TILE_REFRESH_MS, type TileFrameInput, type TileGridSpec, type TileInput } from './tile-view.js';
+import { nextAutoPageState, spaceFocusForWorkspace, stepPage, visibleSpaceIds } from './tile-space-paging.js';
+import { assignSlots, drawTileFrame, modelOf, parseStageFeed, spaceTile, stageHeader, stageLane, stageRibbon, tileLayout, type StageFeed, moveFocus, tileGrid, MAX_TILES, TILE_REFRESH_MS, type TileFrameInput, type TileGridSpec, type TileInput, filterTileRows, tileFilterTags, tileScopeCycle, tileScopeStepUp, type TileScopeLevel } from './tile-view.js';
 import { boundTileScreen, createTileFpsTuner } from './tile-fps.js';
 
 /** ELS-STALE-CLIENT: the one-line hint while this client is older than the server it talks to. */
@@ -79,6 +88,8 @@ export interface AttachAppDeps {
   /** Override the local active baton lookup for isolated view tests. */
   readonly actingSeat?: () => string | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** ELS-PANE-COPY: put a pane selection on the clipboard (absent = pbcopy on a local Mac, else OSC 52 through `write`). */
+  readonly copy?: (text: string) => void;
   readonly setInterval: (callback: () => void, ms: number) => unknown;
   readonly clearInterval: (handle: unknown) => void;
   readonly pollMs: number;
@@ -88,6 +99,15 @@ export interface AttachAppDeps {
   readonly voiceModel?: (prompt: string) => Promise<string | null>;
   /** The view's own memory (side list open or closed, the last pane) — read once at start, written when it changes. */
   readonly memory: { readonly load: () => { sidebar?: boolean; lastPane?: string; groupFolds?: Record<string, boolean>; activeOnly?: boolean }; readonly save: (state: { sidebar: boolean; lastPane?: string; groupFolds?: Record<string, boolean>; activeOnly?: boolean }) => void };
+  /** ELS-RIGHT-SIDETAB: the right slot's views (default RIGHT_VIEWS), the one it shows first (config els.rightView) and the
+   *  remote file reads for a remote tab (the popup's ssh source; absent = «remote — not available»). */
+  readonly rightViews?: readonly RightViewDef[];
+  readonly rightView?: string;
+  readonly remoteFiles?: RightViewDeps['remoteFiles'];
+  /** The panel's size rules (absent = graphs/policies/els-right-panel.yaml). */
+  readonly rightPolicy?: RightPanelPolicy;
+  /** The Obsidian vault root (config obsidian.vault) for the side panel's Obsidian view. */
+  readonly vault?: () => string | undefined;
   /** `--side` / `--no-side`; absent = what was remembered, else open (els) */
   readonly sidebar?: boolean;
   /**
@@ -172,9 +192,28 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let staleClient = false;                                       // ELS-STALE-CLIENT: the server runs a newer build than this client
   let lsAnswer = '';                                             // the last `els ls` answer (each pane's command → its tab emoji)
   let ceoPendingRed = 0;                                         // authoritative els owner count; never infer 👀 from queue arrival
+  let ceoOldestAgeMs: number | undefined;
+  let ceoBadgePane: string | undefined;
   let ceoSideUnavailable = false;
   const remembered = deps.memory.load();
   let sidebarOpen = deps.sidebar ?? remembered.sidebar ?? true;
+  // ELS-RIGHT-SIDETAB (대표 12-02): the right slot — collapsed at start, its width remembered for the session, focus = keys go to it.
+  let rightPolicy: RightPanelPolicy | undefined;
+  let rightPolicyError = '';
+  try { rightPolicy = deps.rightPolicy ?? loadRightPanelPolicy(); } catch (error) { rightPolicyError = error instanceof Error ? error.message : String(error); }
+  let rightOpen = false;
+  let rightWant = rightPolicy?.defaultCols ?? 0;
+  let rightFocus = false;
+  let rightShown = 0;                                            // the slot's width as last rendered (0 = not on screen)
+  let rightDrag = false;                                         // a left press on the slot's border: motion moves it
+  let rightSel = false;                                          // ELS-SIDE-SHELL-PTY-LOOP: a left drag inside the slot's view selects
+  let rightRepeatUntil = 0;                                      // tmux repeat-time: < > without ctrl+b until then
+  let rightWhere = '';                                           // the tab (pane · host · folder) the views last followed
+  let sideShellRows: PaneRow[] = [];                             // the side shell's pane (SIDE_SHELL_WS — never listed)
+  // ELS-SIDE-SHELL-PTY-LOOP PR2: from the same listing — each side shell's running mission (the panel head) and the side shell's
+  // open approval cards (the status line asks · ctrl+b v / d answers).
+  let sideMissions: Record<string, MissionSummary> = {};
+  let sideAsks: Array<{ readonly id: string; readonly title: string; readonly tab?: string }> = [];
   // ELS-GROUP-FOLD-CONTROL · ELS-ACTIVE-ONLY-FILTER: the viewer's own fold choices and filter — kept in the view's memory (ui.json).
   const groupFolds = new Map<string, boolean>(Object.entries(remembered.groupFolds ?? {}).filter(([, folded]) => typeof folded === 'boolean'));
   let activeOnly = remembered.activeOnly === true;
@@ -205,7 +244,13 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const left = sidebarWidthFor(cols, sidebarOpen);
     // ELS-ONE-SPACE: one row for the tab row over the pane whenever there is a pane to show.
     const tabRow = everyRow().length > 0 ? 1 : 0;
-    return { cols: Math.max(10, cols - (left ? left + 1 : 0)), rows: Math.max(3, height - 1 - tabRow) };
+    const right = rightLayout(cols).width;
+    return { cols: Math.max(10, cols - (left ? left + 1 : 0) - (right ? right + 1 : 0)), rows: Math.max(3, height - 1 - tabRow) };
+  };
+  /** ELS-RIGHT-SIDETAB: the slot's width for this terminal width (0 = collapsed or hidden because the main pane needs the room). */
+  const rightLayout = (cols: number): { width: number; forced: boolean } => {
+    const left = sidebarWidthFor(cols, sidebarOpen);
+    return rightPolicy ? rightWidthFor(cols, left ? left + 1 : 0, rightOpen, rightWant, NARROW_BELOW_COLS, rightPolicy) : { width: 0, forced: false };
   };
   // REMOTE-PANE-SIZE: the focused viewer's pane area goes to the remote holder on select and on every terminal resize,
   // debounced (a drag fires many SIGWINCHes); the same size is not sent twice for the same pane.
@@ -270,11 +315,59 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   // excluded — it has no release) is answered by swallowing its release; a press that went to the pane program is answered by
   // passing its release to the pane too, wherever the pointer is let go — the pane saw the press and waits for the release.
   let pressConsumed = false;
+  // ELS-PANE-COPY (대표 12-02 · herdr selection.rs): a left drag inside a pane that does not track its own mouse is the view's
+  // own selection, clamped to the pane rect, copied on release — the side list and the tab row never ride along.
+  let paneSel: PaneSelection | undefined;
+  let paneTop = 0;                                                // the tab row over the pane (0 or 1), as last rendered
+  const paneTracksMouse = (): boolean => wheelRoute === 'mouse-sgr' || wheelRoute === 'mouse-x10';
+  const paneRect = (): { left: number; top: number; cols: number; rows: number } => {
+    const left = mouseLayout.sidebarWidth > 0 ? mouseLayout.sidebarWidth + 1 : 0;
+    return { left, top: paneTop, cols: Math.max(1, mouseLayout.cols - left - (rightShown ? rightShown + 1 : 0)), rows: Math.max(1, mouseLayout.rows - 1 - paneTop) };
+  };
+  const paneCell = (report: MouseReport) => { const rect = paneRect(); return clampCell({ row: report.y - 1 - rect.top, col: report.x - 1 - rect.left }, rect.cols, rect.rows); };
+  const shownFrame = (): string => paneSel?.dragged ? highlightSelection(frame, paneSel, paneRect().cols) : frame;
   // ELS-POPUP-MOVE/RESIZE (대표 11-26 B2): a press on a layer's title row (or its bottom-right corner) and the release at
   // another cell = a drag. Only the SGR press/release reports the app already receives — no mouse mode is turned on.
   let layerDrag: { readonly id: string; readonly mode: 'move' | 'resize'; readonly x: number; readonly y: number } | undefined;
   const layerView = (): { cols: number; rows: number } => ({ cols: deps.size().cols, rows: deps.size().rows - 1 });
   const handleMouse = (report: MouseReport): void => {
+    const motion = (report.button & 0x20) !== 0 && (report.button & 0x40) === 0;
+    // ELS-RIGHT-SIDETAB: a press on the slot's border moved by the pointer (tmux / vim: drag the separator), released anywhere.
+    if (rightDrag) {
+      if (report.release) { rightDrag = false; pressConsumed = false; return; }
+      if (motion && rightPolicy) { const cols = mouseLayout.cols; const want = resizedWant(cols - report.x, 0, rightPolicy); if (want !== rightWant) { rightWant = want; relayout(); } return; }
+      rightDrag = false;
+    }
+    // ELS-SIDE-SHELL-PTY-LOOP: a drag that started in the slot's view stays the view's (clamped to the slot), copied on release
+    // and kept for ctrl+b y (attach to the eln tab).
+    if (rightSel) {
+      const view = rightViews.current();
+      const border = mouseLayout.cols - rightShown;
+      const at = { row: Math.max(1, Math.min(mouseLayout.rows - 2, report.y - 1)), col: Math.max(0, Math.min(rightShown - 1, report.x - border - 1)) };
+      if (motion) { view?.select?.('move', at); render(true); return; }
+      if (report.release) {
+        rightSel = false; pressConsumed = false;
+        const text = view?.select?.('end', at);
+        if (text) { try { (deps.copy ?? ((copied: string) => copyText(copied, deps.env, deps.write)))(text); note = `Copied ${[...text].length} characters · ctrl+b y attaches it to the eln tab`; } catch { note = 'Copy failed · ctrl+b y attaches it to the eln tab'; } }
+        render(true); return;
+      }
+      rightSel = false;
+    }
+    if (paneSel) {
+      if (motion) { paneSel = { ...paneSel, cursor: paneCell(report), dragged: true }; render(true); return; }
+      if (report.release) {
+        const sel = paneSel;
+        paneSel = undefined; pressConsumed = false;
+        if (sel.dragged) {
+          const text = selectionText(frame, sel, paneRect().cols);
+          if (text) { try { (deps.copy ?? ((copied: string) => copyText(copied, deps.env, deps.write)))(text); note = `Copied ${[...text].length} characters`; } catch { note = 'Copy failed'; } }
+        }
+        render(true); return;
+      }
+      paneSel = undefined;                                         // another press: the old gesture is over
+    }
+    // A drag report (1002) outside a selection: the pane program's own drag when it saw the press, else nothing.
+    if (motion) { if (!pressConsumed && paneTracksMouse() && attached && !layerDrag) attached.input(report.bytes); return; }
     if (report.release) {
       const swallow = pressConsumed;
       pressConsumed = false;
@@ -311,6 +404,21 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         return;
       }
     }
+    if (rightShown > 0 && report.y < mouseLayout.rows && !report.release && !motion) {
+      const border = mouseLayout.cols - rightShown;              // 1-based column of the slot's │
+      if (!wheel && report.button === 0 && report.x === border) { pressConsumed = true; rightDrag = true; return; }
+      if (report.x > border) {
+        pressConsumed = !wheel;
+        const view = rightViews.current();
+        if (!view || (!wheel && report.button !== 0)) return;   // the slot takes the press; only a left click or a wheel acts
+        if (!wheel && !rightFocus) { rightFocus = true; view.focus?.(); }
+        if (!wheel && view.select && report.y - 1 >= 1) { view.select('start', { row: report.y - 1, col: report.x - border - 1 }); rightSel = true; }
+        const answer = view.mouse?.({ row: report.y - 1, col: report.x - border - 1 }, wheel ? ((report.button & 1) ? 1 : -1) : 0, { w: rightShown, h: mouseLayout.rows - 1 });
+        if (answer && typeof answer === 'object') void openFromElement(answer.open);
+        render(); return;
+      }
+      if (!wheel && report.button === 0 && rightFocus) { rightFocus = false; rightViews.current()?.blur?.(); render(true); }
+    }
     // ELS-EXIT-BG-BUTTONS: a left click on the bottom line hits ⏏ 백그라운드 / ✕ 종료 (the rest of that line does nothing).
     if (report.y === mouseLayout.rows && mouseLayout.rows > 0) {
       pressConsumed = !wheel;
@@ -340,10 +448,18 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (inBox(listMarks.active)) { pressConsumed = true; toggleActive(); return; }
       if (head) { pressConsumed = true; foldGroup(head.ws, !head.folded); return; }
     }
+    if (!wheel && report.button === 0 && !paneTracksMouse() && frame) {
+      const rect = paneRect();
+      if (report.x > rect.left && report.y > rect.top && report.y < mouseLayout.rows) {
+        pressConsumed = true;
+        paneSel = { anchor: paneCell(report), cursor: paneCell(report), dragged: false };
+        return;
+      }
+    }
     const action = interpretMouse(report, mouseLayout);
     pressConsumed = !wheel && action?.kind !== 'passthrough';
     if (!action) return;
-    if (action.kind === 'new-tab') { renameTarget = undefined; dropdown = false; if (!current()?.remote && !selectedEmptySpace()?.remote) newTab.openPrompt(); }
+    if (action.kind === 'new-tab') { renameTarget = undefined; steerCapsuleTarget = undefined; dropdown = false; if (!current()?.remote && !selectedEmptySpace()?.remote) newTab.openPrompt(); }
     else if (action.kind === 'select') select(action.pane);
     else if (action.kind === 'list-scroll') scrollList((listScroll?.start ?? 0) + action.delta);
     else if (action.kind === 'list-jump') scrollList(action.start);
@@ -395,12 +511,20 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   };
   const current = (): PaneRow | undefined => everyRow().find((row) => row.pane === selected);
 
+  /** PR2: the side shell card to answer — the selected tab's first, else any. */
+  const pendingSideAsk = (): { readonly id: string; readonly title: string; readonly tab?: string } | undefined =>
+    sideAsks.find((one) => one.tab !== undefined && one.tab === selected) ?? sideAsks[0];
+  const sideAskTitle = (ask: { readonly title: string }): string => ask.title.replace(/^Run in the side shell: /, '');
   const statusText = (): string => {
     if (voice.isOpen()) return voice.line();
     // ELS-STALE-CLIENT: a client started before the last update keeps its old code (live 11-24: a 11-23 client missed the
     // wheel fix) — say so on the one line every screen keeps, until the person restarts it.
     if (staleClient && !confirm && scroll === 0) return ` ${STALE_CLIENT_HINT}${deps.buildLabel ? ` · ${deps.buildLabel}` : ''} `;
     if (confirm) return ` ${confirm.prompt} · y confirm · any other key cancels `;
+    // PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): a held side shell line waits for a person — say so on the one line
+    // every screen keeps until someone answers (here, the Agents row or Telegram).
+    const ask = pendingSideAsk();
+    if (ask) return ` Approve in side shell: ${sideAskTitle(ask)} — v approve · d reject (ctrl+b) `;
     if (scroll > 0) return ` ↑ scrollback ${scroll} lines up · wheel or ctrl+b [ ] to move · type to return `;
     // 출처: seat-state/OP/orders/ELS-FIRST-RUN-UX-1119.md ③ 하단 항상 · UX #38884 — 조용할 때는 FIRST_RUN_HINT 리터럴 한 줄
     if (selectedEmpty) return `${remoteStatus ? `${remoteStatus} · ` : ''}${note || 'Empty workspace — no pane'}`;
@@ -430,7 +554,20 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let allViewerOverlays: OverlayStack = emptyStack();
   const statusWithViewerHint = (): string => {
     const hint = otherViewerOverlayHint(allViewerOverlays, deps.overlays?.viewerId, overlayWs());
-    return hint ? `${hint} · ${statusText()}` : statusText();
+    // ELS-SIDE-COLLAPSE (대표 12-02): a hidden side list says so (and how to bring it back) at the head of the status line.
+    const hidden = `${!sidebarOpen && !narrow() ? `${SIDE_HIDDEN_HINT} · ` : ''}${rightHint()}`;
+    return hint ? `${hidden}${hint} · ${statusText()}` : `${hidden}${statusText()}`;
+  };
+  /** The runtime els recorded for a pane (`els ls` kind: eln · codex · claude …), '' when unknown. */
+  const paneKind = (pane: string): string => {
+    try { const found = (JSON.parse(lsAnswer) as { panes?: { pane?: unknown; kind?: unknown }[] }).panes?.find((one) => one.pane === pane); return typeof found?.kind === 'string' ? found.kind : ''; } catch { return ''; }
+  };
+  /** ELS-RIGHT-SIDETAB: the slot's line at the head of the status: who has the keys, or why it is not shown. */
+  const rightHint = (): string => {
+    if (!rightOpen) return '';
+    const cols = deps.size().cols;
+    if (rightPolicy && rightLayout(cols).forced) { const left = sidebarWidthFor(cols, sidebarOpen); return `▸ Side panel hidden — needs ${rightNeedsCols(left ? left + 1 : 0, NARROW_BELOW_COLS, rightPolicy)} columns · `; }
+    return rightFocus ? `▸ ${rightViews.current()?.title ?? 'Side panel'} has the keys (ctrl+b Tab back) · ` : '';
   };
   let overlayWatch: { close: () => void } | undefined;
   let overlayServerRev = -1;
@@ -454,6 +591,150 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     },
     note: (text) => { note = text; render(); },
   });
+  /** ELN-INPUT-API §4: the side shell the selected tab pairs with — its own (`side-shell:<pane>`) for a local eln tab, the shared
+   *  one otherwise. */
+  /** A side shell row's own title (the list row carries a build badge after a space). */
+  const shellTitle = (row: PaneRow): string => row.title.split(' ')[0] ?? '';
+  const sideShellKey = (): string => { const row = current(); return row && !row.remote && paneKind(row.pane) === 'eln' ? `${SIDE_SHELL_TITLE}:${row.pane}` : SIDE_SHELL_TITLE; };
+  // ELS-RIGHT-SIDETAB: the slot's views (shell · files …), each made on first show and kept with its own state.
+  const rightViews = createRightViews(deps.rightViews ?? RIGHT_VIEWS, {
+    changed: () => { if (!finished) render(true); },
+    home: deps.env.HOME || deps.cwd,
+    ...(deps.remoteFiles ? { remoteFiles: deps.remoteFiles } : {}),
+    ...(deps.vault ? { vault: deps.vault } : {}),
+    // PR2 (대표 12-02 10:2x «첨부하면 eln 으로 · 다른 cli 는 지원이 쉽지 않다»): only an eln tab takes the files — ELN-INPUT-API: all
+    // of them in ONE request to its input API (chips · queued while the person types · an older eln gets «@path»); any other
+    // tab gets one line, no path text.
+    attach: (paths, source) => {
+      const row = current();
+      if (!row || row.remote || paneKind(row.pane) !== 'eln') { note = 'Attach works with eln tabs only'; return false; }
+      const vault = source === 'obsidian' ? deps.vault?.()?.trim() : undefined;
+      const absolute = paths.map((path) => path.startsWith('/') ? path : vault && !path.split('/').includes('..') ? join(vault, path) : '').filter(Boolean);
+      if (absolute.length !== paths.length) { note = source === 'obsidian' ? 'Not attached: Obsidian vault not set' : 'Not attached: not a file path'; return true; }
+      void (async () => {
+        const answer = await deps.request({ op: 'eln-input', action: 'attach', paths: absolute, pane: row.pane, source } as ElsRequest);
+        let body: { ok?: boolean; queued?: boolean; message?: string };
+        try { body = JSON.parse(answer.message) as typeof body; } catch { body = { ok: false, message: answer.message.slice(0, 120) || 'no answer' }; }
+        if (finished) return;
+        const files = `${absolute.length} file${absolute.length === 1 ? '' : 's'}`;
+        note = !body.ok ? `Not attached: ${body.message ?? 'no answer'}`.slice(0, 160) : body.queued ? `Queued ${files} for ${tabName(row.title)} — waiting while you type` : `Attached ${files} to ${tabName(row.title)}`;
+        render();
+      })();
+      return true;
+    },
+    shell: {
+      attach: (pane, size, handlers) => deps.attach(pane, size, handlers),
+      // ELN-INPUT-API §4 (대표 12-02 17:1x «활성 탭과 짝»): an eln tab has its own shell (`side-shell:<pane>`), made by the server in
+      // the tab's folder; any other tab shares one shell. Switching tabs switches the shell shown — each keeps running.
+      key: () => sideShellKey(),
+      livePane: () => { const title = sideShellKey(); return sideShellRows.find((row) => row.state !== 'exited' && shellTitle(row) === title)?.pane; },
+      // PR2: the shown shell's mission from the last listing (no new request).
+      mission: () => {
+        const title = sideShellKey();
+        const pane = sideShellRows.find((row) => row.state !== 'exited' && shellTitle(row) === title)?.pane;
+        const summary = pane && Object.hasOwn(sideMissions, pane) ? sideMissions[pane] : undefined;
+        return summary && typeof summary.goal === 'string' ? missionLine(summary) : undefined;
+      },
+      create: async (cwd) => {
+        const row = current();
+        if (row && sideShellKey() !== SIDE_SHELL_TITLE) {
+          const made = await deps.request({ op: 'side-shell', action: 'ensure', pane: row.pane } as ElsRequest);
+          let body: { ok?: boolean; pane?: unknown; message?: string };
+          try { body = JSON.parse(made.message) as typeof body; } catch { body = { ok: false, message: made.message }; }
+          if (!body.ok || typeof body.pane !== 'string') { note = `Side shell: ${body.message ?? 'could not start'}`.slice(0, 160); return undefined; }
+          await refresh(true);
+          return body.pane;
+        }
+        const made = await deps.request({ op: 'new', ...withNewDefaults({ command: [], ws: SIDE_SHELL_WS, title: SIDE_SHELL_TITLE }, deps.env, cwd) });
+        if (made.exitCode !== 0) { note = made.message; return undefined; }
+        try { const pane = (JSON.parse(made.message) as { pane?: unknown }).pane; return typeof pane === 'string' ? pane : undefined; } catch { return undefined; }
+      },
+    },
+  }, deps.rightView);
+  /** The PTY sizes follow the slot: the tab's pane (and a remote tab's holder) get the room left. */
+  const relayout = (): void => { const size = paneSize(); attached?.resize(size.cols, size.rows); pushRemoteSize(); render(); };
+  const rightVisible = (): boolean => rightOpen && rightLayout(deps.size().cols).width > 0;
+  /** Show (and give the keys to) the slot, optionally on a given view; a terminal too narrow says why and changes nothing. */
+  const showRight = (view?: string): void => {
+    if (!rightPolicy) { note = `Side panel off — ${rightPolicyError}`.slice(0, 160); render(); return; }
+    if (view && view !== rightViews.currentId()) { rightViews.current()?.park?.(); rightViews.pick(view); }
+    const was = rightOpen;
+    rightOpen = true;
+    if (rightLayout(deps.size().cols).forced) { rightOpen = was; if (was) { render(); return; } const left = sidebarWidthFor(deps.size().cols, sidebarOpen); note = `Side panel needs ${rightNeedsCols(left ? left + 1 : 0, NARROW_BELOW_COLS, rightPolicy)} columns — widen the terminal`; render(); return; }
+    rightFocus = true; rightWhere = '';
+    rightViews.current()?.focus?.();
+    relayout();
+  };
+  const hideRight = (): void => { rightOpen = false; rightFocus = false; rightDrag = false; rightViews.current()?.blur?.(); rightViews.current()?.park?.(); relayout(); };
+  const resizeRight = (delta: number): void => {
+    if (!rightVisible() || !rightPolicy) { note = 'Side panel is not shown — ctrl+b e'; render(); return; }
+    rightWant = resizedWant(rightLayout(deps.size().cols).width, delta, rightPolicy);
+    rightRepeatUntil = Date.now() + rightPolicy.repeatMs;
+    relayout();
+  };
+  /**
+   * ELS-SIDE-SHELL-PTY-LOOP (대표 12-02): ctrl+b y / Y — the side shell's selection (a drag in the panel), else its last command
+   * block (ctrl+b y) or its whole screen with scrollback (ctrl+b Y) becomes one markdown file (server op side-shell capture)
+   * attached to the selected eln tab's input line through the eln-attach door — never Enter. Works with the panel collapsed
+   * (the shell keeps running). Any other tab gets one line and nothing is pasted (a remote tab too: a file here cannot reach it).
+   */
+  const attachSideShell = (what: 'last' | 'screen'): void => {
+    const row = current();
+    if (!row || row.remote || paneKind(row.pane) !== 'eln') { note = 'Attach works with eln tabs only'; render(); return; }
+    const shell = rightViews.peek('shell');
+    const selected = what === 'last' ? shell?.selection?.() : undefined;
+    if (!selected && !sideShellRows.some((one) => one.state !== 'exited' && (shellTitle(one) === `${SIDE_SHELL_TITLE}:${row.pane}` || shellTitle(one) === SIDE_SHELL_TITLE))) { note = 'Side shell is not running — ctrl+b T starts it'; render(); return; }
+    const label = selected ? 'the shell selection' : what === 'screen' ? 'the shell screen' : 'the last shell output';
+    void (async () => {
+      const answer = await deps.request({ op: 'side-shell', action: 'capture', what: selected ? 'selection' : what, ...(selected ? { text: selected } : {}), attach: true, pane: row.pane } as ElsRequest);
+      let body: { ok?: boolean; message?: string; attached?: { ok?: boolean; message?: string } };
+      try { body = JSON.parse(answer.message) as typeof body; } catch { body = { ok: false, message: answer.message.replace(/[\u0000-\u001f]/g, ' ').slice(0, 120) || 'no answer' }; }
+      if (finished) return;
+      if (body.ok && body.attached?.ok) { note = `Attached ${label} to ${tabName(row.title)}`; if (selected) shell?.clearSelection?.(); }
+      else note = `Not attached: ${(body.attached && body.attached.ok === false ? body.attached.message : body.message) ?? 'no answer'}`.slice(0, 160);
+      render();
+    })();
+  };
+  /**
+   * ELS-SIDE-SHELL-PTY-LOOP PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): ctrl+b v / d answer the side shell's held line —
+   * the server writes the answer on the SAME card (surface tui) the Agents row and Telegram answer; the first answer wins.
+   */
+  const answerSideShellAsk = (approve: boolean): void => {
+    const ask = pendingSideAsk();
+    if (!ask) { note = 'No side shell approval is waiting'; render(); return; }
+    void (async () => {
+      const got = await deps.request({ op: 'side-ask', id: ask.id, approve } as ElsRequest);
+      let body: { ok?: boolean; message?: string };
+      try { body = JSON.parse(got.message) as typeof body; } catch { body = { ok: false, message: got.message.slice(0, 120) || 'no answer' }; }
+      if (finished) return;
+      sideAsks = sideAsks.filter((one) => one.id !== ask.id);
+      note = body.ok ? `${approve ? 'Approved' : 'Rejected'}: ${sideAskTitle(ask)}`.slice(0, 160) : `Not answered: ${body.message ?? 'no answer'}`.slice(0, 160);
+      render();
+      void refresh();
+    })();
+  };
+  /** The selected tab → the views that follow it (only while the slot is on screen: no read for a hidden view). */
+  const syncRightWhere = (): void => {
+    if (!rightVisible()) return;
+    const row = current();
+    const where = { dir: row?.cwd ?? (row ? '' : deps.cwd), host: row?.remote ?? '' };
+    const key = `${row?.pane ?? ''}\u0000${where.host}\u0000${where.dir}`;
+    if (key === rightWhere) return;
+    rightWhere = key;
+    rightViews.current()?.cwdChange?.(where);
+  };
+  /** One read for the focused slot: a PTY view gets the bytes as read; any other view one key at a time. */
+  const rightKey = (bytes: string): void => {
+    const view = rightViews.current();
+    if (!view) return;
+    const keys = view.id === 'shell' ? [bytes] : bytes.match(/\u001b\[[0-9;?<>]*[ -\/]*[@-~]|\u001bO[@-~]|[\s\S]/gu) ?? [];
+    for (const key of keys) {
+      const answer: RightAnswer = view.key(key);
+      if (typeof answer === 'object') { void openFromElement(answer.open); continue; }
+      if (answer === 'pass' && key === '\u001b') { rightFocus = false; view.blur?.(); }
+    }
+    render(view.id === 'shell');
+  };
   const paintLayer = createLayerPainter({ ...(deps.overlays?.renderers ?? {}), term: (layer, size, focused) => popupTerm.render(layer, size, focused) }, deps.overlays?.paintKey);
   let tileWs = deps.tile?.ws;
   let tileGridSpec: TileGridSpec = deps.tile?.grid ?? 'auto';
@@ -472,10 +753,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let stageSpot: { pane: string; until: number; key: string } | undefined;
   let stageTick = 0;
   const voteSeen: number[] = [];
-  // ELS-TILE-DEMO-QUICKWINS: level (all ← spaces ← space), page, stable slots, counters clock, done flash.
-  let tileLevel: 'all' | 'spaces' | 'space' = deps.tile?.spaces ? 'spaces' : deps.tile?.all ? 'all' : 'space';
+  // ELS-TILE-DEMO-QUICKWINS & ELS-TILE-ALL-MODE: 3-step scope (all ↔ spaces ↔ space), live filters (active · remote), page, stable slots.
+  let tileLevel: TileScopeLevel = deps.tile?.spaces ? 'spaces' : deps.tile?.all ? 'all' : 'space';
+  let tileActiveOnly = deps.tile?.active === true;
+  let tileIncludeRemote = deps.tile?.remote !== false;
   let tilePage = 0;
-  let tilePageAt = 0;
+  let tilePageAt: number | undefined;
   let tileSlots: (string | undefined)[] = [];
   let tileSlotKey = '';
   const tileStarted = now();
@@ -519,17 +802,13 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     return { ribbon: stageRibbon(stageFeed), header, lane, fresh, flashDone, pageFlash, pulse: stageTick % 2 === 0, ...(solo ? { solo } : {}),
       ...(solo && stageFeed?.spotlightCaption ? { caption: stageFeed.spotlightCaption } : {}), ...(stageFeed?.receipt ? { receipt: stageFeed.receipt } : {}) };
   };
-  const tileRows = (): PaneRow[] => {
-    let all = everyRow();
-    if (deps.tile?.remote === false) all = all.filter((row) => !row.remote);
-    if (deps.tile?.active) all = all.filter((row) => row.state === 'working');
-    if (tileLevel !== 'space') {                                  // ALL / SPACES: space → tab order (first appearance of each space)
-      const order = [...new Set(all.map((row) => row.wsId))];
-      return [...all].sort((a, b) => order.indexOf(a.wsId) - order.indexOf(b.wsId));
-    }
-    const ws = tileWs !== undefined ? all.find((row) => row.workspace === tileWs || row.wsId === tileWs)?.wsId : (current()?.wsId ?? all[0]?.wsId);
-    return all.filter((row) => row.wsId === ws);
-  };
+  // HND-ONE-SPACE: tiles group by the logical space (msb1's HND tiles sit in HND) — the pane address still names its host.
+  const tileRows = (): PaneRow[] => filterTileRows(logicalSpaceRows(everyRow()), {
+    level: tileLevel,
+    ...(tileWs !== undefined ? { ws: tileWs } : {}),
+    ...(current()?.wsId !== undefined ? { selectedWsId: current()!.wsId } : {}),
+    filters: { activeOnly: tileActiveOnly, includeRemote: tileIncludeRemote },
+  });
   const titleOf = (row: PaneRow): string => row.title.replace(/ \[[^\]]*\]$/, '') || row.pane;
   /** SPACES: the representative pane of each space (first working, else the first). */
   const spaceGroups = (): { wsId: string; name: string; rows: PaneRow[] }[] => {
@@ -548,7 +827,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     });
     const rows = tileRows();
     const byPane = new Map(rows.map((row) => [row.pane, row]));
-    const key = `${tileLevel}|${tileWs ?? ''}`;
+    const key = `${tileLevel}|${tileWs ?? ''}|${tileActiveOnly ? 1 : 0}|${tileIncludeRemote ? 1 : 0}`;
     if (key !== tileSlotKey) { tileSlots = []; tileSlotKey = key; }
     const { cols, rows: height } = deps.size();
     tileSlots = assignSlots(tileSlots, rows.map((row) => row.pane), (n) => { const g = tileGrid(Math.max(1, Math.min(MAX_TILES, n)), tileGridSpec, cols, height); return g.c * g.r; });
@@ -567,9 +846,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const tiles = tileInputs();
     const live = tiles.filter((tile) => !tile.hole).length;
     const label = tileLevel === 'all' ? 'ALL' : tileLevel === 'spaces' ? 'SPACES' : `TILE ${tileRows()[0]?.workspace ?? tileWs ?? ''}`;
+    const filterTags = tileFilterTags({ activeOnly: tileActiveOnly, includeRemote: tileIncludeRemote });
+    const filterSuffix = filterTags.length > 0 ? ` · ${filterTags.join(' · ')}` : '';
     const nav = tileLevel === 'spaces' ? 'Enter open space · Esc all' : `Enter zoom${tileLevel === 'space' ? ' · Esc spaces' : ''}`;
-    const status = live === 0 ? `${label} · ${tileWs && tileLevel === 'space' ? `no panes in «${tileWs}»` : 'no panes'} · waiting · ctrl+b q quit`
-      : `${label} · ${live} ${tileLevel === 'spaces' ? 'spaces' : 'panes'} · arrows/hjkl focus · ${nav} · ctrl+b ? shortcuts · ctrl+b q quit${note ? ` · ${note}` : ''}`;
+    const status = live === 0
+      ? `${label}${filterSuffix} · ${tileWs && tileLevel === 'space' ? `no panes in «${tileWs}»` : 'no panes'} · a active · r remote · s scope · waiting · ctrl+b q quit`
+      : `${label} · ${live} ${tileLevel === 'spaces' ? 'spaces' : 'panes'}${filterSuffix} · arrows/hjkl focus · ${nav} · a active · r remote · s scope · ctrl+b ? shortcuts · ctrl+b q quit${note ? ` · ${note}` : ''}`;
     const stage = stageView();
     return { cols, rows: height, tiles, focus: tileFocus, grid: tileGridSpec, status, page: tilePage, fold: stageCfg !== undefined && tileLevel !== 'spaces', ...(stage ? { stage } : {}) };
   };
@@ -594,18 +876,30 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     let totalWanted = 0;
     let rendered = false;
     try {
-      if (deps.tile?.autoPageMs && now() - tilePageAt >= deps.tile.autoPageMs) {   // ① auto-advance (wraps)
-        const pages = frameLayout(frameInput()).pages;
-        if (tilePageAt !== 0) tilePage = pages > 1 ? (tilePage + 1) % pages : 0;
-        tilePageAt = now();
+      let changed = false;
+      const currentLayout = frameLayout(frameInput());
+      const autoStep = nextAutoPageState({
+        nowMs: now(),
+        lastAdvanceMs: tilePageAt,
+        autoPageMs: deps.tile?.autoPageMs,
+        page: tilePage,
+        pages: currentLayout.pages,
+      });
+      tilePageAt = autoStep.lastAdvanceMs;
+      if (autoStep.advanced) {
+        tilePage = autoStep.page;
+        tileFocus = 0;
+        changed = true;
       }
-      const shownPanes = tileLevel === 'spaces' ? new Set(spaceGroups().map((g) => repOf(g.rows)?.pane))
-        : new Set(frameLayout(frameInput()).visible.map((tile) => tile?.pane));
+      const postLayout = autoStep.advanced ? frameLayout(frameInput()) : currentLayout;
+      const shownSpaceIds = tileLevel === 'spaces' ? visibleSpaceIds(postLayout.visible) : undefined;
+      const shownPanes = tileLevel === 'spaces'
+        ? new Set(spaceGroups().filter((g) => shownSpaceIds!.has(g.wsId)).map((g) => repOf(g.rows)?.pane))
+        : new Set(postLayout.visible.map((tile) => tile?.pane));
       const wanted = tileRows().filter((row) => shownPanes.has(row.pane) && !row.remote && row.state !== 'exited');
       totalWanted = wanted.length;
       const keep = new Set(wanted.map((row) => row.pane));
       for (const pane of tileScreens.keys()) if (!keep.has(pane)) tileScreens.delete(pane);   // flat memory: gone panes leave
-      let changed = false;
       const { maxScreenBytes, maxScreenLines } = tileFps.policy;
       await Promise.all(wanted.map(async (row) => {
         try {
@@ -626,6 +920,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
           if (stageLayoutSeq !== 0 || l.seq > 0) {
             if (l.grid) tileGridSpec = l.grid;
             if (l.level && l.level !== tileLevel) { tileLevel = l.level; tileFocus = 0; tilePage = 0; tileScreens.clear(); }
+            if (l.active !== undefined && l.active !== tileActiveOnly) { tileActiveOnly = l.active; tileFocus = 0; tilePage = 0; tileScreens.clear(); }
+            if (l.remote !== undefined && l.remote !== tileIncludeRemote) { tileIncludeRemote = l.remote; tileFocus = 0; tilePage = 0; tileScreens.clear(); }
             if (l.page !== undefined) {
               const pages = frameLayout(frameInput()).pages;
               tilePage = l.page === 'next' ? (tilePage + 1) % Math.max(1, pages) : l.page === 'prev' ? (tilePage + pages - 1) % Math.max(1, pages) : Math.min(l.page, Math.max(0, pages - 1));
@@ -716,11 +1012,48 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (action === 'tile-zoom') { zoomTile(); return; }
       if (action === 'tile-page-prev' || action === 'tile-page-next') {   // ① pages
         const pages = frameLayout(frameInput()).pages;
-        tilePage = (tilePage + (action === 'tile-page-next' ? 1 : pages - 1)) % pages; tileFocus = 0; tilePageAt = now(); note = ''; renderTile(); void pollTiles(); continue;
+        tilePage = stepPage(tilePage, pages, action === 'tile-page-next' ? 'next' : 'prev'); tileFocus = 0; tilePageAt = now(); note = ''; renderTile(); void pollTiles(); continue;
       }
       if (action === 'tile-level-up' && (rest === '' || !/^[\[O]/.test(rest))) {   // a lone Esc: up one level (space → spaces → all)
         if (tileLevel === 'all') continue;
-        tileLevel = tileLevel === 'space' ? 'spaces' : 'all'; tileFocus = 0; tilePage = 0; tileScreens.clear(); note = ''; renderTile(); void pollTiles(); continue;
+        const fromSpaceWs = tileLevel === 'space' ? (tileRows()[0]?.wsId ?? tileWs) : undefined;
+        tileLevel = tileLevel === 'space' ? 'spaces' : 'all';
+        tileScreens.clear();
+        if (tileLevel === 'spaces' && fromSpaceWs) {
+          const layout = frameLayout(frameInput());
+          const restored = spaceFocusForWorkspace(spaceGroups(), fromSpaceWs, layout.c * layout.r);
+          tilePage = restored.page;
+          tileFocus = restored.focus;
+        } else {
+          tileFocus = 0;
+          tilePage = 0;
+        }
+        note = ''; renderTile(); void pollTiles(); continue;
+      }
+      if (action === 'tile-filter-active') {
+        tileActiveOnly = !tileActiveOnly;
+        tileFocus = 0; tilePage = 0; tileScreens.clear();
+        note = tileActiveOnly ? 'filter: active only' : 'filter: all states';
+        renderTile(); void pollTiles(); continue;
+      }
+      if (action === 'tile-filter-remote') {
+        tileIncludeRemote = !tileIncludeRemote;
+        tileFocus = 0; tilePage = 0; tileScreens.clear();
+        note = tileIncludeRemote ? 'remote 🌐 on' : 'remote 🌐 off';
+        renderTile(); void pollTiles(); continue;
+      }
+      if (action === 'tile-scope-cycle') {
+        const picked = frameLayout(frameInput()).visible[tileFocus];
+        const nextLevel = tileScopeCycle(tileLevel);
+        if (nextLevel === 'space') {
+          if (tileLevel === 'spaces' && picked?.pane.startsWith('space:')) {
+            tileWs = picked.pane.replace(/^space:/, '');
+          } else if (tileLevel === 'all' && picked) {
+            const focusedRow = tileRows().find((r) => r.pane === picked.pane);
+            if (focusedRow) tileWs = focusedRow.wsId;
+          }
+        }
+        tileLevel = nextLevel; tileFocus = 0; tilePage = 0; tileScreens.clear(); note = ''; renderTile(); void pollTiles(); continue;
       }
       if (key === '\u001b') { rest = rest.replace(/^[\[O][0-9;<>?]*[@-~]?/, ''); continue; }   // other escapes (mouse…) dropped
       // Every other key: tile mode is read-only.
@@ -769,7 +1102,22 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const at = popupTerm.cursor();
     return shown && at ? { x: shown.box.x + at.x, y: shown.box.y + at.y } : undefined;
   };
-  const cursorProps = (cols: number, height: number) => { const at = termCursor(cols, height); return at ? { cursorAt: at } : overlayFocused() ? { hideCursor: true } : {}; };
+  const cursorProps = (cols: number, height: number) => {
+    const at = termCursor(cols, height);
+    if (at) return { cursorAt: at };
+    if (overlayFocused()) return { hideCursor: true };
+    // ELS-RIGHT-SIDETAB: the focused slot owns the cursor (the shell's own, or none) — the tab's is not shown.
+    if (rightFocus && rightShown > 0) { const own = rightViews.current()?.cursor?.(); return own ? { cursorAt: { x: cols - rightShown + own.x, y: own.y } } : { hideCursor: true }; }
+    return {};
+  };
+  /** ELS-RIGHT-SIDETAB: the slot's box for this paint (undefined = not on screen). */
+  const rightBox = (cols: number, height: number): { width: number; lines: readonly string[]; focused: boolean } | undefined => {
+    const width = rightLayout(cols).width;
+    rightShown = width;
+    if (!width) return undefined;
+    const view = rightViews.current();
+    return { width, focused: rightFocus, lines: view ? view.render({ w: width, h: height - 1 }, rightFocus) : [] };
+  };
   /** ctrl+b ` : show the popup terminal (reuse the live one, else a new shell) or hide it (the process keeps running). */
   const toggleTerm = (): void => {
     const shown = overlay.layers.find((one) => one.kind === 'term' && shownIn(one, overlayWs()));
@@ -831,6 +1179,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
    *  them (this view only), then the top again. Focus never moves a layer in z (no raise); toasts (focus:'none') are skipped. */
   const cycleFocus = (): void => {
     const ring = [...visibleLayers(overlay, overlayWs()).filter((layer) => layer.focus !== 'none')].reverse();
+    if (!ring.length && rightVisible()) { rightFocus = !rightFocus; if (rightFocus) rightViews.current()?.focus?.(); else rightViews.current()?.blur?.(); render(); return; }   // ELS-RIGHT-SIDETAB
     if (!ring.length) { note = 'ctrl+b Tab: no layer to focus'; render(); return; }
     const top = focusTop(overlay, overlayWs());
     const slots = ring.some((layer) => layer.blocking) ? ring.length : ring.length + 1;   // a blocking layer keeps the keys: no pane slot
@@ -960,16 +1309,21 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (frameOnly && chrome && chrome.cols === cols && chrome.height === height && !newTab.isOpen() && !movePicker) {
       const kept = chrome;
       const layers = layerBoxes(cols, height);
-      deps.write(composeView({ cols, rows: height, sidebar: kept.sidebar, frame, status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
-        ...(kept.tabs.line !== undefined ? { tabRow: kept.tabs.line } : {}), ...(kept.overlay ? { overlay: kept.overlay } : {}), ...(layers.length ? { layers } : {}), ...cursorProps(cols, height) }));
+      const right = rightBox(cols, height);
+      deps.write(composeView({ cols, rows: height, sidebar: kept.sidebar, frame: shownFrame(), status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
+        ...(kept.tabs.line !== undefined ? { tabRow: kept.tabs.line } : {}), ...(kept.overlay ? { overlay: kept.overlay } : {}), ...(layers.length ? { layers } : {}), ...(right ? { right } : {}), ...cursorProps(cols, height) }));
       return;
     }
     const width = sidebarWidthFor(cols, sidebarOpen);
     // ELS-ONE-SPACE (decision 11-18): left = the spaces folded (no pane lines, no headings); top = the selected space's tabs.
-    const shown = withCommands(everyRow(), lsAnswer);
+    const shownBase = withCommands(everyRow(), lsAnswer);
+    const shown = ceoBadgePane ? shownBase.map((row) => (row.pane === ceoBadgePane ? { ...row, ceoBadge: true } : row)) : shownBase;
     if (cols >= NARROW_BELOW_COLS) dropdown = false;             // widened: back to the side list
     const empty = selectedEmptySpace();
-    let tabs: ReturnType<typeof buildTabRow> = empty ? { line: ` ⭐ ${empty.name} `, tabs: [] } : buildTabRow(shown, selected, Math.max(10, cols - (width ? width + 1 : 0)), tabFirst);
+    syncRightWhere();
+    const rightW = rightLayout(cols).width;
+    if (!rightW && rightOpen) { if (rightFocus) { rightFocus = false; rightViews.current()?.blur?.(); } rightViews.current()?.park?.(); }   // hidden by size: keys back to the tab, no live stream
+    let tabs: ReturnType<typeof buildTabRow> = empty ? { line: ` ⭐ ${empty.name} `, tabs: [] } : buildTabRow(shown, selected, Math.max(10, cols - (width ? width + 1 : 0) - (rightW ? rightW + 1 : 0)), tabFirst);
     let overlay: readonly string[] | undefined;
     dropHits = [];
     if (cols < NARROW_BELOW_COLS && (shown.length > 0 || emptySpaces().length > 0)) {
@@ -981,7 +1335,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     let actingSeat: string | undefined;
     try { actingSeat = deps.actingSeat ? deps.actingSeat() : readActiveBaton(dirname(elsJournalPath()), Date.now())?.acting; } catch { /* unavailable is not an active badge */ }
     const recentlyIdle = new Set(shown.filter((row) => activeIdleGrace.has(row)).map(spaceTabKey));
-    const list = width ? layoutSpaceList(shown, selected, width, height - 1, deps.env.HOME, ceoSideUnavailable ? -1 : ceoPendingRed, [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty], selectedEmpty, agentsGrouped ? 'grouped' : 'status', actingSeat, listTop, groupFolds, activeOnly, spacesTop, deps.loopFacts?.facts(), recentlyIdle) : undefined;
+    const list = width ? layoutSpaceList(shown, selected, width, height - 1, deps.env.HOME, ceoSideUnavailable ? -1 : ceoPendingRed, [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty], selectedEmpty, agentsGrouped ? 'grouped' : 'status', actingSeat, listTop, groupFolds, activeOnly, spacesTop, deps.loopFacts?.facts(), recentlyIdle, ceoOldestAgeMs) : undefined;
     listMarks = { heads: list?.groupHeads ?? [], ...(list?.foldAll ? { foldAll: list.foldAll } : {}), ...(list?.activeBox ? { active: list.activeBox } : {}) };
     listScroll = list?.scroll;
     spacesScroll = list?.spacesScroll;
@@ -991,8 +1345,10 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       ...(list?.scroll ? { sidebarScroll: list.scroll } : {}), ...(list?.spacesScroll ? { spacesScroll: list.spacesScroll } : {}), ...(list?.agentsTop !== undefined ? { agentsTop: list.agentsTop } : {}), ...(tabs.prev ? { tabPrev: tabs.prev } : {}), ...(tabs.next ? { tabNext: tabs.next } : {}) };
     chrome = { cols, height, width, tabs, ...(overlay ? { overlay } : {}), sidebar: list ? list.lines : null };
     const layers = layerBoxes(cols, height);
-    const screen = composeView({ cols, rows: height, sidebar: list ? list.lines : null, frame, status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
-      ...(tabs.line !== undefined ? { tabRow: tabs.line } : {}), ...(overlay ? { overlay } : {}), ...(layers.length ? { layers } : {}), ...cursorProps(cols, height),
+    paneTop = tabs.line !== undefined ? 1 : 0;
+    const right = rightBox(cols, height);
+    const screen = composeView({ cols, rows: height, sidebar: list ? list.lines : null, frame: shownFrame(), status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
+      ...(tabs.line !== undefined ? { tabRow: tabs.line } : {}), ...(overlay ? { overlay } : {}), ...(layers.length ? { layers } : {}), ...(right ? { right } : {}), ...cursorProps(cols, height),
       // ELS-APP-RENDER-SINGLE-FRAME: the dialog is spliced into the same frame — one write, never a second overlay pass.
       ...(newTab.isOpen() ? { dialog: newTab.box(cols, height, width ? width + 1 : 0) } : movePicker ? { dialog: movePicker.picker.box(cols, height, width ? width + 1 : 0) } : {}) });
     deps.write(screen);
@@ -1006,6 +1362,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (tileTimer !== undefined) { deps.clearInterval(tileTimer); tileTimer = undefined; }
     overlayWatch?.close(); overlayWatch = undefined;
     popupTerm.dispose();
+    rightViews.dispose();                                         // the side shell keeps running (the next els reuses it)
     generation++;
     attached?.detach();
     resolveDone({ code, message });
@@ -1087,6 +1444,20 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
 
   const select = (pane: string | undefined): void => {
     if (finished || (pane === selected && attached)) return;      // after the app ended nothing attaches or is remembered
+    if (pane && pane.startsWith('capsule:')) {
+      const workerId = pane.slice('capsule:'.length);
+      note = `Opening spectator ${workerId}…`;
+      render();
+      void deps.request({ op: 'capsule', action: 'open', workerId }).then(async (answer) => {
+        if (finished) return;
+        if (answer.exitCode !== 0) { note = answer.message; render(); return; }
+        let openedPane: string | undefined;
+        try { openedPane = (JSON.parse(answer.message) as { pane?: string }).pane; } catch { /* ignore */ }
+        await refresh(true, openedPane);
+        if (openedPane) select(openedPane);
+      }, () => { if (!finished) { note = 'Failed to open capsule spectator'; render(); } });
+      return;
+    }
     selectedEmpty = undefined;
     emptyFocusPending = undefined;
     wrapped = false;                                             // any move other than the wrap itself ends the wrap
@@ -1233,15 +1604,28 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     rows = withDisplay(parsePaneRows(answer.message));
     popupRows = rows.filter(isPopupRow);                         // ELS-POPUP-TERM: the reserved workspace stays out of every view
     rows = rows.filter((row) => !isPopupRow(row));
+    sideShellRows = rows.filter((row) => row.workspace === SIDE_SHELL_WS);   // ELS-RIGHT-SIDETAB: the side shell is never a tab
+    rows = rows.filter((row) => row.workspace !== SIDE_SHELL_WS);
     activeIdleGrace.observe([...rows, ...remoteRows]);
     lsAnswer = answer.message;
     staleClient = deps.ownBuild ? clientIsStale(deps.ownBuild, answer.message) : false;
     try {
-      const side = (JSON.parse(answer.message) as { ceoSide?: { pendingRed?: unknown } }).ceoSide;
+      const listed = JSON.parse(answer.message) as { sideMissions?: unknown; sideAsks?: unknown };
+      sideMissions = listed.sideMissions && typeof listed.sideMissions === 'object' && !Array.isArray(listed.sideMissions) ? listed.sideMissions as Record<string, MissionSummary> : {};
+      sideAsks = Array.isArray(listed.sideAsks) ? (listed.sideAsks as unknown[]).flatMap((one) => {
+        const ask = one as { id?: unknown; title?: unknown; tab?: unknown } | null;
+        return ask && typeof ask.id === 'string' && typeof ask.title === 'string' ? [{ id: ask.id, title: ask.title, ...(typeof ask.tab === 'string' ? { tab: ask.tab } : {}) }] : [];
+      }) : [];
+    } catch { sideMissions = {}; sideAsks = []; }
+    try {
+      const side = (JSON.parse(answer.message) as { ceoSide?: { pendingRed?: unknown; oldestAgeMs?: unknown; badgePane?: unknown } }).ceoSide;
       ceoSideUnavailable = side !== undefined && (side as { error?: unknown }).error === 'unavailable';
       ceoPendingRed = typeof side?.pendingRed === 'number' && Number.isSafeInteger(side.pendingRed) && side.pendingRed > 0
         ? Math.min(side.pendingRed, 99) : 0;
-    } catch { ceoPendingRed = 0; ceoSideUnavailable = false; }   // a listing without a CEO side is «no CEO inbox yet», not an alarm
+      ceoOldestAgeMs = typeof side?.oldestAgeMs === 'number' && Number.isFinite(side.oldestAgeMs) && side.oldestAgeMs >= 0
+        ? side.oldestAgeMs : undefined;
+      ceoBadgePane = typeof side?.badgePane === 'string' && side.badgePane ? side.badgePane : undefined;
+    } catch { ceoPendingRed = 0; ceoOldestAgeMs = undefined; ceoBadgePane = undefined; ceoSideUnavailable = false; }   // a listing without a CEO side is «no CEO inbox yet», not an alarm
     // ELS-FIRST-RUN-LIVE-PANE (OP #102204): an exited pane stays in the list, dimmed — it is never closed automatically.
     if (selected && (!everyRow().some((row) => row.pane === selected) || (awaitingServer && current()?.state === 'exited'))) {
       const old = before.find(row => row.pane === selected);
@@ -1267,7 +1651,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (!selected && !selectedEmpty && rows.length > 0) {
       // First view (ELS-FIRST-RUN-LIVE-PANE): the live pane it was left on, else the first live one in this folder's space,
       // else any live one; nothing live (every pane exited) → a fresh $SHELL pane in this folder's space, attached.
-      const live = rows.filter((row) => row.state !== 'exited');
+      const live = rows.filter((row) => row.state !== 'exited' && !row.capsuleHeadless);
       if (live.length === 0) {
         if (!automaticCreateAttempted) { automaticCreateAttempted = true; await create(undefined, undefined, true); }
         return true;
@@ -1301,8 +1685,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     else { select(tabs[0]!.pane); wrapped = true; }                                    // wrap to the first tab of this space
   };
   const spaceTabs = (): PaneRow[] => {
-    const all = everyRow();
-    const ws = current()?.wsId ?? all[0]?.wsId;
+    const all = logicalSpaceRows(everyRow()).filter((row) => !row.capsuleHeadless);          // HND-ONE-SPACE: the tab row of HND walks every host's hands
+    const ws = all.find((row) => row.pane === selected)?.wsId ?? all[0]?.wsId;
     return all.filter((row) => row.wsId === ws);
   };
   const move = (step: number): void => {
@@ -1312,7 +1696,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     select(tabs[(at + step + tabs.length) % tabs.length]!.pane);
   };
   const nextWorkspace = (): void => {
-    const all = everyRow();
+    const all = logicalSpaceRows(everyRow());
     const targets = dropdownTargets(withCommands(all, lsAnswer), emptySpaces());
     const order: { ws: string; target: DropdownTarget }[] = [];
     for (const target of targets) {
@@ -1320,7 +1704,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (ws && !order.some((entry) => entry.ws === ws)) order.push({ ws, target });
     }
     if (!order.length) return;
-    const at = order.findIndex((entry) => entry.ws === (selectedEmpty ?? current()?.wsId));
+    const at = order.findIndex((entry) => entry.ws === (selectedEmpty ?? all.find((row) => row.pane === selected)?.wsId));
     const next = order[(at + 1) % order.length]!.target;
     if ('ws' in next) selectEmpty(next.ws); else select(next.pane);
   };
@@ -1409,10 +1793,50 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
 
   // ELS-NEW-TAB-NAME-WIDGET: the typed name goes to the `new` request's title ONLY (cleaned and capped in the prompt); never to the pane.
   let renameTarget: string | undefined;
-  let unresolvedTabTarget: { workspace: string | undefined } | undefined;
+  let steerCapsuleTarget: { readonly workerId: string; readonly pane: string } | undefined;
+  let unresolvedTabTarget: { workspace: string | undefined; priorPaneIds: ReadonlySet<string>; expectedTitle: string } | undefined;
+  const retryInFlightWorkspaces = new Set<string>();
   const newTab = createNewTabPrompt({
-    title: () => renameTarget ? 'Rename tab' : '새 탭 이름',
+    title: () => steerCapsuleTarget ? 'Steer capsule' : renameTarget ? 'Rename tab' : '새 탭 이름',
+    verifyBeforeRetry: async () => {
+      if (renameTarget || steerCapsuleTarget) return 'allow';
+      const targetWorkspace = unresolvedTabTarget?.workspace;
+      let lsResult: ElsResult | null = null;
+      try {
+        lsResult = await deps.request({ op: 'ls' });
+      } catch {
+        lsResult = null;
+      }
+      const verdict = verifyWorkspaceListingForRetry({
+        lsResult,
+        targetWorkspace,
+        inFlightWorkspaces: retryInFlightWorkspaces,
+        priorPaneIds: unresolvedTabTarget?.priorPaneIds,
+        expectedTitle: unresolvedTabTarget?.expectedTitle,
+      });
+      if (verdict === 'already-exists') {
+        unresolvedTabTarget = undefined;
+        note = 'Tab already created; duplicate avoided';
+        void refresh();
+      } else if (verdict !== 'allow') {
+        note = verdict === 'workspace-conflict'
+          ? 'Workspace changed; retry refused'
+          : 'List check failed; retry refused';
+      }
+      return verdict;
+    },
     save: async (name) => {
+      if (steerCapsuleTarget) {
+        const target = steerCapsuleTarget;
+        if (!name.trim()) { note = 'Enter steer directive'; return false; }
+        steerCapsuleTarget = undefined;
+        try {
+          const answer = await deps.request({ op: 'capsule', action: 'steer', workerId: target.workerId, pane: target.pane, input: name });
+          note = answer.exitCode === 0 ? `Steered ${target.workerId}` : answer.message;
+          await refresh();
+          return answer.exitCode === 0;
+        } catch { note = 'Steer failed'; return false; }
+      }
       if (renameTarget) {
         if (!name.trim()) { note = 'Enter a tab name'; return false; }
         try {
@@ -1421,11 +1845,21 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
           renameTarget = undefined; await refresh(); return true;
         } catch { note = 'Rename failed'; return false; }
       }
-      const target = unresolvedTabTarget ?? { workspace: localCreationTarget() };
-      const result = await create(target.workspace, { command: [], title: name });
-      if (result === 'unknown') unresolvedTabTarget = target;
-      else if (result === true) unresolvedTabTarget = undefined;
-      return result;
+      const target = unresolvedTabTarget ?? {
+        workspace: localCreationTarget(),
+        priorPaneIds: new Set(rows.map((r) => r.pane)),
+        expectedTitle: name,
+      };
+      const wsKey = target.workspace;
+      if (wsKey) retryInFlightWorkspaces.add(wsKey);
+      try {
+        const result = await create(target.workspace, { command: [], title: name });
+        if (result === 'unknown') unresolvedTabTarget = target;
+        else if (result === true) unresolvedTabTarget = undefined;
+        return result;
+      } finally {
+        if (wsKey) retryInFlightWorkspaces.delete(wsKey);
+      }
     },
     changed: () => render(),
   });
@@ -1450,6 +1884,25 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       case 'escape': return true;                                // ctrl+b Esc: only the popup terminal reads it (termAction)
       case 'move-layer': startLayerMove(); return true;          // ELS-POPUP-MOVE/RESIZE: move · resize the focused layer
       case 'quit': quitSpace(); return true;                     // ELS-EXIT-BG-BUTTONS: ✕ Quit by key (ctrl+b q = ⏏ Background)
+      // ELS-RIGHT-SIDETAB (대표 12-02): the right slot — e show/collapse · E next view · T shell · F files · < > border · . follow.
+      case 'right-toggle': if (rightOpen && !rightLayout(deps.size().cols).forced) hideRight(); else showRight(); return true;
+      case 'right-cycle': { const before = rightViews.current(); const next = rightViews.cycle(); if (next) before?.park?.(); if (!next) { note = 'Side panel: only one view'; render(); return true; } showRight(); return true; }
+      case 'right-shell': showRight('shell'); return true;
+      case 'right-files': showRight('files'); return true;
+      case 'right-obsidian': showRight('obsidian'); return true;
+      case 'right-wider': resizeRight(rightPolicy?.resizeStepCols ?? 0); return true;
+      case 'right-narrower': resizeRight(-(rightPolicy?.resizeStepCols ?? 0)); return true;
+      case 'right-attach': attachSideShell('last'); return true;
+      case 'right-attach-screen': attachSideShell('screen'); return true;
+      case 'right-approve': answerSideShellAsk(true); return true;
+      case 'right-reject': answerSideShellAsk(false); return true;
+      case 'right-follow': {
+        if (!rightVisible()) { note = 'Side panel is not shown — ctrl+b e'; render(); return true; }
+        rightWhere = ''; syncRightWhere();
+        const said = rightViews.current()?.follow?.() ?? '';
+        if (said) note = said;
+        render(); return true;
+      }
       default: return false;
     }
   };
@@ -1471,9 +1924,29 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       case 'goto': { const tabs = spaceTabs(); if (n !== undefined && tabs[n - 1]) select(tabs[n - 1]!.pane); return; }
       case 'toggle-sidebar': if (narrow()) { if (dropdown) { dropdown = false; render(); } else openDropdown(); return; } sidebarOpen = !sidebarOpen; remember(); attached?.resize(paneSize().cols, paneSize().rows); pushRemoteSize(); render(); return;
       case 'toggle-agents-order': agentsGrouped = !agentsGrouped; render(); return;   // ELS-AGENTS-GROUPED-TOGGLE-FU: the panel flips, nothing else moves
-      case 'new-chat': void create(localCreationTarget(), { command: deps.chatCommand, title: 'elanous' }); return;
-      case 'rename-tab': if (row && !row.remote && row.tabId) { renameTarget = row.tabId; newTab.openPrompt(); } else { note = 'Select a local tab to rename'; render(); } return;
-      case 'new': renameTarget = undefined; if (!row?.remote && !selectedEmptySpace()?.remote) newTab.openPrompt(); else void create(undefined); return;   // ELS-NEW-TAB-NAME-WIDGET: the name prompt first; Enter on an empty name = the default tab
+      case 'new-chat': steerCapsuleTarget = undefined; void create(localCreationTarget(), { command: deps.chatCommand, title: 'elanous' }); return;
+      case 'rename-tab': steerCapsuleTarget = undefined; if (row && !row.remote && row.tabId) { renameTarget = row.tabId; newTab.openPrompt(); } else { note = 'Select a local tab to rename'; render(); } return;
+      case 'new': renameTarget = undefined; steerCapsuleTarget = undefined; if (!row?.remote && !selectedEmptySpace()?.remote) newTab.openPrompt(); else void create(undefined); return;   // ELS-NEW-TAB-NAME-WIDGET: the name prompt first; Enter on an empty name = the default tab
+      case 'capsule-steer': {
+        if (!row?.capsuleWorkerId) { note = 'Select a capsule spectator tab to steer'; render(); return; }
+        renameTarget = undefined;
+        steerCapsuleTarget = { workerId: row.capsuleWorkerId, pane: row.pane };
+        newTab.openPrompt();
+        return;
+      }
+      case 'capsule-promote': {
+        if (!row?.capsuleWorkerId) { note = 'Select a capsule spectator tab to promote'; render(); return; }
+        void deps.request({ op: 'capsule', action: 'promote', workerId: row.capsuleWorkerId, pane: row.pane }).then(async (answer) => {
+          if (finished) return;
+          if (answer.exitCode !== 0) { note = answer.message; render(); return; }
+          let promotedPane: string | undefined;
+          try { promotedPane = (JSON.parse(answer.message) as { pane?: string }).pane; } catch { /* ignore */ }
+          note = `Promoted ${row.capsuleWorkerId} to hand tab`;
+          await refresh(true, promotedPane);
+          if (promotedPane) select(promotedPane);
+        }, () => { if (!finished) { note = 'Promote failed'; render(); } });
+        return;
+      }
       case 'new-workspace': void create(freshWorkspaceName()); return;
       case 'move-tab': {
         if (!row || row.remote) { note = 'Only local tabs can be moved'; render(); return; }
@@ -1503,7 +1976,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       case 'expand-all': foldEvery(false); return;
       case 'collapse-all': foldEvery(true); return;
       case 'toggle-active': toggleActive(); return;
-      case 'toggle-group': { const ws = row?.wsId; if (ws) { const head = listMarks.heads.find((one) => one.ws === ws); foldGroup(ws, !(head?.folded ?? groupFolds.get(ws) ?? false)); } return; }
+      case 'toggle-group': { const ws = row ? logicalSpaceRows(everyRow()).find((one) => one.pane === row.pane)?.wsId ?? row.wsId : undefined; if (ws) { const head = listMarks.heads.find((one) => one.ws === ws); foldGroup(ws, !(head?.folded ?? groupFolds.get(ws) ?? false)); } return; }
       case 'tabs-left': scrollTabs(-1); return;
       case 'tabs-right': scrollTabs(1); return;
     }
@@ -1578,13 +2051,29 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
           const rest = overlayKey(event.bytes);
           if (rest !== undefined) { if (!rest) return; input = { ...event, bytes: rest }; }
         }
+        // ELS-RIGHT-SIDETAB: tmux repeat — right after ctrl+b < or >, more < > (alone) keep moving the border.
+        if (input.kind === 'input' && Date.now() < rightRepeatUntil && /^[<>]+$/.test(input.bytes)) { for (const one of input.bytes) resizeRight((one === '<' ? 1 : -1) * (rightPolicy?.resizeStepCols ?? 0)); return; }
+        if (input.kind === 'input') rightRepeatUntil = 0;
+        if (input.kind === 'input' && rightFocus && rightVisible()) { rightKey(input.bytes); return; }
         if (event.kind === 'mouse') handleMouse(event.report);
         else if (event.kind === 'input') {
-          if (current()?.remote) { note = `⇄${current()!.remote} pane 은 읽기 전용 — 입력은 els do ${current()!.pane} <글>`; render(); } else attached?.input(input.kind === 'input' ? input.bytes : event.bytes);
+          const cur = current();
+          const rawBytes = input.kind === 'input' ? input.bytes : event.bytes;
+          if (cur?.remote) { note = `⇄${cur.remote} pane 은 읽기 전용 — 입력은 els do ${cur.pane} <글>`; render(); }
+          else if (cur?.capsuleWorkerId) {
+            if (rawBytes === '\r' || rawBytes === '\n') {
+              renameTarget = undefined;
+              steerCapsuleTarget = { workerId: cur.capsuleWorkerId, pane: cur.pane };
+              newTab.openPrompt();
+            } else {
+              note = 'Read-only spectator — Enter or ctrl+b S to steer · ctrl+b P promote';
+              render();
+            }
+          } else attached?.input(rawBytes);
         }
         else if (event.kind === 'action') { if (!termAction(event.action)) act(event.action, event.n); }
         else { note = `ctrl+b ${event.key}: no such key`; render(); }   // every key is a row of key-bindings.ts (the hint after it says ? shortcuts)
-      }, !newTab.isOpen() && !movePicker && !dropdown && !confirm && !voice.isOpen() && !overlayFocused());
+      }, !newTab.isOpen() && !movePicker && !dropdown && !confirm && !voice.isOpen() && !overlayFocused() && !(rightFocus && rightViews.currentId() !== 'shell'));
       wasSavingAtInput = newTab.isSaving();
   };
 

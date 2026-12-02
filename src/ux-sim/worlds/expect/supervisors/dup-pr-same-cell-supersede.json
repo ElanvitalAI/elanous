@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DUP-PR-SAME-CELL-SUPERSEDE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 DUP-PR-SAME-CELL-SUPERSEDE",
+      "reason": "DUP-PR-SAME-CELL-SUPERSEDE (0.4.3 P0): PR create detects older open PRs sharing cell/goal fingerprint, injects Supersedes #N and auto-closes them; PR triage sweeps duplicate pairs to 0; DSP forbids assigning a second hand onto any cell with an open PR"
+    }
+  }
+}

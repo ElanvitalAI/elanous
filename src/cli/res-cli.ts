@@ -333,7 +333,7 @@ export function registerResCommands(program: Command): void {
       const l = markRequesterDone(await leaseRoot(opts), hostOrId, new Date());
       console.log(`lease ${l.id} stop requested · res-burst-lease drains → stops → receipt`);
     });
-  lease.command('list').description('leases, ready rows and the node-b reservation').option('--json').option('--all', 'include stopped/failed').option('--root <dir>')
+  lease.command('list').description('leases, ready rows and the msb1 reservation').option('--json').option('--all', 'include stopped/failed').option('--root <dir>')
     .action(async (opts: { json?: boolean; all?: boolean; root?: string }) => {
       const { isLeaseLiveAt, loadLeases, loadReady, loadReservation, spentUsd } = await import('../res-graphs/burst.js');
       const r = await leaseRoot(opts); const now = new Date();
@@ -345,7 +345,7 @@ export function registerResCommands(program: Command): void {
         console.log(`${l.id} ${l.host} ${l.state} ttl ${l.ttlMin}m${l.endsAt ? ` → ${l.endsAt}` : ''}${spent !== null ? ` · $${spent.toFixed(2)}` : ''}${l.budgetUsd != null ? `/$${l.budgetUsd}` : ''} · ${l.requester} · ${l.reason}`);
       }
       const rv = loadReservation(r);
-      console.log(`reservation: ${rv?.active ? `node-b release-only (${rv.phase} ${rv.version} until ${rv.until})` : 'none'}`);
+      console.log(`reservation: ${rv?.active ? `msb1 release-only (${rv.phase} ${rv.version} until ${rv.until})` : 'none'}`);
     });
   // 수호자 (guardian v2) — TEST-UNIVERSE-REAPER · PREGATE-HOST-BALANCE doors.
   (require('../guardian-agent/guardian-cli.js') as typeof import('../guardian-agent/guardian-cli.js')).registerReapCommands(res);

@@ -13,6 +13,7 @@ import { readCodexPluginList } from '../acp/codex-plugins.js';
 import { emitDecision } from '../live/detail-switch.js';
 import { OFFICIAL_INDEX_KEYS } from '../market/official-keys.js';
 import { installPlugin, listInstalledPlugins, PluginInstallError, removePlugin, type InstallEvent } from '../plugins/install/plugin-install.js';
+import { runBundledPluginScenes } from '../plugins/install/plugin-scenes.js';
 import { credentialStatus, setPluginCredentials } from '../plugins/install/plugin-credentials.js';
 import { makePlugin } from '../plugins/maker/plugin-maker.js';
 import { registerStandaloneLogSink } from '../domains/standalone-log-sink.js';
@@ -224,12 +225,24 @@ export function registerPluginCommands(program: Command): void {
           if (!match) throw new PluginInstallError('io', 'Codex import requires name@marketplace');
           source = codexPluginPackagePath(await readCodexPluginList(), match[1]!, match[2]!);
         }
-        await installPlugin(source, {
+        const installed = await installPlugin(source, {
           root, marketDir: join(root, 'plugins', 'markets'), trustedKeys: keys(),
           yes: opts.yes, allowUnsigned: opts.allowUnsigned, refresh: opts.refresh,
           onEvent: event => outputEvent(event, !!opts.json, nodeCount),
           consent: capabilities => askConsent(capabilities, !!opts.json),
         });
+        const sceneReport = runBundledPluginScenes(installed.path);
+        if (sceneReport.sceneCount > 0) {
+          if (opts.json) {
+            stdout.write(`${JSON.stringify({ event: 'sim-verify', pluginId: sceneReport.pluginId, ok: sceneReport.ok, passed: sceneReport.passedCount, total: sceneReport.sceneCount, scenes: sceneReport.scenes })}\n`);
+          } else {
+            console.log(`sim verify (${sceneReport.pluginId}): ${sceneReport.passedCount}/${sceneReport.sceneCount} bundled scenes green`);
+          }
+          if (!sceneReport.ok) {
+            process.exitCode = 1;
+            return;
+          }
+        }
         emitDecision({ kind: 'ROUTE', what: 'plugin add', reason: 'plugin installed', purpose: 'make plugin available', target: 'plugin host' });
       } catch (error) {
         const reason = error instanceof PluginInstallError ? error.reason : 'io';

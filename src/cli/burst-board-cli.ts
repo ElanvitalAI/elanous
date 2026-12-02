@@ -28,7 +28,7 @@ async function prewarm(dir: string, opts: { hours: string }): Promise<void> {
   let state = startBurst({ goal: 'land', until: new Date(now.getTime() + Number(opts.hours) * 3_600_000).toISOString(), scope: ['ALL'], by: 'OP', now,
     preset: DEFAULT_BURST_CONFIG.presets.find((p) => p.name === '4h')!, trigger: 'prewarm:test-universe', allIn: true }, readActiveBurst(path));
   // Local + LAN only; launch ids are test-universe records (no pane, no VM).
-  const plan: Array<[import('../loops/op-pulse-burst.js').BurstLane, string, number]> = [['hands', 'mshq', 4], ['remote', 'node-b', 2], ['remote', 'node-c', 2], ['review', 'mshq', 2], ['pregate', 'minim5', 2]];
+  const plan: Array<[import('../loops/op-pulse-burst.js').BurstLane, string, number]> = [['hands', 'mshq', 4], ['remote', 'msb1', 2], ['remote', 'minih', 2], ['review', 'mshq', 2], ['pregate', 'minim5', 2]];
   for (const [lane, host, n] of plan) for (let i = 0; i < n; i++) state = recordLaunch(state, { lane, id: `test-${lane}-${host}-${i}`, host }, now, 0);
   writeBurst(path, state);
   console.log(`prewarm: burst ${state.id} active in test universe ${dir} until ${state.until} · ${state.launches.length} test launches (local+LAN, no VM)`);

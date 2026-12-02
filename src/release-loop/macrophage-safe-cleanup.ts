@@ -50,7 +50,7 @@ function parseWorktrees(output: string): Array<{ path: string; branch: string }>
 }
 
 function mergedPr(run: NonNullable<MacrophageSafeCleanupOptions['run']>, number: string): boolean {
-  const result = run('gh', ['pr', 'view', number, '--repo', 'ElanvitalAI/elanous', '--json', 'state,mergedAt']);
+  const result = run('gh', ['pr', 'view', number, '--repo', 'joosung80/elanous-agent', '--json', 'state,mergedAt']);
   if (result.status !== 0) return false;
   try {
     const value = JSON.parse(result.stdout) as { state?: unknown; mergedAt?: unknown };

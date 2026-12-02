@@ -91,11 +91,11 @@ test('a plain shell body and a plain ssh run without a grant', () => {
   const { spawned, spawnFn } = recorder();
   expect(() => spawnGateway('/bin/sh', ['-c', 'echo hi'], { cwd: '/tmp' }, spawnFn)).not.toThrow();
   expect(() => spawnGateway('/bin/bash', ['-lc', 'git status --short | head -5'], { cwd: '/tmp' }, spawnFn)).not.toThrow();
-  expect(() => spawnGateway('/usr/bin/ssh', ['node-b', 'uptime'], { cwd: '/tmp' }, spawnFn)).not.toThrow();
+  expect(() => spawnGateway('/usr/bin/ssh', ['msb1', 'uptime'], { cwd: '/tmp' }, spawnFn)).not.toThrow();
   expect(spawned).toEqual([
     ['/bin/sh', '-c', 'echo hi'],
     ['/bin/bash', '-lc', 'git status --short | head -5'],
-    ['/usr/bin/ssh', 'node-b', 'uptime'],
+    ['/usr/bin/ssh', 'msb1', 'uptime'],
   ]);
 });
 

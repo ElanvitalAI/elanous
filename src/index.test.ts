@@ -1412,7 +1412,7 @@ describe('harness ask production entry wiring', () => {
     await writeFile(askPath, '# goal\n## PROBLEM\nPreserve branch.\n## WHAT TO BUILD\nCheck branch.\n## ACCEPTANCE CRITERIA\n- [ ] No silent loss.\n## REQUIRED EVIDENCE\n- [test] Check the refusal.\n## TRACED PATHS\n- src/index.ts\n## SCOPE BOUNDARY\n- Boundary decision: Do not start a Pod.\n## 답하지 못하는 것\n- Live Pod availability is unmeasured.\n## 불변식\n- Local stays local.\n## 판정 신호\n- Branch is not lost.\n');
     const previousPool = process.env.ELANOUS_POD_POOL;
     delete process.env.ELANOUS_POD_POOL;
-    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: 'pool-node-b@node-b:8' } }));
+    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: 'pool-msb1@msb1:8' } }));
     const dispatched = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation(() => 0);
     const exit = spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`PROCESS_EXIT_${code}`); }) as never);
     const error = spyOn(console, 'error').mockImplementation(() => {});
@@ -1449,7 +1449,7 @@ describe('harness ask production entry wiring', () => {
     await writeFile(askPath, '# goal\n## PROBLEM\nPod base must be preserved.\n## WHAT TO BUILD\nForward --base.\n## ACCEPTANCE CRITERIA\n- [ ] The dispatched Pod receives feature/base.\n## REQUIRED EVIDENCE\n- [test] Check the dispatch argument.\n## TRACED PATHS\n- src/index.ts\n## SCOPE BOUNDARY\n- Boundary decision: No real Pod is started.\n## 답하지 못하는 것\n- Pod availability is unmeasured.\n## 불변식\n- Local execution is not started.\n## 판정 신호\n- The dispatch receives feature/base.\n');
     const previousPool = process.env.ELANOUS_POD_POOL;
     delete process.env.ELANOUS_POD_POOL;
-    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: 'pool-node-b@node-b:8' } }));
+    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: 'pool-msb1@msb1:8' } }));
     const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation(() => 0);
     const exit = spyOn(process, 'exit').mockImplementation(((code?: number) => { if (code === 0) throw new Error('POD_DISPATCH_EXIT'); }) as never);
     try {
@@ -1458,7 +1458,7 @@ describe('harness ask production entry wiring', () => {
       });
       await program.parseAsync(['node', 'elanous', 'dev', '--ask', askPath, '--base', 'feature/base']);
       expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(dispatch).toHaveBeenCalledWith({ entrance: 'cli-harness-ask', input: askPath, podPool: 'pool-node-b@node-b:8', base: 'feature/base' }, expect.objectContaining({ onOutput: expect.any(Function) }));
+      expect(dispatch).toHaveBeenCalledWith({ entrance: 'cli-harness-ask', input: askPath, podPool: 'pool-msb1@msb1:8', base: 'feature/base' }, expect.objectContaining({ onOutput: expect.any(Function) }));
       expect(exit).toHaveBeenCalledWith(0);
     } finally {
       setDevLaunchControlTestSeams(undefined);
@@ -1485,7 +1485,7 @@ describe('harness ask production entry wiring', () => {
       `${JSON.stringify({ runId, event: 'human-stop', data: {} })}\n`);
     process.env.ELANOUS_STATE_DIR = stateDir;
     delete process.env.ELANOUS_POD_POOL;
-    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: 'pool-node-b@node-b:8' } }));
+    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: 'pool-msb1@msb1:8' } }));
     const dispatch = spyOn(podDispatch, 'dispatchHarnessOnPod').mockImplementation((_input, deps) => {
       deps?.onOutput?.(`[self-dev] 1 goal 병렬 실행 · run ${runId}\n${'x'.repeat(17_000)}`);
       return 1;
@@ -1497,10 +1497,10 @@ describe('harness ask production entry wiring', () => {
       setDevLaunchControlTestSeams({
         runAskLaunchFlow: (async () => ({ kind: 'launch', goalFile: askPath })) as never,
       });
-      await program.parseAsync(['node', 'elanous', 'dev', '--ask', askPath, '--substrate', 'pod', '--pod-pool', 'pool-node-b@node-b:8']);
+      await program.parseAsync(['node', 'elanous', 'dev', '--ask', askPath, '--substrate', 'pod', '--pod-pool', 'pool-msb1@msb1:8']);
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(dispatch).toHaveBeenCalledWith(
-        { entrance: 'cli-harness-ask', input: askPath, podPool: 'pool-node-b@node-b:8' },
+        { entrance: 'cli-harness-ask', input: askPath, podPool: 'pool-msb1@msb1:8' },
         expect.objectContaining({ onOutput: expect.any(Function) }),
       );
       expect(errors).toContain('사람이 멈춘 런이다');
@@ -3763,7 +3763,7 @@ describe('self gate explicit remote CLI wiring', () => {
         : { rc: 0, stdout: `summary.json\n${encoded}\n__GATE_ARTIFACTS_END__\n`, stderr: '' },
     };
     const dispatch = spyOn(remote, 'dispatchHeavyCheck').mockImplementation(async (opts) => {
-      opts.onRemoteOutcome?.({ kind: 'ran', rc: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: 'a'.repeat(40), host: 'node-b', ms: 1 }, 'node-b', runner);
+      opts.onRemoteOutcome?.({ kind: 'ran', rc: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: 'a'.repeat(40), host: 'msb1', ms: 1 }, 'msb1', runner);
       if (flipMarkerAfterRemoteOutcome) {
         if (process.env.ELANOUS_TRAIN_GATE === '1') delete process.env.ELANOUS_TRAIN_GATE;
         else process.env.ELANOUS_TRAIN_GATE = '1';
@@ -3772,7 +3772,7 @@ describe('self gate explicit remote CLI wiring', () => {
     });
     const invoke = async () => {
       process.exitCode = 0;
-      await program.parseAsync(['node', 'elanous', 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'node-b', '--artifact-dir', artifactDir]);
+      await program.parseAsync(['node', 'elanous', 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'msb1', '--artifact-dir', artifactDir]);
       return process.exitCode;
     };
     try {
@@ -3780,7 +3780,7 @@ describe('self gate explicit remote CLI wiring', () => {
       process.env.ELANOUS_TRAIN_GATE = '1';
       fetchFails = false;
       expect(await invoke()).toBe(0);
-      expect(JSON.parse(readFileSync(join(artifactDir, 'summary.json'), 'utf8'))).toMatchObject({ trainGate: true, remoteHost: 'node-b' });
+      expect(JSON.parse(readFileSync(join(artifactDir, 'summary.json'), 'utf8'))).toMatchObject({ trainGate: true, remoteHost: 'msb1' });
       expect(log).toHaveBeenCalledWith('self-gate', 'train-gate-marker', { track: null, received: true });
 
       delete process.env.ELANOUS_TRAIN_GATE;
@@ -3831,28 +3831,28 @@ describe('self gate explicit remote CLI wiring', () => {
       return process.exitCode;
     };
     try {
-      expect(await invoke(['--remote', 'node-b'])).toBe(1);
+      expect(await invoke(['--remote', 'msb1'])).toBe(1);
       expect(localCalls).toBe(0);
       expect(errors.join('')).toContain('without --base');
-      expect(await invoke(['--base', 'HEAD', '--remote', 'node-b'])).toBe(1);
+      expect(await invoke(['--base', 'HEAD', '--remote', 'msb1'])).toBe(1);
       expect(localCalls).toBe(0);
       expect(errors.join('')).toContain('ssh rc=255');
       remoteResult = { rc: 98, stdout: '', stderr: '__GATE_REMOTE_BUSY\n' };
-      expect(await invoke(['--base', 'HEAD', '--remote', 'node-b'])).toBe(1);
+      expect(await invoke(['--base', 'HEAD', '--remote', 'msb1'])).toBe(1);
       expect(localCalls).toBe(0);
       expect(errors.join('')).toContain('host-busy');
       expect(await invoke(['--base', 'HEAD'])).toBe(1);
       expect(localCalls).toBe(0);
-      expect(errors.join('')).toContain('remote unmeasured on node-b (stage=host-busy, rc=98)');
+      expect(errors.join('')).toContain('remote unmeasured on msb1 (stage=host-busy, rc=98)');
       remoteResult = { rc: 0, stdout: 'auto success\n', stderr: '\n__GATE_REMOTE_RC=0\n' };
       expect(await invoke(['--base', 'HEAD'])).toBe(0);
       expect(localCalls).toBe(0);
-      expect(errors.join('')).toContain('executed on node-b (rc=0)');
+      expect(errors.join('')).toContain('executed on msb1 (rc=0)');
       remoteResult = { rc: 0, stdout: 'remote result\n', stderr: '\n__GATE_REMOTE_RC=3\n' };
-      expect(await invoke(['--base', 'HEAD', '--remote', 'node-c'])).toBe(3);
+      expect(await invoke(['--base', 'HEAD', '--remote', 'minih'])).toBe(3);
       expect(localCalls).toBe(0);
       expect(output.join('')).toBe('remote result\n');
-      expect(errors.join('')).toContain('executed on node-c (rc=3)');
+      expect(errors.join('')).toContain('executed on minih (rc=3)');
       expect(await invoke([])).toBe(7);
       expect(localCalls).toBe(1);
       expect(errors.join('')).toContain('fallback to local — self gate without --base');
@@ -3868,7 +3868,7 @@ describe('self gate explicit remote CLI wiring', () => {
     const error = spyOn(ui, 'error').mockImplementation(() => {});
     try {
       process.exitCode = 0;
-      await program.parseAsync(['node', 'elanous', 'self', 'gate', '--changed', '--remote', 'node-b']);
+      await program.parseAsync(['node', 'elanous', 'self', 'gate', '--changed', '--remote', 'msb1']);
       expect(process.exitCode).toBe(1);
       expect(runLocal).not.toHaveBeenCalled();
       expect(error).toHaveBeenCalledWith('self gate remote unmeasured — git setup unavailable');
@@ -3909,7 +3909,7 @@ describe('file-backed self CLI entrances', () => {
     const previousExitCode = process.exitCode;
     const seen: string[][] = [];
     setSelfOrchestratePodPoolFilterForTesting(async (pool) => {
-      expect(pool).toBe('pool-node-b@node-b:4,pool-gcp1@gcp1:12');
+      expect(pool).toBe('pool-msb1@msb1:4,pool-gcp1@gcp1:12');
       return { pool: 'pool-gcp1@gcp1:12' };
     });
     setSelfOrchestrateRemoteParentForTesting(async (args) => {
@@ -3919,7 +3919,7 @@ describe('file-backed self CLI entrances', () => {
     try {
       const { program } = await import('./index.js');
       process.argv = ['node', 'elanous', 'self', 'orchestrate', 'inline goal', '--substrate', 'pod',
-        '--pod-pool', 'pool-gcp1@gcp1:12', '--pod-pool', 'pool-node-b@node-b:4,pool-gcp1@gcp1:12'];
+        '--pod-pool', 'pool-gcp1@gcp1:12', '--pod-pool', 'pool-msb1@msb1:4,pool-gcp1@gcp1:12'];
       process.exitCode = 0;
       await program.parseAsync(process.argv);
       expect(seen).toEqual([['self', 'orchestrate', 'inline goal', '--substrate', 'pod',
@@ -4005,7 +4005,7 @@ describe('file-backed self CLI entrances', () => {
     const previousExitCode = process.exitCode;
     const seen: string[][] = [];
     setSelfOrchestratePodPoolFilterForTesting(async (pool) => {
-      expect(pool).toBe('pool-node-b@node-b:4,pool-gcp1@gcp1:12');
+      expect(pool).toBe('pool-msb1@msb1:4,pool-gcp1@gcp1:12');
       return { pool: 'pool-gcp1@gcp1:12' };
     });
     setSelfOrchestrateRemoteParentForTesting(async (args) => {
@@ -4014,7 +4014,7 @@ describe('file-backed self CLI entrances', () => {
     });
     try {
       const { program } = await import('./index.js');
-      process.argv = ['node', 'elanous', 'self', 'orchestrate', 'inline goal', '--substrate', 'pod', '--base', '--pod-pool', '--pod-pool', 'pool-node-b@node-b:4,pool-gcp1@gcp1:12'];
+      process.argv = ['node', 'elanous', 'self', 'orchestrate', 'inline goal', '--substrate', 'pod', '--base', '--pod-pool', '--pod-pool', 'pool-msb1@msb1:4,pool-gcp1@gcp1:12'];
       process.exitCode = 0;
       await program.parseAsync(process.argv);
       expect(seen).toEqual([['self', 'orchestrate', 'inline goal', '--substrate', 'pod', '--base', '--pod-pool', '--pod-pool', 'pool-gcp1@gcp1:12', '--parent-host-worker', '--no-auto-merge']]);
@@ -6061,7 +6061,7 @@ describe('GATE-REMOTE-SHARD-PLAN — self gate 원격 명령에 조각 인자가
     });
     try {
       process.exitCode = 0;
-      await program.parseAsync(['node', 'elanous', 'self', 'gate', '--changed', '--shards', '4', '--base', 'HEAD', '--remote', 'node-b',
+      await program.parseAsync(['node', 'elanous', 'self', 'gate', '--changed', '--shards', '4', '--base', 'HEAD', '--remote', 'msb1',
         '--orchestration-id', shard.orchestrationId, '--shard-id', shard.shardId, '--shard-position', String(shard.position)]);
       expect(captured).toHaveLength(1);
       expect(captured[0]).toEqual(expect.arrayContaining([

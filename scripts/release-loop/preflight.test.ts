@@ -684,7 +684,7 @@ test('real preflight CLI scans the pinned origin/main tree and blocks its export
 }, 60_000);
 
 // ── RELEASE-COUNTDOWN-SEQUENCE (0.2.42) — T−120 → T0 발사 시퀀스 ────────────────────────────────
-// 무대: mock 시나리오(가짜 시계 deps.now ⊕ 주입 export 검사 ⊕ 주입 컷 manifest/node-b 게이트 자리) · L2 통합 층.
+// 무대: mock 시나리오(가짜 시계 deps.now ⊕ 주입 export 검사 ⊕ 주입 컷 manifest/msb1 게이트 자리) · L2 통합 층.
 // 판정선: 단계별 녹색/빨강 한 화면 · 빨강이면 이후 단계 자동 중지 ⊕ 담당 자리 우편 ⊕ «부적합 보고» 원장 자동 추가.
 
 const CUT_MANIFEST = { cutoff: { sha: 'b'.repeat(40) }, fragments: { byPr: 0, byNextMd: 2, unlinked: 0, unknown: 0 }, escalate: [] as Array<{ kind: string }> };
@@ -776,7 +776,7 @@ test('RELEASE-COUNTDOWN-SEQUENCE: 빨강이면 이후 단계 자동 중지 ⊕ �
   expect(lines.at(-1)).toStartWith('⛔ 판정: 평가 중지 — T-120 빨강');
 }));
 
-test('RELEASE-COUNTDOWN-SEQUENCE: T−120 노트 0줄은 ⛔ notes-empty, T−60 node-b 게이트 자리 미확보는 ⛔ 디스패처·podTarget', () => isolated(async (root) => {
+test('RELEASE-COUNTDOWN-SEQUENCE: T−120 노트 0줄은 ⛔ notes-empty, T−60 msb1 게이트 자리 미확보는 ⛔ 디스패처·podTarget', () => isolated(async (root) => {
   const ledger = join(root, 'release', 'nonconformance.jsonl');
   const notesRed = await runReleaseCountdown('0.2.18', deps(root, {
     manifest: () => ({ cutoff: { sha: 'b'.repeat(40) }, fragments: { byPr: 0, byNextMd: 0, unlinked: 0, unknown: 0 }, escalate: [{ kind: 'notes-empty' }] }),

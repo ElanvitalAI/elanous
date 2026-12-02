@@ -37,7 +37,7 @@ test('installed nightly YAML wires each node to a real recipe and declares a hum
   const stages = ['collect', 'condense', 'record', 'seat-retro', 'conflict-candidates'];
   expect(document.graph_id).toBe('nightly-condense');
   expect(document.entry_node).toBe(stages[0]);
-  expect(document.loop.trigger.cron).toBe('30 3 * * *');
+  expect(document.loop.trigger.cron).toBe('0 1 * * *');
   for (const [index, stage] of stages.entries()) {
     expect(document.nodes[index]).toMatchObject({ node_id: stage, recipe: `cmd:${stage}` });
     // seat-retro has its own node body (SEAT-RETRO-NIGHTLY-NODE); the other stages stay in nightly-condense.ts.
@@ -496,14 +496,14 @@ test('other graphs still skip command recipes on dry-run', async () => {
   expect(result.nodes.every(node => !node.executed && node.output === undefined)).toBe(true);
 });
 
-test('loop list declares 03:30 while leaving cron disabled until a person starts it', async () => {
+test('loop list declares 01:00 while leaving cron disabled until a person starts it', async () => {
   const { state } = fixture();
   const opts = { root, stateRoot: state, schedules: [] };
   const entry = listLoops(opts).find(loop => loop.id === 'nightly-condense');
   expect(entry).toMatchObject({ file: 'graphs/context/nightly-condense.yaml', enabled: false,
-    trigger: { cron: '30 3 * * *' }, jobs: [], nextRun: null });
+    trigger: { cron: '0 1 * * *' }, jobs: [], nextRun: null });
   expect(await setLoopEnabled('nightly-condense', true, false, opts)).toMatchObject({ dryRun: true,
-    changes: [{ action: 'create', cron: '30 3 * * *' }] });
+    changes: [{ action: 'create', cron: '0 1 * * *' }] });
 });
 
 test('CLI loop list in the isolated instance shows nightly condensation disabled', async () => {
@@ -522,7 +522,7 @@ test('CLI loop list in the isolated instance shows nightly condensation disabled
   finally { process.stdout.write = originalWrite; process.exitCode = previousExitCode ?? 0; }
   const loops = JSON.parse(stdout) as Array<{ id: string; file: string; enabled: boolean; trigger: { cron: string }; jobs: unknown[] }>;
   expect(loops.find(loop => loop.id === 'nightly-condense')).toMatchObject({
-    file: 'graphs/context/nightly-condense.yaml', enabled: false, trigger: { cron: '30 3 * * *' }, jobs: [],
+    file: 'graphs/context/nightly-condense.yaml', enabled: false, trigger: { cron: '0 1 * * *' }, jobs: [],
   });
 }, 15_000);
 

@@ -29,19 +29,19 @@ describe('harness say/ask --substrate pod', () => {
   test('release gate traffic and podTarget=0 route harness Pod work away from gate hosts to gcp1', () => {
     let args: readonly string[] = [];
     const result = dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'gate-safe task' }, {
-      releaseGatePolicy: { traffic: { global: 'gate', podTarget: 0 }, gatePool: 'pool-node-b@node-b:4,pool-node-c@node-c:3',
-        taskPool: 'pool-node-b@node-b:46,pool-gcp1@gcp1:12', resolveHostIdentity: (host) => host.split('@').at(-1) ?? null },
+      releaseGatePolicy: { traffic: { global: 'gate', podTarget: 0 }, gatePool: 'pool-msb1@msb1:4,pool-minih@minih:3',
+        taskPool: 'pool-msb1@msb1:46,pool-gcp1@gcp1:12', resolveHostIdentity: (host) => host.split('@').at(-1) ?? null },
       run: (_cmd, argv) => { args = argv; return 0; },
     });
     expect(result).toBe(0);
     expect(args).toContain('pool-gcp1@gcp1:12');
-    expect(args).not.toContain('pool-node-b@node-b:46');
+    expect(args).not.toContain('pool-msb1@msb1:46');
   });
 
   test('release gate traffic blocks a Pod launch when filtering leaves no non-gate member', () => {
     let launched = false;
     const result = dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'must not enter gate pool' }, {
-      releaseGatePolicy: { traffic: { global: 'gate', podTarget: 0 }, gatePool: 'pool-node-b@node-b:4', taskPool: 'pool-node-b@node-b:46',
+      releaseGatePolicy: { traffic: { global: 'gate', podTarget: 0 }, gatePool: 'pool-msb1@msb1:4', taskPool: 'pool-msb1@msb1:46',
         resolveHostIdentity: (host) => host.split('@').at(-1) ?? null },
       run: () => { launched = true; return 0; },
     });
@@ -52,13 +52,13 @@ describe('harness say/ask --substrate pod', () => {
   test('unreadable traffic keeps the configured release gate hosts reserved', () => {
     let args: readonly string[] = [];
     const result = dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'unknown traffic state' }, {
-      releaseGatePolicy: { traffic: null, gatePool: 'pool-node-b@node-b:4', taskPool: 'pool-node-b@node-b:46,pool-gcp1@gcp1:12',
+      releaseGatePolicy: { traffic: null, gatePool: 'pool-msb1@msb1:4', taskPool: 'pool-msb1@msb1:46,pool-gcp1@gcp1:12',
         resolveHostIdentity: (host) => host.split('@').at(-1) ?? null },
       run: (_cmd, argv) => { args = argv; return 0; },
     });
     expect(result).toBe(0);
     expect(args).toContain('pool-gcp1@gcp1:12');
-    expect(args).not.toContain('pool-node-b@node-b:46');
+    expect(args).not.toContain('pool-msb1@msb1:46');
   });
 
   test('same status 143 distinguishes requested parent forwarding from the local orchestrator signal', () => {
@@ -336,11 +336,11 @@ describe('harness say/ask --substrate pod', () => {
   });
 
   test('routes to the one pod path (orchestrate --substrate pod), keeping the harness completion default', () => {
-    const args = podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', podPool: 'pool-node-b@node-b:4' }, 'x');
+    const args = podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', podPool: 'pool-msb1@msb1:4' }, 'x');
     expect(args.slice(1, 5)).toEqual(['self', 'orchestrate', '--goal-file', 'x']);
     expect(args).toContain('--substrate');
     expect(args[args.indexOf('--substrate') + 1]).toBe('pod');
-    expect(args[args.indexOf('--pod-pool') + 1]).toBe('pool-node-b@node-b:4');
+    expect(args[args.indexOf('--pod-pool') + 1]).toBe('pool-msb1@msb1:4');
     expect(args).toContain('--auto-merge');
     const noMerge = podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', autoMerge: false }, 'x');
     expect(noMerge).toContain('--open-pr');
@@ -351,7 +351,7 @@ describe('harness say/ask --substrate pod', () => {
   test('mbp pool alias reaches the installed k3d context with capacity at most two', () => {
     expect(resolveHarnessPodPool('pool-mbp@mbp:2')).toBe('k3d-monad-h1:2');
     expect(parsePodPool(resolveHarnessPodPool('pool-mbp@mbp:2')!)).toMatchObject([{ context: 'k3d-monad-h1', capacity: 2 }]);
-    expect(resolveHarnessPodPool('pool-node-b@node-b:4,pool-mbp@mbp:1')).toBe('pool-node-b@node-b:4,k3d-monad-h1:1');
+    expect(resolveHarnessPodPool('pool-msb1@msb1:4,pool-mbp@mbp:1')).toBe('pool-msb1@msb1:4,k3d-monad-h1:1');
     const args = podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'goal', podPool: 'pool-mbp@mbp:2' }, 'goal.txt');
     expect(args[args.indexOf('--pod-pool') + 1]).toBe('k3d-monad-h1:2');
     for (const pool of ['pool-mbp@mbp:8', 'k3d-monad-h1:8', 'pool-mbp@mbp:0']) {
@@ -364,7 +364,7 @@ describe('harness say/ask --substrate pod', () => {
       expect(() => resolveHarnessPodPool(pool)).toThrow('mbp Pod 풀 합산 상한은 2');
     }
     expect(() => resolveHarnessPodPool('pool-mbp@mbp:1,k3d-monad-h1:1')).toThrow('mbp Pod 풀 컨텍스트 중복');
-    expect(resolveHarnessPodPool('pool-node-b@node-b:4')).toBe('pool-node-b@node-b:4');
+    expect(resolveHarnessPodPool('pool-msb1@msb1:4')).toBe('pool-msb1@msb1:4');
     expect(resolveHarnessPodPool('k3d-monad-h10:1')).toBe('k3d-monad-h10:1');
     expect(resolveHarnessPodPool('pool-mbp@mbp2:1')).toBe('pool-mbp@mbp2:1');
     expect(resolveHarnessPodPool(undefined)).toBeUndefined();
@@ -383,9 +383,9 @@ describe('harness say/ask --substrate pod', () => {
       expect(dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'goal', podPool: 'pool-mbp@mbp:2,k3d-monad-h1:1' }, { run })).toBe(2);
       expect(dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'goal', podPool: 'pool-mbp@mbp' }, { run })).toBe(2);
       expect(seen).toHaveLength(0);
-      expect(dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'goal', podPool: 'pool-node-b@node-b:4' }, { run })).toBe(0);
+      expect(dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'goal', podPool: 'pool-msb1@msb1:4' }, { run })).toBe(0);
       expect(seen[0]?.source).toBe('inherited-source');
-      expect(seen[0]?.args[seen[0]!.args.indexOf('--pod-pool') + 1]).toBe('pool-node-b@node-b:4');
+      expect(seen[0]?.args[seen[0]!.args.indexOf('--pod-pool') + 1]).toBe('pool-msb1@msb1:4');
       expect(dispatchHarnessOnPod({ entrance: 'cli-harness-say', input: 'goal', podPool: 'pool-mbp@mbp:2' }, { run })).toBe(0);
       expect(seen[1]?.args[seen[1]!.args.indexOf('--pod-pool') + 1]).toBe('k3d-monad-h1:2');
     } finally {
@@ -697,7 +697,7 @@ describe('child LLM selection reaches the Pod orchestrator (10-05 PODPROVIDER)',
 
 test('TA-PREFLIGHT ② --image-digest 는 --pod-image-digest 로 orchestrate 에 전달되고, 없으면 인자 자체가 없다', () => {
   const digest = `sha256:${'a'.repeat(64)}`;
-  const withPin = podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', podPool: 'pool-node-b@node-b:4', imageDigest: digest }, 'x');
+  const withPin = podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', podPool: 'pool-msb1@msb1:4', imageDigest: digest }, 'x');
   expect(withPin.slice(withPin.indexOf('--pod-image-digest'), withPin.indexOf('--pod-image-digest') + 2)).toEqual(['--pod-image-digest', digest]);
-  expect(podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', podPool: 'pool-node-b@node-b:4' }, 'x')).not.toContain('--pod-image-digest');
+  expect(podOrchestrateArgs({ entrance: 'cli-harness-say', input: 'x', podPool: 'pool-msb1@msb1:4' }, 'x')).not.toContain('--pod-image-digest');
 });

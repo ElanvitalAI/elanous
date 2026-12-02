@@ -36,6 +36,9 @@ export interface ReviewMixPolicy {
   readonly forbid: readonly string[];
   /** JUD-KINGDOM-LOOP-TAKEOVER: the reviewer must not be the author's model family (absent = no rule · an old file). */
   readonly independence?: Independence;
+  /** LAND-CAPACITY-AUTOSCALE ⑤: a reviewer whose last `runs` results all failed (overload aside) is out for `blockMin` after the
+   *  last one — its PRs go to the other half (absent = no rule). */
+  readonly failureStreak?: { readonly runs: number; readonly blockMin: number };
 }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
@@ -92,12 +95,20 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   if (typeof age !== 'number' || !Number.isFinite(age) || age <= 0) bad('claude_pool.probe_max_age_min');
   if (typeof cp.probe_model !== 'string' || !cp.probe_model.trim() || forbidden(cp.probe_model)) bad('claude_pool.probe_model');
   const independence = v.independence === undefined ? undefined : parseIndependence(v.independence, bad);
+  const fsRaw = blocked.failure_streak;
+  const failureStreak = fsRaw === undefined ? undefined : (() => {
+    const f = isObj(fsRaw) ? fsRaw : bad('blocked.failure_streak');
+    const runs = f.runs; const blockMin = f.block_min;
+    if (typeof runs !== 'number' || !Number.isInteger(runs) || runs < 1) bad('blocked.failure_streak.runs');
+    if (typeof blockMin !== 'number' || !Number.isFinite(blockMin) || blockMin <= 0) bad('blocked.failure_streak.block_min');
+    return { runs: runs as number, blockMin: blockMin as number };
+  })();
   const wb = v.when_blocked;
   if (!Array.isArray(wb) || !wb.every((r) => typeof r === 'string' && (REVIEWERS as readonly string[]).includes(r)) || new Set(wb).size !== wb.length) bad('when_blocked');
   return {
     mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
-    whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}),
+    whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
   };
 }
 
@@ -236,6 +247,25 @@ export interface ReviewSignals {
   readonly grokUsable: boolean;
   /** gemini-acp (agy acp): null = usable · else why not (no agy login · a usage-limit block until its reset). */
   readonly geminiBlocked: string | null;
+  /** LAND-CAPACITY-AUTOSCALE ⑤: reviewers out on a failure streak (reviewFailureStreaks) — absent = none. */
+  readonly failing?: Readonly<Partial<Record<Reviewer, string>>>;
+}
+
+/** LAND-CAPACITY-AUTOSCALE ⑤ (12-02 실측: gemini-acp 1 done of 22 results since 04:00 — «failed=failed», neither a quota nor a login
+ *  error, so it stayed half of the mix while the review stage waited 18 on 8 slots): per reviewer, its last `runs` results (the review
+ *  stage ledger, oldest → newest) all failed and none was an overload → out until `blockMin` after the last. Then one run probes it
+ *  again: a fourth failure keeps the streak and blocks it once more. Only the mix's own reviewer names count. */
+export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean }>,
+  streak: { readonly runs: number; readonly blockMin: number } | undefined, now: number): Partial<Record<Reviewer, string>> {
+  const out: Partial<Record<Reviewer, string>> = {};
+  if (!streak) return out;
+  for (const r of REVIEWERS) {
+    const mine = results.filter((x) => x.reviewer === r).sort((a, b) => a.at - b.at).slice(-streak.runs);
+    if (mine.length < streak.runs || !mine.every((x) => x.failed && !x.overload)) continue;
+    const last = mine[mine.length - 1]!.at;
+    if (now - last < streak.blockMin * 60_000) out[r] = `${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;
+  }
+  return out;
 }
 export interface ReviewDecision {
   readonly pr: number;
@@ -277,6 +307,7 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
   if (!signals.claude.account) why['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
   if (signals.geminiBlocked) why['gemini-acp'] = signals.geminiBlocked;
   if (!signals.grokUsable) why.grok = 'grok usage at/over cap or unmeasured';
+  for (const r of REVIEWERS) if (!why[r] && signals.failing?.[r]) why[r] = signals.failing[r];
   // Independence (review-mix.yaml `independence`): the author's own model family never judges its PR — counts as blocked.
   const ind = policy.independence;
   if (ind && input.authorFamilies?.length) for (const r of REVIEWERS) {

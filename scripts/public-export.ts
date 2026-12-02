@@ -96,7 +96,7 @@ export function loadPrivateRedactions(path = privateRedactionsPath()): PrivateRe
   return out.sort((a, b) => b.from.length - a.from.length);
 }
 function escapeRegExp(v: string): string { return v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-/** 값 경계 — 영숫자 값은 앞뒤가 영숫자가 아닐 때만(예: `node-b` 이 `msb10` 을 물지 않게). */
+/** 값 경계 — 영숫자 값은 앞뒤가 영숫자가 아닐 때만(예: `msb1` 이 `msb10` 을 물지 않게). */
 function redactionPattern(from: string): RegExp {
   const pre = /^[A-Za-z0-9]/.test(from) ? '(?<![A-Za-z0-9])' : '';
   const post = /[A-Za-z0-9]$/.test(from) ? '(?![A-Za-z0-9])' : '';

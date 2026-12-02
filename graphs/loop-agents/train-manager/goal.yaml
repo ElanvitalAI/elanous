@@ -70,6 +70,7 @@ policies:
   plan_llm_per_hour: 0
   retro_every_h: 6
   cost_act: 0
+  tick_budget_sec: 600
 authority:
   executes:
     - apply-pin
@@ -82,4 +83,5 @@ authority:
     - pins_active_max
     - max_per_tick
     - cooldown_min
+    - tick_budget_sec
   respect_hold: true

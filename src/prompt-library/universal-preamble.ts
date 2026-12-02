@@ -31,7 +31,7 @@ import { debug } from '../debug/log.js';
 import { buildCodexFamilyAddendum } from './codex-family-addendum.js';
 import { buildGpt6CoordinatorAddendum, buildGpt6FamilyAddendum } from './gpt6-family-addendum.js';
 import type { SeatRole } from '../seat/seat-role.js';
-import { buildGeminiFamilyAddendum } from './gemini-family-addendum.js';
+import { buildGeminiFamilyAddendum, buildGeminiSeatAddendum } from './gemini-family-addendum.js';
 import { buildAnthropicFamilyAddendum } from './anthropic-family-addendum.js';
 import { handWorkRootPreamble } from '../instance/work-root.js';
 import { buildGrokFamilyAddendum } from './grok-family-addendum.js';
@@ -42,7 +42,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 
 export const PROJECT_ANCHOR_MAX_CHARS = 36 * 1024; // 10-10 증액(32K→36K) — 줄이기는 AGENTS-CLAUDE-DIET(0.2.24)
 /** «lean» 예산(BACKLOG L2 · 2026-09-25) — 로컬 모델 구현 자식은 매 턴 이것을 prefill 한다.
- *  📏 09-25 node-b 기록 프록시: 시스템 50,068자 중 AGENTS.md 앵커 ~32K · 트리 ~8K 가 상위 둘이었다.
+ *  📏 09-25 msb1 기록 프록시: 시스템 50,068자 중 AGENTS.md 앵커 ~32K · 트리 ~8K 가 상위 둘이었다.
  *  ⭐ 켜는 법: env `ELANOUS_PROMPT_BUDGET=lean` — 하니스 구현 자식 spawn 이 child provider 가 local 일 때 준다.
  *  ⛔ API 모델 경로의 기본(36K·8K)은 그대로다 — 잘 도는 것을 바꾸지 않는다. */
 export const PROJECT_ANCHOR_LEAN_MAX_CHARS = 8 * 1024;
@@ -1265,8 +1265,10 @@ export function buildUniversalPreamble(ctx: UniversalPreambleContext): LLMMessag
   const out: LLMMessage[] = [];
   // ★ 자기인지 공간 프레임(2026-07-21) — 격리 하니스 공간 안이면 최상단에 실행-맥락 자기인지를 심는다
   //   (프로젝트 앵커보다 먼저 = "너는 격리 샌드박스의 elanous"라는 정체성이 나머지를 프레이밍). 공간 밖=무주입.
-  out.push(...buildHarnessSpaceAddendum());
-  out.push(...buildWorkerTabAddendum());
+  const harnessSpaceAddendum = buildHarnessSpaceAddendum();
+  const workerTabAddendum = buildWorkerTabAddendum();
+  out.push(...harnessSpaceAddendum);
+  out.push(...workerTabAddendum);
   // Keep the runtime path cached while loadProjectAnchorWithMeta remains the test/debug reader.
   const result = loadProjectAnchor(ctx.cwd);
   if (result.content) {
@@ -1358,7 +1360,10 @@ export function buildUniversalPreamble(ctx: UniversalPreambleContext): LLMMessag
     out.push(...(coordinator ? buildGpt6CoordinatorAddendum() : buildGpt6FamilyAddendum()));
   }
   if (ctx.modelFamily === 'gemini') {
-    out.push(...buildGeminiFamilyAddendum());
+    // GEMINI-FAMILY-OR-ID: elanous seats/workers/harness get common tool discipline only
+    // (0 member-analysis 6,000-char length floor lines); member turns keep the full addendum.
+    const isSeatContext = Boolean(ctx.seatRole || leader || workerTabAddendum.length > 0 || harnessSpaceAddendum.length > 0);
+    out.push(...(isSeatContext ? buildGeminiSeatAddendum() : buildGeminiFamilyAddendum()));
   }
   // Wave 3 (2026-05-04) — claude family is already aligned on
   // elanous's analysis benchmark (15-17 calls / 9-10K chars baseline);

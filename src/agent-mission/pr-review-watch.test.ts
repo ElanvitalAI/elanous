@@ -15,14 +15,14 @@ describe('isBotSignal (무한루프 방지)', () => {
     expect(isBotSignal('github-actions[bot]', '아무 내용')).toBe(true);
   });
   test('review-loop 자동 코멘트 마커(✅) → true (gh 인증 계정이 남겨도 마커로 걸림)', () => {
-    expect(isBotSignal('ElanvitalAI', '✅ 리뷰 보강 자동 반영(codex-in-elanous)')).toBe(true);
-    expect(isBotSignal('ElanvitalAI', '🔁 ACP 최종심판: REWORK')).toBe(true);
+    expect(isBotSignal('joosung80', '✅ 리뷰 보강 자동 반영(codex-in-elanous)')).toBe(true);
+    expect(isBotSignal('joosung80', '🔁 ACP 최종심판: REWORK')).toBe(true);
   });
   test('사람 보강 요청(마커 없음) → false', () => {
-    expect(isBotSignal('ElanvitalAI', '보강 요청 — 관측성 렌즈로 점검했습니다.')).toBe(false);
+    expect(isBotSignal('joosung80', '보강 요청 — 관측성 렌즈로 점검했습니다.')).toBe(false);
   });
   test('renderReview의 FAIL 헤드라인 코멘트 → true', () => {
-    expect(isBotSignal('ElanvitalAI', '⛔ 자율 PR 리뷰: FAIL\n- 미배선')).toBe(true);
+    expect(isBotSignal('joosung80', '⛔ 자율 PR 리뷰: FAIL\n- 미배선')).toBe(true);
   });
   test('같은 아이콘으로 시작하는 사람 코멘트는 헤드라인이 아니면 false', () => {
     expect(isBotSignal('alice', '⛔ 이 변경은 위험하니 다시 검토해주세요.')).toBe(false);
@@ -30,11 +30,11 @@ describe('isBotSignal (무한루프 방지)', () => {
   test('review mode는 self-approval만 걸러 인간 아이콘 리뷰를 보존한다', () => {
     expect(isBotSignal('alice', '⚠️ 변경 요청: 경계 조건을 보강하세요.', 'review')).toBe(false);
     expect(isBotSignal('bob', '✅ LGTM, 다만 후속 작업을 남깁니다.', 'review')).toBe(false);
-    expect(isBotSignal('ElanvitalAI', '✅ 자동 리뷰 승인(LGTM): 깨끗합니다.', 'review')).toBe(true);
+    expect(isBotSignal('joosung80', '✅ 자동 리뷰 승인(LGTM): 깨끗합니다.', 'review')).toBe(true);
   });
   test('사람 CHANGES_REQUESTED 경고 리뷰는 review mode에서 선택한다', () => {
     const raw = {
-      reviews: [{ body: '⚠️ FAIL: 보강이 필요합니다', author: { login: 'ElanvitalAI' }, submittedAt: '2026-07-22T10:00:00Z' }],
+      reviews: [{ body: '⚠️ FAIL: 보강이 필요합니다', author: { login: 'joosung80' }, submittedAt: '2026-07-22T10:00:00Z' }],
     };
     expect(pickLatestHumanSignal(raw)?.key).toBe('2026-07-22T10:00:00Z');
     expect(pickLatestSignal(raw)?.isHuman).toBe(true);
@@ -44,8 +44,8 @@ describe('isBotSignal (무한루프 방지)', () => {
 describe('pickLatestSignal (최신 신호 선택)', () => {
   test('리뷰/코멘트 중 최신(newest) 1개 · 사람 판정', () => {
     const sig = pickLatestSignal({
-      reviews: [{ body: '보강 요청', author: { login: 'ElanvitalAI' }, submittedAt: '2026-07-22T10:00:00Z' }],
-      comments: [{ body: '✅ 자동 반영', author: { login: 'ElanvitalAI' }, createdAt: '2026-07-22T09:00:00Z' }],
+      reviews: [{ body: '보강 요청', author: { login: 'joosung80' }, submittedAt: '2026-07-22T10:00:00Z' }],
+      comments: [{ body: '✅ 자동 반영', author: { login: 'joosung80' }, createdAt: '2026-07-22T09:00:00Z' }],
     });
     // 리뷰(10:00)가 코멘트(09:00)보다 최신 → 리뷰 선택, 사람.
     expect(sig?.key).toBe('2026-07-22T10:00:00Z');
@@ -53,8 +53,8 @@ describe('pickLatestSignal (최신 신호 선택)', () => {
   });
   test('최신이 봇 자동 코멘트면 isHuman=false', () => {
     const sig = pickLatestSignal({
-      reviews: [{ body: '보강 요청', author: { login: 'ElanvitalAI' }, submittedAt: '2026-07-22T10:00:00Z' }],
-      comments: [{ body: '✅ 자동 반영', author: { login: 'ElanvitalAI' }, createdAt: '2026-07-22T11:00:00Z' }],
+      reviews: [{ body: '보강 요청', author: { login: 'joosung80' }, submittedAt: '2026-07-22T10:00:00Z' }],
+      comments: [{ body: '✅ 자동 반영', author: { login: 'joosung80' }, createdAt: '2026-07-22T11:00:00Z' }],
     });
     expect(sig?.key).toBe('2026-07-22T11:00:00Z');
     expect(sig?.isHuman).toBe(false);
@@ -198,7 +198,7 @@ describe('runPrReviewWatchCycle', () => {
   test('새 사람 리뷰 → 발동 + 커서 갱신', async () => {
     const db = openPrReviewWatchDb(':memory:');
     const calls: string[] = [];
-    const gh = mkGh([100], { '100': { body: '보강 요청', author: 'ElanvitalAI', key: 't1', kind: 'review' } });
+    const gh = mkGh([100], { '100': { body: '보강 요청', author: 'joosung80', key: 't1', kind: 'review' } });
     const out = await runPrReviewWatchCycle({ db, runGh: gh, trigger: mkTrigger(calls), now: () => 'now' });
     expect(calls).toEqual(['100']);
     expect(out[0]!.status).toBe('triggered');
@@ -277,7 +277,7 @@ describe('runPrReviewWatchCycle', () => {
   test('같은 리뷰 두 번째 사이클 → dedup(재발동 안 함)', async () => {
     const db = openPrReviewWatchDb(':memory:');
     const calls: string[] = [];
-    const gh = mkGh([100], { '100': { body: '보강 요청', author: 'ElanvitalAI', key: 't1', kind: 'review' } });
+    const gh = mkGh([100], { '100': { body: '보강 요청', author: 'joosung80', key: 't1', kind: 'review' } });
     await runPrReviewWatchCycle({ db, runGh: gh, trigger: mkTrigger(calls), now: () => 'now' });
     const out2 = await runPrReviewWatchCycle({ db, runGh: gh, trigger: mkTrigger(calls), now: () => 'now' });
     expect(calls).toEqual(['100']); // 한 번만
@@ -288,7 +288,7 @@ describe('runPrReviewWatchCycle', () => {
   test('최신이 봇 자동 코멘트 → skip(무한루프 방지)', async () => {
     const db = openPrReviewWatchDb(':memory:');
     const calls: string[] = [];
-    const gh = mkGh([100], { '100': { body: '✅ 리뷰 보강 자동 반영', author: 'ElanvitalAI', key: 't2', kind: 'comment' } });
+    const gh = mkGh([100], { '100': { body: '✅ 리뷰 보강 자동 반영', author: 'joosung80', key: 't2', kind: 'comment' } });
     const out = await runPrReviewWatchCycle({ db, runGh: gh, trigger: mkTrigger(calls), now: () => 'now' });
     expect(calls).toEqual([]);
     expect(out[0]!.status).toBe('bot');
@@ -299,8 +299,8 @@ describe('runPrReviewWatchCycle', () => {
     const db = openPrReviewWatchDb(':memory:');
     const calls: string[] = [];
     const gh = mkGh([100, 101], {
-      '100': { body: '보강 요청 A', author: 'ElanvitalAI', key: 't1', kind: 'review' },
-      '101': { body: '보강 요청 B', author: 'ElanvitalAI', key: 't1', kind: 'review' },
+      '100': { body: '보강 요청 A', author: 'joosung80', key: 't1', kind: 'review' },
+      '101': { body: '보강 요청 B', author: 'joosung80', key: 't1', kind: 'review' },
     });
     const out = await runPrReviewWatchCycle({ db, runGh: gh, trigger: mkTrigger(calls), now: () => 'now', maxTriggers: 1 });
     expect(calls.length).toBe(1);
@@ -315,9 +315,9 @@ describe('runPrReviewWatchCycle', () => {
   test('새 사람 리뷰(새 key) → 재발동', async () => {
     const db = openPrReviewWatchDb(':memory:');
     const calls: string[] = [];
-    const gh1 = mkGh([100], { '100': { body: '보강 요청 1차', author: 'ElanvitalAI', key: 't1', kind: 'review' } });
+    const gh1 = mkGh([100], { '100': { body: '보강 요청 1차', author: 'joosung80', key: 't1', kind: 'review' } });
     await runPrReviewWatchCycle({ db, runGh: gh1, trigger: mkTrigger(calls), now: () => 'now' });
-    const gh2 = mkGh([100], { '100': { body: '보강 요청 2차', author: 'ElanvitalAI', key: 't2', kind: 'review' } });
+    const gh2 = mkGh([100], { '100': { body: '보강 요청 2차', author: 'joosung80', key: 't2', kind: 'review' } });
     await runPrReviewWatchCycle({ db, runGh: gh2, trigger: mkTrigger(calls), now: () => 'now' });
     expect(calls).toEqual(['100', '100']); // 두 번(새 리뷰마다)
     expect(getLastReviewKey(db, '100')).toBe('t2');
@@ -437,9 +437,9 @@ describe('자동 초기리뷰어 — 리뷰 없는 라벨 PR', () => {
 
   test('★근본수리: 봇/자기 자동 신호만 있고 사람 리뷰 없음 + autoInitialReview → 1차 리뷰 발동(skip-bot 아님·person-0)', async () => {
     const db = openPrReviewWatchDb(':memory:');
-    // self-dev PR: 자기 계정(ElanvitalAI)이 남긴 자동 코멘트(마커) → 봇 신호. 사람 리뷰는 없음.
+    // self-dev PR: 자기 계정(joosung80)이 남긴 자동 코멘트(마커) → 봇 신호. 사람 리뷰는 없음.
     //   이전엔 sig 가 존재해 auto-initial 을 스킵하고 skip-bot('bot') 으로 죽어 영영 리뷰 안 됨.
-    const gh = mkGh([100], { '100': { body: '✅ 내부 리뷰 자동 반영', author: 'ElanvitalAI', key: 't2', kind: 'comment' } });
+    const gh = mkGh([100], { '100': { body: '✅ 내부 리뷰 자동 반영', author: 'joosung80', key: 't2', kind: 'comment' } });
     const injected: Array<{ verdict: string; asks: string[] } | undefined> = [];
     const trigger = async (_pr: string, opts: { injectedReview?: { verdict: string; asks: string[] } }) => {
       injected.push(opts.injectedReview);
@@ -458,7 +458,7 @@ describe('자동 초기리뷰어 — 리뷰 없는 라벨 PR', () => {
 
   test('초기리뷰 발동 후 자기 자동 코멘트가 최신이어도 재초기리뷰 안 함(커서 dedup)', async () => {
     const db = openPrReviewWatchDb(':memory:');
-    const gh = mkGh([100], { '100': { body: '🔁 rework 자동 반영', author: 'ElanvitalAI', key: 't3', kind: 'comment' } });
+    const gh = mkGh([100], { '100': { body: '🔁 rework 자동 반영', author: 'joosung80', key: 't3', kind: 'comment' } });
     const calls: string[] = [];
     setLastReviewKey(db, '100', 'initial:prev', 'prev'); // 직전 사이클에서 이미 초기리뷰 발동
     const out = await runPrReviewWatchCycle({
@@ -472,7 +472,7 @@ describe('자동 초기리뷰어 — 리뷰 없는 라벨 PR', () => {
 
   test('봇 신호 + autoInitialReview off → 기존대로 skip-bot(bot)·회귀 없음', async () => {
     const db = openPrReviewWatchDb(':memory:');
-    const gh = mkGh([100], { '100': { body: '✅ 자동 코멘트', author: 'ElanvitalAI', key: 't2', kind: 'comment' } });
+    const gh = mkGh([100], { '100': { body: '✅ 자동 코멘트', author: 'joosung80', key: 't2', kind: 'comment' } });
     const calls: string[] = [];
     const out = await runPrReviewWatchCycle({ db, runGh: gh, trigger: mkTrigger(calls), now: () => 'now' });
     expect(out[0]!.status).toBe('bot');
@@ -486,7 +486,7 @@ describe('자동 초기리뷰어 — 리뷰 없는 라벨 PR', () => {
       if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([{ number: 100 }]);
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({
         reviews: [{ body: '사람 보강 요청', author: { login: 'human-reviewer' }, submittedAt: 't1' }],
-        comments: [{ body: '🔁 rework 자동 반영', author: { login: 'ElanvitalAI' }, createdAt: 't2' }],
+        comments: [{ body: '🔁 rework 자동 반영', author: { login: 'joosung80' }, createdAt: 't2' }],
       });
       return '[]';
     };
@@ -509,7 +509,7 @@ describe('자동 초기리뷰어 — 리뷰 없는 라벨 PR', () => {
       if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([{ number: 100 }]);
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({
         reviews: [{ body: '사람 보강 요청', author: { login: 'human-reviewer' }, submittedAt: 't1' }],
-        comments: [{ body: '🔁 rework 자동 반영', author: { login: 'ElanvitalAI' }, createdAt: 't2' }],
+        comments: [{ body: '🔁 rework 자동 반영', author: { login: 'joosung80' }, createdAt: 't2' }],
       });
       return '[]';
     };
@@ -559,7 +559,7 @@ describe('analyzeSignals.latestHuman — 트리거 판정 기준(봇 신호 무�
     expect(analyzeSignals({ reviews: [{ body: '', author: { login: 'github-actions[bot]' }, submittedAt: 't1' }] }).latestHuman).toBeNull();
   });
   test('자기 계정 자동마커 코멘트 → null(self-dev 봇 신호)', () => {
-    expect(analyzeSignals({ comments: [{ body: '✅ 자동 반영', author: { login: 'ElanvitalAI' }, createdAt: 't1' }] }).latestHuman).toBeNull();
+    expect(analyzeSignals({ comments: [{ body: '✅ 자동 반영', author: { login: 'joosung80' }, createdAt: 't1' }] }).latestHuman).toBeNull();
   });
   test('본문 있는 사람 코멘트 → latestHuman 인정', () => {
     expect(analyzeSignals({ comments: [{ body: '이거 고쳐요', author: { login: 'bob' }, createdAt: 't1' }] }).latestHuman?.key).toBe('t1');
@@ -570,14 +570,14 @@ describe('analyzeSignals.latestHuman — 트리거 판정 기준(봇 신호 무�
   test('사람 리뷰(t1) + 최신 봇 코멘트(t2) → latestHuman=t1(봇 무시)', () => {
     expect(analyzeSignals({
       reviews: [{ body: '사람', author: { login: 'alice' }, submittedAt: 't1' }],
-      comments: [{ body: '🔁 자동', author: { login: 'ElanvitalAI' }, createdAt: 't2' }],
+      comments: [{ body: '🔁 자동', author: { login: 'joosung80' }, createdAt: 't2' }],
     }).latestHuman?.key).toBe('t1');
   });
   test('자율 FAIL 코멘트는 건너뛰어 뒤의 사람 코멘트를 앞지르지 못한다', () => {
     expect(analyzeSignals({
       comments: [
         { body: '사람 보강 요청', author: { login: 'alice' }, createdAt: 't1' },
-        { body: '⛔ 자율 PR 리뷰: FAIL\n- 미배선', author: { login: 'ElanvitalAI' }, createdAt: 't2' },
+        { body: '⛔ 자율 PR 리뷰: FAIL\n- 미배선', author: { login: 'joosung80' }, createdAt: 't2' },
       ],
     }).latestHuman?.key).toBe('t1');
   });

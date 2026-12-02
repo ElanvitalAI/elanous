@@ -115,7 +115,7 @@ test('typing a key repaints the input line under the 5ms keystroke budget (p95, 
           enter: true,
           timeoutMs: 30_000, // 출처: #132091 시드 턴 상한(ms) — 가짜 LLM 즉답·세션 저장 실측 <5s · 여유분
           // 완결 = 즉답 마커가 보이되 스피너(스트리밍·저장)는 사라진 뒤 — busy:false 표본 조건.
-          // (마커만 보고 잡으면 스트리밍 도중에 성립한다 — node-b 실측 02:09 프레임에 ⠙ 잔존.)
+          // (마커만 보고 잡으면 스트리밍 도중에 성립한다 — msb1 실측 02:09 프레임에 ⠙ 잔존.)
           until: screen => screen.includes(TURN_REPLY) && !/Thinking|esc to interrupt/.test(screen),
         },
         ...Array.from({ length: STEP_COUNT }, (_, index) => ({

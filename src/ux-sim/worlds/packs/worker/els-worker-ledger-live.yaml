@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: W-ELS-LEDGER-LIVE
+    module: src/ux-sim/sim-world/worker/els-worker-ledger-live.ts

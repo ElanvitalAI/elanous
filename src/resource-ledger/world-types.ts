@@ -12,7 +12,7 @@
 //    Rows are never deleted (supervisors are revived, not retired — CEO): `retire` is always `never`.
 
 export const WORLD_KINDS = [
-  'seat', 'pane', 'loop', 'supervisor', 'watcher', 'launchd', 'cron', 'host', 'vm', 'credential', 'llm-account', 'run', 'test-universe', 'process',
+  'seat', 'pane', 'loop', 'supervisor', 'watcher', 'launchd', 'cron', 'host', 'vm', 'credential', 'llm-account', 'run', 'test-universe', 'process', 'hand-workspace',
 ] as const;
 export type WorldKind = typeof WORLD_KINDS[number];
 

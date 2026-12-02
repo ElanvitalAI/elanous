@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readVerifyDocsResult } from '../cli/release-cli.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import {
   compareTable, configuredMode, createRehearsal, createRun, criticalPath, loadRun, markDone, noGoWith, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, stepsFor, tickRelease,
@@ -195,6 +196,38 @@ describe('plan', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  // RELEASE-GRAPH-TAIL-STEPS-FIX (대표 12-02 0.4.4 = Linux cloud HQ gcp1): hosts are config values, the OS picks the service manager.
+  test('tail hosts follow release.graph config (cloud HQ: gcp3 pregate · local docs · cloud rail)', () => {
+    const cloud = { ...OPTS, pregateHost: 'gcp3', pagesHost: 'local', railHosts: 'local aws2 gcp3' };
+    const byId = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, cloud).map(s => [s.id, s.cmd]));
+    expect(byId.get('pregate')).toContain('pregate.py --host gcp3 --light ');
+    expect(byId.get('pregate')).not.toContain('minim5');
+    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS='local aws2 gcp3' zsh /hq/seat-state/OP/tools/rail-now.sh");
+    expect(byId.get('docs')).toContain(' && bun website/scripts/deploy-pages.ts --yes; rc=$?; ');
+    expect(byId.get('docs')).not.toContain('--remote');
+    const remote = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, { ...OPTS, pagesHost: 'aws2' }).map(s => [s.id, s.cmd]));
+    expect(remote.get('docs')).toContain(' && bun website/scripts/deploy-pages.ts --remote aws2 --yes; rc=$?; ');
+  });
+
+  test('els-restart: Darwin → launchctl kickstart · Linux → systemctl --user · other OS fails', () => {
+    const cmd = releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS).find(s => s.id === 'els-restart')!.cmd!;
+    const dir = mkdtempSync(join(tmpdir(), 'rg-els-restart-'));
+    try {
+      const bin = join(dir, 'bin'); mkdirSync(bin);
+      const calls = join(dir, 'calls');
+      for (const tool of ['launchctl', 'systemctl']) {
+        writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> ${calls}\n`, { mode: 0o755 });
+      }
+      for (const [os, want, rc] of [['Darwin', 'launchctl kickstart -k gui/501/dev.elanous.els\n', 0], ['Linux', 'systemctl --user restart dev.elanous.els.service\n', 0], ['FreeBSD', '', 1]] as const) {
+        writeFileSync(join(bin, 'uname'), `#!/bin/sh\necho ${os}\n`, { mode: 0o755 });
+        writeFileSync(calls, '');
+        const r = Bun.spawnSync(['sh', '-c', cmd], { env: { PATH: `${bin}:/usr/bin:/bin` } });
+        expect(r.exitCode).toBe(rc);
+        expect(readFileSync(calls, 'utf8')).toBe(want);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('commands are the golden ledger lines', () => {
     const byId = new Map(stepsFor(loadRun(root, V)!, OPTS).map(s => [s.id, s.cmd]));
     expect(byId.get('prepare')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
@@ -205,12 +238,40 @@ describe('plan', () => {
     expect(npmCmd).toContain("/secrets/npm-token");
     expect(npmCmd).toContain('rm -rf "$T"');
     expect(byId.get('cut-push')).toBe('cd /r/.claude/wt/release-0.3.36 && git push -q origin HEAD:refs/heads/release/0.3.36');
-    expect(byId.get('els-restart')).toBe('launchctl kickstart -k gui/501/dev.elanous.els');
-    expect(byId.get('rail')).toBe("RAIL_HOSTS='local mbp node-b minim5' zsh /hq/seat-state/OP/tools/rail-now.sh");
-    expect(byId.get('traffic-restore')).toBe('zsh /hq/seat-state/OP/tools/traffic-knob.sh restore');
+    expect(byId.get('els-restart')).toBe('case "$(uname -s)" in Darwin) launchctl kickstart -k gui/501/dev.elanous.els ;; Linux) systemctl --user restart dev.elanous.els.service ;; *) echo "els-restart: unsupported OS $(uname -s)" >&2; exit 1 ;; esac');
+    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS='local mbp msb1 minim5' zsh /hq/seat-state/OP/tools/rail-now.sh");
+    expect(byId.get('traffic-restore')).toBe('if [ -d /r/.claude/wt/release-0.3.36 ]; then cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/traffic-node.ts traffic-prep --version 0.3.36 --restore; else elanous release traffic-prep --version 0.3.36 --restore; fi');
+    expect(byId.get('update-all')).toBe('(cd /hq/seats/OP 2>/dev/null || cd "$HOME") && ELANOUS_TRACK=OP els update-all');
+    expect(byId.get('docs')).toBe('cd /r && git fetch -q origin main && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; exit $rc');
+    expect(byId.get('verify')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release verify --version 0.3.36 --public-repo ElanvitalAI/elanous --docs-result /h/docs-result.json');
+    expect(stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'verify')!.needs).toEqual(['publish', 'docs']);
+    expect(byId.get('pregate')).toContain('pregate.py --host minim5 --light ');
     expect(byId.get('go')).toBe(null);
     expect(byId.get('board-flip')).toBe(null); // in-process (CURRENT-RELEASE-ONE-SOURCE), needs only publish
     expect(stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'board-flip')!.needs).toEqual(['publish']);
+  });
+
+  test('RELEASE-TAIL-VERIFY-NOTES: docs step receipt writer emits parseable docs-result.json for local and remote pagesHost', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'rg-docs-receipt-'));
+    try {
+      const dw = join(tmp, 'docs-main');
+      mkdirSync(join(dw, 'website'), { recursive: true });
+      writeFileSync(join(dw, 'website', 'pages.json'), JSON.stringify({ pages: [{ id: 'releases/0.4.3' }] }));
+      const outPath = join(tmp, 'docs-result.json');
+      const snippet = `rc=0; has_src=false; [ -f ${dw}/release/public/docs/releases/0.4.4.md ] && has_src=true; has_page=false; grep -Fq '"releases/0.4.4"' ${dw}/website/pages.json 2>/dev/null && has_page=true; printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' '"0.4.4"' '"local"' "$rc" "$has_src" "$has_page" > ${outPath}`;
+      expect(Bun.spawnSync(['sh', '-c', snippet]).exitCode).toBe(0);
+      expect(readVerifyDocsResult(outPath)).toEqual({
+        version: '0.4.4', pagesHost: 'local', rc: 0, notesSourcePresent: false, pagesRegistered: false,
+      });
+
+      mkdirSync(join(dw, 'release', 'public', 'docs', 'releases'), { recursive: true });
+      writeFileSync(join(dw, 'release', 'public', 'docs', 'releases', '0.4.4.md'), '# 0.4.4\n');
+      writeFileSync(join(dw, 'website', 'pages.json'), JSON.stringify({ pages: [{ id: 'releases/0.4.4' }] }));
+      expect(Bun.spawnSync(['sh', '-c', snippet]).exitCode).toBe(0);
+      expect(readVerifyDocsResult(outPath)).toEqual({
+        version: '0.4.4', pagesHost: 'local', rc: 0, notesSourcePresent: true, pagesRegistered: true,
+      });
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 
   test('critical path with the measured warm durations', () => {

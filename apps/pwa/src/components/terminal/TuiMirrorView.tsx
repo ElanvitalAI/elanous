@@ -7,15 +7,15 @@
 //
 // Deliberately NOT an XtermView: it must NOT `terminal/spawn` (there's no
 // PWA-owned PTY for `tui:<pid>`) and takes no input — it only observes.
-// Full-screen snapshot = REPLACE the screen each frame, so a monospace
-// <pre> is faithful (and simpler than driving xterm). ANSI SGR is stripped
-// for the mirror (monitoring, not a color-perfect terminal · matches the
-// daemon's /v1/terminals observatory).
+// Full-screen snapshot = REPLACE the screen each frame: the frame is replayed
+// into a read-only libghostty-vt terminal after a full reset and drawn on the
+// same Canvas renderer as /term (DESKTOP-SHELL-1 scene 7), so colours and
+// wide characters show as the person sees them.
 //
 // cf. daemon-side `src/capture/tui-frame-broadcaster.ts` +
 // PLAN-self-observation-capture-substrate §2/§5.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
@@ -24,9 +24,9 @@ import {
   emptyTuiObserveState,
   listObserveSurfaces,
   pruneStaleSurfaces,
-  stripAnsi,
   type TuiObserveState,
 } from '@/lib/tui-observe';
+import { GhosttyTerminal } from '@/components/terminal/ghostty/terminal';
 
 interface Props {
   sessionId: string;
@@ -34,6 +34,30 @@ interface Props {
 
 /** How often to sweep dead surfaces (no frame within TUI_SURFACE_STALE_MS). */
 const PRUNE_INTERVAL_MS = 5_000;
+
+/** One read-only terminal per mounted mirror; each frame resets it and replays the whole screen. */
+function GhosttyFrame({ frame }: { frame: string }) {
+  const container = useRef<HTMLDivElement>(null);
+  const term = useRef<GhosttyTerminal | null>(null);
+  useEffect(() => {
+    const host = container.current;
+    if (!host) return;
+    const t = new GhosttyTerminal({ disableStdin: true, fontSize: 12, theme: { background: '#09090b', foreground: '#f4f4f5' } });
+    t.open(host);
+    term.current = t;
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => t.fit()) : null;
+    observer?.observe(host);
+    return () => {
+      observer?.disconnect();
+      if (term.current === t) term.current = null;
+      t.dispose();
+    };
+  }, []);
+  useEffect(() => {
+    term.current?.reset(frame.replace(/\r?\n/g, '\r\n'));
+  }, [frame]);
+  return <div ref={container} className="h-full w-full" data-tui-mirror-canvas />;
+}
 
 export function TuiMirrorView({ sessionId }: Props) {
   const { client, setSessionId } = useDaemon();
@@ -114,16 +138,13 @@ export function TuiMirrorView({ sessionId }: Props) {
           </select>
         )}
       </div>
-      <pre
-        // whitespace-pre (NOT pre-wrap) + horizontal scroll — a TUI is a
-        // fixed col×row grid; wrapping long rows would distort the mirror
-        // (review should-fix · gpt-5.6-sol).
-        className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre p-3 font-mono text-xs leading-snug text-zinc-100"
+      <div
+        className="m-0 min-h-0 flex-1 overflow-hidden p-3 font-mono text-xs leading-snug text-zinc-100"
         aria-live="polite"
         aria-label="선택한 TUI 화면의 라이브 렌더 프레임"
       >
-        {current ? stripAnsi(current.frame) : '자기신고하는 elanous 화면이 아직 없습니다. 대시보드(elanous)를 실행하면 여기 라이브로 미러링됩니다.'}
-      </pre>
+        {current ? <GhosttyFrame frame={current.frame} /> : '자기신고하는 elanous 화면이 아직 없습니다. 대시보드(elanous)를 실행하면 여기 라이브로 미러링됩니다.'}
+      </div>
     </div>
   );
 }

@@ -5,8 +5,8 @@ const memberId = process.env.MEMBER_JOURNEY_MEMBER_ID;
 if (!url || !memberId) throw new Error('missing fake member journey restart input');
 const ledger = createWebChatHandoffLedger({});
 const response = await routeBareWebChatHostRequest(new Request(url), {
-  pinnedHandles: new Set(['user']),
-  pinOwners: new Map([['user', memberId]]),
+  pinnedHandles: new Set(['joosung']),
+  pinOwners: new Map([['joosung', memberId]]),
   webChatHandoff: ledger,
 });
 console.log(JSON.stringify({ status: response?.status,

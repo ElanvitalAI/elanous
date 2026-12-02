@@ -24,7 +24,7 @@ const OWNER_UNLOCK_FILE_READ_BYTES = OWNER_UNLOCK_SECRET_MAX_BYTES + 2;
  * Reserved handles the owner may unlock with a valid code and an owner account. «admin» (and every relay route name) is never here:
  * it stays unclaimable even with a valid code.
  */
-export const OWNER_UNLOCKABLE_HANDLES: ReadonlySet<string> = new Set(['user', 'ElanvitalAI', 'elanvital', 'monad', 'elanous']);
+export const OWNER_UNLOCKABLE_HANDLES: ReadonlySet<string> = new Set(['joosung', 'joosung80', 'elanvital', 'monad', 'elanous']);
 
 /** Attempts with a code allowed per member per window (persisted in the members DB). */
 export const OWNER_UNLOCK_ATTEMPT_LIMIT = 5;

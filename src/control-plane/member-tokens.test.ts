@@ -11,24 +11,24 @@ afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: tr
 
 test('issuance persists only a hash and timestamp; replacement and revocation invalidate old credentials', () => {
   const dir = root();
-  const first = issueMemberToken('node-b', dir);
-  const second = issueMemberToken('node-b', dir);
+  const first = issueMemberToken('msb1', dir);
+  const second = issueMemberToken('msb1', dir);
   const path = join(dir, 'control', 'member-tokens.json');
   const contents = readFileSync(path, 'utf8');
   expect(statSync(path).mode & 0o777).toBe(0o600);
   expect(contents).not.toContain(first);
   expect(contents).not.toContain(second);
   const parsed = JSON.parse(contents) as Record<string, { sha256: string; issuedAt: string }>;
-  expect(parsed['node-b'].sha256).toBe(createHash('sha256').update(second).digest('hex'));
-  expect(parsed['node-b'].issuedAt).toBe(listMemberTokens(dir)[0]?.issuedAt);
-  expect(listMemberTokens(dir)).toEqual([{ machine: 'node-b', issuedAt: parsed['node-b'].issuedAt }]);
+  expect(parsed['msb1'].sha256).toBe(createHash('sha256').update(second).digest('hex'));
+  expect(parsed['msb1'].issuedAt).toBe(listMemberTokens(dir)[0]?.issuedAt);
+  expect(listMemberTokens(dir)).toEqual([{ machine: 'msb1', issuedAt: parsed['msb1'].issuedAt }]);
   expect(machineForToken(first, dir)).toBeUndefined();
   expect(machineForToken('random', dir)).toBeUndefined();
-  expect(machineForToken(second, dir)).toBe('node-b');
+  expect(machineForToken(second, dir)).toBe('msb1');
   chmodSync(path, 0o644);
   expect(listMemberTokens(dir)).toHaveLength(1);
   expect(statSync(path).mode & 0o777).toBe(0o600);
-  revokeMemberToken('node-b', dir);
+  revokeMemberToken('msb1', dir);
   expect(machineForToken(second, dir)).toBeUndefined();
   expect(listMemberTokens(dir)).toEqual([]);
 });

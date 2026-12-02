@@ -1,0 +1,31 @@
+# HOST-LIVENESS-ONE-PROBE (0.4.5 P1 · OCCAM-OPS-REVIEW §1 & §8):
+# Single policy SSOT for host & service liveness classification from guardian world-sweep + absent predicate.
+# Retired 13+3 legacy host-ready / host-convergence / readiness / heartbeat cron & launchd probes must count 0.
+version: 1
+sweep_fresh_within_min: 20
+slow_latency_ms: 3000
+probe_timeout_ms: 25000
+down_consecutive_misses: 1
+stopped_vm_states:
+  - off
+  - stopped
+  - deallocated
+  - terminated
+# Legacy host/service liveness probe families retired in favour of world-sweep + kit/host-liveness + absent predicate.
+legacy_probe_tokens:
+  - host-ready.py
+  - host-ready
+  - host-convergence
+  - readiness-a194
+  - host-readiness-watch
+  - host-heartbeat-probe
+  - service-readiness-poll
+  - fleet-ping-watch
+  - ssh-liveness-poll
+  - node-health-cron
+  - vm-readiness-watch
+  - host-status-poll
+  - endpoint-ready-cron
+  - convergence-check
+  - readiness-sentinel
+  - heartbeat-watchdog

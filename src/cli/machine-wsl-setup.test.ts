@@ -25,10 +25,10 @@ test('WSL bootstrap registers installing-user logon resume before requesting dis
   try {
     let scheduled = '';
     const result = applyMachineWslBootstrap({ capture: 'C:\\Users\\User\\capture.json', profile: 'developer',
-      distribution: 'Ubuntu-24.04', user: 'user', resume: false,
+      distribution: 'Ubuntu-24.04', user: 'joosung', resume: false,
       deps: {
         platform: 'win32', executable: 'C:\\Program Files\\Elanous\\bun.exe', entry: 'C:\\Program Files\\Elanous\\elanous.mjs',
-        env: { USERNAME: 'user', LOCALAPPDATA: 'C:\\Users\\user\\AppData\\Local' },
+        env: { USERNAME: 'joosung', LOCALAPPDATA: 'C:\\Users\\joosung\\AppData\\Local' },
         resumeTaskDefinitionPath: taskPath,
         writeResumeTaskWrapper: (path, script) => { taskWrapperPath = path; writeFileSync(path, script, 'utf8'); },
         run: (command, args) => {
@@ -39,7 +39,7 @@ test('WSL bootstrap registers installing-user logon resume before requesting dis
           events.push('install'); return { status: 0 };
         },
       } });
-    expect(result).toMatchObject({ status: 'resume-pending', distribution: 'Ubuntu-24.04', user: 'user' });
+    expect(result).toMatchObject({ status: 'resume-pending', distribution: 'Ubuntu-24.04', user: 'joosung' });
     // Source: Three host probes, one schtasks registration, and one WSL install are attempted in this bootstrap path.
     expect(result.attempted).toBe(5);
     expect(scheduled).toContain('/XML');
@@ -51,7 +51,7 @@ test('WSL bootstrap registers installing-user logon resume before requesting dis
     expect(taskWrapper).toContain('Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force');
     expect(taskXml).toContain('encoding="UTF-16"');
     expect(taskXml).toContain('<Command>C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe</Command>');
-    expect(taskXml).toContain('<LogonTrigger><Enabled>true</Enabled><UserId>user</UserId></LogonTrigger>');
+    expect(taskXml).toContain('<LogonTrigger><Enabled>true</Enabled><UserId>joosung</UserId></LogonTrigger>');
     expect(taskXml).toContain(`<Arguments>-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${taskWrapperPath}</Arguments>`);
     const encodedResume = /FromBase64String\('([^']+)'\)/.exec(taskWrapper)?.[1];
     expect(encodedResume).toBeDefined();
@@ -59,10 +59,10 @@ test('WSL bootstrap registers installing-user logon resume before requesting dis
       executable: 'C:\\Program Files\\Elanous\\bun.exe',
       arguments: ['C:\\Program Files\\Elanous\\elanous.mjs', 'machine', 'apply', '--from',
         'C:\\Users\\User\\capture.json', '--profile', 'developer', '--platform', 'wsl', '--distribution',
-        'Ubuntu-24.04', '--wsl-user', 'user', '--resume-trigger', 'onlogon', '--resume', '--yes',
+        'Ubuntu-24.04', '--wsl-user', 'joosung', '--resume-trigger', 'onlogon', '--resume', '--yes',
         '--resume-task-wrapper', taskWrapperPath],
     });
-    expect(taskXml).toContain('<UserId>user</UserId><LogonType>InteractiveToken</LogonType>');
+    expect(taskXml).toContain('<UserId>joosung</UserId><LogonType>InteractiveToken</LogonType>');
     expect(existsSync(taskPath)).toBe(true);
     expect(calls.find(call => call[0] === 'schtasks.exe')).toEqual([
       'schtasks.exe', '/Create', '/TN', 'ElanousMachineSetupResume', '/XML', taskPath, '/F',
@@ -127,15 +127,15 @@ test('WSL resume task keeps its Task Scheduler action short for the installing u
 test('startup resume task uses the current entry without storing a password', () => {
   const command = buildMachineWslResumeCommand({ executable: 'C:\\Program Files\\Elanous\\bun.exe',
     entry: 'C:\\Program Files\\Elanous\\current\\node_modules\\elanous\\bin\\elanous.mjs',
-    capture: 'C:\\Users\\User\\capture.json', profile: 'developer', distribution: 'Ubuntu-24.04', user: 'user' });
+    capture: 'C:\\Users\\User\\capture.json', profile: 'developer', distribution: 'Ubuntu-24.04', user: 'joosung' });
   expect(command).toContain('current\\node_modules\\elanous\\bin\\elanous.mjs');
-  expect(buildMachineWslStartupTaskArgs({ taskXmlPath: 'C:\\Users\\User\\resume.xml', windowsUser: 'user' })).toEqual([
+  expect(buildMachineWslStartupTaskArgs({ taskXmlPath: 'C:\\Users\\User\\resume.xml', windowsUser: 'joosung' })).toEqual([
     '/Create', '/TN', 'ElanousMachineSetupResume', '/XML', 'C:\\Users\\User\\resume.xml', '/F',
   ]);
 });
 
 test('startup task XML keeps its action separate from schtasks arguments and never embeds credentials', () => {
-  const resumeArguments = '"C:\\Program Files\\Elanous\\current\\elanous.mjs" machine apply --from "C:\\Users\\User\\capture.json" --profile developer --platform wsl --distribution Ubuntu-24.04 --wsl-user user --resume-trigger onlogon --resume --yes';
+  const resumeArguments = '"C:\\Program Files\\Elanous\\current\\elanous.mjs" machine apply --from "C:\\Users\\User\\capture.json" --profile developer --platform wsl --distribution Ubuntu-24.04 --wsl-user joosung --resume-trigger onlogon --resume --yes';
   const xml = buildMachineWslStartupTaskXml({ executable: 'C:\\Program Files\\Elanous\\bun.exe',
     arguments: resumeArguments,
     windowsUser: 'ACME&tester', trigger: 'onlogon' });
@@ -172,7 +172,7 @@ test('startup task XML write failure is returned as a structured register-resume
   const taskDirectory = mkdtempSync(join(tmpdir(), 'machine-wsl-write-failure-'));
   const taskPath = join(taskDirectory, 'resume.xml');
   const result = applyMachineWslBootstrap({ capture: 'capture.json', profile: 'developer', distribution: 'Ubuntu',
-    user: 'elanous', resume: false, deps: { platform: 'win32', env: { USERNAME: 'user' },
+    user: 'elanous', resume: false, deps: { platform: 'win32', env: { USERNAME: 'joosung' },
       resumeTaskDefinitionPath: taskPath,
       writeResumeTaskDefinition: path => { writeFileSync(path, '<partial'); throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
       run: (command, args) => hostProbe()(command, args) ?? { status: 0 } } });
@@ -229,7 +229,7 @@ test('failed resume-task replacement preserves the wrapper used by an already re
 
 test('ONLOGON resume reports that signing in after reboot resumes setup', () => {
   const result = applyMachineWslBootstrap({ capture: 'capture.json', profile: 'default', distribution: 'Ubuntu',
-    user: 'elanous', resume: false, resumeTrigger: 'onlogon', deps: { platform: 'win32', env: { USERNAME: 'user' },
+    user: 'elanous', resume: false, resumeTrigger: 'onlogon', deps: { platform: 'win32', env: { USERNAME: 'joosung' },
       scheduleResume: () => ({ status: 0 }),
       run: (command, args) => hostProbe()(command, args) ?? { status: 0 } } });
   expect(result).toMatchObject({ status: 'resume-pending', resumeTrigger: 'onlogon' });
@@ -375,13 +375,13 @@ test('MACHINE-WSL-ZERO-TOUCH simulation resumes through fake schtasks and WSL wi
     if (args.includes('--user') && args[args.indexOf('--user') + 1] === 'elanous' && line.includes('install.sh')) { events.push('elanous-installed'); return { status: 0 }; }
     return { status: 0 };
   };
-  const scheduleResume = (_commandLine: string) => run('schtasks.exe', buildMachineWslStartupTaskArgs({ taskXmlPath: 'C:\\Users\\User\\resume.xml', windowsUser: 'user' }));
+  const scheduleResume = (_commandLine: string) => run('schtasks.exe', buildMachineWslStartupTaskArgs({ taskXmlPath: 'C:\\Users\\User\\resume.xml', windowsUser: 'joosung' }));
   const first = applyMachineWslBootstrap({ capture: 'C:\\Users\\User\\capture.json', profile: 'developer', distribution: 'Ubuntu',
-    user: 'elanous', resume: false, deps: { platform: 'win32', env: { USERNAME: 'user' }, executable: 'C:\\Elanous\\bun.exe',
+    user: 'elanous', resume: false, deps: { platform: 'win32', env: { USERNAME: 'joosung' }, executable: 'C:\\Elanous\\bun.exe',
       entry: 'C:\\Elanous\\current\\node_modules\\elanous\\bin\\elanous.mjs', run, scheduleResume } });
   events.push('reboot-consented');
   const resumed = applyMachineWslBootstrap({ capture: 'C:\\Users\\User\\capture.json', profile: 'developer', distribution: 'Ubuntu',
-    user: 'elanous', resume: true, deps: { platform: 'win32', env: { USERNAME: 'user' }, run } });
+    user: 'elanous', resume: true, deps: { platform: 'win32', env: { USERNAME: 'joosung' }, run } });
   const taskDirectory = mkdtempSync(join(tmpdir(), 'machine-wsl-resume-remove-'));
   const taskPath = join(taskDirectory, 'resume.xml');
   writeFileSync(taskPath, '<Task/>');
@@ -1126,7 +1126,7 @@ test('manual machine resume discovers and removes the scheduled wrapper from tas
   } }));
   const taskXml = buildMachineWslStartupTaskXml({ executable: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     arguments: `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${resumeTaskWrapperPath}"`,
-    windowsUser: 'user', trigger: 'onlogon' });
+    windowsUser: 'joosung', trigger: 'onlogon' });
   writeFileSync(taskDefinitionPath, Buffer.from(`\uFEFF${taskXml}`, 'utf16le'));
   writeFileSync(resumeTaskWrapperPath, 'resume wrapper');
   const output: string[] = [];

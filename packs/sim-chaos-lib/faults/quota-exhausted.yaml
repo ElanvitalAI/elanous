@@ -1,0 +1,15 @@
+schema: 1
+kind: inject
+name: quota-exhausted
+aliases:
+  - provider-outage
+category: llm-provider
+description: Exhausts quota or takes an entire model provider offline (covers SIM-CHAOS-KONG full provider outage profile).
+parameters:
+  provider: primary-llm
+  fallbackProvider: secondary-llm
+  scope: single-model
+  retryAfterSec: 900
+recoveryContract:
+  requireFallbackOrResetPause: true
+  forbidSilentStall: true

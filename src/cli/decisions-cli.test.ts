@@ -163,7 +163,7 @@ test('decision ledger outside the instance universe retains the HQ fence and obs
   const outsideRoot = root();
   const store = fileLeaseStore(join(instanceRoot, 'hq', 'lease.json'), () => 100);
   const events: string[] = [];
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'node-b' }, localPath: join(instanceRoot, 'local.json'), seenPath: join(instanceRoot, 'seen-generation'), now: () => 100,
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, localPath: join(instanceRoot, 'local.json'), seenPath: join(instanceRoot, 'seen-generation'), now: () => 100,
     log: ((_category: string, event: string) => { events.push(event); }) as HqDeps['log'] };
   const lines: string[] = [];
   const errors: string[] = [];
@@ -174,12 +174,12 @@ test('decision ledger outside the instance universe retains the HQ fence and obs
   try {
     setElanousConfigDir(instanceRoot);
     registerDecisionsCommands(cli, { humanTerminal: () => true, stateDir: outsideRoot, resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: s => lines.push(s) }, hq);
-    expect(store.cas(null, serializeLease({ holder: 'node-b', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+    expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
     process.exitCode = 0;
     cli.parse(['decisions', ...withJudgment(raise)], { from: 'user' });
     expect(process.exitCode).toBe(4);
     expect(lines).toEqual([]);
-    expect(errors.at(-1)).toContain('본부는 node-b gen 2');
+    expect(errors.at(-1)).toContain('본부는 msb1 gen 2');
     expect(() => readFileSync(join(outsideRoot, 'decisions', 'decisions.jsonl'))).toThrow();
     cli.parse(['decisions', ...withJudgment(raise), '--hq-override'], { from: 'user' });
     expect(process.exitCode).toBe(4);
@@ -273,12 +273,48 @@ test('raise requires all judgment fields and routes seat proposals to the OP inb
   }
 });
 
+// DECISION-TIERS-COORDINATOR-OWN (대표 12-02 14:4x): a seat proposal whose --kind is a coordinator's goes to that owner, not OP ·
+// a crown category stays first_class through OP · no --kind keeps OP (the test above). Owners are literals (rule 11).
+test('raise --kind routes a seat proposal to its coordinator owner; a crown category stays with OP', () => {
+  const stateDir = root();
+  const lines: string[] = [];
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  const cli = new Command();
+  registerDecisionsCommands(cli, { humanTerminal: () => true, stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: line => lines.push(line) });
+  const card = (category: string) => ['raise', '--agent', 'TC', '--title', '손 재결속', '--category', category, '--s', '손이 멈췄다', '--c', '배정이 막혔다',
+    '--option', 'a=재결속:다음 칸을 잡는다', '--option', 'b=대기:그대로 둔다', '--recommend', 'a', '--why', '배정 몫', '--no-xcheck', '단독 판단',
+    '--pending-question', '근거: 시험\n무엇이 바뀌나: 손이 다시 돈다\n기본값 시 결과: 손이 쉰다', '--json'];
+  const oldSeat = process.env.ELANOUS_SEAT;
+  try {
+    process.env.ELANOUS_SEAT = 'TC';
+    cli.parse(['decisions', ...card('scope'), '--kind', 'hand-assign'], { from: 'user' });
+    const routed = JSON.parse(lines.at(-1)!);
+    expect(routed).toMatchObject({ routedTo: 'DSP', route: { kind: 'hand-assign', tier: 'delegated', rerouted: true } });
+    cli.parse(['decisions', ...card('money'), '--kind', 'hand-assign'], { from: 'user' });
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ routedTo: 'OP', route: { tier: 'first_class' } });
+    const store = openMsgStore(join(stateDir, 'msg', 'messages.db'));
+    try {
+      const dsp = store.list('DSP');
+      expect(dsp).toHaveLength(1);
+      expect(dsp[0]).toMatchObject({ from: 'TC', to: 'DSP', kind: 'question' });
+      expect(dsp[0]!.body.startsWith('[결정 · 위임 hand-assign → DSP · 10분] 대표 결정 제안: 손 재결속')).toBe(true);
+      expect(store.list('OP')).toHaveLength(1);
+      expect(store.list('OP')[0]!.body.startsWith('대표 결정 제안: 손 재결속')).toBe(true);
+    } finally { store.close(); }
+  } finally {
+    if (oldSeat === undefined) delete process.env.ELANOUS_SEAT;
+    else process.env.ELANOUS_SEAT = oldSeat;
+    error.mockRestore();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
 test('decisions CLI fences raise/decide at generation, permits observed override and pre-lease bootstrap without altering reads', () => {
   const stateDir = root();
   const repoRoot = emptyGitRepo(join(stateDir, 'repo'));
   const store = fileLeaseStore(join(stateDir, 'lease.json'), () => 100);
   const logs: string[] = [];
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'node-b' }, localPath: join(stateDir, 'hq-local.json'), seenPath: join(stateDir, 'seen-generation'), now: () => 100,
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, localPath: join(stateDir, 'hq-local.json'), seenPath: join(stateDir, 'seen-generation'), now: () => 100,
     log: ((_category: string, event: string) => { logs.push(event); }) as HqDeps['log'] };
   const lines: string[] = [];
   const errors: string[] = [];
@@ -294,10 +330,10 @@ test('decisions CLI fences raise/decide at generation, permits observed override
     const entry = JSON.parse(run(...raise)!);
     const path = join(stateDir, 'decisions', 'decisions.jsonl');
     const before = readFileSync(path, 'utf8');
-    expect(store.cas(null, serializeLease({ holder: 'node-b', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+    expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
     expect(run(...raise)).toBeUndefined();
     expect(process.exitCode).toBe(4);
-    expect(errors.at(-1)).toBe('본부는 node-b gen 2 — 원장 쓰기는 지금 본부로 보내라 (수동 우회: --hq-override, 관측)');
+    expect(errors.at(-1)).toBe('본부는 msb1 gen 2 — 원장 쓰기는 지금 본부로 보내라 (수동 우회: --hq-override, 관측)');
     expect(readFileSync(path, 'utf8')).toBe(before);
     expect(JSON.parse(run('show', entry.id, '--json')!).status).toBe('open');
     process.exitCode = 0;

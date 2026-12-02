@@ -122,6 +122,78 @@ export function todayInSeoul(now = new Date()): string {
 }
 
 
+export type AppVersionHistoryTrigger = 'agent-turn' | 'deploy' | 'edit' | 'restore';
+
+export interface AppVersionHistoryItem {
+  readonly appId: string;
+  readonly versionId: string;
+  readonly eventId: string;
+  readonly occurredAt: string;
+  readonly environment: 'simulation' | 'live';
+  readonly fingerprint: string;
+  readonly receiptId: string;
+  readonly trigger: AppVersionHistoryTrigger;
+  readonly summary: string;
+  readonly thumbnailObjectKey: string;
+}
+
+export const APP_VERSION_TRIGGER_LABELS: Readonly<Record<AppVersionHistoryTrigger, string>> = {
+  'agent-turn': '에이전트 턴',
+  deploy: '배포',
+  edit: '직접 편집',
+  restore: '되돌리기',
+};
+
+const VALID_VERSION_TRIGGERS: readonly AppVersionHistoryTrigger[] = ['agent-turn', 'deploy', 'edit', 'restore'];
+
+/** Fail-closed filter: retain only checkpoints bound to the verified member appSlug and canonical thumbnail path. */
+export function versionsForVerifiedApp(value: unknown, appSlug: string): AppVersionHistoryItem[] {
+  const rawList = Array.isArray(value)
+    ? value
+    : value && typeof value === 'object' && Array.isArray((value as { versions?: unknown }).versions)
+      ? (value as { versions: unknown[] }).versions
+      : [];
+  const items: AppVersionHistoryItem[] = [];
+  for (const candidate of rawList) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+    const row = candidate as Record<string, unknown>;
+    if (
+      row.appId !== appSlug
+      || typeof row.versionId !== 'string' || !row.versionId.trim()
+      || typeof row.eventId !== 'string' || !row.eventId.trim()
+      || typeof row.occurredAt !== 'string' || !row.occurredAt.trim()
+      || (row.environment !== 'live' && row.environment !== 'simulation')
+      || typeof row.fingerprint !== 'string' || !row.fingerprint.trim()
+      || typeof row.receiptId !== 'string' || !row.receiptId.trim()
+      || !VALID_VERSION_TRIGGERS.includes(row.trigger as AppVersionHistoryTrigger)
+      || typeof row.summary !== 'string' || !row.summary.trim()
+      || typeof row.thumbnailObjectKey !== 'string'
+    ) continue;
+    const expectedKey = `apps/${appSlug}/versions/${row.versionId}/${row.fingerprint}/${row.receiptId}.png`;
+    if (row.thumbnailObjectKey !== expectedKey) continue;
+    items.push({
+      appId: appSlug,
+      versionId: row.versionId,
+      eventId: row.eventId,
+      occurredAt: row.occurredAt,
+      environment: row.environment,
+      fingerprint: row.fingerprint,
+      receiptId: row.receiptId,
+      trigger: row.trigger as AppVersionHistoryTrigger,
+      summary: row.summary.trim(),
+      thumbnailObjectKey: row.thumbnailObjectKey,
+    });
+  }
+  return items.sort((left, right) => right.occurredAt.localeCompare(left.occurredAt));
+}
+
+/** Resolve the currently installed live versionId from verified checkpoints (falls back to newest checkpoint). */
+export function resolveInstalledVersionId(versions: readonly AppVersionHistoryItem[]): string | null {
+  return versions.find((item) => item.environment === 'live')?.versionId
+    ?? versions[0]?.versionId
+    ?? null;
+}
+
 /** Delay to the next Seoul calendar day, independent of the browser host timezone. */
 export function msUntilNextSeoulMidnight(now = new Date()): number {
   const [year, month, day] = todayInSeoul(now).split("-").map(Number);

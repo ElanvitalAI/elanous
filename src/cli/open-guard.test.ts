@@ -18,11 +18,11 @@ test('planned file with two open PRs refuses until OP approves the exact observe
     { file: 'src/shared.ts', prs: [{ number: 10, headSha: 'a'.repeat(40) }, { number: 11, headSha: 'b'.repeat(40) }] },
   ] });
   const approval: HotspotApproval = {
-    commentUrl: 'https://github.com/ElanvitalAI/elanous/issues/42#issuecomment-42', files: ['src/shared.ts'],
+    commentUrl: 'https://github.com/joosung80/elanous-agent/issues/42#issuecomment-42', files: ['src/shared.ts'],
     prs: [{ number: 10, headSha: 'a'.repeat(40) }, { number: 11, headSha: 'b'.repeat(40) }],
   };
   const sourcePayload = JSON.stringify({ kind: 'HOTSPOT-FILE-LEASE-APPROVAL', files: approval.files, prs: approval.prs });
-  const source: HotspotApprovalSource = { commentId: 42, author: 'ElanvitalAI', body: sourcePayload };
+  const source: HotspotApprovalSource = { commentId: 42, author: 'joosung80', body: sourcePayload };
   expect(guardHotspotStart(['src/shared.ts'], inventory, approval, source)).toMatchObject({ status: 'allow', approval: approval.commentUrl });
   const reorderedPrs = approval.prs.map(({ number, headSha }) => ({ headSha, number, extra: 'ignored' }));
   const reorderedApproval = { ...approval, prs: reorderedPrs };

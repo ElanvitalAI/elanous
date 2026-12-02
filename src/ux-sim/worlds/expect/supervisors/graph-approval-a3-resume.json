@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-APPROVAL-A3-RESUME": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-APPROVAL-A3-RESUME: validates DecisionLedger approval events, reminder cadence, A3 resume classification, non-human refusal, and start/query-only tool boundary across 5 seeds"
+    }
+  }
+}

@@ -8,7 +8,7 @@ export type FleetLevel = 'ok' | 'warn' | 'danger' | 'unknown';
 
 export interface FleetValue {
   readonly level: FleetLevel;
-  /** What the segment draws: «●» when healthy, else the worst host first («⚑ node-c 1.4×», «node-b ?»). */
+  /** What the segment draws: «●» when healthy, else the worst host first («⚑ minih 1.4×», «msb1 ?»). */
   readonly text: string;
   readonly hot: number;
   readonly warm: number;
@@ -64,7 +64,7 @@ export function fleetFromResources(map: ResourcesMap | null, now: number): Fleet
   return { level: 'ok', text: '●', hot, warm, idle, unknown };
 }
 
-/** One host's load as the status rows draw it (TUI-STATUS-3ROW row 3): `node-b 25⚠` · `minim5 4` · `mbp ?`. */
+/** One host's load as the status rows draw it (TUI-STATUS-3ROW row 3): `msb1 25⚠` · `minim5 4` · `mbp ?`. */
 export interface HostLoad {
   readonly name: string;
   /** load1 rounded; null = not measured or older than FLEET_STALE_MS. */

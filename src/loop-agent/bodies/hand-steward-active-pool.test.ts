@@ -34,7 +34,7 @@ function makeCard(): AgentCard {
 }
 
 describe('HANDS-ACTIVE-POOL-WIRE (hands.yaml active_pool enforced in DSP hand-steward)', () => {
-  test('llmActivePool parses graphs/policies/llm/hands.yaml active_pool (per-host spread · others no-new-cell · terra excluded)', () => {
+  test('llmActivePool parses graphs/policies/llm/hands.yaml active_pool (per-host spread · others no-new-cell · terra tabs in the pool)', () => {
     const pool = llmActivePool();
     expect(pool).not.toBeNull();
     const modelTotal = Object.values(pool!.models).reduce((sum, n) => sum + n, 0);
@@ -42,9 +42,9 @@ describe('HANDS-ACTIVE-POOL-WIRE (hands.yaml active_pool enforced in DSP hand-st
     expect(modelTotal).toBe(pool!.size);
     expect(typeof pool!.models['grok']).toBe('number');
     expect(pool!.models['grok']).not.toBe(0);
-    expect(typeof pool!.models['or-glm']).toBe('number');
-    expect(pool!.models['or-glm']).not.toBe(0);
-    expect(pool!.models['terra']).toBeUndefined();
+    // 대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기»: terra 4 · luna 2 tabs while the codex subscription is open
+    expect(pool!.models['terra']).toBe(4);
+    expect(pool!.models['luna']).toBe(2);
     expect(pool!.others).toBe('no-new-cell');
     expect(pool!.spread).toBe('per-host');
   });

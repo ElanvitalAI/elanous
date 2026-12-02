@@ -10,7 +10,7 @@
 import type { WorldEntry } from './world.js';
 import { capOf } from '../kit/resource-facts/index.js';
 
-export interface UsageAccount { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly leftUsd?: number; readonly resetsIn?: string; readonly status: 'ok' | 'error' | 'unknown' }
+export interface UsageAccount { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly leftUsd?: number; readonly resetsIn?: string; readonly resetsAt?: number; readonly status: 'ok' | 'error' | 'unknown' }
 export interface UsageSnapshot { readonly ts: number; readonly accounts: readonly UsageAccount[]; readonly error?: string }
 
 // RESOURCE-FACTS-FROM-LEDGER: thresholds are resource facts (policy `caps.fuelLow` · `caps.accountCap`), read per pulse.

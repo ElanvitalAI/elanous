@@ -30,8 +30,8 @@ describe('gateDecisionText', () => {
   test('placement renders validated pool names, local, unknown and memory limit', () => {
     expect(gate('placement', { substrate: 'pod', pool: 'fast-1', memory: { limit: '6GiB' }, localReasons: [] }))
       .toEqual({ what: '관문 · 장소', why: 'Pod fast-1 · 메모리 한도 6GiB' });
-    expect(gate('placement', { substrate: 'pod', pool: 'pool-node-b@node-b:4' }))
-      .toEqual({ what: '관문 · 장소', why: 'Pod pool-node-b@node-b:4' });
+    expect(gate('placement', { substrate: 'pod', pool: 'pool-msb1@msb1:4' }))
+      .toEqual({ what: '관문 · 장소', why: 'Pod pool-msb1@msb1:4' });
     expect(gate('placement', { substrate: 'pod', pool: 'alice' }))
       .toEqual({ what: '관문 · 장소', why: 'Pod' });
     expect(gate('placement', { substrate: 'pod', pool: '계정 123456789' }))
@@ -147,8 +147,8 @@ describe('short summary reasons (#22024 · `gate-decision-summary.ts`)', () => {
   test('each gate summary reads as plain words', () => {
     expect(gateDecisionText('execution-loop budget gate', 'action=next-provider · provider=grok · reason=codex: default 100%·team 100% ≥ 95'))
       .toEqual({ what: '관문 · 예산', why: '다른 제공자로(grok)' });
-    expect(gateDecisionText('execution-loop placement gate', 'substrate=pod · pool=pool-node-b@node-b:8 · memory=32Gi · unknown=needsBrowser'))
-      .toEqual({ what: '관문 · 장소', why: 'Pod pool-node-b@node-b:8 · 메모리 한도 32Gi' });
+    expect(gateDecisionText('execution-loop placement gate', 'substrate=pod · pool=pool-msb1@msb1:8 · memory=32Gi · unknown=needsBrowser'))
+      .toEqual({ what: '관문 · 장소', why: 'Pod pool-msb1@msb1:8 · 메모리 한도 32Gi' });
     expect(gateDecisionText('execution-loop placement gate', 'substrate=unknown · pool=none · unknown=needsBrowser,substrate'))
       .toEqual({ what: '관문 · 장소', why: '모름' });
     expect(gateDecisionText('execution-loop relation gate', 'overlap=0 · unknown=preflightOverlaps,dependsOn'))

@@ -17,7 +17,7 @@
 // can paint itself differently when it holds focus.
 
 import type { KeyEvent } from '../plugins/core/types.js';
-import type { Printer } from './printer.js';
+import { cellWidth, isWide, type Printer } from './printer.js';
 import type { MouseEvent } from './mouse-events.js';
 
 /** IDX-5 Phase 4 — declared drag intent. Views that opt into drag
@@ -308,6 +308,7 @@ export class BoxView implements View {
       if (titleBarPaint && p.width >= 3) {
         p.text(1, 0, titleBarPaint + ' '.repeat(Math.max(0, p.width - 2)) + '\x1b[0m');
       }
+      let titleEndX = 1;
       if (title && p.width >= 4) {
         const maxTitle = Math.max(0, p.width - 4);
         const text = ` ${truncateSimple(title, maxTitle)} `;
@@ -324,16 +325,20 @@ export class BoxView implements View {
           titleX = Math.max(1, p.width - rightReserved - titleWidth);
         }
         p.text(titleX, 0, paint + text + (paint ? '\x1b[0m' : ''));
+        titleEndX = titleX + titleWidth;
       }
       if (titleRight && p.width >= 4) {
         const maxRight = Math.max(0, p.width - 4);
         const text = ` ${truncateSimple(titleRight, maxRight)} `;
         const rightX = Math.max(1, p.width - visibleLen(text) - 1);
-        const minRightX = title ? 2 + visibleLen(` ${truncateSimple(title, Math.max(0, p.width - 4))} `) : 1;
+        const minRightX = title ? titleEndX : 1;
         if (rightX >= minRightX) {
+          const fallbackTitlePaint = p.focused && focusedTitleStyle
+            ? focusedTitleStyle
+            : (titleStyle ?? borderStyle);
           const paint = p.focused && focusedTitleRightStyle
             ? focusedTitleRightStyle
-            : (titleRightStyle ?? borderStyle);
+            : (titleRightStyle ?? fallbackTitlePaint);
           p.text(rightX, 0, paint + text + (paint ? '\x1b[0m' : ''));
         }
       }
@@ -383,14 +388,24 @@ export class BoxView implements View {
 // ── helpers ─────────────────────────────────────────────────────
 
 function visibleLen(s: string): number {
-  // Minimal impl — callers that need full SGR/wide handling use
-  // cellWidth from printer.ts. For requiredSize a rough character
-  // count plus ANSI strip is enough.
-  const plain = s.replace(/\x1b\[[0-9;]*m/g, '');
-  return plain.length;
+  return cellWidth(s);
 }
 
 function truncateSimple(s: string, maxW: number): string {
-  if (s.length <= maxW) return s;
-  return s.slice(0, Math.max(0, maxW - 1)) + '…';
+  if (maxW <= 0) return '';
+  if (cellWidth(s) <= maxW) return s;
+  if (maxW === 1) return '…';
+  let used = 0;
+  let out = '';
+  const limit = maxW - 1;
+  for (let i = 0; i < s.length; i++) {
+    const cp = s.codePointAt(i)!;
+    const step = cp > 0xFFFF ? 2 : 1;
+    const cw = isWide(cp) ? 2 : 1;
+    if (used + cw > limit) break;
+    out += s.slice(i, i + step);
+    used += cw;
+    if (step === 2) i++;
+  }
+  return out + '…';
 }

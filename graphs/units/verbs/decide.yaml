@@ -7,7 +7,8 @@ unit:
   outputs: [result, evidence]
   exits: [done, rework, needs-human, failed]
 nodes:
-  - { node_id: decision, kind: prompt, recipe: 'prompt:decide', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  # ELAN-V5 S9.c: an operational handler with a capability provider (context.decider · built-in policy) — src/graph-runner/ta-decide-make-handlers.ts
+  - { node_id: decision, kind: agent, recipe: 'handler:ta-decide', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
   - { node_id: rework, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
   - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }

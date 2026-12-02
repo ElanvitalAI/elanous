@@ -6,7 +6,7 @@ const second = 'test/b.test.ts';
 const command: WarmWorkerCommand = {
   protocol: 1, runId: 'release-1', attemptId: 'attempt-1', cutSha: 'a'.repeat(40),
   leaseId: 'lease-1', generation: 3, workerId: 'worker-1',
-  key: { context: 'node-b', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' },
+  key: { context: 'msb1', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' },
   deadlineAt: 2000, files: [first, second], envProfile: 'gate-v1',
 };
 const job: WarmWorkerFileResult[] = [

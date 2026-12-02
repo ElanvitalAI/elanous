@@ -208,12 +208,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LIAISON-KPI-OWNER-LINT',
-    title: 'real map lints 0 errors · BRD without ready_cells → kpi-owner-missing · a pulling-against sign → kpi-sign',
+    title: 'real map lints 0 errors · 공급 stage with an ownerless KPI → kpi-owner-missing (BRD holds ready_cells in agent.yaml too, so the scene replaces the stage KPI) · a pulling-against sign → kpi-sign',
     async run(ctx) {
       for (const seed of seeds(ctx)) {
         const real = lintOf(mapText()).filter(f => f.level === 'error');
         if (real.length) return fail('real-map', `seed ${seed}: ${JSON.stringify(real)}`);
-        const noBrdKpi = mapText().replace(', kpis: { ready_cells: at_least }', '');
+        // KPI-OWNER-LINT: the stage KPI that nobody holds (map row ⊕ agent.yaml both gone) → kpi-owner-missing — BRD keeps
+        // ready_cells in graphs/loop-agents/brd/agent.yaml since the BRD loop agent (12-01), so replace the stage KPI itself.
+        const noBrdKpi = mapText().replace("kpi: ready_cells,                  sign: '+'", "kpi: ready_cells_nobody,           sign: '+'");
         const e1 = lintOf(noBrdKpi).filter(f => f.level === 'error').map(f => f.code);
         if (!same(e1, ['kpi-owner-missing'])) return fail('brd-kpi', `seed ${seed}: ${JSON.stringify(e1)}`);
         const flipped = mapText().replace("kpi: greens_per_hour,              sign: '+'", "kpi: greens_per_hour,              sign: '-'");

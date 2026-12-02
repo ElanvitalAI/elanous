@@ -1061,12 +1061,12 @@ describe('ORCH1b tick isolation and adapter exports', () => {
 
   test('split host reaches the live delegate row only when supplied', async () => fixture(async (root, id, logged) => {
     const state = await invoke(root, 'host08', '08', {
-      mode: 'live', split: () => [{ id: 'C1', title: 'host 칸', seat: 'MK', host: 'node-b' }, { id: 'C2', title: '일반 칸', seat: 'TC' }],
+      mode: 'live', split: () => [{ id: 'C1', title: 'host 칸', seat: 'MK', host: 'msb1' }, { id: 'C2', title: '일반 칸', seat: 'TC' }],
       placeCell: () => ({ version: '0.2.14' }),
     }, logged);
     const rows = readFileSync(join(root, 'seat-requests', 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(state.cells[0]?.host).toBe('node-b');
-    expect(rows[0]).toMatchObject({ key: `orch:${id}:C1`, receiptId: `orch:${id}:C1`, host: 'node-b' });
+    expect(state.cells[0]?.host).toBe('msb1');
+    expect(rows[0]).toMatchObject({ key: `orch:${id}:C1`, receiptId: `orch:${id}:C1`, host: 'msb1' });
     expect(rows[1]).not.toHaveProperty('host');
   }));
 

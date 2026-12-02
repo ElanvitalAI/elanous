@@ -23,7 +23,7 @@ const DRIFTED_DIGEST = `sha256:${'d'.repeat(64)}`;
 const PREFLIGHT_POOL = 'pool-a@aws1:1#k3d-elanous-registry:5051,pool-b@aws2:1#k3d-elanous-registry:5052';
 const GATE_POOL = 'pool-a:1#k3d-elanous-registry:5051,pool-b:1#k3d-elanous-registry:5052';
 // Contexts are fixture identities only: the simulator injects image probes and never contacts these pools.
-const MISMATCH_GATE_POOL = 'pool-node-b:1#k3d-elanous-registry:5051,pool-mshq:1#k3d-elanous-registry:5052';
+const MISMATCH_GATE_POOL = 'pool-msb1:1#k3d-elanous-registry:5051,pool-mshq:1#k3d-elanous-registry:5052';
 
 type ProbeOverride = Partial<{ baseImageDigest: string; lockHash: string; sourceLockHash: string; bunVersion: string; os: string; architecture: string; checkoutSha: string }>;
 export type GateImagePreflightIntegratedScenario = {

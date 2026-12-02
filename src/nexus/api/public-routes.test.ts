@@ -56,3 +56,32 @@ test('webchat handoff is one self-verified exact GET entry like the member home'
     expect(isPublicRoute(method, path, context), `${method} ${path}`).toBe(false);
   }
 });
+
+test('MEMBER-SCRAP-FOLDER-PUBLIC-ROUTE: scrap folder and scrap metadata routes admit only exact self-verified shapes', () => {
+  const context = { setupMode: false };
+  const folderId = '11111111-1111-4111-8111-111111111111';
+  const scrapId = '0123456789abcdef';
+
+  expect(isPublicRoute('GET', '/v1/scrap-folders', context)).toBe(true);
+  expect(isPublicRoute('POST', '/v1/scrap-folders', context)).toBe(true);
+  expect(isPublicRoute('PATCH', `/v1/scrap-folders/${folderId}`, context)).toBe(true);
+  expect(isPublicRoute('PATCH', `/v1/scraps/${scrapId}/folder`, context)).toBe(true);
+  expect(isPublicRoute('PATCH', `/v1/scraps/${scrapId}/class-date`, context)).toBe(true);
+
+  for (const [method, path] of [
+    ['DELETE', '/v1/scrap-folders'],
+    ['PATCH', '/v1/scrap-folders'],
+    ['GET', `/v1/scrap-folders/${folderId}`],
+    ['DELETE', `/v1/scrap-folders/${folderId}`],
+    ['PATCH', '/v1/scrap-folders/not-a-uuid'],
+    ['PATCH', `/v1/scrap-folders/${folderId}/extra`],
+    ['GET', `/v1/scraps/${scrapId}/folder`],
+    ['POST', `/v1/scraps/${scrapId}/folder`],
+    ['PATCH', `/v1/scraps/not-16-hex/folder`],
+    ['PATCH', `/v1/scraps/${scrapId}/folder/extra`],
+    ['GET', `/v1/scraps/${scrapId}/class-date`],
+    ['PATCH', `/v1/scraps/${scrapId}/other`],
+  ] as const) {
+    expect(isPublicRoute(method, path, context), `${method} ${path}`).toBe(false);
+  }
+});

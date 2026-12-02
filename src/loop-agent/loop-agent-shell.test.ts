@@ -212,15 +212,15 @@ describe('memory: lessons · knowhow · recall', () => {
   test('recall stays within budget and marks the lessons it used', () => {
     const h = harness(12);
     const now = new Date('2026-11-27T00:00:00Z');
-    for (let i = 0; i < 25; i++) h.memory.addKnowhow({ title: `호스트 부하 규칙 ${i}`, situation: `node-b 부하 ${i} ${'가'.repeat(300)}`, prescription: '다른 호스트로' }, 'TC', now);
-    for (let i = 0; i < 20; i++) addLesson(h.memory, `node-b tsc 시간초과 ${i} ${'나'.repeat(200)}`, `p:${i}`, 'TC', now);
+    for (let i = 0; i < 25; i++) h.memory.addKnowhow({ title: `호스트 부하 규칙 ${i}`, situation: `msb1 부하 ${i} ${'가'.repeat(300)}`, prescription: '다른 호스트로' }, 'TC', now);
+    for (let i = 0; i < 20; i++) addLesson(h.memory, `msb1 tsc 시간초과 ${i} ${'나'.repeat(200)}`, `p:${i}`, 'TC', now);
     for (let i = 0; i < 30; i++) h.memory.appendCase({ at: now.toISOString(), kind: 'tick', subject: 'k', why: 'x'.repeat(300), decidedBy: 'X', supervisedBy: 'TC' });
-    const r = recall(h.memory, 'node-b tsc 시간초과', now, { budget: 3_000 });
+    const r = recall(h.memory, 'msb1 tsc 시간초과', now, { budget: 3_000 });
     expect(r.chars).toBeLessThanOrEqual(3_000);
     expect(r.text.length).toBeLessThanOrEqual(3_000);
     expect(r.knowhow.length + r.lessons.length).toBeGreaterThan(0);
     expect(h.memory.lessons().filter(l => l.hits > 0).length).toBe(r.lessons.length);
-    expect(grepMemory(h.memory, 'node-b').length).toBeGreaterThan(0);
+    expect(grepMemory(h.memory, 'msb1').length).toBeGreaterThan(0);
   });
   test('knowhow: the judge-butler seed parses in the seat KNOWHOW format · add bumps version and id', () => {
     const seed = readFileSync(resolve(import.meta.dir, '../../graphs/loop-agents/judge-butler/knowhow.md'), 'utf8');

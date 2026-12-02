@@ -1,0 +1,40 @@
+# HAND-MODEL-ENFORCE (0.4.3 P0 accelerator): guardian-supervised 5-minute model-compliance sweep for running hand tabs.
+# Compares live els pane models against the active supply plan (graphs/policies/llm/hands.yaml). Out-of-policy eln hand
+# tabs receive a rewritten seat-model directive (+ receipt row in seat-model/enforce-receipts.jsonl) applied at their
+# next turn boundary. Non-switchable tabs (claude/other spawn flags, 30m+ long turns, supply cliff) raise deduped OP
+# incidents via kit/incident and resolve once compliant. Writes {stateRoot}/loop-agents/guardian/hand-model-enforce.json
+# for the guardian KPI `out_of_policy_model_tabs` (at_most 0).
+graph_id: hand-model-enforce
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 수호자 · 손 탭 모델 준수 — 정책 밖 탭 턴 경계 전환 ⊕ KPI
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 5 min, LLM 0: inspects live els panes against the current supply plan (llm/hands.yaml), rewrites seat-model
+    directives for out-of-policy eln hand tabs (applied on the next turn boundary with receipt ledger), raises/resolves
+    deduped OP incidents for non-switchable cards (claude/other runtime flags, long turns, supply cliff), and writes
+    {stateRoot}/loop-agents/guardian/hand-model-enforce.json for guardian KPI out_of_policy_model_tabs (at_most 0).
+  owner: OP
+  trigger:
+    cron: '*/5 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/guardian/hand-model-enforce.json'
+  failure:
+    goal_deadline_min: 6
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:hand-model-enforce-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

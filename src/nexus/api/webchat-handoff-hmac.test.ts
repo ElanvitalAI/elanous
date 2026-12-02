@@ -14,7 +14,7 @@ const HANDOFF_CLOCK_BASE_MS = 2_500_000_000_000;
 // 출처: OP #107132 — 서명 비밀 최소 길이 32바이트(fail-closed 경계).
 const HMAC_KEY_MIN_BYTES = 32;
 const DUMMY_KEY = "k".repeat(HMAC_KEY_MIN_BYTES);
-const MEMBER_ID = "member-user";
+const MEMBER_ID = "member-joosung";
 const HANDLE = "bare";
 
 function makeLedger(clock: () => number) {

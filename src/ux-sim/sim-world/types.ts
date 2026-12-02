@@ -8,11 +8,12 @@
 // and the world pack (src/ux-sim/worlds/sim-world-<world>.yaml) lists `{ id, module }` rows that point at it.
 
 import type { IncidentClaimStore } from '../../supervision/incident-claim.js';
+import { discoverSimWorldIds } from './world-registry.js';
 
-/** The reserved `sim world run` ids. `all` expands to every pack in this order. */
-export const SIM_WORLD_IDS = ['memory', 'ta', 'graph', 'supervisors', 'seat-mail', 'capsule-events', 'seat-mail-roundtrip', 'worker', 'op-channel', 'router-cost', 'toolbatch', 'els', 'els-remote', 'member-journey', 'machine-infra', 'fed-org', 'llm-route', 'smart-merge', 'alloc-budget', 'guardian', 'judging'] as const;
-export type SimWorldPackId = typeof SIM_WORLD_IDS[number];
+/** Registered `sim world run` ids, discovered from `src/ux-sim/worlds/` (no shared static list). `all` expands to every pack. */
+export type SimWorldPackId = string;
 export type SimWorldReservedId = SimWorldPackId | 'all';
+export const SIM_WORLD_IDS: readonly SimWorldPackId[] = Object.freeze(discoverSimWorldIds());
 
 /** Which execution engine a scenario drives. `--engine both` runs every scenario once per engine. */
 export type SimWorldEngine = 'legacy' | 'graph';

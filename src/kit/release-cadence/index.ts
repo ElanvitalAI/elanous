@@ -439,10 +439,43 @@ export function isAutoSurgeryDue(policy: ReleaseCadencePolicy, publishAt: string
   return nowMs >= pubMs - policy.waiver.autoSurgeryBeforePublishMin * msPerMinute;
 }
 
-const opsRulesProseCadenceRules: ReadonlyArray<{ id: string; re: RegExp }> = [
-  { id: 'hard-rehearsal-t-minus-4h', re: /발행\s*4시간\s*전\s*[«"]하드\s*예행[»"]/u },
-  { id: 'cut-two-hours-before', re: /컷\s*=\s*발행\s*2시간\s*전\s*\(06:00\s*판/u },
-  { id: 'rehearsal-before-cut-prose', re: /예행\(하드\s*예행·critpath\s*dry-run\)은\s*컷보다\s*먼저.*22:00/u },
+/** Release-cadence milestones a prose clock list names right after an `HH:MM` (optionally `T-1h`). */
+const cadenceClockMilestones: ReadonlyArray<{ key: string; re: RegExp }> = [
+  { key: 'traffic', re: /트래픽\s*컨트롤/u },
+  { key: 'hard-rehearsal', re: /(?:하드\s*)?예행/u },
+  { key: 'landing-deadline', re: /착지\s*마감/u },
+  { key: 'cut', re: /컷/u },
+  { key: 'publish', re: /발행/u },
+];
+const clockThenLabel = /(?:^|[^\d:-])~?(\d{1,2}):(\d{2})\s*(?:T\s*[-−]\s*\d+\s*h\s*)?([^\s\d·,.;:()]+(?:\s+[^\s\d·,.;:()]+)?)/gu;
+/** A decision/history stamp (`11-12 07:58`) near the head of a line — such lines are ledger history, never cadence prose. */
+const decisionStampHead = /^.{0,24}?\b\d{1,2}-\d{2}\s+\d{1,2}:(?:\d{2}|\dx)\b/u;
+/** Minimum distinct milestones (`HH:MM <milestone>`) for a line to read as a duplicated cadence clock list. */
+const minCadenceClockMilestones = 3;
+
+/** Distinct release-cadence milestones that a line lists as `HH:MM <milestone>` (structure, not literal times). */
+export function cadenceClockMilestonesInLine(line: string): string[] {
+  if (decisionStampHead.test(line)) return [];
+  const seen = new Set<string>();
+  for (const m of line.matchAll(clockThenLabel)) {
+    const label = m[3] ?? '';
+    const hit = cadenceClockMilestones.find(ms => label.search(ms.re) === 0);
+    if (hit) seen.add(hit.key);
+  }
+  return cadenceClockMilestones.map(ms => ms.key).filter(k => seen.has(k));
+}
+
+function isCadenceClockList(line: string): boolean {
+  return cadenceClockMilestonesInLine(line).length >= minCadenceClockMilestones;
+}
+
+const opsRulesProseCadenceRules: ReadonlyArray<{ id: string; test: (line: string) => boolean }> = [
+  { id: 'hard-rehearsal-t-minus-4h', test: line => /발행\s*\d+\s*시간\s*전\s*[«"]하드\s*예행[»"]/u.test(line) },
+  { id: 'cut-two-hours-before', test: line => /컷\s*=\s*발행\s*\d+\s*시간\s*전\s*\(\d{1,2}:\d{2}\s*판/u.test(line) },
+  { id: 'rehearsal-before-cut-prose', test: line => /예행\(하드\s*예행·critpath\s*dry-run\)은\s*컷보다\s*먼저.*\d{1,2}:\d{2}/u.test(line) },
+  { id: 'daily-default-clock-list', test: line => /기본\s*시각/u.test(line) && isCadenceClockList(line) },
+  { id: 'publish-night-clock-list', test: line => /발행\s*밤/u.test(line) && isCadenceClockList(line) },
+  { id: 'cadence-clock-list', test: line => isCadenceClockList(line) },
 ];
 
 /** Detect duplicated prose release cadence clock lines in OPS-RULES markdown. */
@@ -451,11 +484,8 @@ export function detectOpsRulesProseCadence(markdown: string): OpsRulesProseMatch
   const lines = markdown.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    for (const rule of opsRulesProseCadenceRules) {
-      if (rule.re.test(line)) {
-        matches.push({ line: i + 1, text: line, pattern: rule.id });
-      }
-    }
+    const hit = opsRulesProseCadenceRules.find(rule => rule.test(line));
+    if (hit) matches.push({ line: i + 1, text: line, pattern: hit.id });
   }
   return matches;
 }
@@ -467,7 +497,7 @@ export function replaceOpsRulesProseCadence(
 ): { text: string; replacedLines: number[] } {
   const replacedLines: number[] = [];
   const out = markdown.split(/\r?\n/).map((line, idx) => {
-    const hit = opsRulesProseCadenceRules.find(rule => rule.re.test(line));
+    const hit = opsRulesProseCadenceRules.find(rule => rule.test(line));
     if (!hit) return line;
     replacedLines.push(idx + 1);
     return `- 로직(${hit.id}): \`${ownerYaml}\` (발행 주기 정본 · 산문 시각 삭제)`;

@@ -10,6 +10,13 @@ import type { DynamicAppDeployHook } from '../../agent/app-deploy-plugin.js';
 import type { MemberStore } from '../members/member-store.js';
 import type { DeploymentApprovalProvider, PendingDeploymentApproval } from './app-deployment-approval-intent.js';
 import type { AutoPublicAppRegistration } from '../../relay/public-app-auto-registration.js';
+import {
+  observeDeploymentParity,
+  readArchitectureDocDigest,
+  relayParityProbes,
+  type ParityDeclarations,
+  type ParityProbeDeps,
+} from './deployment-parity.js';
 
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
 const RUN = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
@@ -82,6 +89,8 @@ export interface DynamicPublisherOptions {
   readonly authorizationPollMsForTesting?: number;
   readonly now?: () => number;
   readonly verifyPublic?: (url: string, request: Request) => Promise<{ status: number; marker: string | null }>;
+  /** DOC-DEPLOY-PARITY: optional probe override for tests; production defaults to relayParityProbes(). */
+  readonly parityProbes?: ParityProbeDeps;
 }
 /** An expiry value alone never selects the test issuer or opens the direct member route. */
 export function useVerifiedMemberIssuer(input: Pick<DynamicPublisherOptions,
@@ -159,6 +168,7 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
   const approvedPath = (path: string) => path + '.approved';
   const activePath = (deploymentId: string) => join(stateRoot, 'active-' + deploymentId + '.json');
   const routePath = (deploymentId: string) => join(stateRoot, 'route-' + deploymentId + '.json');
+  const parityPath = (deploymentId: string) => join(stateRoot, 'parity-' + deploymentId + '.json');
   const pollMs = options.authorizationPollMsForTesting ?? 1_000;
   if (!Number.isInteger(pollMs) || pollMs < 10 || pollMs > 60_000) refuse();
   const live = new Map<string, LiveDeployment>();
@@ -583,6 +593,30 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
           .catch(() => retire(deployment)).catch(() => {});
       }, pollMs);
       deployment.timer.unref?.();
+      // DOC-DEPLOY-PARITY: independently observe the live deployment at publish completion.
+      // Declared values come strictly from the sealed receipt/documents; observed values come
+      // only from live runtime + relay probes (never copied from declared).
+      try {
+        const declaredFromSealReceipt: ParityDeclarations = {
+          port: sealed.runtime?.port ?? null,
+          container: null,
+          dbSchema: null,
+          endpoint: null,
+        };
+        const parity = await observeDeploymentParity(
+          {
+            runId,
+            deploymentId: deployment.id,
+            artifactDigest: sealed.artifactDigest,
+            docDigest: readArchitectureDocDigest(sourceRoot),
+            publicUrl: url,
+          },
+          declaredFromSealReceipt,
+          { containerPid: service.pid ?? null, listeningPort: service.port },
+          options.parityProbes ?? relayParityProbes(),
+        );
+        writePrivateRecord(parityPath(deploymentId), parity as unknown as Record<string, unknown>);
+      } catch { /* parity observation must never fail publication */ }
       return { status: 'published' as const, deploymentId: deployment.id, publicUrl: url, port: service.port };
     } catch (error) {
       publicationFailed = true;

@@ -300,6 +300,7 @@ export function registerWorldDesiredCommands(world: Command, deps: WorldCliDeps 
     .description('각 행위자 상태 수렴 — desired 를 런타임 구성에 반영하고 observed 로 보고')
     .option('--actor <id>', '행위자 id')
     .option('--selector <selector>', 'role=hand 식')
+    .option('--file', '파일 적용기만(런타임 표면을 건드리지 않음 — 시험·진단)')
     .option('--json', 'JSON 출력')
     .action(async (o: FieldOpts) => {
       const root = await stateRoot();
@@ -311,7 +312,8 @@ export function registerWorldDesiredCommands(world: Command, deps: WorldCliDeps 
           return;
         }
         const converge = await import('./converge.js');
-        const applier = new converge.FileApplier(root);
+        const { RuntimeApplier } = await import('./runtime-apply.js');
+        const applier = o.file === true ? new converge.FileApplier(root) : new RuntimeApplier(root);
         const results = o.actor !== undefined
           ? [await converge.convergeActor(store, String(o.actor), applier)]
           : await converge.convergeSelector(store, (await import('./selector.js')).parseSelector(String(o.selector)), applier);

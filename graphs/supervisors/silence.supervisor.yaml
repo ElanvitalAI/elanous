@@ -1,0 +1,18 @@
+# SUPERVISOR-DEF-V1: loop:silence-watch@1 supervisor/v1 definition (escalation watcher for silent seats/supervisors).
+apiVersion: elanous.dev/supervisor/v1
+kind: supervisor
+ref: 'loop:silence-watch@1'
+role: watcher
+supervises: [silence-watch]
+signals:
+  - { signal: seat.silent, actor: final }
+  - { signal: mail.silent, actor: final }
+  - { signal: supervisor.silent, actor: final }
+authority: [hitl]
+reportsTo: 'loop:coordinator@1'
+escalation: { to: 'loop:coordinator@1', silenceAfter: PT15M }
+memory:
+  instance: { read: true, write: true, promote: none, retention: P7D }
+  template: { read: true, write: none, promote: none, retention: P90D }
+  global: { read: card-bound-only, write: none, promote: none }
+  provenance: required

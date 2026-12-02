@@ -20,7 +20,7 @@ function world(seed: number, opts: { pidReused?: boolean } = {}) {
   const nj = 2 + Math.floor(r() * 3);
   for (let i = 0; i < nj; i++) {
     const id = `${(0xabc000 + seed * 16 + i).toString(16).padStart(12, '0')}-full`;
-    jobs.set(id, { id, pid: 5000 + seed * 10 + i, host: i % 2 ? 'node-b' : 'minim5', ageMin: r() < 0.6 ? 95 + Math.floor(r() * 60) : 10, alive: true, pr: 40000 + i });
+    jobs.set(id, { id, pid: 5000 + seed * 10 + i, host: i % 2 ? 'msb1' : 'minim5', ageMin: r() < 0.6 ? 95 + Math.floor(r() * 60) : 10, alive: true, pr: 40000 + i });
   }
   if (![...jobs.values()].some(j => j.ageMin >= 90)) { const first = [...jobs.values()][0]!; jobs.set(first.id, { ...first, ageMin: 120 }); }
   const runs = new Map<string, OpenRun>();

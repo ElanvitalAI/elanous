@@ -147,6 +147,16 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
     expect(c).toEqual({ at: new Date(T + 5 * M).toISOString(), stage: 'land', waiting: 6, cap: 1, done: 0, refused: {}, reviewWaiting: 2, carried: 'land tick holds the lock' }); // 출처: #41001 literal fixture (STAGE-SLOTS-AUTO)
     expect(carriedSignalOf([], 'land', new Date(T), 'x')).toBe(null);
   });
+  test('LAND-CAPACITY-AUTOSCALE ①: a ready head left by the tick budget is a capacity wait too · the landable backlog rides along (12-02 07:34Z: ready 124 · signal «대기 0»)', () => {
+    const decisions = [
+      { action: 'wait', why: 'slots 16 full' }, { action: 'wait', why: 'tick budget spent · next tick' }, { action: 'wait', why: 'tick budget spent · next tick' },
+      { action: 'wait', cls: 'main-moved-overlap', why: 'same files landed this tick' }, { action: 'wait', why: 'land in flight' },
+    ];
+    const s = landSignalOf({ landed: [], decisions, backlog: { count: 22, ageP50Min: 94, ageMaxMin: 5350 } }, [], 16, new Date(T), new Date(T));
+    expect([s.waiting, s.deferred, s.ready, s.readyAgeP50Min, s.readyAgeMaxMin]).toEqual([3, 2, 22, 94, 5350]);
+    const plain = landSignalOf({ landed: [], decisions: [{ action: 'wait', why: 'slots 1 full' }] }, [], 1, new Date(T), new Date(T));
+    expect(['deferred' in plain, 'ready' in plain]).toEqual([false, false]);
+  });
   test('the land signal counts the review-required holds', () => {
     const s = landSignalOf({ landed: [], decisions: [{ action: 'wait', cls: 'review-required', why: 'security-4' }, { action: 'wait', why: 'slots 1 full' }] }, [], 1, new Date(T), new Date(T));
     expect([s.waiting, s.reviewWaiting]).toEqual([1, 1]);
@@ -174,6 +184,35 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
     const sig = stageSignals([0, 5, 10].map(m => ({ at: new Date(T + m * M).toISOString(), stage: 'land', waiting: 25, cap: 1, done: 1, refused: {} })), 'land'); // 출처: #41128 (12-01 실측 stage-slots.json 대기 25 · cap 1)
     const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: sig, current: 1, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 6, target: 20 } });
     expect(r.cap).toBeGreaterThanOrEqual(4); // 출처: #41128 (천장 ≥ 24/h = 슬롯 4 × 틱 10분)
+  });
+  test('SLOT-CONFLICT-EXCLUDE-SERIAL: 10 serial waits (main-moved-overlap) + 0 genuine conflicts keeps cap; 40% genuine conflicts steps down', () => {
+    const p = parseStageSlotsPolicy(doc()).stages.land!;
+    // 1. Even if main-moved-overlap occurs after a PR took a slot, landSignalOf excludes it from refused.
+    const at = new Date(T).toISOString();
+    const serialRows = Array.from({ length: 10 }, (_, i) => [
+      { at, event: 'landing', pr: 42000 + i },
+      { at, event: 'refused', cls: 'main-moved-overlap', pr: 42000 + i },
+    ]).flat();
+    const sigFromTick = landSignalOf({ landed: [42100, 42101, 42102], decisions: [] }, serialRows, 12, new Date(T), new Date(T));
+    expect(sigFromTick.refused).toEqual({});
+
+    // 2. Even if historical signal rows carry 10 main-moved-overlap counts + 0 genuine conflicts -> cap stays 12.
+    const serialOnly = stageSignals(
+      [{ at: new Date(T).toISOString(), stage: 'land', waiting: 2, cap: 12, done: 6, refused: { 'main-moved-overlap': 10 } }], // 출처: 내부 문서 `CONDUCTOR`
+      'land',
+    );
+    const kept = planStageCap({ now: T, stage: 'land', policy: p, signals: serialOnly, current: 12, lastChangeAt: null, laneRoom: 16, ghShareLeft: null });
+    expect(kept.cap).toBe(12);
+    expect(kept.conflictRate).toBe(0);
+
+    // 3. 40% genuine conflicts (4 unmerged-conflict / 10 total attempts, 10 serial waits excluded) -> cap steps down below 12.
+    const realConflict = stageSignals(
+      [{ at: new Date(T).toISOString(), stage: 'land', waiting: 2, cap: 12, done: 6, refused: { 'unmerged-conflict': 4, 'main-moved-overlap': 10 } }], // 출처: 내부 문서 `CONDUCTOR`
+      'land',
+    );
+    const down = planStageCap({ now: T, stage: 'land', policy: p, signals: realConflict, current: 12, lastChangeAt: null, laneRoom: 16, ghShareLeft: null });
+    expect(down.conflictRate).toBeCloseTo(0.4, 5);
+    expect(down.cap).toBeLessThan(kept.cap);
   });
   test('silence ≥ 15 min → incident flag on the snapshot · fresh rows → none', () => {
     const policy = parseStageSlotsPolicy(doc());

@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
-import { carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type LaneHost, type ReviewInput, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
+import { carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
@@ -247,10 +247,25 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
   const r = stageSlotsTick({ now, policy, signalRows, prev: readJson(stageSlotsSnapshotPath(opts.stateRoot)),
     hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
     review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null,
-    fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now) });
+    fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now), ceilings: liveStageCeilings(policy, opts.stateRoot, now) });
   const dropped = [...(r.lane?.dropped ?? []), ...(r.testLane?.dropped ?? []), ...(r.implLane?.dropped ?? [])];
   const open = [...new Set([...(r.lane?.open ?? []), ...(r.testLane?.open ?? []), ...(r.implLane?.open ?? [])].map((o) => o.host))];
   return { snapshot: r.snapshot, dropped, open, policy };
+}
+
+/** PIPELINE-RNR-ONE-STREAM: each stage's ceiling_knob value in force (COS desired › the actor's phase table › its policies) — the
+ *  op-phase overlay. Unreadable / not a number → the stage keeps its literal ceiling (fail-open). */
+export function liveStageCeilings(policy: StageSlotsPolicy, stateRoot?: string, now = Date.now()): Partial<Record<Stage, number>> {
+  const out: Partial<Record<Stage, number>> = {};
+  for (const [stage, p] of Object.entries(policy.stages) as [Stage, StageSlotsPolicy['stages'][Stage]][]) {
+    const k = p?.ceilingKnob;
+    if (!k) continue;
+    try {
+      const v = (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).phasePolicies(k.actor, null, stateRoot, now)[k.name];
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[stage] = v;
+    } catch { /* literal ceiling */ }
+  }
+  return out;
 }
 
 /** Atomic snapshot write; never throws. */

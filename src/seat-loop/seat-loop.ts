@@ -1892,7 +1892,7 @@ export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promis
       observe('queued', { seat, item, queueId: queued.id });
       return entry;
     }
-    const output = await run(['harness', 'say', action.text, '--substrate', 'pod', '--pod-pool', config.podPool ?? 'pool-node-b@node-b:8', '--base', 'main', '--json']);
+    const output = await run(['harness', 'say', action.text, '--substrate', 'pod', '--pod-pool', config.podPool ?? 'pool-msb1@msb1:8', '--base', 'main', '--json']);
     const results: unknown = JSON.parse(output.trim());
     if (!Array.isArray(results) || results.length === 0 || results.some((result) =>
       !result || typeof result !== 'object' || (result as { status?: unknown }).status !== 'done')) {

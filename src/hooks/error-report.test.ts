@@ -39,7 +39,7 @@ describe('validateErrorReport', () => {
   });
   test('refuses no consent, a non-UUID install id, a bad code and an oversized message — and names the field', () => {
     expect(validateErrorReport(report({ consent: false }))).toEqual({ ok: false, field: 'consent' });
-    expect(validateErrorReport(report({ who: { installId: 'user-mbp' } }))).toEqual({ ok: false, field: 'who.installId' });
+    expect(validateErrorReport(report({ who: { installId: 'joosung-mbp' } }))).toEqual({ ok: false, field: 'who.installId' });
     expect(validateErrorReport(report({ code: 'Skill Index!' }))).toEqual({ ok: false, field: 'code' });
     expect(validateErrorReport(report({ message: 'x'.repeat(2001) }))).toEqual({ ok: false, field: 'message' });
   });

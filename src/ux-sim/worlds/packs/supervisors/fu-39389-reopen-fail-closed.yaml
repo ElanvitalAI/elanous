@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-FU-39389-REOPEN-FAIL-CLOSED
+    module: src/ux-sim/sim-world/supervisors/fu-39389-reopen-fail-closed.ts

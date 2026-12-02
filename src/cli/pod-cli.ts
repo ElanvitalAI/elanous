@@ -45,7 +45,7 @@ const HELP = `elanous pod run [--pool <스펙>] [--skill <이름,…>] [--llm gr
   --deadline 생략 시 ${POD_COMMAND_DEADLINE_SECONDS}초(기존 Pod Job 수명 상한).`;
 
 /** clone 트리는 `bun install` 없이 뜨므로 `bun test`·`bun run` 은 «Cannot find package» 로 실패한다
- *  (실측 2026-10-10 21:47 node-b · `pod run --clone -- bun test src/steward/launch.test.ts` → 1 fail ·
+ *  (실측 2026-10-10 21:47 msb1 · `pod run --clone -- bun test src/steward/launch.test.ts` → 1 fail ·
  *  설치만 붙여 다시 치니 58초 Completed). Pod 문제로 오인하기 쉬워 «발사 전»에 한 줄로 알린다 — 발사는 막지 않는다. */
 export const POD_CLONE_WITHOUT_INSTALL_WARNING =
   '⚠ --clone 트리에는 node_modules 가 없다 — 시험이면 sh -c "bun install --frozen-lockfile && <명령>" 꼴로 감싸라';
@@ -289,6 +289,35 @@ export function registerPodCommands(program: Command, deps: PodCliDeps = {}): vo
         io.log(result.artifactsDir);
         if (result.artifacts?.error) io.error(`산출 회수 못 함: ${result.artifacts.error}`);
         io.exit(result.exitCode);
+      } catch (err) {
+        io.error(err instanceof Error ? err.message : String(err));
+        io.exit(1);
+      }
+    });
+  pod.command('diet').description('TA-POD-MEMORY-DIET — 웜 풀·얕은 복제·공유 캐시 2GiB 다이어트 프로파일 및 podSourceScript·Job 로그 실측')
+    .option('--repo <dir>', '기동 시간 벤치 대상 로컬 git 저장소 (생략 시 합성 다중 커밋 저장소)')
+    .option('--measure', '실제 podSourceScript cold(--depth 50) vs diet(--depth 1 + warm mirror) 기동 시간·저장소 크기 실측')
+    .option('--job-log <file>', '실제 Pod Job 로그에서 clone 단계 시간 · source IO · ELANOUS_MEM 피크 추출')
+    .option('--json', 'JSON 결과 출력')
+    .action(async (opts: { repo?: string; measure?: boolean; jobLog?: string; json?: boolean }) => {
+      try {
+        const { loadTaPodDietPolicy, measureTaPodStartupBenchmark, parseTaPodJobDietMetrics } = await import('../task-orchestrator/surfaces/ta-pod-diet.js');
+        const policy = loadTaPodDietPolicy();
+        const benchmark = opts.measure ? measureTaPodStartupBenchmark({ ...(opts.repo ? { sourceRepoDir: opts.repo } : {}), policy }) : undefined;
+        const jobMetrics = opts.jobLog ? parseTaPodJobDietMetrics(readFileSync(opts.jobLog, 'utf8')) : undefined;
+        const payload = { policy, ...(benchmark ? { benchmark } : {}), ...(jobMetrics ? { jobMetrics } : {}) };
+        if (opts.json) {
+          io.log(JSON.stringify(payload));
+        } else {
+          io.log(`ta-pod-diet: limit ${policy.baseline.coldLimitDefault} -> ${policy.diet.memoryLimit} · request ${policy.baseline.coldRequest} -> ${policy.diet.memoryRequest} · depth ${policy.baseline.coldCloneDepth} -> ${policy.diet.shallowDepth} · hand baseline ${policy.baseline.codexMb + policy.baseline.elnMb}MiB (codex ${policy.baseline.codexMb}MiB + eln ${policy.baseline.elnMb}MiB)`);
+          if (benchmark) {
+            io.log(`measured: cold ${benchmark.before.cloneWallMs}ms (${benchmark.before.repoBytes}B) -> shallow ${benchmark.after.cloneWallMs}ms (${benchmark.after.repoBytes}B, -${benchmark.repoBytesReductionPct}%) · warm ${benchmark.warmAfter.cloneWallMs}ms (originCalls=${benchmark.warmAfter.metrics.sourceIo?.originCalls ?? '?'})`);
+          }
+          if (jobMetrics) {
+            io.log(`job-log: cloneStageMs=${jobMetrics.cloneStageMs ?? 'missing'} · sourceSeconds=${jobMetrics.sourceIo?.sourceSeconds ?? 'missing'} · peakCgroupBytes=${jobMetrics.peakCgroupBytes ?? 'missing'} · memSamples=${jobMetrics.memSamplesCount}`);
+          }
+        }
+        io.exit(0);
       } catch (err) {
         io.error(err instanceof Error ? err.message : String(err));
         io.exit(1);

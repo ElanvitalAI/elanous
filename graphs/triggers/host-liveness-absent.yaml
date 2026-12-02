@@ -1,0 +1,52 @@
+# HOST-LIVENESS-ONE-PROBE (0.4.5 P1 · OCCAM-OPS-REVIEW §1 & §8) —
+# Replaces 13+3 legacy host-ready / convergence / readiness / heartbeat cron & launchd probes
+# with guardian world-sweep (single sweep) + kit/host-liveness + declarative `absent` predicate.
+graph_id: host-liveness-absent
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: host liveness sweep freshness — no world-sweep update in 20 min (absent · replaces legacy host-ready/readiness probes)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: `{stateRoot}/loop-agents/guardian/world-sweep.json` has not updated within 20 min.
+    Replaces scattered host-ready, host-convergence, readiness, and heartbeat crons with one world-sweep
+    read through `src/kit/host-liveness/` where stopped VMs and probe timeouts never produce false reds.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: world-sweep-host-liveness
+        source: { file: '{stateRoot}/loop-agents/guardian/world-sweep.json' }
+        within_min: 20
+      cooldown_min: 20
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/host-liveness-absent'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-absent
+      to: OP
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[부재 · world-sweep 20분 미갱신] 호스트 생존 단일 탐침(world-sweep)이 멎었다 — eln loop trigger list 의 world-sweep · host-liveness-absent 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

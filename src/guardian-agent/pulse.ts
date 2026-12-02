@@ -20,6 +20,7 @@ import { reconcileOpenRouterBalanceIncident } from '../kit/or-balance/index.js';
 import { runResourceCheck, type ActResult, type Row, type RunResult } from '../loop-agent/v3/resource-check.js';
 import { liveApprovalFacts, reconcileGuardianEnvHands, type GuardianApprovalFact, type GuardianEnvHandsReport, type HandRoutesTable } from '../kit/mail-route/index.js';
 import type { MsgStore } from '../msg/msg-store.js';
+import { evaluateStandbyBaseline, type StandbyBaselineItem, type StandbyBaselineProbe, type StandbyBaselineVerdict } from '../kit/hq-standby/baseline.js';
 
 export interface PulseDeps {
   readonly stateRoot: string;
@@ -67,6 +68,13 @@ export interface PulseDeps {
   fuelRoutes?(): FuelRoutes | null;
   /** LLM-PHASE-BY-GUARDIAN — the 연료관's phase ports (absent = no phase evaluation, e.g. sim worlds without a pack). */
   fuelPhase?(sent: Readonly<Record<string, string>>, mark: (key: string, value: string) => void): import('./fuel-phase-run.js').FuelPhasePorts;
+  /** GUARDIAN-STATE-STALE-CREDITS — the incident port of the llm-state stall watch (absent = no watch, e.g. sim worlds without
+   *  a ledger of their own · null = the incident policy is unreadable: the KPI and the log row still show the stall). */
+  stateWatchIo?(): import('../kit/incident/index.js').IncidentIo | null;
+  /** HQ-STANDBY-ALWAYS-READY (0.4.3 P1): standby HQ readiness probe folded into Guardian host-baseline. */
+  standbyBaseline?(): StandbyBaselineProbe | null;
+  /** Optional bounded remediation per red standby baseline item before opening `hq-standby-not-ready`. */
+  remediateStandbyItem?(host: string, itemId: StandbyBaselineItem['id']): { ok: boolean; detail: string };
   /** STATE-CONVERGE — the generic kind's target ports (exec on self / a federation host · the host ledger) · absent = the
    *  state-converge subs report «no port» (sims without hosts never ssh) */
   converge?(): Pick<import('../loop-agent/v3/state-converge.js').ConvergePorts, 'exec' | 'ledgerHosts' | 'selfHost' | 'appendLedger'>;
@@ -79,6 +87,7 @@ export interface PulseDeps {
   /** GUARDIAN-HAND-SLA-ENV — federation ladder parent lookup for loopHands coordinator fallback. */
   parentOf?(): ((seat: string) => string) | null;
 }
+
 export interface PulseReport {
   readonly at: string; readonly level: string; readonly changes: WorldChange[]; readonly spawned: string[]; readonly reaped: string[]; readonly kpi: KpiRow[]; readonly route: string | null;
   /** GUARDIAN-SUBS: detector ladders this pulse (kit/case-ledger guardian-<sub>) — opened · acting · resolved · escalated */
@@ -89,6 +98,8 @@ export interface PulseReport {
   readonly envHands?: GuardianEnvHandsReport;
   /** where the definition came from (agent.yaml · last-known-good) */
   readonly def?: string;
+  /** HQ-STANDBY-ALWAYS-READY: evaluated standby HQ readiness baseline for the `hq_standby` board row. */
+  readonly standbyBaseline?: StandbyBaselineVerdict;
 }
 
 export function runResidentPulse(d: PulseDeps): PulseReport {
@@ -113,7 +124,41 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const changes = diffWorld(prev?.world ?? [], world, at);
   if (changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
   let kpi: KpiRow[] = prev?.kpi ?? [];
-  const report = (spawned: string[], reaped: string[], route: string | null): PulseReport => ({ at, level, changes, spawned, reaped, kpi, route });
+  // HQ-STANDBY-ALWAYS-READY: fold standby HQ host-baseline checks into every pulse (with bounded auto-remediation).
+  let standbyBaseline: StandbyBaselineVerdict | undefined;
+  if (d.standbyBaseline) {
+    try {
+      let probe = d.standbyBaseline();
+      if (probe) {
+        let verdict = evaluateStandbyBaseline(probe);
+        if (!verdict.ready && level !== 'off' && level !== 'shadow' && d.remediateStandbyItem) {
+          let attempted = false;
+          for (const item of verdict.items) {
+            if (!item.ok) {
+              attempted = true;
+              try { d.remediateStandbyItem(probe.host, item.id); } catch { /* re-probe observes actual state */ }
+            }
+          }
+          if (attempted) {
+            const refreshed = d.standbyBaseline();
+            if (refreshed) {
+              probe = refreshed;
+              verdict = evaluateStandbyBaseline(refreshed);
+            }
+          }
+        }
+        standbyBaseline = verdict;
+        if (!verdict.ready && verdict.incidentKey && level !== 'off' && level !== 'shadow') {
+          const details = verdict.items.filter((i) => !i.ok).map((i) => `${i.id}(${i.detail})`).join(' · ');
+          d.post(verdict.incidentKey, l0, `[수호자 · ${verdict.incidentKey}] ${verdict.situationLine}${details ? ` — ${details}` : ''}`);
+        }
+      }
+    } catch { /* standby probe failure never stops the resident pulse */ }
+  }
+  const report = (spawned: string[], reaped: string[], route: string | null): PulseReport => ({
+    at, level, changes, spawned, reaped, kpi, route,
+    ...(standbyBaseline ? { standbyBaseline } : {}),
+  });
   if (level === 'off' || level === 'shadow') { writePulseSnapshot(d.stateRoot, { at, world, kpi }); d.beat(changes.length); return report([], [], null); }
   // ② decide spawns
   const state = mem.readState();
@@ -239,6 +284,24 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       return { ok, line: `${names.join(',')} ${r.line.slice(0, 120)} → ${after.why}`, log: `lease-renew ${row.id} ${ok ? 'ok' : 'failed'}` };
     } } : {}),
   };
+  // GUARDIAN-STATE-STALE-CREDITS: the age of the ONE llm-state fact vs llm/accounts.yaml levels.state_max_age_min → raise /
+  // resolve the `guardian-llm-state-stale` incident (owner RUN-DOCTOR). Read after the pass, so a pass that just wrote is fresh.
+  const stateWatch = (cause: string | null): { stale: boolean; ageMin: number | null; maxMin: number; outcome: string } | null => {
+    if (!d.stateWatchIo) return null;
+    try {
+      const dec = require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js');
+      const acc = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
+      const w = require('../kit/resource-facts/llm-state-watch.js') as typeof import('../kit/resource-facts/llm-state-watch.js');
+      dec.resetLlmDecisionCache();
+      const st = dec.latestState(dec.readLlmPolicyEvents(nowMs).events);
+      const maxMin = acc.loadLlmAccountPack().pack?.levels.stateMaxAgeMin;
+      if (maxMin === undefined) return null;
+      const v = w.judgeStateAge(st?.at ?? null, maxMin, nowMs);
+      if (v.stale) { try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.fuel', 'state-stale', { at: v.at, ageMin: v.ageMin, maxMin, by: 'pulse', cause }, { level: 'error' }); } catch { /* */ } }
+      const outcome = w.watchStateAge(d.stateWatchIo!(), v, { by: GUARDIAN_SEAT, cause, resolveOnFresh: true, now: new Date(nowMs) });
+      return { stale: v.stale, ageMin: v.ageMin, maxMin, outcome };
+    } catch { return null; }
+  };
   const runPorts: Record<string, () => RunResult | null> = {
     'scale-proposal': () => {
       const h = H(); const r = runGuardian(h.view, h.ports, new Set(['scale']));
@@ -258,8 +321,20 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     // LLM-PHASE-BY-GUARDIAN — levels ⊕ phase ⊕ floor overrides ⊕ CEO card (fuel-phase-run.ts) · no phase ports = not run
     'phase-set': () => {
       if (!phasePorts) return null;
-      const ph = (require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js')).runFuelPhase(phasePorts);
-      return { facts: { value: ph.kpi.value, ok: ph.kpi.ok }, log: ph.actions };
+      // GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): a failed pass is a red KPI with its error and a log row (12-02 it threw for
+      // 5 h behind a green KPI) · the stall watch runs on every pass, success or failure (llm-state-watch.ts).
+      let facts: { value: string; ok: boolean | null }; let log: string[]; let cause: string | null = null;
+      try {
+        const ph = (require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js')).runFuelPhase(phasePorts);
+        facts = { value: ph.kpi.value, ok: ph.kpi.ok }; log = [...ph.actions];
+      } catch (e) {
+        cause = String(e).slice(0, 200);
+        facts = { value: `phase pass failed — ${cause}`, ok: false }; log = [`phase-failed ${cause.slice(0, 80)}`];
+        try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.fuel', 'phase-failed', { error: cause }, { level: 'error' }); } catch { /* */ }
+      }
+      const st = stateWatch(cause);
+      if (st) { facts = { value: `${facts.value}${st.stale ? ` · ⚠ llm-state ${st.ageMin ?? '?'}m old (> ${st.maxMin}) — incident ${st.outcome}` : ''}`, ok: st.stale ? false : facts.ok }; if (st.outcome !== 'fresh') log.push(`state-watch ${st.outcome}`); }
+      return { facts, log };
     },
   };
   const cardPorts: Record<string, (row: Row, act: ActResult | null) => { ref: string | null; log?: string }> = {
@@ -452,7 +527,12 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
   const msg = () => { if (!store) { const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js'); store = m.openMsgStore(m.defaultMsgStorePath()); } return store; };
   return {
     stateRoot, now, memory,
-    probes: () => LOCAL_HOSTS.map(h => probeHost(h)),
+    probes: () => {
+      // VM-ROLES 12-02: approved, unreserved paid VMs are probed too (their load reaches the world rows → real lane room).
+      let hosts: string[] = [...LOCAL_HOSTS];
+      try { const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js'); hosts = rf.pulseProbeHosts(LOCAL_HOSTS, rf.resourceFacts().hosts); } catch { /* facts unreadable → local hosts only */ }
+      return hosts.map(h => probeHost(h));
+    },
     hostFacts: (probes) => (require('./hosts.js') as typeof import('./hosts.js')).writeHostFacts(probes, now),
     fuelSnapshot: () => {
       try {
@@ -508,6 +588,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     // CREDIT-PACE-METERING: the live body must hand the 연료관 its phase ports — without this line (lost in the #40510 main
     // merge) no level/phase was ever evaluated live: «no guardian state yet» at 100 % with credits burning.
     fuelPhase: (sent, mark) => liveFuelPhasePorts(stateRoot, memory, now, sent, mark),
+    stateWatchIo: () => (require('../kit/resource-facts/llm-state-watch.js') as typeof import('../kit/resource-facts/llm-state-watch.js')).liveStateWatchIo(stateRoot, GUARDIAN_SEAT),
     // STATE-CONVERGE: self = local python3 · a federation host = ssh BatchMode python3 · hosts = the els host ledger
     converge: () => {
       const sc = require('../loop-agent/v3/state-converge.js') as typeof import('../loop-agent/v3/state-converge.js');

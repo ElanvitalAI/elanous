@@ -27,6 +27,8 @@ export interface NodeContext {
   nodeInput?: Record<string, unknown>;
 }
 export interface NodeDeps {
+  /** Explicit in-memory test universe only; never wired to a live actuator or production pools. */
+  onboardSimulation?: import('./onboard-simulation.js').OnboardSimulation;
   now?: () => Date;
   actuate?: (step: string, host: string, leaseId: string) => { status: number | null; stdout: string; stderr: string };
   /** BURST-READY: the incident door (kit/incident) — used only when the graph node declares `input.incident`. Default = the live
@@ -304,6 +306,13 @@ function rosterDeps(ctx: NodeContext, deps: NodeDeps): RosterDeps {
 
 export function runNode(command: string, ctx: NodeContext, deps: NodeDeps = {}): Out {
   switch (command) {
+    case 'onboard-simulate': {
+      if (!deps.onboardSimulation) return { outcome: 'error', error: 'isolated simulation dependency required' };
+      const message = ctx.nodeInput?.message;
+      if (typeof message !== 'string') return { outcome: 'error', error: 'onboard message required' };
+      try { return { ...deps.onboardSimulation.run(message) }; }
+      catch (error) { return { outcome: 'error', error: error instanceof Error ? error.message : String(error) }; }
+    }
     case 'roster-collect': return rosterCollect(rosterDeps(ctx, deps));
     case 'roster-judge': return rosterJudge(rosterDeps(ctx, deps));
     case 'roster-stop': return rosterStop(rosterDeps(ctx, deps));

@@ -1,0 +1,25 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELAN-V5-S1, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S2, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S3, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S4, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S5, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S6, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S7, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S8, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S9, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S10, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S11, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S12, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S13, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S14, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S15, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S16, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S17, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S18, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-S19, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-P1, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-P2, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }
+  - { id: ELAN-V5-P3, module: src/ux-sim/sim-world/supervisors/elan-v5.ts }

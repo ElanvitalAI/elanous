@@ -16,20 +16,21 @@ const gitLabels = gitLabelsOf();
 
 import { randomBytes } from 'node:crypto';
 import { stat } from 'node:fs/promises';
-import { statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { osc7CwdParser } from './osc7-cwd.js';
 import { createProcCwdReader } from './proc-cwd.js';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { addPane, addTab, findPane, findWorkspace, journalIds, patchPane, upsertWorkspace } from './journal.js';
 import { createSeatStatusClock, seatStatusOf, type ReportedSeat } from './seat-status.js';
 import { boundTileScreen, loadTileFpsConfig } from './tile-fps.js';
 import { emptyJournal, paneAddress, type Pane, type PaneState, type SpaceJournal, type Tab, type Workspace } from './space.js';
 import { paneStatus } from './pane-status.js';
 import { tabBadge } from './tab-badge.js';
-import type { Foreground } from './foreground.js';
+import { kindOfCommand, type Foreground } from './foreground.js';
 import type { AgentEventFrame } from '../agent-events/protocol.js';
 import { resolveHandWorkRoots } from '../instance/work-root.js';
 import type { SpawnParent } from './server-auth.js';
+import { loadExitedPaneReapPolicy } from './exited-archive.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
 import { grepScreens, type GrepHit } from './pane-grep.js';
 import { readUnreadMailBadges, type UnreadMailBadge } from '../msg/msg-store.js';
@@ -124,7 +125,11 @@ export interface ElsCoreDeps {
   /** Clock for the queue settle time (tests). */
   readonly now?: () => number;
   /** Durable screen and identity archive; throws to leave the exited pane in the journal. */
-  readonly archiveExited?: (pane: Pane) => void;
+  readonly archiveExited?: (pane: Pane) => string | void;
+  /** Policy retention override (ms); absent = read from graphs/policies/els-exited-pane-reap.yaml (30 min). */
+  readonly exitedRetentionMs?: number;
+  /** Fired after an exited pane is archived and removed from the journal. */
+  readonly onPaneReaped?: (pane: Pane, archivePath: string | undefined) => void;
   /**
    * Unread mail badges for the listed seats. ELS-SERVER-EVENT-HUB-NO-DB-POLL (OP #127680): listing badges come
    * from the injected memory-first state (the server wires the event-hub-backed one); the direct ledger read
@@ -146,6 +151,8 @@ export interface ElsCoreDeps {
   readonly workerReporter?: ElsWorkerRegistryReporter;
   /** Observable hook when workerReporter spawn/state write fails (fail-visible). */
   readonly onWorkerReportError?: (op: 'spawn' | 'state', paneId: string, error: Error) => void;
+  /** CAPSULE-VISIBLE-IN-ELS-TAB: fired when a virtual (harness-child) spectator tab closes (detaches view, never stops capsule). */
+  readonly onVirtualClosed?: (paneId: string) => void;
 }
 
 export interface ElsNewInput {
@@ -227,6 +234,12 @@ export function createElsCore(deps: ElsCoreDeps) {
   let journal: SpaceJournal = emptyJournal();
   const ptys = new Map<string, ElsPty>();
   const podWorkers = new Map<string, PodTabWorkerHandle>();
+  const virtualOutputListeners = new Map<string, Set<(data: string) => void>>();
+  const notifyVirtualOutput = (paneId: string, text: string): void => {
+    const subs = virtualOutputListeners.get(paneId);
+    if (!subs) return;
+    for (const cb of [...subs]) { try { cb(text); } catch { /* ignore listener failure */ } }
+  };
   const stoppedPodPanes = new Set<string>();
   const invokePodStop = (pane: Pane, reason?: string): void => {
     if (pane.place?.runtime !== 'pod' || stoppedPodPanes.has(pane.id)) return;
@@ -277,7 +290,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     tileFrameCache.delete(paneId);
     tileFrameInFlight.delete(paneId);
   };
-  // LOOP-TAB-TALK (대표 12-01 09:5x «루프 에이전트를 표시하는 탭에서 발화»): who wrote the pane's newest bytes — the owner's
+  // LOOP-TAB-TALK (CEO 12-01 09:5x «루프 에이전트를 표시하는 탭에서 발화»): who wrote the pane's newest bytes — the owner's
   // attach stream (a person at the keyboard · `personInput`) or any machine lane (send · do · send-keys · a pane-credential
   // attach). `status` reports both clocks, so a program in the pane (the loop-agent view) can tell a person's Enter from a
   // machine's before it speaks for the person. Memory only: a restart starts both at «never».
@@ -574,6 +587,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         goal: pane.title,
         host: ws.host && ws.host !== 'local' ? ws.host : null,
         owner: pane.ownerSeat ?? pane.seatIdentity ?? null,
+        parentPane: pane.parentPane ?? null,
       });
     } catch (error) {
       deps.onWorkerReportError?.('spawn', pane.id, error instanceof Error ? error : new Error(String(error)));
@@ -813,19 +827,76 @@ export function createElsCore(deps: ElsCoreDeps) {
       return undefined;
     },
 
-    /** Archive the original saved screen before removing an aged exited pane. Live panes are never candidates. */
-    reapExited(): number {
+    /** List panes currently in exited state with no live PTY attached. */
+    exitedPanes(): readonly Pane[] {
+      return journal.panes.filter((pane) => pane.state === 'exited' && !ptys.has(pane.id));
+    },
+
+    /** Reap one pane by id: refuses live panes, archives original screen before removal, and updates worker registry. */
+    reapPane(paneId: string, options?: { readonly retentionMs?: number; readonly ignoreRetention?: boolean }): {
+      readonly ok: boolean;
+      readonly exitCode: number;
+      readonly paneId: string;
+      readonly refused?: 'live' | 'retention' | 'unknown' | 'no-archive' | 'archive-failed';
+      readonly archivePath?: string;
+      readonly message: string;
+    } {
+      const pane = findPane(journal, paneId);
+      if (!pane) return { ok: false, exitCode: 1, paneId, refused: 'unknown', message: `els reap: unknown pane ${paneId}` };
+      if (pane.state !== 'exited' || ptys.has(pane.id)) {
+        return { ok: false, exitCode: 1, paneId, refused: 'live', message: `els reap: pane ${paneId} is live — refusing to reap a live pane` };
+      }
+      const retentionMs = options?.retentionMs ?? deps.exitedRetentionMs ?? loadExitedPaneReapPolicy().retentionMs;
+      if (pane.exitedAt === undefined || (!options?.ignoreRetention && now() - pane.exitedAt < retentionMs)) {
+        return { ok: false, exitCode: 1, paneId, refused: 'retention', message: `els reap: pane ${paneId} is within retention window` };
+      }
+      if (!deps.archiveExited) {
+        return { ok: false, exitCode: 1, paneId, refused: 'no-archive', message: `els reap: no archive handler configured for ${paneId}` };
+      }
+      try {
+        const archived = deps.archiveExited(pane);
+        const archivePath = typeof archived === 'string' ? archived : undefined;
+        const panes = journal.panes.filter((row) => row.id !== pane.id);
+        const tabs = panes.some((row) => row.tabId === pane.tabId)
+          ? journal.tabs : journal.tabs.filter((row) => row.id !== pane.tabId);
+        commit({ ...journal, panes, tabs });
+        deps.onPaneClosed?.(pane.id);
+        deps.onPaneRelease?.(pane.id);
+        reportWorkerStateSafe(pane.id, null, 'done');
+        deps.onPaneReaped?.(pane, archivePath);
+        return {
+          ok: true,
+          exitCode: 0,
+          paneId: pane.id,
+          ...(archivePath ? { archivePath } : {}),
+          message: `els reap: archived and removed exited pane ${pane.id}`,
+        };
+      } catch (error) {
+        const errText = message(error);
+        process.stderr.write(`els reap: ${pane.id} kept: ${errText}\n`);
+        return { ok: false, exitCode: 1, paneId: pane.id, refused: 'archive-failed', message: `els reap: ${pane.id} kept: ${errText}` };
+      }
+    },
+
+    /** Archive the original saved screen before removing aged exited panes. Live panes are never candidates. */
+    reapExited(options?: { readonly retentionMs?: number }): number {
       if (!deps.archiveExited) return 0;
+      const retentionMs = options?.retentionMs ?? deps.exitedRetentionMs ?? loadExitedPaneReapPolicy().retentionMs;
       let reaped = 0;
       for (const pane of [...journal.panes]) {
         if (pane.state !== 'exited' || pane.exitedAt === undefined || ptys.has(pane.id)
-          || now() - pane.exitedAt < EXITED_PANE_RETENTION_MS) continue;
+          || now() - pane.exitedAt < retentionMs) continue;
         try {
-          deps.archiveExited(pane);
+          const archived = deps.archiveExited(pane);
+          const archivePath = typeof archived === 'string' ? archived : undefined;
           const panes = journal.panes.filter((row) => row.id !== pane.id);
           const tabs = panes.some((row) => row.tabId === pane.tabId)
             ? journal.tabs : journal.tabs.filter((row) => row.id !== pane.tabId);
           commit({ ...journal, panes, tabs });
+          deps.onPaneClosed?.(pane.id);
+          deps.onPaneRelease?.(pane.id);
+          reportWorkerStateSafe(pane.id, null, 'done');
+          deps.onPaneReaped?.(pane, archivePath);
           reaped += 1;
         } catch (error) {
           process.stderr.write(`els reap: ${pane.id} kept: ${message(error)}\n`);
@@ -849,12 +920,18 @@ export function createElsCore(deps: ElsCoreDeps) {
         paneId = freshId('p', taken);
       } catch (error) { return { exitCode: 1, message: `els new: ${message(error)}` }; }
       let pty: ElsPty;
+      // ELS-NEW-SEAT-MAIL-ROUTE-FU: bind standalone agent panes opened in a seat cwd to that seat's identity at spawn time.
+      const seatIdentity = inferredNewPaneSeat(input);
       // A worker child (parentPane) is not its owner's seat: it gets its parent's pane id, never the owner as ELANOUS_TRACK.
-      const seatEnv = input.seatIdentity ?? (input.parentPane ? undefined : input.ownerSeat);
+      const seatEnv = seatIdentity ?? (input.parentPane ? undefined : input.ownerSeat);
       // Its own mail identity (never its parent's): «<parent seat>-<pane id>», and the seat it reports to.
       const parentRow = input.parentPane ? journal.panes.find((pane) => pane.id === input.parentPane) : undefined;
       const parentSeat = parentRow ? parentRow.seatIdentity ?? parentRow.ownerSeat : undefined;
-      const workRoots = resolveHandWorkRoots({ seat: seatEnv ?? parentSeat, cwd: input.cwd });
+      // HAND-WORKSPACE: the resolver may move the PTY into the seat's hand folder — make it first (12-02 ENOENT), or say why not.
+      let workRoots: ReturnType<typeof resolveHandWorkRoots>;
+      try { workRoots = resolveHandWorkRoots({ seat: seatEnv ?? parentSeat, cwd: input.cwd, ensureDirs: true, kind: 'tui' }); }
+      catch (error) { return { exitCode: 1, message: `els new: ${message(error)}` }; }
+      if (workRoots?.ensureError) process.stderr.write(`els new: hand folders not made (${workRoots.ensureError}) — pane keeps ${input.cwd}\n`);
       const spawnCwd = workRoots ? workRoots.effectiveCwd : input.cwd;
       const workerEnv = input.parentPane ? { ELANOUS_ELS_PARENT_PANE: input.parentPane, ELANOUS_ELS_WORKER_ID: `${parentSeat ?? 'WORKER'}-${paneId.toUpperCase()}`,
         ...(parentSeat ? { ELANOUS_ELS_PARENT_SEAT: parentSeat } : {}) } : {};
@@ -865,7 +942,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         const tab: Tab = { id: tabId, workspaceId: ws.id, label, focusPaneId: paneId };
         const pane: Pane = { id: paneId, tabId, kind: 'pty', title: label, cwd: spawnCwd, command: input.command,
           state: 'working', restore: 'cwd', ptyId: pty.id, scrollback: '', ...(input.ownerSeat ? { ownerSeat: input.ownerSeat } : {}),
-          ...(input.seatIdentity ? { seatIdentity: input.seatIdentity } : {}),
+          ...(seatIdentity ? { seatIdentity } : {}),
           ...(input.parentPane ? { parentPane: input.parentPane } : {}),
           ...(podRuntime(input.command) ? { place: { host: ws.host, runtime: 'pod' as const } } : {}) };
         address = paneAddress(ws, tab, pane);
@@ -908,7 +985,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         try { deps.onPaneRelease?.(paneId); } catch { /* release hook must not break exit recording */ }
         void pty.renderScreen().then((screen) => recordFinalScreen(paneId, screen), () => { /* keep the saved scrollback */ });
       });
-      return { exitCode: 0, message: JSON.stringify({ address, pane: paneId, ptyId, cwd: spawnCwd }) };
+      return { exitCode: 0, message: JSON.stringify({ address, pane: paneId, ptyId, cwd: spawnCwd, ...(seatIdentity ? { seat: seatIdentity } : {}) }) };
     },
 
     reportBuild(paneId: string, sha: string, version?: string, stamp?: string): ElsResult {
@@ -1014,7 +1091,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       const masterOf = (tab: Tab, pane: Pane): number | undefined => masterRank({ label: tab.label, seat: paneSeat(pane), parentPane: pane.parentPane ?? null }, masterPolicy);
       const ordered = journal.panes.map((pane, index) => ({ pane, index, tab: journal.tabs.find((row) => row.id === pane.tabId) }))
         .filter((row): row is { pane: Pane; index: number; tab: Tab } => row.tab !== undefined)
-        // ELS-MASTER-TABS (대표 12-01 13:0x): the master tabs (OP · CLAUDE-OP) lead their space in policy order, before the
+        // ELS-MASTER-TABS (CEO 12-01 13:0x): the master tabs (OP · CLAUDE-OP) lead their space in policy order, before the
         // space coordinator — derived on every listing, so a restart or a new tab never pushes them back.
         .sort((a, b) => wsAt(a.tab.workspaceId) - wsAt(b.tab.workspaceId) || masterSortKey(masterOf(a.tab, a.pane)) - masterSortKey(masterOf(b.tab, b.pane)) || Number(isSpaceCoordinatorTab(b.tab)) - Number(isSpaceCoordinatorTab(a.tab)) || tabAt(a.tab.id) - tabAt(b.tab.id) || a.index - b.index);
       const desired = desiredSha();
@@ -1078,6 +1155,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           ...(pane.place ? { place: pane.place } : {}),
           ...(pane.state === 'exited' && pane.exitReason !== undefined ? { exit: { code: pane.exitCode ?? null, reason: pane.exitReason, tail: pane.exitTail ?? [] } } : {}),
           ...(pane.parentPane ? { parentPane: pane.parentPane, turnsDone: reported?.turnsDone ?? 0 } : {}),
+          ...(pane.capsuleWorkerId ? { capsuleWorkerId: pane.capsuleWorkerId } : {}),
           ...(pane.inbox?.length ? { inbox: pane.inbox } : {}) }];
       });
       // ELS-MASTER-TABS: the tab array follows the same order (a client drawing from `tabs` sees the masters first too).
@@ -1184,7 +1262,12 @@ export function createElsCore(deps: ElsCoreDeps) {
         queues.delete(pane.id);
         if (pty) { try { pty.kill(); } catch { /* already gone */ } }
         deps.onPaneClosed?.(pane.id); // OP #128343: 발급 토큰 회수
-        reportWorkerStateSafe(pane.id, null, 'failed');
+        if (pane.kind === 'harness-child') {
+          virtualOutputListeners.delete(pane.id);
+          deps.onVirtualClosed?.(pane.id);
+        } else {
+          reportWorkerStateSafe(pane.id, null, 'failed');
+        }
       }
       const saveError = persist({ ...journal, tabs: journal.tabs.filter((row) => row.id !== tab.id),
         panes: journal.panes.filter((row) => row.tabId !== tab.id) });
@@ -1316,11 +1399,25 @@ export function createElsCore(deps: ElsCoreDeps) {
       try { return pty?.wheelRoute?.() ?? (pty?.wheelPassthrough?.() === true ? 'mouse-sgr' : 'host'); } catch { return 'host'; }
     },
 
-    /** The live PTY's data stream (attach turns it into immediate frame pushes — UX #38884 ④). */
+    /** The live PTY's data stream (attach turns it into immediate frame pushes — UX #38884 ④). Virtual spectator tabs also push on patchVirtual. */
     onOutput(paneId: string, cb: (data: string) => void): { dispose(): void } | undefined {
       const hit = resolve(paneId);
-      const pty = hit ? livePty(hit.pane) : undefined;
-      return pty?.onOutput?.(cb);
+      if (!hit) return undefined;
+      const pty = livePty(hit.pane);
+      if (pty) return pty.onOutput?.(cb);
+      if (hit.pane.kind === 'harness-child' && hit.pane.state !== 'exited') {
+        let subs = virtualOutputListeners.get(hit.pane.id);
+        if (!subs) { subs = new Set(); virtualOutputListeners.set(hit.pane.id, subs); }
+        subs.add(cb);
+        return {
+          dispose: () => {
+            const cur = virtualOutputListeners.get(hit.pane.id);
+            cur?.delete(cb);
+            if (cur && cur.size === 0) virtualOutputListeners.delete(hit.pane.id);
+          },
+        };
+      }
+      return undefined;
     },
 
     /** The pane's id when `ref` names one (attach checks this before it opens a stream). */
@@ -1406,8 +1503,15 @@ export function createElsCore(deps: ElsCoreDeps) {
     seatBindings(): { pane: string; seat: string; pid: number; generation: string; start: string }[] {
       return journal.panes.flatMap(pane => {
         const binding = livePty(pane)?.processBinding;
-        return pane.ownerSeat && binding ? [{ pane: pane.id, seat: pane.ownerSeat, ...binding }] : [];
+        const boundSeat = pane.seatIdentity ?? pane.ownerSeat;
+        return boundSeat && binding ? [{ pane: pane.id, seat: boundSeat, ...binding }] : [];
       });
+    },
+    /** ELS-SIDE-SHELL-PTY-LOOP: what the last foreground probe saw in a live pane (eln · shell · other …), undefined when
+     *  not probed (no live PTY, no known pid) — a map read, no listing. */
+    foregroundKind(ref: string): string | undefined {
+      const hit = resolve(ref);
+      return hit && livePty(hit.pane) ? foregrounds.get(hit.pane.id)?.kind : undefined;
     },
     /** ELS-PANE-AGENT-DETECT: the live panes with a known shell pid (what the server probes). */
     shellPids(): { readonly pane: string; readonly pid: number }[] {
@@ -1789,7 +1893,12 @@ export function createElsCore(deps: ElsCoreDeps) {
       }
       if (pty) { try { pty.kill(); } catch { /* already gone */ } }
       deps.onPaneClosed?.(paneId); // OP #128343: 발급 토큰 회수
-      reportWorkerStateSafe(paneId, null, 'failed');
+      if (hit.pane.kind === 'harness-child') {
+        virtualOutputListeners.delete(paneId);
+        deps.onVirtualClosed?.(paneId);
+      } else {
+        reportWorkerStateSafe(paneId, null, 'failed');
+      }
       const panes = journal.panes.filter((row) => row.id !== paneId);
       const tabs = panes.some((row) => row.tabId === hit.tab.id) ? journal.tabs : journal.tabs.filter((row) => row.id !== hit.tab.id);
       const saveError = persist({ ...journal, panes, tabs });
@@ -1817,7 +1926,12 @@ export function createElsCore(deps: ElsCoreDeps) {
         }
         if (pty) { try { pty.kill(); } catch { /* already gone */ } }
         deps.onPaneClosed?.(pane.id); // OP #128343: 발급 토큰 회수
-        reportWorkerStateSafe(pane.id, null, 'failed');
+        if (pane.kind === 'harness-child') {
+          virtualOutputListeners.delete(pane.id);
+          deps.onVirtualClosed?.(pane.id);
+        } else {
+          reportWorkerStateSafe(pane.id, null, 'failed');
+        }
       }
       const saveError = persist({ ...journal, workspaces: journal.workspaces.filter((row) => row.id !== ws.id),
         tabs: journal.tabs.filter((tab) => tab.workspaceId !== ws.id), panes: journal.panes.filter((pane) => !tabIds.has(pane.tabId)) });
@@ -1829,7 +1943,8 @@ export function createElsCore(deps: ElsCoreDeps) {
      * live. Output is appended with `appendVirtual`; the tab goes away with `closeVirtual`. `start()` drops these (a
      * child does not outlive the server that watched it).
      */
-    openVirtual(input: { readonly ws: string; readonly cwd: string; readonly title: string; readonly text: string }): ElsResult {
+    openVirtual(input: { readonly ws: string; readonly cwd: string; readonly title: string; readonly text: string;
+      readonly parentPane?: string; readonly ownerSeat?: string; readonly capsuleWorkerId?: string }): ElsResult {
       try {
         const taken = journalIds(journal);
         const existing = findWorkspace(journal, input.ws);
@@ -1838,7 +1953,10 @@ export function createElsCore(deps: ElsCoreDeps) {
         const paneId = freshId('p', taken);
         const tab: Tab = { id: tabId, workspaceId: ws.id, label: input.title, focusPaneId: paneId };
         const pane: Pane = { id: paneId, tabId, kind: 'harness-child', title: input.title, cwd: input.cwd, command: [],
-          state: 'working', restore: 'none', ptyId: '', scrollback: input.text };
+          state: 'working', restore: 'none', ptyId: '', scrollback: input.text,
+          ...(input.parentPane ? { parentPane: input.parentPane } : {}),
+          ...(input.ownerSeat ? { ownerSeat: input.ownerSeat } : {}),
+          ...(input.capsuleWorkerId ? { capsuleWorkerId: input.capsuleWorkerId } : {}) };
         // A child tab has no PTY to lose, so a failed save keeps the tab in memory (the next save writes it) and says so.
         const saveError = persist(addPane(addTab(existing ? journal : upsertWorkspace(journal, ws), tab), pane));
         if (saveError) process.stderr.write(`els child: tab ${paneId} not saved yet: ${saveError}\n`);
@@ -1857,6 +1975,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       const tabPatch = patch.title !== undefined
         ? { ...next, tabs: next.tabs.map((tab) => tab.id === pane.tabId ? { ...tab, label: patch.title! } : tab) } : next;
       const saveError = persist(tabPatch);
+      if (patch.text !== undefined) notifyVirtualOutput(paneId, patch.text);
       return { exitCode: 0, message: saveError ? `not saved yet: ${saveError}` : 'ok' };
     },
 
@@ -1864,6 +1983,8 @@ export function createElsCore(deps: ElsCoreDeps) {
     closeVirtual(paneId: string): ElsResult {
       const pane = journal.panes.find((row) => row.id === paneId);
       if (!pane || pane.kind !== 'harness-child') return { exitCode: 1, message: `els child: unknown child tab ${paneId}` };
+      virtualOutputListeners.delete(paneId);
+      deps.onVirtualClosed?.(paneId);
       const saveError = persist({ ...journal, panes: journal.panes.filter((row) => row.id !== paneId),
         tabs: journal.tabs.filter((tab) => tab.id !== pane.tabId) });
       return { exitCode: 0, message: saveError ? `not saved yet: ${saveError}` : 'ok' };
@@ -1899,6 +2020,18 @@ export function createElsCore(deps: ElsCoreDeps) {
 
 export type ElsCore = ReturnType<typeof createElsCore>;
 
+/** ELS-NEW-SEAT-MAIL-ROUTE-FU: infer only agent panes in a seat directory; shells and worker children are never seats. */
+function inferredNewPaneSeat(input: ElsNewInput): string | undefined {
+  if (input.seatIdentity) return input.seatIdentity.toUpperCase();
+  if (input.parentPane) return undefined;
+  const kind = kindOfCommand(input.command);
+  if (!['eln', 'codex', 'claude', 'grok'].includes(kind) && !shellExecsAgent(input.command)) return undefined;
+  const candidate = seatOf(input.cwd);
+  if (!candidate) return undefined;
+  const seat = candidate.toUpperCase();
+  return /^[A-Z][A-Z0-9_-]{0,63}$/u.test(seat) ? seat : undefined;
+}
+
 /** Observers share a seat's cwd, but are not the seat and must not receive its badges or coordinator role. */
 function paneSeat(pane: Pane): string | null {
   if (pane.kind !== 'pty' || pane.parentPane) return null;
@@ -1918,7 +2051,7 @@ function paneSeat(pane: Pane): string | null {
 const PLAIN_SHELLS: ReadonlySet<string> = new Set(['sh', 'zsh', '-zsh', 'bash', 'fish', 'login']);
 
 /**
- * REMOTE-HAND-HND-POOL (대표 11-30 09:4x): a shell that only runs a script which ends by `exec`-ing an agent is that agent, not an
+ * REMOTE-HAND-HND-POOL (CEO 11-30 09:4x): a shell that only runs a script which ends by `exec`-ing an agent is that agent, not an
  * interactive terminal. The remote hand door (kit/remote-hand · `zsh -lc 'export PATH=… ELANOUS_TRACK=HAND-21 …; exec eln'`)
  * opens every remote hand this way, so its pane listed `seat: null` and HQ saw 14 hands as «no pane» (fed snapshot · hand tab
  * health). Only `<shell> -c|-lc <script>` with a trailing `exec <eln|elanous|codex|claude|grok>` counts — a bare `zsh` stays a terminal.
@@ -1987,10 +2120,155 @@ export function planLazySeatReopen(
   return { immediate, deferred, eagerEstimatedSeconds, lazyEstimatedSeconds };
 }
 
+export interface LazySeatReopenEvent {
+  readonly seatId: string;
+  readonly kind: 'coordinator' | 'loop' | 'hand';
+  readonly space: string;
+  readonly phase: 'immediate' | 'on-assign';
+  readonly openedAtMs: number;
+  readonly openedAtIso: string;
+}
+
+export interface LazySeatReopenFailureEvent {
+  readonly seatId: string;
+  readonly kind: 'coordinator' | 'loop' | 'hand';
+  readonly space: string;
+  readonly phase: 'immediate' | 'on-assign';
+  readonly error: string;
+  readonly atMs: number;
+  readonly atIso: string;
+}
+
+export interface LazySeatAssignmentRecord {
+  readonly seatId: string;
+  readonly atMs: number;
+  readonly atIso: string;
+  readonly outcome: 'opened' | 'already-open' | 'not-deferred' | 'failed';
+}
+
+export interface LazySeatRestartRecord {
+  readonly atMs: number;
+  readonly atIso: string;
+  readonly preservedOpenedCount: number;
+  readonly preservedDeferredCount: number;
+}
+
+export interface LazySeatReopenSnapshot {
+  readonly startedAtMs: number;
+  readonly sessionKey?: string;
+  readonly deferred: readonly LazySeatDescriptor[];
+  readonly openedIds: readonly string[];
+  readonly events: readonly LazySeatReopenEvent[];
+  readonly failures: readonly LazySeatReopenFailureEvent[];
+  readonly assignments: readonly LazySeatAssignmentRecord[];
+  readonly restarts: readonly LazySeatRestartRecord[];
+}
+
+export interface LazySeatReopenExecutionRecord {
+  readonly startedAtIso: string;
+  readonly completedAtIso: string;
+  readonly rtoSeconds: number;
+  readonly immediateTabs: readonly string[];
+  readonly onAssignTabs: readonly string[];
+  readonly openedTabs: readonly string[];
+  readonly deferredTabs: readonly string[];
+  readonly events: readonly LazySeatReopenEvent[];
+  readonly failures: readonly LazySeatReopenFailureEvent[];
+  readonly assignments: readonly LazySeatAssignmentRecord[];
+  readonly restarts: readonly LazySeatRestartRecord[];
+}
+
 /** Tracks deferred hand tabs after HQ promotion and opens each hand lazily on its first assignment. */
 export class LazySeatReopenRegistry {
   private readonly deferredById = new Map<string, LazySeatDescriptor>();
   private readonly openedIds = new Set<string>();
+  private readonly requeuedIds = new Set<string>();
+  private readonly openedDeltaIds = new Set<string>();
+  private readonly events: LazySeatReopenEvent[] = [];
+  private readonly failures: LazySeatReopenFailureEvent[] = [];
+  private readonly assignments: LazySeatAssignmentRecord[] = [];
+  private readonly restarts: LazySeatRestartRecord[] = [];
+  private readonly inFlightOpens = new Map<string, Promise<unknown>>();
+  private readonly now: () => number;
+  private startedAtMs: number;
+  private sessionKey?: string;
+
+  constructor(opts: { readonly now?: () => number; readonly startedAtMs?: number; readonly sessionKey?: string } = {}) {
+    this.now = opts.now ?? (() => Date.now());
+    this.startedAtMs = opts.startedAtMs ?? this.now();
+    this.sessionKey = opts.sessionKey;
+  }
+
+  /** Capture durable registry state for post-promotion restart recovery. */
+  snapshot(): LazySeatReopenSnapshot {
+    return {
+      startedAtMs: this.startedAtMs,
+      ...(this.sessionKey ? { sessionKey: this.sessionKey } : {}),
+      deferred: [...this.deferredById.values()],
+      openedIds: [...this.openedIds],
+      events: [...this.events],
+      failures: [...this.failures],
+      assignments: [...this.assignments],
+      restarts: [...this.restarts],
+    };
+  }
+
+  /** Rehydrate registry after process restart and record preserved counts in executionRecord(). */
+  static restore(
+    snapshot: LazySeatReopenSnapshot,
+    opts: { readonly now?: () => number; readonly recordRestart?: boolean; readonly sessionKey?: string } = {},
+  ): LazySeatReopenRegistry {
+    const effectiveKey = opts.sessionKey ?? snapshot.sessionKey;
+    const reg = new LazySeatReopenRegistry({
+      now: opts.now,
+      startedAtMs: snapshot.startedAtMs,
+      ...(effectiveKey ? { sessionKey: effectiveKey } : {}),
+    });
+    for (const id of snapshot.openedIds) reg.openedIds.add(id.trim().toUpperCase());
+    for (const d of snapshot.deferred) {
+      const key = d.seatId.trim().toUpperCase();
+      if (!reg.openedIds.has(key)) reg.deferredById.set(key, d);
+    }
+    reg.events.push(...snapshot.events);
+    reg.failures.push(...snapshot.failures);
+    reg.assignments.push(...snapshot.assignments);
+    reg.restarts.push(...snapshot.restarts);
+    const shouldRecordRestart = opts.recordRestart !== undefined
+      ? opts.recordRestart
+      : (opts.sessionKey !== undefined ? (snapshot.sessionKey !== undefined && snapshot.sessionKey !== opts.sessionKey) : true);
+    if (shouldRecordRestart) {
+      const ts = reg.now();
+      reg.restarts.push({
+        atMs: ts,
+        atIso: new Date(ts).toISOString(),
+        preservedOpenedCount: reg.openedIds.size,
+        preservedDeferredCount: reg.deferredById.size,
+      });
+    }
+    return reg;
+  }
+
+  /** Return a previously opened seat whose live pane exited back to deferred state for safe reopen. */
+  requeueExited(seat: LazySeatDescriptor): void {
+    const key = seat.seatId.trim().toUpperCase();
+    this.openedIds.delete(key);
+    this.openedDeltaIds.delete(key);
+    this.requeuedIds.add(key);
+    this.deferredById.set(key, seat);
+  }
+
+  requeuedSet(): ReadonlySet<string> {
+    return this.requeuedIds;
+  }
+
+  openedDeltaSet(): ReadonlySet<string> {
+    return this.openedDeltaIds;
+  }
+
+  clearCommitDeltas(): void {
+    this.requeuedIds.clear();
+    this.openedDeltaIds.clear();
+  }
 
   registerDeferred(seats: readonly LazySeatDescriptor[]): void {
     for (const s of seats) {
@@ -1999,9 +2277,42 @@ export class LazySeatReopenRegistry {
     }
   }
 
+  recordImmediateOpened(seat: LazySeatDescriptor): void {
+    const key = seat.seatId.trim().toUpperCase();
+    this.deferredById.delete(key);
+    this.requeuedIds.delete(key);
+    this.openedDeltaIds.add(key);
+    if (this.openedIds.has(key)) return;
+    this.openedIds.add(key);
+    const ts = this.now();
+    this.events.push({
+      seatId: seat.seatId,
+      kind: seat.kind,
+      space: seat.space,
+      phase: 'immediate',
+      openedAtMs: ts,
+      openedAtIso: new Date(ts).toISOString(),
+    });
+  }
+
+  recordFailed(seat: LazySeatDescriptor, phase: 'immediate' | 'on-assign', error: unknown): void {
+    const ts = this.now();
+    this.failures.push({
+      seatId: seat.seatId,
+      kind: seat.kind,
+      space: seat.space,
+      phase,
+      error: error instanceof Error ? error.message : String(error),
+      atMs: ts,
+      atIso: new Date(ts).toISOString(),
+    });
+  }
+
   markOpened(seatId: string): void {
     const key = seatId.trim().toUpperCase();
     this.deferredById.delete(key);
+    this.requeuedIds.delete(key);
+    this.openedDeltaIds.add(key);
     this.openedIds.add(key);
   }
 
@@ -2017,17 +2328,252 @@ export class LazySeatReopenRegistry {
     return this.deferredById.size;
   }
 
+  hasInFlightOpen(seatId: string): boolean {
+    return this.inFlightOpens.has(seatId.trim().toUpperCase());
+  }
+
+  executionRecord(startedAtMs = this.startedAtMs, completedAtMs = this.now()): LazySeatReopenExecutionRecord {
+    const immediateTabs = this.events.filter((e) => e.phase === 'immediate').map((e) => e.seatId);
+    const onAssignTabs = this.events.filter((e) => e.phase === 'on-assign').map((e) => e.seatId);
+    const deferredTabs = [...this.deferredById.values()].map((s) => s.seatId);
+    return {
+      startedAtIso: new Date(startedAtMs).toISOString(),
+      completedAtIso: new Date(completedAtMs).toISOString(),
+      rtoSeconds: Math.max(0, Math.round((completedAtMs - startedAtMs) / 1_000)),
+      immediateTabs,
+      onAssignTabs,
+      openedTabs: [...immediateTabs, ...onAssignTabs],
+      deferredTabs,
+      events: [...this.events],
+      failures: [...this.failures],
+      assignments: [...this.assignments],
+      restarts: [...this.restarts],
+    };
+  }
+
   async ensureOpenOnAssign<T>(
     seatId: string,
     openSeat: (seat: LazySeatDescriptor) => Promise<T> | T,
   ): Promise<{ readonly opened: boolean; readonly alreadyOpen: boolean; readonly result?: T }> {
     const key = seatId.trim().toUpperCase();
-    if (this.openedIds.has(key)) return { opened: false, alreadyOpen: true };
+    const recordAssign = (id: string, outcome: LazySeatAssignmentRecord['outcome']): void => {
+      const ts = this.now();
+      this.assignments.push({ seatId: id, atMs: ts, atIso: new Date(ts).toISOString(), outcome });
+    };
+
+    if (this.openedIds.has(key)) {
+      recordAssign(seatId, 'already-open');
+      return { opened: false, alreadyOpen: true };
+    }
+    const existingFlight = this.inFlightOpens.get(key);
+    if (existingFlight) {
+      try {
+        await existingFlight;
+      } catch (error) {
+        recordAssign(seatId, 'failed');
+        throw error;
+      }
+      if (this.openedIds.has(key)) {
+        recordAssign(seatId, 'already-open');
+        return { opened: false, alreadyOpen: true };
+      }
+      recordAssign(seatId, 'failed');
+      return { opened: false, alreadyOpen: false };
+    }
     const descriptor = this.deferredById.get(key);
-    if (!descriptor) return { opened: false, alreadyOpen: false };
-    const result = await openSeat(descriptor);
-    this.deferredById.delete(key);
-    this.openedIds.add(key);
-    return { opened: true, alreadyOpen: false, result };
+    if (!descriptor) {
+      recordAssign(seatId, 'not-deferred');
+      return { opened: false, alreadyOpen: false };
+    }
+
+    const work = Promise.resolve().then(() => openSeat(descriptor));
+    this.inFlightOpens.set(key, work);
+    try {
+      const result = await work;
+      this.deferredById.delete(key);
+      this.requeuedIds.delete(key);
+      this.openedDeltaIds.add(key);
+      if (this.openedIds.has(key)) {
+        recordAssign(descriptor.seatId, 'already-open');
+        return { opened: false, alreadyOpen: true, result };
+      }
+      this.openedIds.add(key);
+      const ts = this.now();
+      this.events.push({
+        seatId: descriptor.seatId,
+        kind: descriptor.kind,
+        space: descriptor.space,
+        phase: 'on-assign',
+        openedAtMs: ts,
+        openedAtIso: new Date(ts).toISOString(),
+      });
+      recordAssign(descriptor.seatId, 'opened');
+      return { opened: true, alreadyOpen: false, result };
+    } catch (error) {
+      this.recordFailed(descriptor, 'on-assign', error);
+      recordAssign(descriptor.seatId, 'failed');
+      throw error;
+    } finally {
+      this.inFlightOpens.delete(key);
+    }
   }
+}
+
+/** Durable lazy-seat-reopen registry file under `<stateRoot>/federation/`. */
+export const lazyReopenStatePath = (stateRoot: string): string => join(stateRoot, 'federation', 'lazy-reopen.json');
+
+/** Read & validate a persisted `LazySeatReopenSnapshot` from disk (null = absent or invalid). */
+export function readLazySeatReopenSnapshot(filePath: string): LazySeatReopenSnapshot | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<LazySeatReopenSnapshot>;
+    if (
+      typeof parsed.startedAtMs !== 'number'
+      || !Array.isArray(parsed.deferred)
+      || !Array.isArray(parsed.openedIds)
+      || !Array.isArray(parsed.events)
+      || !Array.isArray(parsed.failures)
+      || !Array.isArray(parsed.assignments)
+      || !Array.isArray(parsed.restarts)
+    ) {
+      return null;
+    }
+    return parsed as LazySeatReopenSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+/** Rehydrate a persisted `LazySeatReopenRegistry` snapshot from disk (null = absent or invalid). */
+export function loadLazySeatReopenRegistry(
+  filePath: string,
+  opts: { readonly now?: () => number; readonly recordRestart?: boolean; readonly sessionKey?: string } = {},
+): LazySeatReopenRegistry | null {
+  const snap = readLazySeatReopenSnapshot(filePath);
+  return snap ? LazySeatReopenRegistry.restore(snap, opts) : null;
+}
+
+function isPidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return (e as NodeJS.ErrnoException)?.code === 'EPERM'; }
+}
+
+/** Cross-process POSIX mkdir lock with dead-PID reclaim and token-checked unlock; never steals a live owner's lock. */
+export async function withLazyDirLock<T>(
+  lockDir: string,
+  fn: () => Promise<T> | T,
+  opts: { readonly waitMs?: number } = {},
+): Promise<T> {
+  mkdirSync(dirname(lockDir), { recursive: true });
+  const deadline = Date.now() + (opts.waitMs ?? 15_000);
+  const ownerFile = join(lockDir, 'owner.json');
+  const token = randomBytes(8).toString('hex');
+  let acquired = false;
+  while (!acquired) {
+    try {
+      mkdirSync(lockDir);
+      writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, token, atMs: Date.now() }), 'utf8');
+      acquired = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') throw error;
+      let reclaim = false;
+      try {
+        const owner = JSON.parse(readFileSync(ownerFile, 'utf8')) as { pid?: unknown };
+        if (typeof owner.pid === 'number' && !isPidAlive(owner.pid)) reclaim = true;
+      } catch {
+        // Owner file absent briefly after mkdirSync; only reclaim if lock dir looks orphaned (>1s without owner.json).
+        try {
+          if (Date.now() - statSync(lockDir).mtimeMs > 1_000) reclaim = true;
+        } catch {
+          reclaim = false;
+        }
+      }
+      if (reclaim) {
+        try { rmSync(lockDir, { recursive: true, force: true }); } catch { /* raced another waiter */ }
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error(`lazy reopen lock timed out: ${lockDir}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      const owner = JSON.parse(readFileSync(ownerFile, 'utf8')) as { token?: unknown };
+      if (owner.token === token) rmSync(lockDir, { recursive: true, force: true });
+    } catch { /* never unlink a lock whose token does not match ours */ }
+  }
+}
+
+/** Write a snapshot atomically; callers propagate any disk error rather than masking it. */
+function writeLazySnapshotAtomic(filePath: string, snapshot: LazySeatReopenSnapshot): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
+  renameSync(temp, filePath);
+}
+
+export interface LazyCommittedCounts {
+  readonly events: number;
+  readonly failures: number;
+  readonly assignments: number;
+  readonly restarts: number;
+}
+
+/** Merge newly appended slices onto the latest on-disk snapshot under a cross-process lock. */
+export async function commitLazySeatReopenDelta(
+  filePath: string,
+  baseCounts: LazyCommittedCounts,
+  registry: LazySeatReopenRegistry,
+): Promise<{ readonly merged: LazySeatReopenSnapshot; readonly committedCounts: LazyCommittedCounts }> {
+  return await withLazyDirLock(`${filePath}.write.lock`, () => {
+    const current = registry.snapshot();
+    const committedCounts: LazyCommittedCounts = {
+      events: current.events.length,
+      failures: current.failures.length,
+      assignments: current.assignments.length,
+      restarts: current.restarts.length,
+    };
+    const requeued = registry.requeuedSet();
+    const openedDelta = registry.openedDeltaSet();
+    const disk = readLazySeatReopenSnapshot(filePath);
+    if (!disk) {
+      writeLazySnapshotAtomic(filePath, current);
+      registry.clearCommitDeltas();
+      return { merged: current, committedCounts };
+    }
+    const mergedOpened = [
+      ...new Set([
+        ...disk.openedIds
+          .map((id) => id.trim().toUpperCase())
+          .filter((id) => !requeued.has(id)),
+        ...openedDelta,
+      ]),
+    ];
+    const openedSet = new Set(mergedOpened);
+    const mergedDeferredMap = new Map<string, LazySeatDescriptor>();
+    for (const d of disk.deferred) {
+      const k = d.seatId.trim().toUpperCase();
+      if (!openedSet.has(k)) mergedDeferredMap.set(k, d);
+    }
+    for (const d of current.deferred) {
+      const k = d.seatId.trim().toUpperCase();
+      if (!openedSet.has(k)) mergedDeferredMap.set(k, d);
+    }
+    const merged: LazySeatReopenSnapshot = {
+      startedAtMs: Math.min(disk.startedAtMs, current.startedAtMs),
+      ...(current.sessionKey ? { sessionKey: current.sessionKey } : disk.sessionKey ? { sessionKey: disk.sessionKey } : {}),
+      deferred: [...mergedDeferredMap.values()],
+      openedIds: mergedOpened,
+      events: [...disk.events, ...current.events.slice(baseCounts.events)],
+      failures: [...disk.failures, ...current.failures.slice(baseCounts.failures)],
+      assignments: [...disk.assignments, ...current.assignments.slice(baseCounts.assignments)],
+      restarts: [...disk.restarts, ...current.restarts.slice(baseCounts.restarts)],
+    };
+    writeLazySnapshotAtomic(filePath, merged);
+    registry.clearCommitDeltas();
+    return { merged, committedCounts };
+  });
 }

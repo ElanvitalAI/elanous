@@ -9,7 +9,7 @@
 
 import { FLEET_POLICY_NAMES } from '../../kit/fleet-audit/policy-names.js';
 import { CANARY_POLICY_NAMES } from '../../kit/canary/policy-names.js';
-import { TAB_POLICY_NAMES } from '../../kit/tab-health/index.js';
+import { TAB_LLM_POLICY_NAMES, TAB_POLICY_NAMES } from '../../kit/tab-health/index.js';
 import { TA_LAND_POLICY_NAMES } from '../../kit/ta-land/index.js';
 import { ORG_CHANGE_POLICY_NAMES } from '../../kit/org-change/index.js';
 import { OBLIGATION_POLICY_NAMES } from '../../kit/obligation-ledger/policy-names.js';
@@ -135,7 +135,7 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'tab-health.observe', status: 'ready', step: 'observe',
     describe: 'hand tab health (kit/tab-health) — old build · mail watch · stuck queue · no turn · failed turn · exited → same-session restart (≤ per tick · working hands never) → one eln work next wake → incident (GUARDIAN · OP) after N restarts',
     needsKpis: ['hand_tab_healthy'],
-    needsPolicies: ['subject_lost_ticks', ...TAB_POLICY_NAMES],
+    needsPolicies: ['subject_lost_ticks', ...TAB_POLICY_NAMES, ...TAB_LLM_POLICY_NAMES],
   },
   // TA-LAND-NORMALIZE (대표 11-30 05:2x): TA run → landed rate as ONE shared kind — finish metrics ⊕ autopsy classes → prescription
   // (the class's graph refired) → same class N× → one upstream cell (graphs/policies/ta-land.yaml · ta-land-kind.ts).
@@ -245,6 +245,19 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   'loop-scale-out.dispatch': {
     kind: 'loop-scale-out.dispatch', status: 'ready',
     describe: 'shared horizontal scale-out dispatcher (kit/loop-scale-out · agent.yaml scale:) — queue-age sizing · WorkerRegistryStore atomic lease & generation fence · els tab projection · host slot & guardian budget caps · dead-capsule reassignment · scale-down to 0',
+  },
+  // SHADOW-AGREEMENT-OBSERVE (0.4.3 · TC 그림자 일치율 실가동): shared generic shadow-agreement observer — reads canonical actual
+  // coordinator decisions (seat-mail · land-ledger · repair-lane), runs coordinator-tier shadow prediction, evaluates agreement
+  // via evaluateShadowAgreement, appends shadow-agreement.jsonl and writes atomic shadow-agreement.json for kpis[].from.
+  // LOOP-AGENT-V5-TASK-MODE (Elan): the body of a `mode: task` template — one Elan life (wake · world guide · sanitize ⊕ secret lease ·
+  // recall · supervise ticks over the fleet capsule ladder · done-when · collect · cleanse · hibernate ⊕ learn · warm reuse).
+  'elan.life': {
+    kind: 'elan.life', status: 'ready',
+    describe: 'Elan life (src/loop-agent/v5/elan-life.ts) — world guide → sanitize ⊕ secret lease → recall (memory device ⊕ domain pack) → budgeted supervise ticks over the fleet capsule ladder → done-when → collect → cleanse receipt → hibernate (lessons → template memory ⊕ pack growth) · self-destruct on budget / repeated failure',
+  },
+  'shadow-agreement.observe': {
+    kind: 'shadow-agreement.observe', status: 'ready',
+    describe: 'shared shadow-agreement observer (src/loop-agent/v3/shadow-agreement-observe.ts · agent.yaml shadow_agreement:) — canonical actual decision sources (seat-mail · land-ledger · repair-lane) → coordinator-tier shadow prediction → evaluateShadowAgreement → shadow-agreement.jsonl + shadow-agreement.json KPI file',
   },
 };
 

@@ -3,13 +3,14 @@ import { debug } from '../debug/log.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 import { readSeatMailSnapshot, resolveSeatId, type SeatMailSnapshot, type SeatMailWatchStatus } from './seat-mail-boot.js';
 import { createChildNoticeProducers, type ChildNoticeQueue } from './core/notice-producers.js';
+import type { NoticeDedupeGate } from './turn-events/notice-dedupe.js';
 import { headerFieldsOf } from '../msg/msg-context-header.js';
 import type { NextTuiQueueTransitionListener } from './core/queue.js';
 import { NEXT_TUI_NOTICE_CAP } from './core/queue.js';
 import type { SeatMailMessageRead, SeatReceiptWriter } from './seat-message-receipts.js';
 import type { TurnEventOutcome } from '../turn-capsule/contract.js';
 import type { MessageOrigin } from '../msg/msg-store.js';
-import { isDecisionMail } from './seat-mail-priority.js';
+import { firstClassOfMail, isDecisionMail } from './seat-mail-priority.js';
 import { createSeatMailAdapter, type SeatMailAdapter } from './turn-events/mail-adapter.js';
 import { isInfoSeatMail } from './seat-mail-digest.js';
 import { TRIAGE_MERGED_CANCEL_REASON } from './triage/merged-reason.js';
@@ -113,9 +114,10 @@ export function resolveDefaultSeatBell(cwd: string, env: NodeJS.ProcessEnv = pro
  * summary notice. Waiting notices drain as ONE bundle per idle turn, so the cap bounds queue memory, not turns.
  * SEAT-QUEUE-CAPACITY (CEO 11-25): 20 → 100 — a coordinator seat (OP) took 20+ mails in a
  * burst and starved; 100 matches NEXT_TUI_NOTICE_CAP (the queue's own notice cap, which also bounds this path).
- * `ELANOUS_SEAT_MAIL_QUEUE_CAP` (≥ 1) or the watcher option.
+ * INBOX-9: a code constant — the former env override is retired (the environment is ignored); only the watcher option
+ * (tests/deps injection) can change it.
  */
-export const SEAT_MAIL_QUEUE_CAP = 100;
+export const SEAT_MAIL_QUEUE_CAP = 100; // 출처: 내부 문서 `QUEUE-OVERLAPS` — INBOX-9 · was ELANOUS_SEAT_MAIL_QUEUE_CAP env
 
 /**
  * SEAT-STEER-PREEMPT JUD-B MF — a decision mail (any sender) is never folded into the overflow summary. A decision
@@ -128,11 +130,8 @@ function boundDecisionBody<T extends { id: number; body: string }>(message: T, s
   return { ...message, body: `${message.body.slice(0, SEAT_MAIL_DECISION_OVER_CAP_BODY_MAX)} … [본문 ${message.body.length}자 중 ${SEAT_MAIL_DECISION_OVER_CAP_BODY_MAX}자 · 전문: eln msg list --to ${seat}]` };
 }
 
-export function resolveSeatMailQueueCap(option?: number, env: NodeJS.ProcessEnv = process.env): number {
-  if (option !== undefined && Number.isSafeInteger(option) && option >= 1) return option;
-  const raw = env.ELANOUS_SEAT_MAIL_QUEUE_CAP;
-  const parsed = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : SEAT_MAIL_QUEUE_CAP;
+export function resolveSeatMailQueueCap(option?: number): number {
+  return option !== undefined && Number.isSafeInteger(option) && option >= 1 ? option : SEAT_MAIL_QUEUE_CAP;
 }
 
 /** The one notice that stands for the mail over the cap (ids are the ledger's; the seat reads them with `msg list`). */
@@ -304,6 +303,12 @@ export function createSeatMailArrivalWatcher(
       schedule?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
       cancel?: (timer: ReturnType<typeof setInterval>) => void };
     /**
+     * INBOX-1D — the shared session dedupe gate (bus + queue rows + mid-turn box). Injected by the seat wiring so the
+     * watcher's queue rows and the INBOX-1E-A bus lane judge the same mail identically. Absent = a private gate
+     * (this watcher's internal behavior is unchanged — its own rows still dedupe by msgId).
+     */
+    dedupe?: NoticeDedupeGate;
+    /**
      * SEAT-MAIL-PASSIVE-DEFAULT — does `sender` sit above `recipient` on the federation ladder? (a request from above is a
      * work order and opens a turn; from a peer/subordinate it rides the digest). undefined/absent = unknown → fail-safe turn.
      */
@@ -324,7 +329,7 @@ export function createSeatMailArrivalWatcher(
   };
   // OBSERVE-TURN-EVENT-LIFECYCLE — 우편 관측 주입(기본: debug 직접 방출).
   const turnLifeLog = deps.turnLifeLog ?? emitTurnLife;
-  const producers = createChildNoticeProducers(queue);
+  const producers = createChildNoticeProducers(queue, ...(deps.dedupe ? [{ dedupe: deps.dedupe }] : []));
   let lastUnread: number | null = null;
   let handle: unknown = null;
   let heartbeat: { stop(): void } | null = null;
@@ -418,7 +423,8 @@ export function createSeatMailArrivalWatcher(
     for (const id of claim.granted) {
       const mapped = parked.get(id)!;
       // A parked decision is never held back by the ordinary cap (JUD-B MF) — delivery only, no priority.
-      const decision = isDecisionMail(mapped.message);
+      // OP-FIRST-CLASS-DECISION-LANE — nor a first-class decision (crown · incident · card · deadline).
+      const decision = isDecisionMail(mapped.message) || firstClassOfMail(mapped.message) !== null;
       if (!decision && ordinaryQueued >= room) { adapter.release('notice', [id]); continue; }
       parked.delete(id);
       const item = producers.seatMessageArrived(mapped.message);
@@ -491,9 +497,12 @@ export function createSeatMailArrivalWatcher(
     // No outcome given (older callers) keeps the plain responded → seen meaning.
     const settledOutcome: TurnEventOutcome = outcome === 'cancelled' || outcome === 'stopped' || outcome === 'failed' ? outcome
       : responded ? 'responded' : 'failed';
+    // OP-FIRST-CLASS-DECISION-LANE — a failed turn (08:00 auth) never gives a first-class mail up: it stays parked and comes back.
+    const keepOnFailure = new Set(finished.filter(([, m]) => firstClassOfMail(m.message) !== null).map(([, m]) => m.msgId));
     const settled = adapter.settle('notice', finished.map(([, m]) => m.msgId),
       // An unanswered turn is never «responded» (#38483 seen-only-after-answer), whatever outcome the caller passed.
-      settledOutcome);
+      settledOutcome, keepOnFailure.size > 0 ? { keepOnFailure } : undefined);
+    if (keepOnFailure.size > 0 && settledOutcome === 'failed') log('seat-mail-first-class-kept', { msgIds: [...keepOnFailure], retryAt: settled.retryAt });
     const seen = new Set(settled.seen);
     const retry = new Set(settled.retry);
     for (const [itemId, mapped] of finished) {
@@ -595,7 +604,7 @@ export function createSeatMailArrivalWatcher(
     // so each body reaches the next actual turn. Decisions use ordinary room first; those beyond the cap carry a
     // bounded body plus a ledger pointer. Only ordinary notices stay pending for the next poll (OP #129667 ②).
     // This is a delivery guarantee, not a priority.
-    const decisions = fresh.filter((message) => isDecisionMail(message));
+    const decisions = fresh.filter((message) => isDecisionMail(message) || firstClassOfMail(message) !== null);
     const decisionIds = new Set(decisions.map((message) => message.id));
     const selectedDecisions = decisions.map((message, index) => (index < room ? message : boundDecisionBody(message, read.seat)));
     const selectedOrdinary = fresh.filter((message) => !decisionIds.has(message.id))
@@ -606,7 +615,9 @@ export function createSeatMailArrivalWatcher(
     if (taken.length > 0) {
       // CAPSULE-C3 D9: one owner per msgId — mail the plan already carries is not a second turn; mail behind an open
       // circuit waits parked (offered, so the next poll does not see it as new).
-      const claim = adapter.claim('notice', taken.map((m) => m.id));
+      // OP-FIRST-CLASS-DECISION-LANE — a new first-class mail is tried even behind an open circuit (a failed turn parks it again).
+      const firstClassIds = new Set(taken.filter((m) => firstClassOfMail(m) !== null).map((m) => m.id));
+      const claim = adapter.claim('notice', taken.map((m) => m.id), firstClassIds.size > 0 ? { bypassCircuit: firstClassIds } : undefined);
       const granted = new Set(claim.granted);
       for (const message of taken) {
         if (granted.has(message.id)) continue;
@@ -615,6 +626,9 @@ export function createSeatMailArrivalWatcher(
           parked.set(message.id, { msgId: message.id, seat: read.seat, attempt: 1, message: { id: message.id, sender: message.from,
             body: message.body, kind: message.kind ?? null, ...headerFieldsOf(message),
             ...(message.origin ? { origin: message.origin } : {}),
+            // OP-FIRST-CLASS-DECISION-LANE — the structured fields the first-class rule reads survive the park.
+            ...(message.refs?.length ? { refs: message.refs } : {}), ...(message.deadlineAt ? { deadlineAt: message.deadlineAt } : {}),
+            ...(typeof message.priority === 'number' ? { priority: message.priority } : {}),
             ...(typeof message.replyTo === 'number' ? { replyTo: message.replyTo } : {}),
             ...noticeTotalField(read),
             ...(message.createdAt === undefined ? {} : { createdAt: message.createdAt }) } });

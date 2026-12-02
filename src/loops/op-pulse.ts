@@ -77,8 +77,16 @@ const num = (v: unknown, at: string): number | null => {
   return v;
 };
 
-/** Parse the rhythm yaml text. Refuses unknown phases/levers and rows without cadence/beat/source (a bad edit fails loud). */
-export function parseRhythm(text: string): Rhythm {
+/** The board targets the rhythm rows scale (graphs/policies/throughput-targets.yaml · OP-TURN-KPI-FIRST ③ «고정값 0»). */
+export interface BoardTargets { readonly landedPerH: number; readonly greenPerH: number }
+
+/**
+ * Parse the rhythm yaml text. Refuses unknown phases/levers and rows without cadence/beat/source (a bad edit fails loud).
+ * OP-TURN-KPI-FIRST ③ (대표 12-02 21:5x «rhythm targets 고정값 제거 → throughput-targets.yaml 원장에서 읽기»): a row's landed/green
+ * target = `base` (the ledger's lands_per_hour · greens_per_hour) × the row's `target_scale` (absent = 1); an explicit
+ * `targets.landed_per_h` / `green_per_h` (a number, or null = not a target in this phase) still wins.
+ */
+export function parseRhythm(text: string, base: BoardTargets = { landedPerH: DEFAULT_TARGETS.landedPerH!, greenPerH: DEFAULT_TARGETS.greenPerH! }): Rhythm {
   const raw = parseYaml(text) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') throw new Error('rhythm: not a yaml mapping');
   const d = (raw.detection ?? {}) as Record<string, unknown>;
@@ -106,13 +114,15 @@ export function parseRhythm(text: string): Rhythm {
     if (!cadence) throw new Error(`${at}.cadence_min must be > 0`);
     const t = (r.targets ?? {}) as Record<string, unknown>;
     const target = (k: string, def: number | null) => t[k] === undefined ? def : num(t[k], `${at}.targets.${k}`);
+    const scale = r.target_scale === undefined ? 1 : num(r.target_scale, `${at}.target_scale`) ?? 1;
+    const scaled = (v: number): number => Math.max(1, Math.round(v * scale));
     const levers = Array.isArray(r.levers) ? r.levers : [];
     for (const l of levers) if (!PULSE_LEVERS.includes(l as PulseLever)) throw new Error(`${at}.levers: ${String(l)} is not a known lever`);
     if (typeof r.beat !== 'string' || !r.beat.trim()) throw new Error(`${at}.beat must be a non-empty template`);
     if (typeof r.source !== 'string' || !r.source.includes('#')) throw new Error(`${at}.source must cite a seed-doc section (doc#anchor)`);
     rows.set(r.phase as PulsePhase, {
       phase: r.phase as PulsePhase, cadenceMin: cadence,
-      targets: { landedPerH: target('landed_per_h', DEFAULT_TARGETS.landedPerH), greenPerH: target('green_per_h', DEFAULT_TARGETS.greenPerH),
+      targets: { landedPerH: target('landed_per_h', scaled(base.landedPerH)), greenPerH: target('green_per_h', scaled(base.greenPerH)),
         judgeWaitMedianMin: target('judge_wait_median_min', DEFAULT_TARGETS.judgeWaitMedianMin), idleWithWorkMax: target('idle_with_work_max', DEFAULT_TARGETS.idleWithWorkMax),
         readyPerHand: target('ready_per_hand', DEFAULT_TARGETS.readyPerHand) },
       levers: levers as PulseLever[], newWork: r.new_work !== false, beat: r.beat.trim(), source: r.source,
@@ -122,7 +132,7 @@ export function parseRhythm(text: string): Rhythm {
   return { detection, rows };
 }
 
-export function loadRhythm(path: string): Rhythm { return parseRhythm(readFileSync(path, 'utf8')); }
+export function loadRhythm(path: string, base?: BoardTargets): Rhythm { return parseRhythm(readFileSync(path, 'utf8'), base); }
 
 /** The row for a phase; a phase missing from the yaml falls back to build (never throws at fire time). */
 export function rhythmRow(rhythm: Rhythm, phase: PulsePhase): RhythmRow { return rhythm.rows.get(phase) ?? rhythm.rows.get('build')!; }

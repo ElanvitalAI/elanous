@@ -1,4 +1,4 @@
-// TUI-NEXT-PROVIDER-FLAG-IGNORED e2e driver — JUD-B #126943 probe (node-b
+// TUI-NEXT-PROVIDER-FLAG-IGNORED e2e driver — JUD-B #126943 probe (msb1
 // /private/tmp/judb-39541-Wsw6Pn/head/src/repl/judb-probe.ts, fetched per OP
 // #128708), moved into the PR as a test fixture. Run as a child process with
 // PROBE_HOME set and one JSONL turn on stdin; the chat.runTurn spy prints the

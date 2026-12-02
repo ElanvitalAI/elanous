@@ -136,7 +136,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const rail = readOpsHeader(parse(readFileSync(GRAPH('rail'), 'utf8')) as Record<string, unknown>).header;
         const land = readOpsHeader(parse(readFileSync(GRAPH('direct-land'), 'utf8')) as Record<string, unknown>).header;
         const refused = [
-          opsArgDecision(rail, { kind: 'add-node', node: 'install', by: 'RELEASE-ROCKET', reason: `split ${host}` }, pol).disposition,
+          opsArgDecision(rail, { kind: 'replan', node: 'install', by: 'RELEASE-ROCKET', reason: `split ${host}` }, pol).disposition,
           opsArgDecision(rail, { kind: 'retry-edge', node: 'lock', to: 'lock', by: 'RELEASE-ROCKET', reason: 'x' }, pol).disposition,
           opsArgDecision(rail, { kind: 'retry-edge', node: 'done-mark', to: 'done-mark', by: 'RELEASE-ROCKET', reason: 'x' }, pol).disposition,
           opsArgDecision(rail, { kind: 'retry-edge', node: 'install', to: 'install', by: 'GUARDIAN', reason: 'x' }, pol).disposition,

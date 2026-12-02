@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DUP-PR-SAME-CELL-SUPERSEDE, module: src/ux-sim/sim-world/supervisors/dup-pr-same-cell-supersede.ts }

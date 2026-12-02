@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COS-CARD-CAP-STARVE, module: src/ux-sim/sim-world/supervisors/cos-card-cap-starve.ts }

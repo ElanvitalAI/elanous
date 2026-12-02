@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLEANUP-VM-BURST-STANDBY": {
+      "expect": "green",
+      "greenSince": "2026-12-02 CLEANUP-VM-BURST-STANDBY",
+      "reason": "Zero-cost test-universe verification for host cleanup standby gcp+aws VM burst: golden-image bake/pin/launch, sanitize READY receipts, real-work PASS, <=3h or cleanup-end stop receipts + alloc cost within monthly cap, and failure injections (READY/alloc read fail -> 확인 불가, work/stop write fail -> 실패) across seeds 1-5 on both engines"
+    }
+  }
+}

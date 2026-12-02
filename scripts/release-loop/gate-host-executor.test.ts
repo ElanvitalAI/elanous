@@ -26,24 +26,24 @@ function withContext(input: Record<string, unknown>, body: (env: NodeJS.ProcessE
 }
 
 test('(a) gateExecutor host ignores gatePodPool and every pod option; the sweep runs on gateRemote', () => {
-  withContext({ gateExecutor: 'host', gateRemote: 'node-b', gatePodPool: 'x', gatePodShards: 8, gatePodCpu: 'bad' }, (env) => {
+  withContext({ gateExecutor: 'host', gateRemote: 'msb1', gatePodPool: 'x', gatePodShards: 8, gatePodCpu: 'bad' }, (env) => {
     const opts = parseOptions(['--json'], env);
     if (opts === 'help') throw new Error('unexpected help');
     expect(opts.pod).toBeUndefined();
-    expect(opts.remote).toBe('node-b');
+    expect(opts.remote).toBe('msb1');
     expect(opts.executor).toBe('host');
-    expect(gateExecutorOf(opts)).toEqual({ executor: 'host', host: 'node-b' });
+    expect(gateExecutorOf(opts)).toEqual({ executor: 'host', host: 'msb1' });
   });
   // Direct invocation: --executor host drops --pod-pool too.
-  const direct = parseOptions(['--commit', CUT, '--version', '1.0.1', '--pod-pool', 'p', '--remote', 'node-b', '--executor', 'host'], {});
+  const direct = parseOptions(['--commit', CUT, '--version', '1.0.1', '--pod-pool', 'p', '--remote', 'msb1', '--executor', 'host'], {});
   if (direct === 'help') throw new Error('unexpected help');
   expect(direct.pod).toBeUndefined();
-  expect(direct.remote).toBe('node-b');
+  expect(direct.remote).toBe('msb1');
 });
 
 test('host executor drives the remote (non-pod) sweep: commands go to the remote runner, no Pod is ever launched', async () => {
   let opts: ReturnType<typeof parseOptions> = 'help';
-  withContext({ gateExecutor: 'host', gateRemote: 'node-b', gatePodPool: 'x' }, (env) => { opts = parseOptions(['--json'], env); });
+  withContext({ gateExecutor: 'host', gateRemote: 'msb1', gatePodPool: 'x' }, (env) => { opts = parseOptions(['--json'], env); });
   if (opts === 'help') throw new Error('unexpected help');
   const options = opts as Exclude<ReturnType<typeof parseOptions>, 'help'>;
   const calls: string[] = [];
@@ -66,7 +66,7 @@ test('explicit pod without a pool is refused; a pod verdict names no SSH host ev
   withContext({ gateExecutor: 'pod', gateImagePin: 'cut-commit' }, (env) => {
     expect(() => parseOptions(['--json'], env)).toThrow('gateExecutor pod requires gatePodPool');
   });
-  withContext({ gatePodPool: 'x', gateRemote: 'node-b' }, (env) => {
+  withContext({ gatePodPool: 'x', gateRemote: 'msb1' }, (env) => {
     const opts = parseOptions(['--json'], env);
     if (opts === 'help') throw new Error('unexpected help');
     expect(gateExecutorOf(opts)).toEqual({ executor: 'pod', host: null });
@@ -75,10 +75,10 @@ test('explicit pod without a pool is refused; a pod verdict names no SSH host ev
   withContext({ gateExecutor: 'host', gatePodPool: 'x' }, (env) => {
     expect(requestedGateExecutor(['--json'], env)).toEqual({ executor: 'host', host: null });
   });
-  withContext({ gateExecutor: 'pod', gateRemote: 'node-b' }, (env) => {
+  withContext({ gateExecutor: 'pod', gateRemote: 'msb1' }, (env) => {
     expect(requestedGateExecutor(['--json'], env)).toEqual({ executor: 'pod', host: null });
   });
-  expect(requestedGateExecutor(['--executor', 'host', '--remote', 'node-b'], {})).toEqual({ executor: 'host', host: 'node-b' });
+  expect(requestedGateExecutor(['--executor', 'host', '--remote', 'msb1'], {})).toEqual({ executor: 'host', host: 'msb1' });
 });
 
 test('(b) default input with gatePodPool is a pod gate exactly as before (no executor key added)', () => {
@@ -117,15 +117,15 @@ test('release run input: the policy-selected Pod needs a pool and rejects host o
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'pod' })).toThrow('release.loop.gatePodPool is required by release ops policy');
     // The release policy selects the measured Pod method and pins its image to the resolved cut.
     expect(buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } })).toEqual({ version: '0.11.0', previousVersion: '0.10.0', gatePodPool: 'pool', graphCutover: 'legacy', gateExecutor: 'pod', gateImagePin: 'cut-commit' });
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host', host: 'node-b' }))
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host', host: 'msb1' }))
       .toThrow('gate executor host conflicts with release policy pod');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool', gateRemote: 'old' } }, undefined, { executor: 'host', host: 'node-b' }))
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool', gateRemote: 'old' } }, undefined, { executor: 'host', host: 'msb1' }))
       .toThrow('gate executor host conflicts with release policy pod');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gateRemote: 'node-b' } })).toThrow('release.loop.gatePodPool is required by release ops policy');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gateRemote: 'msb1' } })).toThrow('release.loop.gatePodPool is required by release ops policy');
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host' })).toThrow('requires a gate host');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { host: 'node-b' })).toThrow('--gate-host requires --gate-executor host');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { executor: 'pod', host: 'node-b' })).toThrow('only to --gate-executor host');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host', host: 'node-b; rm -rf /' })).toThrow('invalid gate host');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { host: 'msb1' })).toThrow('--gate-host requires --gate-executor host');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { executor: 'pod', host: 'msb1' })).toThrow('only to --gate-executor host');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host', host: 'msb1; rm -rf /' })).toThrow('invalid gate host');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -136,12 +136,12 @@ test('release run input reads an injected operations policy path', () => {
     writeFileSync(join(root, 'release', '0.10.0', 'release.json'), JSON.stringify({ version: '0.10.0', publishedAt: 'now' }));
     const policyPath = join(root, 'policy.yaml');
     writeFileSync(policyPath, `schemaVersion: 1\ngate:\n  default: { executor: host, poolSource: config.release.loop.gatePodPool, imagePin: cut-commit }\n  rehearsalDecisions: []\nknownInterferences: []\n`);
-    expect(buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gateRemote: 'node-b' }, policyPath }))
-      .toMatchObject({ gateExecutor: 'host', gateRemote: 'node-b', gateImagePin: 'cut-commit' });
+    expect(buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gateRemote: 'msb1' }, policyPath }))
+      .toMatchObject({ gateExecutor: 'host', gateRemote: 'msb1', gateImagePin: 'cut-commit' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('(d) resume --gate-executor host --gate-host node-b re-runs gate on the host executor and records the override; the gate stays unwaivable', async () => {
+test('(d) resume --gate-executor host --gate-host msb1 re-runs gate on the host executor and records the override; the gate stays unwaivable', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gate-host-resume-'));
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
   const gateContexts: string[] = [];
@@ -161,7 +161,7 @@ test('(d) resume --gate-executor host --gate-host node-b re-runs gate on the hos
     const deps = { root, graphPath, git, runBash };
     // The safety policy is unchanged: gate is never waived.
     expect(() => releaseResumeWaiver(first, { from: 'gate', waive: 'gate', reason: 'Pod infrastructure stalled' })).toThrow('cannot waive a safety');
-    await expect(resumeReleaseRun({ runId: first.runId, from: 'gate', gateHost: 'node-b' }, deps)).rejects.toThrow('--gate-host requires --gate-executor host');
+    await expect(resumeReleaseRun({ runId: first.runId, from: 'gate', gateHost: 'msb1' }, deps)).rejects.toThrow('--gate-host requires --gate-executor host');
     await expect(resumeReleaseRun({ runId: first.runId, from: 'gate', gateExecutor: 'k8s' }, deps)).rejects.toThrow('gate executor must be pod or host');
     // No --gate-host and no saved gateRemote: refused before anything is written.
     const stateFile = join(root, 'graph-runs', 'release-loop', `${first.runId}.json`);
@@ -169,18 +169,18 @@ test('(d) resume --gate-executor host --gate-host node-b re-runs gate on the hos
     await expect(resumeReleaseRun({ runId: first.runId, from: 'gate', gateExecutor: 'host' }, deps)).rejects.toThrow('requires a gate host');
     expect(readFileSync(stateFile, 'utf8')).toBe(before);
 
-    const resumed = await resumeReleaseRun({ runId: first.runId, from: 'gate', gateExecutor: 'host', gateHost: 'node-b' }, deps);
+    const resumed = await resumeReleaseRun({ runId: first.runId, from: 'gate', gateExecutor: 'host', gateHost: 'msb1' }, deps);
     expect(gateContexts).toHaveLength(2);
     const resumedContext = JSON.parse(gateContexts[1]!) as { input: Record<string, unknown> };
-    expect(resumedContext.input).toMatchObject({ gateExecutor: 'host', gateRemote: 'node-b', gatePodPool: 'x' });
-    // The resumed gate node, reading that exact context file, runs the non-pod sweep on node-b.
+    expect(resumedContext.input).toMatchObject({ gateExecutor: 'host', gateRemote: 'msb1', gatePodPool: 'x' });
+    // The resumed gate node, reading that exact context file, runs the non-pod sweep on msb1.
     const contextFile = join(root, 'resumed-gate-context.json');
     writeFileSync(contextFile, gateContexts[1]!);
     const opts = parseOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: contextFile });
     if (opts === 'help') throw new Error('unexpected help');
     expect(opts.pod).toBeUndefined();
-    expect(gateExecutorOf(opts)).toEqual({ executor: 'host', host: 'node-b' });
-    // The real gate-node.ts entry on that context: it reaches for node-b over ssh (a stub that refuses), never kubectl,
+    expect(gateExecutorOf(opts)).toEqual({ executor: 'host', host: 'msb1' });
+    // The real gate-node.ts entry on that context: it reaches for msb1 over ssh (a stub that refuses), never kubectl,
     // and its node output names the executor. No real host is contacted.
     const bin = join(root, 'bin');
     const trail = join(root, 'trail');
@@ -194,15 +194,15 @@ test('(d) resume --gate-executor host --gate-host node-b re-runs gate on the hos
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELANOUS_GRAPH_CONTEXT: contextFile, ELANOUS_STATE_DIR: join(root, 'state') },
     });
     const emitted = node.stdout.trim().split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line) as Record<string, unknown>).at(-1);
-    expect(emitted).toMatchObject({ executor: 'host', host: 'node-b', outcome: 'error' });
+    expect(emitted).toMatchObject({ executor: 'host', host: 'msb1', outcome: 'error' });
     const trailLines = readFileSync(trail, 'utf8').trim().split('\n');
-    expect(trailLines).toContain('ssh node-b');
+    expect(trailLines).toContain('ssh msb1');
     expect(trailLines.some((line) => line.startsWith('kubectl'))).toBe(false);
     // The override is recorded on the run ledger: what was set and what it replaced.
     const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as GraphRunState;
     expect(saved.inputOverrides).toHaveLength(1);
-    expect(saved.inputOverrides![0]).toMatchObject({ kind: 'gate-executor', from: 'gate', set: { gateExecutor: 'host', gateRemote: 'node-b' }, previous: { gateExecutor: null, gateRemote: null } });
-    expect(saved.input).toMatchObject({ gateExecutor: 'host', gateRemote: 'node-b' });
+    expect(saved.inputOverrides![0]).toMatchObject({ kind: 'gate-executor', from: 'gate', set: { gateExecutor: 'host', gateRemote: 'msb1' }, previous: { gateExecutor: null, gateRemote: null } });
+    expect(saved.input).toMatchObject({ gateExecutor: 'host', gateRemote: 'msb1' });
     expect(resumed.state.inputOverrides).toEqual(saved.inputOverrides);
     // The gate record is a normal executed verdict, never a waiver.
     const gateRecord = saved.nodes.find((node) => node.nodeId === 'gate')!;
@@ -216,16 +216,16 @@ test('(d) resume --gate-executor host --gate-host node-b re-runs gate on the hos
     expect('gateRemote' in back.input).toBe(false);
     const after = JSON.parse(readFileSync(stateFile, 'utf8')) as GraphRunState;
     expect(after.inputOverrides!.map((item) => 'gateExecutor' in item.set ? item.set.gateExecutor : undefined)).toEqual(['host', 'pod']);
-    expect(after.inputOverrides![1]).toMatchObject({ unset: ['gateRemote'], previous: { gateExecutor: 'host', gateRemote: 'node-b' } });
+    expect(after.inputOverrides![1]).toMatchObject({ unset: ['gateRemote'], previous: { gateExecutor: 'host', gateRemote: 'msb1' } });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
 
 test('a gate executor switch needs a resume that re-runs gate', () => {
   const state = { graphId: 'release-loop', runId: 'r', status: 'failed', path: ['cutoff', 'gate', 'mac-smoke', 'failed'], nodes: [],
     input: { version: VERSION, previousVersion: '0.2.18', gatePodPool: 'x' }, executed: 0, dryRun: false, statePath: '' } as unknown as GraphRunState;
-  expect(() => releaseResumeGateExecutor(state, { from: 'mac-smoke', executor: 'host', host: 'node-b' })).toThrow('re-runs gate');
-  expect(releaseResumeGateExecutor(state, { from: 'gate', executor: 'host', host: 'node-b' }).set).toEqual({ gateExecutor: 'host', gateRemote: 'node-b' });
-  expect(releaseResumeGateExecutor(state, { from: 'cutoff', executor: 'host', host: 'node-b' }).set.gateExecutor).toBe('host');
+  expect(() => releaseResumeGateExecutor(state, { from: 'mac-smoke', executor: 'host', host: 'msb1' })).toThrow('re-runs gate');
+  expect(releaseResumeGateExecutor(state, { from: 'gate', executor: 'host', host: 'msb1' }).set).toEqual({ gateExecutor: 'host', gateRemote: 'msb1' });
+  expect(releaseResumeGateExecutor(state, { from: 'cutoff', executor: 'host', host: 'msb1' }).set.gateExecutor).toBe('host');
   const noPool = { ...state, input: { version: VERSION, previousVersion: '0.2.18' } } as GraphRunState;
   expect(() => releaseResumeGateExecutor(noPool, { from: 'gate', executor: 'pod' })).toThrow('requires the saved run input gatePodPool');
 });

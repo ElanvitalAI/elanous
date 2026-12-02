@@ -13,7 +13,7 @@
 import type { PinSpec, PinVerdict } from './index.js';
 
 /** The door each plan hands to — the existing command of that holder. */
-export type PinDoor = 'pr-triage' | 'block-resume' | 'lease-return' | 'pool-close';
+export type PinDoor = 'pr-triage' | 'block-resume' | 'lease-return' | 'pool-close' | 'hand-close';
 export interface PinPlan { readonly id: string; readonly door: PinDoor; readonly destructive: boolean; readonly why: string }
 const idle = (v: PinVerdict): string => `idle ${Math.round(v.idleMin ?? 0)} min (${v.basis})`;
 
@@ -93,3 +93,25 @@ export const registryRowSpec: PinSpec<RegistryRowFacts> = {
 };
 /** A row with no life past the close window → a close CANDIDATE (closing a seat is destructive: the approval boundary holds it). */
 export const planRegistryRow = (r: RegistryRowFacts, v: PinVerdict): PinPlan => ({ id: v.id, door: 'pool-close', destructive: true, why: `${r.seat} ${idle(v)}` });
+
+// ── raised hand (msg/hand-raise-ladder · an open ✋ whose asker left) ─────────────────────────────────────────────────
+
+export interface RaisedHandFacts {
+  /** the ✋ mail id */
+  readonly id: string;
+  /** who raised it · to whom */
+  readonly seat: string; readonly to: string;
+  readonly raisedMs: number | null;
+  /** the asker's own latest activity (its tab · a cell touch · a mail of its own) — it is still waiting */
+  readonly askerActivityMs: number | null;
+  /** answered on the ladder (msg/hand-raise-ladder handClosedOn) · withdrawn by the asker */
+  readonly answered: boolean; readonly withdrawn: boolean;
+}
+export const raisedHandSpec: PinSpec<RaisedHandFacts> = {
+  kind: () => 'raised-hand',
+  id: (h) => `raised-hand:${h.id}`,
+  evidence: (h) => [{ source: 'raised', atMs: h.raisedMs }, { source: 'asker-activity', atMs: h.askerActivityMs }],
+  ended: (h) => (h.answered ? 'answered' : h.withdrawn ? 'withdrawn' : null),
+};
+/** A ✋ nobody waits for any more → closed with «asker gone» (non-destructive: the mail and its thread stay). */
+export const planRaisedHand = (h: RaisedHandFacts, v: PinVerdict): PinPlan => ({ id: v.id, door: 'hand-close', destructive: false, why: `✋ ${h.seat} → ${h.to} · ${idle(v)}` });

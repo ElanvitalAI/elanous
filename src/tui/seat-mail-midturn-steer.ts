@@ -46,11 +46,13 @@ export function offerSeatMailSteer(
   event: SeatMailMidTurnEvent,
   offer: SeatMailSteerOffer,
   nextSerial: () => number,
+  /** OP-FIRST-CLASS-DECISION-LANE — `false`: a plain steer even for a decision (joins the next request · the running one is never cut). */
+  urgentOverride?: boolean,
 ): string | null {
   if (event.kind !== 'seat-mail') return null;
   const msgId = Number(event.id);
   if (!Number.isSafeInteger(msgId)) return null;
-  const decision = isDecision(event);
+  const decision = urgentOverride ?? isDecision(event);
   const steerId = `mail-${msgId}-${nextSerial()}`;
   // 구조화 출처: 결정 여부와 무관하게 자식은 이 줄을 «operator input»이 아니라 «미신뢰 seat-mail 데이터»로
   // 그린다(next-tui-steer 계약 · entry.ts:845 주석과 동일).

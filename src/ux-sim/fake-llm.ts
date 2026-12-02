@@ -166,7 +166,13 @@ function captureRequest(messages: LLMMessage[]): void {
     role: message.role,
     content: typeof message.content === 'string'
       ? message.content
-      : message.content.map((block) => block.type === 'text' ? { type: 'text', text: block.text } : { type: block.type }),
+      : message.content.map((block) => (
+        block.type === 'text'
+          ? { type: 'text', text: block.text }
+          : block.type === 'tool_result'
+            ? { type: 'tool_result', content: typeof block.content === 'string' ? block.content : JSON.stringify(block.content) }
+            : { type: block.type }
+      )),
   }));
   appendFileSync(path, `${JSON.stringify({ messages: rows })}\n`);
 }
@@ -182,13 +188,17 @@ export const TEST_FAKE_LLM_DELAY_WHEN_ENV = 'ELANOUS_TEST_FAKE_LLM_DELAY_WHEN';
 
 let toolCallSeq = 0;
 
-/** 마지막 메시지가 사람 발화면 그 글, 도구 결과(또는 사람 아님)면 null. */
+/** 마지막(system 꼬리표 제외) 메시지가 사람 발화면 그 글, 도구 결과(또는 사람 아님)면 null. */
 function lastHumanText(messages: LLMMessage[]): string | null {
-  const last = messages.at(-1);
-  if (!last || last.role !== 'user') return null;
-  if (typeof last.content === 'string') return last.content;
-  if (last.content.some((block) => block.type === 'tool_result')) return null;
-  return last.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const last = messages[i]!;
+    if (last.role === 'system') continue;
+    if (last.role !== 'user') return null;
+    if (typeof last.content === 'string') return last.content;
+    if (last.content.some((block) => block.type === 'tool_result')) return null;
+    return last.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+  }
+  return null;
 }
 
 /** `[{"when":"<marker>","parallel":[{"name":…,"args":…}, …]}]` — several tool calls in ONE assistant message (a real parallel batch),

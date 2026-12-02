@@ -16,6 +16,7 @@ import { openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { releaseLedgerRoot } from '../instance/resolve.js';
 import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
 import type { CellOrigin, DoneProof } from '../kit/principles-lint/index.js';
+import { normalizeCellDataPointer, validateCellDataPointer, type CellDataPointer } from '../kit/cell-data-pointer/index.js';
 import { principlesDoor } from '../kit/principles-lint/live.js';
 import { checkAssignDoor, isVacancy, liveAssignPolicy, liveCoordinator, recordAssign, type AssignRequest } from '../kit/stage-ledger/assign.js';
 export { parseTargetPathHintLine } from './checklist-target-path-hint.js';
@@ -64,12 +65,16 @@ export interface ChecklistItem {
   /** PRINCIPLES-LINT — the structured E4 proof of done: a synthetic universe (test · ops-synthetic · sim) and its one
    *  command, or `live` (then the cell door wants an exception row). The cell door judges this field, never the criterion text. */
   doneProof?: DoneProof;
+  /** CELL-DATA-POINTER — canonical paths and read/measure commands shown first by `eln work next` and TA/seat-assign cards. */
+  dataPointer?: CellDataPointer;
   /** Where the cell came from — the original request wording or the origin message id. */
   source?: string;
   disposition?: ChecklistDisposition;
   kind?: ChecklistKind;
   /** Whether the seat dispatcher should launch a coding task. Missing in old rows means code. */
   dispatchKind?: ChecklistDispatchKind;
+  /** Structured worker-selector nature traits (`칸 성격 필드`: TA vs hand-tab boolean flags). */
+  nature?: Readonly<Record<string, boolean>>;
   /** MUST 지정(있으면 이 칸은 MUST 다). 원장 스키마에 must 컬럼이 없어 `must` 이벤트에서 복원한다. */
   must?: ChecklistMust;
   /** WORK-PULL-REACHES-ROSTER — the hand writing a coordinator-held cell (the coordinator stays owner). Restored from the
@@ -699,10 +704,18 @@ function assertNoOuterWhitespaceCellId(id: string): void {
   if (id !== id.trim()) throw new CliUserError('checklist id must not carry leading or trailing whitespace', '칸 id 앞뒤 공백을 직접 없애 준다 — 자동 손질은 조용한 별칭(aliasing)이 된다');
 }
 
-export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; source?: string;
+export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; dataPointer?: CellDataPointer; source?: string;
   /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
    *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
   origin?: CellOrigin };
+
+function validateCellNature(value: unknown): void {
+  if (value === undefined || value === null) return;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new CliUserError('잘못된 칸 성격 필드(nature): 객체여야 한다');
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (!k.trim() || typeof v !== 'boolean') throw new CliUserError(`잘못된 칸 성격 필드(nature.${k}): boolean 이어야 한다`);
+  }
+}
 
 /** PRINCIPLES-LINT — a doneProof value is { universe, command } strings (the universe vocabulary is the policy's). */
 function validateDoneProof(value: unknown): void {
@@ -744,13 +757,15 @@ function validateAddInput(input: ChecklistAddInput, door = true): string[] | und
   contentText(input.body, 'body'); contentText(input.doneCriterion, 'done'); contentText(input.source, 'source');
   validateCeoLoad(input);
   validateDoneProof(input.doneProof);
+  validateCellNature(input.nature);
+  validateCellDataPointer(input.dataPointer);
   if (door) cellDoor(input);
   return input.refs !== undefined && input.refs.length ? normalizeRefs(input.refs) : undefined;
 }
 
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
-  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
+  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
 export function addItem(v: string, input: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
@@ -794,7 +809,7 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
         id: item.id, title: item.title, owner: item.owner, priority: item.priority,
         kind: item.kind, dispatchKind: item.dispatchKind, predecessors: item.predecessors,
         deadlineVersion: item.deadlineVersion, ceoMinutes: item.ceoMinutes, ceoDate: item.ceoDate,
-        accelerator: item.accelerator, reserve: item.reserve, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof,
+        accelerator: item.accelerator, reserve: item.reserve, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof, ...(item.dataPointer ? { dataPointer: item.dataPointer } : {}),
         source: `${marker}\n${item.source ?? ''}`,
         body: [item.body, item.evidence ? `이전 판 ${from} 근거 (참고):\n${item.evidence}` : undefined].filter(Boolean).join('\n\n') || undefined,
       };
@@ -975,7 +990,7 @@ function parseBulkMarkdown(lines: string[]): ChecklistAddInput[] {
   });
 }
 
-export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null }, by: string): Checklist {
+export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null }, by: string): Checklist {
   const out = setItemGuarded(v, id, patch, by);
   recordCellFacts(v, [id], patch, by);
   return out;
@@ -1169,19 +1184,21 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         }
       }
       validateDoneProof(patch.doneProof);
+      validateCellNature(patch.nature);
+      if (patch.dataPointer !== undefined && patch.dataPointer !== null) validateCellDataPointer(patch.dataPointer);
       // PRINCIPLES-LINT cell door on a done-when change: the cell as it will be (owner only when this write sets it)
       if (patch.doneCriterion !== undefined || patch.doneProof !== undefined || patch.kind !== undefined || patch.dispatchKind !== undefined || patch.owner !== undefined) {
         const proof = patch.doneProof === null ? undefined : patch.doneProof ?? item.doneProof;
         cellDoor({ id, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}) });
       }
-      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
+      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'dataPointer', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'nature', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
       if (fields.length === 0) continue;
       changed = true;
       const at = new Date().toISOString();
       for (const field of fields) {
         const from = item[field];
-        const to = patch[field]!;
-        if ((field === 'accelerator' || field === 'reserve' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'source') && to === null) delete (item as unknown as Record<string, unknown>)[field];
+        const to = field === 'dataPointer' && patch.dataPointer !== null && patch.dataPointer !== undefined ? normalizeCellDataPointer(patch.dataPointer) : patch[field]!;
+        if ((field === 'accelerator' || field === 'reserve' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'dataPointer' || field === 'source' || field === 'nature') && to === null) delete (item as unknown as Record<string, unknown>)[field];
         else (item as unknown as Record<string, unknown>)[field] = to;
         item.updatedAt = at;
         item.updatedBy = by;
@@ -1532,15 +1549,15 @@ export function p0StallAlerts(input: {
   return { alerts, cleared, alerted };
 }
 
-export function p0StallMailBody(alert: P0StallAlert): string {
+export function p0StallMailBody(alert: P0StallAlert, to = 'OP'): string {
   return `정체 P0 · 칸 ${alert.id} · 주인 ${alert.owner ?? '없음'} · head ${alert.head12}${alert.branch ? ` · 가지 ${alert.branch}` : ''}`
-    + ` · 마지막 변화 ${alert.lastChangedAt} · ${alert.stalledMinutes}분 무변화 → OP 재배정 판단`;
+    + ` · 마지막 변화 ${alert.lastChangedAt} · ${alert.stalledMinutes}분 무변화 → ${to} 재배정 판단`;
 }
 
 /** One logical mail per stall: a lost or concurrent state write cannot post the same stall twice. */
-function p0StallProvenanceKey(alert: P0StallAlert): string {
+function p0StallProvenanceKey(alert: P0StallAlert, to = 'OP'): string {
   const identity = createHash('sha256').update([alert.id, alert.head12, alert.branch ?? '', alert.lastChangedAt].join('\0')).digest('hex').slice(0, 24);
-  return `coord:p0-stall-${identity}:OP`;
+  return `coord:p0-stall-${identity}:${to}`;
 }
 
 export function p0StallStatePath(version: string): string {
@@ -1574,7 +1591,8 @@ function writeP0StallState(path: string, state: P0StallAlertState): void {
   renameSync(tmp, path);
 }
 
-/** Post one «정체 P0» mail to OP per newly stalled P0 cell, then persist the alert state (cleared cells drop out). */
+/** Post one «정체 P0» mail per newly stalled P0 cell — to the reassignment owner (COS-LOOP-V4 PR-3 · op-inbound-budget.yaml RLA
+ *  exceptions = hand-assign → decision-routing owner DSP · unreadable table → OP as before) — then persist the alert state. */
 export function postP0StallAlerts(input: {
   version: string;
   items: readonly ChecklistItem[];
@@ -1587,8 +1605,12 @@ export function postP0StallAlerts(input: {
     const owned = deps.store ? null : openMsgStore();
     const store = deps.store ?? owned!;
     try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { exceptionOwner } = require('../kit/mail-door/op-inbound-budget.js') as typeof import('../kit/mail-door/op-inbound-budget.js');
+      const route = exceptionOwner('RLA', 'OP');
       for (const alert of tick.alerts)
-        store.appendWithProvenance({ from: 'RLA', to: 'OP', kind: 'alert', intent: 'alert', body: p0StallMailBody(alert) }, p0StallProvenanceKey(alert));
+        store.appendWithProvenance({ from: 'RLA', to: route.to, kind: 'alert', intent: 'alert', body: p0StallMailBody(alert, route.to),
+          ...(route.kind ? { refs: [`decision-kind:${route.kind}`, `cell:${alert.id}`] } : {}) }, p0StallProvenanceKey(alert, route.to));
     } finally { owned?.close(); }
   }
   if (tick.alerts.length || tick.cleared.length) writeP0StallState(path, tick.alerted);

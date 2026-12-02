@@ -1291,7 +1291,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
         rolledBackTo: result.rolledBackTo ?? null, pruned: result.prune?.removed ?? null, pruneSkipped: result.prune?.skipped ?? null,
         relay: result.relay?.verdict ?? null,
         telegramRunner: result.telegramRunner?.verdict ?? null,
-        reason: result.reason, checkout,
+        reason: result.reason, checkout, ...selfUpdateCaller(),
       });
     } catch { /* 관측 실패가 갱신을 막지 않는다 */ }
     if (options.alert && result.exitCode !== 0 && !alerted) alertOnce(`⛔ elanous self-update 실패(exit ${result.exitCode}): ${result.reason}`);
@@ -1553,6 +1553,16 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
 // approval · host · door) before it runs and one result row after. No actor → refused before anything moves ⊕ one incident to
 // the rail owner. --dry-run writes nothing (it moves nothing). The actor comes from env (ELANOUS_ACTOR · ELANOUS_TRACK ·
 // ELANOUS_SEAT) or a person at a terminal — env, not a flag, so an older build that a rollback lands on reads the same call.
+/** SELF-UPDATE-CALLER (12-02 16:05: a rollback's `finished` row named no caller — the rail ledger had RAIL-CANARY, the log row
+ *  did not): who called this run — the env actor the rail door reads (ELANOUS_ACTOR · ELANOUS_TRACK · ELANOUS_SEAT) · argv ·
+ *  cwd · parent pid. Flags and paths only (self-update takes no secret argument) · argv capped. */
+export function selfUpdateCaller(env: NodeJS.ProcessEnv = process.env, argv: readonly string[] = process.argv, cwd: () => string = () => process.cwd()): { actor: string | null; argv: string; cwd: string | null; ppid: number } {
+  const actor = env.ELANOUS_ACTOR?.trim() || env.ELANOUS_TRACK?.trim() || env.ELANOUS_SEAT?.trim() || null;
+  let dir: string | null;
+  try { dir = cwd(); } catch { dir = null; }
+  return { actor, argv: argv.slice(2).join(' ').slice(0, 300), cwd: dir, ppid: process.ppid };
+}
+
 export function selfUpdateLedgerKind(options: Pick<SelfUpdateOptions, 'rollback' | 'catchUp' | 'auto' | 'dev'>): 'rollback' | 'catch-up' | 'auto' | 'install' | 'self-update' {
   return options.rollback ? 'rollback' : options.catchUp ? 'catch-up' : options.auto ? 'auto' : options.dev ? 'install' : 'self-update';
 }

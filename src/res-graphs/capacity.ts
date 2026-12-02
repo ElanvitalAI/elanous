@@ -41,7 +41,7 @@ export interface CapacityPolicy {
   /** Hosts that become release-only while the release reservation is active. */
   releaseReservedHosts: string[];
 }
-export const DEFAULT_POLICY: CapacityPolicy = { cloudBudgetUsd: null, maxLoadPerCpu: 0.8, releaseReservedHosts: ['node-b'] };
+export const DEFAULT_POLICY: CapacityPolicy = { cloudBudgetUsd: null, maxLoadPerCpu: 0.8, releaseReservedHosts: ['msb1'] };
 
 /** Cloud instance type → specs (vendor sheets). Unknown types are skipped, never guessed. */
 export const INSTANCE_SPECS: Record<string, { ramGiB: number; cpu: number }> = {
@@ -53,7 +53,7 @@ export const INSTANCE_SPECS: Record<string, { ramGiB: number; cpu: number }> = {
 
 /** Defaults = measured 11-25 22:5x (ssh sysctl) and cloud-vm.sh map; discovery refreshes them. */
 export const DEFAULT_HOSTS: HostSpec[] = [
-  { host: 'node-b', kind: 'lan', ramGiB: 512, cpu: 32, ratePerHourUsd: 0, source: 'default' },
+  { host: 'msb1', kind: 'lan', ramGiB: 512, cpu: 32, ratePerHourUsd: 0, source: 'default' },
   { host: 'minim5', kind: 'lan', ramGiB: 64, cpu: 18, ratePerHourUsd: 0, source: 'default' },
   { host: 'mbp', kind: 'lan', ramGiB: 128, cpu: 18, ratePerHourUsd: 0, leasable: false, notLeasableWhy: 'review/hand host only (CEO 11-23)', source: 'default' },
   { host: 'aws1', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },

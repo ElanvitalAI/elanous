@@ -22,7 +22,7 @@ afterAll(() => { rmSync(emptyInstallRoot, { recursive: true, force: true }); });
 const deps: ControlStatusDeps = {
   now: () => now,
   installRoot: emptyInstallRoot,
-  readLease: () => ({ record: { holder: 'node-b', generation: 7, state: 'held', acquiredAt: 1, renewedAt: 2, ttlSeconds: 600 }, ageSeconds: 4, expired: false }),
+  readLease: () => ({ record: { holder: 'msb1', generation: 7, state: 'held', acquiredAt: 1, renewedAt: 2, ttlSeconds: 600 }, ageSeconds: 4, expired: false }),
   readFreeze: () => freeze,
   readLoops: () => ({ scope: 'registry', entries: [
     { id: 'failing-loop', enabled: true, registered: true, recentStatuses: ['failed', 'failed', 'failed'] },
@@ -37,7 +37,7 @@ test('seven rows measure lease, freeze, failing loops and drift; disconnected so
   const rows = await collectControlStatus({ ...deps, log: (_category, _event, data) => { events.push(data as { row: string; state: string }); } });
   expect(rows.map(r => r.row)).toEqual(['집', '판', '자원', '자격', '동결·몫', '루프', 'config']);
   expect(rows[0]).toMatchObject({ row: '집', state: 'ok' });
-  expect(rows[0]!.text.includes('node-b')).toBe(true);
+  expect(rows[0]!.text.includes('msb1')).toBe(true);
   expect(rows[0]!.text.includes('세대 7')).toBe(true);
   expect(rows.slice(1, 4).map(r => r.state)).toEqual(['unmeasured', 'unmeasured', 'unmeasured']);
   for (const row of rows.slice(1, 4)) { expect(row.text).toBe('못 쟀다'); expect(row.reason).toBeTruthy(); }

@@ -14,7 +14,7 @@ import type { WorkflowDefinition } from '../workflow-runtime/types.js';
 import { lowerWorkflowDataToGraphV2, runWf2gDataBindEquivalence, type KnowledgeSearchFn } from './wf-to-graph.js';
 
 const EXPECTED_CORE_KINDS = [
-  'agent', 'gate', 'git', 'judge', 'observe', 'hitl', 'subgraph', 'prompt', 'classify', 'capability', 'memory',
+  'agent', 'gate', 'git', 'judge', 'observe', 'hitl', 'subgraph', 'prompt', 'classify', 'capability', 'memory', 'decision',
 ] as const;
 
 function fourKindWorkflow(itemsJson: string): WorkflowDefinition {

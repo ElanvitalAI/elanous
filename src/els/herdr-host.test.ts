@@ -96,11 +96,11 @@ test('herdr not running is one «down» host row, not an error; HERDR_ENV unset 
 });
 
 test('other hosts still go to the real transport, reads and input alike', async () => {
-  const { federation, remoteCalls } = rig({ hosts: [{ name: 'node-b', baseUrl: 'http://100.64.0.5:8790' }] });
+  const { federation, remoteCalls } = rig({ hosts: [{ name: 'msb1', baseUrl: 'http://100.64.0.5:8790' }] });
   await federation.list();
-  const sent = await federation.do('node-b:w1/t1/p1', 'hello', 'seat');
+  const sent = await federation.do('msb1:w1/t1/p1', 'hello', 'seat');
   expect(sent.message).toBe('remote ok');
-  expect(remoteCalls).toEqual(['GET node-b/els/ls', 'POST node-b/els/do']);
+  expect(remoteCalls).toEqual(['GET msb1/els/ls', 'POST msb1/els/do']);
 });
 
 test('a pane with no agent status (a plain shell) is listed as unknown and is never typed into', async () => {

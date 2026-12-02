@@ -131,3 +131,80 @@ export function checkRecordedAppApiCalls(
   return { world: 'simulation', ok: mismatches.length === 0, checkedCalls: calls.length,
     mismatches, rerun: { callIndexes: [...rerun] } };
 }
+
+export interface AppApiCallRecorder {
+  /** Record a single contract-relative app API call (`/rpc/*` or `/actions/*`). */
+  record(call: RecordedAppApiCall): void;
+  /**
+   * Wrap a fake-host/app request handler to automatically capture `/rpc/*` and `/actions/*`
+   * exchanges into `RecordedAppApiCall` entries without mutating the returned Response.
+   */
+  capture<TResponse extends Response | undefined>(
+    handler: (req: Request) => TResponse | Promise<TResponse>,
+    role: string,
+  ): (req: Request) => Promise<TResponse>;
+  /** Return an immutable snapshot of all captured calls in execution order. */
+  calls(): readonly RecordedAppApiCall[];
+  /** Evaluate all captured calls against the given implementation manifest. */
+  check(manifest: AppManifest): AppApiCheckReceipt;
+}
+
+function extractContractPath(url: string): string | null {
+  try {
+    const pathname = new URL(url, 'http://app-sim.local').pathname;
+    if (pathname.startsWith('/rpc/') || pathname.startsWith('/actions/')) return pathname;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Producer seam for APP-API-CONTRACT-CHECK-WIRE: captures simulated `/rpc/*` and `/actions/*`
+ * exchanges from a request handler and feeds them directly into `checkRecordedAppApiCalls`.
+ */
+export function createAppApiCallRecorder(): AppApiCallRecorder {
+  const captured: RecordedAppApiCall[] = [];
+  return {
+    record(call: RecordedAppApiCall) {
+      captured.push({
+        method: call.method.toUpperCase(),
+        path: call.path,
+        role: call.role,
+        status: call.status,
+        response: call.response,
+      });
+    },
+    capture<TResponse extends Response | undefined>(
+      handler: (req: Request) => TResponse | Promise<TResponse>,
+      role: string,
+    ): (req: Request) => Promise<TResponse> {
+      return async (req: Request): Promise<TResponse> => {
+        const res = await handler(req);
+        const contractPath = extractContractPath(req.url);
+        if (res && contractPath) {
+          let body: unknown = undefined;
+          try {
+            body = await res.clone().json();
+          } catch {
+            body = undefined;
+          }
+          captured.push({
+            method: req.method.toUpperCase(),
+            path: contractPath,
+            role,
+            status: res.status,
+            response: body,
+          });
+        }
+        return res;
+      };
+    },
+    calls(): readonly RecordedAppApiCall[] {
+      return [...captured];
+    },
+    check(manifest: AppManifest): AppApiCheckReceipt {
+      return checkRecordedAppApiCalls(manifest, captured);
+    },
+  };
+}

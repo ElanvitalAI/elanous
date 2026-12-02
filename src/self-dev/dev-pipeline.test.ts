@@ -490,9 +490,9 @@ describe('어댑터 — 계획 → 기존 성숙 함수 옵션(재발명 0)', ()
   });
 
   it('toAgentMissionSpec — mission=text·branch·evidence tsc·backend resolve', () => {
-    const plan = planDevPipeline(T({ executor: { kind: 'external', backend: 'gemini' }, branch: 'wt/y' }));
-    const fakeBackend: AgentBackend = { name: 'gemini', cmd: 'gemini', args: ['--yolo'] };
-    const resolveBackend = (name?: string): AgentBackend => { expect(name).toBe('gemini'); return fakeBackend; };
+    const plan = planDevPipeline(T({ executor: { kind: 'external', backend: 'agy' }, branch: 'wt/y' }));
+    const fakeBackend: AgentBackend = { name: 'agy', cmd: 'agy', args: ['--dangerously-skip-permissions'] };
+    const resolveBackend = (name?: string): AgentBackend => { expect(name).toBe('agy'); return fakeBackend; };
     const s = toAgentMissionSpec('미션 텍스트', plan, resolveBackend);
     expect(s.mission).toBe('미션 텍스트');
     expect(s.branch).toBe('wt/y');
@@ -601,8 +601,9 @@ describe('어댑터 — 계획 → 기존 성숙 함수 옵션(재발명 0)', ()
   it('U6 — acpBackendName: codex→codex-app-server·나머지 동일', () => {
     expect(acpBackendName('codex')).toBe('codex-app-server');
     expect(acpBackendName('claude')).toBe('claude');
-    expect(acpBackendName('gemini')).toBe('gemini');
     expect(acpBackendName('grok')).toBe('grok');
+    // HAND-GEMINI-RETIRE — agy 는 PTY 손(ACP delegate 아님).
+    expect(() => acpBackendName('agy')).toThrow(/ACP transport 미지원/);
   });
 
   it('U6 — toAcpAgentArgs: backend 매핑·task=text·cwd', () => {
@@ -628,7 +629,7 @@ describe('어댑터 — 계획 → 기존 성숙 함수 옵션(재발명 0)', ()
 
   it('U6 — ACP 지원 DevBackend 의 acpBackendName 이 DELEGATE_BACKENDS 에 존재(구조 검증·능력≠존재)', async () => {
     const { DELEGATE_BACKENDS } = await import('../boot/daemon-tools/delegate-agent.js');
-    for (const b of ['codex', 'claude', 'gemini', 'grok'] as const) {
+    for (const b of ['codex', 'claude', 'grok'] as const) {
       expect(DELEGATE_BACKENDS as readonly string[]).toContain(acpBackendName(b));
     }
   });

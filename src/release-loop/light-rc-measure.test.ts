@@ -228,7 +228,7 @@ describe('③ the unmeasured reason reaches the light-rc result', () => {
   test('remote path: the reason is read from the child JSON', async () => {
     const result = await runLightRc('0.2.23', { base: 'abc123', log: () => {} }, deps({
       dispatch: async (_opts: DispatchOptions, dispatchDeps?: DispatchDeps) => {
-        dispatchDeps!.write!.out(`${JSON.stringify({ ok: false, introduced: null, preexisting: null, unclassified: null, alwaysIncludeMissing: [], gateExitCode: 1, remote: null, unmeasured: REASON, host: 'node-b' })}\n`);
+        dispatchDeps!.write!.out(`${JSON.stringify({ ok: false, introduced: null, preexisting: null, unclassified: null, alwaysIncludeMissing: [], gateExitCode: 1, remote: null, unmeasured: REASON, host: 'msb1' })}\n`);
         return 1;
       },
     }));

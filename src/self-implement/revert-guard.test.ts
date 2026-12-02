@@ -9,7 +9,7 @@ import { runSelfImplement } from './orchestrator.js';
 import { seams } from './test-seams.js';
 import { dropStaleReverts } from './revert-guard.js';
 
-// Every case creates Git history and inspects commits; node-b load can exceed Bun's 5s default.
+// Every case creates Git history and inspects commits; msb1 load can exceed Bun's 5s default.
 setDefaultTimeout(20_000);
 
 let repo: string;

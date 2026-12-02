@@ -62,6 +62,11 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
       } finally { ctx.close(); }
     },
     post(to, body) {
+      // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml LAND-GRAPH per_day 0): «no cell» · auto-cell lines are records — the sweep's rows
+      // ledger keeps them (eln land steward cell-link --json · eln release checklist) — no OP mail · another recipient as before
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { opMailAllowed } = require('../kit/mail-door/op-inbound-budget.js') as typeof import('../kit/mail-door/op-inbound-budget.js');
+      if (!opMailAllowed('LAND-GRAPH', to)) return;
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
       const store = openMsgStore();

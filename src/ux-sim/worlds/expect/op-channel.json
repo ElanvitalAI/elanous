@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "op-channel/OP-FIRST-PRINCIPLE": {
+      "expect": "green",
+      "greenSince": "this change (verification pending)",
+      "reason": "coordinator and hand prompts preserve the first principle in order, exactly once, with normal and oversized local anchors"
+    },
     "op-channel/OP-C1": {
       "expect": "green",
       "greenSince": "2026-11-21 (#39405 CEO channel · main d6f032d64f)",

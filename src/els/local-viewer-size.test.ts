@@ -96,9 +96,36 @@ test('re-assert: matching frames send nothing; a mismatch sends the pane rect on
   c.advance(1); expect(sent).toEqual(['200x82']);
 });
 
+// #40199 must-fix: untracked-size attaches assert on the first size report — no 500 ms debounce before the first correction.
+test('untracked size: the first size report asserts immediately; later flapping is debounced again', () => {
+  const c = clock(); const sent: string[] = [];
+  const r = createSizeReassert({ send: (s) => sent.push(`${s.cols}x${s.rows}`), now: c.now, schedule: c.schedule });
+  r.frame('op', { cols: 120, rows: 34 }, { cols: 200, rows: 82 });   // an attach whose first report already mismatches
+  expect(sent).toEqual(['200x82']);
+  c.advance(2000); expect(sent).toEqual(['200x82']);                 // asserted once, not twice
+  r.frame('op', { cols: 120, rows: 34 }, { cols: 200, rows: 82 });   // the pane is tracked now: flapping waits out the debounce
+  c.advance(499); expect(sent).toEqual(['200x82']);
+  c.advance(1); expect(sent).toEqual(['200x82', '200x82']);
+});
+
+test('two panes: each pane\'s first report asserts immediately — an attach is not delayed by another pane\'s debounce', () => {
+  const c = clock(); const sent: string[] = [];
+  const r = createSizeReassert({ send: (s) => sent.push(`${s.cols}x${s.rows}`), now: c.now, schedule: c.schedule });
+  r.frame('a', { cols: 120, rows: 30 }, { cols: 200, rows: 82 });    // first report for pane a → immediate
+  r.frame('a', { cols: 120, rows: 30 }, { cols: 200, rows: 82 });    // tracked now: this flap is debounced (pending)
+  r.frame('b', { cols: 100, rows: 25 }, { cols: 180, rows: 50 });    // first report for pane b → immediate, despite a's pending timer
+  expect(sent).toEqual(['200x82', '180x50']);
+  c.advance(1000);                                                   // a's timer was canceled by b's attach: nothing fires
+  expect(sent).toEqual(['200x82', '180x50']);
+  r.frame('a', { cols: 120, rows: 30 }, { cols: 200, rows: 82 });    // a flaps again → re-debounced
+  c.advance(500);
+  expect(sent).toEqual(['200x82', '180x50', '200x82']);
+});
+
 test('re-assert: a mismatch that heals inside the debounce sends nothing; focus switch cancels', () => {
   const c = clock(); const sent: string[] = [];
   const r = createSizeReassert({ send: (s) => sent.push(`${s.cols}x${s.rows}`), now: c.now, schedule: c.schedule });
+  r.frame('op', { cols: 200, rows: 82 }, { cols: 200, rows: 82 }); c.advance(100);   // first report tracks the pane — a matching attach asserts nothing
   r.frame('op', { cols: 120, rows: 30 }, { cols: 200, rows: 82 }); c.advance(200);
   r.frame('op', { cols: 200, rows: 82 }, { cols: 200, rows: 82 }); c.advance(1000);
   r.frame('op', { cols: 120, rows: 30 }, { cols: 200, rows: 82 }); c.advance(200);
@@ -137,6 +164,27 @@ test('flapping storm: a fighter every 100 ms gets at most 3 re-asserts per 30 s'
   for (let i = 0; i < 300; i++) { r.frame('op', { cols: 120, rows: 34 }, { cols: 200, rows: 82 }); c.advance(100); }
   expect(sends).toBe(3);
 });
+
+// #40199 (+sim gap): a view that attaches to a pane whose PTY size was never tracked (a create with a stale size)
+// asserts on the FIRST size report — the PTY converges in one step, without the 500 ms debounce.
+for (const seed of [5, 9, 17]) {
+  test(`sim seed ${seed}: attach to an untracked/stale PTY size — the first report asserts at once`, () => {
+    const random = rng(seed); const c = clock();
+    let pty = { cols: 80, rows: 24 };                                   // stale create size
+    const want = { cols: 130 + Math.floor(random() * 80), rows: 40 + Math.floor(random() * 40) };
+    let own = 0;
+    const r = createSizeReassert({ send: (s) => { pty = { ...s }; own++; }, now: c.now, schedule: c.schedule });
+    r.frame('op', pty, want);                                           // the attach: the first size report
+    expect(own).toBe(1);                                                // asserted immediately — no 500 ms wait
+    expect(pty).toEqual(want);
+    for (let i = 0; i < 200; i++) { r.frame('op', pty, want); c.advance(100); }   // steady state: nothing more
+    expect(own).toBe(1);
+    pty = { cols: 90, rows: 28 };                                       // a remote viewer shrinks it mid-flight
+    for (let i = 0; i < 20; i++) { r.frame('op', pty, want); c.advance(100); }    // tracked now: debounced, but certain
+    expect(own).toBe(2);
+    expect(pty).toEqual(want);
+  });
+}
 
 import { claimSizeOwner, localResizeAllowed, isSizeOwner } from './local-viewer-size.js';
 

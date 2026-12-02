@@ -154,13 +154,13 @@ test('first rung carries hand-ask:<root>:<cell>; a by-reference first row that h
     raiseDecision: () => {}, resumeWith: (t) => { resumed.push(t); }, setTimer: () => null, clearTimer: () => {},
     newBlockId: () => 'blk-9', log: (event, data) => { logs.push({ event, data }); },
   });
-  push.blocked('TOOL_DENIED', 'RES run record for node-c?');
+  push.blocked('TOOL_DENIED', 'RES run record for minih?');
   expect(posted).toEqual([{ to: 'GUARDIAN', refs: ['block:blk-9', 'seat:TC-H-POOL-1', 'pane:p', 'reason:TOOL_DENIED', 'hand-root:env', 'hand-routed-from:TC', 'hand-ask:env:CELL-A'] }]);
   expect(resumed).toEqual(['[✋ answered by reference #4242] run 77 exited 0']);
   expect(push.activeBlockId()).toBeNull();
   expect(logs.at(-1)).toEqual({ event: 'seat.needs-human', data: { phase: 'answered-by-reference', seat: 'TC-H-POOL-1', blockId: 'blk-9', msgId: 4242, ask: 'hand-ask:env:CELL-A' } });
   // the same ask again after that answer is a NEW ask to the owner (no second by-reference resume — no loop)
-  push.blocked('TOOL_DENIED', 'RES run record for node-c — still missing');
+  push.blocked('TOOL_DENIED', 'RES run record for minih — still missing');
   expect(posted.length).toBe(2);
   expect(posted[1]!.refs!.at(-1)).toBe('hand-ask:env:CELL-A:after-4242');
   expect(resumed.length).toBe(1);

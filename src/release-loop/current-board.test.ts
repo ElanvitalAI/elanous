@@ -35,8 +35,8 @@ describe('the record', () => {
     expect(() => setBoard({ to: '0.3.40', by: ' ', cause: 'x', ledgerRoot: root })).toThrow('--by and --cause are required');
   });
 
-  test('next patch literal · non-bare refused · a corrupt or missing record reads null', () => {
-    expect([nextBoardVersion('0.3.38'), nextBoardVersion('0.3.99'), nextBoardVersion('1.0.0')]).toEqual(['0.3.39', '0.3.100', '1.0.1']);
+  test('next patch literal · release-line transition · non-bare refused · a corrupt or missing record reads null', () => {
+    expect([nextBoardVersion('0.3.38'), nextBoardVersion('0.3.40'), nextBoardVersion('0.3.99'), nextBoardVersion('1.0.0')]).toEqual(['0.3.39', '0.4.1', '0.3.100', '1.0.1']);
     expect(() => nextBoardVersion('0.3.39-dev.0')).toThrow('not an x.y.z version');
     expect(readBoardRecord(root)).toBe(null);
     mkdirSync(join(root, 'release'), { recursive: true });

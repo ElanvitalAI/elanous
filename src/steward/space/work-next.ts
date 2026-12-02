@@ -49,10 +49,11 @@ import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
 import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
-import { comparePull, legacyPullPolicy, liveWriter, priorityRankOf, pullClass, type PullPolicy } from '../../kit/work-pull/index.js';
+import { comparePull, inCoordinatorHold, legacyPullPolicy, liveWriter, priorityRankOf, pullClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import type { SeatRolesPolicy } from '../../kit/seat-area/index.js';
 import type { AtomicWipGuard } from '../../release-loop/checklist.js';
+import type { ClaimOverlapDecision } from '../../kit/feature-overlap/claim-ops.js';
 
 export interface BoardCell {
   readonly id: string;
@@ -64,6 +65,8 @@ export interface BoardCell {
   readonly deadlineVersion?: string;
   readonly dispatchKind?: string;
   readonly doneCriterion?: string;
+  readonly body?: string;
+  readonly refs?: readonly string[];
   readonly updatedAt: string;
   /** Skill tags (optional) — a hand lacking any of them skips the cell. */
   readonly skills?: readonly string[];
@@ -134,6 +137,8 @@ export interface WorkNextDeps {
   readonly rosterRank?: () => ReadonlyMap<string, number> | undefined;
   /** Writer compare-and-set on a coordinator-held cell (owner stays). Absent = the claim swaps the owner (pre-writer shape). */
   readonly setWriter?: (id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }) => { outcome: 'swapped' | 'lost' | 'missing'; wipConflict?: string };
+  /** CELL-WRITER-LEASE-LEDGER — record the claim in the nexus lease (seat · worktree · head). A `held` result from another seat loses the claim. Absent = checklist writer only. */
+  readonly noteLease?: (cell: BoardCell, seat: string) => { readonly ok: true } | { readonly ok: false; readonly holder: string };
   /** Latest update of an open PR naming the cell (progress signal `pr-update`); undefined = none known. */
   readonly prUpdatedMs?: (cell: BoardCell) => number | undefined;
   readonly prProtected?: (cell: BoardCell) => boolean;
@@ -153,6 +158,8 @@ export interface WorkNextDeps {
   readonly seatThresholds?: Readonly<Record<string, number>>;
   /** WORK-STIMULUS-PULL — seat-roles policy used to derive structured cell areas. */
   readonly seatRoles?: SeatRolesPolicy;
+  /** FEATURE-OVERLAP-AT-CLAIM — claim-time overlap bundling / predecessor gate & hot-area WIP pull-score factor. Absent = disabled. */
+  readonly overlapAtClaim?: (seat: string, cell: BoardCell) => ClaimOverlapDecision | undefined;
 }
 
 export type WorkNextResult =
@@ -271,8 +278,20 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   // WIP-GUARD-AUTOPARK — the caller's OWN writer row counts even after its 45-min writer lease ran out: the lease frees the
   // cell for other hands, never hides it from its writer (12-01: HAND-AGY-2's lease-expired LOOP-TAB-PARITY was not «mine»,
   // so it was neither continued nor excluded — and the atomic fence, which reads the raw writer, refused every claim).
+  const isCoordinator = deps.isCoordinator ?? ((s: string) => s === scope);
+  const statusById = new Map(cells.map((c) => [c.id, c.status]));
+  const predecessorsMet = (c: BoardCell): boolean =>
+    (c.predecessors ?? []).every((p) => { const s = statusById.get(p); return s === 'green' || s === 'done'; });
   const ownWriter = (c: BoardCell): boolean => !!c.writer?.seat && ownerSeat(c.writer.seat) === seat;
-  const mine = cells.filter((c) => c.status === 'yellow' && !isNeverWork(c) && (!unowned(c.owner) || c.writer) && (holderOf(c) === seat || ownWriter(c)))
+  // SEAT-WORK-PULL-SKIP-COORDINATOR:
+  // 1) A coordinator-owned yellow cell with no self-writer (`owner === seat && !ownWriter(c)`) is the coordinator's board
+  //    queue for hands — never the coordinator's own active WIP-1 (a coordinator claiming a cell for itself sets writer=self).
+  // 2) A cell with unfinished/missing predecessors cannot be continued yet, so it must not return code=4 wip-continue.
+  const isBoardOnlyCoordCell = (c: BoardCell): boolean =>
+    isCoordinator(seat) && !ownWriter(c) && !unowned(c.owner) && ownerSeat(c.owner) === seat;
+  const mineAll = cells.filter((c) => c.status === 'yellow' && !isNeverWork(c) && (!unowned(c.owner) || c.writer) && (holderOf(c) === seat || ownWriter(c)) && !isBoardOnlyCoordCell(c));
+  const unmetPredMine = mineAll.filter((c) => !predecessorsMet(c));
+  const mine = mineAll.filter(predecessorsMet)
     .sort((a, b) => priorityRankOf(a.priority, policy) - priorityRankOf(b.priority, policy) || Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id));
   // IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (cell-blocks.jsonl park row · the hand keeps the cell) is a wait until its party answers.
   const parkedOf = (c: BoardCell): 'parked' | null => { try { return deps.blockOf?.(c) === 'blocked' ? 'parked' : null; } catch { return null; } };
@@ -312,7 +331,6 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
     }
   }
   const waiting = mine.map((c) => `${c.id}:${waits.get(c.id)}`);
-  const isCoordinator = deps.isCoordinator ?? ((s: string) => s === scope);
   // BLOCK-CHURN-AT-DOOR ① — the caller's own open PR is its WIP even with no cell held (11-29: the door handed PR authors new
   // cells and they blocked them at once). Active = yellow · not waiting on someone else (verdict · receipt · land · HOLD) ·
   // not parked on another seat's answer · not another hand's (live writer / hand owner).
@@ -320,7 +338,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   try { ownPrs = deps.ownPrCells?.() ?? []; } catch { ownPrs = []; }
   const byId = new Map(cells.map((c) => [c.id, c]));
   const prWip = ownPrs.map((o) => ({ o, c: byId.get(o.cell) })).find(({ c }) => {
-    if (!c || c.status !== 'yellow' || deps.waitOf?.(c)) return false;
+    if (!c || c.status !== 'yellow' || !predecessorsMet(c) || deps.waitOf?.(c)) return false;
     let b: ReturnType<NonNullable<WorkNextDeps['blockOf']>>;
     try { b = deps.blockOf?.(c); } catch { b = undefined; }
     if (b === 'blocked') return false;
@@ -341,6 +359,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   try { requireDoneWhen = deps.requireDoneWhen?.() === true; } catch { requireDoneWhen = true; }
   const skippedSpec: string[] = [];
   const skippedArea: string[] = [];
+  // FEATURE-OVERLAP-AT-CLAIM ①② — cells gated behind an overlapping in-progress peer owned by another seat, and per-cell overlap decisions.
+  const skippedOverlap: string[] = [];
+  const overlapByCell = new Map<string, ClaimOverlapDecision>();
   // WORK-BLOCK-CLOCK ③ — a cell an open block keeps off the pool is named on the row too («blocked-on <X> since <at>»):
   // 11-29 ~240 blocked cells never showed in work-next.jsonl, so «일감 0» read as needs-spec only.
   const skippedBlocked: string[] = [];
@@ -352,10 +373,12 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   };
   // ASSIGN-SINGLE-WRITER-AT-DOOR — cells another seat writes (live writer · open PR from another seat), recorded on the row.
   const skippedWriter: string[] = [];
+  // WORK-NEXT-ALL-ACTIVE-VERSIONS ② — coordinator-held cells still inside the coordinator's own hold (coordinator_hold_min).
+  const skippedHold: string[] = [];
   let lanes: CellLanes | undefined;
   try { lanes = deps.lanes?.(); } catch { lanes = undefined; }
   const areaMatchByCell = new Map<string, boolean>();
-  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, hintedToMe: (cell) => hintOf(cell) === seat, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
+  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, hintedToMe: (cell) => hintOf(cell) === seat, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
     isJudge: deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })), priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
     .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => !checkRestriction(seat, cell.id)?.ids.length)
@@ -370,8 +393,27 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
       if (!ok) skippedArea.push(cell.id);
       else if (area) areaMatchByCell.set(cell.id, true);
       return ok;
+    })
+    .filter(({ cell }) => {
+      if (!deps.overlapAtClaim) return true;
+      let ov: ClaimOverlapDecision | undefined;
+      try { ov = deps.overlapAtClaim(seat, cell); } catch { ov = undefined; }
+      if (!ov) return true;
+      overlapByCell.set(cell.id, ov);
+      if (ov.decision === 'predecessor') {
+        skippedOverlap.push(ov.line);
+        return false;
+      }
+      return true;
     });
   const hintRank = (cell: BoardCell) => { const h = hintOf(cell); return h === seat ? 0 : h ? 2 : 1; };
+  const overlapOrderRank = (cell: BoardCell): number => {
+    const ov = overlapByCell.get(cell.id);
+    if (!ov) return 1;
+    if (ov.decision === 'bundle') return 0;
+    if (ov.pullScoreFactor < 1) return 2;
+    return 1;
+  };
   const reoffered = candidates.filter(({ cell }) => blockOf(cell) === 'reoffer');
   // Reserve (native `reserve` ⊕ legacy «[예비 …]») only when no roster cell is claimable (the caller's own re-offered cell comes back whatever it is).
   const others = candidates.filter(({ cell }) => blockOf(cell) !== 'reoffer');
@@ -389,7 +431,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
       const area = cellAreaOf(cand.cell, { isCoordinator, ...(deps.seatRoles ? { seatRoles: deps.seatRoles } : {}) });
       let completions = 0;
       try { completions = deps.stimulusCompletions?.(seat, area) ?? 0; } catch { completions = 0; }
-      const ev = evaluateStimulus(cand.cell, {
+      const rawEv = evaluateStimulus(cand.cell, {
         seat,
         nowMs,
         boardIndex: deps.boardIndex ?? 0,
@@ -402,12 +444,28 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
         isCoordinator,
         ...(deps.seatRoles ? { seatRoles: deps.seatRoles } : {}),
       }, stimPolicy);
+      // FEATURE-OVERLAP-AT-CLAIM ② — hot-area WIP limit lowers pull score ("finish before starting").
+      const factor = overlapByCell.get(cand.cell.id)?.pullScoreFactor ?? 1;
+      const ev: StimulusEvaluation = factor < 1
+        ? (() => {
+            const scaled = rawEv.score.stimulus * factor;
+            return {
+              ...rawEv,
+              score: { ...rawEv.score, stimulus: scaled },
+              stimulated: scaled > rawEv.threshold.effective,
+              responseRatio: scaled / rawEv.threshold.effective,
+            };
+          })()
+        : rawEv;
       stimulusEvalByCell.set(cand.cell.id, ev);
       if (ev.stimulated) stimulated.push(cand);
       else skippedThreshold.push(`${cand.cell.id} (${ev.score.stimulus.toFixed(2)}≤${ev.threshold.effective.toFixed(2)})`);
     }
     const rOf = (c: BoardCell): number => rank?.get(c.id) ?? Number.POSITIVE_INFINITY;
     rest = stimulated.sort((a, b) => {
+      const ba = overlapByCell.get(a.cell.id)?.decision === 'bundle' ? 0 : 1;
+      const bb = overlapByCell.get(b.cell.id)?.decision === 'bundle' ? 0 : 1;
+      if (ba !== bb) return ba - bb;
       const ra = rOf(a.cell); const rb = rOf(b.cell);
       if (ra !== rb) return ra < rb ? -1 : 1;
       const ea = stimulusEvalByCell.get(a.cell.id)!;
@@ -417,28 +475,34 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
         || Date.parse(a.cell.updatedAt) - Date.parse(b.cell.updatedAt)
         || a.cell.id.localeCompare(b.cell.id);
     });
+  } else if (overlapByCell.size > 0) {
+    // Non-stimulus path: bundled same-hand cells first, then normal cells, then over-WIP hot-area cells.
+    rest = [...rawRest].sort((a, b) => overlapOrderRank(a.cell) - overlapOrderRank(b.cell));
   }
-  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length || skippedThreshold.length
+  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length || skippedThreshold.length || skippedHold.length || skippedOverlap.length
     ? {
       skipped: {
         ...(skippedSpec.length ? { 'needs-spec': skippedSpec.slice(0, 20) } : {}),
         ...(skippedArea.length ? { 'off-area': skippedArea.slice(0, 20) } : {}),
         ...(skippedWriter.length ? { 'single-writer': skippedWriter.slice(0, 20) } : {}),
+        ...(skippedHold.length ? { 'coordinator-hold': skippedHold.slice(0, 20) } : {}),
         ...(skippedBlocked.length ? { blocked: skippedBlocked.slice(0, 20), blockedCount: skippedBlocked.length } : {}),
         ...(skippedThreshold.length ? { 'below-threshold': skippedThreshold.slice(0, 20), belowThresholdCount: skippedThreshold.length } : {}),
+        ...(skippedOverlap.length ? { 'overlap-predecessor': skippedOverlap.slice(0, 20), overlapPredecessorCount: skippedOverlap.length } : {}),
       },
     }
     : {};
   // stable: within each hint rank the pool / stimulus order stands
   // WIP-GUARD-AUTOPARK — the caller's own waiting / parked cells are never «next work» (a lease-expired own writer row made the
   // pool offer the hand its own parked cell back · sim SUP-WIP-AUTOPARK P1).
-  const mineIds = new Set(mine.map((c) => c.id));
+  const mineIds = new Set(mineAll.map((c) => c.id));
   const ordered = [...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))].filter(({ cell }) => !mineIds.has(cell.id));
   const wipGuard: AtomicWipGuard | undefined = !isCoordinator(seat)
     ? {
       versions: deps.walkedVersions ?? [deps.version],
       excludeCells: [
         ...mine.filter((c) => waits.get(c.id)).map((c) => c.id),
+        ...unmetPredMine.map((c) => c.id),
         ...(() => { try { return deps.walkedExcludes?.() ?? []; } catch { return []; } })(),
         ...cells.filter((c) => c.status !== 'yellow').map((c) => c.id),
       ],
@@ -477,13 +541,23 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
       try { selfWriter = deps.setWriter(cell.id, { expectedOwner: seat, expectedWriter: null, to: seat, actor: seat, reason: 'work next · coordinator claim (writer = self)' }); } catch { selfWriter = null; }
       if (selfWriter && selfWriter.outcome !== 'swapped') { record({ outcome: 'lost', cell: cell.id, why: 'writer-raced' }); continue; }
     }
+    if (deps.noteLease) {
+      let noted: { ok: boolean; holder?: string } = { ok: true };
+      try { noted = deps.noteLease(cell, seat); } catch { noted = { ok: true }; }
+      if (!noted.ok && noted.holder && noted.holder.toUpperCase() !== seat) {
+        record({ outcome: 'lost', cell: cell.id, why: 'lease-held', holder: noted.holder });
+        continue;
+      }
+    }
     if (block) { try { deps.resume?.(cell, seat); } catch { /* the block row only stays open */ } }
     const lend = lent ? { from: scope, to: space!, seat, cell: cell.id, via: 'work-next' as const } : null;
     if (lend) { try { deps.lend?.(lend); } catch { /* observation never blocks a claim */ } }
     const stim = stimulusEvalByCell.get(cell.id);
+    const ov = overlapByCell.get(cell.id);
     record({ outcome: 'claimed', cell: cell.id, from, tier, leaseUntil: new Date(nowMs + policy.writerLeaseMin * MIN).toISOString(), ...(asWriter ? { writer: seat, ...(priorWriter ? { replaced: priorWriter } : {}) } : {}),
       class: pullClass(cell, policy), ...(rank?.has(cell.id) ? { rosterRank: rank.get(cell.id)! + 1 } : {}), ...(reserveHeld ? { reserveHeld } : {}),
       ...(stim ? { stimulus: { area: stim.area, score: Number(stim.score.stimulus.toFixed(4)), threshold: Number(stim.threshold.effective.toFixed(4)), responseRatio: Number(stim.responseRatio.toFixed(4)) } } : {}),
+      ...(ov && (ov.decision === 'bundle' || ov.pullScoreFactor < 1) ? { overlap: { decision: ov.decision, ...(ov.match ? { peer: ov.match.peerId, weight: Number(ov.match.weight.toFixed(4)) } : {}), ...(ov.hotArea?.overLimit ? { hotArea: ov.hotArea.area, activeCount: ov.hotArea.activeCount, pullScoreFactor: ov.pullScoreFactor } : {}) } } : {}),
       ...(lend ? { event: 'pool.lend', lend } : {}), ...(waiting.length ? { waiting } : {}), ...skipped });
     return { code: 0, cell, from, line: cellLine(cell), ...(lend ? { lentTo: lend.to } : {}), ...(waiting.length ? { waiting } : {}) };
   }
@@ -491,6 +565,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
     waiting: mine.length, judge: (deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })))(seat) })
     + (skippedSpec.length ? ` · needs-spec ${skippedSpec.length} (no done-when — OP sets one)` : '')
     + (skippedArea.length ? ` · off-area ${skippedArea.length} (outside your areas — graphs/policies/seat-roles.yaml)` : '')
+    + (skippedHold.length ? ` · coordinator-hold ${skippedHold.length} (the coordinator changed it < coordinator_hold_min ago — graphs/policies/work-pull.yaml)` : '')
+    + (skippedOverlap.length ? ` · overlap-predecessor ${skippedOverlap.length} (overlapping in-progress feature on another hand)` : '')
     + (skippedThreshold.length ? ` · below-threshold ${skippedThreshold.length} (stimulus ≤ threshold — graphs/policies/work-pull.yaml)` : '');
   record({ outcome: 'empty', breakdown, ...(waiting.length ? { waiting } : {}), ...skipped });
   return { code: 3, line: `일감 0 — no READY cell in ${scope} or the pool (${deps.version})`, breakdown };
@@ -532,7 +608,9 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   priorityOrder: readonly string[]; skills: readonly string[]; hintedToMe?: (cell: BoardCell) => boolean; lanes?: CellLanes;
   policy?: PullPolicy; rosterRank?: ReadonlyMap<string, number>; liveWriter?: (cell: BoardCell) => string | undefined; prProtected?: (cell: BoardCell) => boolean;
   /** ASSIGN-SINGLE-WRITER-AT-DOOR — told of each cell left out because another seat writes it (the caller records it). */
-  onHeld?: (cell: BoardCell) => void }): PoolCandidate[] {
+  onHeld?: (cell: BoardCell) => void;
+  /** WORK-NEXT-ALL-ACTIVE-VERSIONS ② — told of each coordinator-held cell left out inside its coordinator hold. */
+  onCoordinatorHold?: (cell: BoardCell) => void }): PoolCandidate[] {
   const policy = input.policy ?? legacy();
   const liveWriter = (c: BoardCell): string | undefined => { try { return input.liveWriter?.(c); } catch { return undefined; } };
   const judgeHand = input.isJudge(input.seat);
@@ -561,7 +639,13 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
       const owner = ownerSeat(c.owner);
       if (owner === input.seat) return false;
       if (hinted(c)) return true;
-      if (input.isCoordinator(owner)) return true; // any space's coordinator-held cell is that space's board
+      // Any space's coordinator-held cell is that space's board — once the coordinator's own hold ran out
+      // (WORK-NEXT-ALL-ACTIVE-VERSIONS ② · policy coordinator_hold_min).
+      if (input.isCoordinator(owner)) {
+        if (!inCoordinatorHold(c, owner, input.nowMs, policy, ownerSeat)) return true;
+        try { input.onCoordinatorHold?.(c); } catch { /* observation never blocks a claim */ }
+        return false;
+      }
       // A hand-owned cell moves only inside its own space, after the lease ran out (lane b: after the 2 h hold).
       return input.scopeOf(owner).toUpperCase() === input.scope && boardLeaseUntilMs(c, input.lastActiveMs(owner), input.lanes, policy.writerLeaseMin) < input.nowMs;
     });

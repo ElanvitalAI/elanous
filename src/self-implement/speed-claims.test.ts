@@ -39,7 +39,7 @@ describe('SPEED-CLAIMS launch-to-end census', () => {
       parent('0001', 0, 'start'),
       parent('0002', 5, 'start'),
       parent('0003', 12, 'start'),
-      parent('0001', 33, 'done', { total: 1, completed: 1, failed: 0, landed: 1, outcomes: [{ taskId: 'task:afd73d0b111a', status: 'done', stage: 'merged', merged: true, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/23995' }] }),
+      parent('0001', 33, 'done', { total: 1, completed: 1, failed: 0, landed: 1, outcomes: [{ taskId: 'task:afd73d0b111a', status: 'done', stage: 'merged', merged: true, prUrl: 'https://github.com/joosung80/elanous-agent/pull/23995' }] }),
       parent('0002', 6, 'done', { total: 1, completed: 0, failed: 1, landed: 0, outcomes: [{ taskId: 'task:failed', status: 'failed', stage: 'failed', merged: false }] }),
       { ...parent('0004', 7, 'done', { outcomes: [{ stage: 'merged', merged: true }] }), category: 'other.category' },
     ];
@@ -105,7 +105,7 @@ describe('SPEED-CLAIMS launch-to-end census', () => {
       writeFileSync(join(prod, 'harness', 'queue.json'), JSON.stringify([{ runId, seat: 'MK', kind: 'ask' }]));
       store.insertBatch([
         { rec: { ts: stamp(0), category: 'self-dev.orchestrate', event: 'start', data: { runId } }, surface: 'tui' },
-        { rec: { ts: stamp(33), category: 'self-dev.orchestrate', event: 'done', data: { runId, total: 1, completed: 1, failed: 0, landed: 1, outcomes: [{ taskId: 'task:afd73d0b111a', status: 'done', stage: 'merged', merged: true, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/23995' }] } }, surface: 'tui' },
+        { rec: { ts: stamp(33), category: 'self-dev.orchestrate', event: 'done', data: { runId, total: 1, completed: 1, failed: 0, landed: 1, outcomes: [{ taskId: 'task:afd73d0b111a', status: 'done', stage: 'merged', merged: true, prUrl: 'https://github.com/joosung80/elanous-agent/pull/23995' }] } }, surface: 'tui' },
       ]);
       store.close();
       const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../bin/elanous.mjs', import.meta.url)), `--test=${state}`, 'self', 'speed-claims', '--json'], {

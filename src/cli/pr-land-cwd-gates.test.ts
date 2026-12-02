@@ -16,7 +16,7 @@ test('pr land refuses local test-suite and PWA gates on HQ unless the heavy gate
   expect(shouldRefusePrLandLocalHeavySteps({}, 'MacStudioB1', seat, false)).toBe(true);
   expect(shouldRefusePrLandLocalHeavySteps({}, 'MacBookProM5', seat, true)).toBe(false);
   expect(shouldRefusePrLandLocalHeavySteps({ CI: '1' }, 'MacBookProM5', seat, false)).toBe(true);
-  expect(shouldRefusePrLandLocalHeavySteps({}, 'node-b', '/tmp/worktree', false)).toBe(false);
+  expect(shouldRefusePrLandLocalHeavySteps({}, 'msb1', '/tmp/worktree', false)).toBe(false);
 });
 
 test('pr land routes its in-process typecheck from an HQ symlink to the canonical checkout', () => {

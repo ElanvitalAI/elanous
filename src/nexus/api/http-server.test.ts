@@ -281,7 +281,7 @@ test('GET /v1/grid is bearer-gated, combines HQ and pool data without writes, an
   const server = startNexusHttpServer({ ...fixture, startPort: uniquePort(),
     metaApi: { bearerToken: 'auth', noAuth: false },
     grid: { readHq: () => { hqReads++; return { record: { holder: 'mbp', generation: 2, acquiredAt: 1, renewedAt: 2, ttlSeconds: 1500 }, ageSeconds: 3, expired: false }; },
-      poolSpec: () => 'node-b:4', measure: () => { poolReads++; return { members: [{ context: 'node-b', capacity: 4, running: 1, pending: 1, reason: null }] as ReturnType<typeof import('../../task-orchestrator/surfaces/pod-lease.js').measurePoolLease>['members'] }; } },
+      poolSpec: () => 'msb1:4', measure: () => { poolReads++; return { members: [{ context: 'msb1', capacity: 4, running: 1, pending: 1, reason: null }] as ReturnType<typeof import('../../task-orchestrator/surfaces/pod-lease.js').measurePoolLease>['members'] }; } },
   });
   try {
     const untrusted = { 'sec-fetch-site': 'cross-site' };
@@ -296,7 +296,7 @@ test('GET /v1/grid is bearer-gated, combines HQ and pool data without writes, an
     expect(grid.status).toBe(200);
     expect(grid.headers.get('content-type')).toBe('application/json; charset=utf-8');
     expect(await grid.json()).toEqual({ hq: { record: { holder: 'mbp', generation: 2, acquiredAt: 1, renewedAt: 2, ttlSeconds: 1500 }, ageSeconds: 3, expired: false, reason: null },
-      members: [{ context: 'node-b', capacity: 4, running: 1, pending: 1, occupied: 2, reason: null }], poolReason: null });
+      members: [{ context: 'msb1', capacity: 4, running: 1, pending: 1, occupied: 2, reason: null }], poolReason: null });
     expect([hqReads, poolReads]).toEqual([1, 1]);
     const write = await fetch(`${server.url}/v1/grid`, { method: 'POST', headers });
     expect(write.status).toBe(405);
@@ -316,10 +316,10 @@ test('GRID cache belongs to the server lifetime when the same options and depend
   let poolReads = 0;
   const grid = {
     readHq: () => ({ record: { holder: 'mbp', generation, acquiredAt: 1, renewedAt: 2, ttlSeconds: 1500 }, ageSeconds: 3, expired: false }),
-    poolSpec: () => 'node-b:4',
+    poolSpec: () => 'msb1:4',
     measure: () => {
       poolReads++;
-      return { members: [{ context: 'node-b', capacity: 4, running: generation, pending: 0, reason: null }] as ReturnType<typeof import('../../task-orchestrator/surfaces/pod-lease.js').measurePoolLease>['members'] };
+      return { members: [{ context: 'msb1', capacity: 4, running: generation, pending: 0, reason: null }] as ReturnType<typeof import('../../task-orchestrator/surfaces/pod-lease.js').measurePoolLease>['members'] };
     },
   };
   const options = { ...serverFixture(), startPort: uniquePort(), metaApi: { bearerToken: 'auth', noAuth: false }, grid };

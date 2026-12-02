@@ -57,7 +57,7 @@ describe('pwa build gate (GATE-PWA)', () => {
   });
 
   test('a Next worker exit keeps the earlier TypeScript diagnostic in the gate output', () => {
-    // Source: the batch-node-b-22244441 transcript lost this diagnostic behind the final 15 lines.
+    // Source: the batch-msb1-22244441 transcript lost this diagnostic behind the final 15 lines.
     const trailing = Array.from({ length: 20 }, (_, index) => `worker tail ${index}`).join('\n');
     const output = [
       'Failed to compile.',

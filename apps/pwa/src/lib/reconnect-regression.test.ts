@@ -1,6 +1,6 @@
 // 출처: #39459 JUD-B #124629 기능 HOLD — «다시 연결»(reconnect)이 레거시
 // elanous.voice.token 까지 제거·복원 차단해야 재로드 뒤에도 토큰이 빈 채로
-// 남는다. 단언은 JUD-B 의 node-b 합성 저장소 독립 재실행본(1 pass/1 fail)을
+// 남는다. 단언은 JUD-B 의 msb1 합성 저장소 독립 재실행본(1 pass/1 fail)을
 // 그대로 채택하고, 파일 단위 global 정리만 붙인다(타 시험 파일 오염 방지).
 import { afterEach, test, expect } from "bun:test";
 import { reconnectRejectedDevice } from "../components/chat/ChatErrorBoundary";

@@ -56,7 +56,7 @@ export const OP_SEED_ITEM_TOKENS_MAX = 200;
 
 /** OP 승인 출처 4곳(JUD jud-39558 · OP #128879) — CLI 기본. 이 밖 소스는 전부 거부. */
 export const OP_SEED_ALLOWED_SOURCE_ROOTS: readonly string[] = Object.freeze([
-  join(homedir(), '.claude', 'projects', '-Users-user-elanous-hq-repo-git', 'memory'),
+  join(homedir(), '.claude', 'projects', '-Users-joosung-elanous-hq-repo-git', 'memory'),
   join(homedir(), 'elanous-hq', 'seat-state', 'OPS', 'OPS-RULES.md'),
   join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'DECISIONS-OP.tsv'),
   join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'LANDING-KNOWHOW.md'),

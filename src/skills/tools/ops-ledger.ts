@@ -221,6 +221,9 @@ export interface MsgLedgerDeps {
   /** MSG-FILTERS-RELAX bulk-ack digest saver (default: the `eln memory add` store). */
   saveAckDigest?: AckDigestPorts['save'];
   now?: () => Date;
+  /** QUESTION-TO-POLICY-GATE seams (default: the shipped question-routing.yaml live · off under bun test unless injected). */
+  questionPolicy?: import('../../kit/mail-route/question-policy.js').QuestionPolicyLoad | null;
+  questionLedgerDir?: string | null;
 }
 
 export interface ChecklistLedgerDeps {
@@ -352,8 +355,10 @@ export function buildMsgPostTool(): LLMToolSpec {
 export interface MsgPostResult extends Record<string, unknown> {
   output: string;
   ok: true;
-  /** The stored row — absent when MAIL-ANTI-FLOOD diverted the post (self-wake · coach-note · folded). */
+  /** The stored row — absent when MAIL-ANTI-FLOOD diverted the post (self-wake · coach-note · folded) or the question policy enforced it. */
   message?: Message;
+  /** QUESTION-TO-POLICY-GATE — the post was a question the policy answered: nothing stored, this receipt instead. */
+  policyEnforced?: { rule: string; door: string; owner: string; receipt: string };
   diverted?: 'self-wake' | 'coach-note' | 'folded' | 'retro-turn' | 'proxy-digest';
   followUp?: { commitmentId: string; wakerId: string; condition: string; merged: boolean; watch?: boolean } | { error: string };
   /** COND-WATCH — a watch the structured fields suggest when none was given (the reply-wait stays armed). */
@@ -386,7 +391,9 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
   const watchRaw = filledString(rawArgs.watch, 'watch');
   const watch = watchRaw === undefined ? undefined : parseWatch(watchRaw);
   // OP-CLOSE-ON-OUTCOME (대표 11-26) — an OP delegation names its outcome (done-when) so the commitment closes on facts, not a reply.
-  if (envelope.from.toUpperCase() === 'OP' && envelope.intent === 'request' && watch === undefined && waitForPr === undefined)
+  // #40202 must-fix: waitForPr alone is not the outcome either — it arms a reply-wait, never records doneWhen. Express it as
+  // watch: 'pr-merged:<n>' (or a cell/receipt probe) like any other OP request, or the post is refused before storing.
+  if (envelope.from.toUpperCase() === 'OP' && envelope.intent === 'request' && watch === undefined)
     throw new Error("OP request needs 'watch' (the done-when outcome: cell-status:<id>=<status> · pr-merged:<n> · pregate-receipt:<n> · seat-idle:<SEAT> · file-exists:<path>) — a sent request or a reply is not the outcome");
   if (watch !== undefined) envelope.body = withWatchFooter(envelope.body, watch);
   // DORMANT-ADDRESS REROUTE — an address with no live tab (RES · REL · REVIEW-2 · JUD-2 · ORCHESTRATOR) → its live reader.
@@ -396,10 +403,18 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
   const store = deps.openStore?.() ?? openMsgStore();
   // KIT mail-route entrance — ✋ owner route · upward-mail rule (graphs/policies/upward-mail.yaml) · dormant reroute.
   let moves: Awaited<ReturnType<typeof routeAtEntrance>>;
-  try { moves = await routeAtEntrance(envelope); }
+  try { moves = await routeAtEntrance(envelope, { ...(deps.questionPolicy !== undefined ? { questionPolicy: deps.questionPolicy } : {}), ...(deps.questionLedgerDir !== undefined ? { questionLedgerDir: deps.questionLedgerDir } : {}) }); }
   catch (error) { try { store.close(); } catch { /* report the routing error */ } throw error; }
   for (const move of moves) {
     try { debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : move.kind === 'dormant-reroute' ? 'msg.dormant-reroute' : 'msg.upward', 'rerouted', { from: envelope.from, to: move.to, into: move.into, kind: move.kind, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) }); } catch { /* fail-open */ }
+  }
+  // QUESTION-TO-POLICY-GATE — a question the policy answered is never sent (0건 발신): no mail row is stored; the
+  // entrance wrote the enforcement receipt (events ledger) and the tool returns the policy answer + door.
+  const enforceMove = moves.find((m) => m.kind === 'policy-enforce');
+  if (enforceMove) {
+    try { store.close(); } catch { /* nothing was written to the mail store */ }
+    return { output: `MsgPost ${envelope.from} → ${enforceMove.note}`, ok: true,
+      policyEnforced: { rule: enforceMove.rule ?? '', door: enforceMove.door ?? '', owner: enforceMove.owner ?? '', receipt: enforceMove.receipt ?? '' } };
   }
   // UPWARD-MAIL ② — a sub-coordinator's status to the HQ is one bus status line in its own space (a refusal mails it as addressed).
   const busMove = moves.find((m) => m.kind === 'upward-bus');
@@ -712,7 +727,7 @@ export async function dispatchChecklistAdd(rawArgs: Record<string, unknown>, dep
 
 // ── ChecklistSet ───────────────────────────────────────────────────────────
 //
-// Status ⊕ evidence (⊕ additive refs) only. Live 10-14 (node-c, gpt-6-sol):
+// Status ⊕ evidence (⊕ additive refs) only. Live 10-14 (minih, gpt-6-sol):
 // the model filled EVERY optional property of the former wide patch schema
 // (disposition block · kind postpub · priority P2 · ceoMinutes 0 …) and
 // clobbered the cell. Metadata therefore goes through ChecklistEdit, which

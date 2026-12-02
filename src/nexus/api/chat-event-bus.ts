@@ -51,6 +51,13 @@ export interface ChatEventBus {
    *  function the caller MUST invoke on stream close to avoid a
    *  reference leak. */
   subscribe(sessionId: string, listener: ChatBusListener, onClose?: () => void): () => void;
+  /** Subscribe and immediately replay any in-flight turn events for `sessionId`
+   *  before delivering subsequent live events (WEBCHAT-REENTRY-RESUME). */
+  subscribeWithReplay?(sessionId: string, listener: ChatBusListener, onClose?: () => void): () => void;
+  /** Return buffered in-flight turn events for `sessionId` (empty when idle). */
+  replayEvents?(sessionId: string): readonly ChatBusEvent[];
+  /** True while a turn (`turn-begin` published, no terminal `turn-end`/`error` yet) is active. */
+  isTurnActive?(sessionId: string): boolean;
   /** Revoke all current observers for a deleted session before its id can be reused. */
   closeSession(sessionId: string): void;
   /** Diagnostic — current subscriber count for `sessionId`. */
@@ -59,8 +66,45 @@ export interface ChatEventBus {
 
 export function createChatEventBus(): ChatEventBus {
   const listeners = new Map<string, Set<{ listener: ChatBusListener; onClose?: () => void }>>();
+  const activeTurns = new Map<string, { active: boolean; events: ChatBusEvent[] }>();
+  const replayCapacity = 512;
+
+  const recordForReplay = (sessionId: string, event: ChatBusEvent): void => {
+    if (event.event === 'turn-begin') {
+      activeTurns.set(sessionId, { active: true, events: [event] });
+      return;
+    }
+    const turn = activeTurns.get(sessionId);
+    if (!turn || !turn.active) return;
+    if (turn.events.length >= replayCapacity) {
+      // Preserve initial turn-begin at index 0 and drop oldest intermediate event.
+      turn.events.splice(1, 1);
+    }
+    turn.events.push(event);
+    if (event.event === 'turn-end' || event.event === 'error') {
+      turn.active = false;
+    }
+  };
+
+  const subscribe = (sessionId: string, listener: ChatBusListener, onClose?: () => void): (() => void) => {
+    let set = listeners.get(sessionId);
+    if (!set) {
+      set = new Set();
+      listeners.set(sessionId, set);
+    }
+    const entry = { listener, onClose };
+    set.add(entry);
+    return () => {
+      const cur = listeners.get(sessionId);
+      if (!cur) return;
+      cur.delete(entry);
+      if (cur.size === 0) listeners.delete(sessionId);
+    };
+  };
+
   return {
     publish(sessionId, event): void {
+      recordForReplay(sessionId, event);
       const set = listeners.get(sessionId);
       if (!set || set.size === 0) return;
       for (const entry of set) {
@@ -73,22 +117,29 @@ export function createChatEventBus(): ChatEventBus {
         }
       }
     },
-    subscribe(sessionId, listener, onClose): () => void {
-      let set = listeners.get(sessionId);
-      if (!set) {
-        set = new Set();
-        listeners.set(sessionId, set);
+    subscribe,
+    subscribeWithReplay(sessionId, listener, onClose): () => void {
+      const turn = activeTurns.get(sessionId);
+      if (turn && turn.active) {
+        for (const buffered of turn.events) {
+          try {
+            listener(buffered);
+          } catch {
+            // Isolate replay failure from registration.
+          }
+        }
       }
-      const entry = { listener, onClose };
-      set.add(entry);
-      return () => {
-        const cur = listeners.get(sessionId);
-        if (!cur) return;
-        cur.delete(entry);
-        if (cur.size === 0) listeners.delete(sessionId);
-      };
+      return subscribe(sessionId, listener, onClose);
+    },
+    replayEvents(sessionId): readonly ChatBusEvent[] {
+      const turn = activeTurns.get(sessionId);
+      return turn && turn.active ? [...turn.events] : [];
+    },
+    isTurnActive(sessionId): boolean {
+      return activeTurns.get(sessionId)?.active === true;
     },
     closeSession(sessionId): void {
+      activeTurns.delete(sessionId);
       const set = listeners.get(sessionId);
       if (!set) return;
       listeners.delete(sessionId);

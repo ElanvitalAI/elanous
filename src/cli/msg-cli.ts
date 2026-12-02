@@ -22,11 +22,13 @@ import { dirname, join } from 'node:path';
 import { ensureAuthToken } from '../auth/acp-token.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { knownSeats } from '../msg/msg-reset.js';
-import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
+import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, MSG_PUBLIC_SUBCOMMANDS, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
+import { parseScheduledAt, scheduleOneShotMail, scheduledOneShotDbPath } from '../msg/scheduled-one-shot.js';
 import { archiveDeliveredRows, defaultArchivePath, MSG_ARCHIVE_DEFAULT_DAYS } from '../msg/msg-archive.js';
 import { cleanupSeatCursors, formatSeatCursorCleanup } from '../msg/seat-cursor-cleanup.js';
 import { buildMsgHookOutput, seatFromCwd, type MsgHookEvent, type MsgHookFormat } from '../msg/msg-hook.js';
-import { SEAT_AGENT_RUNTIMES, type SeatAgentRuntime } from '../loops/seat-registry.js';
+import { readSeatRegistry, SEAT_AGENT_RUNTIMES, seatRegistryPath, type SeatAgentRuntime } from '../loops/seat-registry.js';
+import { seatOfElsPane, seatOfFolder, seatStateRoot, type SeatIdentityEnv } from '../seat/seat-identity.js';
 import { MAIL_FALLBACK_MS, runMailFallback, spawnMailFallback } from '../msg/msg-mail-fallback.js';
 import { clearPostOffice, discoverPostOfficeUrl, ensurePostOffice, writePostOffice } from '../msg/msg-post-office.js';
 import { triageMailbox, type TriageRow } from '../msg/inbox-triage.js';
@@ -101,6 +103,9 @@ export interface MsgCliDeps {
   /** Clock for relative/clock-time `--deadline` (A217). */
   now?: () => Date;
   openReadStore?: () => MsgStore;
+  /** QUESTION-TO-POLICY-GATE seams (default: the shipped question-routing.yaml live · off under bun test unless injected). */
+  questionPolicy?: import('../kit/mail-route/question-policy.js').QuestionPolicyLoad | null;
+  questionLedgerDir?: string | null;
   out?: Pick<Console, 'log' | 'error'>;
   readStdin?: () => Promise<string>;
   // TTY stdin 이면 hook 이 EOF 대기로 영구 블록되지 않도록 판정만 주입 가능하게 (기본 process.stdin.isTTY).
@@ -148,9 +153,12 @@ export interface MsgCliDeps {
   sendMemo?: typeof import('../harness/control-inbox.js').enqueueControlMemo;
   sendStop?: typeof import('../harness/control-inbox.js').enqueueSoftStop;
   screenAlive?: (spaceId: string) => boolean;
-  /** MSG-FILTERS-RELAX: the seat actually running this CLI (default: ELANOUS_TRACK). A different `--from` is stored with
-   *  this seat in `origin.seat`, never refused. */
+  /** MSG-POST-FROM-MUST-MATCH-SEAT: caller seat identity override (test seam). */
   callerSeat?: () => string | null;
+  /** Process env seam for caller seat identity (ELANOUS_SEAT · ELANOUS_TRACK · ELANOUS_ELS_PANE). */
+  env?: SeatIdentityEnv;
+  /** Registry seam for els pane owner lookup when `ELANOUS_ELS_PANE` is set. */
+  elsRegistry?: () => readonly { readonly address: string; readonly target?: string }[];
   /** KIT mail-route hand-route — the classifier for an unstructured ✋ line (default: the router's cheap model · null = codes only). */
   classifyHand?: import('../kit/mail-route/hand-route.js').HandRootClassifier | null;
   /** KIT mail-route hand-route — the ✋ cell lookups (claimed cell · cell owner); default: the live checklist (none under bun test). */
@@ -362,6 +370,85 @@ function postBodyWarnings(body: string): string[] {
   return warnings;
 }
 
+interface MsgPostCallerIdentity {
+  seat: string;
+  source: 'callerSeat' | 'env:ELANOUS_SEAT' | 'env:ELANOUS_TRACK' | 'cwd:seats' | 'registry:els-pane';
+}
+
+function readElsSeatRegistryRows(): readonly { readonly address: string; readonly target?: string }[] {
+  const read = readSeatRegistry(seatRegistryPath(seatStateRoot()));
+  if (read.status === 'ready' && read.registry) return read.registry.seats;
+  if (read.status === 'absent') return [];
+  throw new Error(`seat registry ${read.status}`);
+}
+
+/** MSG-POST-FROM-MUST-MATCH-SEAT: resolve caller seat identity from explicit callerSeat / env
+ *  (ELANOUS_SEAT · ELANOUS_TRACK) · cwd (`seats/<SEAT>`) · els pane owner (`ELANOUS_ELS_PANE` in seat-registry.json).
+ *  Any injected/IO identity read failure throws fail-closed so unverified `--from` is never posted. */
+function resolveMsgPostCallerIdentity(deps: MsgCliDeps): MsgPostCallerIdentity | null {
+  if (deps.callerSeat !== undefined) {
+    let explicit: string | null;
+    try {
+      explicit = deps.callerSeat();
+    } catch (error) {
+      throw new Error(`msg post refused: caller seat identity read failed (${error instanceof Error ? error.message : String(error)})`);
+    }
+    if (explicit) {
+      try {
+        return { seat: canonicalSeatId(explicit), source: 'callerSeat' };
+      } catch (error) {
+        throw new Error(`msg post refused: invalid caller seat identity (${error instanceof Error ? error.message : String(error)})`);
+      }
+    }
+  }
+  const hasExplicitEnv = deps.env !== undefined;
+  const allowProcessEnv = deps.callerSeat === undefined;
+  const env = hasExplicitEnv ? deps.env : (allowProcessEnv ? process.env : undefined);
+  if (env) {
+    const envSeat = env.ELANOUS_SEAT?.trim();
+    if (envSeat) {
+      try { return { seat: canonicalSeatId(envSeat), source: 'env:ELANOUS_SEAT' }; }
+      catch (error) { throw new Error(`msg post refused: invalid ELANOUS_SEAT (${error instanceof Error ? error.message : String(error)})`); }
+    }
+    const envTrack = env.ELANOUS_TRACK?.trim();
+    if (envTrack) {
+      try { return { seat: canonicalSeatId(envTrack), source: 'env:ELANOUS_TRACK' }; }
+      catch (error) { throw new Error(`msg post refused: invalid ELANOUS_TRACK (${error instanceof Error ? error.message : String(error)})`); }
+    }
+  }
+  const checkCwd = deps.cwd !== undefined || allowProcessEnv || hasExplicitEnv;
+  if (checkCwd) {
+    let cwd: string;
+    try {
+      cwd = (deps.cwd ?? (() => process.cwd()))();
+    } catch (error) {
+      throw new Error(`msg post refused: caller cwd read failed (${error instanceof Error ? error.message : String(error)})`);
+    }
+    const cwdSeat = seatFromCwd(cwd) ?? seatOfFolder(cwd);
+    if (cwdSeat) {
+      try { return { seat: canonicalSeatId(cwdSeat), source: 'cwd:seats' }; }
+      catch (error) { throw new Error(`msg post refused: invalid cwd seat (${error instanceof Error ? error.message : String(error)})`); }
+    }
+  }
+  if (env) {
+    const pane = env.ELANOUS_ELS_PANE?.trim();
+    if (pane) {
+      let rows: readonly { readonly address: string; readonly target?: string }[];
+      try {
+        rows = (deps.elsRegistry ?? readElsSeatRegistryRows)();
+      } catch (error) {
+        throw new Error(`msg post refused: els pane seat identity read failed (${error instanceof Error ? error.message : String(error)})`);
+      }
+      const paneSeat = seatOfElsPane(pane, rows);
+      if (paneSeat) {
+        try { return { seat: canonicalSeatId(paneSeat), source: 'registry:els-pane' }; }
+        catch (error) { throw new Error(`msg post refused: invalid els pane seat (${error instanceof Error ? error.message : String(error)})`); }
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * A217 due. New shorthands: local «HH:MM» (today, or tomorrow when already past) and «+<n>m» / «+<n>h» → ISO.
  * Everything the old `--deadline` accepted (`Date.parse` · e.g. a date-only value) is kept as written, so existing
@@ -544,7 +631,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     if (address !== to) throw new Error(`--agent-reply ${address} requires --to ${address}`);
   };
 
-  msg.command('mirror').description('Mirror selected seat messages to the configured GitHub issue')
+  msg.command('mirror', { hidden: true }).description('Mirror selected seat messages to the configured GitHub issue')
     .option('--dry-run', 'read the configured channel and ledger without writing')
     .option('--watch', 'repeat until interrupted')
     .option('--interval <seconds>', 'poll interval in watch mode (default 60)', '60')
@@ -652,7 +739,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       out.error(`msg: post office 재시작 (port ${result.port}) — 원장이 정본이라 저장된 글은 다시 밀린다`);
   };
 
-  msg.command('mail-fallback').description('(internal) 60s safety net for an eln seat: one «check your mail» knock when nothing was received')
+  msg.command('mail-fallback', { hidden: true }).description('(internal) 60s safety net for an eln seat: one «check your mail» knock when nothing was received')
     .requiredOption('--msg <id>').requiredOption('--to <seat>').requiredOption('--from <seat>')
     .option('--wait-ms <ms>', 'wait before checking', String(MAIL_FALLBACK_MS))
     .action((opts: { msg: string; to: string; from: string; waitMs: string }) => run(async () => {
@@ -685,6 +772,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     .option('--agent-reply <address>', 'let this address\'s agent body (COORDINATOR · GUARDIAN) answer the saved message once')
     .option('--origin-key <key>', 'deduplicate a channel mirror by coord:<commentId>:<recipient>')
     .option('--intent <kind>', 'message intent: request | decision | info | alert')
+    .option('--verb <verb>', 'MSG-THREE-VERBS canonical verb: ask | propose | decide | fact')
     .option('--ref <id>', 'message reference ID (repeatable)', (value: string, previous: string[]) => previous.concat([value]), [] as string[])
     .option('--deadline <due>', 'deadline: ISO-8601 · local HH:MM (next occurrence) · +<n>m|h from now')
     .option('--done <condition>', 'completion condition (A217 request contract · required with --intent request)')
@@ -705,23 +793,24 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     .option('--announce-scope <scope>', 'announce scope: federation | coordinators (default federation)')
     .option('--apply <line>', 'on a reply to an announce (--reply-to): the «적용:» line — what this seat will do differently')
     .option('--watch <condition>', 'the OUTCOME you await instead of a reply (pr-merged:<N> · pregate-receipt:<PR>[@head] · cell-status:<id>=green|owner=<seat> · seat-idle:<seat> · file-exists:<path> · mail-from:<seat>) — the commitment closes itself with evidence when it holds; the recipient reads «no reply needed»')
+    .option('--at <time>', 'MSG-POST-AT-ONE-SHOT: schedule one-shot mail delivery at ISO-8601 · local HH:MM · +<n>m|h (survives restart, fires once)')
     .option('--json')
-    .action((body: string | undefined, opts: CommonOptions & { watch?: string; from?: string; to?: string; kind?: string; body?: string; bodyFile?: string; replyTo?: string | false; originKey?: string; agentReply?: string; rejectUndeclared?: boolean; intent?: string; ref?: string[]; deadline?: string; done?: string; needsAck?: boolean; needsReply?: boolean; crownDirective?: string; urgency?: string; goal?: string; priority?: string; dedupe?: boolean; announce?: string | boolean; announceScope?: string; apply?: string; expires?: string; standing?: boolean; expiry?: boolean; retracts?: string; coalesce?: boolean }) => run(async () => {
+    .action((body: string | undefined, opts: CommonOptions & { watch?: string; at?: string; from?: string; to?: string; kind?: string; verb?: string; body?: string; bodyFile?: string; replyTo?: string | false; originKey?: string; agentReply?: string; rejectUndeclared?: boolean; intent?: string; ref?: string[]; deadline?: string; done?: string; needsAck?: boolean; needsReply?: boolean; crownDirective?: string; urgency?: string; goal?: string; priority?: string; dedupe?: boolean; announce?: string | boolean; announceScope?: string; apply?: string; expires?: string; standing?: boolean; expiry?: boolean; retracts?: string; coalesce?: boolean }) => run(async () => {
       // MSG-WAIT-CONTRACT — `--no-reply-to` arrives as replyTo === false (commander negation).
       const noReplyTo = opts.replyTo === false;
       const replyToOpt = typeof opts.replyTo === 'string' ? opts.replyTo : undefined;
       const warn = (line: string) => out.error(line);
-      // MSG-FILTERS-RELAX: the seat actually running this CLI. `--from` defaults to it; a different `--from` is stored
-      // with the caller in origin.seat instead of being refused.
-      const caller = (() => {
-        try {
-          const raw = (deps.callerSeat ?? (() => process.env.ELANOUS_TRACK?.trim() || null))();
-          return raw ? canonicalSeatId(raw) : null;
-        } catch { return null; }
-      })();
+      // MSG-POST-FROM-MUST-MATCH-SEAT: resolve caller seat from ELANOUS_SEAT · ELANOUS_TRACK · cwd (`seats/<SEAT>`) · els pane owner.
+      // When caller identity is known, a mismatched `--from` is refused with no bypass flag (nothing stored).
+      const callerIdentity = resolveMsgPostCallerIdentity(deps);
+      const caller = callerIdentity?.seat ?? null;
       const fromRaw = opts.from ?? caller ?? seatFromCwd((deps.cwd ?? (() => process.cwd()))()) ?? undefined;
-      if (fromRaw === undefined) throw new Error('--from is required (or run from a seat folder / set ELANOUS_TRACK)');
+      if (fromRaw === undefined) throw new Error('--from is required (or run from a seat folder / set ELANOUS_SEAT or ELANOUS_TRACK)');
       const from = canonicalMessageAddress(fromRaw);
+      const fromBase = from.includes('/') ? from.slice(0, from.indexOf('/')) : from;
+      if (callerIdentity !== null && fromBase !== callerIdentity.seat) {
+        throw new Error(`msg post refused: --from ${from} does not match caller seat ${callerIdentity.seat} (${callerIdentity.source}) — post as --from ${callerIdentity.seat}`);
+      }
       const origin = caller !== null && caller !== from ? { origin: { kind: 'agent' as const, seat: caller } } : {};
       // A217 — a request names when it is due and what «done» means. MSG-FILTERS-RELAX: a missing part is a warning.
       if (opts.intent === 'request' && (opts.deadline === undefined || !opts.done?.trim()))
@@ -763,6 +852,14 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const rawText = opts.bodyFile === undefined
         ? opts.body ?? positionalBody ?? await readStdin()
         : opts.bodyFile === '-' ? await readStdin() : await readFile(opts.bodyFile, 'utf8');
+      // MSG-POST-FROM-MUST-MATCH-SEAT: refuse 1~2 char placeholder bodies («x» etc.) with zero bypass options.
+      const trimmedRawText = rawText.trim();
+      const rawBodyChars = Array.from(trimmedRawText).length;
+      // 출처: MSG-POST-FROM-MUST-MATCH-SEAT — 본문 1~2자 자리표시(«x») 거부 · 옵션 0
+      const minNonPlaceholderChars = 3;
+      if (rawBodyChars > 0 && rawBodyChars < minNonPlaceholderChars) {
+        throw new Error(`msg post refused: placeholder body too short (${rawBodyChars} chars: ${JSON.stringify(trimmedRawText)}) — provide a real message body (at least ${minNonPlaceholderChars} chars)`);
+      }
       const text = watchModule !== null && watch !== null ? watchModule.withWatchFooter(rawText, watch) : rawText;
       for (const warning of postBodyWarnings(text))
         out.error(`msg post 경고: ${warning} — 본문을 확인하고 다음 보고는 --body-file 또는 stdin 사용`);
@@ -806,7 +903,34 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         ...(opts.done === undefined ? {} : { doneWhen: opts.done }),
         ...(opts.needsAck ? { needsAck: true } : {}),
         ...(opts.crownDirective === undefined ? {} : { crownDirective: opts.crownDirective }),
+        ...(opts.verb === undefined ? {} : { verb: opts.verb as import('../msg/msg-verbs.js').MsgVerb }),
         ...(opts.goal === undefined ? {} : { goal: opts.goal }) };
+      // MSG-POST-AT-ONE-SHOT — `--at <time>` persists a durable one-shot scheduled delivery instead of posting immediately.
+      if (opts.at !== undefined) {
+        const now = (deps.now ?? (() => new Date()))();
+        const deliverAt = parseScheduledAt(opts.at, now);
+        const scheduledExpiry = postExpiry({ kind: announce !== null ? ANNOUNCE_KIND : opts.kind ?? null, crownDirective: opts.crownDirective ?? null, goal: opts.goal ?? null,
+          senderAbove: (() => { try { return senderAboveOnLadder(loadFederationLadder(), from, to) === true; } catch { return false; } })(),
+          ...(opts.expires === undefined ? {} : { expires: opts.expires }), ...(opts.standing ? { standing: true } : {}),
+          ...(opts.expiry === false ? { expiry: false } : {}), now: new Date(deliverAt),
+          decisionTtlMs: (await import('../kit/hand-stuck/index.js')).decisionTtlMs() });
+        const scheduledEnvelope = {
+          ...envelope,
+          ...(scheduledExpiry.expiresAt === undefined ? {} : { expiresAt: scheduledExpiry.expiresAt }),
+        };
+        const stateRoot = withStore(store => dirname(dirname(store.storePath)));
+        const scheduled = scheduleOneShotMail(scheduledOneShotDbPath(stateRoot), {
+          envelope: scheduledEnvelope,
+          deliverAt,
+          now,
+        });
+        emit(
+          { scheduled: true, id: scheduled.id, to, deliverAt: scheduled.deliverAt, status: scheduled.status },
+          opts.json,
+          () => out.log(`msg post: scheduled one-shot ${scheduled.id} for ${to} at ${scheduled.deliverAt}`),
+        );
+        return;
+      }
       // DORMANT-ADDRESS REROUTE — a post to an address with no live tab (RES · REL · REVIEW-2 · JUD-2 · ORCHESTRATOR)
       // goes to the live reader instead (JUD · OP digest) unless the wake resolver finds a live reader for it (KIT
       // mail-route · LA-R2); the sender gets one line. A keyed relay is never rerouted.
@@ -814,10 +938,19 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         // KIT mail-route entrance — ✋ hand routing by root (WIP → TC · JUD verdict → JUDGE-BUTLER · env → GUARDIAN), then the
         // upward-mail rule (a hand's / sub-coordinator's non-urgent mail to the HQ · graphs/policies/upward-mail.yaml), then dormant.
         const entranceMoves = await routeAtEntrance(envelope, { ...(deps.wakeDeps ? { wakeDeps: deps.wakeDeps } : {}), ...(deps.classifyHand !== undefined ? { classifyHand: deps.classifyHand } : {}),
-          ...(deps.handCells !== undefined ? { cells: deps.handCells } : {}) });
+          ...(deps.handCells !== undefined ? { cells: deps.handCells } : {}),
+          ...(deps.questionPolicy !== undefined ? { questionPolicy: deps.questionPolicy } : {}), ...(deps.questionLedgerDir !== undefined ? { questionLedgerDir: deps.questionLedgerDir } : {}) });
         for (const move of entranceMoves) {
           debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : move.kind === 'dormant-reroute' ? 'msg.dormant-reroute' : 'msg.upward', 'rerouted', { from, to: move.to, into: move.into, kind: move.kind, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) });
           out.error(`msg post: ${move.note}`);
+        }
+        // QUESTION-TO-POLICY-GATE — a question the policy answered is never sent (0건 발신): no mail row is stored; the
+        // entrance wrote the enforcement receipt (events ledger) and the sender reads the policy answer + door.
+        const enforceMove = entranceMoves.find(m => m.kind === 'policy-enforce');
+        if (enforceMove) {
+          emit({ policyEnforced: enforceMove.rule ?? null, door: enforceMove.door ?? null, owner: enforceMove.owner ?? null, receipt: enforceMove.receipt ?? null, sent: 0, to }, opts.json,
+            () => out.log(`msg post: 발신 0건 — 정책 집행 ${enforceMove.rule ?? ''} · 문: ${enforceMove.door ?? ''} · 주인 ${enforceMove.owner ?? ''} · 영수 ${enforceMove.receipt ?? ''}`));
+          return;
         }
         // UPWARD-MAIL ② — a sub-coordinator's status to the HQ is one bus status line in its own space, not a mail (a bus
         // refusal posts the mail as addressed: never lost).
@@ -1090,7 +1223,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         + `\t(${wake.source}${wake.reason ? `: ${wake.reason}` : ''})`));
     })());
 
-  msg.command('address').description('Manage the central seat address registry')
+  msg.command('address', { hidden: true }).description('Manage the central seat address registry')
     .command('register <seat>').description('Register a seat in the central seat address registry')
     .option('--herdr-pane <pane>', 'Herdr pane ID, for example wJ:p10')
     .option('--els-pane <pane>', 'ELS address els:workspace/tab/pane')
@@ -1112,7 +1245,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       emit(result, opts.json, () => out.log(`${result.address}\t${result.host}:${result.paneId}\t${result.changed ? 'registered' : 'unchanged'}\twake=${result.wakeEnabled ? 'on' : 'off'}`));
     })());
 
-  msg.command('rla <command...>').description('Send an RLA question or release-loop command')
+  msg.command('rla <command...>', { hidden: true }).description('Send an RLA question or release-loop command')
     .option('--from <seat>', 'operator address', 'OP').option('--json')
     .action((parts: string[], opts: CommonOptions & { from?: string }) => run(() => {
       const command = parts.join(' ');
@@ -1125,7 +1258,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         () => out.log(`RLA ${isQuestion ? 'question' : 'command'} queued · #${posted.id} · ${body}`));
     })());
 
-  const group = msg.command('group').description('Manage local message group subscriptions');
+  const group = msg.command('group', { hidden: true }).description('Manage local message group subscriptions');
   group.command('create <name>').description('Create a group and subscribe its owner')
     .requiredOption('--from <seat>', 'seat creating and owning the group').option('--json')
     .action((name: string, opts: { from: string; json?: boolean }) => run(() => {
@@ -1175,7 +1308,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     ...(deps.authToken === undefined ? {} : { authToken: deps.authToken }),
     discoverUrl: () => discoverPostOfficeUrl(officeRoot()) });
 
-  msg.command('hook').description('Emit turn-boundary inbox context for Claude or Codex hooks')
+  msg.command('hook', { hidden: true }).description('Emit turn-boundary inbox context for Claude or Codex hooks')
     .requiredOption('--event <event>')
     .requiredOption('--format <format>')
     .option('--seat <seat>', 'seat ID or auto:cwd', 'auto:cwd')
@@ -1274,7 +1407,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     })());
 
   // MSG-NOISE (Q9 · EEMUA 191 daily bad-actor review) — the top sender × kind pairs by volume for the daily rationalisation.
-  msg.command('noise').description('Top 5 sender × kind by message count in a window (daily noise review)')
+  msg.command('noise', { hidden: true }).description('Top 5 sender × kind by message count in a window (daily noise review)')
     .option('--since <dur>', 'window: 30m · 6h · 24h · 7d (default 24h)', '24h').option('--top <n>', 'rows (default 5)', '5').option('--json')
     .action((opts: CommonOptions & { since: string; top: string }) => run(() => {
       const ms = parseExpiresDuration(opts.since);
@@ -1313,7 +1446,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     })());
 
   // MSG-LEDGER-RETENTION-INDEX ①③ — 7일 지난 배달·ack 끝난 직통 행을 보관 원장으로(원장 보존·커서 정리).
-  msg.command('archive').description('Move delivered-and-acked direct rows older than --days into the archive ledger')
+  msg.command('archive', { hidden: true }).description('Move delivered-and-acked direct rows older than --days into the archive ledger')
     .option('--archive <path>', 'archive ledger path (default: messages-archive.db beside the ledger)')
     .option('--days <n>', 'retention window in days', String(MSG_ARCHIVE_DEFAULT_DAYS))
     .option('--json')
@@ -1326,7 +1459,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     })());
 
   // MSG-SEAT-CURSOR-CLEANUP — 낡은 자리 커서를 미읽음 직전(또는 미읽음 0이면 최신 ID)까지 안전하게 전진.
-  msg.command('cursor-cleanup').description('Advance stale seat cursors safely without skipping unread mail')
+  msg.command('cursor-cleanup', { hidden: true }).description('Advance stale seat cursors safely without skipping unread mail')
     .option('--to <seat>', 'restrict cleanup to one seat')
     .option('--dry-run', 'preview cursor changes without writing')
     .option('--json')
@@ -1543,7 +1676,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       });
     })());
 
-  msg.command('serve').description('Run the independent, read-only post office SSE service')
+  msg.command('serve', { hidden: true }).description('Run the independent, read-only post office SSE service')
     .option('--sse', 'serve GET /stream')
     .option('--port <port>', 'port (or ELANOUS_MSG_SSE_PORT)')
     .option('--host <host>', 'bind address', '127.0.0.1')
@@ -1564,6 +1697,15 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         process.once('SIGTERM', stop);
       } catch (error) { store.close(); throw error; }
     })());
+
+  // MSG-THREE-VERBS (0.4.7 P1): keep public `eln msg` top-level subcommands <= 10 (MSG_PUBLIC_SUBCOMMANDS);
+  // legacy/internal subcommands remain registered and callable while hidden from default help output.
+  const publicSubcommands = new Set<string>(MSG_PUBLIC_SUBCOMMANDS);
+  for (const sub of msg.commands) {
+    if (!publicSubcommands.has(sub.name())) {
+      (sub as unknown as { _hidden?: boolean })._hidden = true;
+    }
+  }
 
   // Commander reports option/argument errors before action handlers run. Scope their exit code
   // to msg so unrelated commands keep their own error and help behavior.

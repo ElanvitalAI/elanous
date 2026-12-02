@@ -26,7 +26,7 @@ test('ledger and policy both missing → code defaults, a «default used» warni
   expect(f.review.primary).toBe('terra');
   expect(capOf('accountCap', f)).toBe(0.95);
   // the HQ host is never a test/gate candidate, paid VMs are not approved by default
-  expect(hostsFor('tsc', { facts: f })).toEqual(['minim5', 'mbp', 'node-b', 'node-c']);
+  expect(hostsFor('tsc', { facts: f })).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
   expect(hostsFor('pregate', { facts: f })).not.toContain('mshq');
 });
 
@@ -40,43 +40,43 @@ test('a corrupt policy file and a corrupt ledger fall back with warnings', () =>
 
 test('policy file overrides defaults: roles, health, review, caps, expiries, retry hosts', () => {
   writeFileSync(join(dir, 'policy.json'), JSON.stringify({
-    hosts: { 'node-c': { health: 'reserved', note: 'A164 queue' }, newbox: { roles: ['test', 'gate'], priority: 0 } },
+    hosts: { 'minih': { health: 'reserved', note: 'A164 queue' }, newbox: { roles: ['test', 'gate'], priority: 0 } },
     review: { primary: 'terra', fallback: 'grok', fallbackAfterFailures: 3 },
-    caps: { accountCap: 0.9 }, expiries: { 'review-auto-chain': '2026-12-01T00:00:00Z' }, retryHosts: ['minim5', 'node-b'],
+    caps: { accountCap: 0.9 }, expiries: { 'review-auto-chain': '2026-12-01T00:00:00Z' }, retryHosts: ['minim5', 'msb1'],
   }));
   const f = resourceFacts({ policyFile: join(dir, 'policy.json'), ledgerPath: join(dir, 'none.jsonl') });
   expect(hostsFor('test-run', { facts: f })[0]).toBe('newbox');
-  expect(hostsFor('test-run', { facts: f })).not.toContain('node-c');
-  expect(hostAllowed('node-c', 'pregate', f)?.why).toBe('reserved (A164 queue)');
+  expect(hostsFor('test-run', { facts: f })).not.toContain('minih');
+  expect(hostAllowed('minih', 'pregate', f)?.why).toBe('reserved (A164 queue)');
   expect(f.review.fallbackAfterFailures).toBe(3);
   expect(capOf('accountCap', f)).toBe(0.9);
   expect(expiryOf('review-auto-chain', f)).toBe(Date.parse('2026-12-01T00:00:00Z'));
-  expect(factGet(f, 'retryHosts')).toEqual(['minim5', 'node-b']);
+  expect(factGet(f, 'retryHosts')).toEqual(['minim5', 'msb1']);
   expect(factGet(f, 'expiry.review-auto-chain.epoch')).toBe(Date.parse('2026-12-01T00:00:00Z') / 1000);
 });
 
 test('migrated call sites pick hosts from the registry: ledger roles and health win over defaults', () => {
   const ledger = join(dir, 'events.jsonl');
   recordWorldEvents([
-    hostLine('node-b', { roles: ['test', 'gate', 'review'], health: 'unhealthy', healthNote: 'load 135/32' }),
+    hostLine('msb1', { roles: ['test', 'gate', 'review'], health: 'unhealthy', healthNote: 'load 135/32' }),
     hostLine('minim5', { roles: ['test', 'gate'] }),
     hostLine('studio2', { roles: ['test', 'gate'], ncpu: 24, priority: 0 }),
   ], ledger);
   const f = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: ledger });
   expect(f.sources).toContain('ledger');
-  expect(hostsFor('pregate', { facts: f })).toEqual(['studio2', 'minim5', 'mbp', 'node-c']);
+  expect(hostsFor('pregate', { facts: f })).toEqual(['studio2', 'minim5', 'mbp', 'minih']);
   const r = pickHost('pregate', { facts: f, probe: flat(1), leaseFull: new Set() });
   expect(r.host).toBe('studio2');
-  expect(r.skipped.find(s => s.host === 'node-b')?.why).toBe('unhealthy (load 135/32)');
+  expect(r.skipped.find(s => s.host === 'msb1')?.why).toBe('unhealthy (load 135/32)');
 });
 
 test('pickHost: least load per core wins; needCpu, exclude, leases at capacity and unreachable hosts are skipped', () => {
   const f = resolveFacts({ actors: null, policy: null });
-  const loads: Record<string, number> = { minim5: 9, mbp: 2, 'node-b': 1, 'node-c': 5 }; // Source: R-TST36 synthetic per-host load fixture
-  const probe = (h: string): HostProbe => (h === 'node-c' ? { host: h, reachable: false, load1: null, ncpu: null, why: 'ssh timeout' } : { host: h, reachable: true, load1: loads[h]!, ncpu: 10 });
-  expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set() }).host).toBe('node-b');
-  expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set(['node-b']) }).host).toBe('mbp');
-  expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set(), exclude: ['node-b', 'mbp'] }).host).toBe('minim5');
+  const loads: Record<string, number> = { minim5: 9, mbp: 2, 'msb1': 1, 'minih': 5 }; // Source: R-TST36 synthetic per-host load fixture
+  const probe = (h: string): HostProbe => (h === 'minih' ? { host: h, reachable: false, load1: null, ncpu: null, why: 'ssh timeout' } : { host: h, reachable: true, load1: loads[h]!, ncpu: 10 });
+  expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set() }).host).toBe('msb1');
+  expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set(['msb1']) }).host).toBe('mbp');
+  expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set(), exclude: ['msb1', 'mbp'] }).host).toBe('minim5');
   expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set(), needCpu: 9.5 }).host).toBe(null);
   const none = pickHost('tsc', { facts: f, probe, leaseFull: new Set(), needCpu: 9.5 });
   expect(none.why.startsWith('no host for tsc')).toBe(true);
@@ -90,11 +90,11 @@ test('paid VMs: routed only once approved — for burst too', () => {
 });
 
 test('a malformed policy entry is dropped alone: the ledger and the other entries still apply', () => {
-  const actors = [{ id: 'host:node-b', kind: 'host', host: 'node-b', declaredState: 'live', state: 'live', reason: null, meta: { health: 'unhealthy' } }];
-  const policy = { hosts: { 'node-b': null, 'node-c': { health: 'reserved' } }, caps: 'x', review: { primary: 'terra' } } as unknown as Parameters<typeof resolveFacts>[0]['policy'];
+  const actors = [{ id: 'host:msb1', kind: 'host', host: 'msb1', declaredState: 'live', state: 'live', reason: null, meta: { health: 'unhealthy' } }];
+  const policy = { hosts: { 'msb1': null, 'minih': { health: 'reserved' } }, caps: 'x', review: { primary: 'terra' } } as unknown as Parameters<typeof resolveFacts>[0]['policy'];
   const f = resolveFacts({ actors, policy });
   expect(hostsFor('pregate', { facts: f })).toEqual(['minim5', 'mbp']);
-  expect(f.warnings).toContain('policy hosts.node-b is not an object — ignored');
+  expect(f.warnings).toContain('policy hosts.msb1 is not an object — ignored');
   expect(f.warnings).toContain('policy caps is not an object — ignored');
 });
 
@@ -114,7 +114,7 @@ test('a host declared off in the world registry disappears from routing', () => 
   const ledger = join(dir, 'events.jsonl');
   recordWorldEvents([hostLine('mbp', {}, { declaredState: 'off' })], ledger);
   const f = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: ledger });
-  expect(hostsFor('review', { facts: f })).toEqual(['minim5', 'node-b']);
+  expect(hostsFor('review', { facts: f })).toEqual(['minim5', 'msb1']);
 });
 
 test('LLM account rows feed account names and usage', () => {

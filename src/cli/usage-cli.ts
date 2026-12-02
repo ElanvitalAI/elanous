@@ -26,7 +26,7 @@ import { defaultSshRunner, type SshRunner } from '../task-agent/parent-host.js';
 import { shellQuote } from '../task-agent/task-hand.js';
 import { listSshHosts } from '../ssh/ssh-hosts.js';
 import { formatMeasuredApiSpend, measuredApiSpend } from '../budget/measured-api-spend.js';
-import { adviseSubscriptions } from '../model-tier/subscription-advisor.js';
+import { adviseSubscriptions, type SubscriptionPlanPricing } from '../model-tier/subscription-advisor.js';
 import { subscriptionAdvisorLedgerInput } from '../model-tier/subscription-advisor-ledger.js';
 import { authorizeRouterFeature, envMembershipResolver } from '../plugins/smart-router/consumer.js';
 
@@ -37,11 +37,16 @@ export interface UsageCliDeps {
   /** AUTHORING-PAYS-CREDITS — today's authoring calls by how they paid (null = unreadable). */
   readonly authoringPay?: () => AuthoringPayDay | null;
   readonly out?: { log: (s: string) => void };
+  /** LLM-SUBSCRIPTION-PACING — the 페이스 lines for this report (default: mix.yaml over the report itself, only when `collect` is
+   *  the live collector · a test that injects `collect` gets no lines unless it passes this). */
+  readonly pacingLines?: (report: Awaited<ReturnType<typeof collectUnifiedUsage>>, nowMs: number) => string[];
   /** Read-only LogStore query seam; returns stored llm-usage rows, newest first. */
   readonly readRunLogs?: (query: LogQuery) => LogStoreRow[];
   /** Federation seams: the configured fleet plus this HQ host, and bounded SSH. */
   readonly usageHosts?: () => UsageHostRoster | Promise<UsageHostRoster>;
   readonly ssh?: SshRunner;
+  /** Optional per-host remote config directory overrides (resolved on remote host otherwise). */
+  readonly remoteConfigDirs?: Readonly<Record<string, string>>;
   /** 시험 심 — 실물 네트워크를 안 탄다. */
   readonly list?: typeof listCodexResetCredits;
   readonly consume?: typeof consumeCodexResetCredits;
@@ -57,6 +62,8 @@ export interface UsageCliDeps {
   readonly advisorMembership?: () => string | null | undefined;
   /** 구독 조언자 시계 심(terra r1 mustFix ③ · PR 39662 r2) — 주·월 집계 창의 기준 시각. 기본 = 실시간(Date.now). */
   readonly advisorNow?: () => number;
+  /** 구독 조언자 근거 가격표 심(SUBSCRIPTION-ADVISOR-SAVINGS-FU) — 미제공 시 금액 비공개 유지. */
+  readonly advisorPlanPricing?: Readonly<Record<string, SubscriptionPlanPricing>>;
 }
 
 /** 계정 이름 → CODEX_HOME 기본 표.
@@ -273,15 +280,44 @@ function mergeUsageRows(groups: readonly FederatedUsageRow[][], axis: 'run' | 'r
   return [...merged.values()];
 }
 
-function readRemoteUsage(host: string, axis: 'run' | 'role' | UsageAxis, opts: { run?: string; sinceMs?: number }, ssh: SshRunner): { rows?: FederatedUsageRow[]; reason?: string } {
+/**
+ * 원격 호스트의 설정 경로를 해석해(고정 `~/.elanous` 탈피) 로그 저장소 존재 여부를 확인하고
+ * `eln --config-dir "$ELANOUS_REMOTE_CFG" usage ...` 를 실행하는 셸 스크립트를 만든다.
+ * 우선순위: 호스트별 명시 `remoteConfigDir` > 원격 환경 `ELANOUS_CONFIG_DIR` > `$HOME/.elanous`.
+ * 로그 저장소도 원격 `ELANOUS_LOGS_DB` · `config.json` 의 `logs.dbPath|path|dir` 를 순서대로 해석한다.
+ */
+export function buildRemoteUsageShellScript(
+  usageSubcommandArgs: readonly string[],
+  remoteConfigDir?: string,
+): string {
+  const cfgAssign = remoteConfigDir
+    ? `ELANOUS_REMOTE_CFG=${shellQuote(remoteConfigDir)}`
+    : 'ELANOUS_REMOTE_CFG="${ELANOUS_CONFIG_DIR:-$HOME/.elanous}"';
+  return [
+    cfgAssign,
+    'ELANOUS_REMOTE_DB="${ELANOUS_LOGS_DB:-$ELANOUS_REMOTE_CFG/logs/logs.db}"',
+    'if [ ! -f "$ELANOUS_REMOTE_DB" ] && [ -f "$ELANOUS_REMOTE_CFG/config.json" ]; then ' +
+      'CUSTOM_DB=$(bun -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const p=c?.logs?.dbPath||c?.logs?.path||(c?.logs?.dir?c.logs.dir+"/logs.db":"");if(typeof p==="string"&&p)console.log(p);}catch{}\' "$ELANOUS_REMOTE_CFG/config.json" 2>/dev/null || true); ' +
+      '[ -n "$CUSTOM_DB" ] && ELANOUS_REMOTE_DB="$CUSTOM_DB"; fi',
+    'test -f "$ELANOUS_REMOTE_DB" || { echo usage-store-missing >&2; exit 68; }',
+    ['eln', '--config-dir', '"$ELANOUS_REMOTE_CFG"', 'usage', ...usageSubcommandArgs].join(' '),
+  ].join('; ');
+}
+
+function readRemoteUsage(
+  host: string,
+  axis: 'run' | 'role' | UsageAxis,
+  opts: { run?: string; sinceMs?: number; remoteConfigDir?: string },
+  ssh: SshRunner,
+): { rows?: FederatedUsageRow[]; reason?: string } {
   if (!SSH_HOST.test(host)) return { reason: '호스트 이름 오류' };
-  const args = ['eln', '--config-dir', '"$HOME"/.elanous', 'usage', 'runs', '--by', shellQuote(axis), '--json'];
-  if (opts.run !== undefined) args.push('--run', shellQuote(opts.run));
-  if (opts.sinceMs !== undefined) args.push('--since', shellQuote(new Date(opts.sinceMs).toISOString()));
+  const subArgs = ['runs', '--by', shellQuote(axis), '--json'];
+  if (opts.run !== undefined) subArgs.push('--run', shellQuote(opts.run));
+  if (opts.sinceMs !== undefined) subArgs.push('--since', shellQuote(new Date(opts.sinceMs).toISOString()));
   try {
     // The local usage command returns [] when its store is absent. Check the
-    // same configured store first so federation cannot count absence as zero.
-    const result = ssh(host, 'test -f "$HOME"/.elanous/logs/logs.db || { echo usage-store-missing >&2; exit 68; }; ' + args.join(' '), 20_000);
+    // resolved configured store first so federation cannot count absence as zero.
+    const result = ssh(host, buildRemoteUsageShellScript(subArgs, opts.remoteConfigDir), 20_000);
     if (result.status === 68 || result.stderr.includes('usage-store-missing')) return { reason: '원격 logs.db 없음' };
     if (result.status !== 0) return { reason: result.status === null ? '시간 초과 또는 SSH 실패' : `SSH/원격 명령 rc=${result.status}` };
     const parsed: unknown = JSON.parse(result.stdout);
@@ -308,13 +344,17 @@ function validCacheReport(value: unknown): value is CacheUsageReport {
     && (report.compactions === null || typeof report.compactions === 'number' && Number.isSafeInteger(report.compactions) && report.compactions >= 0);
 }
 
-function readRemoteCache(host: string, opts: { session?: string; sinceMs?: number }, ssh: SshRunner): { report?: CacheUsageReport; reason?: string } {
+function readRemoteCache(
+  host: string,
+  opts: { session?: string; sinceMs?: number; remoteConfigDir?: string },
+  ssh: SshRunner,
+): { report?: CacheUsageReport; reason?: string } {
   if (!SSH_HOST.test(host)) return { reason: '호스트 이름 오류' };
-  const args = ['eln', '--config-dir', '"$HOME"/.elanous', 'usage', 'cache', '--json'];
-  if (opts.session !== undefined) args.push('--session', shellQuote(opts.session));
-  if (opts.sinceMs !== undefined) args.push('--since', shellQuote(new Date(opts.sinceMs).toISOString()));
+  const subArgs = ['cache', '--json'];
+  if (opts.session !== undefined) subArgs.push('--session', shellQuote(opts.session));
+  if (opts.sinceMs !== undefined) subArgs.push('--since', shellQuote(new Date(opts.sinceMs).toISOString()));
   try {
-    const result = ssh(host, 'test -f "$HOME"/.elanous/logs/logs.db || { echo usage-store-missing >&2; exit 68; }; ' + args.join(' '), 20_000);
+    const result = ssh(host, buildRemoteUsageShellScript(subArgs, opts.remoteConfigDir), 20_000);
     if (result.status === 68 || result.stderr.includes('usage-store-missing')) return { reason: '원격 logs.db 없음' };
     if (result.status !== 0) return { reason: result.status === null ? '시간 초과 또는 SSH 실패' : `SSH/원격 명령 rc=${result.status}` };
     const parsed: unknown = JSON.parse(result.stdout);
@@ -447,6 +487,8 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       out.log(formatUnifiedUsage(report));
       if (creditPlan || authoringPay) out.log(['', 'codex 크레딧', ...(creditPlan ? formatCodexCreditPlan(creditPlan) : []).map((l) => `  ${l}`), ...(authoringPay ? [`  ${formatAuthoringPayDay(authoringPay)}`] : [])].join('\n'));
       out.log(formatMeasuredApiSpend(spend));
+      const pacing = deps.pacingLines ?? (deps.collect ? null : livePacingLines);
+      if (pacing) { try { const lines = pacing(report, nowMs); if (lines.length) out.log(['', ...lines].join('\n')); } catch { /* observation only */ } }
     });
 
   usage
@@ -519,7 +561,7 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
             continue;
           }
           const remote = readRemoteUsage(host, opts.by as 'run' | 'role' | UsageAxis,
-            { run: opts.run, sinceMs }, deps.ssh ?? defaultSshRunner);
+            { run: opts.run, sinceMs, remoteConfigDir: deps.remoteConfigDirs?.[host] }, deps.ssh ?? defaultSshRunner);
           if (remote.rows) { hosts.push({ host, status: 'ok' }); parts.push(remote.rows); }
           else hosts.push({ host, status: 'unmeasured', reason: remote.reason ?? '원인 미상' });
         }
@@ -672,7 +714,11 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
           hosts.push({ host, status: 'unmeasured', reason: '현재 호스트와 중복 가능 — 원격 제외' });
           continue;
         }
-        const remote = readRemoteCache(host, { session: opts.session, sinceMs }, deps.ssh ?? defaultSshRunner);
+        const remote = readRemoteCache(
+          host,
+          { session: opts.session, sinceMs, remoteConfigDir: deps.remoteConfigDirs?.[host] },
+          deps.ssh ?? defaultSshRunner,
+        );
         if (remote.report) { hosts.push({ host, status: 'ok' }); reports.push(remote.report); }
         else hosts.push({ host, status: 'unmeasured', reason: remote.reason ?? '원인 미상' });
       }
@@ -737,6 +783,7 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
         ...(deps.advisorReadSnapshot ? { readSnapshot: deps.advisorReadSnapshot } : {}),
         // terra r1 mustFix ③(PR 39662 r2) — 조언자 시계 주입: 없으면 실시간(Date.now). 시험은 고정 시각(실행 날짜 무관).
         ...(deps.advisorNow ? { now: deps.advisorNow } : {}),
+        ...(deps.advisorPlanPricing ? { planPricing: deps.advisorPlanPricing } : {}),
       });
       const report = adviseSubscriptions(ledgerInput);
       if (json) {
@@ -789,4 +836,19 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       else out.log(`⚠️ 쓴 «뒤» 조회에 실패했다(${after.kind}) — 소비 자체는 위 줄이 증거다.`);
     });
 
+}
+
+/** LLM-SUBSCRIPTION-PACING: pace per subscription window ⊕ the recommended burn order, from this very report (fresh numbers). */
+function livePacingLines(report: Awaited<ReturnType<typeof collectUnifiedUsage>>, nowMs: number): string[] {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
+  const { llmUsageSnapshotFromReport } = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');
+  const { loadLlmAccountPack } = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const { policy } = mix.loadMix();
+  if (!policy) return [];
+  const caps: Record<string, number | null> = {};
+  for (const [p, pp] of Object.entries(loadLlmAccountPack().pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[`${p}:${a}`] = ap.capPercent;
+  const rows = mix.paceRows(llmUsageSnapshotFromReport(report, nowMs).accounts, caps, policy, nowMs);
+  return mix.paceUsageLines(rows, mix.burnOrder(rows, Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id)));
 }

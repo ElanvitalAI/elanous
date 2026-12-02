@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-CARD-CAP-STARVE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 COS-CARD-CAP-STARVE",
+      "reason": "COS brief:OP and fold:OP deliver 1 guaranteed bundle card every 30 min (bundle_guarantee_min) even under saturated hourly cap 6, with zero next-tick starvation loops (5 seeds · legacy+graph)"
+    }
+  }
+}

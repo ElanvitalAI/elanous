@@ -175,6 +175,94 @@ async function runRunDoctorHandStall(ctx: SimWorldScenarioContext): Promise<SimW
       return fail('dump-read-failure-kpi-not-null', { facts: obsFail.facts, kpiFail });
     }
 
+    // Failure path: receipt ledger write failure -> action reports failed (not acted), no mark, no success receipt
+    const wfRoot = join(root, 'receipt-write-fail');
+    const wfMem = fileAgentMemory(wfRoot, card.id, card.supervisor);
+    const wfPorts: AgentPorts = { memory: wfMem, post: () => 1, beat: () => {}, speak: () => {}, llm: null };
+    const wfLedger: HandStallRow[] = [];
+    const wfViews: HandView[] = [
+      {
+        seat: 'HAND-09',
+        address: 'node-a:w/t/p09',
+        status: { state: 'WAITING_APPROVAL', reason: 'APPROVAL_PENDING', since: minAgo(3) },
+        approval: { mailId: 9300 + ctx.seed, seat: 'HAND-09', command: `T=/tmp/wf-s${ctx.seed} && rm -rf "$T"`, reason: 'destructive: recursive rm outside temp dirs ($T)', atMs: minAgo(3) },
+      },
+      { seat: 'HAND-10', address: 'node-a:w/t/p10', activity: 'idle', hand: { id: 7300 + ctx.seed, owner: 'JUD', sinceMs: minAgo(15) } },
+    ];
+    const wfDeps: RunDoctorDeps = {
+      ...deps,
+      continueHand: async () => ({ ok: true, line: 'sent' }),
+      handStall: {
+        ...deps.handStall!,
+        views: async () => wfViews,
+        approve: async (req) => ({ ok: true, line: `#${req.mailId} accepted` }),
+        post: () => 701,
+        record: () => {
+          throw new Error('ENOSPC: simulated receipt ledger write failure');
+        },
+        recordKpi: () => ({ ok: true, line: 'ok' }),
+      },
+    };
+    const wfRep = await tickAgent(card, createBody({ stateRoot: wfRoot, card }, wfDeps), wfPorts, new Date(T0));
+    const wfMarks = Object.keys(wfMem.readState().marks ?? {});
+    if (wfRep.acted.length !== 0 || wfLedger.length !== 0 || wfMarks.length !== 0) {
+      return fail('receipt-write-failure-not-fail-closed', { acted: wfRep.acted, wfLedger, wfMarks });
+    }
+
+    // Edge & guard: unsafe destructive approval never auto-approved (0 keys, OP card) + silent hand -> DSP card
+    const edgeRoot = join(root, 'edge-guard');
+    const edgeMem = fileAgentMemory(edgeRoot, card.id, card.supervisor);
+    const edgePorts: AgentPorts = { memory: edgeMem, post: () => 1, beat: () => {}, speak: () => {}, llm: null };
+    const edgeApproved: number[] = [];
+    const edgeTyped: string[] = [];
+    const edgeCards: Array<{ key: string; to: string; body: string }> = [];
+    const edgeLedger: HandStallRow[] = [];
+    const edgeViews: HandView[] = [
+      {
+        seat: 'HAND-11',
+        address: 'node-a:w/t/p11',
+        status: { state: 'WAITING_APPROVAL', reason: 'APPROVAL_PENDING', since: minAgo(8) },
+        approval: { mailId: 9400 + ctx.seed, seat: 'HAND-11', command: 'rm -rf /var/important', reason: 'destructive: recursive rm outside temp dirs', atMs: minAgo(8) },
+      },
+      { seat: 'HAND-12', address: 'node-a:w/t/p12', activity: 'working', lastOutputAtMs: minAgo(25) },
+    ];
+    const edgeDeps: RunDoctorDeps = {
+      ...deps,
+      continueHand: async (address) => {
+        edgeTyped.push(address);
+        return { ok: true, line: 'sent' };
+      },
+      handStall: {
+        ...deps.handStall!,
+        views: async () => edgeViews,
+        approve: async (req) => {
+          edgeApproved.push(req.mailId);
+          return { ok: true, line: `#${req.mailId} accepted` };
+        },
+        post: (key, to, body) => {
+          if (edgeCards.some(c => c.key === key)) return null;
+          edgeCards.push({ key, to, body });
+          return 800 + edgeCards.length;
+        },
+        record: (row) => {
+          edgeLedger.push(row);
+        },
+        recordKpi: () => ({ ok: true, line: 'ok' }),
+      },
+    };
+    const edgeBody = createBody({ stateRoot: edgeRoot, card }, edgeDeps);
+    await tickAgent(card, edgeBody, edgePorts, new Date(T0));
+    await tickAgent(card, edgeBody, edgePorts, new Date(T0 + 60_000));
+    if (edgeApproved.length !== 0 || edgeTyped.includes('node-a:w/t/p11')) {
+      return fail('unsafe-approval-auto-acted', { edgeApproved, edgeTyped });
+    }
+    if (!edgeCards.some(c => c.to === 'OP' && c.key.includes('HAND-11'))) {
+      return fail('unsafe-approval-missing-op-card', { edgeCards });
+    }
+    if (!edgeCards.some(c => c.to === 'DSP' && c.key.includes('HAND-12'))) {
+      return fail('silent-hand-missing-dsp-card', { edgeCards });
+    }
+
     return { ok: true };
   } finally {
     rmSync(root, { recursive: true, force: true });

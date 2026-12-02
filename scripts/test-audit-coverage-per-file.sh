@@ -1,5 +1,5 @@
 #!/bin/bash
-# K10 D5b ① — test/ 파일별 커버리지(node-b). 산출: ~/f-audit/cov/<n>/lcov.info ⊕ index.tsv(file n rc secs)
+# K10 D5b ① — test/ 파일별 커버리지(msb1). 산출: ~/f-audit/cov/<n>/lcov.info ⊕ index.tsv(file n rc secs)
 set -u
 A=~/f-audit; rm -rf $A && mkdir -p $A/cov $A/logs && cd $A
 git clone -q --depth 1 file://$HOME/mirror/elanous-agent.git repo || exit 2

@@ -6,6 +6,16 @@ import { HARNESS_CORE_KINDS, getNodeKind } from '../graph-kinds/registry.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
 import {
+  collectV2PolicyRefs,
+  isPolicyDefaultValid,
+  loadGraphV2PolicyLowerConfig,
+  lowerV2PolicyKeysToManifest,
+  type GraphManifestAllowDeclaration,
+  type GraphManifestForbidDeclaration,
+  type GraphV2PolicyLowerConfig,
+  type LoweredGraphManifest,
+} from './policy-manifest.js';
+import {
   BUILTIN_CAPABILITIES,
   BUILTIN_OUTCOMES,
   BUILTIN_VERBS,
@@ -53,6 +63,17 @@ export {
   type RegisteredGraphVocabEntry,
 };
 
+export {
+  collectV2PolicyRefs,
+  isPolicyDefaultValid,
+  loadGraphV2PolicyLowerConfig,
+  lowerV2PolicyKeysToManifest,
+  type GraphManifestAllowDeclaration,
+  type GraphManifestForbidDeclaration,
+  type GraphV2PolicyLowerConfig,
+  type LoweredGraphManifest,
+};
+
 export interface GraphV2Issue { readonly path: string; readonly message: string }
 export interface LowerGraphV2Options {
   readonly label?: string;
@@ -71,6 +92,7 @@ export interface GraphV2ExtensionLedger { readonly bundle?: GraphExtensionMap; r
   readonly loop?: GraphExtensionMap; readonly policy?: GraphExtensionMap }
 export interface LowerGraphV2Result { readonly template?: GraphTemplateSpec; readonly errors: readonly GraphV2Issue[];
   readonly warnings: readonly GraphV2Issue[]; readonly bundleExt?: GraphExtensionMap;
+  readonly manifest?: LoweredGraphManifest;
   readonly ledgerExtensions?: { readonly graphHash: string; readonly ext: GraphV2ExtensionLedger } }
 
 export type GraphV2LoopStopWhenVerdict = 'stop' | 'continue' | 'unknown';
@@ -314,12 +336,12 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     namespaceUnmappedExtensions(head, sourceNamespace, ['id', 'version', 'layer', 'purpose', 'ext'])), `${label}/graph/ext`, errors);
   const docBundleExt = parseExt(doc.ext, `${label}/ext`, errors);
   const bundleExt = parseExt(combineExt(`${label}/bundle/ext`, errors, parseExt(options.bundleExt, `${label}/bundle/ext`, errors), docBundleExt,
-    namespaceUnmappedExtensions(doc, sourceNamespace, ['apiVersion', 'graph', 'cap', 'loop', 'entry', 'nodes', 'edges', 'terminal', 'policy', 'allow', 'observe', 'packs', 'sims', 'supervisors', 'ext'])), `${label}/bundle/ext`, errors);
+    namespaceUnmappedExtensions(doc, sourceNamespace, ['apiVersion', 'graph', 'cap', 'loop', 'entry', 'nodes', 'edges', 'terminal', 'policy', 'allow', 'forbid', 'observe', 'packs', 'sims', 'supervisors', 'ext'])), `${label}/bundle/ext`, errors);
   const loopRaw = record(doc.loop);
   if (doc.loop !== undefined && !loopRaw) errors.push({ path: `${label}/loop`, message: 'loop 는 맵이어야 한다' });
   for (const key of ['root', 'parent', 'stage']) if (loopRaw?.[key] !== undefined && typeof loopRaw[key] !== 'string')
     errors.push({ path: `${label}/loop/${key}`, message: `${key} 는 문자열이어야 한다` });
-  for (const key of ['scope', 'authority', 'budget', 'trigger']) if (loopRaw?.[key] !== undefined && !record(loopRaw[key]))
+  for (const key of ['scope', 'authority', 'budget', 'trigger', 'relations']) if (loopRaw?.[key] !== undefined && !record(loopRaw[key]))
     errors.push({ path: `${label}/loop/${key}`, message: `${key} 는 맵이어야 한다` });
   const loopBudget = record(loopRaw?.budget);
   if (loopBudget && Object.keys(loopBudget).some(key => !['runs_per_day', 'llm_calls', 'wall'].includes(key)))
@@ -340,27 +362,21 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   if (loopAuthority && Object.keys(loopAuthority).length > 0)
     errors.push({ path: `${label}/loop/authority`, message: 'loop authority cap·hitl 은 실행 경계에서 강제되지 않아 안전 거부한다' });
   const loopExt = parseExt(combineExt(`${label}/loop/ext`, errors, parseExt(loopRaw?.ext, `${label}/loop/ext`, errors),
-    namespaceUnmappedExtensions(loopRaw, sourceNamespace, ['root', 'parent', 'stage', 'trigger', 'scope', 'authority', 'budget', 'stop_when', 'ext'])), `${label}/loop/ext`, errors);
+    namespaceUnmappedExtensions(loopRaw, sourceNamespace, ['root', 'parent', 'stage', 'trigger', 'relations', 'scope', 'authority', 'budget', 'stop_when', 'ext'])), `${label}/loop/ext`, errors);
   if (doc.cap !== undefined && !['L0', 'L1', 'L2', 'L3'].includes(String(doc.cap)))
     errors.push({ path: `${label}/cap`, message: 'cap 은 L0·L1·L2·L3 중 하나여야 한다' });
   // GRAPH-CAP-ENFORCE — 상한은 더 이상 안전거부하지 않는다: 선언은 그대로 v2 판에 실리고
   // 실행 상한은 graph-runner/cap-inherit.ts 가 런 시작·재개·적용 경계에서 집행한다.
+  // GRAPH-V2-LOWER-POLICY-KEYS — allow·forbid·policy 키는 lowerV2PolicyKeysToManifest 로 검증해
+  // v1 graphManifests 형식으로 낮추고 v1 집행기(graph-manifest-loader.ts)가 그대로 집행한다.
   const allowRaw = record(doc.allow);
-  if (doc.allow !== undefined) errors.push({ path: `${label}/allow`, message: 'allow 정책은 runGraph IR 에서 강제되지 않아 안전 거부한다' });
-  if (doc.allow !== undefined && !allowRaw) errors.push({ path: `${label}/allow`, message: 'allow 는 맵이어야 한다' });
-  if (allowRaw && Object.entries(allowRaw).some(([key, value]) => !['skills', 'recipes', 'mcp'].includes(key) || !list(value)))
-    errors.push({ path: `${label}/allow`, message: 'allow 는 skills·recipes·mcp 문자열 목록만 허용한다' });
+  const forbidRaw = record(doc.forbid);
   if (doc.packs !== undefined && !list(doc.packs)) errors.push({ path: `${label}/packs`, message: 'packs 는 문자열 목록이어야 한다' });
   if (doc.sims !== undefined && !list(doc.sims)) errors.push({ path: `${label}/sims`, message: 'sims 는 문자열 목록이어야 한다' });
   if (doc.observe !== undefined && !record(doc.observe)) errors.push({ path: `${label}/observe`, message: 'observe 는 맵이어야 한다' });
   const policyRaw = record(doc.policy);
-  if (doc.policy !== undefined && !policyRaw) errors.push({ path: label + '/policy', message: 'policy 는 맵이어야 한다' });
   const policyExt = parseExt(policyRaw?.ext, label + '/policy/ext', errors);
   const policyHitl = list(policyRaw?.hitl);
-  if (policyRaw?.hitl !== undefined && (!policyHitl || new Set(policyHitl).size !== policyHitl.length))
-    errors.push({ path: label + '/policy/hitl', message: 'policy.hitl 은 중복 없는 문자열 목록이어야 한다' });
-  if (policyRaw && Object.keys(policyRaw).some(key => !['ext', 'hitl'].includes(key)))
-    errors.push({ path: label + '/policy', message: '미지원 policy 선언은 실행 경계에서 강제되지 않아 안전 거부한다' });
   const nodesRaw = Array.isArray(doc.nodes) ? doc.nodes : undefined;
   if (!nodesRaw || nodesRaw.length === 0) errors.push({ path: `${label}/nodes`, message: 'nodes 는 비어 있지 않은 목록이어야 한다' });
   const entry = typeof doc.entry === 'string' ? doc.entry : undefined;
@@ -632,6 +648,14 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     }
   }
   const hitlNodeIds = (nodesRaw ?? []).flatMap(value => { const node = record(value); return node?.type === 'hitl' && typeof node.id === 'string' ? [node.id] : []; });
+  const loweredManifest = lowerV2PolicyKeysToManifest({
+    label,
+    graphId: typeof head?.id === 'string' ? head.id : '',
+    purpose: typeof head?.purpose === 'string' ? head.purpose : '',
+    doc,
+    hitlNodeIds,
+    errors,
+  });
   if (policyRaw?.hitl !== undefined && policyHitl && (policyHitl.length !== hitlNodeIds.length ||
       hitlNodeIds.some(id => !policyHitl.includes(id)) || policyHitl.some(id => !hitlNodeIds.includes(id))))
     errors.push({ path: label + '/policy/hitl', message: 'policy.hitl 과 type: hitl 노드 목록은 정확히 같아야 한다' });
@@ -649,8 +673,16 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   }
   if (errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };
   const version = Number.parseInt(semver, 10);
+  const legacyLoop: Record<string, unknown> = {
+    ...(typeof loopRaw?.root === 'string' ? { root: loopRaw.root } : {}),
+    ...(typeof loopRaw?.parent === 'string' ? { parent: loopRaw.parent } : {}),
+    ...(typeof loopRaw?.stage === 'string' ? { stage: loopRaw.stage } : {}),
+    ...(loopRaw?.trigger ? { trigger: loopRaw.trigger } : {}),
+    ...(loopRaw?.relations ? { relations: loopRaw.relations } : {}),
+  };
   const legacySource = stringifyYaml({ graph_id: head!.id, version, entry_node: entry, terminal_nodes: terminal,
-    ...(maxParallel.length ? { max_parallel_nodes: Math.max(...maxParallel) } : {}), ...(loopRaw?.trigger ? { loop: { trigger: loopRaw.trigger } } : {}),
+    ...(maxParallel.length ? { max_parallel_nodes: Math.max(...maxParallel) } : {}),
+    ...(Object.keys(legacyLoop).length ? { loop: legacyLoop } : {}),
     ...(doc.supervisors === undefined ? {} : { supervisors: doc.supervisors }), nodes: v1Nodes, edges: v1Edges });
   const parsed = parseGraphTemplateYaml(legacySource, label);
   errors.push(...parsed.errors); warnings.push(...parsed.warnings);
@@ -672,6 +704,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   const declaration: GraphV2Declaration = { apiVersion: 'elanous.dev/graph/v2', sourceVersion: semver,
     layer: head!.layer as 'flow' | 'unit', purpose: head!.purpose as string,
     ...(typeof doc.cap === 'string' ? { cap: doc.cap } : {}), ...(allowRaw ? { allow: allowRaw } : {}),
+    ...(forbidRaw ? { forbid: forbidRaw } : {}),
     ...(list(doc.packs) ? { packs: list(doc.packs)! } : {}), ...(record(doc.observe) ? { observe: record(doc.observe)! } : {}),
     ...(list(doc.sims) ? { sims: list(doc.sims)! } : {}),
     ...(policyRaw ? { policy: { ...policyRaw, ...(policyExt ? { ext: policyExt } : {}) } } : {}),
@@ -711,5 +744,12 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     edges: base.edges.map((edge, index) => ({ index, from: edge.from, ...(edgeExtByIndex[index] ? { ext: edgeExtByIndex[index] } : {}) })),
     ...(loopExt ? { loop: loopExt } : {}), ...(policyExt ? { policy: policyExt } : {}),
   } };
-  return { template, errors, warnings, ...(bundleExt ? { bundleExt } : {}), ledgerExtensions };
+  return {
+    template,
+    errors,
+    warnings,
+    ...(bundleExt ? { bundleExt } : {}),
+    ...(loweredManifest ? { manifest: loweredManifest } : {}),
+    ledgerExtensions,
+  };
 }

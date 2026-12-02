@@ -59,7 +59,7 @@ test('actionable mail without a terminal receipt is counted: request · decision
   const store = open();
   store.post({ from: 'TC', to: 'OP', body: APPROVAL, intent: 'request' });
   store.post({ from: 'UX', to: 'OP', body: 'pick A or B', intent: 'decision' });
-  store.post({ from: 'RES', to: 'OP', body: 'node-b down', intent: 'alert' });
+  store.post({ from: 'RES', to: 'OP', body: 'msb1 down', intent: 'alert' });
   store.post({ from: 'REL', to: 'OP', body: 'read and confirm', intent: 'info', needsAck: true });
   store.post({ from: 'JUD', to: 'OP', body: 'FYI', intent: 'info' });
   const seen = store.post({ from: 'MK', to: 'OP', body: 'review deck?', intent: 'request' });

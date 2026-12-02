@@ -21,10 +21,10 @@ describe('membership', () => {
   test('the shipped tree: COS in OP · DSP in OP (declared · CEO 11-30 10:1x) · guardian · release-rocket in SUP (CEO 12-01 10:5x «DSP·COS 는 OP · 나머지 루프는 SUP»)', () => {
     const m = new Map(loopMembership(readAgents(REPO), DEFAULT_ORG).map(r => [r.id, r]));
     expect(m.get('steward-mail')).toEqual({ id: 'steward-mail', address: 'COS', space: 'OP', declared: true, l0: 'OP' });
-    expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'SUP', declared: true, l0: 'GUARDIAN' });
+    expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'SUP', declared: true, l0: 'OP' }); // FEDERATION-YAML-1201 (#41531): duty escalation-parent → l0 OP · space SUP 는 agent.yaml 선언 불변
     expect(m.get('dsp')).toEqual({ id: 'dsp', address: 'DSP', space: 'OP', declared: true, l0: 'OP' });
     expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'SUP', declared: true, l0: 'RELEASE-ROCKET' });
-    expect(m.get('judge-butler')?.space).toBe('JUD');
+    expect(m.get('judge-butler')?.space).toBe('SUP'); // FEDERATION-YAML-1201 (#41531): JUD 탭 폐쇄(12-01) → duty escalation-parent · l0 OP · space: SUP 선언
   });
   test('orgSpaceOfSeat: a conversational seat is its own space · a loop-agent seat climbs the ladder', () => {
     expect(orgSpaceOfSeat(DEFAULT_ORG, 'jud')).toBe('JUD');

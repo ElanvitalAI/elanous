@@ -11,7 +11,7 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const meta = { bearerToken: 'owner-secret', noAuth: false };
 
 const TOKEN = 'elt_FAKEinPNGmetadata1234567890';
-const ADDRESS = 'user-mbp.tail1a2b3c.ts.net';
+const ADDRESS = 'joosung-mbp.tail1a2b3c.ts.net';
 
 function crc32(buf: Buffer): number {
   let c = ~0;

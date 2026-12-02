@@ -21,7 +21,7 @@ catalog_id: elanous-node-catalog
 version: 1
 
 kinds:
-  existing: [agent, gate, git, judge, observe, hitl, prompt, subgraph, classify, capability, memory]
+  existing: [agent, gate, git, judge, observe, hitl, prompt, subgraph, classify, capability, memory, decision]
   proposed: {}
 
 roles:

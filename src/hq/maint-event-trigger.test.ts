@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { appendTriggerEvent, triggerEventLedgerPath } from '../loops/trigger-events.js';
+import { listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger, triggersForEvent } from '../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { decideAcquire, decideRelease, fileLeaseStore, parseLease, serializeLease } from './lease.js';
 import type { HqMovePorts } from './promote.js';
@@ -9,9 +12,14 @@ import {
   classifyHqUnhealthyEvent,
   HQ_MAINT_EVENT_GRAPH_PATH,
   HQ_UNHEALTHY_TRIGGER_PATH,
+  hqMaintEventReceiptPath,
   loadHqMaintEventPolicy,
+  readLatestHqUnhealthyEvent,
+  runHqMaintEventFromTriggerContext,
   runHqMaintEventGraph,
 } from './maint-event-trigger.js';
+
+const REPO_ROOT = resolve(import.meta.dir, '../..');
 
 const temps: string[] = [];
 afterEach(() => {
@@ -167,5 +175,109 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
     expect(res.ignored).toBe(true);
     expect(res.path).toEqual(['classify-event', 'done']);
     expect(promoted).toBe(false);
+  });
+
+  test('trigger declarations satisfy readTriggerDecl with ledger-line goal and wired cmd recipe', () => {
+    const trig = readTriggerDecl('graphs/triggers/hq-unhealthy.yaml', REPO_ROOT);
+    expect(trig.graphId).toBe('hq-unhealthy');
+    expect(trig.owner).toBe('GUARDIAN');
+    expect(trig.scope).toBe('host');
+    expect(trig.supervisor).toBe('guardian');
+    expect(trig.goal).toEqual({
+      kind: 'ledger-line',
+      path: '{stateRoot}/loops/hq-maint-event.jsonl',
+      contains: '"window":"{window}"',
+    });
+
+    const graphDecl = readTriggerDecl('graphs/hq/maint-event.yaml', REPO_ROOT);
+    expect(graphDecl.graphId).toBe('hq-maint-event');
+    expect(graphDecl.scope).toBe('host');
+    expect(graphDecl.goal).toEqual({
+      kind: 'ledger-line',
+      path: '{stateRoot}/loops/hq-maint-event.jsonl',
+      contains: '"window":"{window}"',
+    });
+
+    const g2 = parseGraphTemplateYaml(readFileSync(HQ_UNHEALTHY_TRIGGER_PATH, 'utf8'), HQ_UNHEALTHY_TRIGGER_PATH);
+    expect(g2.errors).toEqual([]);
+    expect(g2.template?.nodes.find((n) => n.nodeId === 'dispatch')?.recipe).toBe('cmd:hq-maint-event-run');
+
+    const recipes = parseYaml(readFileSync(resolve(REPO_ROOT, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command?: string; dry_run_command?: string }>;
+    expect(recipes['hq-maint-event-run']?.command).toContain('hq maint-event');
+    expect(recipes['hq-maint-event-run']?.dry_run_command).toContain('--dry-run');
+  });
+
+  test('one-line trigger-events injection matches hq-unhealthy and writes checklist goal receipt', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-maint-event-live-'));
+    temps.push(dir);
+    const stateRoot = join(dir, 'state');
+    const db = openTriggerRegistry(stateRoot);
+    try {
+      const trig = readTriggerDecl('graphs/triggers/hq-unhealthy.yaml', REPO_ROOT);
+      registerTrigger(db, trig);
+      const ledger = triggerEventLedgerPath(stateRoot);
+      const row = appendTriggerEvent(
+        ledger,
+        'hq.unhealthy',
+        { host: PRIMARY, marker: 'maint-drill', reason: 'one-line drill' },
+        new Date('2026-12-01T13:30:00Z'),
+      );
+      const expand = (s: string) => s.replaceAll('{stateRoot}', stateRoot);
+      expect(triggersForEvent(listTriggers(db), ledger, row, expand)).toEqual(['hq-unhealthy']);
+
+      const latest = readLatestHqUnhealthyEvent(stateRoot);
+      expect(latest?.event).toMatchObject({ topic: 'hq.unhealthy', host: PRIMARY, marker: 'maint-drill' });
+
+      const win = '2026-12-01T13:30:00.000Z';
+      const out = await runHqMaintEventFromTriggerContext({
+        stateRoot,
+        fromTrigger: true,
+        dryRun: true,
+        window: win,
+        stage: 'shadow',
+        now: () => new Date('2026-12-01T13:30:05Z'),
+      });
+      expect(out.outcome).toBe('drill-transfer');
+      expect(out.ok).toBe(true);
+      expect(out.ignored).toBe(false);
+      expect(out.checklist?.passed).toBe(true);
+      expect(out.checklist?.humanCommands).toBe(0);
+
+      const receiptPath = hqMaintEventReceiptPath(stateRoot);
+      const lines = readFileSync(receiptPath, 'utf8').trim().split('\n');
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toContain(`"window":"${win}"`);
+      const parsed = JSON.parse(lines[0]!) as Record<string, unknown>;
+      expect(parsed.route).toBe('drill-transfer');
+      expect(parsed.dryRun).toBe(true);
+      expect(parsed.eventId).toBe(row.id);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('trigger-events unmarked short blip ignores with 0 promotions and still records window receipt', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-maint-event-blip-ctx-'));
+    temps.push(dir);
+    const stateRoot = join(dir, 'state');
+    const ledger = triggerEventLedgerPath(stateRoot);
+    appendTriggerEvent(
+      ledger,
+      'hq.unhealthy',
+      { host: PRIMARY, primaryProbeFailed: true, peerDetected: true, arbiterConfirmedCount: 2 },
+      new Date('2026-12-01T13:35:00Z'),
+    );
+    const win = '2026-12-01T13:35:00.000Z';
+    const out = await runHqMaintEventFromTriggerContext({
+      stateRoot,
+      fromTrigger: true,
+      dryRun: true,
+      window: win,
+      now: () => new Date('2026-12-01T13:35:02Z'),
+    });
+    expect(out.outcome).toBe('ignore');
+    expect(out.ignored).toBe(true);
+    expect(out.promoteResult).toBeNull();
+    expect(readFileSync(hqMaintEventReceiptPath(stateRoot), 'utf8')).toContain(`"window":"${win}"`);
   });
 });

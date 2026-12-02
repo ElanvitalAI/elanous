@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simCli } from './ux-sim/in-process-cli.js';
 
-// 출처: node-b synthetic current-main integration run observed 5.872s under host load,
+// 출처: msb1 synthetic current-main integration run observed 5.872s under host load,
 // above Bun's 5s default; this bound leaves room for a cold CLI module import.
 test('config set reads the persisted value after writing within the CLI process', async () => {
   const stateRoot = mkdtempSync(join(tmpdir(), 'config-boundary-'));

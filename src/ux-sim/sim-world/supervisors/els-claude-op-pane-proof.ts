@@ -1,12 +1,13 @@
 // SIM-WORLD supervisors · ELS-CLAUDE-OP-PANE-PROOF (0.4.3 P0 · TC)
 // Proves Claude OP (outside any els pane) executes close-tab, rename, and input-line over the real els socket
 // with OP parity via proxy grant OR control-allow CLAUDE-OP principal, while unverified stale-token callers remain refused.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { ElsPty } from '../../../els/core.js';
 import { AUTH_PANE_TOKEN_ENV } from '../../../els/server-auth.js';
 import { elsSocketPath, startElsServer, type MasterPeerVerifier } from '../../../els/server.js';
+import { simWorldUnixSocketDir } from '../../world.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
@@ -60,9 +61,9 @@ async function runCase(root: string, opts: { master: MasterPeerVerifier; control
 
 async function sceneElsClaudeOpPaneProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const seed = ctx.seed;
-  // Use /tmp short path for Unix socket 104-byte limit
-  const base = join('/tmp', `sim-els-cop-${process.pid}-${ctx.engine}-s${seed}`);
-  mkdirSync(base, { recursive: true });
+  // The els unix socket must bind inside a simWorldUnixSocketDir dir so the darwin network-zero sandbox
+  // re-allows it (same contract as ELN-TUI-ELSCONTROL-TOOL); a /tmp/sim-els-cop-* dir is denied there.
+  const base = simWorldUnixSocketDir(`els-cop-s${seed}`);
 
   // 1. Proxy grant proof (even with externalLookup reporting OP seat)
   const r1 = await runCase(join(base, 'g'), {
@@ -89,6 +90,7 @@ async function sceneElsClaudeOpPaneProof(ctx: SimWorldScenarioContext): Promise<
   }
 
   ctx.recorder.event('sup:els-claude-op-pane-proof', { seed, proxyOk: true, allowOk: true, unverifiedRefused: true });
+  rmSync(base, { recursive: true, force: true });
   return { ok: true };
 }
 

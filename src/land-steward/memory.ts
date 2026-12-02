@@ -25,6 +25,7 @@ export const STEWARD_LEVELS = ['live', 'shadow', 'off'] as const;
 export type StewardLevel = typeof STEWARD_LEVELS[number];
 /** Seats that may change the level — the CLI binds `--by` to the verified caller first (src/land-steward/cli.ts verifyLevelCaller). */
 export const STEWARD_DEMOTERS = new Set(['TC', 'OP', 'CLAUDE-OP']);
+const STEWARD_CEO_SEAT = 'CEO';
 
 /** The cards the land-graph.tick kind runs with (src/loop-agent/v3/land-graph-kind.ts): the linted agent.yaml or `refused`. */
 export type StewardCards = AgentTickCards;
@@ -77,7 +78,7 @@ export function fileMemory(stateRoot: string): StewardMemory {
     setLevel(level, by, reason, now = new Date()) {
       if (!(STEWARD_LEVELS as readonly string[]).includes(level)) throw new Error(`level must be ${STEWARD_LEVELS.join(' | ')}`);
       const who = by.trim().toUpperCase();
-      if (!STEWARD_DEMOTERS.has(who)) throw new Error(`only ${[...STEWARD_DEMOTERS].join('/')} may change the land-steward level (got ${by})`);
+      if (!STEWARD_DEMOTERS.has(who) && who !== STEWARD_CEO_SEAT) throw new Error(`only ${[...STEWARD_DEMOTERS].join('/')} may change the land-steward level (got ${by})`);
       ensure();
       writeFileSync(p('level.json'), JSON.stringify({ level, by: who, at: now.toISOString(), reason }));
       appendAudit(p('cases.jsonl'), 'land-steward.case/1', { at: now.toISOString(), kind: 'level', subject: level, why: `${who}: ${reason}` } satisfies StewardCase);

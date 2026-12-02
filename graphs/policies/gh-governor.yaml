@@ -33,6 +33,7 @@ budget:
   graphql_per_actor_per_hour: 400  # inner cap: one actor — a runaway actor leaves the seat's other actors ≥ 800/h
   actor_overrides: {}              # actor key → per-hour number (e.g. { 'pane:w1:p2': 200 })
   graphql_global_per_hour: 4000    # global sum cap across all seats + reserved lanes (leaves 1000/h headroom under GitHub 5000/h)
+  land_lane_reserve_per_hour: 1000 # GH-BUDGET-DIRECT-LAND-GIT: slice of global cap reserved for land lanes (non-lane seats stop at global - reserve)
 
 # Local git single source of truth (LATEST-LOCAL-GIT-SOURCE · open-pr-snapshot.ts):
 # latest-refresh fetches origin/main + open PR heads (+refs/pull/<N>/head:refs/remotes/origin/pr/<N>) via git (API 0).
@@ -51,6 +52,6 @@ lanes:
   release-graph:                   # release loop · rocket · rehearsal (graphs/release · graphs/release-rocket · graphs/release-rehearsal)
     actors: [graph:release-loop, graph:release-rocket, graph:release-rocket-agent, graph:release-rehearsal]
     graphql_per_hour: 300
-  op-land-chain:                   # Claude OP land · pregate subagents (launched with ELANOUS_ACTOR=op-land-chain → actor:op-land-chain)
-    actors: [actor:op-land-chain]
+  op-land-chain:                   # Claude OP land · direct-land · pregate subagents (launched with ELANOUS_ACTOR=op-land-chain → actor:op-land-chain)
+    actors: [actor:op-land-chain, graph:direct-land, actor:direct-land, actor:op-direct-land]
     graphql_per_hour: 800

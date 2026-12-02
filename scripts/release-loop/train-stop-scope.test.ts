@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import { planTrainStopScope, stopTrainSlot, type TrainWorkerIdentity } from './train-stop-scope.js';
 
 test('train stop is limited to one host/slot and the same process generation', async () => {
-  const target: TrainWorkerIdentity = { host: 'node-b', slot: 2, pid: 1701, startToken: 'boot-7:100' };
-  const other: TrainWorkerIdentity = { host: 'node-b', slot: 1, pid: 1702, startToken: 'boot-7:101' };
+  const target: TrainWorkerIdentity = { host: 'msb1', slot: 2, pid: 1701, startToken: 'boot-7:100' };
+  const other: TrainWorkerIdentity = { host: 'msb1', slot: 1, pid: 1702, startToken: 'boot-7:101' };
   const stopped: Array<{ worker: TrainWorkerIdentity; reason: string }> = [];
   let current: TrainWorkerIdentity | undefined = target;
   const adapter = {
@@ -39,7 +39,7 @@ test('train stop is limited to one host/slot and the same process generation', a
 });
 
 test('train stop refuses wildcards, missing generation and empty reason', () => {
-  const identity: TrainWorkerIdentity = { host: 'node-b', slot: 1, pid: 1, startToken: 'boot-1:1' };
+  const identity: TrainWorkerIdentity = { host: 'msb1', slot: 1, pid: 1, startToken: 'boot-1:1' };
   expect(() => planTrainStopScope({ ...identity, host: '*' }, 'stop')).toThrow();
   expect(() => planTrainStopScope({ ...identity, slot: 0 }, 'stop')).toThrow();
   expect(() => planTrainStopScope({ ...identity, pid: 0 }, 'stop')).toThrow();

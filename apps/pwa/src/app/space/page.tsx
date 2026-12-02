@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import {
@@ -13,6 +13,15 @@ import {
   type SpaceEntry,
   type SpaceHomeSnapshot,
 } from '@/lib/space-home';
+import {
+  createSpaceGoal,
+  decideSpaceGoalApproval,
+  DELIVERABLE_LABELS,
+  fetchSpaceGoals,
+  GOAL_DELIVERABLE_KINDS,
+  type GoalDeliverableKind,
+  type MemberGoalTabView,
+} from '@/lib/space-goal';
 
 const badgeToneClass: Record<'info' | 'warning' | 'danger', string> = {
   info: 'border-primary/30 bg-primary/10 text-primary',
@@ -38,6 +47,15 @@ export default function SpaceHomePage() {
   const [snapshot, setSnapshot] = useState<SpaceHomeSnapshot | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'offline'>('loading');
+  const [activeViewTab, setActiveViewTab] = useState<'overview' | 'goal'>('overview');
+  const [goalView, setGoalView] = useState<MemberGoalTabView | null>(null);
+  const [goalLoading, setGoalLoading] = useState(false);
+  const [goalError, setGoalError] = useState<string | null>(null);
+  const [goalLineInput, setGoalLineInput] = useState('');
+  const [goalDeliverable, setGoalDeliverable] = useState<'auto' | GoalDeliverableKind>('auto');
+  const [goalPilot, setGoalPilot] = useState(false);
+  const [goalSubmitting, setGoalSubmitting] = useState(false);
+  const [goalBusyRunId, setGoalBusyRunId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -77,6 +95,66 @@ export default function SpaceHomePage() {
   const activeSpace = selectActiveSpace(spaces, selectedId, snapshot?.defaultSpaceId);
   const storageMeter = computeStorageMeter(activeSpace?.storage);
   const trialBadge = activeSpace ? computeTrialBadge(activeSpace) : null;
+  const isReadOnlySpace = activeSpace?.status === 'grace' || activeSpace?.status === 'suspended';
+
+  useEffect(() => {
+    if (activeViewTab !== 'goal' || !activeSpace) return;
+    let active = true;
+    setGoalLoading(true);
+    setGoalError(null);
+    void fetchSpaceGoals(client, activeSpace.id)
+      .then((view) => {
+        if (active) setGoalView(view);
+      })
+      .catch((error) => {
+        if (active) setGoalError(error instanceof Error ? error.message : 'Unable to load goals');
+      })
+      .finally(() => {
+        if (active) setGoalLoading(false);
+      });
+    return () => { active = false; };
+  }, [activeViewTab, activeSpace?.id, client]);
+
+  const handleGoalSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activeSpace) return;
+    const goalLine = goalLineInput.trim();
+    if (!goalLine || goalSubmitting) return;
+    setGoalSubmitting(true);
+    setGoalError(null);
+    try {
+      const created = await createSpaceGoal(client, {
+        spaceId: activeSpace.id,
+        goalLine,
+        ...(goalDeliverable !== 'auto' ? { deliverable: goalDeliverable } : {}),
+        pilot: isReadOnlySpace ? true : goalPilot,
+      });
+      setGoalView(created.view);
+      setGoalLineInput('');
+    } catch (error) {
+      setGoalError(error instanceof Error ? error.message : 'Failed to start goal');
+    } finally {
+      setGoalSubmitting(false);
+    }
+  };
+
+  const handleApprovalDecision = async (runId: string, decision: 'approved' | 'rejected') => {
+    if (!activeSpace || goalBusyRunId) return;
+    setGoalBusyRunId(runId);
+    setGoalError(null);
+    try {
+      const updated = await decideSpaceGoalApproval(client, {
+        spaceId: activeSpace.id,
+        runId,
+        decision,
+      });
+      setGoalView(updated.view);
+    } catch (error) {
+      setGoalError(error instanceof Error ? error.message : 'Failed to update approval');
+    } finally {
+      setGoalBusyRunId(null);
+    }
+  };
 
   return (
     <main data-testid="space-home" className="mx-auto w-full max-w-5xl space-y-6 px-5 py-10 sm:py-16">
@@ -154,6 +232,37 @@ export default function SpaceHomePage() {
             })}
           </section>
 
+          <nav aria-label="Space view tabs" className="flex flex-wrap gap-2 border-b border-border pb-2" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeViewTab === 'overview'}
+              data-testid="space-view-tab-overview"
+              onClick={() => setActiveViewTab('overview')}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                activeViewTab === 'overview'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeViewTab === 'goal'}
+              data-testid="space-view-tab-goal"
+              onClick={() => setActiveViewTab('goal')}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                activeViewTab === 'goal'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              Goal
+            </button>
+          </nav>
+
           {trialBadge?.detail && (activeSpace.status === 'grace' || activeSpace.status === 'suspended') && (
             <section
               role="alert"
@@ -165,7 +274,215 @@ export default function SpaceHomePage() {
             </section>
           )}
 
-          <section data-testid="space-storage-card" className="rounded-xl border border-border bg-card p-5 shadow-sm">
+          {activeViewTab === 'goal' ? (
+            <section data-testid="space-goal-tab" className="space-y-5">
+              <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold">Goal · One-line TA Execution</h2>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      One-line goal → TA graph → verified deliverable across 5 completion types (Code PR, Doc, Research, Ops Action, Content).
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {GOAL_DELIVERABLE_KINDS.map((kind) => (
+                      <span
+                        key={kind}
+                        className="rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground"
+                      >
+                        {DELIVERABLE_LABELS[kind]}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <form data-testid="goal-composer-form" onSubmit={handleGoalSubmit} className="mt-4 space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      data-testid="goal-line-input"
+                      type="text"
+                      value={goalLineInput}
+                      onChange={(e) => setGoalLineInput(e.target.value)}
+                      placeholder="Enter a one-line goal (e.g. Fix flaky retry test, Draft launch post, Restart staging cache)"
+                      className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                    <select
+                      data-testid="goal-deliverable-select"
+                      aria-label="Deliverable type"
+                      value={goalDeliverable}
+                      onChange={(e) => setGoalDeliverable(e.target.value as 'auto' | GoalDeliverableKind)}
+                      className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    >
+                      <option value="auto">Auto deliverable</option>
+                      {GOAL_DELIVERABLE_KINDS.map((kind) => (
+                        <option key={kind} value={kind}>{DELIVERABLE_LABELS[kind]}</option>
+                      ))}
+                    </select>
+                    <button
+                      data-testid="goal-submit-button"
+                      type="submit"
+                      disabled={goalSubmitting || !goalLineInput.trim()}
+                      className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-50"
+                    >
+                      {goalSubmitting ? 'Running…' : 'Run Goal'}
+                    </button>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                    <input
+                      data-testid="goal-pilot-checkbox"
+                      type="checkbox"
+                      checked={isReadOnlySpace ? true : goalPilot}
+                      disabled={isReadOnlySpace}
+                      onChange={(e) => setGoalPilot(e.target.checked)}
+                    />
+                    <span>
+                      {isReadOnlySpace
+                        ? 'Pilot dry-run enforced while space is in read-only grace or suspended state (0 external writes).'
+                        : 'Pilot dry-run mode (simulates TA graph & evidence with 0 external effects)'}
+                    </span>
+                  </label>
+                </form>
+
+                {goalError && (
+                  <p role="alert" data-testid="goal-error" className="mt-3 text-xs text-destructive">
+                    {goalError}
+                  </p>
+                )}
+                {goalView && (
+                  <p data-testid="goal-summary-line" className="mt-3 text-xs font-medium text-muted-foreground">
+                    {goalView.summaryLine}
+                  </p>
+                )}
+              </div>
+
+              {goalLoading && !goalView && (
+                <p role="status" className="text-sm text-muted-foreground">Loading goal runs…</p>
+              )}
+
+              {goalView && goalView.runs.length === 0 && (
+                <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+                  No goal runs yet for {activeSpace.displayName}. Enter a one-line goal above to plan and verify a TA graph run.
+                </p>
+              )}
+
+              {goalView && goalView.runs.length > 0 && (
+                <ul aria-label="Goal runs" className="space-y-4">
+                  {[...goalView.runs].reverse().map((run) => (
+                    <li
+                      key={run.runId}
+                      data-testid={`goal-run-${run.runId}`}
+                      className="space-y-3 rounded-xl border border-border bg-card p-5 shadow-sm"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-foreground">{run.graph.goalLine}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {run.runId} · {DELIVERABLE_LABELS[run.graph.deliverable]} · external effects: {run.externalEffectsExecuted}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {run.graph.pilot && (
+                            <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                              Pilot
+                            </span>
+                          )}
+                          <span
+                            data-testid={`goal-status-${run.runId}`}
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                              run.status === 'completed'
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : run.status === 'cancelled'
+                                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                                  : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {run.status}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div aria-label="TA graph" className="flex flex-wrap items-center gap-1.5 text-xs">
+                        {run.graph.nodes.map((node, index) => {
+                          const done = run.completedNodes.includes(node.id);
+                          return (
+                            <span key={node.id} className="inline-flex items-center gap-1">
+                              <span
+                                className={`rounded border px-2 py-0.5 ${
+                                  done
+                                    ? 'border-primary/30 bg-primary/10 text-foreground'
+                                    : 'border-border bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {node.stage}
+                              </span>
+                              {index < run.graph.nodes.length - 1 && (
+                                <span className="text-muted-foreground">→</span>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+
+                      <div
+                        data-testid={`goal-evidence-card-${run.runId}`}
+                        className="rounded-lg border border-border bg-muted/40 p-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-foreground">{run.evidenceCard.title}</span>
+                          <span className="font-medium text-primary">
+                            {run.evidenceCard.verified ? 'Verified Evidence' : 'Unverified'}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-muted-foreground">{run.evidenceCard.summary}</p>
+                        <p className="mt-1 text-muted-foreground">
+                          Artifacts: {run.evidenceCard.artifacts.join(', ')}
+                        </p>
+                      </div>
+
+                      {run.approvalCard && (
+                        <div
+                          data-testid={`goal-approval-card-${run.runId}`}
+                          className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium text-foreground">{run.approvalCard.summary}</p>
+                            <span className="font-semibold text-foreground">
+                              {run.approvalCard.decision}
+                              {run.approvalCard.decidedBy ? ` (${run.approvalCard.decidedBy})` : ''}
+                            </span>
+                          </div>
+                          {run.status === 'awaiting-approval' && (
+                            <div className="mt-2.5 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                data-testid={`goal-approve-${run.runId}`}
+                                disabled={goalBusyRunId === run.runId || isReadOnlySpace}
+                                onClick={() => void handleApprovalDecision(run.runId, 'approved')}
+                                className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`goal-reject-${run.runId}`}
+                                disabled={goalBusyRunId === run.runId}
+                                onClick={() => void handleApprovalDecision(run.runId, 'rejected')}
+                                className="rounded-md border border-border bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : (
+            <>
+              <section data-testid="space-storage-card" className="rounded-xl border border-border bg-card p-5 shadow-sm">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold">Storage Usage</h2>
@@ -307,6 +624,8 @@ export default function SpaceHomePage() {
               </article>
             )}
           </section>
+            </>
+          )}
         </>
       )}
     </main>

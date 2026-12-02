@@ -381,6 +381,7 @@
     "src/els/overlay-watch-client.ts": 1,
     "src/els/popup-style.ts": 2,
     "src/els/remote-update.ts": 2,
+    "src/els/seat-update-hold.ts": 1,
     "src/els/server.ts": 7,
     "src/els/sidechat-hub.ts": 7,
     "src/els/sidechat-tools.ts": 4,

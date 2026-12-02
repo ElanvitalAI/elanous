@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/W-ELS-LEDGER-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "ELS-WORKER-LEDGER-LIVE: real els core + live reporter on a registry file — start reconcile closes 1 vanished-pane row, seat + child pane registered with the parent link, child exit → done, a second reconcile is 0/0/0, and 61 min after the child leaves the journal the next spawn sweeps 2 terminal rows (stopped events) while the foreign scale-out row stays (seeds 1-5, legacy + graph)."
+    }
+  }
+}

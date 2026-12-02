@@ -50,7 +50,7 @@ describe('delegate_code_agent — 명시 지목시에만 위임(대표 결정 20
   });
 
   test('backend enum 불변(claude/codex-app-server/gemini/grok)', () => {
-    expect([...DELEGATE_BACKENDS]).toEqual(['claude', 'codex-app-server', 'gemini', 'grok']);
+    expect([...DELEGATE_BACKENDS]).toEqual(['claude', 'codex-app-server', 'grok']);
   });
 
   // ⭐ 2026-08-11(대표 승인) — 새 기본 계약을 «문구»로 고정한다. ⛔ 왜 필요한가: 종전 문면

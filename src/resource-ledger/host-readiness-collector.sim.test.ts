@@ -37,24 +37,24 @@ test("simulates normal collection, five-minute stale, fifteen-minute down, and g
   const path = join(root, "events.jsonl");
   try {
     recordHostReadinessHeartbeat(heartbeat("minim5", "2026-11-11T12:10:00.000Z"), path);
-    recordHostReadinessHeartbeat(heartbeat("node-c", "2026-11-11T12:00:00.000Z"), path);
+    recordHostReadinessHeartbeat(heartbeat("minih", "2026-11-11T12:00:00.000Z"), path);
     const run = (_command: string, _args: string[], host: string) => {
-      if (host === "minim5" || host === "node-c") return { status: 255, stdout: "", stderr: "unreachable" };
+      if (host === "minim5" || host === "minih") return { status: 255, stdout: "", stderr: "unreachable" };
       return { status: 0, stdout: probeOutput(host === "mshq" ? 80 : 20), stderr: "" };
     };
     const result = await collectHostReadinessTick({
-      hosts: () => ["mshq", "minim5", "node-c", "aws1"].map(name => ({ name, host: name })),
+      hosts: () => ["mshq", "minim5", "minih", "aws1"].map(name => ({ name, host: name })),
       run,
       events: () => readResourceLedger(path),
       record: item => recordHostReadinessHeartbeat(item, path),
       now: () => now,
     });
     const events = readResourceLedger(path);
-    expect(result).toEqual({ observed: 4, unmeasured: ["minim5", "node-c"] });
+    expect(result).toEqual({ observed: 4, unmeasured: ["minim5", "minih"] });
     expect(events).toHaveLength(6);
     expect(projectHostReadiness(events, now)).toMatchObject([
       { host: "minim5", stale: false, freshness: "unmeasured", reason: "ssh-unavailable", verdict: "UNMEASURED" },
-      { host: "node-c", stale: false, freshness: "unmeasured", reason: "ssh-unavailable", verdict: "UNMEASURED" },
+      { host: "minih", stale: false, freshness: "unmeasured", reason: "ssh-unavailable", verdict: "UNMEASURED" },
       { host: "mshq", freshness: "fresh", grade: "green", verdict: "READY" },
       { host: "aws1", freshness: "fresh", grade: "black", reason: "gate-protected", verdict: "UNMEASURED" },
     ]);
@@ -108,22 +108,22 @@ test("first SSH failure is unmeasured and repeated failures reach stale and down
   ] as const) {
     tickAt = new Date(now.getTime() + minute * 60_000);
     const result = await collectHostReadinessTick({
-      hosts: () => [{ name: "node-b", host: "node-b" }],
+      hosts: () => [{ name: "msb1", host: "msb1" }],
       run: () => ({ status: 255, stdout: "", stderr: "unreachable" }),
       events: () => events,
       record: heartbeat => events.push({ event: "host-readiness-heartbeat", at: heartbeat.at, heartbeat }),
       now: () => tickAt,
     });
-    expect(result).toEqual({ observed: 1, unmeasured: ["node-b"] });
+    expect(result).toEqual({ observed: 1, unmeasured: ["msb1"] });
     expect(projectHostReadiness(events, tickAt)).toMatchObject([
-      { host: "node-b", freshness, reason, verdict, stale },
+      { host: "msb1", freshness, reason, verdict, stale },
     ]);
   }
 });
 
 test("first failure after an old success starts a new failure streak", async () => {
   const events: ResourceLedgerEvent[] = [{ event: "host-readiness-heartbeat", at: "2026-11-11T12:00:00.000Z",
-    heartbeat: heartbeat("node-b", "2026-11-11T12:00:00.000Z") }];
+    heartbeat: heartbeat("msb1", "2026-11-11T12:00:00.000Z") }];
   // Source: #36902 batch freshness starts at the first failed probe, even after an older successful sample.
   for (const [at, freshness, verdict] of [
     ["2026-11-11T12:14:00.000Z", "unmeasured", "UNMEASURED"],
@@ -131,11 +131,11 @@ test("first failure after an old success starts a new failure streak", async () 
     ["2026-11-11T12:29:00.000Z", "down", "BLOCKED"],
   ] as const) {
     const time = new Date(at);
-    await collectHostReadinessTick({ hosts: () => [{ name: "node-b", host: "node-b" }],
+    await collectHostReadinessTick({ hosts: () => [{ name: "msb1", host: "msb1" }],
       run: () => ({ status: 255, stdout: "", stderr: "unreachable" }),
       events: () => events, record: item => events.push({ event: "host-readiness-heartbeat", at: item.at, heartbeat: item }),
       now: () => time });
-    expect(projectHostReadiness(events, time)).toMatchObject([{ host: "node-b", freshness, verdict }]);
+    expect(projectHostReadiness(events, time)).toMatchObject([{ host: "msb1", freshness, verdict }]);
     const latest = events.at(-1);
     expect(latest?.event === "host-readiness-heartbeat" ? latest.heartbeat.freshnessAt : undefined)
       .toBe("2026-11-11T12:14:00.000Z");
@@ -150,15 +150,15 @@ test("missing or invalid mount free blocks make an otherwise measured probe inco
   ]) {
     expect(output).not.toBe(original);
     const events: ResourceLedgerEvent[] = [];
-    const result = await collectHostReadinessTick({ hosts: () => [{ name: "node-b", host: "node-b" }],
+    const result = await collectHostReadinessTick({ hosts: () => [{ name: "msb1", host: "msb1" }],
       run: () => ({ status: 0, stdout: output, stderr: "" }),
       events: () => events, record: item => events.push({ event: "host-readiness-heartbeat", at: item.at, heartbeat: item }),
       now: () => now });
-    expect(result.unmeasured).toEqual(["node-b"]);
+    expect(result.unmeasured).toEqual(["msb1"]);
     const latest = events[0];
     expect(latest?.event === "host-readiness-heartbeat" ? latest.heartbeat.sshAvailable : false).toBe(true);
     expect(latest?.event === "host-readiness-heartbeat" ? latest.heartbeat.sample : undefined).toBeUndefined();
-    expect(projectHostReadiness(events, now)).toMatchObject([{ host: "node-b", verdict: "UNMEASURED", reason: "metrics-unavailable" }]);
+    expect(projectHostReadiness(events, now)).toMatchObject([{ host: "msb1", verdict: "UNMEASURED", reason: "metrics-unavailable" }]);
   }
 });
 

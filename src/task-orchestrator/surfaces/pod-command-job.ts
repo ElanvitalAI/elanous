@@ -446,7 +446,7 @@ export function tailBytes(text: string, maxBytes: number): string {
  * The isolation probe: wait until the NetworkPolicy blocks the host/prod daemons, then go on with the child shell.
  * GATE-WARM-BOOT-NO-INIT (10-15) — this used to be the `isolation-gate` init container; it is now the child shell's first
  * lines, before any credential is read. Same probes, same log lines, same exit 1 when isolation is not enforced in 30 s.
- * Measured on node-b k3d (#27805): init 2 → 354 s · init 1 → 41 s · none → 1 s from Pod creation to the child start.
+ * Measured on msb1 k3d (#27805): init 2 → 354 s · init 1 → 41 s · none → 1 s from Pod creation to the child start.
  */
 export function isolationGateLines(): string {
   return `elanous_isolation_gate() {
@@ -697,7 +697,7 @@ export function podCommandJobManifest(o: PodCommandJobInput): Record<string, unk
     ...(o.returnLogs ? ["printf '\\n'", COMMAND_LOG_EXPORT] : []),
     ARTIFACT_EMIT,
     // GATE-POD-RESULT-MARKER: the last line says «the child is done» so the host need not wait for the Job condition
-    // (k3d on node-b flips it 90~550s late). Leading LF keeps it on its own line; the host strips exactly this tail.
+    // (k3d on msb1 flips it 90~550s late). Leading LF keeps it on its own line; the host strips exactly this tail.
     // The token is this launch's random id — a command that prints the bare marker word cannot end the wait early.
     `printf '\\n${podResultMarker(o.launch ?? o.name)} rc=%s\\n' "$rc"`,
     'exit $rc',
@@ -1016,7 +1016,7 @@ export async function runPodCommand(options: RunPodCommandOptions): Promise<PodC
     throw new Error('pod shelf: image and source commit must match');
   }
   const memoryLimit = options.memoryLimit ?? (image === POD_LITE_IMAGE ? POD_LITE_MEMORY_LIMIT : undefined);
-  const repoUrl = options.repoUrl ?? 'https://github.com/ElanvitalAI/elanous';
+  const repoUrl = options.repoUrl ?? 'https://github.com/joosung80/elanous-agent';
   const deadlineSeconds = options.deadlineSeconds ?? POD_COMMAND_DEADLINE_SECONDS;
   // POD1 (10-01): two launches in the same moment got the same `si-cmd-<time>` and the failing one's cleanup
   // deleted the other's credentials. The name now has a random tail, and cleanup selects this launch's label.

@@ -10,10 +10,13 @@ import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
 import { runGraph } from '../graph-runner/runner.js';
 import { appendSeatRequestRows, listSeatRequests, withSeatRequestLedgerLock } from '../seat-dispatch/seat-request-ledger.js';
 import { parseLease, sshLeaseStore, defaultSshRunner, localShellRunner } from './lease.js';
+import { checkStandbyServicePlists } from './standby-services.js';
 
 export interface PromoteRunner {
   lease(): { holder: string | null; generation: number | null; expired: boolean };
   run(host: string, script: string): { status: number | null; stdout: string; stderr: string };
+  /** #41848: true 면 host 를 무시하는 로컬 실행 러너 — 원격 실측 관문이 이를 감지해 fail-closed 한다. */
+  readonly local?: boolean;
 }
 
 export interface PromoteLine { step: string; status: 'ready' | 'done' | 'failed'; measurement: string; command: string }
@@ -30,7 +33,7 @@ port_detail=$(lsof -nP -t -iTCP:31416 -sTCP:LISTEN 2>&1); port_rc=$?
 if [ "$port_rc" -ne 1 ] || [ -n "$port_detail" ]; then echo "port=31416 occupied or unreadable: $port_detail (lsof=$port_rc)" >&2; exit 1; fi
 python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 31416)); s.close(); print("port=31416 available")'`;
 // The drill uses short SSH aliases; host-local hq.hostName may use either the short or full name.
-export const hostNamesFor = (host: string): string[] => host === 'node-b' ? ['node-b', 'MacStudioB1']
+export const hostNamesFor = (host: string): string[] => host === 'msb1' ? ['msb1', 'MacStudioB1']
   : host === 'mshq' ? ['mshq', 'Joosungui-MacStudio']
   : host === 'mbp' ? ['mbp', 'MacBookProM5'] : [host];
 const checks: Array<[string, string]> = [
@@ -50,7 +53,7 @@ export function isTrustedPromotionPythonBody(source: string): boolean {
     return bodyEnd >= bodyStart && command.slice(bodyStart, bodyEnd) === source;
   });
 }
-// HQ-PROMOTE-FROM-MIRROR (CEO 12-01): the source is the node-b mirror that hq-survival-backup.sh apply_mirror replaces atomically
+// HQ-PROMOTE-FROM-MIRROR (CEO 12-01): the source is the msb1 mirror that hq-survival-backup.sh apply_mirror replaces atomically
 // (integrity ⊕ lint before rename · `.mirror-applied` = «<epoch> <tag>»). The 11-11 `~/.elanous-standby` tree is retired.
 /**
  * Oldest acceptable mirror, from `hq.mirrorMaxAgeSeconds` (config · CEO 12-01 defaults): planned = 30 min (the operator
@@ -223,7 +226,7 @@ print('hq.hostName=' + hq['hostName'])
 PY`],
   ['nexus health', `command -v lsof >/dev/null || { echo 'lsof unavailable: cannot identify nexus listener' >&2; exit 1; }
 ${portProbe} || { echo 'port=31416 already occupied or unreadable' >&2; exit 1; }
-ELANOUS_STATE_DIR=${state} ${cli} --config-dir ${state} nexus run --port 31416 --http-host 127.0.0.1 --no-mcp --no-auto-build --no-auto-install --no-auto-restart --no-watch > "$HOME/.elanous-hqstate/nexus-promote.log" 2>&1 & pid=$!
+ELANOUS_STATE_DIR=${state} ${cli} --config-dir ${state} nexus run --port 31416 --http-host 127.0.0.1 --tool-cwd ${state} --no-mcp --no-auto-build --no-auto-install --no-auto-restart --no-watch > "$HOME/.elanous-hqstate/nexus-promote.log" 2>&1 & pid=$!
 descendants() {
   for child in $(pgrep -P "$1" 2>/dev/null); do descendants "$child"; echo "$child"; done
 }
@@ -273,7 +276,7 @@ export const promoteLockRelease = `rm -rf ${lockDir}`;
 
 export function defaultPromoteRunner(): PromoteRunner {
   const config = getUserConfig().hq ?? {};
-  const arbiter = config.arbiter ?? 'cloud-vm';
+  const arbiter = config.arbiter ?? 'gcp-dream';
   const store = sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : defaultSshRunner);
   return {
     lease() {
@@ -380,6 +383,8 @@ export function writeGuardianLintIncident(
 export interface PromoteOptions {
   /** Oldest acceptable mirror (seconds). Default = mirrorAgeLimits().planned · emergency callers pass .emergency. */
   maxMirrorAgeSeconds?: number;
+  /** HQ-MOVE-SERVICES-ON-STANDBY: verify all 4 standby launchd service plists exist on target host during preflight. */
+  checkStandbyPlists?: boolean;
   /** HQ-PROMOTE-LINT-SCOPE: sink for non-move federation lint warnings (default: Guardian incident ledger). */
   onLintWarning?: (incident: GuardianLintWarningIncident) => void;
 }
@@ -389,6 +394,7 @@ export function localPromoteRunner(): PromoteRunner {
   const remote = defaultPromoteRunner();
   return {
     lease: remote.lease,
+    local: true,
     run(_host, script) {
       const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', timeout: 120_000 });
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
@@ -478,6 +484,11 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     const ok = r.status === 0 && (name !== 'installed hq' || acceptedHostNames.some(name => r.stdout.trim() === `host=${name}`));
     if (!ok) preflightOk = false;
     result(`preflight ${name}`, command, ok ? 'done' : 'failed', (r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`);
+  }
+  if (options.checkStandbyPlists) {
+    const plistCheck = checkStandbyServicePlists({ host, run: runner.run });
+    if (!plistCheck.ok) preflightOk = false;
+    result('preflight standby service plists', 'check 4 standby hqstate launchd plists', plistCheck.ok ? 'done' : 'failed', plistCheck.measurement);
   }
   let lease: ReturnType<PromoteRunner['lease']>;
   try { lease = runner.lease(); } catch (error) {

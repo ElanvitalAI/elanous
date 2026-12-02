@@ -17,7 +17,7 @@ describe('Aside selection runtime remote target routing', () => {
     const owner = {};
     const targets: AsideRemoteTarget[] = [
       { id: 'mac-a', host: 'minim5', command: ['aside', 'mcp'], capabilities: ['repl', 'selection'] },
-      { id: 'mac-b', host: 'node-b', command: ['aside', 'mcp'], capabilities: ['repl', 'selection'] },
+      { id: 'mac-b', host: 'msb1', command: ['aside', 'mcp'], capabilities: ['repl', 'selection'] },
     ];
     const calls: string[] = [];
     const observations: Array<{ category: string; event: string; data?: Record<string, unknown> }> = [];

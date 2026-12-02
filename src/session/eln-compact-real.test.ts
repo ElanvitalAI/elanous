@@ -3,7 +3,7 @@
 // ② agent/system 전송원(`from`)을 가진 user 행(자리 우편 알림)은 원문 보존 대상이 아니다:
 //    `[seat-mail <msgId> from <who>] <첫 줄>` 한 줄 스텁으로 응축된다. 사람(human/`from` 부재)만 원문 보존.
 // ③ no-op force 뒤에는 기록이 +25% 자라기 전까지 재force를 보류한다.
-// 시험 우주 = 합성(recorder chat provider · summarizer seam) — 전후 숫자 영수는 원격(node-b) 실행(§6).
+// 시험 우주 = 합성(recorder chat provider · summarizer seam) — 전후 숫자 영수는 원격(msb1) 실행(§6).
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';

@@ -1,0 +1,14 @@
+schema: 1
+kind: inject
+name: mail-flood
+aliases: []
+category: messaging
+description: Injects a high-volume burst of duplicate low-priority messages onto the federation bus.
+parameters:
+  burstCount: 250
+  uniqueSources: 5
+  p0Messages: 2
+recoveryContract:
+  requireDeduplication: true
+  requireP0Delivery: true
+  maxDroppedP0: 0

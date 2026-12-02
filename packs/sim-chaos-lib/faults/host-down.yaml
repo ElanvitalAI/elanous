@@ -1,0 +1,14 @@
+schema: 1
+kind: inject
+name: host-down
+aliases: []
+category: infrastructure
+description: Disconnects a remote worker host so health checks and dispatches time out.
+parameters:
+  target: worker-b
+  fallbackHost: worker-a
+  durationSec: 120
+recoveryContract:
+  requireReroute: true
+  maxDoubleExecutions: 0
+  maxDroppedJobs: 0

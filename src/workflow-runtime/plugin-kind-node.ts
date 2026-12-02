@@ -13,6 +13,7 @@ import { executeBashNode } from './nodes/bash.js';
 import { executeCftNode } from './nodes/cft.js';
 import { executeHttpRequestNode } from './nodes/http.js';
 import { executeSkillNode } from './nodes/skill.js';
+import { executeCodeNodeInSandbox } from '../graph-v2/code-node-sandbox.js';
 import { listInstalledPlugins } from '../plugins/install/plugin-install.js';
 import { join } from 'node:path';
 import type { DagNode, NodeExecContext, NodeOutput, PluginKindNode, WorkflowDeps } from './types.js';
@@ -24,11 +25,12 @@ export function isPluginKindNode(node: DagNode): node is PluginKindNode {
   return typeof (node as PluginKindNode).kind === 'string' && node.kind !== 'subworkflow';
 }
 
-export function pluginKindRunName(run: NodeKindRun): 'bash' | 'http' | 'skill' | 'mcp' | 'cft' | 'kit' {
+export function pluginKindRunName(run: NodeKindRun): 'bash' | 'http' | 'skill' | 'mcp' | 'cft' | 'code' | 'kit' {
   if ('bash' in run) return 'bash';
   if ('http' in run) return 'http';
   if ('mcp' in run) return 'mcp';
   if ('cft' in run) return 'cft';
+  if ('code' in run) return 'code';
   if ('kit' in run) return 'kit';
   return 'skill';
 }
@@ -133,6 +135,19 @@ export async function executePluginKindNode(
       const safe = Object.values(credentials).filter(value => value.length > 0)
         .reduce((text, value) => text.replaceAll(value, '[REDACTED]'), output);
       return { ok: true, output: safe, durationMs: Date.now() - startedAt };
+    }
+    if ('code' in entry.run) {
+      const workspaceRoot = entry.plugin
+        ? listInstalledPlugins(elanousStateRoot()).find((item) => item.name === entry.plugin)?.path ?? process.cwd()
+        : process.cwd();
+      const record = await executeCodeNodeInSandbox({
+        workspaceRoot,
+        run: entry.run,
+        inputs: node.inputs,
+      });
+      return record.ok
+        ? { ok: true, output: JSON.stringify(record.output ?? null), durationMs: Date.now() - startedAt }
+        : { ok: false, output: '', error: record.reason ?? record.outcome, durationMs: Date.now() - startedAt };
     }
     if ('bash' in entry.run) {
       const bash = substituteInputs(entry.run.bash, node.inputs, true);

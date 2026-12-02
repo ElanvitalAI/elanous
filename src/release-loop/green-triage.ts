@@ -9,6 +9,7 @@ import { noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js'
 import { loadJudgeStandards, strictRefusal, type EvidenceStandard } from '../kit/judge-standards/index.js';
 import { pregateGreenDir } from '../commitment/pregate-receipt-dir.js';
 import { freshButlerQueue, loadJudgeQueuePolicy, type ButlerQueueSnapshot, type QueueReason } from '../kit/judge-queue/index.js';
+import { isSupplyExcludedKind } from '../kit/supply-ready/index.js';
 
 /**
  * GREEN-TRIAGE (OP 11-24): one deterministic call that sorts every 🟡 cell into what to do next.
@@ -343,6 +344,7 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
     const mergedPrs = split ? split.bound : citedMerged;
     const base = { id: item.id, owner: item.owner ?? null, prs, mergedPrs, ...(split?.notMine.length ? { notMine: split.notMine } : {}) };
     if (!mergedPrs.length) {
+      if (isSupplyExcludedKind(item.dispatchKind)) continue;
       const reason = citedMerged.length ? `no merged PR of ${item.id} — ${split!.notMine.join(' · ')}` : prs.length ? `no merged PR (cited ${prs.map((pr) => `#${pr}`).join(' ')})` : 'no PR in evidence';
       rows.supply.push({ ...base, bucket: 'supply', receipt: null, reason });
       continue;
@@ -428,15 +430,39 @@ function gitIn(cwd: string, args: string[]): { ok: boolean; stdout: string; stde
   return { ok: result.status === 0, stdout: result.stdout ?? '', stderr: (result.stderr || result.error?.message || '').trim() };
 }
 
+/** `git log origin/main --first-parent --format=%H%x09%s` ⊕ `--is-shallow-repository` of `repo`, shared by every process
+ *  (kit/git-read-cache sharedRead · valid = the origin/main tip read from the ref files · TTL bounds an unreadable tip). */
+export function cachedMergeLog(repo: string): { ok: boolean; log: string; shallow: boolean; stderr: string } {
+  const compute = (): { ok: boolean; log: string; shallow: boolean; stderr: string } => {
+    const log = gitIn(repo, ['log', 'origin/main', '--first-parent', '--format=%H%x09%s']);
+    if (!log.ok) return { ok: false, log: '', shallow: false, stderr: log.stderr };
+    // a shallow repository has a `shallow` file in its common dir (no second git process when the dir is readable)
+    let common: string | null = null;
+    try { common = (require('../kit/git-read-cache/index.js') as typeof import('../kit/git-read-cache/index.js')).gitCommonDir(repo); } catch { common = null; }
+    const shallow = common ? existsSync(join(common, 'shallow')) : gitIn(repo, ['rev-parse', '--is-shallow-repository']).stdout.trim() === 'true';
+    return { ok: true, log: log.stdout, shallow, stderr: '' };
+  };
+  try {
+    const kit = require('../kit/git-read-cache/index.js') as typeof import('../kit/git-read-cache/index.js');
+    const tip = kit.readRefSha(repo, 'refs/remotes/origin/main');
+    const r = kit.sharedRead(`merge-log:${repo}`, tip ? { ttlMs: 0, valid: tip } : { ttlMs: kit.gitReadTtlMs('merge_log') }, compute);
+    // a failed read is not reused as an answer
+    return r.ok ? r : compute();
+  } catch { return compute(); }
+}
+
 /** First full-history checkout among cwd and the HQ repo; a shallow one is used only when nothing better exists (and is flagged). */
 export function defaultGreenTriageGitLog(candidates: readonly string[] = [process.cwd(), HQ_REPO_DIR]): { log: string; repo: string; shallow: boolean } {
   let fallback: { log: string; repo: string; shallow: boolean } | undefined;
   const errors: string[] = [];
   for (const repo of candidates) {
     if (!existsSync(repo)) continue;
-    const log = gitIn(repo, ['log', 'origin/main', '--first-parent', '--format=%H%x09%s']);
-    if (!log.ok) { errors.push(`${repo}: ${log.stderr.slice(0, 160)}`); continue; }
-    const shallow = gitIn(repo, ['rev-parse', '--is-shallow-repository']).stdout.trim() === 'true';
+    // WORK-NEXT-GIT-SINGLE-FLIGHT — the 31k-commit merge log (~0.6 s · 4.6 MB) was read per process AND per walked board by
+    // every hand's `work next`: one shared read per origin/main tip (kit/git-read-cache · the tip from the ref files, no git).
+    const read = cachedMergeLog(repo);
+    if (!read.ok) { errors.push(`${repo}: ${read.stderr.slice(0, 160)}`); continue; }
+    const log = { stdout: read.log };
+    const shallow = read.shallow;
     if (!shallow) return { log: log.stdout, repo, shallow };
     fallback ??= { log: log.stdout, repo, shallow };
   }

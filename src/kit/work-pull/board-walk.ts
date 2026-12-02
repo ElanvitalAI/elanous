@@ -20,6 +20,32 @@ export type BoardWorkNextResult = WorkNextResult & { readonly version: string; r
 /** Why a later board: every earlier board had 0 claimable. */
 export const fallthroughReason = (earlier: readonly string[]): string => `fallthrough: ${earlier.join(' · ')} claimable 0`;
 
+/**
+ * WORK-NEXT-ALL-ACTIVE-VERSIONS ① — the board a named cell lives on, for the doors that act on ONE cell (`eln work block` ·
+ * `eln work release` · `eln work who`) when no `--version` is given: the first of `versions` (the working board first) whose
+ * cells carry `cellId`. undefined = on none of them (the caller keeps the working board and its «no cell» answer).
+ * 12-01: a hand that `work next` handed a 0.4.3 cell (fallthrough) could not block or release it without `--version 0.4.3`
+ * («no cell … in 0.4.2» exit 5 · «claim writer=not-held»).
+ */
+export function boardOfCell(cellId: string, versions: readonly string[], cellsOf: (version: string) => readonly { readonly id: string }[]): string | undefined {
+  for (const v of [...new Set(versions)]) {
+    let cells: readonly { readonly id: string }[] = [];
+    try { cells = cellsOf(v); } catch { cells = []; }
+    if (cells.some((c) => c.id === cellId)) return v;
+  }
+  return undefined;
+}
+
+/** The boards a one-cell door looks a cell up on: the working board, every later scheduled board (version order), then the
+ *  earlier scheduled boards (newest first). Pure. */
+export function cellLookupBoards(working: string, scheduled: readonly string[], cmp: (a: string, b: string) => number, isBoard: (v: string) => boolean): string[] {
+  const rows = [...new Set(scheduled.map((v) => v.trim()))].filter((v) => v !== working && isBoard(v));
+  if (!isBoard(working)) return [working, ...rows.sort(cmp)];
+  const later = rows.filter((v) => cmp(v, working) > 0).sort(cmp);
+  const earlier = rows.filter((v) => cmp(v, working) < 0).sort((a, b) => cmp(b, a));
+  return [working, ...later, ...earlier];
+}
+
 /** The same deps with every write stubbed (a claim «wins» without touching the ledger · no rows · no lend · no resume). */
 /** WIP-GUARD-AUTOPARK — the yellow cells the atomic WIP fence (checklist.ts findActiveWipConflict) counts as `seat`'s: the raw
  *  writer row, else the owner (old names folded like workNext does). Excluded on the OTHER walked boards once the probes found

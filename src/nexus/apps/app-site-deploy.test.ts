@@ -2,7 +2,14 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createAppSiteDeployRoute, createLectureScrapDeploymentOperations, fetchAppMemberOwner } from './app-site-deploy.js';
+import {
+  createAppSiteDeployRoute,
+  createGeneralAppDeploymentOperations,
+  createLectureScrapDeploymentOperations,
+  createSimulationReceiptVerifier,
+  createVerifiedAppSiteDeployPublisher,
+  fetchAppMemberOwner,
+} from './app-site-deploy.js';
 
 function deployRequest(body: unknown, headers: Record<string, string> = {}): Request {
   return new Request('http://nexus.invalid/v1/apps/lecture-scrap/deploy', {
@@ -188,4 +195,173 @@ test('default build marker rejects a published response with the same generic he
     expect(response?.status).toBe(502);
     expect(await response?.json()).toEqual({ rawOutput: { kind: 'site-deploy', status: 'failed' } });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('APP-DEPLOY-GENERAL: deploys any valid app.yaml static app through owner -> simulation receipt -> build -> publish -> verify without lecture-scrap hardcoding', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-site-deploy-general-'));
+  const appsRoot = join(root, 'apps');
+  const appRoot = join(appsRoot, 'coffee-orders');
+  mkdirSync(appRoot, { recursive: true });
+  writeFileSync(join(appRoot, 'app.yaml'), [
+    'apiVersion: elanous.app/v0',
+    'slug: coffee-orders',
+    'title: Coffee Orders',
+    'frontend:',
+    '  kind: static-export',
+    'tables:',
+    '  orders: {}',
+    'roles:',
+    '  owner: { via: nexus-session }',
+    '  public: { via: public-read }',
+  ].join('\n'));
+
+  const nowIso = '2026-12-02T01:00:00.000Z';
+  const fingerprint = 'a'.repeat(64);
+  const verifySimulationReceipt = createSimulationReceiptVerifier({
+    simulations: {
+      snapshot: () => ({
+        status: 'passed',
+        runId: 'run-sim-1',
+        events: [{
+          id: 'evt-1',
+          kind: 'app.sim.step',
+          appId: 'coffee-orders',
+          runId: 'run-sim-1',
+          ts: Date.parse(nowIso),
+          data: { step: 'verify', message: 'all checks passed', receiptId: 'rcpt-coffee-1' },
+        }],
+        receipts: [{
+          id: 'rcpt-coffee-1',
+          appId: 'coffee-orders',
+          runId: 'run-sim-1',
+          outcome: 'passed',
+          appFingerprint: fingerprint,
+          createdAt: nowIso,
+          summary: 'all checks passed',
+        }],
+      }),
+    },
+    currentFingerprint: () => fingerprint,
+    now: () => new Date('2026-12-02T01:10:00.000Z'),
+  });
+
+  let publishedHtml = '';
+  let publishedUrl = '';
+  const operations = createGeneralAppDeploymentOperations({
+    appsRoot,
+    runBuild: async (args, cwd) => {
+      if (args[0] === 'run') {
+        const outputRoot = join(cwd, 'out');
+        mkdirSync(outputRoot, { recursive: true });
+        writeFileSync(join(outputRoot, 'index.html'), '<!doctype html><html><head><title>Coffee Orders</title></head><body><main>Fresh Espresso Menu</main></body></html>');
+      }
+    },
+    fetch: async (input) => {
+      publishedUrl = String(input);
+      return new Response(publishedHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+    },
+  });
+
+  const owner = { appSlug: 'coffee-orders', memberId: 'member-9', userSlug: 'seoul-cafe', plan: 'pro', entitlements: {} };
+  const route = createAppSiteDeployRoute({
+    configuredPublicUserId: 'seoul-cafe',
+    resolveOwner: async () => owner,
+    verifySimulationReceipt,
+    ...operations,
+    publish: async (input) => {
+      await operations.publish(input);
+      publishedHtml = readFileSync(join(input.build.appRoot, 'index.html'), 'utf8');
+    },
+  });
+
+  try {
+    // Missing simulation receipt fails closed before build/publish.
+    const missingReceipt = await route(new Request('https://api.elanous.ai/v1/apps/coffee-orders/deploy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceMode: 'existing' }),
+    }));
+    expect(missingReceipt?.status).toBe(403);
+    expect(await missingReceipt?.json()).toEqual({ error: 'simulation-receipt-required' });
+
+    // Unknown simulation receipt fails closed before build/publish.
+    const badReceipt = await route(new Request('https://api.elanous.ai/v1/apps/coffee-orders/deploy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceMode: 'existing', simulationReceipt: 'rcpt-unknown' }),
+    }));
+    expect(badReceipt?.status).toBe(403);
+    expect(await badReceipt?.json()).toEqual({ error: 'simulation-receipt-invalid' });
+
+    // Valid receipt deploys the general static app to its *.elanous.app URL and verifies content.
+    const ok = await route(new Request('https://api.elanous.ai/v1/apps/coffee-orders/deploy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceMode: 'existing', simulationReceipt: 'rcpt-coffee-1' }),
+    }));
+    expect(ok?.status).toBe(200);
+    expect(await ok?.json()).toEqual({
+      rawOutput: {
+        kind: 'site-deploy',
+        status: 'success',
+        publicUrl: 'https://coffee-orders--seoul-cafe.elanous.app',
+      },
+    });
+    expect(publishedUrl).toBe('https://coffee-orders--seoul-cafe.elanous.app');
+    expect(publishedHtml).toContain('Fresh Espresso Menu');
+    expect(publishedHtml).toContain('data-elanous-deploy-verification="elanous-deploy-');
+
+    // Verified publisher hook works for general app slugs (not restricted to lecture-scrap).
+    const hook = createVerifiedAppSiteDeployPublisher({
+      configuredPublicUserId: 'seoul-cafe',
+      resolveOwner: async () => owner,
+      verifySimulationReceipt,
+      ...operations,
+      publish: async (input) => {
+        await operations.publish(input);
+        publishedHtml = readFileSync(join(input.build.appRoot, 'index.html'), 'utf8');
+      },
+    });
+    expect(await hook.publish({
+      appId: 'coffee-orders',
+      ownerUserId: 'seoul-cafe',
+      owner,
+      simulationReceipt: 'rcpt-coffee-1',
+    })).toEqual({ publicUrl: 'https://coffee-orders--seoul-cafe.elanous.app' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('APP-DEPLOY-GENERAL: rejects invalid app.yaml and never deletes existing user app directory on failed deploy', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-site-deploy-general-invalid-'));
+  const appsRoot = join(root, 'apps');
+  const appRoot = join(appsRoot, 'clinic-queue');
+  mkdirSync(appRoot, { recursive: true });
+  writeFileSync(join(appRoot, 'app.yaml'), 'apiVersion: elanous.app/v0\nslug: wrong-slug\ntitle: Clinic\n');
+  const keepFile = join(appRoot, 'notes.txt');
+  writeFileSync(keepFile, 'preserve-me');
+
+  const operations = createGeneralAppDeploymentOperations({
+    appsRoot,
+    runBuild: async () => {},
+  });
+  const route = createAppSiteDeployRoute({
+    configuredPublicUserId: 'seoul-clinic',
+    resolveOwner: async () => ({ memberId: 'member-10', userSlug: 'seoul-clinic', plan: 'free', entitlements: {} }),
+    ...operations,
+  });
+
+  try {
+    const response = await route(new Request('https://api.elanous.ai/v1/apps/clinic-queue/deploy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceMode: 'existing' }),
+    }));
+    expect(response?.status).toBe(502);
+    expect(existsSync(keepFile)).toBe(true);
+    expect(readFileSync(keepFile, 'utf8')).toBe('preserve-me');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

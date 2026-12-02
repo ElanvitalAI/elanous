@@ -5,7 +5,7 @@
 //   • planDevPipeline(spec) — 순수 정규화/검증/디스패치 선택(전 축 모델링·전수 테스트). = 계약 SSOT.
 //   • runDevPipeline(spec, deps) — 얇은 디스패처. 성숙한 단일-미션 경로 2종만 실배선(재발명 0):
 //       self+mission        → runSelfImplement(elanous-chat 자체구현·(c) 자체개발)
-//       external+pty+mission → runAgentMission(codex/claude/gemini/grok PTY·(b) 외부 에이전트)
+//       external+pty+mission → runAgentMission(codex/claude/agy/grok PTY·(b) 외부 에이전트)
 //     나머지(parallel·interactive·acp)는 계약엔 모델링하되 명시 NotYetUnified(후속 페이즈 배선).
 //   • `elanous dev` 실험 CLI 로 노출(도그푸드 창구·관측 dev-pipeline) — 기존 명령(chat/self implement/
 //     orchestrate/agent-mission)은 무접촉. 기존 명령을 runDevPipeline 로 재라우팅(각 명령의 evidence/
@@ -193,7 +193,7 @@ export interface DevChatOpts {
 // ── spec 축 (PLAN §2) ──
 export type DevInput = { text: string } | { file: string };
 /** agent-mission PTY backend names. ACP remains a supported subset; OpenClaw/Hermes are PTY-only. */
-export type DevBackend = 'codex' | 'claude' | 'gemini' | 'agy' | 'grok' | 'aside' | 'openclaw' | 'hermes';
+export type DevBackend = 'codex' | 'claude' | 'agy' | 'grok' | 'aside' | 'openclaw' | 'hermes';
 export type DevTransport = 'pty' | 'acp';
 /** executor 2단 모델 — self(특수 갈래) | external(backend×transport). */
 export type DevExecutor =
@@ -550,7 +550,7 @@ export function planDevPipeline(spec: DevPipelineSpec): ResolvedDevPlan {
 
 /** DevBackend → ACP delegate backend 이름 — ACP 에서 codex 는 codex-app-server(그 외 동일). */
 export function acpBackendName(b: DevBackend): string {
-  if (b === 'openclaw' || b === 'hermes') throw new DevPipelineError(`${b}는 ACP transport 미지원 — PTY를 사용하라`);
+  if (b === 'openclaw' || b === 'hermes' || b === 'agy') throw new DevPipelineError(`${b}는 ACP transport 미지원 — PTY를 사용하라`);
   return b === 'codex' ? 'codex-app-server' : b;
 }
 

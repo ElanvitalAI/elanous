@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-AGENT-PATTERNS-ADOPT-LIFECYCLE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LOOP-AGENT-PATTERNS-ADOPT",
+      "reason": "Loop-agent v3 4-verb proposal inbox (approve/edit/reply/ignore), maker!=checker enforcement (distinct model or judge-butler), and KPI-regression auto-rollback overlay rm verified across seeds 1-5 on both engines"
+    }
+  }
+}

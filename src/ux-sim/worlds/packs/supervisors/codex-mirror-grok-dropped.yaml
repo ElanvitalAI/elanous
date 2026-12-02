@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-CODEX-MIRROR-GROK-DROPPED
+    module: src/ux-sim/sim-world/supervisors/codex-mirror-grok-dropped.ts

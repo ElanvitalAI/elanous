@@ -8,7 +8,7 @@ import { format } from '../agent-substrate/pr-comment-meta.js';
 import type { AgentMissionResult, AgentMissionSpec } from './driver.js';
 
 const source = (overrides: Partial<LatestReviewSource> = {}): LatestReviewSource => ({ headRefName: 'fix/review-loop', reviews: [], comments: [], ...overrides });
-const comment = (body: string, login = 'ElanvitalAI') => ({ body, author: { login } });
+const comment = (body: string, login = 'joosung80') => ({ body, author: { login } });
 const fetch = (payload: LatestReviewSource) => (args: string[]) => {
   expect(args).toEqual(['pr', 'view', '5550', '--json', 'reviews,comments,headRefName,title,body']);
   return JSON.stringify(payload);
@@ -474,7 +474,7 @@ describe('extractAppliedReviewItems review-context carryover', () => {
 
   test('reports a recognized headline with no bullets separately from a missing headline', () => {
     const result = fetchAppliedReviewItemsForBranch('feature/review', () => JSON.stringify(source({
-      comments: [{ createdAt: '2026-08-08T01:00:00Z', body: `${reinforcementHeadline}\n본문만 있고 불릿 없음`, author: { login: 'ElanvitalAI' } }],
+      comments: [{ createdAt: '2026-08-08T01:00:00Z', body: `${reinforcementHeadline}\n본문만 있고 불릿 없음`, author: { login: 'joosung80' } }],
     })));
 
     expect(result).toEqual({ basePrLocated: true, items: [], headlineComments: 1 });
@@ -485,7 +485,7 @@ describe('extractAppliedReviewItems review-context carryover', () => {
     const runGh = (args: string[]) => {
       calls.push(args);
       return JSON.stringify(source({ comments: [{ createdAt: '2026-08-08T01:00:00Z',
-        body: `${reinforcementHeadline}\n- carried repair finding`, author: { login: 'ElanvitalAI' } }] }));
+        body: `${reinforcementHeadline}\n- carried repair finding`, author: { login: 'joosung80' } }] }));
     };
     expect(fetchAppliedReviewItemsForBranch('pr-27780', runGh)).toEqual({ basePrLocated: true,
       items: ['carried repair finding'], headlineComments: 1 });
@@ -537,7 +537,7 @@ describe('fetchLatestReview 자동 상태 댓글 필터', () => {
 
   test('self-authored approval review is skipped and cannot outrank a later human comment', () => {
     let result: ReturnType<typeof fetchLatestReview> | undefined;
-    const observation = captureFilterObservation(() => { result = fetchLatestReview('5550', fetch(source({ reviews: [{ body: '✅ 자동 리뷰 승인(LGTM): 모든 점검을 통과했습니다', state: 'APPROVED', author: { login: 'ElanvitalAI' } }], comments: [comment('이 부분은 실제 사람이 남긴 최신 댓글입니다.', 'reviewer')] }))); });
+    const observation = captureFilterObservation(() => { result = fetchLatestReview('5550', fetch(source({ reviews: [{ body: '✅ 자동 리뷰 승인(LGTM): 모든 점검을 통과했습니다', state: 'APPROVED', author: { login: 'joosung80' } }], comments: [comment('이 부분은 실제 사람이 남긴 최신 댓글입니다.', 'reviewer')] }))); });
     expect(result).toEqual({ branch: 'fix/review-loop', body: '이 부분은 실제 사람이 남긴 최신 댓글입니다.', author: 'reviewer' });
     expect(observation).toMatchObject({ reviewCount: 1, skippedBotReviews: 1, hasExternalSignal: true });
   });

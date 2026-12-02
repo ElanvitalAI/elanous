@@ -12,21 +12,21 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const key = { context: 'pool-node-c', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' };
+const key = { context: 'pool-minih', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' };
 const baseImageDigest = `sha256:${'f'.repeat(64)}`;
 const workerBunVersion = '1.2.3';
 const warmProviderStateRoot = mkdtempSync(join(tmpdir(), 'fake-kubectl-warm-provider-state-'));
 let warmProviderStateIndex = 0;
 afterAll(() => rmSync(warmProviderStateRoot, { recursive: true, force: true }));
-const spec: WarmPodSpec = { name: 'warm-node-c', namespace: 'elanous-test', kubectlContext: 'node-c',
+const spec: WarmPodSpec = { name: 'warm-minih', namespace: 'elanous-test', kubectlContext: 'minih',
   workerId: 'worker-1', image: `registry.example/elanous@${key.imageDigest}`,
   sourceUrl: 'https://github.com/ElanvitalAI/elanous.git', cutSha: 'a'.repeat(40), key,
   runtimeContract: { baseImageDigest, bunVersion: workerBunVersion, os: 'linux', architecture: 'amd64', requiredTools: ['bun', 'git'] },
-  memoryLimit: '16Gi', nodeName: 'pool-node-c-server-0', hostProbeUrl: 'http://host.orb.internal:10001/health',
+  memoryLimit: '16Gi', nodeName: 'pool-minih-server-0', hostProbeUrl: 'http://host.orb.internal:10001/health',
   prodProbeUrl: 'http://core.elanous-prod:10002/' };
 const siSpec: WarmPodSpec = { ...spec,
   runtimeContract: { baseImageDigest, bunVersion: '1.2.3', os: 'linux', architecture: 'amd64', requiredTools: ['bun', 'git'] } };
-const member = parsePodPool('node-c:1')[0]!;
+const member = parsePodPool('minih:1')[0]!;
 test('MOCK-FAKE-KUBECTL: pod listing matches Kubernetes PodList metadata contract', () => {
   const device = createFakeKubectl({ context: 'fake', node: 'fake-node' });
   const result = device.kubectl(['--context', 'fake', 'get', 'pods', '-l', 'elanous.kind=warm-worker', '--limit=10', '-o', 'json']);
@@ -56,9 +56,9 @@ function stage(jobForLease?: string) {
   device.setWarmLease({ workerId: spec.workerId, podUid: 'uid-1', key,
     ...(jobForLease ? { job: jobForLease } : {}) });
   let transports = 0;
-  const provider = new WarmPodProvider({ candidates: [{ host: 'node-c', tier: 'standard', spec }],
+  const provider = new WarmPodProvider({ candidates: [{ host: 'minih', tier: 'standard', spec }],
     runtimeIdentity: { baseImageDigest, lockHash: key.lockHash, os: 'linux', architecture: 'amd64', bunVersion: workerBunVersion },
-    controlUrl: 'http://127.0.0.1:31413/', memberToken: '1'.repeat(64), machineTokens: { 'node-c': '2'.repeat(64) },
+    controlUrl: 'http://127.0.0.1:31413/', memberToken: '1'.repeat(64), machineTokens: { 'minih': '2'.repeat(64) },
     rotationStatePath: join(warmProviderStateRoot, `stage-${++warmProviderStateIndex}.json`),
     kubectl: device.kubectl, fetch: device.fetchLease, transport: () => ({ request: async (command) => { transports++;
       // WarmPodProvider accepts completion only with a reset receipt bound to this lease.
@@ -103,9 +103,9 @@ test('MOCK-FAKE-KUBECTL: lost warm-lease reply reconciles without starting a dup
   const device = createFakeKubectl({ context: member.context, node: spec.nodeName! });
   device.setWarmLease({ workerId: siSpec.workerId, podUid: 'uid-1', key });
   device.loseNextLeaseResponse();
-  const provider = new SiWarmPodProvider({ candidates: [{ host: 'node-c', tier: 'standard', kind: 'implementation', spec: siSpec }],
+  const provider = new SiWarmPodProvider({ candidates: [{ host: 'minih', tier: 'standard', kind: 'implementation', spec: siSpec }],
     selection: { kind: 'implementation', imageDigest: key.imageDigest, runtimeContract: siSpec.runtimeContract! },
-    controlUrl: 'http://control/', memberToken: '1'.repeat(64), machineTokens: { 'node-c': '2'.repeat(64) },
+    controlUrl: 'http://control/', memberToken: '1'.repeat(64), machineTokens: { 'minih': '2'.repeat(64) },
     kubectl: device.kubectl, fetch: device.fetchLease, siRunnerReady: () => true,
   });
   const spawn = await podSpawnWithSiWarm({ kubectl: device.kubectl, env: {}, siWarmLedger: () => {} },

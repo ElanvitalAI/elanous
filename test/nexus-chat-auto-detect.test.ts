@@ -4,7 +4,7 @@
 //   1. Codex OAuth      → 'codex'
 //   2. OPENAI_API_KEY   → 'codex'
 //   3. ANTHROPIC_API_KEY → 'claude-code'
-//   4. GEMINI / GOOGLE_API_KEY → 'gemini'
+//   (GEMINI / GOOGLE_API_KEY no longer wire anything — HAND-GEMINI-RETIRE)
 //   (none) → 'none'
 //
 // Every test injects both `envSource` + `tokenLookup` so detection is
@@ -55,22 +55,12 @@ describe('detectChatBackend · priority', () => {
     expect(out.source).toContain('ANTHROPIC_API_KEY');
   });
 
-  test('GEMINI_API_KEY → gemini when nothing else present', () => {
-    const out = detectChatBackend({
-      envSource: { GEMINI_API_KEY: 'AI-z' },
-      tokenLookup: noTokens,
-    });
-    expect(out.backend).toBe('gemini');
-    expect(out.source).toContain('GEMINI_API_KEY');
-  });
-
-  test('GOOGLE_API_KEY also resolves to gemini (alternate env)', () => {
-    const out = detectChatBackend({
-      envSource: { GOOGLE_API_KEY: 'AI-z' },
-      tokenLookup: noTokens,
-    });
-    expect(out.backend).toBe('gemini');
-    expect(out.source).toContain('GOOGLE_API_KEY');
+  test('HAND-GEMINI-RETIRE: GEMINI_API_KEY / GOOGLE_API_KEY alone no longer wire a chat backend', () => {
+    for (const envSource of [{ GEMINI_API_KEY: 'AI-z' }, { GOOGLE_API_KEY: 'AI-z' }]) {
+      const out = detectChatBackend({ envSource, tokenLookup: noTokens });
+      expect(out.backend).toBe('none');
+      expect(out.source).toBe('');
+    }
   });
 
   test('nothing present → "none" + empty source', () => {

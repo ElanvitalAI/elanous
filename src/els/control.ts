@@ -140,6 +140,9 @@ export interface ControlDeps {
   /** A caller's door-front constraint (optional): when it returns a reason, the door refuses the call
    *  before the executor — audited as `denied` (OP 87743: els_new's exact command allowlist). */
   readonly guard?: (input: ControlExecuteInput) => string | undefined;
+  /** ELS-SIDE-SHELL-PTY-LOOP: this transport's danger reading of a shell `do` line (absent = classifyShell, the tool safe
+   *  list). The side shell — the person's own visible shell — reads the danger table ⊕ its policy YAML only (side-shell.ts). */
+  readonly classify?: (text: string) => { readonly dangerous: boolean; readonly reason: string };
 }
 
 export type ControlOutcome =
@@ -272,6 +275,9 @@ export const CONFIRM_REQUIRED_ACTIONS: ReadonlySet<string> = new Set(['close']);
  * confirmation marker; anything else → deny with audit. Null when the principal carries no seat identity.
  */
 export function defaultDecision(principal: Principal, target: ControlTarget, action: ControlAction, confirmed: boolean): { readonly allow: boolean; readonly reason: string } | null {
+  // A valid webhook signature authenticates the sender; it never grants pane permissions.
+  // Webhooks must match an explicit allow rule, even if a seat is present.
+  if (principal.kind === 'webhook') return null;
   // CEO 11-23 15:3x 완화(ELS-ELN-SECURITY-RELAX): a seatless caller (e.g. an eln tool whose seat env did not reach it) may
   // read/list/status and act on panes like any operator; only close still needs a human confirmation. Audited by the caller.
   if (!principal.seat) {
@@ -567,9 +573,9 @@ export function createControl(deps: ControlDeps) {
       // #38453 must ② — /send types machine-assembled text; core.send strips control bytes before the pane
       // sees them, so the door classifies the same cleaned text (the \x15 line-clear bypass dies here) and
       // what a HITL approver sees is what runs. every path (send, do, hook) classifies clean(text) - JUD #110140: the hook used raw text, so a \x01 hid `--output=` from the argv split. The fail-closed one-line rule of #38607 is kept by classifyShell itself.
-      const danger = input.action === 'do' && input.target.shell
-        ? classifyShell(clean(text))
-        : { dangerous: false as const, reason: 'safe' as const };
+      const danger: { readonly dangerous: boolean; readonly reason: string } = input.action === 'do' && input.target.shell
+        ? (deps.classify ?? classifyShell)(clean(text))
+        : { dangerous: false, reason: 'safe' };
       if (danger.dangerous) {
         if (!deps.hitl) {
           const reason = `${danger.reason}; no person to ask`;

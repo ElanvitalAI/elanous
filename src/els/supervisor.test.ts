@@ -8,7 +8,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 /** Deps over a temp home/state; the server "comes up" when `serverUpAfter` calls to serverState have passed (or never). */
-function setup(options: { isDefaultState?: boolean; platform?: NodeJS.Platform; launchctlCode?: number; spawnThrows?: boolean; serverUpOn?: 'launchctl' | 'spawn' | 'never'; live?: boolean } = {}) {
+function setup(options: { isDefaultState?: boolean; platform?: NodeJS.Platform; launchctlCode?: number; spawnThrows?: boolean; serverUpOn?: 'launchctl' | 'spawn' | 'systemctl' | 'never'; live?: boolean; systemctlCode?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'els-sup-'));
   dirs.push(root);
   const state = join(root, 'state');
@@ -25,6 +25,12 @@ function setup(options: { isDefaultState?: boolean; platform?: NodeJS.Platform; 
       const code = args[0] === 'bootstrap' || args[0] === 'kickstart' ? options.launchctlCode ?? 0 : 0;
       if (code === 0 && args[0] === 'bootstrap' && (options.serverUpOn ?? 'launchctl') === 'launchctl') up = true;
       return { code, output: code ? 'boom' : '' };
+    },
+    systemctl: async (args) => {
+      calls.push(`systemctl ${args.join(' ')}`);
+      const code = options.systemctlCode ?? 0;
+      if (code === 0 && options.serverUpOn === 'systemctl') up = true;
+      return { code, output: code ? 'Failed to connect to bus' : '' };
     },
     spawnDetached: () => { calls.push('spawn'); if (options.spawnThrows) throw new Error('ENOENT'); if (options.serverUpOn === 'spawn') up = true; },
     serverState: async () => up ? 'live' : 'none',
@@ -141,4 +147,46 @@ test('elanousCommandFor is the same install as serveCommandFor, without «side s
   const base = { home: '/home/u', exists, execPath: '/bun', entry: '/x/elanous.mjs' };
   expect(elanousCommandFor({ ...base, prefixEnv: '/iso' })).toEqual(['/iso/bin/elanous']);
   expect(elanousCommandFor(base)).toEqual(['/bun', '/x/elanous.mjs']);
+});
+
+// ELS-LINUX-RESTART-KEEPS-PANES: on Linux the systemd user unit owns the server — `els` starts the unit, never a direct
+// server beside it (the old gcp1 direct server held the socket and the unit crash-looped 864 times).
+function withUnit(home: string): string {
+  const unit = join(home, '.config', 'systemd', 'user', 'dev.elanous.els.service');
+  mkdirSync(dirname(unit), { recursive: true });
+  writeFileSync(unit, '[Service]\nExecStart=/bin/elanous side serve\n');
+  return unit;
+}
+
+test('Linux with the systemd user unit: starts the unit and waits — no direct server, no launchctl', async () => {
+  const { deps, calls, home } = setup({ platform: 'linux', serverUpOn: 'systemctl' });
+  withUnit(home);
+  expect(await ensureServer(deps)).toEqual({ ok: true, how: 'supervisor' });
+  expect(calls).toEqual(['systemctl start dev.elanous.els.service']);
+  expect(supervisorStatus(deps, 'live')).toContain('systemd user unit dev.elanous.els.service');
+});
+
+test('Linux with the unit but it cannot start, or never answers: a clear failure and still no direct server', async () => {
+  const broken = setup({ platform: 'linux', systemctlCode: 1, serverUpOn: 'spawn' });
+  withUnit(broken.home);
+  const failed = await ensureServer(broken.deps);
+  expect(failed.ok === false && failed.message).toContain('systemctl --user start dev.elanous.els.service failed (1)');
+  expect(broken.calls).toEqual(['systemctl start dev.elanous.els.service']);
+  const silent = setup({ platform: 'linux', serverUpOn: 'never' });
+  withUnit(silent.home);
+  const timeout = await ensureServer(silent.deps);
+  expect(timeout.ok === false && timeout.message).toContain('started but no server answered in time');
+  expect(silent.calls).not.toContain('spawn');
+  const events = readFileSync(silent.deps.paths.events, 'utf8').trim().split('\n').map((line) => (JSON.parse(line) as { event: string }).event);
+  expect(events).toEqual(['supervisor-failed']);
+});
+
+test('Linux without the unit, or an isolated state dir with one: the server starts directly as before', async () => {
+  const none = setup({ platform: 'linux', serverUpOn: 'spawn' });
+  expect(await ensureServer(none.deps)).toEqual({ ok: true, how: 'direct' });
+  expect(none.calls).toEqual(['spawn']);
+  const isolated = setup({ platform: 'linux', isDefaultState: false, serverUpOn: 'spawn' });
+  withUnit(isolated.home);
+  expect(await ensureServer(isolated.deps)).toEqual({ ok: true, how: 'direct' });
+  expect(isolated.calls).toEqual(['spawn']);
 });

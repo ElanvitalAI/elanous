@@ -187,13 +187,13 @@ describe('screen reading', () => {
 describe('collectSeatObservations — read-only sources, typed unknown', () => {
   const registry: SeatRegistryRead = { status: 'ready', registry: { version: 1, seats: [
     { address: 'TC', host: 'mshq', target: 'w8:p1', wake: 'herdr', replyBody: 'agent', optIn: true },
-    { address: 'JUD-C', host: 'node-b', target: 'w5:p2Z', wake: 'herdr', replyBody: 'agent', optIn: true },
+    { address: 'JUD-C', host: 'msb1', target: 'w5:p2Z', wake: 'herdr', replyBody: 'agent', optIn: true },
     { address: 'OP', host: 'local', target: 'w1:p2', wake: 'none', replyBody: 'agent', optIn: false },
   ] } };
   const calls: string[][] = [];
   const runner = (host: string): HerdrCliRunner => async (argv) => {
     calls.push([host, ...argv]);
-    if (host === 'node-b') return { code: 255, stdout: '', stderr: 'ssh down' };
+    if (host === 'msb1') return { code: 255, stdout: '', stderr: 'ssh down' };
     if (argv[1] === 'list') return { code: 0, stderr: '', stdout: JSON.stringify({ result: { panes: [
       { pane_id: 'w8:p1', agent_status: 'working' }, { pane_id: 'w1:p2', agent_status: 'unknown' },
     ] } }) };

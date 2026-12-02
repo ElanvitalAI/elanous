@@ -266,7 +266,7 @@ test('GATE-LEDGER-HQ-SINGLE sim: light rehearsal run id is queryable in the HQ l
     process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ graphId: 'release-loop', runId: 'release-run-sim-1' });
     setElanousConfigDir(instanceRoot);
     const podCalls: string[] = [];
-    const result = await runRehearsalTick({ ledgerRoot: instanceRoot, checkout: repo, apply: true, remote: 'node-c' }, {
+    const result = await runRehearsalTick({ ledgerRoot: instanceRoot, checkout: repo, apply: true, remote: 'minih' }, {
       now: () => now,
       schedules: () => [schedule],
       git: (args) => ({ rc: 0, stdout: args[0] === 'rev-parse' ? `${commit}\n` : '' }),

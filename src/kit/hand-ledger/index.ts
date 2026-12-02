@@ -66,6 +66,10 @@ export interface HandSessionProjection {
   readonly activeTurnId: string | null;
   readonly lastDisposition: HandTerminalDisposition | 'unknown';
   readonly updatedAt: string;
+  /** DESKTOP-HAND-TAB slice 1: pane-row meta derived from §1d `session.updated` payloads (never invented). */
+  readonly host: string;
+  readonly title: string;
+  readonly unread: number;
   readonly turns: Readonly<Record<string, HandTurnProjection>>;
 }
 
@@ -113,6 +117,9 @@ interface MutableSession {
   activeTurnId: string | null;
   lastDisposition: HandTerminalDisposition | 'unknown';
   updatedAt: string;
+  host: string;
+  title: string;
+  unread: number;
   turns: Map<string, MutableTurn>;
 }
 
@@ -156,6 +163,9 @@ export function projectHandLedger(events: readonly ResourceLedgerEvent[]): HandL
         activeTurnId: null,
         lastDisposition: 'unknown',
         updatedAt: ev.at,
+        host: '',
+        title: '',
+        unread: 0,
         turns: new Map(),
       };
       sessions.set(ev.sessionId, s);
@@ -195,6 +205,12 @@ export function projectHandLedger(events: readonly ResourceLedgerEvent[]): HandL
       committedSeqs.set(ev.sessionId, seqSet);
 
       if (ev.kind === 'session.updated') {
+        // DESKTOP-HAND-TAB slice 1: derive optional metadata if supplied in a session.updated payload.
+        // Current runner does not supply these fields; junk/absent values keep the last value.
+        const sp = ev.payload;
+        if (typeof sp.host === 'string' && sp.host.trim()) s.host = sp.host.trim();
+        if (typeof sp.title === 'string' && sp.title.trim()) s.title = sp.title.trim();
+        if (typeof sp.unread === 'number' && Number.isFinite(sp.unread) && sp.unread >= 0) s.unread = Math.trunc(sp.unread);
         if (s.state !== 'broken') s.state = s.activeTurnId ? 'running' : 'open';
         continue;
       }
@@ -330,6 +346,9 @@ export function projectHandLedger(events: readonly ResourceLedgerEvent[]): HandL
       activeTurnId: s.activeTurnId,
       lastDisposition: s.lastDisposition,
       updatedAt: s.updatedAt,
+      host: s.host,
+      title: s.title,
+      unread: s.unread,
       turns: outTurns,
     };
   }

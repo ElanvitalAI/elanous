@@ -126,7 +126,7 @@ export async function pickCodexAuthMode(io: WizardIO, deps: CodexAuthModeDeps = 
 //
 // When a user has previously configured `provider: local` against LM
 // Studio / Ollama / vLLM, their `llm.baseUrl` lands on a LAN host
-// (e.g. http://192.168.0.50:1234/v1). Running `elanous codex setup`
+// (e.g. http://192.168.0.132:1234/v1). Running `elanous codex setup`
 // flips `provider` to openai-codex but — by design, for users who run
 // a Codex-compatible proxy — preserves baseUrl. The result is every
 // Codex request being routed to the local OpenAI-compatible server,

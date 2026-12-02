@@ -319,3 +319,14 @@ export function devAskPodDispatchInput(opts: { base?: string; autoMerge?: boolea
     ...(opts.autoMerge === false ? { autoMerge: false as const } : {}),
   };
 }
+
+/** ALLOCATOR-SUPERVISOR pre-TA entry: bind brain + resource leases before Task Agent launch. */
+export function planPreTaAllocation(
+  input: import('./allocator-supervisor.js').AllocatorSupervisorInput,
+  deps: import('./allocator-supervisor.js').AllocatorDeps = {},
+): import('./allocator-supervisor.js').AllocatorSupervisorDecision {
+  // Lazy require to keep local-only fast paths decoupled.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { runAllocatorSupervisor } = require('./allocator-supervisor.js') as typeof import('./allocator-supervisor.js');
+  return runAllocatorSupervisor(input, deps);
+}

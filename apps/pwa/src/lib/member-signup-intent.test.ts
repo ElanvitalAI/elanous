@@ -12,14 +12,14 @@ test('invite and event codes pass together to the member signup body without int
 });
 
 test('public member ID link enters signup as referrerMemberId while legacy codes remain separate', () => {
-  const intent = memberSignupIntentFromSearch('?ref=ElanvitalAI&code=KCB1114');
+  const intent = memberSignupIntentFromSearch('?ref=joosung80&code=KCB1114');
   expect(memberSignupBody(intent)).toEqual({ consents: { privacy: 'privacy-v1', terms: 'terms-v1' },
-    referrerMemberId: 'ElanvitalAI', eventCode: 'KCB1114' });
-  expect(() => memberSignupIntentFromSearch('?ref=ElanvitalAI&referralCode=legacy')).toThrow();
-  expect(() => memberSignupIntentFromSearch('?ref=ElanvitalAI&ref=other')).toThrow();
+    referrerMemberId: 'joosung80', eventCode: 'KCB1114' });
+  expect(() => memberSignupIntentFromSearch('?ref=joosung80&referralCode=legacy')).toThrow();
+  expect(() => memberSignupIntentFromSearch('?ref=joosung80&ref=other')).toThrow();
   expect(() => memberSignupIntentFromSearch('?ref=%2Fv1%2Fmembers')).toThrow();
   expect(() => memberSignupIntentFromSearch('?ref=Joosung80')).toThrow();
-  expect(() => memberSignupIntentFromSearch('?ref=user-80')).toThrow();
+  expect(() => memberSignupIntentFromSearch('?ref=joosung-80')).toThrow();
   expect(memberSignupBody(memberSignupIntentFromSearch('?ref=em_ExampleID'))).toEqual({
     consents: { privacy: 'privacy-v1', terms: 'terms-v1' }, legacyPublicId: 'em_ExampleID',
   });

@@ -1,4 +1,4 @@
-// 🧠 OP-MEMORY-PARITY (O6 · 대표 11-17) — 자리 기억 저장소. Claude Code 의 «프로젝트별 기억 폴더»와 같은 꼴을
+// 🧠 OP-MEMORY-PARITY (O6 · CEO 11-17) — 자리 기억 저장소. Claude Code 의 «프로젝트별 기억 폴더»와 같은 꼴을
 // eln 자리에 준다: 사실 하나 = 파일 하나(머리말 name·description·type ⊕ 본문 Why/How to apply ⊕ [[링크]]),
 // 그리고 한 줄 = 기억 하나인 색인 `MEMORY.md`.
 //
@@ -12,9 +12,9 @@
 //    판단 근거 = 색인 상한(줄·바이트)과 잘림 수 · 회상 점수 · 수복 = 비밀처럼 보이는 내용은 저장 거부,
 //    읽기 실패 파일은 건너뛰고 턴은 막지 않는다(fail-soft).
 
-import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync, mkdirSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { debug, redactSecretText } from '../debug/log.js';
 import { estimateTokens } from '../tokens.js';
 import { extractKeywords, writeFileDurable } from '../memory.js';
@@ -25,6 +25,7 @@ import {
 } from '../memory-triage/write-gate.js';
 import { recordMemoryUsage } from '../memory-triage/usage-ledger.js';
 import { CROWN_CARD_PREFIX, expiryOfDescription } from '../kit/crown-directive/index.js';
+import { coherenceDirectoryDbPath, invalidateCard, openMemoryCoherenceDirectory, safeLoadMemoryCoherencePolicy } from './coherence-directory.js';
 import { memoryStoreBaseRoot } from './memory-store.js';
 import { memoryRecallQuality, traceMemoryRecall, traceMemoryRecallQuality, traceMemoryWrite } from './memory-trace.js';
 
@@ -318,6 +319,7 @@ export function markSeatMemorySuperseded(
   const updated: SeatMemoryEntry = { ...entry, description, pinned: false, triage };
   writeFileDurable(join(dir, entry.file), renderSeatMemoryFile(updated));
   removeIndexLine(dir, entry.file);
+  invalidateMemoryDirectoryCard(dir, entry.file, { reason: 'superseded', supersededBy });
   debug.log('memory', 'superseded', { name: entry.name, file: entry.file, supersededBy });
   traceMemoryWrite({ store: 'seat', action: 'superseded', seat: basename(dir), name: entry.name });
   return { ok: true, file: entry.file };
@@ -336,7 +338,83 @@ export type SeatMemorySaveResult =
   | { ok: true; action: 'deduped'; name: string; file: string; count: number; match: 'exact' | 'near' | 'jev' }
   /** 근접·Jev 중복이지만 낱말이 달라 새 줄로 썼다 — 옛 줄(supersedes)은 강등돼 색인에서 빠진다(파일은 남는다). */
   | { ok: true; action: 'superseded'; name: string; file: string; count: number; match: 'near' | 'jev'; supersedes: string }
-  | { ok: false; error: string; code?: MemoryWriteRefusalCode };
+  | { ok: false; error: string; code?: MemoryWriteRefusalCode | 'conflict'; conflict?: true };
+
+export type SameNameWriteLockResult =
+  | { readonly acquired: true; readonly lockPath: string; readonly release: () => void }
+  | { readonly acquired: false; readonly conflict: true; readonly lockPath: string; readonly holderPid: number | null; readonly holder: string | null };
+
+function isOtherProcessDead(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+/**
+ * MEMORY-SAME-NAME-WRITE-LOCK (0.4.7 P2 · OP/claude):
+ * Kernel-enforced O_CREAT|O_EXCL per-name lockfile inside the seat memory directory.
+ * Two concurrent writers for the same `name` never corrupt body or MEMORY.md: one acquires,
+ * the contending writer receives `{ acquired: false, conflict: true }` (0 false success).
+ */
+export function acquireSameNameWriteLock(
+  dir: string,
+  file: string,
+  opts: { readonly pid?: number; readonly holder?: string; readonly now?: Date } = {},
+): SameNameWriteLockResult {
+  mkdirSync(dir, { recursive: true });
+  const lockPath = join(dir, `.lock.${file}`);
+  const pid = opts.pid ?? process.pid;
+  const holder = opts.holder ?? 'seat-memory';
+  const payload = JSON.stringify({ pid, holder, acquiredAt: (opts.now ?? new Date()).toISOString() }) + '\n';
+
+  const tryCreate = (): SameNameWriteLockResult | null => {
+    try {
+      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      try {
+        writeSync(fd, payload);
+      } finally {
+        closeSync(fd);
+      }
+      let released = false;
+      return {
+        acquired: true,
+        lockPath,
+        release: () => {
+          if (released) return;
+          released = true;
+          try { unlinkSync(lockPath); } catch { /* already gone */ }
+        },
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
+      throw err;
+    }
+  };
+
+  const first = tryCreate();
+  if (first) return first;
+
+  // Read existing lock metadata; reclaim ONLY if owned by a confirmed dead external PID (never steal live lock).
+  let holderPid: number | null = null;
+  let existingHolder: string | null = null;
+  try {
+    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown; holder?: unknown };
+    if (typeof raw.pid === 'number' && Number.isSafeInteger(raw.pid)) holderPid = raw.pid;
+    if (typeof raw.holder === 'string') existingHolder = raw.holder;
+  } catch { /* unreadable/in-flight lock -> treat as live conflict */ }
+
+  if (holderPid !== null && isOtherProcessDead(holderPid)) {
+    try { unlinkSync(lockPath); } catch { /* raced with another reclaimer */ }
+    const retried = tryCreate();
+    if (retried) return retried;
+  }
+
+  return { acquired: false, conflict: true, lockPath, holderPid, holder: existingHolder };
+}
 
 /** 쓰기 문 칸 — 없으면 «출처 없는 옛 쓰기»(그림자). 자리 memory_save 도구는 턴 출처·종류·범위·이유를 채운다. */
 export interface SeatMemoryGateOpts {
@@ -345,12 +423,54 @@ export interface SeatMemoryGateOpts {
   origin?: string;
   mode?: MemoryWriteGateMode;
   now?: Date;
+  /** Optional deterministic test hook invoked immediately after acquiring the same-name write lock. */
+  onLockAcquired?: () => void;
 }
 
-/** 하루 상한 원장의 자리 — 표준 배치(`<뿌리>/seats/<SEAT>`)면 기억 뿌리(전역 저장소와 공유), 아니면 그 폴더. */
+/** 하루 상한 원장의 자리 — 표준 배치(`<뿌리>/seats/<SEAT>` · `<뿌리>/projects/<repo>` · `<뿌리>/projects/<repo>/personal/<SEAT>`)면 기억 뿌리(전역 저장소와 공유), 아니면 그 폴더. */
 export function seatMemoryLedgerRoot(dir: string): string {
   const parent = dirname(dir);
-  return basename(parent) === 'seats' || basename(parent) === 'projects' ? dirname(parent) : dir;
+  if (basename(parent) === 'seats' || basename(parent) === 'projects') return dirname(parent);
+  const grand = dirname(parent);
+  const great = dirname(grand);
+  return basename(parent) === 'personal' && basename(great) === 'projects' ? dirname(great) : dir;
+}
+
+/** Canonical coherence-directory card key scoped to the memory root (`seats/_common:<file>`, `seats/<SEAT>:<file>`, …). */
+export function memoryCoherenceCardId(dir: string, file: string): string {
+  const root = seatMemoryLedgerRoot(dir);
+  const rel = relative(root, dir).replace(/\\/g, '/');
+  return rel && rel !== '.' && !rel.startsWith('..') ? `${rel}:${file}` : file;
+}
+
+function invalidateMemoryDirectoryCard(dir: string, file: string, opts: { reason: string; supersededBy?: string }): void {
+  const cardId = memoryCoherenceCardId(dir, file);
+  const root = seatMemoryLedgerRoot(dir);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (!existsSync(coherenceDirectoryDbPath(root))) return;
+      const db = openMemoryCoherenceDirectory(root, safeLoadMemoryCoherencePolicy());
+      try {
+        invalidateCard(db, {
+          cardId,
+          reason: opts.reason,
+          ...(opts.supersededBy ? { supersededBy: opts.supersededBy } : {}),
+        });
+        return;
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      if (attempt === 1) {
+        try { writeFileDurable(join(root, 'coherence-dirty.flag'), `${Date.now()}\n`); } catch { /* best-effort fallback marker */ }
+        debug.log('memory', 'coherence-invalidate-failed', {
+          cardId,
+          reason: opts.reason,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
 }
 
 /** 같은 name 이 있으면 그 파일을 고친다(중복 0). 비밀처럼 보이면 거부한다. 쓰기 문(`applyMemoryWriteGate`)을 지난다. */
@@ -377,98 +497,117 @@ export function saveSeatMemory(input: SeatMemoryInput, dir: string, seat?: strin
   if (input.valid_from && input.valid_to && Date.parse(input.valid_from) >= Date.parse(input.valid_to))
     return { ok: false, error: 'valid_to must be after valid_from' };
   mkdirSync(dir, { recursive: true });
-  const existing = findSeatMemory(dir, name);
-  const source = input.source ?? existing?.source;
-  const withSource = source ? { source } : {};
-  const sameText = existing !== null
-    && renderSeatMemoryFile({ name, description, type: type as SeatMemoryType, body, links, ...withSource })
-      === renderSeatMemoryFile({ name: existing.name, description: existing.description, type: existing.type, body: existing.body, links: existing.links, ...(existing.source ? { source: existing.source } : {}) });
-  const changedContent = !!existing && !sameText;
-  const now = (gate.now ?? new Date()).toISOString();
-  // Same-millisecond implicit updates still need a distinct, ordered validity boundary.
-  const nextFrom = changedContent && existing?.valid_from && Date.parse(now) <= Date.parse(existing.valid_from)
-    ? new Date(Date.parse(existing.valid_from) + 1).toISOString() : now;
-  const temporal = {
-    valid_from: input.valid_from ?? (changedContent ? nextFrom : existing?.valid_from) ?? now,
-    recorded_at: changedContent ? new Date(Math.max(Date.parse(now), existing?.recorded_at ? Date.parse(existing.recorded_at) + 1 : 0)).toISOString() : existing?.recorded_at ?? now,
-    ...(input.valid_to ?? existing?.valid_to ? { valid_to: input.valid_to ?? existing?.valid_to } : {}),
-    ...(existing?.superseded_by ? { superseded_by: existing.superseded_by } : {}),
-  };
-  if (temporal.valid_to && Date.parse(temporal.valid_from) >= Date.parse(temporal.valid_to))
-    return { ok: false, error: 'valid_to must be after valid_from' };
-  if (changedContent && existing?.valid_from && Date.parse(temporal.valid_from) < Date.parse(existing.valid_from))
-    return { ok: false, error: 'updated valid_from must not precede the existing valid_from' };
-  const keepPin = existing?.pinned ? { pinned: true } : {};
   const origin = gate.origin ?? 'unlabelled';
-  // 같은 name ⊕ 같은 문장 ⊕ 같은 설명·종류·링크를 다시 저장하면 «고침»이 아니라 «한 번 더 확인됨»이다 — 쓰기 문이 횟수로 접게 둔다.
-  // 설명·종류·링크 중 하나라도 바뀌면 고침(update)이다 — 횟수로 접으면 그 변경이 사라진다.
-  const byFile = new Map<string, SeatMemoryEntry>();
-  let outcome: MemoryGateOutcome;
+  const lockFile = seatMemoryFileName(name);
+  const lock = acquireSameNameWriteLock(dir, lockFile, { holder: origin, now: gate.now });
+  if (!lock.acquired) {
+    debug.log('memory', 'save-conflict', { seat: seat ?? null, name, file: lockFile, holderPid: lock.holderPid });
+    traceMemoryWrite({ store: 'seat', action: 'refused', seat: seat ?? null, name, origin, reason: 'conflict' });
+    return {
+      ok: false,
+      code: 'conflict',
+      conflict: true,
+      error: `같은 이름 자리 기억(${name})이 다른 쓰기 작업과 충돌했다(conflict).`,
+    };
+  }
   try {
-    outcome = applyMemoryWriteGate({
-      store: 'seat', origin, text: body, candidateName: name, seat: seat ?? null,
-      ...(gate.meta ? { meta: gate.meta } : {}), ...(gate.jev ? { jev: gate.jev } : {}),
-      updateTargetId: existing && !sameText ? existing.file : null,
-      ...(gate.mode ? { mode: gate.mode } : {}), ...(gate.now ? { now: gate.now } : {}),
-    }, {
-      rows: () => listSeatMemories(dir).map(row => {
-        byFile.set(row.file, row);
-        return { id: row.file, text: row.body, ...(row.triage ? { triage: row.triage } : {}) };
-      }),
-      dailyLedger: fileDailyLedger(seatMemoryLedgerRoot(dir)),
-    });
-  } catch (error) {
-    if (error instanceof MemoryWriteRefusedError) {
-      traceMemoryWrite({ store: 'seat', action: 'refused', seat: seat ?? null, name, origin, reason: error.code });
-      return { ok: false, code: error.code, error: `쓰기 문이 거부했다(${error.code}) — 출처 사건 id·종류·범위·이유가 있어야 하고, 같은 교훈은 횟수로 접히며, 자리당 하루 상한이 있다.` };
+    if (gate.onLockAcquired) gate.onLockAcquired();
+    const existing = findSeatMemory(dir, name);
+    const source = input.source ?? existing?.source;
+    const withSource = source ? { source } : {};
+    const sameText = existing !== null
+      && renderSeatMemoryFile({ name, description, type: type as SeatMemoryType, body, links, ...withSource })
+        === renderSeatMemoryFile({ name: existing.name, description: existing.description, type: existing.type, body: existing.body, links: existing.links, ...(existing.source ? { source: existing.source } : {}) });
+    const changedContent = !!existing && !sameText;
+    const now = (gate.now ?? new Date()).toISOString();
+    // Same-millisecond implicit updates still need a distinct, ordered validity boundary.
+    const nextFrom = changedContent && existing?.valid_from && Date.parse(now) <= Date.parse(existing.valid_from)
+      ? new Date(Date.parse(existing.valid_from) + 1).toISOString() : now;
+    const temporal = {
+      valid_from: input.valid_from ?? (changedContent ? nextFrom : existing?.valid_from) ?? now,
+      recorded_at: changedContent ? new Date(Math.max(Date.parse(now), existing?.recorded_at ? Date.parse(existing.recorded_at) + 1 : 0)).toISOString() : existing?.recorded_at ?? now,
+      ...(input.valid_to ?? existing?.valid_to ? { valid_to: input.valid_to ?? existing?.valid_to } : {}),
+      ...(existing?.superseded_by ? { superseded_by: existing.superseded_by } : {}),
+    };
+    if (temporal.valid_to && Date.parse(temporal.valid_from) >= Date.parse(temporal.valid_to))
+      return { ok: false, error: 'valid_to must be after valid_from' };
+    if (changedContent && existing?.valid_from && Date.parse(temporal.valid_from) < Date.parse(existing.valid_from))
+      return { ok: false, error: 'updated valid_from must not precede the existing valid_from' };
+    const keepPin = existing?.pinned ? { pinned: true } : {};
+    // 같은 name ⊕ 같은 문장 ⊕ 같은 설명·종류·링크를 다시 저장하면 «고침»이 아니라 «한 번 더 확인됨»이다 — 쓰기 문이 횟수로 접게 둔다.
+    // 설명·종류·링크 중 하나라도 바뀌면 고침(update)이다 — 횟수로 접으면 그 변경이 사라진다.
+    const byFile = new Map<string, SeatMemoryEntry>();
+    let outcome: MemoryGateOutcome;
+    try {
+      outcome = applyMemoryWriteGate({
+        store: 'seat', origin, text: body, candidateName: name, seat: seat ?? null,
+        ...(gate.meta ? { meta: gate.meta } : {}), ...(gate.jev ? { jev: gate.jev } : {}),
+        updateTargetId: existing && !sameText ? existing.file : null,
+        ...(gate.mode ? { mode: gate.mode } : {}), ...(gate.now ? { now: gate.now } : {}),
+      }, {
+        rows: () => listSeatMemories(dir).map(row => {
+          byFile.set(row.file, row);
+          return { id: row.file, text: row.body, ...(row.triage ? { triage: row.triage } : {}) };
+        }),
+        dailyLedger: fileDailyLedger(seatMemoryLedgerRoot(dir)),
+      });
+    } catch (error) {
+      if (error instanceof MemoryWriteRefusedError) {
+        traceMemoryWrite({ store: 'seat', action: 'refused', seat: seat ?? null, name, origin, reason: error.code });
+        return { ok: false, code: error.code, error: `쓰기 문이 거부했다(${error.code}) — 출처 사건 id·종류·범위·이유가 있어야 하고, 같은 교훈은 횟수로 접히며, 자리당 하루 상한이 있다.` };
+      }
+      emitMemoryTriage('refused', { store: 'seat', origin, seat: seat ?? null, cause: 'gate-error', would: 'refuse' });
+      outcome = { action: 'create', enforced: false };
     }
-    emitMemoryTriage('refused', { store: 'seat', origin, seat: seat ?? null, cause: 'gate-error', would: 'refuse' });
-    outcome = { action: 'create', enforced: false };
-  }
-  if (outcome.action === 'increment') {
-    const target = byFile.get(outcome.target.id);
-    if (target) {
-      writeFileDurable(join(dir, target.file), renderSeatMemoryFile({ ...target, triage: outcome.triage }));
-      debug.log('memory', 'saved', { seat: seat ?? null, name: target.name, type: target.type, action: 'deduped', file: target.file, links: target.links.length, bodyChars: target.body.length });
-      traceMemoryWrite({ store: 'seat', action: 'deduped', seat: seat ?? null, name: target.name, origin, bytes: target.body.length });
-      return { ok: true, action: 'deduped', name: target.name, file: target.file, count: outcome.triage.count, match: outcome.match };
+    if (outcome.action === 'increment') {
+      const target = byFile.get(outcome.target.id);
+      if (target) {
+        writeFileDurable(join(dir, target.file), renderSeatMemoryFile({ ...target, triage: outcome.triage }));
+        debug.log('memory', 'saved', { seat: seat ?? null, name: target.name, type: target.type, action: 'deduped', file: target.file, links: target.links.length, bodyChars: target.body.length });
+        traceMemoryWrite({ store: 'seat', action: 'deduped', seat: seat ?? null, name: target.name, origin, bytes: target.body.length });
+        return { ok: true, action: 'deduped', name: target.name, file: target.file, count: outcome.triage.count, match: outcome.match };
+      }
     }
-  }
-  const file = existing?.file ?? seatMemoryFileName(name);
-  const superseded = outcome.action === 'supersede' ? byFile.get(outcome.target.id) : undefined;
-  if (outcome.action === 'supersede' && superseded && superseded.file !== file) {
-    if (outcome.demote && superseded.valid_from && Date.parse(temporal.valid_from) < Date.parse(superseded.valid_from))
-      return { ok: false, error: 'replacement valid_from must be after the superseded valid_from' };
-    const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, triage: outcome.triage, ...withSource, ...temporal };
+    const file = existing?.file ?? lockFile;
+    const superseded = outcome.action === 'supersede' ? byFile.get(outcome.target.id) : undefined;
+    if (outcome.action === 'supersede' && superseded && superseded.file !== file) {
+      if (outcome.demote && superseded.valid_from && Date.parse(temporal.valid_from) < Date.parse(superseded.valid_from))
+        return { ok: false, error: 'replacement valid_from must be after the superseded valid_from' };
+      const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, triage: outcome.triage, ...withSource, ...temporal };
+      const text = renderSeatMemoryFile(entry);
+      writeEntryAndIndexLine(dir, { ...entry, links: extractLinks(text) }, text, { seat: seat ?? null, origin });
+      // 강등은 결정적 근거(MinHash)일 때만 — Jev 만의 근거면 옛 줄·색인은 그대로 두고 새 줄의 supersedes 링크만 남긴다.
+      if (outcome.demote) {
+        writeFileDurable(join(dir, superseded.file), renderSeatMemoryFile({ ...superseded, valid_to: superseded.valid_to && Date.parse(superseded.valid_to) < Date.parse(temporal.valid_from) ? superseded.valid_to : temporal.valid_from, superseded_by: file, triage: { ...outcome.demoted, supersededBy: file } }));
+        removeIndexLine(dir, superseded.file);
+        invalidateMemoryDirectoryCard(dir, superseded.file, { reason: 'superseded', supersededBy: memoryCoherenceCardId(dir, file) });
+      }
+      debug.log('memory', 'saved', { seat: seat ?? null, name, type, action: 'superseded', file, links: links.length, bodyChars: body.length });
+      traceMemoryWrite({ store: 'seat', action: 'superseded', seat: seat ?? null, name, origin, bytes: body.length });
+      return { ok: true, action: 'superseded', name, file, count: outcome.triage.count, match: outcome.match, supersedes: superseded.name };
+    }
+    const triage = (outcome.action === 'create' || outcome.action === 'supersede' ? outcome.triage : undefined)
+      ?? (existing?.triage ? { ...existing.triage, hash: memoryTextHash(body) } : undefined);
+    const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, ...(triage ? { triage } : {}), ...withSource, ...keepPin, ...temporal };
     const text = renderSeatMemoryFile(entry);
-    writeEntryAndIndexLine(dir, { ...entry, links: extractLinks(text) }, text, { seat: seat ?? null, origin });
-    // 강등은 결정적 근거(MinHash)일 때만 — Jev 만의 근거면 옛 줄·색인은 그대로 두고 새 줄의 supersedes 링크만 남긴다.
-    if (outcome.demote) {
-      writeFileDurable(join(dir, superseded.file), renderSeatMemoryFile({ ...superseded, valid_to: superseded.valid_to && Date.parse(superseded.valid_to) < Date.parse(temporal.valid_from) ? superseded.valid_to : temporal.valid_from, superseded_by: file, triage: { ...outcome.demoted, supersededBy: file } }));
-      removeIndexLine(dir, superseded.file);
+    const path = join(dir, file);
+    let action: 'created' | 'updated' | 'unchanged' = existing ? 'updated' : 'created';
+    if (!existing && existsSync(path)) action = 'updated'; // 다른 이름이 같은 파일 이름으로 접힌 경우 — 덮어씀을 숨기지 않는다
+    if (existing && isRegularFile(path) && readFileSync(path, 'utf8') === text) action = 'unchanged';
+    if (existing && changedContent && action !== 'unchanged') {
+      archiveSeatMemoryRevision(dir, { ...existing, recorded_until: temporal.recorded_at });
+      const end = existing.valid_to && Date.parse(existing.valid_to) < Date.parse(temporal.valid_from) ? existing.valid_to : temporal.valid_from;
+      if (!existing.valid_from || Date.parse(existing.valid_from) < Date.parse(end))
+        archiveSeatMemoryRevision(dir, { ...existing, valid_to: end, recorded_at: temporal.recorded_at });
     }
-    debug.log('memory', 'saved', { seat: seat ?? null, name, type, action: 'superseded', file, links: links.length, bodyChars: body.length });
-    traceMemoryWrite({ store: 'seat', action: 'superseded', seat: seat ?? null, name, origin, bytes: body.length });
-    return { ok: true, action: 'superseded', name, file, count: outcome.triage.count, match: outcome.match, supersedes: superseded.name };
+    writeEntryAndIndexLine(dir, { ...entry, links: extractLinks(text) }, action !== 'unchanged' ? text : null, { seat: seat ?? null, origin });
+    if (action === 'updated') invalidateMemoryDirectoryCard(dir, file, { reason: 'updated' });
+    debug.log('memory', 'saved', { seat: seat ?? null, name, type, action, file, links: links.length, bodyChars: body.length });
+    traceMemoryWrite({ store: 'seat', action, seat: seat ?? null, name, origin, bytes: body.length });
+    return { ok: true, action, name, file };
+  } finally {
+    lock.release();
   }
-  const triage = (outcome.action === 'create' || outcome.action === 'supersede' ? outcome.triage : undefined)
-    ?? (existing?.triage ? { ...existing.triage, hash: memoryTextHash(body) } : undefined);
-  const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, ...(triage ? { triage } : {}), ...withSource, ...keepPin, ...temporal };
-  const text = renderSeatMemoryFile(entry);
-  const path = join(dir, file);
-  let action: 'created' | 'updated' | 'unchanged' = existing ? 'updated' : 'created';
-  if (!existing && existsSync(path)) action = 'updated'; // 다른 이름이 같은 파일 이름으로 접힌 경우 — 덮어씀을 숨기지 않는다
-  if (existing && isRegularFile(path) && readFileSync(path, 'utf8') === text) action = 'unchanged';
-  if (existing && changedContent && action !== 'unchanged') {
-    archiveSeatMemoryRevision(dir, { ...existing, recorded_until: temporal.recorded_at });
-    const end = existing.valid_to && Date.parse(existing.valid_to) < Date.parse(temporal.valid_from) ? existing.valid_to : temporal.valid_from;
-    if (!existing.valid_from || Date.parse(existing.valid_from) < Date.parse(end))
-      archiveSeatMemoryRevision(dir, { ...existing, valid_to: end, recorded_at: temporal.recorded_at });
-  }
-  writeEntryAndIndexLine(dir, { ...entry, links: extractLinks(text) }, action !== 'unchanged' ? text : null, { seat: seat ?? null, origin });
-  debug.log('memory', 'saved', { seat: seat ?? null, name, type, action, file, links: links.length, bodyChars: body.length });
-  traceMemoryWrite({ store: 'seat', action, seat: seat ?? null, name, origin, bytes: body.length });
-  return { ok: true, action, name, file };
 }
 
 function archiveSeatMemoryRevision(dir: string, entry: SeatMemoryEntry): void {
@@ -514,7 +653,13 @@ export function invalidateSeatMemory(name: string, dir: string, validTo: Date, s
     open + header.replace(/^recorded_at:.*(?:\r?\n|$)/m, '') + close);
   const lines = `recorded_at: ${revisionAt}\nvalid_to: ${validTo.toISOString()}\n${replacement ? `superseded_by: ${replacement.name}\n` : ''}`;
   writeFileDurable(path, updated.replace(/^---\r?\n/, match => match + lines));
-  if (end <= Date.now()) removeIndexLine(dir, entry.file);
+  if (end <= Date.now()) {
+    removeIndexLine(dir, entry.file);
+    invalidateMemoryDirectoryCard(dir, entry.file, {
+      reason: 'invalidated',
+      ...(replacement ? { supersededBy: memoryCoherenceCardId(dir, replacement.file) } : {}),
+    });
+  }
   return true;
 }
 
@@ -526,6 +671,7 @@ export function deleteSeatMemory(name: string, dir: string, seat?: string): { ok
   }
   unlinkSync(join(dir, existing.file));
   removeIndexLine(dir, existing.file);
+  invalidateMemoryDirectoryCard(dir, existing.file, { reason: 'deleted' });
   debug.log('memory', 'deleted', { seat: seat ?? null, name: existing.name, file: existing.file });
   traceMemoryWrite({ store: 'seat', action: 'deleted', seat: seat ?? null, name: existing.name });
   return { ok: true, file: existing.file };
@@ -692,8 +838,15 @@ export function buildCommonMemoryIndexBlock(commonDir: string, opts: { skipFiles
 
 /** 색인에서 파일 이름들(`](file.md)`)을 모은다 — 공통 줄 중복 제거용. */
 export function seatMemoryIndexFiles(dir: string): Set<string> {
-  const out = new Set<string>();
-  for (const m of readSeatMemoryIndex(dir).matchAll(/\]\(([^)\s]+\.md)\)/g)) out.add(m[1]!);
+  return new Set(extractLinkedMemoryFiles(readSeatMemoryIndex(dir)));
+}
+
+/** Extract `.md` entry filenames linked from rendered index lines. */
+export function extractLinkedMemoryFiles(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\]\(([^)\s]+\.md)\)/g)) {
+    out.push(m[1]!);
+  }
   return out;
 }
 
@@ -730,11 +883,16 @@ export function promoteSeatMemoryToCommon(name: string, fromDir: string, commonD
   const sourceLine = readSeatMemoryIndex(fromDir).split('\n').find(l => linksFile(l, entry.file));
   const indexLine = sourceLine?.trim() ? sourceLine : seatMemoryIndexLine(entry);
   const indexPath = join(commonDir, SEAT_MEMORY_INDEX_FILE);
-  const lines = isRegularFile(indexPath) ? readFileSync(indexPath, 'utf8').replace(/\n+$/, '').split('\n').filter(l => l !== '') : [];
+  const beforeIndex = isRegularFile(indexPath) ? readFileSync(indexPath, 'utf8') : null;
+  const lines = beforeIndex !== null ? beforeIndex.replace(/\n+$/, '').split('\n').filter(l => l !== '') : [];
   const at = lines.findIndex(l => linksFile(l, entry.file));
   if (at >= 0) lines[at] = indexLine; else lines.push(indexLine);
-  writeFileDurable(indexPath, `${lines.join('\n')}\n`);
+  const afterIndex = `${lines.join('\n')}\n`;
+  writeFileDurable(indexPath, afterIndex);
   const action = before === null ? 'created' : before === text ? 'unchanged' : 'updated';
+  if (action === 'updated' || (action === 'unchanged' && beforeIndex !== afterIndex)) {
+    invalidateMemoryDirectoryCard(commonDir, entry.file, { reason: 'promoted-updated' });
+  }
   debug.log('memory', 'promoted', { name: entry.name, file: entry.file, to: 'common', action });
   return { ok: true, name: entry.name, file: entry.file, action, indexLine };
 }
@@ -743,8 +901,19 @@ export function promoteSeatMemoryToCommon(name: string, fromDir: string, commonD
 const recalledBySession = new Map<string, Map<string, string>>();
 const RECALL_SESSION_CACHE_MAX = 32;
 
+const recallResetHooks = new Set<() => void>();
+
+/** Register a test-reset hook invoked by `resetSeatMemoryRecallForTest` (e.g. writeback observer cache). */
+export function registerSeatMemoryResetHook(hook: () => void): () => void {
+  recallResetHooks.add(hook);
+  return () => { recallResetHooks.delete(hook); };
+}
+
 export function resetSeatMemoryRecallForTest(): void {
   recalledBySession.clear();
+  for (const hook of recallResetHooks) {
+    try { hook(); } catch { /* best-effort test reset */ }
+  }
 }
 
 export interface SeatMemoryRecall { block: string; names: string[] }
@@ -753,14 +922,15 @@ export interface SeatMemoryRecall { block: string; names: string[] }
 export function recallSeatMemoriesForTurn(opts: {
   seat: string; dir: string; text: string; sessionKey?: string;
   maxHits?: number; maxTokens?: number; minScore?: number;
+  now?: number | Date;
   /** MEMORY-OBSERVABILITY — extra trace fields from the caller (session id · stale session-start index). */
   trace?: { session?: string | null; staleIndex?: boolean; indexAgeMs?: number };
 }): SeatMemoryRecall | null {
   const seen = opts.sessionKey ? recalledBySession.get(opts.sessionKey) ?? new Map<string, string>() : new Map<string, string>();
   // 낱말 1개 이하 글은 의도 판정이 어렵다 — 회상하지 않는다(전역 주입의 low-context 가드와 같은 규칙).
   const tokenCount = extractKeywords(opts.text).length;
-  const now = Date.now();
-  const entries = listSeatMemoriesAsOf(opts.dir, new Date(now));
+  const now = opts.now !== undefined ? (opts.now instanceof Date ? opts.now.getTime() : opts.now) : Date.now();
+  const entries = listSeatMemoriesAsOf(opts.dir, new Date(now), new Date(now));
   // Legacy crown cards carry their expiry in the description and explicit replacements in the body.
   // Leave the files intact for inspection; only current turn recall is filtered here.
   const active = entries.filter(e => {

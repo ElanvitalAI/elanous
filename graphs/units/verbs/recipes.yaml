@@ -1,19 +1,13 @@
 make-doc-input:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/verbs-envelope.ts" make-doc-input'
   timeout_ms: 10000
-make:
-  prompt: |
-    Use the requested skill and the provided ask, context, and prior data to make the requested result.
-    Return only one JSON object with outcome set to done, rework, needs-human, or failed, plus result and evidence fields.
-    Input: $ARGUMENTS
-decide:
-  prompt: |
-    Use the requested skill and the provided ask, context, and prior data to make the requested decision or summary.
-    Return only one JSON object with outcome set to done, rework, needs-human, or failed, plus result and evidence fields.
-    Input: $ARGUMENTS
 research:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/verbs/research.ts"'
   timeout_ms: 300000
+watch:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/verbs/watch.ts"'
+  dry_run_command: 'printf ''{"outcome":"done","result":{"met":true,"key":"dry-run","detail":"dry-run"},"evidence":{"method":"trigger-conditions","dryRun":true}}\n'''
+  timeout_ms: 30000
 make-doc-output:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/verbs-envelope.ts" make-doc-output'
   timeout_ms: 10000

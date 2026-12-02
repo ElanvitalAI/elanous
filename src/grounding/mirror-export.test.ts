@@ -114,7 +114,7 @@ exit 0
     const list = join(root, 'mirrors.txt');
     writeFileSync(list, 'hono https://github.com/honojs/hono\n# comment\n\n');
     try {
-      const result = spawnSync('sh', [DEPLOY, list, '--context', 'node-b', '--dry-run'], {
+      const result = spawnSync('sh', [DEPLOY, list, '--context', 'msb1', '--dry-run'], {
         encoding: 'utf8',
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
       });
@@ -124,7 +124,7 @@ exit 0
       expect(calls.some((line) => line.includes('--dry-run=client') && line.includes('apply') && line.includes(MANIFEST))).toBe(true);
       expect(calls.some((line) => line.includes('rollout'))).toBe(false);
       const last = (result.stdout.trim().split('\n').at(-1) ?? '');
-      expect(JSON.parse(last)).toEqual({ ok: true, context: 'node-b', entries: 1 });
+      expect(JSON.parse(last)).toEqual({ ok: true, context: 'msb1', entries: 1 });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

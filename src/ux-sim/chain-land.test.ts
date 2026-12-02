@@ -20,7 +20,7 @@ describe('SIM-CHAIN-LAND production queue chain', () => {
     expect(firstVerdict).toEqual(disposition);
     expect(result.verdicts.every((entry) => entry.detail?.includes('merge train shadow'))).toBe(true);
     expect(result.gateRuns.length).toBeGreaterThan(0);
-    expect(result.gateRuns.every((entry) => entry.host === 'node-b')).toBe(true);
+    expect(result.gateRuns.every((entry) => entry.host === 'msb1')).toBe(true);
     expect(result.ghCalls.length).toBeGreaterThan(0);
     expect(result.ghCalls.every((entry) => entry.name === 'gh' && entry.argv[0] === 'pr' && entry.argv[1] === 'view')).toBe(true);
     expect(result.integrationCalls).toBeGreaterThan(0);
@@ -39,7 +39,7 @@ describe('SIM-CHAIN-LAND production queue chain', () => {
     const disposition = result.disposition;
     if (!firstVerdict || !disposition) throw new Error('production disposition was not returned');
     expect(firstVerdict).toEqual(disposition);
-    expect(result.gateRuns.map(({ host }) => host)).toEqual(['node-b']);
+    expect(result.gateRuns.map(({ host }) => host)).toEqual(['msb1']);
     expect(result.pending).toEqual([]);
   }, 30_000);
 

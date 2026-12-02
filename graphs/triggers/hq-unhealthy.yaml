@@ -17,12 +17,20 @@ loop:
       when:
         event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: hq.unhealthy } }
       cooldown_min: 5
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/hq-maint-event.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
 entry_node: dispatch
 terminal_nodes: [done, failed]
 nodes:
   - node_id: dispatch
-    kind: gate
-    recipe: handler:hq-maint-event-classify
+    kind: agent
+    recipe: cmd:hq-maint-event-run
     max_visits: 1
   - node_id: done
     kind: gate
@@ -35,4 +43,4 @@ nodes:
 edges:
   - from: dispatch
     on: outcome
-    map: { drill-transfer: done, emergency-transfer: done, ignore: done, fail: failed }
+    map: { drill-transfer: done, emergency-transfer: done, ignore: done, ok: done, fail: failed, error: failed }

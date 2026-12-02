@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COST-OPTIMIZER-PROOF-7D
+    module: src/ux-sim/sim-world/supervisors/cost-optimizer-proof.ts

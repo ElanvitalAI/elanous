@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-ALLOCATOR-SUPERVISOR": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "ALLOCATOR-SUPERVISOR: verifies pre-TA brain and resource allocation, HQ host exclusion, credit overflow gate, and pool-admit across 5 seeds."
+    }
+  }
+}

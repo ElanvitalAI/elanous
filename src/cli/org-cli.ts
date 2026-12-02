@@ -99,7 +99,7 @@ export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): vo
     if (change.op === 'set-role') return { op: 'set-role', seat: change.seat, role: org.seats[change.seat.toUpperCase()]?.role ?? 'hand' };
     if (change.op === 'add-space') return { op: 'remove-space', space: change.space };
     const sp = org.spaces[change.space]!;
-    return { op: 'add-space', space: change.space, leader: sp.leader, ...(sp.advisor ? { advisor: sp.advisor } : {}), ...(sp.steward ? { steward: sp.steward } : {}) };
+    return { op: 'add-space', space: change.space, leader: sp.leader, ...(sp.advisor ? { advisor: sp.advisor } : {}), ...(sp.steward ? { steward: sp.steward } : {}), ...(sp.workspace ? { workspace: sp.workspace } : {}) };
   };
 
   const run = (change: OrgChange, dryRun: boolean | undefined, note: Record<string, unknown> = {}) => {
@@ -146,9 +146,9 @@ export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): vo
     .action((duty: string, o: { to: string; dryRun?: boolean }) => run({ op: 'move', duty, to: o.to }, o.dryRun));
   org.command('set-role <seat> <role>').description('Set a seat role').option('--dry-run')
     .action((seat: string, role: string, o: { dryRun?: boolean }) => run({ op: 'set-role', seat, role }, o.dryRun));
-  org.command('add-space <space>').description('Add a space').requiredOption('--leader <seat>').option('--advisor <seat>').option('--steward <seat>').option('--dry-run')
-    .action((space: string, o: { leader: string; advisor?: string; steward?: string; dryRun?: boolean }) =>
-      run({ op: 'add-space', space, leader: o.leader, ...(o.advisor ? { advisor: o.advisor } : {}), ...(o.steward ? { steward: o.steward } : {}) }, o.dryRun));
+  org.command('add-space <space>').description('Add a space').requiredOption('--leader <seat>').option('--advisor <seat>').option('--steward <seat>').option('--workspace <space>', 'the els space its members live in when the leader tab sits elsewhere').option('--dry-run')
+    .action((space: string, o: { leader: string; advisor?: string; steward?: string; workspace?: string; dryRun?: boolean }) =>
+      run({ op: 'add-space', space, leader: o.leader, ...(o.advisor ? { advisor: o.advisor } : {}), ...(o.steward ? { steward: o.steward } : {}), ...(o.workspace ? { workspace: o.workspace } : {}) }, o.dryRun));
   org.command('remove-space <space>').description('Remove a space (refused if it orphans a duty)').option('--dry-run')
     .action((space: string, o: { dryRun?: boolean }) => run({ op: 'remove-space', space }, o.dryRun));
 }

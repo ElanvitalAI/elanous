@@ -1,0 +1,36 @@
+# CLOUD-VM-HAND-READY — Linux cloud VM remote hand readiness policy (Guardian sanitize + golden image SSOT).
+version: 1
+
+hand_defaults:
+  hands_per_vm: 2
+  provider: openrouter
+  models:
+    - openrouter:neon
+    - openrouter:glm
+  shell: /bin/bash
+
+systemd:
+  unit_name: elanous-els.service
+  restart: always
+  restart_sec: 5
+  linger_required: true
+  els_http_port: 17891
+
+checks:
+  required:
+    - openrouter_key
+    - hq_ssh_key
+    - linux_seat_paths
+    - node_pty_native
+    - els_systemd_user
+    - tailscale_online
+
+golden_image:
+  apt_packages:
+    - build-essential
+    - python3
+    - git
+    - curl
+    - openssh-client
+  rebuild_node_pty: true
+  enable_els_systemd: true

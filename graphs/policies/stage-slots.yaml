@@ -53,6 +53,9 @@ stages:
     # itself is already the author's case).
     behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1, hold_down: true }
     # The loss class the down rule counts (kit/stage-slots LAND_LOSS_CLASS · written by landSignalOf / landSmartMergeSignalOf).
+    # SLOT-CONFLICT-EXCLUDE-SERIAL (0.4.3 P1): intentional hot-file serialization waits (main-moved-overlap) are excluded from
+    # the conflict rate — overlap never shrinks slots. Only unmerged-conflict (a conflict smart-merge could not merge) counts;
+    # stale-base-revert / merge-conflict that smart-merge resolves are not losses.
     conflict_classes: [unmerged-conflict]
     # GitHub budget (a real limit · 관측 정의 of «floor»): no step up while the land graph's lane has less than this share of its hourly GraphQL budget left
     # (graphs/policies/gh-governor.yaml lanes · every land re-reads the PR before the merge).
@@ -150,6 +153,10 @@ stages:
     # Account bound: each review-mix half not blocked now (terra: codex level · claude-acp: the Claude pool's fuel) gives this many
     # concurrent reviews; both blocked → 0 (grok fallback runs one at a time through the cap file).
     per_reviewer_slots: 4
+    # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «ceiling 은 누가 올리나»): the ceiling in force = the review loop's scale_max_parallel
+    # (graphs/contracts/pipeline.yaml review knob · COS decides it inside the guardian-signed cap · phase table · policies) — the
+    # literal ceiling above is only the fallback when that is unreadable. The guardian supplies room (halves × per_reviewer_slots).
+    ceiling_knob: { actor: REVIEW-LOOP, name: scale_max_parallel }
     silence: { incident_after_min: 15, owner: GUARDIAN, severity: P3 }
     # Reviews gate lands (security-4 PRs wait on them) — the land target is the one they serve.
     behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }

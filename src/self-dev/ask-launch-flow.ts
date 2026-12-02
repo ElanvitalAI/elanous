@@ -49,6 +49,9 @@ import {
 } from '../self-implement/goal-author-clarification.js';
 import { countMissingAuthoredConstraintMarkers, askGoalTypeDeclaration, declaredGoalType, parseGoalId } from '../self-implement/goal-author.js';
 import { observeFrontNodeEntry, observeFrontNodeExit, runFrontNodeUnit, type AuthorExitOutcome } from './graph-front-nodes.js';
+import { createAuthorStage, isAuthorDecisionGrounded } from '../self-implement/stages/author.js';
+import type { StageContext } from '../self-implement/stages/context.js';
+import type { StagePrior } from '../self-implement/stages/envelope.js';
 import { emitDecision } from '../live/detail-switch.js';
 import { decomposeSelfDevGoal, type SelfDevDecomposeOptions, type SelfDevDecomposition } from './decompose.js';
 import { observeDecomposerSelection, readFabricDecomposeConfig, selectFabricDecomposer } from './self-orchestrate-runtime.js';
@@ -1355,15 +1358,48 @@ export async function runAskLaunchFlow(
     });
   };
 
-  let firstAuthored = await authorAndPreflight();
+  const authorStage = createAuthorStage<ReturnType<typeof decideAskPreflight>>({
+    runAttempt: async (ask) => {
+      const result = await authorAndPreflight(
+        ask.askText,
+        ask.machineSuggestedTargetPaths ?? [],
+        ask.attempt ?? 1,
+      );
+      if ('kind' in result) {
+        return { kind: 'stopped-by-timebox', goalFile: result.goalFile };
+      }
+      return {
+        kind: 'authored',
+        goalFile: result.goalFile,
+        decision: result.decision,
+        grounded: isAuthorDecisionGrounded(
+          result.decision.result.blockers,
+          input.forceRequested,
+          result.decision.shouldLaunch,
+        ),
+      };
+    },
+  });
+  const stageContext = {
+    identity: { runId: input.runId ?? process.env.ELANOUS_RUN_ID ?? 'ask-launch', source: input.runId ? 'explicit' : 'fallback' },
+  } as unknown as StageContext;
+  const stagePrior = {} as StagePrior;
+
+  const firstStage = await authorStage({
+    ask: { askText: input.askText, attempt: 1, forceRequested: input.forceRequested },
+    context: stageContext,
+    prior: stagePrior,
+  });
   // 저작 단계가 AUTHOR-TIMEBOX NOT-GROUNDED 로 끝났으면 이 흐름도 그대로 끊는다.
-  if ('kind' in firstAuthored) return firstAuthored;
-  let authored = firstAuthored;
+  if (firstStage.result.timeboxStopped) {
+    return { kind: 'stopped-by-timebox', goalFile: firstStage.result.goalFile };
+  }
+  if (!firstStage.result.decision) {
+    throw new Error(firstStage.result.reason || 'author stage failed without decision');
+  }
+  let authored = { goalFile: firstStage.result.goalFile, decision: firstStage.result.decision };
   let reauthored = false;
-  const retryableNoTargetPaths = !input.forceRequested
-    && !authored.decision.shouldLaunch
-    && authored.decision.result.blockers.length > 0
-    && authored.decision.result.blockers.every((blocker) => blocker.kind === 'no-target-paths');
+  const retryableNoTargetPaths = firstStage.exit === 'rework';
   if (authorNotGrounded(authored.decision)) {
     // 재시도 대상이면 그래프 답(re-ground) 그대로 · --force 로 재시도를 안 하면 코드가 간 곳을 실제 걸음으로 남긴다.
     observeAuthorExit(1, authored, 'not-grounded', retryableNoTargetPaths ? undefined : {
@@ -1410,14 +1446,28 @@ export async function runAskLaunchFlow(
       deps.print('[ask] ⑴ ⚠️ 자동 재저작에 넣을 대상 경로 후보가 없다. 대상 경로를 확인해야 한다');
     }
     recordPodAuthoring('ask-auto-reauthor', { candidatePathCount: candidates.paths.length, firstPathCount: first.decision.result.paths.length, outcome: 'started' });
-    const secondAuthored = await authorAndPreflight(selectedPaths.length > 0
-      ? `대상 경로: ${selectedPaths.join(' · ')}\n${input.askText}`
-      : input.askText, selectedPaths, 2);
+    const secondStage = await authorStage({
+      ask: {
+        askText: selectedPaths.length > 0
+          ? `대상 경로: ${selectedPaths.join(' · ')}\n${input.askText}`
+          : input.askText,
+        attempt: 2,
+        machineSuggestedTargetPaths: selectedPaths,
+        forceRequested: input.forceRequested,
+      },
+      context: stageContext,
+      prior: stagePrior,
+    });
     // 재시도 저작도 AUTHOR-TIMEBOX 로 끊길 수 있다 — 그러면 발사하지 않는다.
-    if ('kind' in secondAuthored) return secondAuthored;
-    authored = secondAuthored;
+    if (secondStage.result.timeboxStopped) {
+      return { kind: 'stopped-by-timebox', goalFile: secondStage.result.goalFile };
+    }
+    if (!secondStage.result.decision) {
+      throw new Error(secondStage.result.reason || 'author stage retry failed without decision');
+    }
+    authored = { goalFile: secondStage.result.goalFile, decision: secondStage.result.decision };
     // 두 번째 not-grounded 는 re-ground 예산(max_visits 1)을 넘어 needs-human(근거 카드)으로 — 판정은 observeFrontNodeExit 가 선언에서 읽는다.
-    observeAuthorExit(2, authored, !authored.decision.shouldLaunch && authorNotGrounded(authored.decision) ? 'not-grounded' : 're-authored');
+    observeAuthorExit(2, authored, secondStage.exit === 'needs-human' ? 'not-grounded' : 're-authored');
     deps.log('ask-auto-reauthor', {
       candidatePathCount: candidates.paths.length,
       firstGoalFile: first.goalFile,

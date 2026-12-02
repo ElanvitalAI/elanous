@@ -303,7 +303,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         w.boot();
         const card = w.raise();
         await tapApprove(w, card.id);
-        const other = join(w.root, 'node-b-state');
+        const other = join(w.root, 'msb1-state');
         mkdirSync(join(other, 'release'), { recursive: true });
         copyFileSync(signerPaths(w.stateDir).trustRoot, join(other, 'release', 'trust-root.json'));
         const j = await w.judge(engine, w.binding, other);

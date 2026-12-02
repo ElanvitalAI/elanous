@@ -28,7 +28,7 @@ function hostRunner(holder: string | null = 'MacStudioB1') {
 
 test('dry-run reports six numbered steps and three preflights but never calls a write command', () => {
   const { runner, calls } = hostRunner();
-  const result = promoteHq('node-b', false, runner);
+  const result = promoteHq('msb1', false, runner);
   expect(result.ok).toBe(true);
   expect(result.lines.map(l => l.step[0]).filter(n => '①②③④⑤⑥'.includes(n))).toEqual(['①', '②', '③', '④', '⑤', '⑥']);
   expect(result.lines.filter(l => l.step.startsWith('preflight'))).toHaveLength(3);
@@ -53,15 +53,15 @@ test('SSH alias is resolved to the lease and host-local hq identity', () => {
 });
 
 test('short hq.hostName is accepted only when lease holder matches that exact identity', () => {
-  const { runner } = hostRunner('node-b');
+  const { runner } = hostRunner('msb1');
   const short: PromoteRunner = { ...runner, run(host, script) {
-    if (script.includes('hq promote --help')) return { status: 0, stdout: 'host=node-b', stderr: '' };
+    if (script.includes('hq promote --help')) return { status: 0, stdout: 'host=msb1', stderr: '' };
     return runner.run(host, script);
   } };
-  const valid = promoteHq('node-b', false, short);
+  const valid = promoteHq('msb1', false, short);
   expect(valid.ok).toBe(true);
-  expect(valid.lines.find(line => line.step === '④ target hq config')?.command).toContain('HQ_PROMOTE_HOST=node-b');
-  const mismatch = promoteHq('node-b', false, { ...short, lease: () => ({ holder: 'MacStudioB1', generation: 7, expired: false }) });
+  expect(valid.lines.find(line => line.step === '④ target hq config')?.command).toContain('HQ_PROMOTE_HOST=msb1');
+  const mismatch = promoteHq('msb1', false, { ...short, lease: () => ({ holder: 'MacStudioB1', generation: 7, expired: false }) });
   expect(mismatch.ok).toBe(false);
   expect(mismatch.lines.at(-1)).toMatchObject({ step: '① lease', status: 'failed' });
 });
@@ -69,7 +69,7 @@ test('short hq.hostName is accepted only when lease holder matches that exact id
 test('lease missing or held by another host stops at ① without copying or starting nexus', () => {
   for (const holder of [null, 'MacBookProM5']) {
     const { runner, calls } = hostRunner(holder);
-    const result = promoteHq('node-b', true, runner);
+    const result = promoteHq('msb1', true, runner);
     expect(result.ok).toBe(false);
     expect(result.lines.at(-1)).toMatchObject({ step: '① lease', status: 'failed' });
     expect(calls).toHaveLength(3);
@@ -78,7 +78,7 @@ test('lease missing or held by another host stops at ① without copying or star
 
 test('apply executes ordered steps, confirms values and stops when checksum verification fails', () => {
   const { runner, calls } = hostRunner();
-  const result = promoteHq('node-b', true, runner);
+  const result = promoteHq('msb1', true, runner);
   expect(result.ok).toBe(true);
   expect(result.lines.slice(3).map(l => l.status)).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
   expect(calls.slice(3)[0]).toContain('HQ_PROMOTE_MAX_AGE_SECONDS=1800');
@@ -91,7 +91,7 @@ test('apply executes ordered steps, confirms values and stops when checksum veri
     if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return { status: 0, stdout: '{"ok":false,"error":"mirror missing: ~/.elanous-hqstate-mirror"}', stderr: '' };
     return runner.run(host, script);
   } };
-  const failed = promoteHq('node-b', true, broken);
+  const failed = promoteHq('msb1', true, broken);
   expect(failed.lines.at(-1)).toMatchObject({ step: '② mirror freshness', status: 'failed' });
   expect(failed.lines.some(l => l.step.startsWith('③'))).toBe(false);
 });
@@ -103,7 +103,7 @@ test('lease changing after checksum halts before copy', () => {
     reads++;
     return { holder: reads >= 2 ? 'MacBookProM5' : 'MacStudioB1', generation: reads >= 2 ? 8 : 7, expired: false };
   } };
-  const result = promoteHq('node-b', true, changed);
+  const result = promoteHq('msb1', true, changed);
   expect(result.ok).toBe(false);
   expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
   expect(result.lines.at(-1)?.measurement).toContain('lease changed');
@@ -116,7 +116,7 @@ test('failed preflight is reported and blocks apply before checksum and mutation
     if (script.includes('mcp list')) { calls.push(script); return { status: 1, stdout: '', stderr: 'MCP unavailable' }; }
     return runner.run(host, script);
   } };
-  const result = promoteHq('node-b', true, broken);
+  const result = promoteHq('msb1', true, broken);
   expect(result.ok).toBe(false);
   expect(result.lines.find(l => l.step === 'preflight MCP list')).toMatchObject({ status: 'failed', measurement: 'MCP unavailable' });
   expect(result.lines.at(-1)?.step).toBe('① lease');
@@ -129,7 +129,7 @@ test('host config mismatch and unhealthy nexus fail closed', () => {
     if (script.includes('hq promote --help')) { calls.push(script); return { status: 0, stdout: 'host=MacBookProM5', stderr: '' }; }
     return runner.run(host, script);
   } };
-  const preflight = promoteHq('node-b', true, wrongHost);
+  const preflight = promoteHq('msb1', true, wrongHost);
   expect(preflight.ok).toBe(false);
   expect(preflight.lines.find(l => l.step === 'preflight installed hq')?.status).toBe('failed');
   expect(calls).toHaveLength(3);
@@ -137,15 +137,15 @@ test('host config mismatch and unhealthy nexus fail closed', () => {
     if (script.includes('nexus run')) return { status: 0, stdout: 'health=503 port=31416', stderr: '' };
     return runner.run(host, script);
   } };
-  const failed = promoteHq('node-b', true, unhealthy);
+  const failed = promoteHq('msb1', true, unhealthy);
   expect(failed.ok).toBe(false);
   expect(failed.lines.at(-1)).toMatchObject({ step: '⑤ nexus health', status: 'failed' });
   expect(failed.lines.some(l => l.step.startsWith('⑥'))).toBe(false);
 });
 
 const MIRROR_TAG = '20261201-063109';
-const STANDBY = 'node-b';
-/** A node-b-shaped home: ~/.elanous-hqstate-mirror as apply_mirror leaves it (real SQLite · stamp · federation.yaml) and a fake lint. */
+const STANDBY = 'msb1';
+/** A msb1-shaped home: ~/.elanous-hqstate-mirror as apply_mirror leaves it (real SQLite · stamp · federation.yaml) and a fake lint. */
 function mirrorHome(stampAgeSeconds = 60) {
   const dir = mkdtempSync(join(tmpdir(), 'hq-promote-mirror-'));
   const mirror = join(dir, '.elanous-hqstate-mirror');
@@ -222,7 +222,7 @@ test('copy installs the pinned mirror (rows · host config for the redacted one 
   const home = mirrorHome(60);
   try {
     mkdirSync(join(home.dir, '.elanous'));
-    writeFileSync(join(home.dir, '.elanous', 'config.json'), '{"host":"node-b"}');
+    writeFileSync(join(home.dir, '.elanous', 'config.json'), '{"host":"msb1"}');
     mkdirSync(join(home.dir, '.elanous-standby', 'core'), { recursive: true });
     writeFileSync(join(home.dir, '.elanous-standby', 'core', 'stale-20-days'), 'must not be read');
     const target = join(home.dir, '.elanous-hqstate');
@@ -237,7 +237,7 @@ test('copy installs the pinned mirror (rows · host config for the redacted one 
     try { expect(db.query('select body from msg_messages').all()).toEqual([{ body: 'mirror-row' }]); } finally { db.close(); }
     expect(existsSync(join(target, 'obsolete.db'))).toBe(false);
     expect(existsSync(join(target, 'stale-20-days'))).toBe(false);
-    expect(readFileSync(join(target, 'config.json'), 'utf8')).toBe('{"host":"node-b"}');
+    expect(readFileSync(join(target, 'config.json'), 'utf8')).toBe('{"host":"msb1"}');
     expect(statSync(join(target, 'config.json')).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(target, '.mirror-applied'), 'utf8')).toContain(MIRROR_TAG);
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
@@ -278,7 +278,7 @@ test('occupied or unreadable promotion port stops before replacing the existing 
         }
         return runner.run(host, script);
       } };
-      const result = promoteHq('node-b', true, guarded);
+      const result = promoteHq('msb1', true, guarded);
       expect(result.ok).toBe(false);
       expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
       expect(result.lines.at(-1)?.measurement).toContain(failure);
@@ -288,6 +288,17 @@ test('occupied or unreadable promotion port stops before replacing the existing 
   }
 });
 
+test('nexus health passes an explicit --tool-cwd so an isolated (non-~/.elanous) config dir can boot', () => {
+  const { runner } = hostRunner();
+  let script = '';
+  const capture: PromoteRunner = { ...runner, run(host, command) {
+    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
+    return runner.run(host, command);
+  } };
+  expect(promoteHq('msb1', true, capture).ok).toBe(true);
+  expect(script).toContain('--config-dir "$HOME/.elanous-hqstate" nexus run --port 31416 --http-host 127.0.0.1 --tool-cwd "$HOME/.elanous-hqstate" --no-mcp');
+});
+
 test('nexus health refuses an already occupied port even when that listener returns 200', () => {
   const { runner } = hostRunner();
   let script = '';
@@ -295,7 +306,7 @@ test('nexus health refuses an already occupied port even when that listener retu
     if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
-  expect(promoteHq('node-b', true, capture).ok).toBe(true);
+  expect(promoteHq('msb1', true, capture).ok).toBe(true);
   const dir = mkdtempSync(join(tmpdir(), 'hq-promote-port-'));
   try {
     const lsof = join(dir, 'lsof');
@@ -327,7 +338,7 @@ test('lsof silently returning 1 on every port fails the control listener before 
       }
       return runner.run(host, command);
     } };
-    const result = promoteHq('node-b', true, remote);
+    const result = promoteHq('msb1', true, remote);
     expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
     expect(result.lines.at(-1)?.measurement).toContain('lsof control listener unreadable');
     expect(calls.some(s => s.includes('HQ_PROMOTE_MIRROR_TAG='))).toBe(false);
@@ -341,7 +352,7 @@ test('lsof exit 1 with an error never starts nexus, even if socket bind would su
     if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
-  expect(promoteHq('node-b', true, capture).ok).toBe(true);
+  expect(promoteHq('msb1', true, capture).ok).toBe(true);
   const dir = mkdtempSync(join(tmpdir(), 'hq-promote-lsof-error-'));
   try {
     mkdirSync(join(dir, '.elanous-hqstate'));
@@ -364,7 +375,7 @@ test('unhealthy response and timeout terminate the new nexus and release the por
     if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
-  expect(promoteHq('node-b', true, capture).ok).toBe(true);
+  expect(promoteHq('msb1', true, capture).ok).toBe(true);
   for (const response of ['503', 'timeout']) {
     const dir = mkdtempSync(join(tmpdir(), 'hq-promote-health-fail-'));
     try {
@@ -404,7 +415,7 @@ test('a surviving new process cannot claim an existing process health=200 after 
       }
       return runner.run(host, command);
     } };
-    const result = promoteHq('node-b', true, capture);
+    const result = promoteHq('msb1', true, capture);
     expect(existsSync(join(dir, 'started')), result.lines.at(-1)?.measurement).toBe(true);
     expect(result.lines.at(-1)).toMatchObject({ step: '⑤ nexus health', status: 'failed' });
     expect(result.lines.some(line => line.step.startsWith('⑥'))).toBe(false);
@@ -430,7 +441,7 @@ test('nexus health accepts only a 200 from the spawned listener PID', () => {
       }
       return runner.run(host, command);
     } };
-    const result = promoteHq('node-b', true, capture);
+    const result = promoteHq('msb1', true, capture);
     expect(result.ok, result.lines.at(-1)?.measurement).toBe(true);
     expect(result.lines.find(line => line.step === '⑤ nexus health')?.measurement).toMatch(/health=200 port=31416 pid=\d+ listener_pid=\d+/);
     expect(result.lines.at(-1)?.step).toBe('⑥ steward rescue');
@@ -443,7 +454,7 @@ test('target hq update executes against a temporary home, leaving live config un
     mkdirSync(join(dir, '.elanous-hqcfg'));
     mkdirSync(join(dir, '.elanous-hqstate'));
     mkdirSync(join(dir, '.elanous'));
-    writeFileSync(join(dir, '.elanous-hqcfg', 'config.json'), JSON.stringify({ hq: { hostName: 'MacStudioB1', arbiter: 'cloud-vm' } }));
+    writeFileSync(join(dir, '.elanous-hqcfg', 'config.json'), JSON.stringify({ hq: { hostName: 'MacStudioB1', arbiter: 'gcp-dream' } }));
     writeFileSync(join(dir, '.elanous-hqstate', 'config.json'), JSON.stringify({ theme: 'blue', hq: { hostName: 'mbp' } }));
     writeFileSync(join(dir, '.elanous', 'config.json'), 'live sentinel');
     const { runner } = hostRunner();
@@ -452,11 +463,11 @@ test('target hq update executes against a temporary home, leaving live config un
       if (command.includes("config['hq'] = hq")) { script = command; return { status: 0, stdout: 'hq.hostName=MacStudioB1', stderr: '' }; }
       return runner.run(host, command);
     } };
-    expect(promoteHq('node-b', true, capture).ok).toBe(true);
+    expect(promoteHq('msb1', true, capture).ok).toBe(true);
     const actual = spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { ...process.env, HOME: dir } });
     expect(actual.status, actual.stderr).toBe(0);
     expect(actual.stdout.trim()).toBe('hq.hostName=MacStudioB1');
-    expect(JSON.parse(readFileSync(join(dir, '.elanous-hqstate', 'config.json'), 'utf8'))).toEqual({ theme: 'blue', hq: { hostName: 'MacStudioB1', arbiter: 'cloud-vm' } });
+    expect(JSON.parse(readFileSync(join(dir, '.elanous-hqstate', 'config.json'), 'utf8'))).toEqual({ theme: 'blue', hq: { hostName: 'MacStudioB1', arbiter: 'gcp-dream' } });
     expect(statSync(join(dir, '.elanous-hqstate', 'config.json')).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(dir, '.elanous', 'config.json'), 'utf8')).toBe('live sentinel');
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -469,7 +480,7 @@ test('real CLI accepts mshq for the Joosungui-MacStudio host without invoking re
     const log = join(dir, 'commands');
     const configDir = join(dir, 'config');
     mkdirSync(configDir);
-    writeFileSync(join(configDir, 'config.json'), JSON.stringify({ hq: { arbiter: 'cloud-vm' } }));
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({ hq: { arbiter: 'gcp-dream' } }));
     writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$HQ_FAKE_LOG"\ncase "$*" in\n *'date +%s && echo ----'*) printf '1000000\\n----\\n{"holder":"Joosungui-MacStudio","generation":7,"acquiredAt":999000,"renewedAt":999999,"ttlSeconds":1500}\\n';;\n *'HQ_PROMOTE_MAX_AGE_SECONDS='*) printf '%s\\n' '{"ok":true,"tag":"20261201-063109","ageSeconds":60,"maxAgeSeconds":1800,"stale":false,"dbs":1,"dbsOk":1,"bad":[],"lint":0}';;\n *'hq promote --help'*) echo host=Joosungui-MacStudio;;\n *) echo OK;;\nesac\n`);
     chmodSync(fake, 0o700);
     const cli = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--test', '--config-dir', configDir, 'hq', 'promote', '--to', 'mshq', '--json'], {
@@ -500,7 +511,7 @@ test('default SSH runner retains shell quotes and newlines in the remote script'
     writeFileSync(ssh, '#!/bin/sh\nshift 3\nexec sh -c "$1"\n');
     chmodSync(ssh, 0o700);
     process.env.PATH = `${dir}:${oldPath}`;
-    const result = defaultPromoteRunner().run('node-b', `printf '%s\\n' 'quoted value'\nprintf '%s\\n' second`);
+    const result = defaultPromoteRunner().run('msb1', `printf '%s\\n' 'quoted value'\nprintf '%s\\n' second`);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe('quoted value\nsecond\n');
   } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
@@ -508,13 +519,13 @@ test('default SSH runner retains shell quotes and newlines in the remote script'
 
 test('host is data, not shell syntax', () => {
   const { runner, calls } = hostRunner();
-  expect(() => promoteHq('node-b; touch /tmp/unsafe', true, runner)).toThrow('invalid host');
+  expect(() => promoteHq('msb1; touch /tmp/unsafe', true, runner)).toThrow('invalid host');
   expect(calls).toHaveLength(0);
 });
 
 test('a second --apply on the same host is refused before copy, and a finished apply releases the host lock', () => {
   const { runner, calls } = hostRunner();
-  expect(promoteHq('node-b', true, runner).ok).toBe(true);
+  expect(promoteHq('msb1', true, runner).ok).toBe(true);
   expect(calls.at(-1)).toBe(promoteLockRelease);
   expect(calls.some(c => c.startsWith(promoteLockAcquire))).toBe(true);
   const held: PromoteRunner = { ...runner, run(host, script) {
@@ -522,7 +533,7 @@ test('a second --apply on the same host is refused before copy, and a finished a
     return runner.run(host, script);
   } };
   calls.length = 0;
-  const refused = promoteHq('node-b', true, held);
+  const refused = promoteHq('msb1', true, held);
   expect(refused.ok).toBe(false);
   expect(refused.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
   expect(refused.lines.at(-1)?.measurement).toContain('promote lock held');
@@ -550,7 +561,7 @@ test('a failed health check also stops grandchildren of the new nexus', () => {
     if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
-  expect(promoteHq('node-b', true, capture).ok).toBe(true);
+  expect(promoteHq('msb1', true, capture).ok).toBe(true);
   const dir = mkdtempSync(join(tmpdir(), 'hq-promote-tree-'));
   let grandchild = 0;
   try {

@@ -99,7 +99,7 @@ export interface CountdownManifest {
   escalate?: Array<{ kind?: string }>;
 }
 
-/** The «node-b» gate slot: the dispatcher is paused and the pod target lowered so the gate can take a Pod. */
+/** The «msb1» gate slot: the dispatcher is paused and the pod target lowered so the gate can take a Pod. */
 export interface CountdownGateSlot { dispatcherPaused?: boolean; podTargetFrom?: number; podTargetTo?: number }
 
 export interface CountdownStep {
@@ -179,7 +179,7 @@ export interface PreflightDeps {
   gateImageRuntimeCheck?: (commit: string, poolSpec: string) => { checked: boolean; pools: string[]; detail?: string };
   /** Countdown T−120/T−60/T0: the cut manifest `cutoff.ts` pinned (default `<instance>/release/<v>/manifest.json`). */
   manifest?: (version: string) => CountdownManifest | null;
-  /** Countdown T−60: the «node-b» gate-slot record (default `<instance>/release/<v>/gate-slot.json`). */
+  /** Countdown T−60: the «msb1» gate-slot record (default `<instance>/release/<v>/gate-slot.json`). */
   gateSlot?: (version: string) => CountdownGateSlot | null;
   /** Countdown seat mail — default posts `eln msg post --from OP --to <담당 자리>`. */
   postMail?: (mail: { from: string; to: string; subject: string; body: string }) => void;
@@ -391,7 +391,7 @@ function probeGateImage(member: ReturnType<typeof parsePodPool>[number], commit:
     ? registryImageRef(member, commit, remoteRun, 'elanous-harness:local')
     : 'elanous-harness:local';
   if (!image) return null;
-  const source = podSourceScript({ kind: 'commit', sha: commit }, 'https://github.com/ElanvitalAI/elanous');
+  const source = podSourceScript({ kind: 'commit', sha: commit }, 'https://github.com/joosung80/elanous-agent');
   const measure = `\nbun -e ${shellQuote("const {createHash}=require('node:crypto');const {readFileSync}=require('node:fs');const {execFileSync}=require('node:child_process');const hash=p=>createHash('sha256').update(readFileSync(p)).digest('hex');console.log('ELANOUS_GATE_IMAGE_PREFLIGHT '+JSON.stringify({baseImageDigest:process.env.ELANOUS_GATE_BASE_IMAGE_DIGEST??'',lockHash:hash('/opt/elanous-gate-deps/bun.lock'),sourceLockHash:hash('bun.lock'),os:process.platform,architecture:process.arch,bunVersion:Bun.version,checkoutSha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()}));")}`;
   const command = ['run', '--rm', member.sshHost ? '--pull=always' : '--pull=never', '--entrypoint', 'bash', image, '-lc', `${source}${measure}`];
   const result = member.sshHost
@@ -462,7 +462,7 @@ export function releaseCountdown(cutAt: string): ReleaseCountdownStep[] {
   const phases = [
     { id: 'notes-and-readiness', offsetMinutes: -120, action: 'release/next.md 새 줄 ≥1 · 공개 export 누수 0 · 체크리스트 게이트 모의' },
     { id: 'pinned-main-preflight', offsetMinutes: -60, action: '컷 트리를 고정하고 origin/main export 및 release preflight 실행' },
-    { id: 'gate-window', offsetMinutes: -30, action: 'gate 모드 · node-b 자리 확보 · 디스패처 정지 · podTarget 감축 확인' },
+    { id: 'gate-window', offsetMinutes: -30, action: 'gate 모드 · msb1 자리 확보 · 디스패처 정지 · podTarget 감축 확인' },
     { id: 'cut', offsetMinutes: 0, action: 'release 컷 실행' },
   ] as const;
   return phases.map((phase) => ({
@@ -790,7 +790,7 @@ const COUNTDOWN_CHECKS: Record<CountdownStage, PreflightCheck[]> = {
 };
 const COUNTDOWN_LABELS: Record<CountdownStage, string> = {
   'T-120': '노트(next.md 새 줄) · 공개 export 누수 · 체크리스트 게이트 모의',
-  'T-60': '컷 후보 P0 네 항목(노트 · gitignore export · PWA · gate 이미지) ⊕ node-b 게이트 자리',
+  'T-60': '컷 후보 P0 네 항목(노트 · gitignore export · PWA · gate 이미지) ⊕ msb1 게이트 자리',
   'T-30': 'gate window 준비(컷→발행 창 ≥ 직전 실측 게이트)',
   T0: '컷 트리 확인(실제 컷 실행은 별도)',
 };
@@ -827,25 +827,25 @@ function countdownCutTree(manifest: CountdownManifest | null): PreflightFinding 
     : { level: 'warn', check: 'cut-tree', message: '컷 트리 고정 없음 — T−60 에 `bun scripts/release-loop/cutoff.ts --version <v>` 로 manifest 를 만든다' };
 }
 
-/** T−60 — the «node-b» gate slot: dispatcher stopped and the pod target lowered so the gate can take a Pod. */
+/** T−60 — the «msb1» gate slot: dispatcher stopped and the pod target lowered so the gate can take a Pod. */
 function countdownGateSlot(slot: CountdownGateSlot | null): PreflightFinding[] {
-  if (!slot) return [{ level: 'warn', check: 'gate-slot', message: 'node-b 게이트 자리 기록 없음 — release/<v>/gate-slot.json(디스패처 정지 · podTarget 감축)' }];
+  if (!slot) return [{ level: 'warn', check: 'gate-slot', message: 'msb1 게이트 자리 기록 없음 — release/<v>/gate-slot.json(디스패처 정지 · podTarget 감축)' }];
   const findings: PreflightFinding[] = [];
   if (slot.dispatcherPaused !== true) {
     findings.push({
-      level: 'block', check: 'gate-slot', message: 'node-b 게이트 자리 — 디스패처가 멈추지 않았다(게이트가 Pod 를 잡지 못한다)',
+      level: 'block', check: 'gate-slot', message: 'msb1 게이트 자리 — 디스패처가 멈추지 않았다(게이트가 Pod 를 잡지 못한다)',
       suggestion: '디스패처를 정지하고 release/<v>/gate-slot.json 에 dispatcherPaused: true 를 남긴다',
     });
   }
   if (slot.podTargetFrom !== undefined && slot.podTargetTo !== undefined && slot.podTargetTo >= slot.podTargetFrom) {
     findings.push({
-      level: 'block', check: 'gate-slot', message: `node-b 게이트 자리 — podTarget 감축 없음(${slot.podTargetFrom}→${slot.podTargetTo})`,
+      level: 'block', check: 'gate-slot', message: `msb1 게이트 자리 — podTarget 감축 없음(${slot.podTargetFrom}→${slot.podTargetTo})`,
       suggestion: 'podTarget 을 게이트 몫만큼 줄이고 gate-slot.json 에 from/to 를 기록한다',
     });
   }
   if (!findings.length) {
     const target = slot.podTargetFrom !== undefined ? ` · podTarget ${slot.podTargetFrom}→${slot.podTargetTo ?? slot.podTargetFrom}` : '';
-    findings.push({ level: 'ok', check: 'gate-slot', message: `node-b 게이트 자리 확보 — 디스패처 정지${target}` });
+    findings.push({ level: 'ok', check: 'gate-slot', message: `msb1 게이트 자리 확보 — 디스패처 정지${target}` });
   }
   return findings;
 }

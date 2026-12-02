@@ -16,6 +16,7 @@ nodes:
       - { event: merge-train.batch, action: wake }
       - { event: merge-train.verdict, action: wake }
       - { event: merge-train.incident, action: wake }
+      - { event: rla.cleanup.request, action: wake }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
 edges:
   - { from: macrophage-heal, on: outcome, map: { ok: done, fail: done, error: done } }

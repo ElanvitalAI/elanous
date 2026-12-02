@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { MsgStore } from './msg-store.js';
+import { MSG_DEDUPE_WINDOW_MS, MsgStore } from './msg-store.js';
 import { registerMsgCommands } from '../cli/msg-cli.js';
 import { dispatchMsgPost } from '../skills/tools/ops-ledger.js';
 
@@ -432,8 +432,6 @@ test('SEAT-MAIL #16: no origin-key, a different replyTo → 2 rows', () => {
 test('SEAT-MAIL #16: an unset window is 30 minutes — 29 min apart is suppressed, 31 min apart is a new row', () => {
   const dir = tempDir();
   const path = join(dir, 'messages.db');
-  const saved = process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS;
-  delete process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS;
   const store = new MsgStore(path);
   try {
     store.post({ from: 'JUD', to: 'OP', body: 'report' }, { dedupe: true });
@@ -443,6 +441,27 @@ test('SEAT-MAIL #16: an unset window is 30 minutes — 29 min apart is suppresse
     expect(store.post({ from: 'JUD', to: 'OP', body: 'report' }, { dedupe: true }).id).toBe(2);
   } finally {
     store.close();
+  }
+});
+
+test('INBOX-9 리터럴: the retired ELANOUS_MSG_DEDUPE_WINDOW_MS env is ignored — the window stays the 30 min constant', () => {
+  expect(MSG_DEDUPE_WINDOW_MS).toBe(30 * 60_000);
+  const saved = process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS;
+  try {
+  for (const envValue of ['0', '60000']) {
+    process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS = envValue; // '0' would have turned dedupe off · '60000' would have shrunk it to 1 min
+    const store = new MsgStore(join(tempDir(), 'messages.db'));
+    try {
+      store.post({ from: 'JUD', to: 'OP', body: 'report' }, { dedupe: true });
+      store.db.query('UPDATE msg_messages SET created_at = ? WHERE id = 1').run(new Date(Date.now() - 29 * 60_000).toISOString());
+      expect(store.post({ from: 'JUD', to: 'OP', body: 'report' }, { dedupe: true }).id).toBe(1);
+      store.db.query('UPDATE msg_messages SET created_at = ? WHERE id = 1').run(new Date(Date.now() - 31 * 60_000).toISOString());
+      expect(store.post({ from: 'JUD', to: 'OP', body: 'report' }, { dedupe: true }).id).toBe(2);
+    } finally {
+      store.close();
+    }
+  }
+  } finally {
     if (saved === undefined) delete process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS; else process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS = saved;
   }
 });

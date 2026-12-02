@@ -86,10 +86,10 @@ function systemDependencies(repositoryRoot = process.cwd()): SimImpactDependenci
     repositoryRoot,
     async loadPullRequest(number) {
       const base = ghJson<{ title: string; base: { sha: string }; head: { sha: string } }>(
-        [`repos/ElanvitalAI/elanous/pulls/${number}`], repositoryRoot,
+        [`repos/joosung80/elanous-agent/pulls/${number}`], repositoryRoot,
       );
       const pages = ghJson<PullRequestFile[][]>(
-        ['--paginate', '--slurp', `repos/ElanvitalAI/elanous/pulls/${number}/files?per_page=100`], repositoryRoot,
+        ['--paginate', '--slurp', `repos/joosung80/elanous-agent/pulls/${number}/files?per_page=100`], repositoryRoot,
       );
       return { number, title: base.title, baseSha: base.base.sha, headSha: base.head.sha, files: pages.flat() };
     },

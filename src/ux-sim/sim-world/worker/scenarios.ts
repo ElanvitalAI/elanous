@@ -345,7 +345,7 @@ async function runMixed(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   const clockMs = 5000 + ctx.seed * 10;
   return withRegistryStore(() => clockMs, (store) => {
     const consumer = createWorkerFrameConsumer(store, { now: () => clockMs, owner: 'SEAT-SIM' });
-    const kinds: readonly SimWorkerKind[] = ['shell', 'inline-agent', 'pane-agent', 'cli'];
+    const kinds: readonly SimWorkerKind[] = ['shell', 'script', 'inline-agent', 'pane-agent', 'cli'];
     for (const kind of kinds) {
       const sim = createWorkerSim(`pane-${kind}-s${ctx.seed}`, () => clockMs, kind);
       const res = consumer.consume(over(sim.emit({ kind: 'state', state: 'working' })), kind);
@@ -356,7 +356,7 @@ async function runMixed(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
     const watch = store.eventsSince(0);
     const registeredWorkers = new Set(watch.filter((e) => e.type === 'registered').map((e) => e.workerId));
     const projectedKinds = new Set(rows.map((r) => r.kind));
-    if (rows.length !== 4 || registeredWorkers.size !== 4 || projectedKinds.size !== 4) {
+    if (rows.length !== 5 || registeredWorkers.size !== 5 || projectedKinds.size !== 5) {
       return fail('mixed-fanout-mismatch', { rows, registeredCount: registeredWorkers.size });
     }
     ctx.recorder.event('worker-sim:mixed', { seed: ctx.seed, engine: ctx.engine, kinds: [...projectedKinds].sort(), watchEvents: watch.length });

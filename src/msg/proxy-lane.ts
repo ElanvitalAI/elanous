@@ -70,7 +70,7 @@ export function proxyDedupeKey(body: string, refs?: readonly string[] | null): s
  * Importance, not a count: batched = kind info at normal priority (not an answer to the receiver's ask) · everything else
  * on the lane is immediate. `priority` is the ledger scale (urgent 2 · p0 1 · normal 0/absent).
  */
-export function proxyLaneBatches(post: { readonly kind: string | null | undefined; readonly priority?: number | null; readonly answer?: boolean }): boolean {
+export function proxyLaneBatches(post: { readonly kind: string | null | undefined; readonly priority?: number | null; readonly answer?: boolean; readonly firstClass?: boolean }): boolean {
   // MAIL-CAPS-IMPORTANCE: the one rule (graphs/policies/mail-importance.yaml) every count-capped door now reads.
   return importanceBatches(post);
 }

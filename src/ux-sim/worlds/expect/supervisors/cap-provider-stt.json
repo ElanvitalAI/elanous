@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CAP-PROVIDER-STT": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Graph capability provider stt.transcribe@1 enforces YAML policy, falls back across ordered STT providers, and fails closed"
+    }
+  }
+}

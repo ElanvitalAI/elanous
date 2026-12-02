@@ -840,17 +840,17 @@ export function poolImbalanceLine(snap: Snapshot): string | null {
   return pairs.length ? pairs.join(' ; ') : null;
 }
 
-export function exceptionCard(scope: string, hq: string, rows: readonly Row[], state: ScopeState, nowMs: number):
+export function exceptionCard(scope: string, hq: string, rows: readonly Row[], state: ScopeState, nowMs: number, to: string = scope):
   { to: string; title: string; body: string; keys: string[] } | null {
   const fresh = exceptionRows(scope, rows)
     .filter((r) => scope === hq || r.action !== 'escalate')
     .filter((r) => !within(state.cards[rowKey(r)], nowMs, D.cardRepeatMinutes));
   if (!fresh.length) return null;
-  const title = `[행정관 · ${scope}] 예외 카드 ${fresh.length}건`;
+  const title = `[행정관 · ${scope}${to === scope ? '' : ` → ${to}`}] 예외 카드 ${fresh.length}건`;
   const lines = fresh.slice(0, CARD_MAX_LINES).map((r) => `- ${r.action} ${r.target}${r.head12 ? `@${r.head12}` : ''}${r.seat ? ` · ${r.seat}` : ''}${r.lentFrom ? ` (from ${r.lentFrom})` : ''} — ${r.reason}`);
   const more = fresh.length > CARD_MAX_LINES ? [`… 외 ${fresh.length - CARD_MAX_LINES}건 (eln steward space status --scope ${scope})`] : [];
   const due = new Date(nowMs + 30 * MIN).toISOString();
-  return { to: scope, title, body: [title, ...lines, ...more, `담당: ${scope} · 기한: ${due}`, '다음 행동: 각 예외를 해결하거나 담당자와 기한을 정해 보드에 인계하세요. 결정은 다음 틱이 집행합니다.'].join('\n'), keys: fresh.map(rowKey) };
+  return { to, title, body: [title, ...lines, ...more, `담당: ${to} · 기한: ${due}`, '다음 행동: 각 예외를 해결하거나 담당자와 기한을 정해 보드에 인계하세요. 결정은 다음 틱이 집행합니다.'].join('\n'), keys: fresh.map(rowKey) };
 }
 
 export function profileUses(profile: StewardSpaceProfile, node: string, nodes: Record<StewardSpaceProfile, ReadonlySet<string>>): boolean {

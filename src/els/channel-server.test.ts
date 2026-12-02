@@ -48,12 +48,12 @@ test('real owner: a message to loop:<id> runs its declared voice once and the lo
   try {
     const sock = elsSocketPath(root);
     const script = join(root, 'voice.sh');
-    writeFileSync(script, '#!/bin/sh\nread line\necho "{\\"text\\":\\"guardian here\\",\\"evidence\\":[\\"host:node-b\\"],\\"actions\\":[\\"status\\"]}"\n');
+    writeFileSync(script, '#!/bin/sh\nread line\necho "{\\"text\\":\\"guardian here\\",\\"evidence\\":[\\"host:msb1\\"],\\"actions\\":[\\"status\\"]}"\n');
     chmodSync(script, 0o755);
     writeLoopVoiceDecl(join(dirname(sock), 'loops'), 'guardian', [script]);
     const waiting = requestEls(sock, { op: 'channel', action: 'wait', channel: 'loop:guardian', after: 1, all: true, timeoutMs: WAIT_MS }, CLIENT_MS);
-    expect((await requestEls(sock, { op: 'channel', action: 'post', channel: 'loop:guardian', type: 'ask', body: 'how is node-b?' })).exitCode).toBe(0);
+    expect((await requestEls(sock, { op: 'channel', action: 'post', channel: 'loop:guardian', type: 'ask', body: 'how is msb1?' })).exitCode).toBe(0);
     const reply = JSON.parse((await waiting).message) as { message: { type: string; body: string; from: { role: string; seat: string }; refs: string[] } };
-    expect(reply.message).toMatchObject({ type: 'answer', body: 'guardian here', from: { role: 'loop', seat: 'loop:guardian' }, refs: ['host:node-b', 'action:status'] });
+    expect(reply.message).toMatchObject({ type: 'answer', body: 'guardian here', from: { role: 'loop', seat: 'loop:guardian' }, refs: ['host:msb1', 'action:status'] });
   } finally { await started.close(); process.env = env; rmSync(root, { recursive: true, force: true }); }
 });

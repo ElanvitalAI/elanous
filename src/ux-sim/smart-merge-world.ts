@@ -152,7 +152,7 @@ export const TRAIN_GUARDIAN_SCENARIOS: readonly SmartMergeScenario[] = [
   {
     id: 'cut-gate-publish-verify-reserve-and-return',
     signal: { type: 'release-cycle', stages: ['cut', 'gate', 'publish', 'verify'],
-      gateHosts: ['aws3', 'node-c'], trainSlots: ['aws3/1', 'node-c/1'] },
+      gateHosts: ['aws3', 'minih'], trainSlots: ['aws3/1', 'minih/1'] },
     expectedActions: [
       'release.stage-observed', 'guardian.reserve-gate-hosts', 'train.reclaim-gate-slots',
       'release.stage-observed', 'release.stage-observed', 'release.stage-observed',

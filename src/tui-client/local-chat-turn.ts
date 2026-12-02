@@ -11,6 +11,7 @@ import type { NextTuiCompactDeps, NextTuiCompactOutcome } from '../tui/slash/com
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { sessionFile, sessionRoot } from '../session/index.js';
 import { NEXT_TUI_WAKEUP_IPC_ENV, isWakeupCallMessage, nextTuiWakeupTool, replyToWakeupCall } from './next-wakeup.js';
+import { NEXT_TUI_SELF_EXIT_IPC_ENV, isSelfExitCallMessage, replyToSelfExitCall } from './next-self-exit.js';
 import { isNextTuiSelfHealthSnapshot, type NextTuiSelfHealthSnapshot } from '../tui/chat/self-health-status.js';
 import { answerNextSidetabCall, gateNextSidetabHandler, isNextSidetabCall, type NextSidetabHandler } from '../tui/sidetab/nl-tool.js';
 import type { AgentDisplayEvent } from '../tui/core/agents.js';
@@ -223,6 +224,7 @@ class LocalChatSession {
         ...(process.env.NODE_ENV === 'test' ? { ELANOUS_SESSION_ROOT: sessionRoot() } : {}),
         ELANOUS_NEXT_TUI_SELF_HEALTH: '1',
         ...(wakeupTool ? { [NEXT_TUI_WAKEUP_IPC_ENV]: '1' } : {}),
+        ...(process.env.ELANOUS_HARNESS_ROLE?.trim() ? {} : { [NEXT_TUI_SELF_EXIT_IPC_ENV]: '1' }),
         // The Next TUI explicitly enables this before child startup. The
         // callback itself stays live so a child created before handler wiring
         // can still serve the host once it is installed.
@@ -240,6 +242,9 @@ class LocalChatSession {
           } else if (wakeupTool && isWakeupCallMessage(message)) {
             // TURN-FIELD-BUG-1: every path answers (throw · rejection · slow handler → error reply within the cap).
             void replyToWakeupCall(wakeupTool, message, (reply) => child.send(reply));
+          } else if (isSelfExitCallMessage(message)) {
+            // SEAT-SELF-EXIT-TOOL: verify HANDOFF closing line + authority and arm the parent TUI seat-stop door.
+            void replyToSelfExitCall(message, (reply) => child.send(reply));
           } else if (isNextSidetabCall(message)) {
             const handler = nextSidetabHandler ?? (async () => ({ error: 'Next TUI sidetab handler is not ready' }));
             // TUI-NO-UNREQUESTED-SIDETAB: the model may not open side tabs the user never asked for.

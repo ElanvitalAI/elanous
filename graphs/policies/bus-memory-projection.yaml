@@ -1,0 +1,48 @@
+# BUS-EVENT-SOURCED-MEMORY (0.4.6 P0):
+# Single YAML policy SSOT defining how context-bus events project into bi-temporal memory
+# cards (directive / commitment / seat-fact), how authorized replacement events set valid_to
+# on superseded cards (never deleting history), and how seat digests surface changed projections.
+version: 1
+rules:
+  decision:
+    card_kind: directive
+    scope: seat
+    expiry_h: 168
+    track_commitment: false
+    pinned: true
+  commitment:
+    card_kind: commitment
+    scope: seat
+    expiry_h: 72
+    track_commitment: true
+    pinned: true
+  handoff:
+    card_kind: seat-fact
+    scope: seat
+    expiry_h: 48
+    track_commitment: false
+    pinned: false
+  status:
+    card_kind: seat-fact
+    scope: seat
+    expiry_h: 24
+    track_commitment: false
+    pinned: false
+replacement:
+  event_types:
+    - decision
+  ref_prefixes:
+    - 'supersedes:'
+    - 'replaces:'
+  allow_conflicts_with: true
+  authorized_senders:
+    - OP
+    - CLAUDE-OP
+    - TC
+    - REL
+    - JUD
+    - GUARDIAN
+    - ADMIN
+digest:
+  include_changed_projections: true
+  max_projection_lines: 12

@@ -13,7 +13,51 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { type Fact, recordFact } from './ledger.js';
 
-export type ActionKind = 'assign' | 'veto' | 'reassign' | 'decision';
+export type ActionKind = 'assign' | 'veto' | 'reassign' | 'release' | 'decision';
+
+/**
+ * FED-FACT-RELEASE-KIND (0.4.7 P2): classify a `seat veto` outcome so board returns
+ * record `cell:release` (excluded from achievement score) rather than inflating `cell:veto`.
+ */
+export function classifySeatVetoAction(input: {
+  readonly actor: string;
+  readonly from: string;
+  readonly to: string | null;
+  readonly audit: string;
+}): 'reassign' | 'release' | 'veto' {
+  if (input.to !== null && input.to.trim().length > 0) return 'reassign';
+  const actor = input.actor.trim().toUpperCase();
+  const from = input.from.trim().toUpperCase();
+  if (from === actor || input.audit.startsWith('override by HQ:')) return 'release';
+  return 'veto';
+}
+
+/**
+ * Collapse `cell:release` board-return facts for one seat over [start, end) into a single
+ * digest line (replaces N self-notice SEAT-VETO mails with one summary line). Returns null when 0.
+ */
+export function formatSeatReleaseDigest(
+  facts: readonly Fact[],
+  seat: string,
+  start: Date,
+  end: Date,
+): string | null {
+  const s = seat.trim().toUpperCase();
+  const releasedCells: string[] = [];
+  for (const f of facts) {
+    const t = Date.parse(f.ts);
+    if (!(t >= start.getTime() && t < end.getTime())) continue;
+    if (f.type !== 'cell' || f.state !== 'release') continue;
+    if ((f.decidedBy ?? f.seat)?.toUpperCase() !== s) continue;
+    if (f.cell) releasedCells.push(f.cell);
+  }
+  if (releasedCells.length === 0) return null;
+  const previewLimit = 3; // 출처: FED-FACT-RELEASE-KIND 다이제스트 한 줄 축약 표본 3건
+  const sample = releasedCells.slice(0, previewLimit).join(', ');
+  const rest = releasedCells.length - previewLimit;
+  const tail = rest > 0 ? `${sample} (+${rest})` : sample;
+  return `cell:release digest (${s}): ${releasedCells.length} returned to board · no self-mail (${tail})`;
+}
 
 /** One coordinator action → one fed fact (fail-open: false on any fault, never throws). */
 export function recordAction(a: { kind: ActionKind; by: string; cell?: string; to?: string; ref?: string; verb?: string; why?: string; source: string; ts?: string }, path?: string): boolean {

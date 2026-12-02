@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { MemberMiniBoardScreen, MemberMiniBoardView } from './MemberMiniBoardView';
 import { createMemberMiniBoardApi, type MemberMiniBoardApi } from '@/lib/member-mini-board-api';
-import type { BriefingCard, MemberBoardCard } from './member-board-model';
+import type { AppVersionHistoryItem, BriefingCard, MemberBoardCard } from './member-board-model';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -125,5 +125,63 @@ describe('member mini board surface', () => {
     const links = [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]*)</g)].map(match => [match[1], match[2]]);
     expect(links[0]).toEqual(['/app/chat/', '웹채팅 시작']); // Primary entry first, before the invite link.
     expect(html.match(/data-member-webchat-entry/g)).toHaveLength(1);
+  });
+
+  test('APP-VERSION-HISTORY-LIVE: renders one-line summary, thumbnail key, trigger labels and installed versionId match', async () => {
+    const fp1 = 'a'.repeat(64);
+    const fp2 = 'b'.repeat(64);
+    const versions: AppVersionHistoryItem[] = [
+      {
+        appId: 'lecture-scrap', versionId: 'v-live-2', eventId: 'evt-2', occurredAt: '2026-12-01T10:00:00.000Z',
+        environment: 'live', fingerprint: fp2, receiptId: 'rec-2', trigger: 'deploy', summary: '운영 배포 체크포인트',
+        thumbnailObjectKey: `apps/lecture-scrap/versions/v-live-2/${fp2}/rec-2.png`,
+      },
+      {
+        appId: 'lecture-scrap', versionId: 'v-sim-1', eventId: 'evt-1', occurredAt: '2026-12-01T09:00:00.000Z',
+        environment: 'simulation', fingerprint: fp1, receiptId: 'rec-1', trigger: 'agent-turn', summary: '에이전트 초안 생성',
+        thumbnailObjectKey: `apps/lecture-scrap/versions/v-sim-1/${fp1}/rec-1.png`,
+      },
+    ];
+    const html = renderToStaticMarkup(<MemberMiniBoardView
+      briefings={[]} cards={[]} versions={versions} installedVersionId="v-live-2"
+      refreshedAt="오후 4:00" loading={false} error={null} onRefresh={() => {}} />);
+    for (const expected of [
+      '내 앱 버전 기록', 'v-live-2', '현재 설치본', '배포', '운영 배포 체크포인트',
+      `apps/lecture-scrap/versions/v-live-2/${fp2}/rec-2.png`,
+      'v-sim-1', '에이전트 턴', '에이전트 초안 생성',
+      'data-version-id="v-live-2"', 'data-installed-match="true"',
+      'data-version-id="v-sim-1"', 'data-installed-match="false"',
+    ]) {
+      expect(html).toContain(expected);
+    }
+
+    // Screen fetches GET /v1/apps/:appSlug/versions with cookie credentials and drops cross-app or tampered rows.
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/members') return Response.json({ member: { id: 'member-a' }, appSlot: { appSlug: 'lecture-scrap' } });
+      if (path === '/v1/members/owner') return Response.json({ memberId: 'member-a', appSlug: 'lecture-scrap' });
+      if (path === '/v1/board') return Response.json({ cards: [] });
+      if (path === '/v1/briefings') return Response.json({ briefings: [] });
+      if (path === '/v1/apps/lecture-scrap/versions') {
+        return Response.json({
+          versions: [
+            versions[0],
+            { ...versions[1], appId: 'other-app' },
+            { ...versions[1], thumbnailObjectKey: 'apps/lecture-scrap/versions/tampered/wrong.png' },
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const api = createMemberMiniBoardApi('https://nexus.example.test/', fetchImpl, () => ({
+      addEventListener() {}, close() {},
+    }) as unknown as EventSource);
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<MemberMiniBoardScreen api={api} />); await flushEffects(); });
+    const rendered = JSON.stringify(tree.toJSON());
+    expect(rendered).toContain('운영 배포 체크포인트');
+    expect(rendered).toContain('현재 설치본');
+    expect(rendered).not.toContain('에이전트 초안 생성');
+    await act(async () => tree.unmount());
   });
 });

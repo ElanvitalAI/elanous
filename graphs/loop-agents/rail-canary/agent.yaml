@@ -13,7 +13,7 @@ apiVersion: elanous/loop-agent@3
 manifest:
   name: rail-canary
   version: 1.0.0
-  description: "레일(설치 빌드 교체) 직후 30분 탐침 5개 — 이전 빌드에서 통과하던 탐침이 깨지면 이전 빌드로 자동 되돌림(빌드당 1회) ⊕ els 재기동 ⊕ OP 카드(용의자 PR)"
+  description: "레일(설치 빌드 교체) 직후 30분 탐침 6개 — 이전 빌드에서 통과하던 탐침이 교체 뒤 깨지면 재기동 ⊕ 재탐침 → 그래도 빨강이면 건강했던 이전 빌드로 자동 되돌림(빌드당 1회) ⊕ OP 카드(귀속 근거 · 용의자 PR)"
   requires:
     executor: loop-agent@3
     kits: [kpi]
@@ -42,11 +42,13 @@ card:
   role: &purpose 레일이 설치 빌드를 바꾼 뒤 30분 동안 운영이 실제로 도는지(자리 칸 · origin · 착지 틱 · GitHub 예산 · 연방 손) 재고, 이전 빌드에서 통과하던 것이 깨지면 그 호스트를 이전 빌드로 되돌린 뒤 OP 에 용의자 PR 을 넘긴다
   temperament: &voice 짧고 숫자로 말한다 · 빌드 sha · 탐침 이름 · 이전 값 → 지금 값 · 되돌리기 명령을 붙인다
   values: &values
-    - 교체 뒤에 깨진 것만 되돌린다 — 이전 빌드에서도 깨져 있던 것은 빌드 탓이 아니다
+    - 교체 뒤에 깨진 것만 되돌린다 — 이전 빌드에서도 깨져 있던 것, 설치 전부터 멈춰 있던 것은 빌드 탓이 아니다
+    - 되돌리기 전에 재기동 한 번 ⊕ 재탐침 — 그래도 빨강일 때만 되돌린다 · 건강하게 본 판으로만
     - 빌드당 한 번만 · 같은 빌드가 또 깨지면 사람에게 넘긴다
     - 되돌림은 언제나 되돌릴 수 있게 — 취소 명령을 카드에 붙인다
-  subject: 이 호스트의 설치 빌드(install.json commit · previous · installedAt) ⊕ 탐침 5(els ls 자리 칸 · HQ origin slug · 착지 그래프 틱 나이 · OP GitHub 예산 · 연방 스냅숏 손)
+  subject: 이 호스트의 설치 빌드(install.json commit · previous · installedAt) ⊕ 탐침 6(els ls 자리 칸 · HQ origin slug · 착지 그래프 틱 나이 · OP GitHub 예산 · 연방 스냅숏 손 · 수호자 정의 lint)
   actions:
+    - restart
     - rollback
     - card
     - restore-build
@@ -62,6 +64,8 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   watch_window_min: 30           # a swap is judged this long after install.json installedAt — later readings are baseline only
   confirm_reads: 2               # a regression must fail this many reads in one tick …
   confirm_gap_sec: 60            # … this far apart (a flap that recovers in a minute is not a regression)
+  unmeasured_retries: 1          # a probe that could not be read (timeout · exit ≠ 0) is re-read this often, confirm_gap_sec apart — never a fail (12-02 09:41)
+  restart_settle_min: 5          # RAIL-CANARY-ATTRIBUTION ②: after the restart rung, re-probe this long before a rollback is judged
   rollbacks_per_sha_max: 1       # never roll the same build back twice (the rail may re-install it — then a card)
   verify_min: 15                 # after a rollback the failed probes must be back on the old build within this (else false rollback)
   step_timeout_sec: 120          # one door step (rollback · restart · undo)
@@ -81,6 +85,7 @@ done_when:
 never_auto: &never
   - "같은 빌드를 두 번 되돌리기"
   - "지켜보지 않은 빌드로 되돌리기 (install.json previous ≠ 건강하게 본 이전 빌드)"
+  - "실패 탐침이 있던 판·전에 되돌렸던 판으로 되돌리기 (RAIL-CANARY-ATTRIBUTION — 12-02 16:04 수호자 lint 거절 판으로 되돌림)"
   - "되돌림 취소(restore-build)를 스스로 고르기 (사람 · L0 몫)"
   - "main 에 revert PR · 강제 push · 프로세스 kill (rail-watch · 착지 줄 몫)"
   - "HOLD 아래에서 되돌리기 (eln hold --cells RAIL)"
@@ -119,9 +124,9 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: judge, on: outcome, map: { ok: finish } }
     - { from: finish, on: outcome, map: { ok: done } }
 authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the rollback is executed, not proposed (OP gets the card after it)
-  executes: [rollback]
-  undo: { rollback: restore-build }
-  limits: [rollbacks_per_sha_max, watch_window_min, confirm_reads, verify_min, max_per_tick, cooldown_min]
+  executes: [restart, rollback]
+  undo: { rollback: restore-build, restart: observe-only }   # a restart re-runs the same build — nothing to reverse
+  limits: [rollbacks_per_sha_max, watch_window_min, confirm_reads, verify_min, max_per_tick, cooldown_min, restart_settle_min]
   respect_hold: true   # an active HOLD on cell RAIL (or *) → no rollback this tick (journal «held» · retried next tick)
 voice:   # «방금 레일 괜찮아?» — one LLM turn when spoken to (role router · coordinator) · facts = the probe lines
   channel: loop:rail-canary

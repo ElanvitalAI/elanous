@@ -44,12 +44,12 @@ test('Active only: idle seats hide, counts read n/total, head reads «◉ Active
   expect(out.activeBox?.to).toBe(13);
 });
 
-test('remote seat joins its space group with «@node-b»; no raw remote workspace heading', () => {
-  const remote = { ...rowsOf([pane('⇄node-b w93c99119', 'r1', 'TC-H-REMOTE-1', 'working')])[0]!, remote: 'node-b' } as SpaceTabRow;
+test('remote seat joins its space group with «@msb1»; no raw remote workspace heading', () => {
+  const remote = { ...rowsOf([pane('⇄msb1 w93c99119', 'r1', 'TC-H-REMOTE-1', 'working')])[0]!, remote: 'msb1' } as SpaceTabRow;
   const out = layoutSpaceList([...BIG, remote], 't0', 40, 40, undefined, 0, [], undefined, 'grouped');
   const lines = out.lines.map(plain);
   expect(heads(out.lines)).toEqual([' ⌄ TC 7', ' ⌄ UX 6']);
-  expect(lines.some((line) => line.includes('TC-H-REMOTE-1@node-b'))).toBe(true);
+  expect(lines.some((line) => line.includes('TC-H-REMOTE-1@msb1'))).toBe(true);
   expect(lines.some((line) => line.includes('W93C99119') && /^ [⌄›]/.test(line))).toBe(false);
 });
 

@@ -1,0 +1,15 @@
+version: 1
+description: "Declarative policy for MACROPHAGE-RLA-ONLY (S4): macrophage mutating cleanups require an explicit RLA cleanup request."
+allowed_requesters:
+  - rla
+  - release-loop-agent
+rla_cleanup_event: rla.cleanup.request
+mutating_actions:
+  - triage-draft
+  - quarantine-test
+  - regenerate
+  - remove-resource
+  - release-hold
+  - archive-receipt
+  - remove-queue-row
+deny_unrequested_action: retain

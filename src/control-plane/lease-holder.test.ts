@@ -9,12 +9,12 @@ const lease = (holder: string, generation: number): RoleLeaseRead => ({
 test('lease holder view caches until ttl expires and refreshes the holder and generation', async () => {
   let time = 100;
   let reads = 0;
-  let current = lease('node-b', 7);
+  let current = lease('msb1', 7);
   const view = createLeaseHolderView({ machine: 'mbp', now: () => time, ttlMs: 10_000, read: () => { reads++; return current; } });
-  expect(await view.get()).toEqual({ holder: 'node-b', generation: 7, iAmHolder: false, known: true });
+  expect(await view.get()).toEqual({ holder: 'msb1', generation: 7, iAmHolder: false, known: true });
   current = lease('mbp', 8);
   time = 10_099;
-  expect(await view.get()).toEqual({ holder: 'node-b', generation: 7, iAmHolder: false, known: true });
+  expect(await view.get()).toEqual({ holder: 'msb1', generation: 7, iAmHolder: false, known: true });
   expect(reads).toBe(1);
   time = 10_100;
   expect(await view.get()).toEqual({ holder: 'mbp', generation: 8, iAmHolder: true, known: true });
@@ -42,8 +42,8 @@ test('fresh primary read bypasses the cached holder before a worker lease mutati
   let reads = 0;
   const view = createLeaseHolderView({ machine: 'mbp', ttlMs: 10_000, read: () => { reads++; return current; } });
   expect((await view.get()).iAmHolder).toBe(true);
-  current = lease('node-b', 2);
+  current = lease('msb1', 2);
   expect((await view.get()).iAmHolder).toBe(true);
-  expect(await view.get({ fresh: true })).toEqual({ holder: 'node-b', generation: 2, iAmHolder: false, known: true });
+  expect(await view.get({ fresh: true })).toEqual({ holder: 'msb1', generation: 2, iAmHolder: false, known: true });
   expect(reads).toBe(2);
 });

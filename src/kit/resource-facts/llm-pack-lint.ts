@@ -269,8 +269,13 @@ export function lintLlmPack(p: LlmPackRaw, input: LlmPackLintInput = {}): string
   // no use but op-seat · in no hand tier.
   const routes = input.routes ?? DEFAULT_LLM.routes;
   const terraish = (s: string): boolean => /terra/i.test(s);
+  // 대표 12-02 17:1x: the scope is a policy value (uses.yaml terra.allowed_uses · terra.hands_when) — absent = the 12-01 rule.
+  const terraPol = isObj(p.uses.terra) ? p.uses.terra : {};
+  const terraUses = Array.isArray(terraPol.allowed_uses) ? strs(terraPol.allowed_uses) : [...TERRA_ALLOWED_USES];
+  const terraHandsWhen = terraPol.hands_when === 'subscription' ? 'subscription' : 'never';
+  if (terraPol.hands_when !== undefined && terraPol.hands_when !== 'subscription' && terraPol.hands_when !== 'never') at('uses', 'terra.hands_when', 'subscription | never');
   for (const use of LLM_USES) {
-    if (TERRA_ALLOWED_USES.includes(use)) continue;
+    if (terraUses.includes(use)) continue;
     for (const s of useSteps(p, use, input.routes)) {
       const route = s.id.startsWith('route:') ? routes[s.id.slice(6)] : undefined;
       const rv = use === 'review' && isObj(review.reviewers) && isObj((review.reviewers as Obj)[s.id]) ? String(((review.reviewers as Obj)[s.id] as Obj).engine ?? '') : '';
@@ -319,7 +324,7 @@ export function lintLlmPack(p: LlmPackRaw, input: LlmPackLintInput = {}): string
     const tierIds = new Set([...Object.values(isObj(p.hands.tiers) ? p.hands.tiers : {}), ...PHASES.flatMap(ph => Object.values(derivedHandTiers(p, ph) ?? {}))].flatMap(strs));
     for (const id of Object.keys(models)) {
       if (!tierIds.has(id)) at('hands', `active_pool.models.${id}`, 'not in any hands tier');
-      if (terraish(id)) at('hands', `active_pool.models.${id}`, `terra is the eln OP seat's only`);
+      if (terraish(id) && terraHandsWhen === 'never') at('hands', `active_pool.models.${id}`, `terra is the eln OP seat's only (uses.yaml terra.hands_when: never)`);
     }
   }
   // ⑦ ROLE-MODEL-TIERS-MIX: roles.yaml (every actor one tier · both phase columns · GLM never review/author · eln OP sol fixed)

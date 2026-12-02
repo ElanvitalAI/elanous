@@ -282,6 +282,15 @@ export function landRows(events: readonly LandEventInput[], input: {
     const kase = input.cases?.get(caseId);
     let to = UNRESOLVED_TO; let toPath = 'no refusal case recorded';
     let answer: QaAnswer | null = a ? { at: a.at, by: door, subject: answerSubject(door, rules, true), how: `land:${a.event}` } : null;
+    // SELF-RETRY-ANSWER (QA-UP-LAND-GH-ERROR): a self-retry refusal (incident.skip — the graph's own question, `to` = door)
+    // is answered by the graph's own NEXT row for that PR which is not the same refusal again — a decision · a landing · a
+    // notice · another class all prove the read recovered and the graph re-decided. Only a PR whose every later row repeats
+    // the same refusal (the error never cleared) stays unanswered.
+    const selfRetry = !answer && !!e.cls && !!input.selfClasses?.includes(e.cls);
+    if (selfRetry) {
+      const later = sorted.find(x => x.pr === e.pr && Date.parse(x.at) > t && !(refused.has(x.event ?? '') && (x.cls ?? '-') === (e.cls ?? '-')));
+      if (later) answer = { at: later.at, by: door, subject: answerSubject(door, rules, true), how: `land:${later.event ?? 'row'}` };
+    }
     if (e.autoMerge) { to = door; toPath = 'finisher (smart refresh · the graph merges main itself)'; }
     else if (e.cls && input.selfClasses?.includes(e.cls)) { to = door; toPath = `graph retry (incident.skip ${e.cls})`; }
     else if (kase) {

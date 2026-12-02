@@ -1,0 +1,9 @@
+# SESSION-TITLE-NEW-SESSION-SENTINEL declarative policy (0.4.12)
+# Prevents sessions with actual turns from staying stuck on placeholder titles like "(new session)".
+schema: 1
+defaultTitle: "(new session)"
+maxTitleLength: 60
+placeholderTitles:
+  - "(new session)"
+  - "(empty)"
+  - ""

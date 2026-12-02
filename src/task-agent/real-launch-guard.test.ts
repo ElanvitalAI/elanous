@@ -11,10 +11,10 @@ const context = { runId: 'run-r7guard-0001', launchId: 'tl-r7', env: { ELANOUS_R
 
 describe('refuseRealLaunchUnderTest', () => {
   test('시험 러너 안이면 거부 · 명시 허용이면 통과 · 시험 밖이면 아무것도 안 한다', () => {
-    expect(() => refuseRealLaunchUnderTest('remote-parent-ssh', 'node-b', { NODE_ENV: 'test' })).toThrow(RealLaunchRefusedUnderTestError);
+    expect(() => refuseRealLaunchUnderTest('remote-parent-ssh', 'msb1', { NODE_ENV: 'test' })).toThrow(RealLaunchRefusedUnderTestError);
     expect(() => refuseRealLaunchUnderTest('local-harness-spawn', '', { BUN_TEST: '1' })).toThrow('local-harness-spawn');
-    expect(() => refuseRealLaunchUnderTest('remote-parent-ssh', 'node-b', { NODE_ENV: 'test', [ALLOW_REAL_LAUNCH_UNDER_TEST_ENV]: '1' })).not.toThrow();
-    expect(() => refuseRealLaunchUnderTest('remote-parent-ssh', 'node-b', {})).not.toThrow();
+    expect(() => refuseRealLaunchUnderTest('remote-parent-ssh', 'msb1', { NODE_ENV: 'test', [ALLOW_REAL_LAUNCH_UNDER_TEST_ENV]: '1' })).not.toThrow();
+    expect(() => refuseRealLaunchUnderTest('remote-parent-ssh', 'msb1', {})).not.toThrow();
     expect(() => refuseRealLaunchUnderTest('local-harness-spawn', '', { NODE_ENV: 'production' })).not.toThrow();
   });
 

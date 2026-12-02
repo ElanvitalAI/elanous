@@ -1,3 +1,4 @@
+import { compareTurnEvents, type TurnEvent } from '../turn-capsule/contract.js';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -2198,4 +2199,19 @@ test('TASK-QUEUE: harness queue prio CLI re-ranks a queued row and refuses a non
   expect(errors.join('\n')).toContain('대기(queued) 행만');
   expect(errors.join('\n')).toContain('수가 아니다');
   expect(listHarnessQueue(deps)[0]).toMatchObject({ status: 'launched', priority: 7 });
+});
+
+test('queue head keys agree with bus ordering and preserve invalid-date ties', () => {
+  const event = (n: number): TurnEvent => ({ id: '', dedupeKey: '', text: '', source: 'mail', arrivedAt: n });
+  const row = (priority: number | undefined, at: string) => ({ priority, at }) as QueueItem;
+  for (let i = 0; i < 1000; i++) {
+    const a = row(i % 7, new Date(i * 1000).toISOString());
+    const b = row((i * 3) % 7, new Date((1000 - i) * 1000).toISOString());
+    const expected = a.priority !== b.priority
+      ? compareTurnEvents(event(-a.priority!), event(-b.priority!)) < 0
+      : compareTurnEvents(event(Date.parse(a.at)), event(Date.parse(b.at))) < 0;
+    expect(queueHeadBefore(a, b)).toBe(expected);
+  }
+  expect(queueHeadBefore(row(undefined, 'invalid'), row(undefined, '2026-01-01'))).toBe(false);
+  expect(queueHeadBefore(row(undefined, '2026-01-01'), row(undefined, '2026-01-01'))).toBe(false);
 });

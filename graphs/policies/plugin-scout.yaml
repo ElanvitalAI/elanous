@@ -1,0 +1,22 @@
+# HAND-PLUGIN-SCOUT (0.4.5 P0 · TC):
+# Policy for automated Claude Code / codex / agy plugin scouting (collect -> inspect -> recommend -> auto-install).
+# Read by src/plugins/scout/plugin-scout.ts — zero policy thresholds in TypeScript.
+version: 1
+
+supported_clis: [claude-code, codex, agy]
+min_candidates_per_cli: 5
+
+# Permissive OSS licenses prioritized; missing license or commercial-restricted licenses rejected.
+allowed_licenses: [MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC]
+blocked_licenses: [NONE, UNLICENSED, PROPRIETARY, BSL-1.1, SSPL-1.0, AGPL-3.0]
+
+# Maintenance & adoption health thresholds
+min_stars: 20
+max_days_since_activity: 180
+
+# Security & permission boundaries (fail-closed)
+blocked_permissions: [secrets:read, secrets:write, raw-credentials, unrestricted-shell]
+blocked_network_scopes: [arbitrary-egress, credential-exfil]
+
+# Minimum composite score (0-100) for automatic install handoff
+auto_install_min_score: 75

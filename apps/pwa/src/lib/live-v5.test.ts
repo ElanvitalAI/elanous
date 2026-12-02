@@ -64,12 +64,12 @@ describe('live v5 data', () => {
       r(9, 'goal-author', 'goal-steps-decomposed', { runId: 'run-p', stepCount: 3 }),
       r(8, 'self-dev.supervisor', 'decompose-and-retry.applied', { runId: 'run-p', pieceFeatures: ['A 조각', 'B 조각'] }),
       r(7, 'goal-author', 'goal-steps-decomposed', { runId: 'run-q', stepCount: 1 }),
-      r(6, 'harness.substrate', 'dispatch-pod', { podPool: 'pool-node-b@node-b:25' }),
+      r(6, 'harness.substrate', 'dispatch-pod', { podPool: 'pool-msb1@msb1:25' }),
       r(5, 'review-loop', 'rework-start', { runId: 'run-p', pr: '9', round: 2 }),
       r(4, 'self-gate', 'gate-failed', { runId: 'run-p' }),
     ];
     expect(planPieces(rr)).toEqual([{ runId: 'run-p', pieces: ['A 조각', 'B 조각'] }]);
-    expect(podDispatches(rr)).toEqual([{ pool: 'pool-node-b@node-b:25', ts: rr[3]!.ts }]);
+    expect(podDispatches(rr)).toEqual([{ pool: 'pool-msb1@msb1:25', ts: rr[3]!.ts }]);
     expect(stageRetries(rr)).toEqual([{ runId: 'run-p', stage: 'review', retries: 2 }, { runId: 'run-p', stage: 'gate', retries: 1 }]);
   });
 });

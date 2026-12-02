@@ -65,7 +65,7 @@ test('research core turns keep usageRole "research" (existing behavior preserved
   expect(roles.every(role => role === 'research')).toBe(true);
 });
 
-// ── A210 Terra 셀프리뷰 mustFix(정본 node-b ~/.elanous/review-results/MVPB-R3-39490-ecc09565818c.json) ──
+// ── A210 Terra 셀프리뷰 mustFix(정본 msb1 ~/.elanous/review-results/MVPB-R3-39490-ecc09565818c.json) ──
 // 통과 기준 원문: "외부 LLM 공급자만 스텁하고 실제 `runCoreTurn`을 실행해 생성된 `llm.usage` 행에서
 // 일반 턴 `role: 'main'`과 연구 턴 `role: 'research'`를 확인한다."
 // 위 두 시험은 내부 프로덕션 함수 streamLLMWithTools 를 대체하므로 행(rows)까지의 실경로를 증명하지

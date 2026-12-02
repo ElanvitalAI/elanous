@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/END-STATE-DEVICE": {
+      "expect": "green",
+      "greenSince": "END-STATE-DEVICE (this PR)",
+      "reason": "END-STATE-DEVICE: worktree · branch · draft PR · cell lease · raised hand, each with an expired / active / resume-racing pin, through the pin-liveness kit (judge → fence → re-read → plan → archive ref ⊕ unpushed bundle ⊕ uncommitted patch → approval → door): expired ones disposed only after their preservation is on disk, active ones untouched, races recovered; preservation write failure · unreadable evidence → original kept with its reason, repaired next round; crash between archive and removal → restart completes with the same archive; crash then resume → kept (5 seeds · legacy+graph)"
+    }
+  }
+}

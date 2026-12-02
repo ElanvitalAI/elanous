@@ -118,8 +118,9 @@ function stubMailRow(m: SerializedMessage): SerializedMessage {
   return { ...m, content: stub, tokenEstimate: estimateTokens(stub) };
 }
 
-/** Max body characters a compacted mail stub keeps. */
-export const MAIL_STUB_BODY_CHARS = 400;
+/** Max body characters a compacted mail stub keeps (TRAIN-0626-FOLLOWUP #40206: 400 → 2000 — a stub that only kept
+ *  400 chars cut the mail's actionable details mid-sentence; 2000 keeps a workable body at ~500 tokens a stub). */
+export const MAIL_STUB_BODY_CHARS = 2000;
 
 /** The mail's own words in a stored notice row: our harness lines (lead notes · frame/digest tags · headers · unread
  *  counts) are dropped, `msg:<id> · ` / digest-entry heads are cut, the rest is folded to one line. 순수. */

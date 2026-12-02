@@ -8,10 +8,13 @@ import type { BudgetUserConfig, ModelTierUserConfig, SmartDefaultsUserConfig } f
 import type { TrainWorkerPolicy } from "../resource-ledger/resource-ledger.js";
 import type { ResConfigSection } from "../res-policy/policy.js";
 import type { StewardSpaceConfig } from "../steward/space/config.js";
+import type { GraphViewConfigSetting } from "../graph-view/surface.js";
 
 export interface UserConfig {
   /** Next TUI options. `unattended` makes confirmation/clarification paths non-blocking. */
   tui?: { sidetab?: 'off' | 'collapsed' | 'open'; unattended?: boolean; next?: { compactHeight?: number } };
+  /** GRAPH-VIEW-TRIGGER: graph loop progress surface mode (`hint` | `auto` | `off` | `inline` | `inline+hint`). */
+  ui?: { graphView?: GraphViewConfigSetting };
   projects?: Record<string, ProjectConfig>;
   /** Default personal topic watch; absent = enabled when user sources exist. */
   watch?: { enabled?: boolean };
@@ -25,7 +28,7 @@ export interface UserConfig {
   res?: ResConfigSection;
   taskAgent?: { /** Explicit private implementation repository; never infer the public distribution repository. */ repoUrl?: string; liveMoves?: string[]; /** TA-REJUDGE-PERIODIC — steward tick runs `tasks rejudge --all` every N minutes (absent/0 = off). */ rejudgeEveryMinutes?: number; /** 1-minute load average above which that tick is skipped (default 60). */ rejudgeMaxLoad?: number; /** TA-REPAIR-TICK-CAP — new repair launches per `tasks rejudge --all` (default 3, 0 = none). */ repairMaxPerTick?: number; /** Old cards are skipped by periodic rejudge after this many hours (default 72). */ rejudgeMaxAgeHours?: number; /** TA-SWEEP-PERIODIC — steward tick recycles 15-min-no-progress TA launches every N minutes (absent/0 = off). */ sweepEveryMinutes?: number; /** TA-LAND-AFTER-REVIEW — opt-in external queue adapter, never a direct merge command. */ landQueue?: { command: string; remote: string }; parentHost?: { host?: string; cwd?: string; elanous?: string; configDir?: string; podPool?: string; approvalCapacity?: number } | Array<{ host?: string; cwd?: string; elanous?: string; configDir?: string; podPool?: string; approvalCapacity?: number }> };
   events?: EventsConfig;
-  /** GATE-REMOTE — see GateRemoteConfig. Absent = defaults (auto on · node-b · load 20 · cap 2). */
+  /** GATE-REMOTE — see GateRemoteConfig. Absent = defaults (auto on · msb1 · load 20 · cap 2). */
   gateRemote?: GateRemoteConfig;
   /** Explicit HTTPS destination for doctor diagnostics; absent means no upload. */
   diagnostics?: { uploadUrl?: string };

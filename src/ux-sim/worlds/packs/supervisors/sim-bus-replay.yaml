@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-SIM-BUS-REPLAY
+    module: src/ux-sim/sim-world/supervisors/sim-bus-replay.ts

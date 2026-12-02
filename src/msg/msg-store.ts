@@ -1,6 +1,7 @@
 import { defaultMsgStorePath } from './msg-path.js';
 import { recordFact as recordFedFact } from '../fed-state/ledger.js';
 import { RENAMED_LOOP_AGENTS, V2_AGENT_SEATS } from '../loop-agent/seats.js';
+import { installDormantGuardianOutbox, enqueueDormantGuardian } from './dormant-guardian-outbox.js';
 import { Database } from 'bun:sqlite';
 import { recordProxyLesson } from './op-proxy-lesson.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -11,6 +12,32 @@ import { debug } from '../debug/log.js';
 import { validateProvenance, type Provenance } from '../provenance/provenance.js';
 import { currentReceiptState, hasReceiptTable, latestReceiptIdOn, receiptsCheckNeedsStart, TERMINAL_RECEIPT_STATES, legacyIntent, listReceiptsOn, MSG_RECEIPTS_SCHEMA, recordReceiptOn, type Receipt, type ReceiptInput, type ReceiptQuery, type ReceiptRecordOutcome, type ReceiptSource, type ReceiptState } from './msg-receipts.js';
 import { resolveAutoThread } from './msg-thread-auto.js';
+import {
+  effectiveMsgVerb,
+  evaluateAskEscalations,
+  isMsgVerb,
+  legacyIntentFromVerb,
+  MSG_PUBLIC_SUBCOMMANDS,
+  MSG_VERBS,
+  shouldWakeForVerb,
+  verbFromKindIntent,
+  type AskEscalation,
+  type EscalationCandidate,
+  type MsgVerb,
+} from './msg-verbs.js';
+export {
+  effectiveMsgVerb,
+  evaluateAskEscalations,
+  isMsgVerb,
+  legacyIntentFromVerb,
+  MSG_PUBLIC_SUBCOMMANDS,
+  MSG_VERBS,
+  shouldWakeForVerb,
+  verbFromKindIntent,
+  type AskEscalation,
+  type EscalationCandidate,
+  type MsgVerb,
+};
 import { recordReceiptClock } from '../hq/msg-receipt-clock-sink.js';
 import { appendLedgerEvent } from './ledger-events.js';
 import { ensureLedgerWal, immediateWithLockRetry, openLedgerReadOnly } from './ledger-lock.js';
@@ -25,9 +52,20 @@ import { ackRequiredSql, consumedByDeliverySql } from '../kit/mail-importance/co
 import { mailDoorOf, normalizeMailDoor } from '../kit/mail-door/index.js';
 import { addressVerdict, DeadAddressError, FORWARDED_FROM_REF, readMailAddressBook, type MailAddressBook } from '../kit/mail-door/addresses.js';
 import type { CosDoorPolicy } from '../kit/mail-door/cos-door.js';
+import {
+  defaultIncidentModePolicyPath,
+  loadIncidentModePolicy,
+  readActiveIncident,
+  shouldBatchInfoMailDuringIncident,
+  type IncidentModePolicy,
+} from '../ops/incident-mode.js';
 
 /** COS 문 for a sim / test store: the table ⊕ the steward's tick age (null = unknown → fail-open). */
-export interface CosDoorOption { readonly policy: CosDoorPolicy; stewardAgeMs(nowMs: number): number | null }
+export interface CosDoorOption {
+  readonly policy: CosDoorPolicy; stewardAgeMs(nowMs: number): number | null;
+  /** COS-LOOP-V4 PR-3 guard table (op-inbound-budget.yaml) for an injected door (sims) · the live door reads the shipped one. */
+  readonly budget?: import('../kit/mail-door/op-inbound-budget.js').OpInboundBudget | null;
+}
 import { OP_DIGEST_RECIPIENT, OP_DIGEST_SENDER, OP_DIGEST_TOP, needsDecision, opDigestFolds, renderOpDigest, landGraphException, type ParkedItem } from './op-machine-digest.js';
 
 /** Explicit cause identifiers are opaque and must be unambiguous; never infer one from mail text. */
@@ -71,6 +109,8 @@ export interface MessageEnvelope {
   supersedes?: number;
   provenance?: Provenance;
   intent?: 'request' | 'decision' | 'info' | 'alert';
+  /** MSG-THREE-VERBS (0.4.7 P1): canonical speech-act verb (`ask` | `propose` | `decide` | `fact`). */
+  verb?: MsgVerb;
   refs?: string[];
   deadlineAt?: string;
   /** A217 request contract: the completion condition («done = …») a request names with its `deadlineAt`. */
@@ -145,16 +185,13 @@ export interface CollectResult {
 /** ELN-MSG-POST-IDEMPOTENT — default dedupe window. Justification: the 11-18 JUD retry loop re-sent one report 13 times
  *  over 5 min 16 s (#87715…#87739). SEAT-MAIL #16 (OP decision 11-19): 30 min — a mail with no explicit origin-key that
  *  repeats with the same sender · normalized body · evidence sha · structural metadata inside 30 min is a repeat, not a
- *  new report (a standing report that carries a new evidence sha or a changed body still goes through). `ELANOUS_MSG_DEDUPE_WINDOW_MS` (0 = off)
- *  or the store option overrides it. Only sender entrances opt in (`msg post` — `--no-dedupe` skips it — and the MsgPost
+ *  new report (a standing report that carries a new evidence sha or a changed body still goes through). INBOX-9: a code
+ *  constant — the former env override is retired (the environment is ignored); only the store option (0 = off) overrides it. Only sender entrances opt in (`msg post` — `--no-dedupe` skips it — and the MsgPost
  *  tool); programmatic producers keep exact append. */
-export const MSG_DEDUPE_WINDOW_MS = 30 * 60_000;
+export const MSG_DEDUPE_WINDOW_MS = 30 * 60_000; // 출처: 내부 문서 `QUEUE-OVERLAPS` — INBOX-9 · was ELANOUS_MSG_DEDUPE_WINDOW_MS env
 
 function resolveDedupeWindowMs(option: number | undefined): number {
-  if (option !== undefined && Number.isFinite(option) && option >= 0) return option;
-  const raw = process.env.ELANOUS_MSG_DEDUPE_WINDOW_MS;
-  const parsed = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : MSG_DEDUPE_WINDOW_MS;
+  return option !== undefined && Number.isFinite(option) && option >= 0 ? option : MSG_DEDUPE_WINDOW_MS;
 }
 
 /** SEAT-MAIL #16 — the repeat comparison's body: trimmed, every space/tab run folded to one space (line breaks and
@@ -324,6 +361,11 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
   // (schema CHECK), so it is stored as `info` and the caller's word is kept as an `intent:<word>` ref.
   const rawIntent = record.intent === undefined || record.intent === null ? undefined : String(record.intent).trim().toLowerCase() || undefined;
   const intent = rawIntent === undefined || ['request', 'decision', 'info', 'alert'].includes(rawIntent) ? rawIntent : 'info';
+  const rawVerb = record.verb === undefined || record.verb === null ? undefined : String(record.verb).trim().toLowerCase() || undefined;
+  if (rawVerb !== undefined && !isMsgVerb(rawVerb)) {
+    throw new Error(`verb must be one of ${MSG_VERBS.join(', ')}`);
+  }
+  const verb = rawVerb as MsgVerb | undefined;
   // MSG-FILTERS-RELAX: a single ref or non-string refs are kept as strings; an empty list is the same as none.
   const refs = [
     ...(record.refs === undefined || record.refs === null ? []
@@ -346,7 +388,7 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
   const door = normalizeMailDoor(record.door);
   if (record.goal !== undefined && record.goal !== null && typeof record.goal !== 'string') throw new Error('goal must be a string');
   // MSG-FILTERS-RELAX: an unknown field is ignored (and logged), never a refused message.
-  const unknownFields = Object.keys(record).filter(key => !['from', 'to', 'body', 'kind', 'replyTo', 'expiresAt', 'priority', 'supersedes', 'provenance', 'intent', 'refs', 'deadlineAt', 'doneWhen', 'needsAck', 'crownDirective', 'correlationId', 'result', 'origin', 'goal', 'door'].includes(key));
+  const unknownFields = Object.keys(record).filter(key => !['from', 'to', 'body', 'kind', 'replyTo', 'expiresAt', 'priority', 'supersedes', 'provenance', 'intent', 'verb', 'refs', 'deadlineAt', 'doneWhen', 'needsAck', 'crownDirective', 'correlationId', 'result', 'origin', 'goal', 'door'].includes(key));
   if (unknownFields.length > 0) {
     try { debug.log('msg', 'msg.envelope.unknown-fields-ignored', { fields: unknownFields }, { level: 'warn' }); } catch { /* observability is fail-open */ }
   }
@@ -359,6 +401,7 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
     ...(record.supersedes === undefined ? {} : { supersedes: record.supersedes as number }),
     ...(record.provenance === undefined ? {} : { provenance: Object.freeze({ ...(record.provenance as Provenance) }) }),
     ...(intent === undefined ? {} : { intent: intent as MessageEnvelope['intent'] }),
+    ...(verb === undefined ? {} : { verb }),
     ...(refs.length === 0 ? {} : { refs }),
     ...(record.deadlineAt === undefined ? {} : { deadlineAt: record.deadlineAt as string }),
     ...(doneWhen === undefined ? {} : { doneWhen }),
@@ -527,6 +570,7 @@ interface MessageRow {
   provenance_json?: string | null;
   from_kind?: 'human' | 'agent' | 'system' | 'tool' | null;
   intent?: 'request' | 'decision' | 'info' | 'alert' | null;
+  verb?: MsgVerb | null;
   refs_json?: string | null;
   deadline_at?: string | null;
   done_when?: string | null;
@@ -555,6 +599,7 @@ function fromRow(row: MessageRow): Message {
     ...(row.priority == null ? {} : { priority: row.priority }),
     ...(row.supersedes == null ? {} : { supersedes: row.supersedes }),
     intent,
+    ...(row.verb == null ? {} : { verb: row.verb }),
     ...(parseStoredRefs(row.refs_json) ? { refs: parseStoredRefs(row.refs_json)! } : {}),
     ...(row.deadline_at == null ? {} : { deadlineAt: row.deadline_at }),
     ...(row.done_when == null ? {} : { doneWhen: row.done_when }),
@@ -639,6 +684,8 @@ export class MsgStore {
    *  root (the canonical ledger) · an object = a sim / test door · null = off. */
   private readonly cosDoorOption: CosDoorOption | 'live' | null = null;
   private readonly batonDirOption: string | 'live' | null = null;
+  private readonly incidentStateRootOption: string | 'live' | null = null;
+  private readonly incidentPolicyOption: IncidentModePolicy | null = null;
   private archiveDb: Database | null = null;
 
   /** ELS-SERVER-EVENT-HUB-NO-DB-POLL — one best-effort sidecar line beside a COMMITTED ledger write; ':memory:' is exempt. */
@@ -743,11 +790,13 @@ export class MsgStore {
   /** MAIL-ANTI-FLOOD — the ledger file (its folder holds the diverted side ledgers). */
   get storePath(): string { return this.dbPath; }
 
-  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null; batonDir?: string | 'live' | null } = {}) {
+  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null; batonDir?: string | 'live' | null; incidentStateRoot?: string | 'live' | null; incidentPolicy?: IncidentModePolicy } = {}) {
     this.clock = options.now ?? (() => new Date());
     this.addressBookOption = options.addressBook !== undefined ? options.addressBook : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.cosDoorOption = options.cosDoor !== undefined ? options.cosDoor : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.batonDirOption = options.batonDir !== undefined ? options.batonDir : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
+    this.incidentStateRootOption = options.incidentStateRoot !== undefined ? options.incidentStateRoot : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
+    this.incidentPolicyOption = options.incidentPolicy ?? null;
     this.readOnlyStore = options.readOnly === true;
     this.dbPath = path;
     this.dedupeWindowMs = resolveDedupeWindowMs(options.dedupeWindowMs);
@@ -872,6 +921,8 @@ export class MsgStore {
       if (!columns.has('result_json')) this.db.exec('ALTER TABLE msg_messages ADD COLUMN result_json TEXT');
       // CROWN-GOAL-APPLY — the structured autopilot goal a mail sets (additive; old binaries ignore it).
       if (!columns.has('goal_text')) this.db.exec('ALTER TABLE msg_messages ADD COLUMN goal_text TEXT');
+      // MSG-THREE-VERBS (0.4.7 P1) — canonical speech-act verb (ask | propose | decide | fact); legacy rows stay NULL and read via kind × intent.
+      if (!columns.has('verb')) this.db.exec("ALTER TABLE msg_messages ADD COLUMN verb TEXT CHECK(verb IN ('ask','propose','decide','fact'))");
       // OP-SILENCE-TURN-MAIL — the automatic door that posted the row (NULL = a turn · additive; old binaries ignore it).
       if (!columns.has('door')) this.db.exec('ALTER TABLE msg_messages ADD COLUMN door TEXT');
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_msg_messages_reply_to ON msg_messages(reply_to, id)');
@@ -892,7 +943,7 @@ export class MsgStore {
     const columns = new Set((this.db.query('PRAGMA table_info(msg_messages)').all() as { name: string }[]).map(row => row.name));
     const wanted = ['reply_to', 'expires_at', 'priority', 'supersedes', 'provenance_json', 'from_kind', 'crown_directive', 'intent',
       'refs_json', 'body_ref_json', 'deadline_at', 'needs_ack', 'schema_version', 'origin_seat', 'origin_delegated', 'done_when', 'body_sha256',
-      'post_attempt', 'repeat_count', 'last_repeat_at', 'correlation_id', 'result_json', 'goal_text', 'door'];
+      'post_attempt', 'repeat_count', 'last_repeat_at', 'correlation_id', 'result_json', 'goal_text', 'door', 'verb'];
     if (wanted.some(name => !columns.has(name))) return true;
     const indexes = new Set((this.db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'msg_messages'").all() as { name: string }[])
       .map(row => row.name));
@@ -1100,6 +1151,27 @@ export class MsgStore {
         ? (() => { const policy = door.readCosDoorPolicy(); const root = dirname(dirname(this.dbPath)); return policy ? { policy, stewardAgeMs: (nowMs: number) => door.stewardTickAgeMs(root, policy.stewardAgent, nowMs) } : null; })()
         : this.cosDoorOption;
       if (!opt || canonicalMessageAddress(msg.to) !== opt.policy.seat) return msg;
+      // COS-LOOP-V4 PR-3 temporary guard (op-inbound-budget.yaml guard · expires): a budgeted sender already over its OP budget in
+      // the window → the guard's seat (COS · door-tier:budget · forwarded-from) unless first-class. Live door = the shipped table · an injected door only with its own `budget`.
+      {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const ob = require('../kit/mail-door/op-inbound-budget.js') as typeof import('../kit/mail-door/op-inbound-budget.js');
+        const budget = this.cosDoorOption === 'live' ? ob.readOpInboundBudget() : (opt.budget ?? null);
+        if (budget && budget.senders.has(canonicalMessageAddress(msg.from))) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const fc = require('../kit/first-class-lane/index.js') as typeof import('../kit/first-class-lane/index.js');
+          const nowMs = this.clock().getTime();
+          let sent: number | null = null;
+          try { sent = (this.db.query('SELECT COUNT(*) AS n FROM msg_messages WHERE recipient = ? AND sender = ? AND created_at >= ?').get(budget.seat, canonicalMessageAddress(msg.from), new Date(nowMs - budget.windowMs).toISOString()) as { n: number }).n; } catch { sent = null; }
+          const first = fc.isFirstClassMail({ kind: msg.kind ?? null, intent: msg.intent ?? null, priority: msg.priority ?? null, crownDirective: msg.crownDirective ?? null, origin: msg.origin ?? null, refs: msg.refs ?? [], deadlineAt: msg.deadlineAt ?? null });
+          const g = ob.guardVerdict(budget, msg, sent, first, nowMs);
+          if (g.action === 'reroute') {
+            try { debug.log('msg', 'msg.op-budget', { from: msg.from, rerouted: g.to, why: g.why }); } catch { /* fail-open */ }
+            const refs = [...(msg.refs ?? []).filter((r) => !r.startsWith(FORWARDED_FROM_REF)), `${FORWARDED_FROM_REF}${canonicalMessageAddress(msg.to)}`, ob.BUDGET_TIER_REF];
+            try { return validateMessageEnvelope({ ...msg, to: g.to, refs }); } catch { return msg; }
+          }
+        }
+      }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const sm = require('../kit/mail-route/steward-mail.js') as typeof import('../kit/mail-route/steward-mail.js');
       const route = sm.stewardRoute({ id: 0, from: msg.from, to: msg.to, body: msg.body, kind: msg.kind ?? null, intent: msg.intent ?? null, needsAck: msg.needsAck ?? null,
@@ -1195,7 +1267,8 @@ export class MsgStore {
     if (msg.supersedes !== undefined && !this.db.query('SELECT 1 FROM msg_messages WHERE id = ?').get(msg.supersedes)) throw new Error(`superseded message not found: #${msg.supersedes}`);
     // §5 canonical intent (v2 rows never store NULL): absent intent maps through the §1b legacy-kind table —
     // identical to the v1 read-path normalization (`fromRow`).
-    const intent: MessageEnvelope['intent'] = msg.intent ?? legacyIntent(msg.kind);
+    const intent: MessageEnvelope['intent'] = msg.intent ?? (msg.verb ? legacyIntentFromVerb(msg.verb) : legacyIntent(msg.kind));
+    const verb: MsgVerb = msg.verb ?? verbFromKindIntent({ kind: msg.kind, intent });
     // MSG-THREAD-AUTO (0.4.7 P1) — bind new-mail replies to open counterparty requests sharing a structured ref
     // (cell:/pr:) within the policy window (strictly structured fields, zero body regex) and auto-assign
     // correlationId on structured requests.
@@ -1230,12 +1303,27 @@ export class MsgStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(msg.from, msg.to, msg.body, msg.kind ?? null, effectiveReplyTo ?? null, createdAt, msg.expiresAt ?? null, msg.priority ?? null, msg.supersedes ?? null, msg.provenance ? JSON.stringify(msg.provenance) : null, fromKind, intent, msg.refs ? JSON.stringify(msg.refs) : null, msg.deadlineAt ?? null, needsAck ? 1 : 0, msg.crownDirective ?? null, 2, null, origin?.seat ?? null, origin?.delegatedByCrown === undefined ? null : (origin.delegatedByCrown ? 1 : 0), msg.doneWhen ?? null, messageBodySha256(msg.body), attemptToken ?? null, correlationId ?? null, msg.result ? JSON.stringify(msg.result) : null);
     const id = Number(result.lastInsertRowid);
     recordProxyLesson(this.db, { id, from: msg.from, body: msg.body, createdAt });
+    // An addressed recipient's direct reply and outbox transition share this write transaction.
+    // Other participants and replies to another thread must never suppress escalation.
+    if (msg.replyTo !== undefined && msg.kind === 'reply' && this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dormant_guardian_outbox'").get()) {
+      this.db.query(`UPDATE dormant_guardian_outbox SET state = 'replied'
+        WHERE message_id = ? AND state IN ('pending', 'running')
+        AND EXISTS (SELECT 1 FROM msg_messages original WHERE original.id = ? AND original.recipient = ? AND original.sender = ?)`)
+        .run(msg.replyTo, msg.replyTo, msg.from, msg.to);
+    }
     // CROWN-GOAL-APPLY — the structured goal rides its own column (same transaction as the INSERT above).
     if (msg.goal !== undefined && columnPresent(this.db, 'goal_text')) this.db.query('UPDATE msg_messages SET goal_text = ? WHERE id = ?').run(msg.goal, id);
+    // MSG-THREE-VERBS — persist canonical verb (ask | propose | decide | fact) in the same transaction.
+    if (columnPresent(this.db, 'verb')) this.db.query('UPDATE msg_messages SET verb = ? WHERE id = ?').run(verb, id);
     // OP-SILENCE-TURN-MAIL — an automatic door (explicit, else the process door) marks its row; a turn leaves it NULL.
     const door = mailDoorOf(msg.door);
     if (door !== undefined && columnPresent(this.db, 'door')) this.db.query('UPDATE msg_messages SET door = ? WHERE id = ?').run(door, id);
-    this.queueBell(msg.to, id);
+    if (this.shouldSuppressBellForIncident(msg, intent)) {
+      try { debug.log('msg', 'msg.post.incident-batched', { msgId: id, to: msg.to, kind: msg.kind ?? intent }); }
+      catch { /* observability is fail-open */ }
+    } else {
+      this.queueBell(msg.to, id);
+    }
     // SEAT-INBOX B1-C §4a — posted = 원장 커밋. 수신자 칸은 주소 그대로(ALL · group 포함).
     recordReceiptOn(this.db, { messageId: id, recipient: msg.to, state: 'posted', source: 'ledger' }, () => new Date(createdAt),
       { deferEvent: emit => { this.pendingPostedEvents.push(emit); } });
@@ -1252,6 +1340,7 @@ export class MsgStore {
       ...(effectiveReplyTo !== undefined ? { replyTo: effectiveReplyTo } : {}),
       ...(correlationId !== undefined ? { correlationId } : {}),
       intent,
+      verb,
       needsAck,
       ...(origin ? { origin } : {}),
       schemaVersion: 2,
@@ -1445,6 +1534,21 @@ export class MsgStore {
     });
   }
 
+  /** Persist a dormant request and its dispatch obligation in the same ledger transaction.
+   * This deliberately does not dispatch: callers need a durable, idempotent worker first. */
+  postDormantGuardian(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
+    const message = validateMessageEnvelope(input);
+    if (message.to === 'ALL' || message.to.startsWith('group:') || message.replyTo !== undefined)
+      throw new Error('dormant guardian requires a direct original request');
+    return this.withPostedEvents(() => {
+      installDormantGuardianOutbox(this.db);
+      const posted = this.post(message, options);
+      if (posted.to !== message.to) throw new Error('dormant request was redirected');
+      enqueueDormantGuardian(this.db, posted.id, posted.to, Date.parse(posted.createdAt));
+      return posted;
+    });
+  }
+
   /** ELS-HQ-ACTING-BATON ③: while OP's acting baton is live, copy OP-bound mail/approvals/alerts to the acting seat (original stays in OP). */
   private maybeCopyToBatonActing(row: Message, message: MessageEnvelope, nowMs: number): void {
     if (this.batonDirOption === null) return;
@@ -1466,6 +1570,25 @@ export class MsgStore {
       ...(message.correlationId ? { correlationId: message.correlationId } : {}),
     }, baton);
     if (copy) this.insertMessage(copy);
+  }
+
+  /** INCIDENT-MODE: suppress wake bells for routine info/report mail while an incident is active; alert/decision/P0/crown stay immediate. */
+  private shouldSuppressBellForIncident(message: MessageEnvelope, intent: MessageEnvelope['intent']): boolean {
+    if (this.incidentStateRootOption === null) return false;
+    try {
+      const stateRoot = this.incidentStateRootOption === 'live' ? elanousStateRoot() : this.incidentStateRootOption;
+      if (!readActiveIncident(stateRoot)) return false;
+      const packagedPolicy = defaultIncidentModePolicyPath(join(import.meta.dir, '../..'));
+      const policy = this.incidentPolicyOption ?? loadIncidentModePolicy(existsSync(packagedPolicy) ? packagedPolicy : defaultIncidentModePolicyPath(process.cwd()));
+      return shouldBatchInfoMailDuringIncident(stateRoot, policy, {
+        ...(message.kind ? { kind: message.kind } : {}),
+        ...(intent ? { intent } : {}),
+        ...(message.priority !== undefined ? { priority: message.priority } : {}),
+        ...(message.crownDirective ? { crownDirective: message.crownDirective } : {}),
+      });
+    } catch {
+      return false;
+    }
   }
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
   post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
@@ -2367,7 +2490,7 @@ export function readUnreadSource(recipient: string, path: string = defaultMsgSto
 }
 
 const V2_CORE_COLUMNS = ['intent', 'refs_json', 'deadline_at', 'needs_ack', 'crown_directive', 'schema_version', 'body_ref_json', 'correlation_id', 'result_json'] as const;
-const V2_ORIGIN_COLUMNS = ['origin_seat', 'origin_delegated', 'done_when', 'goal_text', 'door'] as const;
+const V2_ORIGIN_COLUMNS = ['origin_seat', 'origin_delegated', 'done_when', 'goal_text', 'door', 'verb'] as const;
 
 function columnPresent(db: Database, name: string): boolean {
   return (db.query("SELECT COUNT(*) AS count FROM pragma_table_info('msg_messages') WHERE name = ?")

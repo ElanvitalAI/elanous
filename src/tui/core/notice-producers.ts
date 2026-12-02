@@ -1,4 +1,5 @@
 import type { NextTuiQueueItem, NextTuiQueueMailSpan, NextTuiQueueNoticeSource, NextTuiQueueTriageMeta } from './queue.js';
+import type { CapsuleDoneEvent } from '../../turn-capsule/contract.js';
 import { isUrgentSeatMail } from '../seat-mail-priority.js';
 import { SEAT_MAIL_DIGEST_BODY_CHARS, SEAT_MAIL_PASSIVE_DIGEST_BODY_CHARS, seatMailDigestLine, seatMailDigestPrefix } from '../seat-mail-digest.js';
 import { seatMailRoute } from '../seat-mail-turn-policy.js';
@@ -6,11 +7,13 @@ import { modelContextHeader, seatMessageContextBlock, type ContextHeaderInput } 
 import type { MessageOrigin } from '../../msg/msg-store.js';
 import { legacyIntent } from '../../msg/msg-receipts.js';
 import { classifySeatMail } from '../queue-finish-first.js';
+import { firstClassReason } from '../../kit/first-class-lane/index.js';
 import { CROWN_RELAY_NOTE, FEDERATION_WORK_ORDER_NOTE, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE, federationWorkOrderFrame, isOrderMail, neutraliseFrameTags } from '../../chat/interjection.js';
 import { seatMailTrustFor } from '../../msg/seat-mail-trust.js';
 import { liveStewardRoute } from '../../kit/mail-route/steward-mail.js';
 import { COORD_QUESTION_RANK, isLiveCoordQuestion } from '../coord-question-lane.js';
 import { TRIAGE_MERGED_CANCEL_REASON } from '../triage/merged-reason.js';
+import { createNoticeDedupeGate, completionKey, mailKey, type NoticeDedupeGate } from '../turn-events/notice-dedupe.js';
 
 /**
  * ELN-CHILD-NOTICE-INTO-QUEUE (IMPL-TASK-QUEUE-1117 D칸) — 완료·도착 사건을 입력 큐의
@@ -20,7 +23,7 @@ import { TRIAGE_MERGED_CANCEL_REASON } from '../triage/merged-reason.js';
 
 /** 큐에서 생산자가 쓰는 표면만 — 단위시험은 가짜 없이 진짜 큐를 그대로 쓴다. */
 export interface ChildNoticeQueue {
-  enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta?: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digestWindowMs?: number; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1 | 2; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta }): NextTuiQueueItem;
+  enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta?: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digestWindowMs?: number; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1 | 2; firstClass?: 'crown' | 'incident' | 'card' | 'deadline'; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta }): NextTuiQueueItem;
   enqueueCapsuleDoneNotice?(text: string, capsuleId: string, status: string, occurredAt?: number, wake?: boolean): NextTuiQueueItem | null;
   readonly items: readonly NextTuiQueueItem[];
   readonly logicalItems?: readonly NextTuiQueueItem[];
@@ -43,6 +46,16 @@ export function harnessChildNotice(info: { goal: string; outcome: string }): str
 export function capsuleDoneNotice(event: { capsuleId: string; kind: string; status: string; summary: string }): string {
   return `캡슐 완료: ${event.kind} ${event.summary} — ${event.status} · capsule:${event.capsuleId}`;
 }
+
+/**
+ * INBOX-1D — the completion notice input. The producer body only reads `capsuleId·kind·status·summary`
+ * (plus the optional sessionId dedupe key), so those stay required and every other {@link CapsuleDoneEvent}
+ * field is optional: a full event is assignable AND the legacy narrow literal (queue replay · older tests)
+ * typechecks. A legacy replay without sessionId falls into the shared no-session dedupe bucket — it still
+ * cannot surface twice.
+ */
+export type CapsuleDoneNoticeInput = Pick<CapsuleDoneEvent, 'capsuleId' | 'kind' | 'status' | 'summary'> &
+  Partial<Omit<CapsuleDoneEvent, 'capsuleId' | 'kind' | 'status' | 'summary'>>;
 
 /** 자리 우편 도착 한 줄 — 안 읽은 수는 도착 시점 스냅숏. */
 export function seatMailNotice(info: { seat: string; unread: number }): string {
@@ -160,7 +173,13 @@ export function seatMessageNoticeParts(message: SeatMessageNoticeInput, declared
  * 생산자 묶음. 같은 (source, text) 가 아직 큐에 있으면 다시 넣지 않는다 — 같은 사건의
  * 중복 알림이 대기열을 채우는 일을 막는다. 내용이 달라지면(예: 안 읽은 수 증가) 별도 항목.
  */
-export function createChildNoticeProducers(queue: ChildNoticeQueue) {
+export interface ChildNoticeProducersOptions {
+  /** INBOX-1D — the shared session dedupe gate (bus + queue rows + mid-turn box judge). Absent = a private gate (behavior unchanged). */
+  readonly dedupe?: NoticeDedupeGate;
+}
+
+export function createChildNoticeProducers(queue: ChildNoticeQueue, options: ChildNoticeProducersOptions = {}) {
+  const dedupe = options.dedupe ?? createNoticeDedupeGate();
   /** SEAT-QUEUE-PRIORITY-LANES ③ — the steward repeat keys of each waiting digest row (queue item id → keys). */
   const digestRepeatKeys = new Map<string, readonly string[]>();
   /**
@@ -200,10 +219,24 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
       return enqueueOnce(harnessChildNotice(info), 'harness-child', occurredAt);
     },
     /** RUNSHELL-BG-ENDS-TURN — `wake`: the capsule's started result promised a wake (the row is actionable at once). */
-    capsuleDone(event: Parameters<typeof capsuleDoneNotice>[0], occurredAt?: number, wake?: boolean): NextTuiQueueItem | null {
-      if (queue.enqueueCapsuleDoneNotice) return queue.enqueueCapsuleDoneNotice(
-        capsuleDoneNotice(event), event.capsuleId, event.status, occurredAt, wake);
-      return enqueueOnce(capsuleDoneNotice(event), 'capsule-done', occurredAt);
+    capsuleDone(event: CapsuleDoneNoticeInput, occurredAt?: number, wake?: boolean): NextTuiQueueItem | null {
+      // INBOX-1D — completion:<sessionId⊕capsuleId> is ONE claim per session across the queue row, the busy
+      // mid-turn box and the bus lane: the gate drops a replayed/reconnected completion before any surface can
+      // offer it again. Legacy narrow literals (no sessionId) share ONE fallback bucket — same capsule id from
+      // the no-session lane cannot repeat either.
+      const key = completionKey(event.sessionId ?? '(no-session)', event.capsuleId);
+      if (dedupe.seen(key)) return null;
+      if (queue.enqueueCapsuleDoneNotice) {
+        const item = queue.enqueueCapsuleDoneNotice(
+          capsuleDoneNotice(event), event.capsuleId, event.status, occurredAt, wake);
+        // A null here is the queue's own absorb (merged summary · already-consumed) — the fact still had its first
+        // sighting, so the key is claimed to keep the bus lane from echoing it.
+        dedupe.claim(key, item?.id ?? `merged:${event.sessionId ?? '(no-session)'}:${event.capsuleId}`, occurredAt);
+        return item;
+      }
+      const item = enqueueOnce(capsuleDoneNotice(event), 'capsule-done', occurredAt);
+      if (item !== null) dedupe.claim(key, item.id, occurredAt);
+      return item;
     },
     seatMailArrived(info: Parameters<typeof seatMailNotice>[0], occurredAt?: number): NextTuiQueueItem | null {
       return enqueueOnce(seatMailNotice(info), 'seat-mail', occurredAt);
@@ -226,8 +259,12 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
      * 돌려준 항목이 곧 영수증 `delivered` 의 구조 근거다(호출자가 기록).
      */
     seatMessageArrived(message: SeatMessageNoticeInput): NextTuiQueueItem | null {
-      const stillQueued = (queue.logicalItems ?? queue.items).some((item) => item.kind === 'notice' && item.source === 'seat-mail' && item.msgId === message.id);
-      if (stillQueued) return null;
+      // INBOX-1D — mail:<msgId> is ONE claim per session: the bus bridge (INBOX-1E-A) and this row share the judge,
+      // so the same ledger mail can never surface twice. A still-queued row claims too — the later bus echo drops.
+      const mailIdKey = mailKey(message.id);
+      if (dedupe.seen(mailIdKey)) return null;
+      const queuedRow = (queue.logicalItems ?? queue.items).find((item) => item.kind === 'notice' && item.source === 'seat-mail' && item.msgId === message.id);
+      if (queuedRow !== undefined) { dedupe.claim(mailIdKey, queuedRow.id); return null; }
       const occurredAt = message.createdAt === undefined ? undefined : Date.parse(message.createdAt);
       // Only the ledger arrival watcher feeds this producer (seat-mail-arrival.ts) — the authenticated source.
       const notice = seatMessageNoticeParts(message, undefined, true);
@@ -244,7 +281,12 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
       // and the rank right after a person's input (src/tui/coord-question-lane.ts · graphs/policies/coord-question-lane.yaml).
       const coordQuestion = routed.reason !== 'crown' && routed.reason !== 'human' && routed.reason !== 'proxy'
         && isLiveCoordQuestion({ from: message.fromSeat ?? message.sender, to: message.recipient ?? null, kind: message.kind ?? null, intent: message.intent ?? null });
-      const passive = coordQuestion ? false : steward ? steward.route === 'passive' : routed.route === 'passive';
+      // OP-FIRST-CLASS-DECISION-LANE (대표 12-02) — crown · P0 incident · decision card · decision with a deadline: class P0, the
+      // head of the notices, never a digest row (kit/first-class-lane · structured fields only).
+      const firstClass = firstClassReason({ kind: message.kind ?? null, intent: message.intent ?? null, priority: message.priority ?? null,
+        crownDirective: message.crownDirective ?? null, origin: message.origin ?? null, fromKind: message.fromKind ?? null,
+        refs: message.refs ?? null, deadlineAt: message.deadlineAt ?? null });
+      const passive = firstClass !== null || coordQuestion ? false : steward ? steward.route === 'passive' : routed.route === 'passive';
       // SEAT-TURN-FOLLOWUPS ② — a delegated result is P1: it joins open work after the 60 s window (several results → one turn).
       const delegatedResult = routed.reason === 'delegated-result';
       const windowed = passive && steward !== null && steward.reason !== 'routine-request';
@@ -261,11 +303,12 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
         ...(windowed ? { digestWindowMs: steward!.digestMs } : {}),
         digest: seatMailDigestLine(message, passive ? SEAT_MAIL_PASSIVE_DIGEST_BODY_CHARS : SEAT_MAIL_DIGEST_BODY_CHARS),
         // QUEUE-FINISH-FIRST — the class rides the item from the structured ledger fields (never the body).
-        mailClass: delegatedResult ? 'P1' : classifySeatMail({ intent: message.intent ?? legacyIntent(message.kind), fromKind: message.fromKind ?? null,
+        ...(firstClass !== null ? { firstClass } : {}),
+        mailClass: firstClass !== null ? 'P0' : delegatedResult ? 'P1' : classifySeatMail({ intent: message.intent ?? legacyIntent(message.kind), fromKind: message.fromKind ?? null,
           crownDirective: message.crownDirective ?? null, ...(message.origin ? { origin: message.origin } : {}),
           ...(routed.reason === 'proxy' ? { proxyLane: true } : {}) }),
         // CLAUDE-OP-PROXY-LANE — crown / a person first, the proxy right after, then the rest.
-        ...(routed.reason === 'crown' || routed.reason === 'human' ? { mailRank: 0 as const } : routed.reason === 'proxy' ? { mailRank: 1 as const } : coordQuestion ? { mailRank: COORD_QUESTION_RANK } : {}),
+        ...(firstClass !== null || routed.reason === 'crown' || routed.reason === 'human' ? { mailRank: 0 as const } : routed.reason === 'proxy' ? { mailRank: 1 as const } : coordQuestion ? { mailRank: COORD_QUESTION_RANK } : {}),
         mailIntent: message.intent ?? legacyIntent(message.kind),
         ...(message.kind ? { mailKind: message.kind } : {}),
         ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
@@ -283,6 +326,7 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
         ...(occurredAt === undefined || Number.isNaN(occurredAt) ? {} : { occurredAt }),
       });
       if (windowed && steward!.repeatKeys.length > 0) digestRepeatKeys.set(item.id, steward!.repeatKeys);
+      dedupe.claim(mailIdKey, item.id);
       return item;
     },
   };

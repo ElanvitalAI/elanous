@@ -85,7 +85,7 @@ test('preflight records only the observed allocation and drops a supplied claim 
   writeFileSync(evidencePath, JSON.stringify({ cardId: id, allocation: { host: 'fake', allocationId: 'fake', expiresAt: 9999 } }));
   const previous = process.exitCode;
   try {
-    for (const allocation of [{ host: 'node-c', allocationId: 'alloc-test', expiresAt: 2000 }, null]) {
+    for (const allocation of [{ host: 'minih', allocationId: 'alloc-test', expiresAt: 2000 }, null]) {
       const program = new Command().name('elanous').exitOverride();
       registerTasksCommands(program, { taskStatePath: statePath, output: () => {}, preflightActiveRuns: () => [],
         preflightHoldActive: () => false, preflightAllocation: () => allocation });

@@ -1,0 +1,19 @@
+# SUPERVISOR-DEF-V1: loop:heal-loop@1 supervisor/v1 definition (single final actor for harness/loop failures).
+apiVersion: elanous.dev/supervisor/v1
+kind: supervisor
+ref: 'loop:heal-loop@1'
+role: primary
+supervises: [self-implement, heal-loop]
+signals:
+  - { signal: run.failed, actor: final }
+  - { signal: run.looping, actor: final }
+  - { signal: loop.tick.failed, actor: final }
+  - { signal: run.stalled, actor: observer }
+authority: [repair, reroute, hitl]
+reportsTo: 'loop:coordinator@1'
+escalation: { to: 'loop:coordinator@1', silenceAfter: PT30M }
+memory:
+  instance: { read: true, write: true, promote: template-candidate, retention: P14D }
+  template: { read: true, write: gated-promotion, promote: none, retention: P180D }
+  global: { read: card-bound-only, write: none, promote: none }
+  provenance: required

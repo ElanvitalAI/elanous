@@ -178,7 +178,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ...Array.from({ length: 18 }, (_, i) => ({ agent: 'silence-watch' as const, key: `silence-bounce:REL:OP:d${i}`, to: 'OP', kind: 'info', body: `[침묵 감시] #${190000 + i} → REL: 읽는 몸 없음` })),
         ...Array.from({ length: 2 }, (_, i) => ({ agent: 'silence-watch' as const, key: `silence-bounce:REL:TC:d${i}`, to: 'TC', kind: 'info', body: `[침묵 감시] #${191000 + i} → REL: 읽는 몸 없음` })),
         ...Array.from({ length: 2 }, (_, i) => ({ agent: 'silence-watch' as const, key: `kpi-breach:silence-watch:${i}`, to: 'OP', kind: 'request', body: `[침묵 감시 → L0 OP] KPI 위반 ${60 + i}분` })),
-        ...Array.from({ length: 15 }, (_, i) => ({ agent: 'guardian' as const, key: `guardian-digest:2026-11-28T${String(i).padStart(2, '0')}:00`, to: 'RES', kind: 'status', body: `[수호자 · 30분] 정리 0 · 경로 node-b #${i}` })),
+        ...Array.from({ length: 15 }, (_, i) => ({ agent: 'guardian' as const, key: `guardian-digest:2026-11-28T${String(i).padStart(2, '0')}:00`, to: 'RES', kind: 'status', body: `[수호자 · 30분] 정리 0 · 경로 msb1 #${i}` })),
         ...Array.from({ length: 15 }, (_, i) => ({ agent: 'guardian' as const, key: `scale-up:2026-11-28T${String(i).padStart(2, '0')}`, to: 'RES', kind: 'request', body: `[수호자 · 손 늘리기 제안] #${i}` })),
       ];
       const order = day.map((p, i) => ({ p, r: ctx.random(), i })).sort((x, y) => x.r - y.r || x.i - y.i).map((x) => x.p);

@@ -129,7 +129,9 @@ export function parseWindow(w: string): number {
 
 /** Ledger-backed KPI — the TS entry pulse and the status board call. `hasWork` = {@link idleWithWorkHands}' live judgment
  *  (callers that report idle-with-work pass {@link liveHasWork}; a landed/h-only reader leaves it out — no board reads). */
-export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubricPath?: string; hasWork?: ((seat: string) => boolean) | undefined } = {}): FedKpi {
+export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubricPath?: string; hasWork?: ((seat: string) => boolean) | undefined;
+  /** FED-SNAPSHOT-SINGLE-FLIGHT light path: false = no `git log` (lands from the fact ledger ⊕ `extraLands` only). */
+  gitLands?: boolean; extraLands?: readonly Fact[] } = {}): FedKpi {
   const end = opts.now ?? new Date();
   const start = new Date(end.getTime() - parseWindow(opts.window ?? '1h'));
   // hand state carries over: read everything up to end (hand facts are few; window filter applied inside).
@@ -137,7 +139,7 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
   // Lands mostly happen outside `pr land` (judge poller · direct merges) and never write a land fact — the
   // KPI read landed 0/h while main took 13 merges/h (OP 11-26 08:0x). main's first-parent «(#N)» commits are
   // the land truth; fold them in (deduped by ref in computeFedKpi). Explicit-path callers (tests) stay pure.
-  const lands = opts.path ? [] : gitLandFacts(start, end);
+  const lands = opts.path ? [] : opts.gitLands === false ? [...(opts.extraLands ?? [])] : gitLandFacts(start, end);
   const k = computeFedKpi(lands.length ? [...facts, ...lands] : facts, start, end, 'OP', opts.hasWork, liveHandPredicate(), opts.path ? undefined : liveSeatCanon());
   // Lands from git carry no decider — only ledger facts feed the achievement count.
   try {

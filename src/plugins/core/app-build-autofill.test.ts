@@ -1,7 +1,12 @@
 import { expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { autofillAppBuildArgs, classifyAppBuildIntent, inferAppBuildDataNeeds } from './app-build-autofill.js';
 import { createPluginRouteAdapter } from './route-adapter.js';
+import { runAppBuild } from '../../agent/app-build-plugin.js';
+import { createBuildExecution } from '../../graph-runner/app-build/build-execution.js';
 
 const SLOT = 'a1b2c3d4e5f6a1b2c3d4e5f6';
 const member = { verifiedOwner: { id: 'member-a', appSlug: SLOT } };
@@ -115,4 +120,93 @@ test('APP-BUILD-LOCAL-PATH: app_create refusal names the local path only where t
   const daemon = createPluginRouteAdapter({ pluginRoot, dispatchCore: async () => null });
   const withoutLocal = await daemon.dispatch('app_create', { root: '/tmp/x', files: [], metadata: {} }, false, { surface: 'tui' });
   expect((withoutLocal as { error: string }).error).toBe('file artifact creation context required: app_create writes only inside a member app_build run (eln member connect).');
+});
+
+test('APP-BUILD-APPSLUG-FROM-MEMBER-BINDING (UX #77466): model-invented appSlug is ignored in favor of owner binding so source-reserve never hits BUILD_AUTHORITY_REFUSED', async () => {
+  const hallucinatedSlug = 'concert-ticketing-202611';
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-slug-binding-')));
+  try {
+    chmodSync(root, 0o700);
+    const sources = join(root, 'sources');
+    const configDir = join(root, 'config');
+    const runtimePath = join(root, 'runtime.json');
+    const head = 'a'.repeat(40);
+    const runId = 'run-ux-77466';
+    const ownerHash = createHash('sha256').update('member-a').digest('hex');
+    const parent = join(sources, ownerHash, runId);
+    const sourceRoot = join(parent, `${SLOT}-${'b'.repeat(32)}`);
+    const issuerExpiresAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    mkdirSync(sources, { mode: 0o700 });
+    mkdirSync(join(sources, ownerHash), { mode: 0o700 });
+    mkdirSync(parent, { mode: 0o700 });
+    mkdirSync(sourceRoot, { mode: 0o700 });
+    mkdirSync(configDir, { mode: 0o700 });
+    writeFileSync(join(configDir, 'acp-token'), 'local_control_token_test\n', { mode: 0o600 });
+    writeFileSync(runtimePath, JSON.stringify({ httpAuth: 'on', httpPort: 41999, pid: process.pid }), { mode: 0o600 });
+    const claim = {
+      ownerId: 'member-a', userSlug: 'member-a-handle', runId, appSlug: SLOT,
+      sourceHead: head, issuerExpiresAt, root: sourceRoot,
+    };
+    writeFileSync(join(parent, `${SLOT}.claim.json`), JSON.stringify(claim), { mode: 0o600 });
+
+    const host = createBuildExecution({
+      sourceRoot: sources,
+      sourceHead: head,
+      issuerBridge: { configDir, runtimePath },
+      getSession: () => ({ nexusUrl: 'https://api.elanous.ai', sessionToken: 'aps_syntheticSlugBind', appSlug: SLOT }),
+      fetcher: (async (url: string | URL | Request) => {
+        const target = String(url);
+        if (target.startsWith('https://api.elanous.ai/v1/members/owner')) {
+          return Response.json({ memberId: 'member-a', userSlug: 'member-a-handle' });
+        }
+        if (target.endsWith(`/v1/apps/${SLOT}/dynamic-deployment-local`)) {
+          return Response.json({
+            ownerId: 'member-a', userSlug: 'member-a-handle', runId, appSlug: SLOT,
+            sourceRoot, sourceHead: head, issuerExpiresAt,
+          });
+        }
+        return Response.json({ error: 'local-issuer-refused' }, { status: 403 });
+      }) as typeof fetch,
+    });
+
+    // Negative control: raw model-invented slug causes the exact 11-16 BUILD_AUTHORITY_REFUSED.
+    await expect(host.reserve('member-a', runId, hallucinatedSlug)).rejects.toThrow('BUILD_AUTHORITY_REFUSED');
+
+    // Schema check: app_build does not expose appSlug as a model-supplied property.
+    const adapter = createPluginRouteAdapter({
+      pluginRoot, dispatchCore: async () => null,
+      requestConfirmation: async () => true,
+      dispatchGraph: async (_pluginId, _graphId, _file, args) => {
+        const grant = await host.reserve('member-a', runId, String(args.appSlug));
+        return { status: 'reserved', appSlug: grant.appSlug, sourceRoot: grant.sourceRoot };
+      },
+    });
+    const spec = adapter.hostTools([]).find(item => item.name === 'app_build')!;
+    const props = (spec.parameters as { properties?: Record<string, unknown>; additionalProperties?: boolean });
+    expect(Object.hasOwn(props.properties ?? {}, 'appSlug')).toBe(false);
+    expect(props.additionalProperties).toBe(false);
+
+    // TUI route-adapter path: ignores model-invented concert-ticketing-202611 and reserves member-bound SLOT.
+    const tuiRes = await adapter.dispatch('app_build',
+      { ask: '콘서트 티케팅 앱 만들어줘', appSlug: hallucinatedSlug }, false, { surface: 'tui', ...member });
+    expect(tuiRes).toEqual({ ok: true, result: { status: 'reserved', appSlug: SLOT, sourceRoot } });
+
+    // Shared daemon/CLI runAppBuild path: also ignores concert-ticketing-202611 and injects member-bound SLOT.
+    const daemonCalls: Array<{ appSlug: unknown }> = [];
+    const daemonRes = await runAppBuild('app_build',
+      { ask: '콘서트 티케팅 앱 만들어줘', appSlug: hallucinatedSlug },
+      { surface: 'tui', verifiedOwner: { id: 'member-a', appSlug: SLOT } },
+      {
+        requestConfirmation: async () => true,
+        dispatchGraph: async (_pluginId, _graphId, _file, args) => {
+          daemonCalls.push({ appSlug: args.appSlug });
+          const grant = await host.reserve('member-a', runId, String(args.appSlug));
+          return { status: 'done', publicUrl: `https://${grant.appSlug}--member-a-handle.elanous.app/` };
+        },
+      });
+    expect(daemonCalls).toEqual([{ appSlug: SLOT }]);
+    expect(daemonRes).toMatchObject({ status: 'published', publicUrl: `https://${SLOT}--member-a-handle.elanous.app/` });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

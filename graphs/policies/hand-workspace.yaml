@@ -1,0 +1,58 @@
+# HAND-WORKSPACE (HAND-WORKROOT-ENOENT 흡수 · 대표 12-02 12:4x «손 작업용 폴더는 공용화» · 12:5x «본부 밑에 정착 · 폴더 루트를
+# 정하게 하고 규칙적으로 늘어나게»). ONE reader: src/kit/hand-workspace/index.ts (parseHandWorkspacePolicy).
+# Change a value here, not in TS.
+#
+# S: hand folders were made in six places (work-root resolver · remote-hand door · vm-hand.sh · new-hand.sh · GATE-DESK launch ·
+#    harness worktrees), some of them never made them — 12-02 07:03~ 81 GATE-DESK launches died ENOENT, VM hands' first turn too.
+# C: every host grew work/ · tmp/ · worktrees/ · ~/source/… with no shape — nobody could say how many hand folders a host had.
+# Q: where may a hand folder live, how does it grow, and who makes it?
+# A: exactly one hand root per host (`root`, or `host_roots.<host>`); under it a fixed tree <root>/<SEAT>/{work,tmp,logs,worktrees/<id>-<yyyymmdd>}.
+#    The kit `ensureHandWorkspace` is the only maker (idempotent · mode · free-disk check · marker file = registered); a path
+#    outside the root is refused. `eln hand workspace ensure --seat X` is the same call for remote hosts and shell doors.
+#    `eln hand workspace status --all-hosts` folds every host's root into the world ledger (kind hand-workspace) at HQ.
+version: 1
+
+# The hand root, relative to the HQ folder (~/elanous-hq) unless absolute. One per host.
+root: hands
+# Per-host absolute override (a host whose disk lives elsewhere). Empty = every host uses `root`.
+host_roots: {}
+
+# Fixed layout under <root>/<SEAT>. `worktrees` holds <id>-<yyyymmdd> folders (id = cell id or pr-<n>).
+layout:
+  work: work
+  tmp: tmp
+  logs: logs
+  worktrees: worktrees
+
+# Which folders each kind of hand needs at birth (the rest are created on first use by the same kit).
+kinds:
+  tui: [work, tmp, logs]
+  job: [work, tmp, logs]
+  harness: [work, tmp, logs, worktrees]
+  remote: [work, tmp, logs, worktrees]
+
+# Folder mode (octal string) and the free-disk floor checked before anything is made.
+dir_mode: '0755'
+min_free_mb: 1024
+
+# Growth limits per seat. Over a limit = cleanup proposals (oldest first) in `status`; tmp cleanup itself is the
+# macrophage's tmp-gc (graphs/policies/macrophage-hygiene.yaml · same stale age) — never a second cleaner.
+limits:
+  max_worktrees_per_seat: 12
+  max_seat_mb: 40960
+
+# Worktree id rule (cell id · pr-<n>); the kit appends -<yyyymmdd>.
+worktree_id_pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+
+# WORKSPACE-BY-NEED (대표 12-02 13:3x «작업 공간이 반드시 다들 있어야 하는가»): only a seat whose seat-roles rule says
+# `workspace: worktree` (the hands) gets <root>/<SEAT>. A GATE-DESK job kind with `workspace: scratch` (job-kinds.yaml) gets one
+# temp folder per run under <root>/<jobs_dir>/<key>-XXXXXX, removed when the run ends. Loops · coordinators · job requesters ·
+# CLI queries get none — their cwd and TMPDIR are never moved and no folder is made in their name.
+jobs_dir: _jobs
+
+# The marker file that makes a seat folder «registered» (written only by the kit).
+marker: .hand-workspace.json
+
+# Pre-root scattered hand folders, relative to the HQ folder — counted by `status` as «outside the root»
+# (migration = its own cell · in-progress trees there are never touched by this kit).
+legacy_roots: [work, tmp, worktrees]

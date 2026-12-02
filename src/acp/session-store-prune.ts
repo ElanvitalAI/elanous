@@ -42,13 +42,14 @@ import { ACP_BACKENDS } from './backend-registry.js';
  *  default false). Real runtime state comes from the live peer's
  *  initialize response — which we obviously don't have offline.
  *
- *  This list captures what we actually observed at the time of the
- *  L2 incident (2026-05-02 · gemini-cli 0.38.0). Add ids here as
- *  more backends graduate to ephemeral.
+ *  The only entry ever observed (gemini-cli 0.38.0 · L2 incident
+ *  2026-05-02) left the registry with HAND-GEMINI-RETIRE — its stale
+ *  records now drop as `unknown-backend`. Add ids here as backends
+ *  graduate to ephemeral.
  *
  *  `claude` and `codex-app-server` advertise `loadSession: true`
  *  in practice and stay in the persistent store. */
-const KNOWN_EPHEMERAL_BACKENDS = new Set<string>(['gemini']);
+const KNOWN_EPHEMERAL_BACKENDS = new Set<string>();
 
 export interface PruneOpts {
   /** Drop records whose chatId encodes a dashboard cwd that no

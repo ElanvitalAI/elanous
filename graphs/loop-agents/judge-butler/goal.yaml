@@ -10,6 +10,7 @@ kpi:
   frozen_hands_max: 0
   hand_answer_sla_min: 10      # judge-domain ✋ answered or escalated
   live_wait_cells_max: 0       # PRINCIPLES-LINT (CEO 11-30 05:5x) — open live-wait cells without a synthetic E4 proof or exception row
+  capsule_success_ratio_min: 0.8   # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x) — judge scale-out capsule success (last-scale.json successRatio)
 done_when_per_cell:            # both, on every merged PR of the cell (green_rules.pr_binding) it cites (GREEN-DEFINITION-ONE · JUDGE-LOAD-REDUCTION §0)
   - same-head receipt          # a PREGATE-GREEN receipt that counts for the PR's landed head (green_rules.same_head)
   - focused exit 0             # the receipt's focused result is acceptable (green_rules.focused_ok)

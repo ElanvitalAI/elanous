@@ -170,8 +170,10 @@ export function createPrefixFilter(): { feed: (bytes: string) => { send: string;
 // ELS-TYPING-LATENCY: ?2004h — the person's terminal wraps a paste in ESC[200~ … ESC[201~, so the pane program gets the
 // paste as ONE paste (not a stream of typed keys, each redrawn and a newline submitting early). The server drops the
 // markers for a pane that did not ask for bracketed paste itself.
-export const ENTER_VIEW = `${ESC}[?1049h${ESC}[?1000h${ESC}[?1006h${ESC}[?2004h${ESC}[2J${ESC}[H`;
-export const LEAVE_VIEW = `${ESC}[?2004l${ESC}[?1006l${ESC}[?1000l${ESC}[?1049l`;
+// ELS-PANE-COPY (대표 12-02): ?1002h — button-event tracking, so a left drag reports its motion and the view selects inside the
+// pane only (pane-selection.ts) instead of the terminal's whole-row selection that took the side list along.
+export const ENTER_VIEW = `${ESC}[?1049h${ESC}[?1000h${ESC}[?1006h${ESC}[?1002h${ESC}[?2004h${ESC}[2J${ESC}[H`;
+export const LEAVE_VIEW = `${ESC}[?2004l${ESC}[?1002l${ESC}[?1006l${ESC}[?1000l${ESC}[?1049l`;
 // `els attach <pane>`: ELS-WHEEL-HISTORY — mouse reporting ON (1000 + 1006 SGR) so a wheel over the pane is seen at all.
 // Before this the terminal sent no wheel (or turned it into ↑/↓ itself) and eln's history never moved. Every report is
 // routed by createPaneViewMouse (attach-mouse.ts) — none reaches a pane that does not track its own mouse.
@@ -216,6 +218,12 @@ export interface PaneRow {
   readonly remoteSpace?: string;
   /** REMOTE-HAND-HND-POOL: the display name from seat-roles.yaml `display` («🖐️ HAND-07» · «🛰️ HAND-21 · minim5») — display only. */
   readonly display?: string;
+  /** CAPSULE-VISIBLE-IN-ELS-TAB: headless or spectated worker-registry capsule metadata. */
+  readonly capsuleWorkerId?: string;
+  readonly capsuleHeadless?: boolean;
+  readonly capsuleTier?: string;
+  readonly capsuleElapsed?: string;
+  readonly capsuleKind?: string;
 }
 
 /** Mark of a host the federated list reports down (design DESIGN-ELS-SIDETAB-SERVER §원격 «⇄aws1 ✕»; same «✕ ⇄host · 연결 끊김» as the sidetab rows). */
@@ -319,7 +327,45 @@ export function parsePaneRows(listJson: string): PaneRow[] {
     if (typeof row.pane !== 'string' || typeof row.address !== 'string') continue;
     const wsId = row.address.split('/')[0] ?? '';
     rows.push({ pane: row.pane, ...(typeof row.tab === 'string' ? { tabId: row.tab } : {}), wsId, ...(coordinators.has(wsId) ? { role: 'coordinator' as const } : {}), ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}), ...(row.master === true ? { master: true } : {}), ...(typeof row.seat === 'string' && row.seat ? { seat: row.seat } : {}), workspace: String(row.workspace ?? ''), title: `${String(tabs.find(tab => tab.id === row.tab)?.label ?? row.title ?? row.pane)} ${buildBadge(row.build)}`, state: rowState(row), ...markFields(row), ...(typeof row.cwd === 'string' && row.cwd ? { cwd: row.cwd } : {}),
+      ...(typeof row.capsuleWorkerId === 'string' && row.capsuleWorkerId ? { capsuleWorkerId: row.capsuleWorkerId, capsuleHeadless: false } : {}),
       ...(typeof row.parentPane === 'string' && row.parentPane ? { parentPane: row.parentPane, turnsDone: typeof row.turnsDone === 'number' && Number.isSafeInteger(row.turnsDone) && row.turnsDone > 0 ? row.turnsDone : 0 } : {}) });
+  }
+  const capsules = (parsed as { capsules?: unknown }).capsules;
+  if (Array.isArray(capsules)) {
+    for (const raw of capsules) {
+      if (!raw || typeof raw !== 'object') continue;
+      const cap = raw as Record<string, unknown>;
+      if (typeof cap.workerId !== 'string' || !cap.workerId) continue;
+      const spectatorPane = typeof cap.spectatorPane === 'string' && cap.spectatorPane ? cap.spectatorPane : undefined;
+      const tier = typeof cap.tier === 'string' && cap.tier ? cap.tier : undefined;
+      const elapsed = typeof cap.elapsedLabel === 'string' && cap.elapsedLabel ? cap.elapsedLabel : undefined;
+      const kind = typeof cap.kind === 'string' && cap.kind ? cap.kind : undefined;
+      if (spectatorPane) {
+        const idx = rows.findIndex((r) => r.pane === spectatorPane || r.capsuleWorkerId === cap.workerId);
+        if (idx >= 0) {
+          rows[idx] = { ...rows[idx]!, capsuleWorkerId: cap.workerId, capsuleHeadless: false,
+            ...(tier ? { capsuleTier: tier } : {}), ...(elapsed ? { capsuleElapsed: elapsed } : {}), ...(kind ? { capsuleKind: kind } : {}) };
+          continue;
+        }
+      }
+      if (rows.some((r) => r.capsuleWorkerId === cap.workerId)) continue;
+      const wsId = typeof cap.wsId === 'string' && cap.wsId ? cap.wsId : 'CAPSULES';
+      const workspace = typeof cap.workspace === 'string' && cap.workspace ? cap.workspace : wsId;
+      rows.push({
+        pane: `capsule:${cap.workerId}`,
+        wsId,
+        workspace,
+        title: String(cap.title ?? cap.workerId),
+        state: typeof cap.state === 'string' ? cap.state : 'working',
+        capsuleWorkerId: cap.workerId,
+        capsuleHeadless: true,
+        ...(tier ? { capsuleTier: tier } : {}),
+        ...(elapsed ? { capsuleElapsed: elapsed } : {}),
+        ...(kind ? { capsuleKind: kind } : {}),
+        ...(typeof cap.parentPane === 'string' && cap.parentPane ? { parentPane: cap.parentPane } : {}),
+        ...(typeof cap.cwd === 'string' && cap.cwd ? { cwd: cap.cwd } : {}),
+      });
+    }
   }
   return coordinatorFirst(rows);
 }
@@ -387,6 +433,8 @@ const REVERSE = `${ESC}[7m`;
 // 출처: seat-state/OP/orders/ELS-FIRST-RUN-UX-1119.md ③ 하단 항상 · UX #38884 FIRST_RUN_HINT 리터럴
 // ELS-SHORTCUTS-POPUP (대표 11-28): «? shortcuts» leads — the status line is cut to the width after the build label, and the
 // key that lists every other key is the one that must stay (80 cols with a dev label keeps «ctrl+b ? shortcuts · c»).
+/** ELS-SIDE-COLLAPSE (대표 12-02 «사이드탭을 접는 방법 · 단축키로»): the status line's head while the side list is hidden. */
+export const SIDE_HIDDEN_HINT = '◂ Side list hidden (ctrl+b b)';
 export const FIRST_RUN_HINT = 'ctrl+b ? shortcuts · c new shell · a chat · s list · j/k move · x close · q quit';
 
 /** The workspace line shows the most urgent state inside it (blocked, then working, then idle, then done). */
@@ -443,20 +491,24 @@ export interface ComposeInput {
   readonly hideCursor?: boolean;
   /** ELS-POPUP-TERM: put the terminal cursor here (0-based view cell) — the focused popup terminal's own cursor. */
   readonly cursorAt?: { readonly x: number; readonly y: number };
+  /** ELS-RIGHT-SIDETAB: the right slot (its own border column + `width` cells), rows 0 … rows-2 beside the tab row and pane. */
+  readonly right?: { readonly width: number; readonly lines: readonly string[]; readonly focused?: boolean };
 }
 
 /** One full repaint: sidebar (when it fits) | pane, the status line last, and the terminal cursor put where the pane's is. */
 export function composeView(view: ComposeInput): string {
   const sidebar = view.sidebar !== null && view.cols >= MIN_COLS_FOR_SIDEBAR ? view.sidebar : null;
   const left = sidebar ? SIDEBAR_COLS + 1 : 0;
-  const centre = view.cols - left;
+  const right = view.right && view.right.width > 0 && view.cols - left - view.right.width - 1 >= 10 ? view.right : undefined;
+  const centre = view.cols - left - (right ? right.width + 1 : 0);
+  const rightEdge = right ? `${right.focused ? `${ESC}[36m` : ''}│${ESC}[0m` : '';
   const header = CURSOR_HEADER.exec(view.frame);
   const body = view.frame.replace(CURSOR_HEADER, '').replace(/^\[screen [^\]]*\]\n/, '').replace(/\n+$/, '').split('\n');
   const top = view.tabRow !== undefined ? 1 : 0;
   const lines: string[] = [];
   for (let row = 0; row < view.rows - 1; row++) {
     const centreText = row < top ? fitAnsi(view.tabRow!, centre) : fitAnsi(body[row - top] ?? '', centre);
-    lines.push(`${sidebar ? `${fitAnsi(sidebar[row] ?? '', SIDEBAR_COLS)}│` : ''}${centreText}`);
+    lines.push(`${sidebar ? `${fitAnsi(sidebar[row] ?? '', SIDEBAR_COLS)}│` : ''}${centreText}${right ? `${rightEdge}${fitAnsi(right.lines[row] ?? '', right.width)}${ESC}[0m` : ''}`);
   }
   (view.overlay ?? []).forEach((text, at) => { if (at + 1 < lines.length) lines[at + 1] = fitAnsi(text, view.cols); });
   for (const layer of view.layers ?? []) layer.lines.forEach((text, at) => {

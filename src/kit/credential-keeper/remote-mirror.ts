@@ -1,10 +1,10 @@
 // kit/credential-keeper/remote-mirror — REMOTE-CRED-MIRROR-FRESH (대표 11-30 05:2x «원격탭은 왜 codex 전체 자격 미러링을 하지 않아서
 // 문제가 생기는데 방치하나 · 수호자 책임인가»).
-// S: remote tab hosts (els/hosts.json · node-b · minim5 …) run codex on the owner's refresh-free access mirror
+// S: remote tab hosts (els/hosts.json · msb1 · minim5 …) run codex on the owner's refresh-free access mirror
 //    (`eln codex mirror push <host>` · owner = mshq · memory codex-token-single-owner). The 열쇠지기 only looked at the owner's own
 //    three homes («자격 3 · ✓»), so a remote host whose mirror was partial (an account with no auth.json), older than the owner's
 //    latest refresh, or whose static key lease had expired (the TUI key resolver fails closed → every turn «Could not process
-//    the request», measured on node-b HAND-17 11-28 12:06 → 11-30 05:36) stayed broken while the guardian read green.
+//    the request», measured on msb1 HAND-17 11-28 12:06 → 11-30 05:36) stayed broken while the guardian read green.
 // C: nothing compared the remote disk with the owner; the 30-min ops cron only pushed and logged one truncated byte.
 // Q: how does the guardian prove, per remote host, that the mirror is complete and fresh — values never read — and normalize it?
 // A: this kit: one bounded metadata probe per host (names · JWT exp · last_refresh · file presence · lease meta state — no token

@@ -251,7 +251,7 @@ test('missing or tampered required packs abort without installing either package
   expect(existsSync(join(bad.opts.root, 'knowledge-packs'))).toBe(false);
 });
 
-test('node-b internal market lets authorized mbp fetch and install the signed pack, while other tenants and keys fail', async () => {
+test('msb1 internal market lets authorized mbp fetch and install the signed pack, while other tenants and keys fail', async () => {
   const internal = setup(['facts-pack'], 'internal');
   await expect(installPlugin('sample-plugin@test-market', internal.opts)).rejects.toMatchObject({ reason: 'io' });
   expect(listInstalledPlugins(internal.opts.root)).toEqual([]);

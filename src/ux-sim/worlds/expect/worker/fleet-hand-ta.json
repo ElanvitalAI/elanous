@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/W-FLEET-HAND-TA": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "WORKER-UNIFY-V2 core: one fleet on a registry file drives a hand tab (real els core + live reporter, fake PTY) and a TA graph run (real runTaWorker + graph runner, fake provider) through the same six calls — kind:auto via a selector port, TA refuses steer/send with the policy line, TA node events build/check + result, hand collect live then final, one registry row per worker (hand row adopted from els), stop through the same door, no selector refuses auto, a fresh fleet re-binds the hand row (seeds 1-5, legacy + graph)."
+    }
+  }
+}

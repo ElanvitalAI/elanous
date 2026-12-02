@@ -13,10 +13,10 @@ describe('delegateBackendToSlashKey', () => {
     expect(delegateBackendToSlashKey('claude')).toBe('claude');
     expect(delegateBackendToSlashKey('codex-app-server')).toBe('codex');
     expect(delegateBackendToSlashKey('codex')).toBe('codex');
-    expect(delegateBackendToSlashKey('gemini')).toBe('gemini');
   });
   test('null for backends with no slash-continue path', () => {
     expect(delegateBackendToSlashKey('grok')).toBeNull();
+    expect(delegateBackendToSlashKey('gemini')).toBeNull(); // HAND-GEMINI-RETIRE
     expect(delegateBackendToSlashKey('mystery')).toBeNull();
   });
 });

@@ -455,8 +455,8 @@ export async function runEdgeCreatorM2Simulation(seeds: readonly EdgeCreatorSeed
         input: { version: '0.3.8', previousVersion: '0.3.7', gatePodPool: 'pool-sim@sim-host:1' }, executed: 3, dryRun: false, statePath: join(root, 'e3.json') };
       const from = seed.axes.interruption === 'node' ? 'gate' : 'mac-smoke';
       const executor = seed.axes.environment === 'same-host' ? 'host' : 'pod';
-      const override = releaseResumeGateExecutor(state as unknown as GraphRunState, { from, executor, host: 'ubuntu@node-b' });
-      const passed = JSON.stringify(override.set) === JSON.stringify({ gateExecutor: 'host', gateRemote: 'ubuntu@node-b' })
+      const override = releaseResumeGateExecutor(state as unknown as GraphRunState, { from, executor, host: 'ubuntu@msb1' });
+      const passed = JSON.stringify(override.set) === JSON.stringify({ gateExecutor: 'host', gateRemote: 'ubuntu@msb1' })
         && JSON.stringify(override.unset ?? []) === '[]' && seed.axes.mutation === 'none';
       return done('node-scope-does-not-expand-run-scope', passed, { override: override.set, unset: override.unset ?? [],
         interruption: from, requestedExecutor: executor, mutation: seed.axes.mutation });

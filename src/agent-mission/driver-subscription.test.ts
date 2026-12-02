@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asideBackend, claudeBackend, codexBackend, geminiBackend, grokBackend, runAgentMission, type AgentBackend } from './driver.js';
+import { agyBackend, asideBackend, claudeBackend, codexBackend, grokBackend, runAgentMission, type AgentBackend } from './driver.js';
 import { debug } from '../debug/log.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import type { ClaudeSubscriptionStatus } from './claude-subscription.js';
@@ -194,7 +194,7 @@ describe('runAgentMission Claude subscription gate', () => {
     ]);
   });
 
-  test.each([codexBackend, geminiBackend, grokBackend, asideBackend])('$name is not gated by Claude authentication', async (backend) => {
+  test.each([codexBackend, agyBackend, grokBackend, asideBackend])('$name is not gated by Claude authentication', async (backend) => {
     const { checked, created, recorded, spawned } = await probe(backend, { ok: false, reason: 'logged-out', authMethod: null, apiProvider: null });
     expect(checked).toBe(0);
     expect(created).toBe(1);

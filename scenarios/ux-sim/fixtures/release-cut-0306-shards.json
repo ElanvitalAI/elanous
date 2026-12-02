@@ -820,7 +820,7 @@
         "src/agent-mission/driver-recover.test.ts",
         "test/nexus-default-deny.test.ts",
         "test/dashboard-acp-boot.test.ts",
-        "src/task-orchestrator/surfaces/pod-pool-node-c-policy.test.ts",
+        "src/task-orchestrator/surfaces/pod-pool-minih-policy.test.ts",
         "src/maturity/cli-maturity.test.ts",
         "src/ux-sim/world-store.test.ts",
         "src/ux-sim/chain-land.test.ts",

@@ -1,6 +1,19 @@
 import { currentBackend, removeCredentialSlotValue, writeCredentialSlotBatchValue, writeCredentialSlotValue } from './registry.js';
 import { assertCredentialSlotId, CREDENTIAL_SLOT_DEFINITIONS, type CredentialSlotId } from './cred-slot-schema.js';
+import { listDeclaredCredentialSlots } from './cred-slot-registry.js';
 export { assertCredentialSlotId, assertTransferableStaticCredentialSlotId, credentialSlotTransferClass, CREDENTIAL_SLOT_DEFINITIONS, parseCredentialSlotId, type CredentialSlotId } from './cred-slot-schema.js';
+export {
+  declareCredentialSlot,
+  declaredCredentialSlotsPath,
+  findDeclaredCredentialSlot,
+  listDeclaredCredentialSlots,
+  normalizeDeclaredSlotId,
+  removeDeclaredCredentialSlot,
+  type DeclareCredentialSlotInput,
+  type DeclaredCredentialSlot,
+  type DeclaredCredentialSlotType,
+  type DeclaredCredentialTransfer,
+} from './cred-slot-registry.js';
 
 export interface CredentialSlotStatus {
   id: CredentialSlotId;
@@ -39,7 +52,7 @@ export async function deleteCredentialSlotAsync(id: string): Promise<boolean> {
 export async function listCredentialSlotsAsync(): Promise<CredentialSlotStatus[]> {
   const backend = currentBackend();
   const storedIds = new Set(await backend.list());
-  return CREDENTIAL_SLOT_DEFINITIONS.flatMap((definition) => definition.fields.map((field) => {
+  const builtIn = CREDENTIAL_SLOT_DEFINITIONS.flatMap((definition) => definition.fields.map((field) => {
     const id = `cred:${definition.service}.${field}` as CredentialSlotId;
     return {
       id,
@@ -50,4 +63,16 @@ export async function listCredentialSlotsAsync(): Promise<CredentialSlotStatus[]
       present: storedIds.has(id),
     };
   }));
+  const seen = new Set<string>(builtIn.map((row) => row.id));
+  const declared = listDeclaredCredentialSlots()
+    .filter((slot) => !seen.has(slot.id))
+    .map((slot) => ({
+      id: slot.id as CredentialSlotId,
+      service: slot.service,
+      label: slot.label,
+      field: slot.field,
+      setupUrl: '',
+      present: storedIds.has(slot.id),
+    }));
+  return [...builtIn, ...declared];
 }

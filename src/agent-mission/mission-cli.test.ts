@@ -408,7 +408,7 @@ describe('explicit mission chain', () => {
 });
 
 describe('runAgentMissionCliCommand — 에러경로', () => {
-  it.each(['codex', 'gemini', 'grok', 'aside'])('--headless rejects %s before pipeline execution', async (name) => {
+  it.each(['codex', 'agy', 'grok', 'aside'])('--headless rejects %s before pipeline execution', async (name) => {
     const cap = captureRun();
     const out = await runAgentMissionCliCommand(['M'], baseOpts({ backend: name, headless: true }), {
       resolveBackend: () => ({ ...BACKEND, name: name as AgentBackend['name'] }), runDevPipeline: cap.fn,
@@ -419,8 +419,8 @@ describe('runAgentMissionCliCommand — 에러경로', () => {
 
   it('--follow-up rejects unsupported backends before pipeline execution', async () => {
     const cap = captureRun();
-    const out = await runAgentMissionCliCommand(['M'], baseOpts({ backend: 'gemini', followUp: 'second turn' }), {
-      resolveBackend: () => ({ ...BACKEND, name: 'gemini' }), runDevPipeline: cap.fn,
+    const out = await runAgentMissionCliCommand(['M'], baseOpts({ backend: 'agy', followUp: 'second turn' }), {
+      resolveBackend: () => ({ ...BACKEND, name: 'agy' }), runDevPipeline: cap.fn,
     });
     expect(out).toEqual({ ok: false, message: '--follow-up 은 Claude 또는 Codex backend 전용입니다', exitCode: 1 });
     expect(cap.last().spec).toBeUndefined();
@@ -449,7 +449,7 @@ describe('runAgentMissionCliCommand — 에러경로', () => {
     expect(toAgentMissionSpec('M', plan, () => ({ ...BACKEND, name: 'codex' })).followUp).toBe('Use the first result');
   });
 
-  it.each(['codex', 'gemini', 'grok', 'aside'])('pipeline also rejects --headless on %s', (name) => {
+  it.each(['codex', 'agy', 'grok', 'aside'])('pipeline also rejects --headless on %s', (name) => {
     expect(() => planDevPipeline({ input: { text: 'M' }, executor: { kind: 'external', backend: name as AgentBackend['name'] },
       branch: 'b', mission: { headless: true },
     })).toThrow('--headless');

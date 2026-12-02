@@ -1,0 +1,11 @@
+# MKT-STOCK-SCREEN-GRAPH (0.4.13 P2) — 4-predicate stock screening graph policy.
+# All screening thresholds live here (YAML-first; zero hardcoded policy constants in TS).
+version: 1
+ledger_contract: 'ledger:screen-result@1'
+predicates:
+  max_forward_pe: 22
+  min_rel_strength_60d: 0
+  min_foreign_net_buy_20d: 0
+  min_avg_daily_volume_usd: 1000000
+panel_deep_dive_only_candidates: true
+max_candidates: 20

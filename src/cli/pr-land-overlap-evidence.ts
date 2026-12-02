@@ -36,6 +36,7 @@ import { verifyVirtualRebasePatch } from './pr-land-virtual-rebase.js';
 import { parseMergeTreeConflictPaths } from '../kit/smart-merge/append-merge.js';
 import { proveReviewCarry } from './review-carry.js';
 import { buildTypefixCarryCandidate, loadTypefixCarryContext as loadProductionTypefixCarryContext, proveTypefixCarry, writeTypefixCarryReceipt, type ProveTypefixCarryInput, type TypefixCarryContextOptions, type TypefixCarryDeps, type TypefixCarryReceipt } from './review-typefix-carry.js';
+import { isJudVerdictCandidate, parseJudVerdictFilename, verifyJudVerdict, type JudVerdictTrustRoot } from '../kit/verdict-sign/index.js';
 
 const SHA40 = /^[0-9a-f]{40}$/i;
 
@@ -158,6 +159,8 @@ export interface VerifyOverlapEvidenceInput {
   typefixCarryEvidenceSources?: Pick<TypefixCarryContextOptions, 'readEvents' | 'readGateReceipts'>;
   /** 겹침 관문이 찾은 «겹친» 최근 착지 커밋들 — 전부 머리의 조상이면 already-ancestor. */
   overlappingLandings?: readonly string[];
+  /** VERDICT-FILE-SIGNED: explicit trust root for judiciary verdict signature verification (defaults to `<stateRoot>/jud-verdict-trust-root.json`). */
+  judTrustRoot?: JudVerdictTrustRoot | null;
 }
 
 function checkSelectedReviewAttempts(input: VerifyOverlapEvidenceInput, e: Partial<OverlapEvidenceFile>, head: string): { ok: true } | { ok: false; reason: string } {
@@ -705,7 +708,7 @@ type Checked = { ok: false; reason: string; baseTip?: string; gateBase?: string;
 const ACCEPTED_REVIEW_VERDICTS: ReadonlySet<string> = new Set(['pass', 'warn']);
 const COMMIT_MARK = '\u0001';
 
-function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> & Partial<Pick<VerifyOverlapEvidenceInput, 'cwd' | 'remote' | 'branch' | 'reviewResultsDir' | 'loadTypefixCarryContext' | 'persistTypefixCarryReceipt' | 'typefixCarryEvidenceSources'>>,
+function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> & Partial<Pick<VerifyOverlapEvidenceInput, 'cwd' | 'remote' | 'branch' | 'reviewResultsDir' | 'loadTypefixCarryContext' | 'persistTypefixCarryReceipt' | 'typefixCarryEvidenceSources' | 'judTrustRoot'>>,
   e: Partial<OverlapEvidenceFile>, head: string, baseTip?: string): { ok: false; reason: string; baseTip?: string } | { ok: true; reviewResult: string; virtualCarry?: boolean; virtualReceipt?: TypefixCarryReceipt;
     carryEvents?: { event: 'typefix-carry-accepted' | 'typefix-carry-refused'; fields: Record<string, unknown> }[] } {
   if (typeof e.reviewResult !== 'string' || !e.reviewResult) return { ok: false, reason: 'review-missing', baseTip };
@@ -759,6 +762,26 @@ function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> 
   if (!review.head || review.head.toLowerCase() !== reviewHead) return { ok: false, reason: 'review-head-mismatch', baseTip };
   // The capture parser projects away model provenance; inspect the same last result-shaped line here.
   const raw = lastReviewRecord(text);
+  // VERDICT-FILE-SIGNED: any `jud*-*.json` verdict file or `reviewer=JUD*` record MUST pass fail-closed Ed25519
+  // signature + seat identity verification against `jud-verdict-trust-root.json` before landing.
+  if (isJudVerdictCandidate(e.reviewResult, raw)) {
+    const stateRoot = input.reviewResultsDir ? dirname(input.reviewResultsDir) : dirname(dirname(e.reviewResult));
+    const verified = verifyJudVerdict(raw, {
+      expectedPr: input.pr,
+      expectedHead: reviewHead,
+      trustRoot: input.judTrustRoot,
+      stateRoot,
+    });
+    if (!verified.ok) {
+      debug.log('pr.land', 'jud-verdict-refused', { pr: input.pr, head: reviewHead, reviewResult: e.reviewResult, reason: verified.reason });
+      return { ok: false, reason: verified.reason, baseTip };
+    }
+    const parsedJud = parseJudVerdictFilename(e.reviewResult);
+    if (parsedJud?.expectedSeat && verified.signer !== parsedJud.expectedSeat) {
+      debug.log('pr.land', 'jud-verdict-refused', { pr: input.pr, head: reviewHead, reviewResult: e.reviewResult, reason: 'verdict-filename-seat-mismatch' });
+      return { ok: false, reason: 'verdict-filename-seat-mismatch', baseTip };
+    }
+  }
   let acpClaudeEvidence: { actualBackend: string; model: string; reviewRoute: string } | undefined;
   if (raw) {
     if (raw.reviewer === 'OP-waiver') {
@@ -1131,10 +1154,12 @@ export interface VerifyAncestorAutoInput {
   listDir: (dir: string) => readonly string[];
   /** 겹침 관문이 찾은 «겹친» 최근 착지 커밋들. */
   overlappingLandings: readonly string[];
+  /** VERDICT-FILE-SIGNED: explicit trust root for judiciary verdict signature verification. */
+  judTrustRoot?: JudVerdictTrustRoot | null;
 }
 
 /** Standard same-head reviews must all pass; a later passing review cannot hide a failed attempt. */
-export function verifyAllSameHeadReviews(input: Pick<VerifyAncestorAutoInput, 'pr' | 'expectedHead' | 'readFile' | 'reviewResultsDir' | 'listDir'>):
+export function verifyAllSameHeadReviews(input: Pick<VerifyAncestorAutoInput, 'pr' | 'expectedHead' | 'readFile' | 'reviewResultsDir' | 'listDir'> & Partial<Pick<VerifyAncestorAutoInput, 'judTrustRoot'>>):
   { ok: true; reviewResult: string } | { ok: false; reason: string } {
   const head = input.expectedHead.toLowerCase();
   let names: readonly string[];

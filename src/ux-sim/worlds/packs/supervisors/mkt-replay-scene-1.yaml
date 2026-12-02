@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-MKT-REPLAY-SCENE-1
+    module: src/ux-sim/sim-world/supervisors/mkt-replay-scene-1.ts

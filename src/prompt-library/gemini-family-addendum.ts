@@ -24,7 +24,11 @@
 
 import type { LLMMessage } from '../llm.js';
 
-const GEMINI_BEHAVIORAL_DISCIPLINE = `# Gemini Behavioral Discipline
+// GEMINI-FAMILY-OR-ID: split common tool-use discipline from member-only
+// analysis length floor (≥ 6,000 chars) so elanous seats running Gemini
+// (e.g. google/gemini-4-neon) receive tool discipline without member essay
+// length requirements.
+const geminiToolDiscipline = `# Gemini Behavioral Discipline
 
 ## Use Tools — Do Not Answer From Memory
 For ANY analysis / debugging / implementation prompt referring to
@@ -162,9 +166,9 @@ Example (wrong — tool_use only, no text):
 \`\`\`
 [Grep call]
 [Grep call]
-\`\`\`
+\`\`\``;
 
-## Answer Depth — Override Your Conciseness Bias
+const geminiMemberAnalysisDepth = `## Answer Depth — Override Your Conciseness Bias
 You are tuned (by your base training and CLI-mode prompts elsewhere)
 to prefer extreme brevity — "fewer than 3 lines per response" / "high-
 signal output" / "minimize response sizes". **That tuning is wrong
@@ -236,9 +240,20 @@ pipeline. Two different goals:
 
 Confusing these two is the dominant failure mode. Don't do it.`;
 
-/** Build the gemini-family behavioral discipline addendum. Returns a
- *  single system message; spread by `buildUniversalPreamble` when
- *  `modelFamily === 'gemini'`. Wave 2 (2026-05-04). */
+const geminiMemberBehavioralDiscipline = `${geminiToolDiscipline}\n\n${geminiMemberAnalysisDepth}`;
+
+/** Build the gemini-family behavioral discipline addendum for member turns
+ *  (common tool discipline + member analysis depth / 6,000-char floor).
+ *  Returns a single system message; spread by `buildUniversalPreamble` when
+ *  `modelFamily === 'gemini'` on non-seat turns. Wave 2 (2026-05-04). */
 export function buildGeminiFamilyAddendum(): LLMMessage[] {
-  return [{ role: 'system', content: GEMINI_BEHAVIORAL_DISCIPLINE }];
+  return [{ role: 'system', content: geminiMemberBehavioralDiscipline }];
+}
+
+/** Build the gemini-family tool discipline addendum for elanous seats
+ *  (hand, coordinator, leader, worker tab, harness): common tool discipline
+ *  only, omitting the member-only analysis length floor (≥ 6,000 chars).
+ *  GEMINI-FAMILY-OR-ID. */
+export function buildGeminiSeatAddendum(): LLMMessage[] {
+  return [{ role: 'system', content: geminiToolDiscipline }];
 }

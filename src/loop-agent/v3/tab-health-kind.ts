@@ -22,7 +22,7 @@ import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { pn } from '../policy-context.js';
 import { moveCase, noteCase, openCase, readCases, type Case } from '../../kit/case-ledger/index.js';
-import { judgeTabs, planTabs, reasonKo, sustainedUnhealthy, tabPolicy, type TabEpisode, type TabRow, type TabStep, type TabVerdict } from '../../kit/tab-health/index.js';
+import { classKo, judgeTabs, kpiIncidentDue, planLlm, planTabs, readScreenSignatures, reasonKo, sustainedUnhealthy, tabPolicy, TAB_CLASSES, type LlmEpisode, type LlmStep, type ScreenSignatures, type TabClass, type TabEpisode, type TabRow, type TabStep, type TabVerdict } from '../../kit/tab-health/index.js';
 
 export const TAB_HEALTH_KIND = 'tab-health.observe';
 export const TAB_CASE_DOMAIN = 'hand-tab';
@@ -36,11 +36,29 @@ export interface TabHealthDeps {
   restart(seat: string, v: TabVerdict, now: Date): Promise<{ ok: boolean; line: string; mode?: 'migrate' | 'exit-resume' | 'fresh-handoff' }> | { ok: boolean; line: string; mode?: 'migrate' | 'exit-resume' | 'fresh-handoff' };
   /** The one «eln work next» wake after a restart. */
   wake(seat: string, now: Date): Promise<{ ok: boolean; line: string; workNextRc?: number }> | { ok: boolean; line: string; workNextRc?: number };
-  /** One incident for a tab the restarts did not heal (owner = GUARDIAN / RUN-DOCTOR · coordinator = OP). */
-  incident(seat: string, detail: string, now: Date): { ok: boolean; line: string; ref?: string };
+  /** One incident for a tab the restarts did not heal (owner = GUARDIAN / RUN-DOCTOR · coordinator = OP).
+   *  opts (HAND-LLM-ERROR-AUTO-RESUME): another key / owner (provider switch · KPI streak · credits). */
+  incident(seat: string, detail: string, now: Date, opts?: { key?: string; owner?: string }): { ok: boolean; line: string; ref?: string };
+  /** HAND-LLM-ERROR-AUTO-RESUME: each hand pane's screen (seat → plain text) for the seats asked · null = not readable. */
+  screens?(seats: readonly string[], now: Date): Promise<ReadonlyMap<string, string> | null> | ReadonlyMap<string, string> | null;
+  /** The screen signatures pack (graphs/policies/hand-tab-screen.yaml) · null = classes from reasons only. */
+  signatures?(): ScreenSignatures | null;
+  /** Type one resume line into an llm-error-stopped tab (remote panes = the els do path — the owner control door refuses them). */
+  resume?(seat: string, text: string, now: Date): Promise<{ ok: boolean; line: string }> | { ok: boolean; line: string };
+  /** One card to OP (deduped by key in the mail store) — the KPI streak and the credits-mode hands. */
+  card?(key: string, to: string, body: string, now: Date): { ok: boolean; line: string };
 }
 
 const caseId = (seat: string) => `tab:${seat}`;
+const llmCaseId = (seat: string) => `llm:${seat}`;
+const KPI_CASE = 'kpi:hand_tab_healthy';
+const CREDITS_CASE = 'credits:hands';
+const llmEpisodeOf = (c: Case): LlmEpisode => ({
+  seat: c.id.replace(/^llm:/u, ''),
+  resumes: Array.isArray(c.meta.resumes) ? (c.meta.resumes as unknown[]).filter((x): x is string => typeof x === 'string') : [],
+  proposed: c.meta.proposed === true,
+});
+type MetaStep = { readonly action: 'kpi-incident' | 'credits-card'; readonly seat: string; readonly why: string };
 const meta = (c: Case) => c.meta as { restarts?: number; lastRestartAt?: string | null; restartOk?: boolean; woke?: boolean; unreadAtWake?: number | null; workNextRc?: number | null };
 export const episodeOf = (c: Case): TabEpisode => ({
   seat: c.id.replace(/^tab:/u, ''), detectedAt: c.detectedAt, state: c.state,
@@ -52,35 +70,80 @@ export const episodeOf = (c: Case): TabEpisode => ({
 export function createTabHealthBody(env: BodyEnv, deps: TabHealthDeps = liveTabHealthDeps(env)): AgentBody {
   const by = `loop:${env.card.id}`;
   const owner = env.card.address;
-  let verdicts: TabVerdict[] = []; let steps: TabStep[] = [];
-  const cases = () => readCases(env.stateRoot, TAB_CASE_DOMAIN).filter(c => c.id.startsWith('tab:'));
+  let verdicts: TabVerdict[] = []; let steps: TabStep[] = []; let llmSteps: LlmStep[] = []; let metaSteps: MetaStep[] = [];
+  let sig: ScreenSignatures | null = null; let kpiNow: number | null = null; let creditsSeats: string[] = [];
+  const allCases = () => readCases(env.stateRoot, TAB_CASE_DOMAIN);
+  const cases = () => allCases().filter(c => c.id.startsWith('tab:'));
+  const caseById = (id: string) => allCases().find(c => c.id === id) ?? null;
 
   const observe = async (ctx: { now: Date }): Promise<Observation> => {
     const p = tabPolicy(pn);
-    const rows = await deps.rows(ctx.now);
-    if (!rows) { verdicts = []; steps = []; return { kpi: null, subjects: [], facts: ['손탭 줄(fed snapshot) 읽기 실패 → 모름'] }; }
-    verdicts = judgeTabs(rows, p, ctx.now);
+    const raw = await deps.rows(ctx.now);
+    if (!raw) { verdicts = []; steps = []; llmSteps = []; metaSteps = []; return { kpi: null, subjects: [], facts: ['손탭 줄(fed snapshot) 읽기 실패 → 모름'] }; }
+    // HAND-LLM-ERROR-AUTO-RESUME: the screen of every idle hand pane (a working pane needs no reading) → the screen class
+    try { sig = deps.signatures ? deps.signatures() : null; } catch { sig = null; }
+    let rows: readonly TabRow[] = raw;
+    if (sig && deps.screens) {
+      const want = raw.filter(r => r.role === 'hand' && r.pane !== 'NO-PANE' && r.pane !== 'EXITED' && r.pane !== 'WORKING' && r.screen === undefined).map(r => r.seat.toUpperCase());
+      let screens: ReadonlyMap<string, string> | null = null;
+      try { screens = want.length ? await deps.screens(want, ctx.now) : null; } catch { screens = null; }
+      if (screens) rows = raw.map(r => (r.screen === undefined && screens!.has(r.seat.toUpperCase()) ? { ...r, screen: screens!.get(r.seat.toUpperCase())! } : r));
+    }
+    verdicts = judgeTabs(rows, p, ctx.now, sig);
     for (const v of verdicts.filter(x => x.reasons.length && !x.working)) {
       openCase(env.stateRoot, { domain: TAB_CASE_DOMAIN, id: caseId(v.seat), subject: `${v.seat} 손탭`, owner, slaMin: p.sustainMin, by,
         why: v.bgDeadlineExceeded ? `bg 이주 지연 기한 초과(${v.reasons.map(r => reasonKo[r]).join(' · ')})` : v.reasons.map(r => reasonKo[r]).join(' · '),
         meta: { reasons: v.reasons, restarts: 0, restartOk: false, woke: false, lastRestartAt: null } }, ctx.now);
     }
+    // the llm-error ladder: one case per stopped tab (llm:<SEAT>) · a tab no longer stopped closes its case
+    const llmSick = new Set(verdicts.filter(v => v.reasons.includes('llm-error') && !v.working).map(v => v.seat));
+    for (const seat of llmSick) openCase(env.stateRoot, { domain: TAB_CASE_DOMAIN, id: llmCaseId(seat), subject: `${seat} LLM 오류 멈춤`, owner, slaMin: p.sustainMin, by, why: 'Could not process 로 멈춤(화면)', meta: { resumes: [], proposed: false } }, ctx.now);
+    const llmOpen = allCases().filter(c => c.id.startsWith('llm:') && c.state !== 'resolved');
+    for (const c of llmOpen.filter(c => !llmSick.has(c.id.slice(4)))) moveCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, 'resolved', { by, why: `LLM 오류 화면 사라짐 — 이어가기 ${llmEpisodeOf(c).resumes.length}회` }, ctx.now);
+    const llmEpisodes = llmOpen.filter(c => llmSick.has(c.id.slice(4))).map(llmEpisodeOf);
+    llmSteps = planLlm(verdicts, llmEpisodes, p, ctx.now);
+    // resumes did not hold (switch proposed) → the tab joins the restart ladder (same session · current build)
+    const exhausted = new Set(llmEpisodes.filter(e => e.proposed).map(e => e.seat));
+    if (exhausted.size) verdicts = verdicts.map(v => (exhausted.has(v.seat) ? { ...v, llmExhausted: true } : v));
     const episodes = cases().filter(c => c.state !== 'resolved').map(episodeOf);
     steps = planTabs(verdicts, episodes, p, ctx.now);
     const sick = verdicts.filter(v => v.reasons.length);
     const deferred = verdicts.filter(v => v.bgDeferred).length;
     const subjects: Subject[] = sick.map(v => ({ id: v.seat, kind: v.reasons[0]!, summary: `${v.seat} ${v.reasons.map(r => reasonKo[r]).join(' · ')}${v.working ? ' (일하는 중 — 손대지 않음)' : v.bgDeadlineExceeded ? ' (bg 지연 기한 초과 — HITL)' : ''}` }));
     const kpi = sustainedUnhealthy(verdicts, episodes, p, ctx.now);
+    kpiNow = kpi;
+    // KPI streak → ONE incident (+ OP card) after kpi_breach_ticks_incident breaching ticks · recovers → the case closes
+    metaSteps = [];
+    let kc = caseById(KPI_CASE);
+    let kpiMax: number | null = null;
+    try { kpiMax = pn('hand_tab_healthy_max'); } catch { kpiMax = env.card.kpi.target; }
+    if (kpi !== null && kpiMax !== null && kpi > kpiMax) {
+      if (!kc || kc.state === 'resolved') kc = openCase(env.stateRoot, { domain: TAB_CASE_DOMAIN, id: KPI_CASE, subject: 'hand_tab_healthy 위반 연속', owner, slaMin: p.sustainMin, by, why: `KPI ${kpi} > ${kpiMax}`, meta: { breachTicks: 1 } }, ctx.now);
+      else if (kc.state !== 'escalated' && !kpiIncidentDue(Number(kc.meta.breachTicks ?? 0), p)) kc = noteCase(env.stateRoot, TAB_CASE_DOMAIN, KPI_CASE, { by, why: `KPI ${kpi} > ${kpiMax}`, meta: { breachTicks: Number(kc.meta.breachTicks ?? 0) + 1 } }, ctx.now) ?? kc;
+      if (kc && kc.state !== 'escalated' && kpiIncidentDue(Number(kc.meta.breachTicks ?? 0), p)) metaSteps.push({ action: 'kpi-incident', seat: 'hand_tab_healthy', why: `hand_tab_healthy ${kpi} > ${kpiMax} 가 ${String(kc.meta.breachTicks)}틱 연속` });
+    } else if (kpi !== null && kc && kc.state !== 'resolved') {
+      moveCase(env.stateRoot, TAB_CASE_DOMAIN, KPI_CASE, 'resolved', { by, why: `KPI ${kpi} — 위반 끝` }, ctx.now);
+    }
+    // credits-mode hands: no action on the tab — one OP card per changed set (deduped) · none left → the case closes
+    creditsSeats = verdicts.filter(v => v.cls === 'credits-mode').map(v => v.seat).sort();
+    const cc = caseById(CREDITS_CASE);
+    const creditsKey = creditsSeats.join(',');
+    if (creditsSeats.length && (!cc || cc.state === 'resolved' || cc.meta.seats !== creditsKey)) metaSteps.push({ action: 'credits-card', seat: 'credits', why: `유료 크레딧 손 ${creditsSeats.length} — 깨우지 않음 · OP 결정` });
+    else if (!creditsSeats.length && cc && cc.state !== 'resolved') moveCase(env.stateRoot, TAB_CASE_DOMAIN, CREDITS_CASE, 'resolved', { by, why: '유료 크레딧 손 없음' }, ctx.now);
     const byReason = new Map<string, number>();
     for (const v of sick) for (const r of v.reasons) byReason.set(r, (byReason.get(r) ?? 0) + 1);
+    const byClass = new Map<TabClass, string[]>();
+    for (const v of verdicts) if (v.cls) byClass.set(v.cls, [...(byClass.get(v.cls) ?? []), v.seat]);
     const facts = [
       `손탭 ${verdicts.length} · 아픈 탭 ${sick.length}${byReason.size ? ` (${[...byReason].map(([r, n]) => `${reasonKo[r as keyof typeof reasonKo]} ${n}`).join(' · ')})` : ''}${deferred ? ` · bg 대기 ${deferred}` : ''} · ${p.sustainMin}분 넘게 ${kpi ?? '?'}`,
-      `사다리 ${steps.map(s => `${s.action}:${s.seat}`).join(', ') || '없음'} · 열린 사건 ${episodes.filter(e => e.state === 'escalated').length}`,
+      `분류 ${TAB_CLASSES.filter(c => byClass.has(c)).map(c => `${classKo[c]} ${byClass.get(c)!.length}`).join(' · ') || '없음'}${sig ? '' : ' (화면 안 읽음)'}`,
+      ...(['llm-error-stopped', 'credits-mode', 'waiting-hq', 'no-work'] as const).filter(c => byClass.has(c)).map(c => `${classKo[c]}: ${byClass.get(c)!.join(', ')}`),
+      `사다리 ${[...steps, ...llmSteps, ...metaSteps].map(s => `${s.action}:${s.seat}`).join(', ') || '없음'} · 열린 사건 ${episodes.filter(e => e.state === 'escalated').length}`,
     ];
     return { kpi, subjects, facts, patterns: sick.flatMap(v => v.reasons.slice(0, 1).map(r => ({ key: `tab:${r}`, lesson: `${reasonKo[r]} 손탭이 반복된다 — 재기동 문보다 상류(build 배포·감시 연결)를 본다.` }))) };
   };
 
-  const plan: AgentBody['plan'] = (): PlannedAction[] => steps.map(s => ({ action: s.action, target: s.seat, why: s.why }));
+  const plan: AgentBody['plan'] = (): PlannedAction[] => [...metaSteps, ...llmSteps, ...steps].map(s => ({ action: s.action, target: s.seat, why: s.why }));
   const verdictOf = (seat: string) => verdicts.find(v => v.seat === seat) ?? null;
   const caseOf = (seat: string) => cases().find(c => c.id === caseId(seat)) ?? null;
 
@@ -96,6 +159,11 @@ export function createTabHealthBody(env: BodyEnv, deps: TabHealthDeps = liveTabH
           if (!prep.ok) return { ok: false, line: `${seat}: seat-state 준비 실패 — ${prep.line}` };
         }
         const r = await deps.restart(seat, v, ctx.now);
+        if (c.state === 'escalated') {
+          // tab_escalated_retry_min: the incident stays open · one more same-session restart is noted on it (no new episode)
+          noteCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, { by, why: `사건 뒤 재시도 재기동 — ${r.line}`.slice(0, 300), meta: { lastRestartAt: ctx.now.toISOString(), restartOk: r.ok, ...(r.mode ? { restartMode: r.mode } : {}) } }, ctx.now);
+          return { ok: r.ok, line: `${seat}: 사건 뒤 재시도 — ${r.line}`, ref: `case:${TAB_CASE_DOMAIN}/${c.id}` };
+        }
         const restarts = episodeOf(c).restarts + 1;
         moveCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, 'acting', { by, why: `재기동 ${restarts}회 — ${r.line}`.slice(0, 300), meta: { restarts, lastRestartAt: ctx.now.toISOString(), restartOk: r.ok, woke: false, ...(r.mode ? { restartMode: r.mode } : {}) } }, ctx.now);
         return { ok: r.ok, line: `${seat}: ${r.line}`, ref: `case:${TAB_CASE_DOMAIN}/${c.id}`, ...(r.ok ? { undo: '없음 — 같은 세션 재기동(상태 그대로 · 다음 틱이 확인)' } : {}) };
@@ -129,6 +197,60 @@ export function createTabHealthBody(env: BodyEnv, deps: TabHealthDeps = liveTabH
         const r = deps.incident(seat, detail, ctx.now);
         if (r.ok) moveCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, 'escalated', { by, why: r.line.slice(0, 300), ...(r.ref ? { refs: [r.ref] } : {}) }, ctx.now);
         return { ok: r.ok, line: `${seat}: ${r.line}`, ...(r.ref ? { ref: r.ref } : {}) };
+      },
+    },
+    'resume-llm': {
+      describe: 'LLM 오류(Could not process)로 멈춘 손탭에 이어가기 한 줄(원격 pane = els do 경로) — 백오프 · 틱당 상한 · 유료 크레딧 손 제외',
+      async run(seat, ctx): Promise<ActionResult> {
+        const v = verdictOf(seat); const c = caseById(llmCaseId(seat));
+        if (!v || !v.reasons.includes('llm-error') || v.cls === 'credits-mode' || v.working) return { ok: false, line: `${seat}: 방금 판정에 LLM 오류 멈춤이 아니다` };
+        if (!c || c.state === 'resolved') return { ok: false, line: `${seat}: 열린 LLM 사건이 없다` };
+        if (!deps.resume || !sig) return { ok: false, line: `${seat}: 이어가기 문 없음` };
+        const r = await deps.resume(seat, sig.resumeText, ctx.now);
+        const resumes = [...llmEpisodeOf(c).resumes, ctx.now.toISOString()];
+        moveCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, 'acting', { by, why: `이어가기 ${resumes.length}회 — ${r.line}`.slice(0, 300), meta: { resumes } }, ctx.now);
+        return { ok: r.ok, line: `${seat}: ${r.line}`, ref: `case:${TAB_CASE_DOMAIN}/${c.id}` };
+      },
+    },
+    'propose-provider-switch': {
+      describe: '같은 손이 ‹tab_llm_fail_window_min›분 안 ‹tab_llm_fail_max›회 이어가기에도 LLM 오류 — 공급자 전환 제안 사건 한 건(RUN-DOCTOR · 조율 OP)',
+      run(seat, ctx): ActionResult {
+        const c = caseById(llmCaseId(seat)); const v = verdictOf(seat);
+        if (!c || !v) return { ok: false, line: `${seat}: 열린 LLM 사건이 없다` };
+        const ep = llmEpisodeOf(c);
+        const detail = `${seat} 손탭 — 이어가기 ${ep.resumes.length}회에도 «Could not process the request» 반복 · 공급자 전환 제안(자리 모델 교체 /model 또는 provider 전환 · 유료 크레딧 전환은 대표 결정) · 확인: els peek · eln fed snapshot`;
+        const r = deps.incident(seat, detail, ctx.now, { key: `hand-llm:${seat}`, owner: 'RUN-DOCTOR' });
+        if (r.ok) noteCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, { by, why: r.line.slice(0, 300), meta: { proposed: true } }, ctx.now);
+        return { ok: r.ok, line: `${seat}: ${r.line}`, ...(r.ref ? { ref: r.ref } : {}) };
+      },
+    },
+    'kpi-incident': {
+      describe: 'hand_tab_healthy 위반이 ‹tab_kpi_breach_ticks_incident›틱 연속 — 사건 한 건(RUN-DOCTOR · 조율 OP) + OP 카드 한 장(중복 0)',
+      run(_target, ctx): ActionResult {
+        const kc = caseById(KPI_CASE);
+        if (!kc || kc.state === 'resolved' || kc.state === 'escalated') return { ok: false, line: 'KPI 위반 사건 대상 없음(닫힘 또는 이미 올림)' };
+        const counts = TAB_CLASSES.map(c => [c, verdicts.filter(v => v.cls === c).length] as const).filter(([, n]) => n > 0).map(([c, n]) => `${classKo[c]} ${n}`).join(' · ');
+        const detail = `hand_tab_healthy ${kpiNow ?? '?'} (목표 ≤ ${env.card.kpi.target}) 가 ${String(kc.meta.breachTicks)}틱 연속 — 분류 ${counts} · 확인: eln loop body hand-tab-health status · els grep "Could not process"`;
+        const r = deps.incident('hand_tab_healthy', detail, ctx.now, { key: `hand-tab-kpi:${kc.detectedAt.slice(0, 16)}`, owner: 'RUN-DOCTOR' });
+        const card = deps.card?.(`hand-tab-kpi:${kc.detectedAt}`, 'OP', `[손탭 건강 · RUN-DOCTOR] ${detail}`, ctx.now);
+        if (r.ok) moveCase(env.stateRoot, TAB_CASE_DOMAIN, KPI_CASE, 'escalated', { by, why: `${r.line}${card ? ` · OP 카드 ${card.line}` : ''}`.slice(0, 300), ...(r.ref ? { refs: [r.ref] } : {}) }, ctx.now);
+        return { ok: r.ok, line: `KPI 사건 ${r.line}${card ? ` · OP 카드 ${card.line}` : ''}`, ...(r.ref ? { ref: r.ref } : {}) };
+      },
+    },
+    'credits-card': {
+      describe: '유료 크레딧 상태(Now using usage credits) 손 — 탭에는 손대지 않고 OP 카드 한 장(손 목록이 바뀔 때만)',
+      run(_target, ctx): ActionResult {
+        const key = creditsSeats.join(',');
+        if (!key) return { ok: false, line: '유료 크레딧 손 없음' };
+        const body = `[손탭 건강 · RUN-DOCTOR] 유료 크레딧 상태 손 ${creditsSeats.length}: ${creditsSeats.join(', ')} — 깨우지 않았다(행동 0) · 계속 쓸지·공급자 전환·쉼은 대표/OP 결정`;
+        const card = deps.card ? deps.card(`hand-tab-credits:${key}`, 'OP', body, ctx.now) : { ok: false, line: '카드 문 없음' };
+        if (!card.ok) return { ok: false, line: `OP 카드 실패 — ${card.line}` };
+        const cc = caseById(CREDITS_CASE);
+        if (!cc || cc.state === 'resolved') {
+          openCase(env.stateRoot, { domain: TAB_CASE_DOMAIN, id: CREDITS_CASE, subject: '유료 크레딧 손', owner: 'OP', slaMin: 0, by, why: body.slice(0, 200), meta: { seats: key } }, ctx.now);
+          moveCase(env.stateRoot, TAB_CASE_DOMAIN, CREDITS_CASE, 'escalated', { by, why: `OP 카드 ${card.line}`, meta: { seats: key } }, ctx.now);
+        } else noteCase(env.stateRoot, TAB_CASE_DOMAIN, CREDITS_CASE, { by, why: `손 목록 바뀜 — OP 카드 ${card.line}`, meta: { seats: key } }, ctx.now);
+        return { ok: true, line: `OP 카드 ${card.line} (${creditsSeats.join(', ')})` };
       },
     },
     recover: {
@@ -177,6 +299,25 @@ export function writeTabHandoff(stateRoot: string, seat: string, v: TabVerdict, 
   ].join('\n');
   writeFileSync(file, body, 'utf8');
   return file;
+}
+
+/** seat → host-addressed pane (`host:ws/tab/pane`) for every hand pane `els ls` lists (this host + the registered hosts). */
+async function handPaneAddresses(): Promise<Map<string, string> | null> {
+  const { execFile } = await import('node:child_process');
+  const { installedBin } = await import('../../instance/cli-bin.js');
+  const raw = await new Promise<string | null>(res => execFile(installedBin('els'), ['ls'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 << 20 }, (err, stdout) => res(err ? null : String(stdout))));
+  if (!raw) return null;
+  try {
+    const panes = (JSON.parse(raw) as { panes?: Array<Record<string, unknown>> }).panes ?? [];
+    const out = new Map<string, string>();
+    for (const p of panes) {
+      const seat = String(p.seat ?? '').toUpperCase();
+      if (!seat || String(p.state ?? '') === 'exited') continue;
+      const address = typeof p.address === 'string' ? p.address : `${String(p.ws)}/${String(p.tab)}/${String(p.pane)}`;
+      if (!out.has(seat)) out.set(seat, address);
+    }
+    return out;
+  } catch { return null; }
 }
 
 export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
@@ -279,16 +420,64 @@ export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
         return { ok: true, line: r.posted ? `work next 깨움 ${r.line}` : `깨움 창 안 — ${r.line}` };
       } catch (e) { return { ok: false, line: `깨움 실패 — ${e instanceof Error ? e.message.slice(0, 140) : String(e)}` }; }
     },
-    incident(seat, detail, now) {
+    incident(seat, detail, now, opts) {
       try {
         const live = require('../../kit/incident/live.js') as typeof import('../../kit/incident/live.js');
         const k = require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js');
         const io = live.liveIncidentIo(env.stateRoot, live.msgStoreMail(env.card.address));
         if (!io) return { ok: false, line: '사건 정책 읽기 실패' };
-        const owner = detail.includes('HITL') ? 'OP' : 'GUARDIAN';
-        const r = k.raise(io, { key: `hand-tab:${seat}`, owner, coordinator: 'OP', severity: 'P1', detail, by: `loop:${env.card.id}` }, now);
-        return r.outcome === 'refused' ? { ok: false, line: `사건 거절 — ${r.error ?? '?'}` } : { ok: true, line: `사건 ${r.outcome} (${owner} · OP)`, ref: `incident:hand-tab:${seat}` };
+        // HAND-LLM-ERROR-AUTO-RESUME: the hand-tab fault owner is RUN-DOCTOR (대표 12-02 «손들 정상화 책임») · HITL stays OP
+        const owner = opts?.owner ?? (detail.includes('HITL') ? 'OP' : 'RUN-DOCTOR');
+        const key = opts?.key ?? `hand-tab:${seat}`;
+        const r = k.raise(io, { key, owner, coordinator: 'OP', severity: 'P1', detail, by: `loop:${env.card.id}` }, now);
+        return r.outcome === 'refused' ? { ok: false, line: `사건 거절 — ${r.error ?? '?'}` } : { ok: true, line: `사건 ${r.outcome} (${owner} · OP)`, ref: `incident:${key}` };
       } catch (e) { return { ok: false, line: `사건 실패 — ${e instanceof Error ? e.message.slice(0, 140) : String(e)}` }; }
+    },
+    signatures: () => readScreenSignatures(),
+    async screens(seats) {
+      try {
+        const addr = await handPaneAddresses();
+        if (!addr) return null;
+        const want = seats.filter(s => addr.has(s));
+        const out = new Map<string, string>();
+        const { execFile } = await import('node:child_process');
+        const { installedBin } = await import('../../instance/cli-bin.js');
+        const els = installedBin('els');
+        // 출처: graphs/policies/els-dump.yaml pane_timeout_ms 와 같은 꼴 — 한 pane 읽기 상한(원격 창 하나가 틱을 붙잡지 않게)
+        const PANE_READ_TIMEOUT_MS = 15_000; // not-policy: transport bound, same role as els dump's per-pane timeout
+        const READS_IN_FLIGHT = 6; // not-policy: transport concurrency
+        const queue = [...want];
+        const worker = async (): Promise<void> => {
+          for (let seat = queue.shift(); seat; seat = queue.shift()) {
+            const text = await new Promise<string | null>(res => execFile(els, ['read', addr.get(seat)!], { encoding: 'utf8', timeout: PANE_READ_TIMEOUT_MS, maxBuffer: 1 << 20 }, (err, stdout) => res(err ? null : String(stdout))));
+            if (text !== null) out.set(seat, text);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(READS_IN_FLIGHT, want.length) }, worker));
+        return out;
+      } catch { return null; }
+    },
+    async resume(seat, text) {
+      try {
+        const addr = await handPaneAddresses();
+        const target = addr?.get(seat);
+        if (!target) return { ok: false, line: 'els ls 에서 손 pane 주소를 찾지 못했다' };
+        const { spawnSync } = await import('node:child_process');
+        const { installedBin } = await import('../../instance/cli-bin.js');
+        // els send: a host-addressed pane goes through the els do path (the owner control door refuses remote targets) ·
+        // a local pane takes the verified send. From = OP (DSP/RUN-DOCTOR's L0 door) so the receiver sees who typed.
+        const r = spawnSync(installedBin('els'), ['send', target, text], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, ELANOUS_TRACK: 'OP' } });
+        return r.status === 0
+          ? { ok: true, line: `이어가기 입력 ${target} — ${String(r.stdout).trim().slice(0, 80)}` }
+          : { ok: false, line: `els send rc=${r.status} ${String(r.stderr || r.stdout).trim().slice(0, 100)}` };
+      } catch (e) { return { ok: false, line: `이어가기 실패 — ${e instanceof Error ? e.message.slice(0, 140) : String(e)}` }; }
+    },
+    card(key, to, body) {
+      try {
+        const live = require('../../kit/incident/live.js') as typeof import('../../kit/incident/live.js');
+        const id = live.msgStoreMail(env.card.address)(key, to, body);
+        return { ok: true, line: id !== null ? `#${id}` : '이미 보냄(중복 0)' };
+      } catch (e) { return { ok: false, line: e instanceof Error ? e.message.slice(0, 120) : String(e) }; }
     },
   };
 }

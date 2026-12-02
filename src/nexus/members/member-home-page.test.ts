@@ -9,7 +9,7 @@ const member: MemberHomePageInput = {
   name: "회원 A",
   email: "a@example.test",
   publicId: "elan-member-a",
-  referralUrl: "https://elanous.ai/r/ElanvitalAI",
+  referralUrl: "https://elanous.ai/r/joosung80",
   membership: {
     label: "무료 멤버",
     note: "유료 멤버십은 2027년 2월 시작 예정입니다",

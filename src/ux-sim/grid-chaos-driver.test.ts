@@ -19,7 +19,7 @@ function topology(): GridChaosTopology {
   return {
     headquartersGridId: 'G0',
     grids: [
-      { id: 'G0', hosts: [makeHost('G0', 'mbp'), makeHost('G0', 'node-b')] },
+      { id: 'G0', hosts: [makeHost('G0', 'mbp'), makeHost('G0', 'msb1')] },
       { id: 'G1', hosts: [makeHost('G1', 'aws1'), makeHost('G1', 'aws2')] },
       { id: 'G2', hosts: [makeHost('G2', 'gcp1'), makeHost('G2', 'gcp2')] },
     ],

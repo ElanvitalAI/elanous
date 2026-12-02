@@ -156,12 +156,12 @@ test('remote checkout with a local mirror origin receives the caller repository 
     expect(unavailable.lines.join('\n')).toContain('gate receipt: full radius (repository-origin-unavailable)');
     expect(readdirSync(receipts)).toHaveLength(0);
 
-    process.env.ELANOUS_GATE_REPOSITORY_IDENTITY = 'https://github.com/ElanvitalAI/elanous';
+    process.env.ELANOUS_GATE_REPOSITORY_IDENTITY = 'https://github.com/joosung80/elanous-agent';
     const identified = runSelfGateCli(fixture.cwd, { base, includeImporterTests: true }, deps);
     expect(identified.lines.join('\n')).not.toContain('repository-origin-unavailable');
     expect(readdirSync(receipts)).toHaveLength(1);
     const receipt = JSON.parse(readFileSync(join(receipts, readdirSync(receipts)[0]!), 'utf8')) as { repositoryHash: string };
-    expect(receipt.repositoryHash).toBe(createHash('sha256').update('https://github.com/ElanvitalAI/elanous').digest('hex'));
+    expect(receipt.repositoryHash).toBe(createHash('sha256').update('https://github.com/joosung80/elanous-agent').digest('hex'));
   } finally {
     if (previousChild === undefined) delete process.env.ELANOUS_GATE_REMOTE_CHILD; else process.env.ELANOUS_GATE_REMOTE_CHILD = previousChild;
     if (previousIdentity === undefined) delete process.env.ELANOUS_GATE_REPOSITORY_IDENTITY; else process.env.ELANOUS_GATE_REPOSITORY_IDENTITY = previousIdentity;

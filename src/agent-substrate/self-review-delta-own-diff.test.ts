@@ -53,9 +53,9 @@ function harness(o: { review?: ReviewResult } = {}) {
         headRefOid: HEAD_NORMAL,
         headRefName: 'feature/review',
         baseRefName: 'main',
-        headRepositoryOwner: { login: 'ElanvitalAI' },
+        headRepositoryOwner: { login: 'joosung80' },
         headRepository: { name: 'elanous-agent' },
-        url: 'https://github.com/ElanvitalAI/elanous/pull/41135',
+        url: 'https://github.com/joosung80/elanous-agent/pull/41135',
         baseRefOid: BASE_NORMAL,
       };
       const picked: Record<string, unknown> = {};

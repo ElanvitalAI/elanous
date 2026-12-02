@@ -4,8 +4,13 @@
 //    but leased capsules had no execution body running remote work and delivering signed receipts.
 // C: Reuse existing remote doors strictly by work kind — NO new remote runner:
 //    - judge-candidate / e4-run  -> land-graph pregate host path (RES/tools/pregate --light --host)
-//    - security-review           -> `eln self review <pr> --remote <host> --json` (via guardian LLM supply plan; GLM forbidden)
-//    - generic (long work)       -> `eln mission run --host <host>` hand
+//    - security-review           -> `eln self review <pr> --json` (via guardian LLM supply plan; GLM forbidden) — `self review`
+//                                   has no host option and the root `--remote <name>` is a nexus bookmark (only as a LEADING flag),
+//                                   so the review runs on this host inside the review slot door; the lease host is accounting only
+//    CAPSULE-DOOR-ARGV (대표 12-02 17:0x P0): 12-01 22:01Z → every review / cell-E4 capsule died «unknown option '--remote'» (0/200 ·
+//    queue 78 · oldest 22 h) — the argv was compared to literals, never parsed. capsule-executor.argv.test.ts now feeds each
+//    built argv to the real commander program (unknown command / option = fail).
+//    - generic (long work)       -> `eln mission run --prompt <cell@head> --output-format json` hand (no host option)
 //    Renew leases while running (D1), fence every sign through ScaleOutExecutor.commitLease (0 double-signs),
 //    and persist durable receipts for judge-butler / review-loop consumption.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -199,8 +204,9 @@ export function buildCapsuleDoorInvocation(
         },
       };
     }
-    // Cell-level judge/E4 queue row without PR number uses the existing checklist evidence CLI door routed to host.
-    const args = ['release', 'checklist', 'evidence', 'run', item.cell, '--remote', host];
+    // Cell-level judge/E4 queue row without PR number uses the existing checklist evidence CLI door routed to host
+    // (`evidence run --host <name>` = the GATE-DESK host preference · the run itself goes through the gate-remote door).
+    const args = ['release', 'checklist', 'evidence', 'run', item.cell, '--host', host];
     if (opts.releaseVersion) args.push('--version', opts.releaseVersion);
     return {
       ok: true,
@@ -227,20 +233,20 @@ export function buildCapsuleDoorInvocation(
         host,
         workKind: item.kind,
         command: elanousBin,
-        args: ['self', 'review', String(item.pr), '--remote', host, '--json', ...supply.cliArgs],
+        args: ['self', 'review', String(item.pr), '--json', ...supply.cliArgs],
         ...(supply.lane ? { lane: supply.lane } : {}),
         env,
       },
     };
   }
 
-  // generic / long work -> existing `eln mission` hand door
+  // generic / long work -> existing `eln mission run` hand door. `mission run` has no host / goal option (CAPSULE-DOOR-ARGV
+  // sweep 12-02: `--host <h> --goal <g>` was an unknown option — no generic producer is live yet, so it never ran): the goal is
+  // the prompt and the mission places its own agent; the lease host stays the accounting host.
   const missionArgs = [
     'mission',
     'run',
-    '--host',
-    host,
-    '--goal',
+    '--prompt',
     `${item.cell}@${item.head.slice(0, 12)}`,
     '--output-format',
     'json',

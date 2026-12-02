@@ -838,7 +838,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
         request.method === "POST" &&
         (path === "/v1/members/app-slot" ||
           path === "/v1/members/app-slot/name" ||
-          path === "/v1/members/org-code");
+          path === "/v1/members/org-code" ||
+          path === "/v1/members/logout");
       if (
         origin &&
         origin !== webOrigin &&
@@ -995,6 +996,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           "/v1/members/app-slot/session",
           APP_SLOT_EXCHANGE_PATH,
           "/v1/members/owner",
+          "/v1/members/logout",
           MEMBER_GOOGLE_CALLBACK_PATH,
         ].includes(path)
       ) {
@@ -2089,7 +2091,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           if (!/^[a-z][a-z0-9]{2,19}$/.test(requested))
             throw new Error("invalid member ID");
           if (
-            (requested === "user" || typeof ownerUnlockCode === "string") &&
+            (requested === "joosung" || typeof ownerUnlockCode === "string") &&
             (authorization || member?.id !== memberId)
           ) {
             return withCors(
@@ -2857,6 +2859,28 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             error: "app-session-unavailable",
           });
         }
+      }
+      if (path === "/v1/members/logout") {
+        if (request.method !== "POST")
+          return withCors(
+            request,
+            json({ error: "method-not-allowed" }, 405),
+            webOrigin,
+          );
+        if (origin !== webOrigin && origin !== callback.origin)
+          return json({ error: "origin-not-allowed" }, 403);
+        const token = sessionFromCookie(request);
+        const at = new Date(now()).toISOString();
+        const member = token ? options.store.memberForSession(token, at) : null;
+        if (!member || !token || !options.store.revokeSession?.(token, at)) {
+          const denied = json({ error: "unauthorized" }, 401);
+          denied.headers.append("set-cookie", expiredCookie());
+          return withCors(request, denied, webOrigin);
+        }
+        options.webChatHandoff?.revokeDerivedForMember(member.id);
+        const response = json({ loggedOut: true }, 200);
+        response.headers.append("set-cookie", expiredCookie());
+        return withCors(request, response, webOrigin);
       }
       if (path === "/v1/members" && request.method === "DELETE") {
         if (origin !== webOrigin)

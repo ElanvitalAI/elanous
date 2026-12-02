@@ -4,7 +4,7 @@
 //
 // A row is one thing a person can do: the raw key bytes, the action the app runs, an English label (user-facing text — no
 // internal words), a group (where it sits in the popup) and a context (when it applies: always, on the tile grid, on the
-// popup terminal, on a focused popup). Rows with `parse: false` are the same chord read differently in a context (ctrl+b q
+// popup terminal, or on a focused popup). Rows with `parse: false` are the same chord read differently in a context (ctrl+b q
 // hides the popup terminal while it has the keys) — the router already knows the chord from its normal row.
 
 /** What ctrl+b <key> means (the key router's output). */
@@ -12,13 +12,20 @@ export type KeyAction =
   | 'detach' | 'next' | 'previous' | 'next-workspace' | 'toggle-sidebar' | 'new' | 'new-workspace'
   | 'new-chat' | 'rename-tab' | 'close' | 'close-workspace' | 'help' | 'goto' | 'scroll-up' | 'scroll-down' | 'move-tab' | 'toggle-agents-order'
   | 'expand-all' | 'collapse-all' | 'toggle-active' | 'toggle-group' | 'list-page-up' | 'list-page-down' | 'list-home' | 'list-end' | 'tabs-left' | 'tabs-right' | 'tile'
-  | 'voice' | 'sidechat' | 'obsidian' | 'cycle-focus' | 'memo' | 'files' | 'popup-term' | 'escape' | 'move-layer' | 'quit';
+  | 'voice' | 'sidechat' | 'obsidian' | 'cycle-focus' | 'memo' | 'files' | 'popup-term' | 'escape' | 'move-layer' | 'quit'
+  | 'right-toggle' | 'right-cycle' | 'right-shell' | 'right-files' | 'right-obsidian' | 'right-wider' | 'right-narrower' | 'right-follow'
+  | 'right-attach' | 'right-attach-screen' | 'right-approve' | 'right-reject'
+  | 'capsule-steer' | 'capsule-promote';
+
 /** What a key means on the tile grid (no ctrl+b: the grid is read-only, so plain keys are free). */
-export type TileAction = 'tile-left' | 'tile-down' | 'tile-up' | 'tile-right' | 'tile-zoom' | 'tile-page-prev' | 'tile-page-next' | 'tile-level-up';
+export type TileAction =
+  | 'tile-left' | 'tile-down' | 'tile-up' | 'tile-right' | 'tile-zoom'
+  | 'tile-page-prev' | 'tile-page-next' | 'tile-level-up'
+  | 'tile-filter-active' | 'tile-filter-remote' | 'tile-scope-cycle';
 
 export type ShortcutContext = 'normal' | 'tile' | 'popup-term' | 'overlay';
 export const SHORTCUT_CONTEXTS: readonly ShortcutContext[] = ['normal', 'tile', 'popup-term', 'overlay'];
-export const SHORTCUT_GROUPS = ['Panes & tabs', 'Workspaces', 'Views', 'Popup terminal', 'Scrolling', 'Session', 'Tile view'] as const;
+export const SHORTCUT_GROUPS = ['Panes & tabs', 'Workspaces', 'Views', 'Side panel', 'Popup terminal', 'Scrolling', 'Session', 'Tile view'] as const;
 export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number];
 
 export interface KeyBinding {
@@ -26,7 +33,8 @@ export interface KeyBinding {
   readonly keys: readonly string[];
   /** What the person reads: «ctrl+b j / l / n». */
   readonly chord: string;
-  readonly action: KeyAction | TileAction;
+  /** 'mouse-copy' = a display-only row (ELS-PANE-COPY: the mouse gesture has no key). */
+  readonly action: KeyAction | TileAction | 'mouse-copy' | 'mouse-resize';
   readonly label: string;
   readonly group: ShortcutGroup;
   readonly context: ShortcutContext;
@@ -66,7 +74,9 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: [','], action: 'rename-tab', label: 'Rename the tab', group: 'Panes & tabs' }),
   row({ keys: ['m'], action: 'move-tab', label: 'Move the tab to a workspace', group: 'Panes & tabs' }),
   row({ keys: ['x'], action: 'close', label: 'Close the tab', group: 'Panes & tabs' }),
-  row({ keys: ['b', 's'], action: 'toggle-sidebar', label: 'Show or hide the side list', group: 'Panes & tabs' }),
+  row({ keys: ['S'], action: 'capsule-steer', label: 'Steer capsule tab', group: 'Panes & tabs' }),
+  row({ keys: ['P'], action: 'capsule-promote', label: 'Promote capsule to hand tab', group: 'Panes & tabs' }),
+  row({ keys: ['b', 's'], action: 'toggle-sidebar', label: 'Collapse or expand the side list', group: 'Panes & tabs' }),
   row({ keys: ['g'], action: 'toggle-agents-order', label: 'Group or sort the agent list', group: 'Panes & tabs' }),
   // ELS-GROUP-FOLD-CONTROL: + / - expand / collapse every agent group · space or enter folds the selected pane's group.
   row({ keys: [' ', '\r'], action: 'toggle-group', label: "Fold the selected tab's group", group: 'Panes & tabs' }),
@@ -87,6 +97,24 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: ['M'], action: 'memo', label: 'Memo pad', group: 'Views' }),
   row({ keys: ['\t'], action: 'cycle-focus', label: 'Move the keys: popups ↔ tab', group: 'Views', context: 'overlay' }),
   row({ keys: ['r'], action: 'move-layer', label: 'Move / resize the focused popup', group: 'Views', context: 'overlay' }),
+  // Side panel (ELS-RIGHT-SIDETAB · 대표 12-02): the right column — shell / files. e shows or collapses it (b is the left list);
+  // < > move its border like tmux resize-pane -L / -R (repeat < > without ctrl+b for a moment after); Tab moves the keys.
+  row({ keys: ['e'], action: 'right-toggle', label: 'Show or collapse', group: 'Side panel' }),
+  row({ keys: ['E'], action: 'right-cycle', label: 'Next view', group: 'Side panel' }),
+  row({ keys: ['T'], action: 'right-shell', label: 'Shell view', group: 'Side panel' }),
+  row({ keys: ['F'], action: 'right-files', label: 'Files view', group: 'Side panel' }),
+  row({ keys: ['O'], action: 'right-obsidian', label: 'Obsidian notes view', group: 'Side panel' }),
+  row({ keys: ['<'], action: 'right-wider', label: 'Wider / narrower (repeat)', group: 'Side panel' }),
+  row({ keys: ['>'], action: 'right-narrower', label: 'Wider / narrower (repeat)', group: 'Side panel' }),
+  row({ keys: ['.'], action: 'right-follow', label: "Go to the tab's folder", group: 'Side panel' }),
+  // ELS-SIDE-SHELL-PTY-LOOP (대표 12-02): the shell's output back into the eln tab's input line as a file (eln tabs only).
+  row({ keys: ['y'], action: 'right-attach', label: 'Selection or last output → eln', group: 'Side panel' }),
+  row({ keys: ['Y'], action: 'right-attach-screen', label: 'Whole shell screen → eln', group: 'Side panel' }),
+  // PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): the side shell's held line — the SAME approval card the Agents row and
+  // Telegram answer (first answer wins). y/n stay the tab's: v (✓) approves, d (deny) rejects.
+  row({ keys: ['v'], action: 'right-approve', label: 'Approve / reject a held line', group: 'Side panel' }),
+  row({ keys: ['d'], action: 'right-reject', label: 'Approve / reject a held line', group: 'Side panel' }),
+  row({ keys: [], chord: 'Mouse drag', action: 'mouse-resize', label: 'Resize at the │ border', group: 'Side panel', prefix: false, parse: false }),
   // Popup terminal (ELS-POPUP-TERM) — on the terminal, ctrl+b q / x / m mean «hide · close · to a tab».
   row({ keys: ['`'], action: 'popup-term', label: 'Show or hide the popup terminal', group: 'Popup terminal' }),
   row({ keys: ['q'], action: 'detach', label: 'On it: hide (keeps running)', group: 'Popup terminal', context: 'popup-term', parse: false }),
@@ -107,6 +135,8 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: ['?'], action: 'help', label: 'Show or hide these shortcuts', group: 'Session' }),
   row({ keys: ['q'], action: 'detach', label: 'Leave els (all keeps running)', group: 'Session' }),
   row({ keys: ['Q'], action: 'quit', label: 'Quit and close this workspace', group: 'Session' }),
+  // ELS-PANE-COPY (대표 12-02): a drag selects inside the tab only and copies on release (the side list never rides along).
+  row({ keys: [], chord: 'Mouse drag', action: 'mouse-copy', label: 'Copy text from the tab only', group: 'Session', prefix: false, parse: false }),
   // Tile view (ELS-TILE-MODE) — plain keys on the grid.
   row({ keys: ['h', '\u001b[D', '\u001bOD'], chord: TILE_MOVE, action: 'tile-left', label: 'Move between tiles', group: 'Tile view', context: 'tile', prefix: false }),
   row({ keys: ['j', '\u001b[B', '\u001bOB'], chord: TILE_MOVE, action: 'tile-down', label: 'Move between tiles', group: 'Tile view', context: 'tile', prefix: false }),
@@ -116,6 +146,9 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: ['['], chord: '[ / ]', action: 'tile-page-prev', label: 'Previous / next page', group: 'Tile view', context: 'tile', prefix: false }),
   row({ keys: [']'], chord: '[ / ]', action: 'tile-page-next', label: 'Previous / next page', group: 'Tile view', context: 'tile', prefix: false }),
   row({ keys: ['\u001b'], action: 'tile-level-up', label: 'Up: space → spaces → all', group: 'Tile view', context: 'tile', prefix: false }),
+  row({ keys: ['a'], action: 'tile-filter-active', label: 'Toggle active-only filter', group: 'Tile view', context: 'tile', prefix: false }),
+  row({ keys: ['r'], action: 'tile-filter-remote', label: 'Include or exclude remote 🌐 panes', group: 'Tile view', context: 'tile', prefix: false }),
+  row({ keys: ['s'], action: 'tile-scope-cycle', label: 'Cycle scope: all → spaces → space', group: 'Tile view', context: 'tile', prefix: false }),
 ];
 
 const isSequence = (key: string): boolean => key.length > 1 && key.startsWith('\u001b');

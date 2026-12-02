@@ -298,7 +298,7 @@ export interface ReplOpts {
   initialSessionId: string | undefined;
   /** Force a fresh session even if active marker exists. */
   forceNew: boolean;
-  /** `--continue`/`--resume` — 활성 세션 이어하기(명시). 대표 #73: 기본은 새 세션. */
+  /** `--continue`/`--resume` — 활성 세션 이어하기(명시). CEO #73: 기본은 새 세션. */
   continueActive?: boolean;
   /** Enable the tool loop (Read/Grep/Bash/...). Default true — REPL
    *  is the agent surface; users opt out with --no-tools. */
@@ -467,7 +467,7 @@ export function buildReplTools(options: {
   readonly seatMemoryContext?: { seat: string; dir: string };
 } = {}): {
   specs: LLMToolSpec[];
-  dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  dispatch: (name: string, args: Record<string, unknown>, dctx?: { signal?: AbortSignal }) => Promise<unknown>;
 } {
   // The Next chat REPL is a separate, sticky process: the TUI parent's runner
   // singleton is not inherited. Keep one registry for this child across turns.
@@ -503,6 +503,15 @@ export function buildReplTools(options: {
           ? (dispatched as { output: string }).output
           : JSON.stringify(dispatched);
         return coordinator ? coordinatorElsReadResult(args, result) : result;
+      });
+      // ELS-SIDE-SHELL-PTY-LOOP (대표 12-02): the right panel's shell beside this tab — same els gate, one registry door.
+      const { sideShellRuntime } =
+        require('../tool-runtime/side-shell-runtime.js') as typeof import('../tool-runtime/side-shell-runtime.js');
+      const side = getToolRuntime(sideShellRuntime.id) ?? (registerToolRuntime(sideShellRuntime), sideShellRuntime);
+      specs.push(side.spec);
+      dispatchByName.set(side.spec.name, async (args, callSignal) => {
+        const dispatched = await dispatchToolByName(side.spec.name, args, { surface: 'dashboard', ...(callSignal ? { signal: callSignal } : {}) });
+        return typeof (dispatched as { output?: unknown }).output === 'string' ? (dispatched as { output: string }).output : JSON.stringify(dispatched);
       });
     }
   }
@@ -584,6 +593,21 @@ export function buildReplTools(options: {
     const assign = require('../skills/tools/seat-assign-tool.js') as typeof import('../skills/tools/seat-assign-tool.js');
     specs.push(assign.buildSeatAssignTool());
     dispatchByName.set(assign.SEAT_ASSIGN_TOOL_NAME, async args => (await assign.dispatchSeatAssign(args as Record<string, unknown>)).output);
+  }
+  // SEAT-SELF-EXIT-TOOL — graceful turn-boundary self-exit (verifies HANDOFF closing line + human/OP approval).
+  if (!process.env.ELANOUS_HARNESS_ROLE?.trim()) {
+    const selfExitIpc = require('../tui-client/next-self-exit.js') as typeof import('../tui-client/next-self-exit.js');
+    const ipcTool = selfExitIpc.createReplSelfExitTool(
+      (options.shellApprovalProcess ?? process) as unknown as import('../tui-client/next-self-exit.js').SelfExitIpcProcess,
+    );
+    if (ipcTool) {
+      specs.push(ipcTool.spec);
+      dispatchByName.set(ipcTool.spec.name, async args => ipcTool.dispatch(args as Record<string, unknown>));
+    } else {
+      const selfExit = require('../skills/tools/seat-self-exit-tool.js') as typeof import('../skills/tools/seat-self-exit-tool.js');
+      specs.push(selfExit.buildSeatSelfExitTool());
+      dispatchByName.set(selfExit.SEAT_SELF_EXIT_TOOL_NAME, async args => (await selfExit.dispatchSeatSelfExit(args as Record<string, unknown>, { cwd: getSessionCwd() })).output);
+    }
   }
   // SESSION-AUTOPILOT — the structured switch (autopilot_set) and the person's goal stack, in every session.
   {
@@ -827,8 +851,8 @@ export function buildReplTools(options: {
           },
           getToolRuntime: () => undefined,
           dispatchToolRuntime: async (n) => ({ error: `runtime unavailable in REPL: ${n}` }),
-          dispatchPluginTool: async (toolName, toolArgs) => {
-            const routed = await pluginBridge.dispatchPluginTool(toolName, toolArgs);
+          dispatchPluginTool: async (toolName, toolArgs, toolSignal) => {
+            const routed = await pluginBridge.dispatchPluginTool(toolName, toolArgs, combineSignals(callSignal, toolSignal));
             declineGuard.observe(routed);
             if (!routed.ok) return routed;
             if (toolName === 'brief_today') {

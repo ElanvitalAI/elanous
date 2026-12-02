@@ -17,6 +17,10 @@ const handSeat: Principal = { id: 'HAND-ELN-ELS-MCP', kind: 'eln', seat: 'HAND-E
 const target = (workspace: string): ControlTarget => ({ workspace, pane: 'p1', shell: false });
 
 describe('defaultDecision(순수 함수)', () => {
+  test('webhooks never inherit seat defaults, including an OP seat', () => {
+    expect(defaultDecision({ id: 'hook:ci', kind: 'webhook' }, target('HQ'), 'do', false)).toBeNull();
+    expect(defaultDecision({ id: 'hook:ci', kind: 'webhook', seat: 'OP' }, target('HQ'), 'do', false)).toBeNull();
+  });
   test('OP 좌석은 남의 workspace do를 허용', () => {
     expect(defaultDecision(opSeat, target('HQ'), 'do', false))
       .toEqual({ allow: true, reason: 'default rules: OP seat commands all panes' });

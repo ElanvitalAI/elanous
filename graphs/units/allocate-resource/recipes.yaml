@@ -1,0 +1,9 @@
+# Read-only recipes for the pre-TA allocate-resource unit.
+allocator-resource-probe:
+  command: >-
+    bun -e 'const out={outcome:"done",substrate_signals:{source:"harness-substrate-default"},host_candidates:[],result:{stage:"probe-substrate"},evidence:{readOnly:true}};console.log(JSON.stringify(out))'
+  timeout_ms: 15000
+allocator-resource-admit:
+  command: >-
+    bun -e 'const out={outcome:"done",resource_lease:{source:"allocator-supervisor"},pool_member:null,result:{stage:"admit-pool"},evidence:{readOnly:true}};console.log(JSON.stringify(out))'
+  timeout_ms: 15000

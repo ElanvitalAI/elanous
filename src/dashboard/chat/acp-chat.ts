@@ -7,7 +7,7 @@
 // Design:
 //
 //   • One `DashboardAcpChat` instance per dashboard lifetime.
-//   • Per backend (claude / codex / gemini) one session, reused across
+//   • Per backend (claude / codex) one session, reused across
 //     `/acp <backend> <msg>` calls so the conversation persists.
 //   • `active.backendId` tracks the last-used backend; a bare `/acp
 //     <msg>` targets it.
@@ -47,12 +47,12 @@ import { getUserConfig } from '../../user-config/reader.js';
 import { debug } from '../../debug/log.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 
-export type AcpBackendId = 'claude' | 'gemini' | 'codex-app-server';
+export type AcpBackendId = 'claude' | 'codex-app-server';
 
 /** User-facing display name for a backend id. The registry id
  *  `'codex-app-server'` is too internal for chat surfaces — sprint 5C
  *  (2026-04-28) adds this helper so chat lines render as `codex`
- *  while the underlying type stays stable. claude / gemini are short
+ *  while the underlying type stays stable. claude is short
  *  enough to render as-is. */
 export function displayBackendName(id: AcpBackendId): string {
   if (id === 'codex-app-server') return 'codex';
@@ -586,7 +586,6 @@ export class DashboardAcpChat {
  *  aliases:
  *    'cc' → claude
  *    'cx' / 'codex' / 'cas' / 'codex-app-server' → codex-app-server
- *    'gm' → gemini
  *
  *  Sprint 5B (2026-04-28) removed the legacy 'cxn' / 'codex-native'
  *  and 'codex-acp-zed' / 'codex-zed' escape aliases. They now return
@@ -597,7 +596,7 @@ export class DashboardAcpChat {
 export function parseAcpBackend(token: string | undefined): AcpBackendId | null {
   if (!token) return null;
   const id = canonicalizeBackendId(token);
-  return id === 'claude' || id === 'gemini' || id === 'codex-app-server'
+  return id === 'claude' || id === 'codex-app-server'
     ? id
     : null;
 }
@@ -634,7 +633,6 @@ export function parseAcpSlash(sub: string, args: string[], chat: DashboardAcpCha
       'ACP chat (T7):',
       '  /acp claude [msg]      talk to claude-code-acp',
       '  /acp codex  [msg]      talk to codex app-server (canonical · RPC v2)',
-      '  /acp gemini [msg]      talk to gemini (--experimental-acp)',
       '  /acp cas    [msg]      alias for /acp codex',
       '  /acp <msg>             talk to last-used backend',
       '  /acp <backend> --multi [first msg]  enter sticky multi-turn (subsequent input → backend)',
@@ -657,7 +655,7 @@ export function parseAcpSlash(sub: string, args: string[], chat: DashboardAcpCha
   if (sub === 'drop') {
     const target = parseAcpBackend(args[0]);
     if (!target) {
-      return { kind: 'message', lines: ['  /acp drop: specify backend (claude|codex|gemini)'] };
+      return { kind: 'message', lines: ['  /acp drop: specify backend (claude|codex)'] };
     }
     return { kind: 'drop', backend: target };
   }

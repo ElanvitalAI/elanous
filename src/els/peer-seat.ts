@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { runtimeProcessIdentity, type RuntimeProcess } from './seat-runtime.js';
 
 export const peerIdentitySupported = (platform: string): boolean => platform === 'darwin';
 export const validHerdrPane = (pane: string): boolean => /^w[A-Za-z0-9]+:p[0-9]+$(?![\s\S])/.test(pane);
@@ -264,4 +265,66 @@ export async function resolveAncestorPane(
     }
     return;
   } catch { return; }
+}
+
+/**
+ * ELS-TOOL-SHELL-PROOF (0.4.2 «무터미널 도구 셸 pane 증명 — auth-fallback:unprovable-pane-credential ×150-200/h 해소»):
+ * prove the socket peer descends from the claimed pane's shell WITHOUT the tty/session pins. A tool shell
+ * (Claude Code · codex `hand` Bash — spawned `setsid`, no controlling tty) has no tty for `processIdentity` to
+ * read, so `verifyPanePeer` alone could never prove it: every such shell fell to the local-operator fallback
+ * (`auth-fallback:unprovable-pane-credential`, ×150-200/hour) — handing a seat AGENT the person-only operator
+ * role — and its own tab rename/close was refused outright. The same descent is provable ttyless, from the
+ * runtime identity (proc_bsdinfo start-time birth):
+ * - the peer's identity is the one captured at connection time (`expect`): same pid, same start — the socket
+ *   kernel-holds that pid, so a recycled pid cannot impersonate the caller;
+ * - every chain member is read fresh, same uid, a well-formed start stamp, a parent that decreases;
+ * - the chain must reach the binding's shell pid of the EXACT claimed pane (one shell row for that pid) —
+ *   a shell of any OTHER pane closes the proof (cross-pane replay stays denied), a token unknown to the
+ *   registry never classifies at all (classify stays ledger-only);
+ * - both reads re-run before accepting: binding generation and the whole shell list must be unchanged, and
+ *   every chain member re-read stable (start·ppid·uid) — mid-proof pid reuse fails closed.
+ */
+export function verifyPanePeerTtyless(
+  pid: number | undefined, uid: number | undefined, pane: string,
+  binding: () => { readonly pid: number; readonly start: string; readonly generation: string } | undefined,
+  shells: () => readonly { readonly pane: string; readonly pid: number }[],
+  expect: RuntimeProcess | undefined,
+  identity: (pid: number) => RuntimeProcess | undefined = runtimeProcessIdentity,
+): boolean {
+  try {
+    if (!pid || uid === undefined || !expect || expect.pid !== pid || expect.uid !== uid) return false;
+    const target = binding();
+    if (!target || !Number.isSafeInteger(target.pid) || !target.start || !target.generation) return false;
+    const shellList = shells();
+    if (shellList.filter(s => s.pid === target.pid && s.pane === pane).length !== 1 ||
+        shellList.some(s => s.pid === target.pid && s.pane !== pane)) return false;
+    const chain: RuntimeProcess[] = [];
+    let current = pid;
+    while (current > 1 && chain.length < 128) {
+      if (chain.some(item => item.pid === current)) return false;
+      const item = current === pid ? expect : identity(current);
+      if (!item || item.pid !== current || item.uid !== uid || !/^\d+:\d+$/.test(item.start) ||
+          !Number.isSafeInteger(item.ppid) || item.ppid <= 0) return false;
+      chain.push(item);
+      const nearest = shellList.filter(s => s.pid === current);
+      if (nearest.length) {
+        if (nearest.length !== 1 || nearest[0]!.pane !== pane || current !== target.pid || item.start !== target.start) return false;
+        const live = binding();
+        if (!live || live.pid !== target.pid || live.start !== target.start || live.generation !== target.generation) return false;
+        const currentShells = shells();
+        if (chain.some(old => {
+          const before = shellList.filter(s => s.pid === old.pid).map(s => s.pane).sort();
+          const after = currentShells.filter(s => s.pid === old.pid).map(s => s.pane).sort();
+          return before.length !== after.length || before.some((value, i) => value !== after[i]);
+        })) return false;
+        return chain.every(old => {
+          const now = old.pid === pid ? expect : identity(old.pid);
+          return !!now && now.pid === old.pid && now.uid === old.uid && now.start === old.start && now.ppid === old.ppid;
+        });
+      }
+      if (item.ppid >= current) return false;
+      current = item.ppid;
+    }
+    return false;
+  } catch { return false; }
 }

@@ -33,6 +33,8 @@ export function pairVerdict(path: string, base: string, mine: string, other: str
 /** Review-time forecast for `pr@head` (writes the record's `review` row) · null = the PR has no record. Never throws. */
 export function liveReviewForecast(stateRoot: string, repo: string, pr: number, head: string, now = new Date()): { forecast: 'auto' | 'semantic'; finding: string | null } | null {
   try {
+    const hotRows = readHotRows(stateRoot);
+    if (!hotRows.length) return null;
     const heads = new Map<number, string | null>();
     const headOf = (n: number): string | null => {
       // a private ref per PR (never FETCH_HEAD: a concurrent fetch in the same repo would swap it)
@@ -52,7 +54,7 @@ export function liveReviewForecast(stateRoot: string, repo: string, pr: number, 
     };
     // a bound on the review save path: at most PAIR_MAX pairs are read (each ≤ 3 bounded git calls) — the rest are unknown
     let calls = 0;
-    const r = reviewForecast(readHotRows(stateRoot), pr, (path, other) => {
+    const r = reviewForecast(hotRows, pr, (path, other) => {
       if (++calls > PAIR_MAX) return null;
       ensureHead();
       const oh = headOf(other);

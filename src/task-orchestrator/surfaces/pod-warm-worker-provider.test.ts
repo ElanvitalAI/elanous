@@ -81,7 +81,7 @@ test('real quota prevents any HQ or invalid host preparation while a valid host 
     expect(() => new WarmPodProvider({ ...opts, candidates: [{ ...candidate, host }] })).toThrow('invalid warm candidate');
   }
   expect(kubectlCalls).toBe(0);
-  const provider = new WarmPodProvider({ ...opts, candidates: [{ ...candidate, host: 'node-b' }] });
+  const provider = new WarmPodProvider({ ...opts, candidates: [{ ...candidate, host: 'msb1' }] });
   (provider as any).readClusterQuarantineState = () => 'available';
   let attempts = 0;
   const prepare = spyOn(provider, 'ensureStandingWorker').mockImplementation(async () => { attempts++; return true; });
@@ -1354,12 +1354,12 @@ test('WARM-POD-PRODUCER-UID-FU-FU6: production --reconcile absorbs a config-decl
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'kubectl'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WARM_KUBECTL_MARKER"\nexit 1\n', { mode: 0o700 });
     const file = join(root, 'provider.json');
-    const prepareSpec = { ...spec, name: 'warm-node-b', nodeName: 'pool-node-b-server-0' };
+    const prepareSpec = { ...spec, name: 'warm-msb1', nodeName: 'pool-msb1-server-0' };
     writeFileSync(file, JSON.stringify({
-      candidates: [{ host: 'node-b', tier: 'standard', spec: prepareSpec }],
+      candidates: [{ host: 'msb1', tier: 'standard', spec: prepareSpec }],
       controlUrl: 'http://127.0.0.1:31413/',
       memberToken: '1'.repeat(64),
-      machineTokens: { 'node-b': '2'.repeat(64) },
+      machineTokens: { 'msb1': '2'.repeat(64) },
       prepareFlock: false,
     }), { mode: 0o600 });
     // The private config is loaded by the real loadWarmPodProvider call chain of --reconcile;
@@ -2911,13 +2911,13 @@ test('WARM-REUSE-TIME-PAIRS: production --reconcile wires pairingGateFile and ec
   const root = mkdtempSync(join(tmpdir(), 'warm-provider-pairing-cli-'));
   try {
     const file = join(root, 'provider.json');
-    const prepareSpec = { ...spec, name: 'warm-node-b', nodeName: 'pool-node-b-server-0' };
+    const prepareSpec = { ...spec, name: 'warm-msb1', nodeName: 'pool-msb1-server-0' };
     const gateFile = 'src/example/worker.test.ts';
     writeFileSync(file, JSON.stringify({
-      candidates: [{ host: 'node-b', tier: 'standard', spec: prepareSpec }],
+      candidates: [{ host: 'msb1', tier: 'standard', spec: prepareSpec }],
       controlUrl: 'http://127.0.0.1:31413/',
       memberToken: '1'.repeat(64),
-      machineTokens: { 'node-b': '2'.repeat(64) },
+      machineTokens: { 'msb1': '2'.repeat(64) },
       pairingGateFile: gateFile,
     }), { mode: 0o600 });
     // The private config path is the real production loadWarmPodProvider call chain; kubectl
@@ -2935,8 +2935,8 @@ test('WARM-REUSE-TIME-PAIRS: production --reconcile wires pairingGateFile and ec
     const legs = lines[1]?.warmReuseTimeLegs;
     expect(Array.isArray(legs)).toBe(true);
     expect(legs.length).toBe(1);
-    expect(legs[0]).toMatchObject({ gateKey: gateFile + '/' + prepareSpec.cutSha + '/node-b', leg: 'cold',
-      file: gateFile, commit: prepareSpec.cutSha, host: 'node-b', reuse: false, podUid: '', success: false });
+    expect(legs[0]).toMatchObject({ gateKey: gateFile + '/' + prepareSpec.cutSha + '/msb1', leg: 'cold',
+      file: gateFile, commit: prepareSpec.cutSha, host: 'msb1', reuse: false, podUid: '', success: false });
     expect(legs[0].totalDurationMs).toBe(legs[0].prepareDurationMs);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
@@ -2945,13 +2945,13 @@ test('WARM-REUSE-TIME-PAIRS: production --pairs joins the cold CLI leg persisted
   const root = mkdtempSync(join(tmpdir(), 'warm-provider-pairs-cli-'));
   try {
     const file = join(root, 'provider.json');
-    const prepareSpec = { ...spec, name: 'warm-node-b', nodeName: 'pool-node-b-server-0' };
+    const prepareSpec = { ...spec, name: 'warm-msb1', nodeName: 'pool-msb1-server-0' };
     const gateFile = 'src/example/worker.test.ts';
     writeFileSync(file, JSON.stringify({
-      candidates: [{ host: 'node-b', tier: 'standard', spec: prepareSpec }],
+      candidates: [{ host: 'msb1', tier: 'standard', spec: prepareSpec }],
       controlUrl: 'http://127.0.0.1:31413/',
       memberToken: '1'.repeat(64),
-      machineTokens: { 'node-b': '2'.repeat(64) },
+      machineTokens: { 'msb1': '2'.repeat(64) },
       pairingGateFile: gateFile,
     }), { mode: 0o600 });
     // NODE_ENV is dropped so the child boots the production log store instead of the test-disabled one.
@@ -2967,9 +2967,9 @@ test('WARM-REUSE-TIME-PAIRS: production --pairs joins the cold CLI leg persisted
     expect({ status: query.status, stderr: query.stderr }).toEqual({ status: 0, stderr: '' });
     const rows = JSON.parse(query.stdout.trim()).warmReuseTimePairs;
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ gateKey: gateFile + '/' + prepareSpec.cutSha + '/node-b', file: gateFile,
-      commit: prepareSpec.cutSha, host: 'node-b',
-      cold: { file: gateFile, commit: prepareSpec.cutSha, host: 'node-b', reuse: false, podUid: '', success: false,
+    expect(rows[0]).toEqual({ gateKey: gateFile + '/' + prepareSpec.cutSha + '/msb1', file: gateFile,
+      commit: prepareSpec.cutSha, host: 'msb1',
+      cold: { file: gateFile, commit: prepareSpec.cutSha, host: 'msb1', reuse: false, podUid: '', success: false,
         prepareDurationMs: rows[0].cold.prepareDurationMs, totalDurationMs: rows[0].cold.prepareDurationMs },
       warm: null });
     expect(rows[0].cold.prepareDurationMs).toBeGreaterThanOrEqual(0);
@@ -3117,13 +3117,13 @@ test('WARM-REUSE-TIME-PAIRS: pairing joins only the same file·commit·host and 
   const pairs = pairWarmReuseTimeLegs([
     leg({}),
     leg({ leg: 'warm', reuse: true, prepareDurationMs: 0, totalDurationMs: 300 }),
-    leg({ gateKey: 'f.test.ts/c/node-b', host: 'node-b', leg: 'warm', reuse: true, prepareDurationMs: 0, totalDurationMs: 200 }),
+    leg({ gateKey: 'f.test.ts/c/msb1', host: 'msb1', leg: 'warm', reuse: true, prepareDurationMs: 0, totalDurationMs: 200 }),
     leg({ gateKey: 'forged/key' }),
     leg({ totalDurationMs: 'slow' }),
     null,
   ]);
   expect(pairs.map(row => [row.gateKey, row.cold?.totalDurationMs ?? null, row.warm?.totalDurationMs ?? null]))
-    .toEqual([['f.test.ts/c/test-host', 5_000, 300], ['f.test.ts/c/node-b', null, 200]]);
+    .toEqual([['f.test.ts/c/test-host', 5_000, 300], ['f.test.ts/c/msb1', null, 200]]);
 });
 
 test('standing Pod preparation refuses a candidate without a pinned node', async () => {
@@ -3137,38 +3137,38 @@ test('standing Pod preparation refuses a candidate without a pinned node', async
 });
 
 test('WARM-POOL-PROVIDER-DEPLOY: assembles deterministic private templates, rejects missing fields, and keeps its output mode 600', () => {
-  const first = assembleWarmPoolProviderConfig(warmPoolAssemblerInput('node-b'));
-  const second = assembleWarmPoolProviderConfig(warmPoolAssemblerInput('node-b'));
+  const first = assembleWarmPoolProviderConfig(warmPoolAssemblerInput('msb1'));
+  const second = assembleWarmPoolProviderConfig(warmPoolAssemblerInput('msb1'));
   expect({ ...first, memberToken: '', machineTokens: {} }).toEqual({ ...second, memberToken: '', machineTokens: {} });
   expect(first).toMatchObject({ controlUrl: 'http://127.0.0.1:31413/', profileConfig: { pod: { warmPoolProfile: 'gate' } },
     expandPoolTemplatesToQuota: true,
-    poolTemplates: [{ host: 'node-b', tier: 'standard', spec: { kubectlContext: 'k3d-elanous-pool',
-      nodeName: 'pool-node-b-server-0', image: `registry.example/elanous@sha256:${'d'.repeat(64)}`,
+    poolTemplates: [{ host: 'msb1', tier: 'standard', spec: { kubectlContext: 'k3d-elanous-pool',
+      nodeName: 'pool-msb1-server-0', image: `registry.example/elanous@sha256:${'d'.repeat(64)}`,
       sourceMirrorHostPath: '/srv/elanous-mirror' } }] });
-  const defaultQuotaInput = warmPoolAssemblerInput('node-b');
+  const defaultQuotaInput = warmPoolAssemblerInput('msb1');
   delete (defaultQuotaInput.config.pod.warmPool as any).expandPoolTemplatesToQuota;
   expect(assembleWarmPoolProviderConfig(defaultQuotaInput).expandPoolTemplatesToQuota).toBe(false);
-  const secureControl = assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'),
+  const secureControl = assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'),
     controlUrl: 'https://control.example:8413/' });
   expect(secureControl.controlUrl).toBe('https://control.example:8413/');
-  const defaultHttpsControl = assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), controlUrl: 'https://control.example:443/' });
+  const defaultHttpsControl = assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), controlUrl: 'https://control.example:443/' });
   expect(defaultHttpsControl.controlUrl).toBe('https://control.example/');
-  expect(assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), controlUrl: 'http://control.example:80/' }).controlUrl)
+  expect(assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), controlUrl: 'http://control.example:80/' }).controlUrl)
     .toBe('http://control.example/');
-  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), controlUrl: 'ftp://control.example:8413/' }))
+  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), controlUrl: 'ftp://control.example:8413/' }))
     .toThrow('controlUrl must be an http or https URL with an explicit port');
-  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), controlUrl: 'https://control.example/' }))
+  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), controlUrl: 'https://control.example/' }))
     .toThrow('controlUrl must be an http or https URL with an explicit port');
-  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), controlUrl: 'https://control.example\\path:8413/' }))
+  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), controlUrl: 'https://control.example\\path:8413/' }))
     .toThrow('controlUrl must be an http or https URL with an explicit port');
   for (const controlUrl of ['https://@control.example:8413/', 'https://user:pass@control.example:8413/', 'https://control.example:8413/?token=x',
     'https://control.example:8413/#fragment', 'https://control.example:8413/?', 'https://control.example:8413/#']) {
-    expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), controlUrl }))
+    expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), controlUrl }))
       .toThrow('controlUrl must be an http or https URL with an explicit port');
   }
-  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), config: { pod: {}, harness: {} } }))
+  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), config: { pod: {}, harness: {} } }))
     .toThrow('pod.warmPoolProfile is required');
-  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('node-b'), config: { pod: warmPoolAssemblerInput('node-b').config.pod, harness: {} } }))
+  expect(() => assembleWarmPoolProviderConfig({ ...warmPoolAssemblerInput('msb1'), config: { pod: warmPoolAssemblerInput('msb1').config.pod, harness: {} } }))
     .toThrow('harness.imageCommit is required');
   const root = mkdtempSync(join(tmpdir(), 'warm-pool-config-'));
   try {
@@ -3187,16 +3187,16 @@ test('WARM-POOL-PROVIDER-DEPLOY: assembles deterministic private templates, reje
 });
 
 test('WARM-POOL-PROVIDER-DEPLOY: single-candidate config does not expand the host quota', () => {
-  const assembled = assembleWarmPoolProviderConfig(warmPoolAssemblerInput('node-b'));
-  const single: WarmPoolProviderConfig = selectSingleWarmPoolCandidate(assembled, 'node-b/standard');
+  const assembled = assembleWarmPoolProviderConfig(warmPoolAssemblerInput('msb1'));
+  const single: WarmPoolProviderConfig = selectSingleWarmPoolCandidate(assembled, 'msb1/standard');
   expect(single.poolTemplates).toEqual([]);
   expect(single.candidates).toHaveLength(1);
-  expect(single.candidates[0]).toMatchObject({ host: 'node-b', tier: 'standard', kind: 'gate', spec: {
-    name: 'warm-node-b-standard-gate-1', workerId: 'warm-node-b-aaaaaaaaaaaa-gate-standard-1',
-    memoryLimit: '16Gi', nodeName: 'pool-node-b-server-0',
+  expect(single.candidates[0]).toMatchObject({ host: 'msb1', tier: 'standard', kind: 'gate', spec: {
+    name: 'warm-msb1-standard-gate-1', workerId: 'warm-msb1-aaaaaaaaaaaa-gate-standard-1',
+    memoryLimit: '16Gi', nodeName: 'pool-msb1-server-0',
   } });
   expect(() => selectSingleWarmPoolCandidate(assembled, 'test-host/standard')).toThrow('warm pool template not found: test-host/standard');
-  expect(() => selectSingleWarmPoolCandidate(assembled, 'node-b/unknown')).toThrow('--single-candidate must be HOST/lite');
+  expect(() => selectSingleWarmPoolCandidate(assembled, 'msb1/unknown')).toThrow('--single-candidate must be HOST/lite');
   const root = mkdtempSync(join(tmpdir(), 'warm-pool-single-candidate-'));
   try {
     const file = join(root, 'provider.json');
@@ -3210,13 +3210,13 @@ test('WARM-POOL-PROVIDER-DEPLOY: production CLIs redact tokens, reconcile with f
   async () => {
   const root = mkdtempSync(join(tmpdir(), 'warm-pool-assembler-cli-'));
   const controlRoot = join(root, 'control');
-  const productionHost = 'node-b';
+  const productionHost = 'msb1';
   const controlServer = startControlServer({ root: controlRoot, port: 0, leaseView: { async get() {
     return { holder: productionHost, generation: 1, iAmHolder: true, known: true };
   } } });
   const device = createFakeKubectl({ context: 'k3d-elanous-pool', node: `pool-${productionHost}-server-0`, podReadinessOnCreate: true });
   // One declared slot keeps this production CLI integration bounded while still exercising a real reconcile.
-  const pools = [{ purpose: 'gate', fanoutGroupId: 'g', members: [{ host: 'node-b', count: 1,
+  const pools = [{ purpose: 'gate', fanoutGroupId: 'g', members: [{ host: 'msb1', count: 1,
     digest: `sha256:${'d'.repeat(64)}`, role: 'both' as const }],
   fanoutGroup: { shard: { kind: 'gate' as const, input: 'i', result: 'r', fingerprint: 'f' } },
   fingerprint: { runtime: 'bun', environment: 'linux', skillPacks: [] }, cleanup: { procedure: 'clean', verify: 'verify' } }];
@@ -3350,7 +3350,7 @@ test('WARM-POOL-PROVIDER-DEPLOY: production CLIs redact tokens, reconcile with f
     expect(podReads).toHaveLength(3);
     const rawPodQueries = rawPodRequests.map(path => new URLSearchParams(path.slice(path.indexOf('?') + 1)));
     expect(rawPodQueries).toHaveLength(3); // Source: #36630
-    expect(rawPodQueries.filter(query => query.get('fieldSelector')?.startsWith('metadata.name=warm-node-b-standard-'))).toHaveLength(2); // Source: #36630
+    expect(rawPodQueries.filter(query => query.get('fieldSelector')?.startsWith('metadata.name=warm-msb1-standard-'))).toHaveLength(2); // Source: #36630
     expect(rawPodQueries.filter(query => query.get('labelSelector') === 'elanous.kind=warm-worker')).toHaveLength(1);
     expect(rawPodQueries.filter(query => query.get('labelSelector') === 'elanous.kind=warm-worker,elanous.ai/quarantined!=true')).toHaveLength(1); // Source: #36630
     expect(rawPodQueries.every(query => query.get('limit') === '25')).toBe(true);

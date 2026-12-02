@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-PUBLISH-ROLLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Graph publish and rollback ledger enforces immutable versioned snapshots, SHA-256 integrity, active pointer transitions, and fail-closed tamper detection"
+    }
+  }
+}

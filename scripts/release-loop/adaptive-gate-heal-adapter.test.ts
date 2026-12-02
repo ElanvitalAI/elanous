@@ -451,7 +451,7 @@ test('RELEASE-RUN-HEAL-IMAGE-MISSING sim: same run builds and pins cut image, th
   const version = '0.3.6';
   const cut = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: join(import.meta.dir, '../..'), encoding: 'utf8' }).stdout.trim();
   expect(cut).toMatch(/^[0-9a-f]{40}$/);
-  const pool = 'pool-node-b@node-b:1';
+  const pool = 'pool-msb1@msb1:1';
   const digest = `sha256:${'9'.repeat(64)}`;
   const imageBuildCommits: string[] = [];
   const imageSourceGitCommands: Array<{ args: string[]; cwd: string }> = [];
@@ -504,7 +504,7 @@ test('RELEASE-RUN-HEAL-IMAGE-MISSING sim: same run builds and pins cut image, th
         syncImages: async (members, _image, commit, options) => {
           imageBuildCommits.push(commit ?? '');
           expect(commit).toBe(cut);
-          expect(members.map((member) => member.context)).toEqual(['pool-node-b']);
+          expect(members.map((member) => member.context)).toEqual(['pool-msb1']);
           expect(options?.buildScript).toContain('/docker/harness/build.sh');
           imageReady = true;
           return new Map(members.map((member) => [member.context, { ok: true, action: 'built', detail: 'simulated registry build', ms: 1 }])) as Awaited<ReturnType<typeof syncPoolImages>>;

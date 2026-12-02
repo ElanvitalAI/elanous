@@ -36,7 +36,8 @@ test('simulated and untagged message mirror ticks never reach fake GitHub or adv
   const effects: string[] = [];
   let state: MsgMirrorState | null = { version: 1, target: { repo: 'owner/repo', issueNumber: MIRROR_ISSUE }, messageCursor: 0,
     summaryWindowEnd: START_TIME };
-  const message: Message = { id: MESSAGE_ID, from: 'TC', to: 'OP', kind: 'incident', body: 'fake incident', createdAt: MESSAGE_TIME };
+  const message: Message = { id: MESSAGE_ID, from: 'TC', to: 'OP', kind: 'incident', body: 'fake incident', createdAt: MESSAGE_TIME,
+    provenance: { universe: 'prod', source: 'real' } };
   const options: MsgMirrorTickOptions = {
     nowMs: Date.parse(TICK_TIME),
     source: { latestId: () => MESSAGE_ID, listAfter: () => [message], listWindow: () => [] },

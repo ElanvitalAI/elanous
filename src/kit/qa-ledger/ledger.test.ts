@@ -110,3 +110,21 @@ test('the shipped policy reads · promotions skip mail shapes, crown topics and 
   const rt = buildRetro({ ledger: buildLedger(at(0), at(240), [{ source: 'block', rows }]), lands: 3, promotedRules: 0, policy: p, slot: '20261130-01', hq: 'OP', now: new Date(T) });
   expect([rt.kpi.questions, rt.kpi.questionsPerLand, rt.meeting.length, rt.hypotheses.some(h => h.includes('질문이 구조 필드를 달지 않는다 — 칸 ref 0/3'))]).toEqual([9, 3, 5, true]);
 });
+
+// QA-UP-LAND-GH-ERROR — self-retry rows (incident.skip · `to` = the graph itself) are answered by the graph's own
+// next row for that PR: a decision / another class / a landing all prove the read recovered. Only a PR whose every
+// later row repeats the same refusal stays unanswered.
+test('land self-retry: the next non-identical row answers · repeated same refusal stays unanswered', () => {
+  const events = [
+    { at: at(1), pr: 9, event: 'refused', cls: 'gh-error', why: 'pr re-read failed' },
+    { at: at(2), pr: 9, event: 'refused', cls: 'gh-error', why: 'pr re-read failed' },   // same refusal repeats (no answer yet)
+    { at: at(3), pr: 9, event: 'decision', why: 'order' },                              // read recovered — the graph decided
+    { at: at(1), pr: 10, event: 'refused', cls: 'gh-error', why: 'pr re-read failed' },
+    { at: at(2), pr: 10, event: 'refused', cls: 'gh-error', why: 'pr re-read failed' },  // never recovers in the window
+  ];
+  const rows = landRows(events, { sinceMs: T, untilMs: T + 240 * 60_000, refusedEvents: ['refused'], answerEvents: ['landed'], selfClasses: ['gh-error'] }, R);
+  expect(rows.map(r => [r.pr, r.cause, r.to, r.toPath, r.answer ? `${r.answer.subject}/${r.answer.how}` : null, r.unanswered])).toEqual([
+    [9, 'land:gh-error', 'LAND-GRAPH', 'graph retry (incident.skip gh-error)', 'auto/land:decision', false],
+    [10, 'land:gh-error', 'LAND-GRAPH', 'graph retry (incident.skip gh-error)', null, true],
+  ]);
+});

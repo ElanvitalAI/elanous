@@ -14,6 +14,7 @@ import { seatMarks, type SeatMarkInput } from './seat-marks.js';
 import { readMasterTabsPolicy } from './master-tabs.js';
 import { agentEntry, remoteMark } from './agent-entry.js';
 import { heartbeatRow, isLoopTabTitle, loopFoldKey, loopsFoldedByDefault, loopsSubHead, type LoopFacts } from './loop-agents.js';
+import { CEO_CROWN_BADGE, formatCeoWaitingAge } from './ceo-badge-failover.js';
 
 export interface SpaceTabRow extends PaneRow {
   readonly command?: readonly string[];
@@ -30,6 +31,8 @@ export interface SpaceTabRow extends PaneRow {
   /** ELS-PANE-LABEL-MODEL-FIRST: the model the pane's eln reported (agent-event meta) and the server's last real event time. */
   readonly model?: string;
   readonly lastEventAtMs?: number;
+  /** ELS-CEO-BADGE-FAILOVER: active unanswered CEO message assigned to this tab (OP on arrival, or RES on failover). */
+  readonly ceoBadge?: boolean;
 }
 
 const STALL_MARK = '⏸';
@@ -92,8 +95,8 @@ const isShellCommand = (command: readonly string[]): boolean => {
   while (at + 1 < command.length && WRAPPERS.has(baseName(command[at]!))) at++;
   return command.length > 0 && SHELLS.has(baseName(command[at]!).replace(/^-/, ''));
 };
-/** ELS-AGENTS-HIDE-SHELL: a local pane with no agent that runs a bare shell or has exited — never an agents row of its own. */
-const isBareShell = (row: SpaceTabRow): boolean => !row.agent && !row.remote && (row.bareShell === true || row.state === 'exited');
+/** ELS-AGENTS-HIDE-SHELL: a local pane with no agent that runs a bare shell or has exited — never an agents row of its own. Capsules stay visible. */
+const isBareShell = (row: SpaceTabRow): boolean => !row.agent && !row.remote && !row.capsuleWorkerId && (row.bareShell === true || row.state === 'exited');
 const EXITED_MARK = '⏹';
 
 /**
@@ -174,6 +177,30 @@ const markOf = (rows: readonly PaneRow[]): string => {
 };
 
 interface Space { readonly wsId: string; readonly name: string; readonly panes: readonly SpaceTabRow[] }
+/** HND-ONE-SPACE: the id prefix of a space that exists on other hosts only (no local namesake) — `logical:HND`. */
+export const LOGICAL_WS_PREFIX = 'logical:';
+/**
+ * HND-ONE-SPACE (대표 12-02 12:5x «HND 스페이스 안에 원격손 · 서버별로 스페이스가 나뉘어야 할 이유?»): the rows as the screen groups
+ * them. A pane's PTY stays with its own host's els server (the address `host:ws/tab/pane` is unchanged — select, read, input and
+ * close go by it), but its SPACE is the logical one: a remote row whose own space has a local namesake (msb1's HND → HQ's HND)
+ * carries that local space's id and name; one with no local namesake shares `logical:<NAME>` with the same space of every other
+ * host. The host is the row's badge («⇄host» / its display name), never a space of its own. Rows without a space name (herdr
+ * panes, older origins) stay per host. Display only — the journal, the server and the federation listing are not touched.
+ */
+export function logicalSpaceRows<T extends PaneRow>(rows: readonly T[]): T[] {
+  const local = new Map<string, { readonly wsId: string; readonly name: string }>();
+  for (const row of rows) if (!row.remote && row.workspace && !local.has(row.workspace.toLocaleUpperCase())) local.set(row.workspace.toLocaleUpperCase(), { wsId: row.wsId, name: row.workspace });
+  return rows.map((row) => {
+    if (!row.remote || !row.remoteSpace) return row;
+    const name = row.remoteSpace.toLocaleUpperCase();
+    const home = local.get(name) ?? { wsId: `${LOGICAL_WS_PREFIX}${name}`, name };
+    return home.wsId === row.wsId && home.name === row.workspace ? row : { ...row, wsId: home.wsId, workspace: home.name };
+  });
+}
+/** HND-ONE-SPACE: the hosts of a space's panes, local first («local» for this host's own panes). */
+export function spaceHosts(panes: readonly PaneRow[]): string[] {
+  return [...new Set(panes.map((row) => row.remote ?? 'local'))].sort((a, b) => (a === 'local' ? -1 : b === 'local' ? 1 : 0));
+}
 const spacesOf = (rows: readonly SpaceTabRow[]): Space[] =>
   [...new Set(rows.map((row) => row.wsId))].map((wsId) => {
     const panes = rows.filter((row) => row.wsId === wsId);
@@ -222,6 +249,7 @@ export function isActiveSeat(row: SpaceTabRow): boolean {
   if (row.exit) return false;
   if (seatMarks(markInput(row)).needsPerson) return true;
   const word = wordOfState(row.state);
+  if (row.capsuleWorkerId) return word !== 'done';
   return word === 'working' || word === 'blocked' || word === 'failed';
 }
 
@@ -317,7 +345,9 @@ function fixedSeatPriority<T extends { readonly row: SpaceTabRow }>(rows: readon
 /** ELS-MASTER-TABS: the badge after a master tab's name (graphs/policies/els-master-tabs.yaml · plain text = the terminal theme's colours). */
 export const masterBadge = (row: { readonly master?: boolean }): string => row.master ? readMasterTabsPolicy().badge : '';
 
-export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, height: number, home?: string, ceoPendingRed = 0, emptyCoordinators: readonly { wsId: string; name: string; remote?: string; stale?: boolean }[] = [], selectedEmpty?: string, agentsOrder: 'grouped' | 'status' = 'grouped', actingSeat?: string, listTop?: number, groupFolds: GroupFolds = new Map(), activeOnly = false, spacesTop?: number, loopFacts: ReadonlyMap<string, LoopFacts> = new Map(), recentlyIdle: ReadonlySet<string> = new Set()): SpaceListLayout {
+export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, height: number, home?: string, ceoPendingRed = 0, emptyCoordinators: readonly { wsId: string; name: string; remote?: string; stale?: boolean }[] = [], selectedEmpty?: string, agentsOrder: 'grouped' | 'status' = 'grouped', actingSeat?: string, listTop?: number, groupFolds: GroupFolds = new Map(), activeOnly = false, spacesTop?: number, loopFacts: ReadonlyMap<string, LoopFacts> = new Map(), recentlyIdle: ReadonlySet<string> = new Set(), ceoOldestAgeMs?: number): SpaceListLayout {
+  const listed = rows;
+  rows = logicalSpaceRows(rows);
   const chosen = selectedEmpty ?? selectedSpace(rows, selectedPane);
   type Item = { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly bold?: boolean; readonly coordinator?: boolean; readonly dimTail?: string; readonly group?: { readonly ws: string; readonly folded: boolean }; readonly band?: { readonly name: string; readonly right: string }; readonly painted?: string };
   // 출처: OP #134199/#134203 — 스페이스 줄에는 동작 상태를 표시하지 않는다(조율자 ⭐ 표식과 원격 사망 ✕만).
@@ -329,7 +359,7 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
   const items: Item[] = [];
   let agentsFrom = -1;   // ELS-SIDE-SPLIT-SCROLL: index of the «─» rule — spaces above it, the pinned agents head and the agents below
   let activeAgentsHead = -1, activeWordCells = 0;
-  const pendingEmpty = emptyCoordinators.filter((space) => !rows.some((row) => row.wsId === space.wsId));
+  const pendingEmpty = emptyCoordinators.filter((space) => !listed.some((row) => row.wsId === space.wsId) && !rows.some((row) => row.wsId === space.wsId));
   const addEmpty = (space: typeof pendingEmpty[number]): void => {
     const baton = actingSeat && !space.remote && space.name.toLocaleUpperCase() === 'OP' ? ` → ${actingSeat} acting` : '';
     items.push({ text: headCells(` ${space.stale ? `${UNREACHABLE_MARK} ` : ''}⭐ ${space.name.toLocaleUpperCase()}${baton}`, width), ws: space.wsId, ...(chosen === space.wsId ? { mode: 'focus' as const } : {}) });
@@ -337,11 +367,15 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
   for (const space of pendingEmpty.filter((space) => !space.remote)) addEmpty(space);
   const spaceLine = (space: Space, indent: string): void => {
     const selected = space.wsId === chosen;
-    items.push({ text: badgedLine(` ${indent}${nameHead(space)}`, personCount(space.panes), width - 1), ws: space.wsId, pane: space.panes[0]!.pane, ...(selected ? { mode: 'focus' as const } : {}) });
+    const spaceMain = space.panes.find((p) => !p.capsuleHeadless) ?? space.panes[0]!;
+    items.push({ text: badgedLine(` ${indent}${nameHead(space)}`, personCount(space.panes), width - 1), ws: space.wsId, pane: spaceMain.pane, ...(selected ? { mode: 'focus' as const } : {}) });
     // 출처: OP #134227 — 포커스된 스페이스만 2줄(부제 «N agents · 가지»), 그 어떤 스페이스도 2줄을 넘지 않는다.
-    const cwd = space.panes[0]!.cwd;
+    const cwd = spaceMain.cwd;
     const branch = cwd ? (baseName(cwd) || cwd) : space.name;
-    if (selected) items.push({ text: `   ${indent}${tailCells(`${space.panes.length} agent${space.panes.length === 1 ? '' : 's'} · ${branch}`, Math.max(1, width - 3 - indent.length))}`, mode: 'dim' });
+    // HND-ONE-SPACE: a space whose panes run on several hosts says how many — the hosts are badges on its rows, not spaces.
+    const hosts = spaceHosts(space.panes);
+    const where = hosts.length > 1 ? `${hosts.length} hosts` : branch;
+    if (selected) items.push({ text: `   ${indent}${tailCells(`${space.panes.length} agent${space.panes.length === 1 ? '' : 's'} · ${where}`, Math.max(1, width - 3 - indent.length))}`, mode: 'dim' });
   };
   // ELS-FIRST-RUN-FU3 ③: herdr's seat panes are one bundle under a «herdr» head, folded unless one of its spaces is selected.
   const all = spacesOf(rows);
@@ -417,8 +451,13 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
         const progress = workerProgress(row.pane, rows);
         const indent = child ? '  ↳ ' : '';
         const entry = agentEntry({ name: `${row.seat ?? (row.agent && labelName(row) === row.agent ? space.name.toLocaleUpperCase() : labelName(row))}${row.remote ? `@${row.remote.toLowerCase()}` : ''}`, title: tabName(row.title), ...(row.agent ? { agent: row.agent } : {}), ...(row.model ? { model: row.model } : {}), ...(row.command ? { command: row.command } : {}), groupSpace: space.name, ...(row.remote ? { remote: row.remote } : {}), ...(row.lastEventAtMs ? { lastEventAtMs: row.lastEventAtMs } : {}), ...(row.display ? { display: row.display } : {}) }, now);
-        out.push({ text: badgedLine(` ${indent}${mark} ${isActing(row) ? '[OP 대행] ' : ''}${entry.head}`, `${row.master ? ` ${masterBadge(row)}` : ''}${row.stale ? '' : unreadBadge(row)}${child && workerDone(row) ? ' ✓' : ''}${progress ? ` ${progress.done}/${progress.total}` : ''}`, width - 1), pane: row.pane, ws: space.wsId, ...(row.spaceCoordinator || coordinator ? { bold: true } : {}), ...(coordinator ? { coordinator: true } : {}), ...(entry.model ? { dimTail: entry.model } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
-        if (twoLine && entry.detail) out.push({ text: headCells(`    ${child ? '    ' : ''}${entry.detail}`, width), mode: 'dim' });
+        const capsuleBadge = row.capsuleWorkerId ? [row.capsuleTier ? `[${row.capsuleTier}]` : undefined, row.capsuleElapsed].filter(Boolean).join(' ') : '';
+        const capsuleSuffix = capsuleBadge ? ` ${capsuleBadge}` : '';
+        const detail = row.capsuleWorkerId
+          ? [row.capsuleKind, row.capsuleTier, row.capsuleElapsed, entry.detail].filter(Boolean).join(' · ')
+          : entry.detail;
+        out.push({ text: badgedLine(` ${indent}${mark} ${isActing(row) ? '[OP 대행] ' : ''}${entry.head}`, `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${row.stale ? '' : unreadBadge(row)}${child && workerDone(row) ? ' ✓' : ''}${progress ? ` ${progress.done}/${progress.total}` : ''}${capsuleSuffix}`, width - 1), pane: row.pane, ws: space.wsId, ...(row.spaceCoordinator || coordinator ? { bold: true } : {}), ...(coordinator ? { coordinator: true } : {}), ...(entry.model ? { dimTail: entry.model } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
+        if (twoLine && detail) out.push({ text: headCells(`    ${child ? '    ' : ''}${detail}`, width), mode: 'dim' });
       }
       return out;
     };
@@ -426,7 +465,7 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
     else {
       // ELS-SIDE-REMOTE-GROUP: a remote seat joins its SPACE's group (TC-H-REMOTE-1 → TC, by the seat's first word); with no
       // such local space it gets a group named after that word (or its host) — a raw remote workspace id is never a heading.
-      const localByName = new Map(agentSpaces.filter((space) => !space.panes[0]?.remote).map((space) => [space.name.toLocaleUpperCase(), space]));
+      const localByName = new Map(agentSpaces.filter((space) => !space.panes[0]?.remote || space.wsId.startsWith(LOGICAL_WS_PREFIX)).map((space) => [space.name.toLocaleUpperCase(), space]));
       const made = new Map<string, Space>();
       const homeOf = (entry: { readonly space: Space; readonly row: SpaceTabRow }): Space => {
         if (!entry.row.remote) return entry.space;
@@ -494,9 +533,12 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
   const foldAt = width - FOLD_ALL_WORDS.length - 1;
   const foldAll = head && hasGroups && foldAt >= SPACE_LIST_HEAD.length + 1
     ? { y: 1, expand: { y: 1, from: foldAt, to: foldAt + 5 }, collapse: { y: 1, from: foldAt + 6, to: foldAt + 11 } } : undefined;
-  // DEMO-ONBOARD-EN-COPY: red only for real waiting CEO messages; an unreadable count is a dim note, not an alarm.
+  // DEMO-ONBOARD-EN-COPY & ELS-CEO-BADGE-FAILOVER: red whenever waiting CEO count > 0 (with oldest age when supplied); unreadable = dim note.
+  const ceoWaitingLine = ceoOldestAgeMs !== undefined
+    ? ` 🔴 CEO waiting: ${ceoPendingRed} · ${formatCeoWaitingAge(ceoOldestAgeMs)}`
+    : ` 🔴 CEO waiting: ${ceoPendingRed}`;
   if (head) lines.push(ceoPendingRed > 0
-    ? `\u001b[31m${fitCells(` 🔴 CEO waiting: ${ceoPendingRed}`, width)}\u001b[39m`
+    ? `\u001b[31m${fitCells(ceoWaitingLine, width)}\u001b[39m`
     : ceoPendingRed < 0
       ? `\u001b[2m${fitCells(' CEO inbox unavailable', width)}\u001b[22m`
       : `\u001b[2m${fitCells(foldAll ? `${SPACE_LIST_HEAD}${' '.repeat(foldAt - SPACE_LIST_HEAD.length)}${FOLD_ALL_WORDS}` : SPACE_LIST_HEAD, width)}\u001b[22m`);
@@ -710,7 +752,7 @@ const tabParts = (row: SpaceTabRow): { head: string; name: string; tail: string 
   const glyph = tabStatusGlyph(row);
   // ELS-POD-TAB: «[pod]» badges the tab row right after the name (the 📦 emoji stays in the dropdown — WHAT the pane
   // runs; «[pod]» is WHERE, a pod place under the host), inside the name part so a narrow row cuts it as the name gives way.
-  return { head: `${TAB_PAD}${row.spaceCoordinator ? '⭐ ' : ''}`, name: `${labelName(row).toUpperCase()}${row.remote ? ` ${remoteMark()}` : ''}${row.place?.runtime === 'pod' ? ` ${POD_BADGE}` : ''}`, tail: `${row.master ? ` ${masterBadge(row)}` : ''}${glyph ? ` ${glyph}` : ''}${TAB_PAD}` };
+  return { head: `${TAB_PAD}${row.spaceCoordinator ? '⭐ ' : ''}`, name: `${labelName(row).toUpperCase()}${row.remote ? ` ${remoteMark()}` : ''}${row.place?.runtime === 'pod' ? ` ${POD_BADGE}` : ''}`, tail: `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${glyph ? ` ${glyph}` : ''}${TAB_PAD}` };
 };
 
 /** A tab drawn into `room` cells: the name gives way first; ⭐, the status glyph and the padding stay while they fit at all. */
@@ -727,8 +769,9 @@ export const TAB_WORDS_FROM = 40;
 /** The selected workspace's panes as tabs; the focused one in reverse video. Overflow shows «‹ n more» / «n more ›»
  *  (click or wheel scrolls); `firstTab` = a scrolled row's first tab, else the row keeps the focused tab in view. */
 export function buildTabRow(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, firstTab?: number): TabRow {
+  rows = logicalSpaceRows(rows);
   const chosen = selectedSpace(rows, selectedPane);
-  const panes = rows.filter((row) => row.wsId === chosen);
+  const panes = rows.filter((row) => row.wsId === chosen && !row.capsuleHeadless);
   if (panes.length === 0 || width < 3) return { tabs: [] };
   // ELS-REMOTE-MARKER: a tab of a host that is down keeps its «✕» (unreachable is not a status dot).
   const labels = panes.map((row) => { const parts = tabParts(row); return { pane: row.pane, parts, text: parts.head + parts.name + parts.tail }; });
@@ -791,7 +834,7 @@ export function buildTabRow(rows: readonly SpaceTabRow[], selectedPane: string |
 }
 
 /** The panes in the order the dropdown lists them (spaces in first-seen order, each space's tabs together). */
-export const dropdownOrder = (rows: readonly SpaceTabRow[]): string[] => spacesOf(rows).flatMap((space) => space.panes.map((row) => row.pane));
+export const dropdownOrder = (rows: readonly SpaceTabRow[]): string[] => spacesOf(logicalSpaceRows(rows)).flatMap((space) => space.panes.map((row) => row.pane));
 
 export type DropdownTarget = { readonly pane: string } | { readonly ws: string };
 type EmptyDropdownSpace = { readonly wsId: string; readonly name: string; readonly remote?: string; readonly stale?: boolean };
@@ -799,9 +842,10 @@ const sameTarget = (a: DropdownTarget | undefined, b: DropdownTarget | undefined
   !!a && !!b && ('pane' in a ? 'pane' in b && a.pane === b.pane : 'ws' in b && a.ws === b.ws);
 
 /** Empty coordinator workspaces are targets in their own right, not synthetic panes. */
-function dropdownLines(rows: readonly SpaceTabRow[], empty: readonly EmptyDropdownSpace[]): { text: string; target?: DropdownTarget }[] {
+function dropdownLines(listed: readonly SpaceTabRow[], empty: readonly EmptyDropdownSpace[]): { text: string; target?: DropdownTarget }[] {
   const lines: { text: string; target?: DropdownTarget }[] = [];
-  const pending = empty.filter((space) => !rows.some((row) => row.wsId === space.wsId));
+  const rows = logicalSpaceRows(listed);
+  const pending = empty.filter((space) => !listed.some((row) => row.wsId === space.wsId) && !rows.some((row) => row.wsId === space.wsId));
   const hosts = new Set<string>();
   const addEmpty = (space: EmptyDropdownSpace): void => {
     lines.push({ text: `  ⭐ ${space.name}${space.stale ? ` ${UNREACHABLE_MARK}` : ''}`, target: { ws: space.wsId } });

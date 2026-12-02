@@ -1309,3 +1309,5 @@ export function removePlugin(name: string, root = elanousStateRoot()): number {
     return entries.length;
   });
 }
+
+export * from './plugin-gap.js';

@@ -204,20 +204,20 @@ function setupGitUniverse(opts: UniverseOptions) {
 }
 
 describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', () => {
-  test('1. end-to-end 0.3.40-dev.0 -> 0.3.41-dev.0 aligns package.json, server.json, ACP agent.json, and bun.lock; re-run is idempotent', () => {
+  test('1. end-to-end 0.3.40-dev.0 -> 0.4.1-dev.0 aligns package.json, server.json, ACP agent.json, and bun.lock; re-run is idempotent', () => {
     const { repo, runDevBump, readState } = setupGitUniverse({ pkgVersion: '0.3.40-dev.0' });
     const beforeSha = gitExec(repo, 'rev-parse', 'origin/main');
 
     const first = runDevBump('0.3.40');
     expect(first.outcome, first.error).toBe('ok');
     expect(first.kind).toBe('dev-bump');
-    expect(first.version).toBe('0.3.41-dev.0');
+    expect(first.version).toBe('0.4.1-dev.0');
     expect(first.pr).toBe(40919);
-    expect(first.files).toEqual(['package.json', 'server.json', 'agent.json']);
+    expect(first.files).toEqual(['package.json', 'server.json', 'agent.json', 'release/0.4.1-draft.md']);
     expect(first.commit).not.toBe(beforeSha);
 
     const landedPkg = JSON.parse(gitExec(repo, 'show', 'origin/main:package.json')) as { name: string; version: string; mcpName: string };
-    expect(landedPkg).toMatchObject({ name: 'elanous', mcpName: 'io.github.ElanvitalAI/elanous', version: '0.3.41-dev.0' });
+    expect(landedPkg).toMatchObject({ name: 'elanous', mcpName: 'io.github.ElanvitalAI/elanous', version: '0.4.1-dev.0' });
 
     const landedServer = JSON.parse(gitExec(repo, 'show', 'origin/main:server.json')) as {
       $schema: string;
@@ -225,8 +225,8 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
       packages: Array<{ identifier: string; version: string; transport: { type: string } }>;
     };
     expect(landedServer.$schema).toBe('https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json');
-    expect(landedServer.version).toBe('0.3.41-dev.0');
-    expect(landedServer.packages[0]).toMatchObject({ identifier: 'elanous', version: '0.3.41-dev.0', transport: { type: 'stdio' } });
+    expect(landedServer.version).toBe('0.4.1-dev.0');
+    expect(landedServer.packages[0]).toMatchObject({ identifier: 'elanous', version: '0.4.1-dev.0', transport: { type: 'stdio' } });
 
     const landedAgentRaw = gitExec(repo, 'show', 'origin/main:integrations/acp-registry/elanous/agent.json');
     const landedAgent = JSON.parse(landedAgentRaw) as {
@@ -239,17 +239,17 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     expect(landedAgent).toEqual({
       id: 'elanous',
       name: 'Elanous',
-      version: '0.3.41-dev.0',
+      version: '0.4.1-dev.0',
       authors: ['Elanvital AI'],
-      distribution: { npx: { package: 'elanous@0.3.41-dev.0', args: ['--acp-server'] } },
+      distribution: { npx: { package: 'elanous@0.4.1-dev.0', args: ['--acp-server'] } },
     });
 
     const landedLock = JSON.parse(gitExec(repo, 'show', 'origin/main:bun.lock')) as { workspaces: { '': { version: string } } };
-    expect(landedLock.workspaces[''].version).toBe('0.3.41-dev.0');
+    expect(landedLock.workspaces[''].version).toBe('0.4.1-dev.0');
 
     // Re-injecting the identical dev-bump is 100% idempotent (0 duplicate PRs, 0 extra commits).
     const second = runDevBump('0.3.40');
-    expect(second).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.3.41-dev.0', commit: first.commit, pr: null });
+    expect(second).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.4.1-dev.0', commit: first.commit, pr: null });
     expect(readState().merges).toBe(1);
     expect(first.commit).toBe(gitExec(repo, 'rev-parse', 'origin/main'));
   });
@@ -269,7 +269,7 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     const wrongBefore = gitExec(wrongLine.repo, 'rev-parse', 'origin/main');
     const wrongRes = wrongLine.runDevBump('0.3.40');
     expect(wrongRes.outcome).toBe('error');
-    expect(wrongRes.error).toContain('origin/main version 0.3.38-dev.0 is not 0.3.40 (target 0.3.41-dev.0)');
+    expect(wrongRes.error).toContain('origin/main version 0.3.38-dev.0 is not 0.3.40 (target 0.4.1-dev.0)');
     expect(gitExec(wrongLine.repo, 'rev-parse', 'origin/main')).toBe(wrongBefore);
 
     // (c) pr-land merge failure leaves origin/main preserved at 0.3.40-dev.0.
@@ -284,13 +284,15 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     // (d) Missing optional ACP agent.json still aligns package.json and server.json cleanly.
     const noAgent = setupGitUniverse({ pkgVersion: '0.3.40-dev.0', withAgent: false });
     const noAgentRes = noAgent.runDevBump('0.3.40');
-    expect(noAgentRes).toMatchObject({ outcome: 'ok', version: '0.3.41-dev.0', files: ['package.json', 'server.json'] });
-    expect(JSON.parse(gitExec(noAgent.repo, 'show', 'origin/main:server.json')).version).toBe('0.3.41-dev.0');
+    expect(noAgentRes).toMatchObject({ outcome: 'ok', version: '0.4.1-dev.0', files: ['package.json', 'server.json', 'release/0.4.1-draft.md'] });
+    expect(JSON.parse(gitExec(noAgent.repo, 'show', 'origin/main:server.json')).version).toBe('0.4.1-dev.0');
 
-    // (e) Version targeting boundaries: next scheduled line vs patch fallback + invalid version rejection.
-    expect(nextDevVersion('0.3.40')).toBe('0.3.41-dev.0');
-    expect(devBumpTarget('0.3.40', [])).toBe('0.3.41-dev.0');
+    // (e) Version targeting boundaries: policy release-line transition vs patch fallback + invalid version rejection.
+    expect(nextDevVersion('0.3.40')).toBe('0.4.1-dev.0');
+    expect(devBumpTarget('0.3.40', [])).toBe('0.4.1-dev.0');
     expect(devBumpTarget('0.3.40', ['0.3.40', '0.4.1'])).toBe('0.4.1-dev.0');
+    expect(devBumpTarget('0.3.39', [])).toBe('0.3.40-dev.0');
+    expect(devBumpTarget('0.4.1', [])).toBe('0.4.2-dev.0');
     expect(() => nextDevVersion('not-a-version')).toThrow('invalid release version');
   });
 });

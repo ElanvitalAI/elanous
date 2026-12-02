@@ -83,7 +83,7 @@ wake:
   registered_as: land-graph         # the trigger the registry runs today — lint refuses drift between the two
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }] }
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }] }   # TRAIN-MANAGER v4: a finished land-run job wakes the tick
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire

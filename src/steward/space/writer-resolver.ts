@@ -28,7 +28,7 @@ export const PLAN_LIMIT_WINDOW_MS = 60 * 60_000;
 /** PLAN-LIMIT-NO-OP-MAIL — the cap at its threshold with no commit: the hand parks or splits (the 행정관 holds the card). */
 export const PLAN_LIMIT_PARK_ANSWER = '주차 — the auto-continue cap 3× within the hour with no commit: do not resume the same plan again. Park the step that waits on its condition (eln work block --on <ref>) or return the cell for a split (eln work release <cell>); the dispatcher (DSP) has the card';
 export const PLAN_LIMIT_PROGRESS_ANSWER = '재개(상한 1회 연장) — you committed within the hour, so the auto-continue cap is extended once more. Finish the open steps; a step that waits on something else: park it with eln work block --on <ref> instead of asking again';
-export const POLICY_AUTO_ANSWER = 'policy auto (guardian caps) · RES absorbed — no approval needed; test-universe runs never need one (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head push to minim5/node-b/node-c) — only secrets · other users\' data · public exposure · destructive deletes · publish/money ask';
+export const POLICY_AUTO_ANSWER = 'policy auto (guardian caps) · RES absorbed — no approval needed; test-universe runs never need one (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head push to minim5/msb1/minih) — only secrets · other users\' data · public exposure · destructive deletes · publish/money ask';
 
 export interface OpenPr { readonly number: number; readonly branch: string; readonly files: readonly string[] }
 export interface RecentCommit { readonly sha: string; readonly seat: string; readonly files: readonly string[] }
@@ -43,6 +43,8 @@ export interface WriterCheckPorts {
   openPrs(): readonly OpenPr[];
   /** Commits within RECENT_COMMIT_MS with the seat that made them. */
   recentCommits(): readonly RecentCommit[];
+  /** CELL-WRITER-LEASE-LEDGER — the nexus answer for this ✋'s cell, if the ledger names a live writer. Absent = no ledger. */
+  leaseOf?(seat: string, cell?: string): string | undefined;
 }
 
 export type ResolverVerdict =
@@ -92,6 +94,10 @@ export function resolveWriterCheck(hand: Pick<OpenHand, 'reason' | 'refs' | 'blo
     return worktree ? { kind: 'resolve', cause, answer: `your worktree is ${worktree} — proceed there` }
       : { kind: 'escalate', cause, why: `no worktree found for ${seat} (refs · git worktree list · branch name)` };
   }
+  // CELL-WRITER-LEASE-LEDGER — the nexus row is the answer before PR / commit / dirty-file guesses.
+  const leaseOf = ports.leaseOf;
+  const leased = leaseOf ? attempt(() => leaseOf(seat, refValue(hand.refs, 'cell:')), undefined) : undefined;
+  if (leased) return { kind: 'resolve', cause, answer: leased };
   // writer-handover: the writer check (≤2 min rule) done for the seat.
   const dirty = worktree ? attempt(() => ports.uncommitted(worktree), []) : [];
   // Dirty files are not evidence of the task or cell's scope: they may belong to unrelated WIP.

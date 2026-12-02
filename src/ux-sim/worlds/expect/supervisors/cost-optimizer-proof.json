@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COST-OPTIMIZER-PROOF-7D": {
+      "expect": "green",
+      "greenSince": "2026-12-01 COST-OPTIMIZER-PROOF",
+      "reason": "Computes 7-day matched-workload paid API credit savings and subscription utilization lift with SHA256 receipt, Markdown table, approval-gated English homepage draft, and fail-closed insufficient-evidence guard across 5 seeds x legacy+graph"
+    }
+  }
+}

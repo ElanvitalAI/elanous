@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-SPAWN-CODEX-PERMISSION": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HAND-SPAWN-CODEX-PERMISSION (this PR)",
+      "reason": "codex hand launches via shared contract with verified seat profile + -s danger-full-access, first-turn eln work next readback rc=0 (Permission denied 0), and missing/absent/unsafe profile is refused before launch (0 silently dead hands · 5 seeds · legacy+graph)"
+    }
+  }
+}

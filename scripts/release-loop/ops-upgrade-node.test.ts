@@ -20,7 +20,7 @@ let cleaned = 0;
 const tagSource = (): FeedSource => ({ checkout: '/tmp/tag-tree', commit: TAG, deps: 'linked', cleanup: () => { cleaned++; } });
 
 test('rail checkout installs are skipped with the rail-source judgment line', () => {
-  withContext({ opsHosts: ['local', 'node-b'], opsRestart: true }, () => {
+  withContext({ opsHosts: ['local', 'msb1'], opsRestart: true }, () => {
     const calls: Array<[string, string[], string | undefined]> = [];
     const run: CommandRunner = (cmd, args, cwd) => {
       calls.push([cmd, args, cwd]);
@@ -36,7 +36,7 @@ test('rail checkout installs are skipped with the rail-source judgment line', ()
     const result = runOpsUpgrade(run, { installSource: () => '/ops/rail-checkout', exists: () => false });
     expect(result).toMatchObject({ outcome: 'ok', feed: 'skipped-no-path', hosts: [
       { host: 'local', ok: true, before: '0.2.6 old', after: '0.2.6 old', skipped: 'rail-source' },
-      { host: 'node-b', ok: true, before: '0.2.6 old', after: '0.2.6 old', skipped: 'rail-source' },
+      { host: 'msb1', ok: true, before: '0.2.6 old', after: '0.2.6 old', skipped: 'rail-source' },
     ] });
     expect(calls.some(([, args]) => args.some((arg) => arg === 'update'))).toBe(false);
     expect(calls.some(([cmd, args]) => cmd === 'git' && args[0] === 'checkout')).toBe(false);
@@ -75,7 +75,7 @@ test('installed commits descended from the release tag are skipped with kept-ahe
 });
 
 test('remote commit ancestry is fail-closed when the local checkout lacks the installed object', () => {
-  withContext({ opsHosts: ['node-b'] }, () => {
+  withContext({ opsHosts: ['msb1'] }, () => {
     const calls: Array<[string, string[]]> = [];
     const result = runOpsUpgrade((cmd, args) => {
       calls.push([cmd, args]);
@@ -88,7 +88,7 @@ test('remote commit ancestry is fail-closed when the local checkout lacks the in
     }, { exists: () => false });
 
     expect(result).toMatchObject({ outcome: 'ok', hosts: [
-      { host: 'node-b', ok: true, before: '0.2.8 rail-build', after: '0.2.8 rail-build', skipped: 'kept-ahead' },
+      { host: 'msb1', ok: true, before: '0.2.8 rail-build', after: '0.2.8 rail-build', skipped: 'kept-ahead' },
     ] });
     expect(calls.some(([cmd, args]) => cmd === 'git' && args[0] === 'merge-base')).toBe(true);
     expect(calls.some(([cmd, args]) => cmd === 'ssh' && args[1]?.includes("'update'"))).toBe(false);
@@ -125,41 +125,41 @@ test('release-source update failures remain failures without checkout mutation',
 });
 
 test('remote missing nexus service is recorded as no-service only when installed version matches', () => {
-  withContext({ opsHosts: ['node-b'], opsRestart: true }, () => {
+  withContext({ opsHosts: ['msb1'], opsRestart: true }, () => {
     let probes = 0;
     const result = runOpsUpgrade((_cmd, args) => args[1]?.includes("'update'")
       ? { status: 1, stdout: '{"exitCode":1,"installedVersion":"0.2.7","reason":"재시작 실패: Could not find service \\"com.elanous.nexus\\" in domain for user gui: 501"}\n', stderr: '' }
       : args[1]?.includes('elanous-hooks.service') ? { status: 0, stdout: 'absent\n', stderr: '' }
       : { status: 0, stdout: ++probes === 1 ? '0.2.6 old\n' : '0.2.7 new\n', stderr: '' }, { exists: () => false });
-    expect(result).toMatchObject({ outcome: 'ok', hosts: [{ host: 'node-b', ok: true, restart: 'no-service', after: '0.2.7 new' }] });
+    expect(result).toMatchObject({ outcome: 'ok', hosts: [{ host: 'msb1', ok: true, restart: 'no-service', after: '0.2.7 new' }] });
   });
-  withContext({ opsHosts: ['cloud-vm'], opsRestart: true }, () => {
+  withContext({ opsHosts: ['gcp-dream'], opsRestart: true }, () => {
     const result = runOpsUpgrade((_cmd, args) => args[1]?.includes("'update'")
       ? { status: 1, stdout: '{"exitCode":1,"installedVersion":"0.2.7","reason":"재시작 실패: Unit elanous-nexus.service not found."}\n', stderr: '' }
       : { status: 0, stdout: '0.2.7 new\n', stderr: '' }, { exists: () => false });
-    expect(result).toMatchObject({ outcome: 'ok', hosts: [{ host: 'cloud-vm', ok: true, restart: 'no-service' }] });
+    expect(result).toMatchObject({ outcome: 'ok', hosts: [{ host: 'gcp-dream', ok: true, restart: 'no-service' }] });
   });
-  withContext({ opsHosts: ['cloud-vm'], opsRestart: true }, () => {
+  withContext({ opsHosts: ['gcp-dream'], opsRestart: true }, () => {
     const result = runOpsUpgrade((_cmd, args) => args[1]?.includes("'update'")
       ? { status: 1, stdout: '{"exitCode":1,"installedVersion":"0.2.7","reason":"재시작 실패: Failed to restart elanous-nexus.service: Unit elanous-nexus.service not found."}\n', stderr: '' }
       : { status: 0, stdout: '0.2.7 new\n', stderr: '' }, { exists: () => false });
-    expect(result).toMatchObject({ outcome: 'ok', hosts: [{ host: 'cloud-vm', ok: true, restart: 'no-service' }] });
+    expect(result).toMatchObject({ outcome: 'ok', hosts: [{ host: 'gcp-dream', ok: true, restart: 'no-service' }] });
   });
-  withContext({ opsHosts: ['node-b'], opsRestart: true }, () => {
+  withContext({ opsHosts: ['msb1'], opsRestart: true }, () => {
     const result = runOpsUpgrade((_cmd, args) => args[1]?.includes("'update'")
       ? { status: 1, stdout: '{"exitCode":1,"installedVersion":"0.2.6","reason":"재시작 실패: Could not find service \\"com.elanous.nexus\\" in domain for user gui: 501"}\n', stderr: '' }
       : { status: 0, stdout: '0.2.6 old\n', stderr: '' }, { exists: () => false });
-    expect(result).toMatchObject({ outcome: 'fail', hosts: [{ host: 'node-b', ok: false, error: expect.stringContaining('설치판 불일치') }] });
+    expect(result).toMatchObject({ outcome: 'fail', hosts: [{ host: 'msb1', ok: false, error: expect.stringContaining('설치판 불일치') }] });
   });
 });
 
 test('unrelated restart not-found errors remain failures even if the installed version matches', () => {
   for (const message of ['not found', 'Could not find service', 'Could not find service "com.elanous.relay" in domain for user gui: 501', 'Unit unrelated.service not found.', 'binary not found', 'binary not found; Unit elanous-nexus.service not found']) {
-    withContext({ opsHosts: ['node-b'], opsRestart: true }, () => {
+    withContext({ opsHosts: ['msb1'], opsRestart: true }, () => {
       const result = runOpsUpgrade((_cmd, args) => args[1]?.includes("'update'")
         ? { status: 1, stdout: JSON.stringify({ exitCode: 1, installedVersion: '0.2.7', reason: `재시작 실패: ${message}` }), stderr: '' }
         : { status: 0, stdout: '0.2.7 new\n', stderr: '' }, { exists: () => false });
-      expect(result).toMatchObject({ outcome: 'fail', hosts: [{ host: 'node-b', ok: false, error: `재시작 실패: ${message}` }] });
+      expect(result).toMatchObject({ outcome: 'fail', hosts: [{ host: 'msb1', ok: false, error: `재시작 실패: ${message}` }] });
       expect(result.hosts[0]?.restart).toBeUndefined();
     });
   }
@@ -174,7 +174,7 @@ test('verify must pass before any host or feed command', () => {
 });
 
 test('default feed is published if present; missing feed path is reported', () => {
-  withContext({ opsHosts: ['node-b'] }, () => {
+  withContext({ opsHosts: ['msb1'] }, () => {
     const calls: Array<[string, string[]]> = [];
     const result = runOpsUpgrade((cmd, args) => {
       calls.push([cmd, args]);
@@ -184,7 +184,7 @@ test('default feed is published if present; missing feed path is reported', () =
     expect(calls[0]).toEqual(['bun', ['scripts/publish-internal-dist.ts', '--checkout', '/tmp/tag-tree', '--out', `${homedir()}/.local/share/elanous-ops/internal-dist`]]);
     expect(result.outcome).toBe('ok');
   });
-  withContext({ opsHosts: ['node-b'] }, () => {
+  withContext({ opsHosts: ['msb1'] }, () => {
     const result = runOpsUpgrade((_cmd, args) => args.join(' ').includes('update') ? good : { status: 0, stdout: '0.2.7 new\n', stderr: '' }, { exists: () => false });
     expect(result.feed).toBe('skipped-no-path');
   });
@@ -197,7 +197,7 @@ test('absent and empty opsHosts do not invoke any command, even with an internal
 });
 
 test('404 affects only its host; next host is attempted and failures retain before/after', () => {
-  withContext({ opsHosts: ['node-b', 'local'] }, () => {
+  withContext({ opsHosts: ['msb1', 'local'] }, () => {
     const calls: Array<[string, string[]]> = [];
     const run: CommandRunner = (cmd, args) => {
       calls.push([cmd, args]);
@@ -208,10 +208,10 @@ test('404 affects only its host; next host is attempted and failures retain befo
     const result = runOpsUpgrade(run, { installSource: () => null, exists: () => false });
     expect(result.outcome).toBe('fail');
     expect(result.hosts).toEqual([
-      { host: 'node-b', ok: false, before: '0.2.6 aaaaaaa', after: '', error: '공급원에 판 없음 (404): HTTP 404: not found' },
+      { host: 'msb1', ok: false, before: '0.2.6 aaaaaaa', after: '', error: '공급원에 판 없음 (404): HTTP 404: not found' },
       { host: 'local', ok: true, before: '0.2.6 bbbbbbb', after: '0.2.7 ccccccc' },
     ]);
-    expect(result.summary).toContain('node-b: 공급원에 판 없음');
+    expect(result.summary).toContain('msb1: 공급원에 판 없음');
     expect(calls.filter(([cmd]) => cmd === 'elanous')).toHaveLength(3);
     expect(calls.every(([, args]) => !args.join(' ').includes('--restart'))).toBe(true);
     expect(calls[1]?.[1][1]).toContain('export PATH;');
@@ -249,7 +249,7 @@ test('internal feed expands a home-relative path before publishing', () => {
 });
 
 test('internal feed is published once before remote updates and restart is explicit', () => {
-  withContext({ opsHosts: ['local', 'node-b'], internalDist: '/tmp/internal dist', opsRestart: true }, () => {
+  withContext({ opsHosts: ['local', 'msb1'], internalDist: '/tmp/internal dist', opsRestart: true }, () => {
     const calls: Array<[string, string[]]> = [];
     const result = runOpsUpgrade((cmd, args) => {
       calls.push([cmd, args]);
@@ -275,7 +275,7 @@ test('internal feed failure with only local target is still reported', () => {
 });
 
 test('failed internal feed skips remotes, continues local and records the feed failure', () => {
-  withContext({ opsHosts: ['node-b', 'local', 'msb2'], internalDist: '/tmp/dist' }, () => {
+  withContext({ opsHosts: ['msb1', 'local', 'msb2'], internalDist: '/tmp/dist' }, () => {
     const calls: Array<[string, string[]]> = [];
     const result = runOpsUpgrade((cmd, args) => {
       calls.push([cmd, args]);
@@ -288,7 +288,7 @@ test('failed internal feed skips remotes, continues local and records the feed f
     expect(result.outcome).toBe('fail');
     expect(result.feed).toBe('failed');
     expect(result.hosts).toEqual([
-      { host: 'node-b', ok: false, before: '0.2.7 abc', after: '', skipped: '내부 피드 발행 실패', error: '내부 피드 발행 실패: pack failed' },
+      { host: 'msb1', ok: false, before: '0.2.7 abc', after: '', skipped: '내부 피드 발행 실패', error: '내부 피드 발행 실패: pack failed' },
       { host: 'local', ok: true, before: '0.2.7 abc', after: '0.2.7 abc' },
       { host: 'msb2', ok: false, before: '0.2.7 abc', after: '', skipped: '내부 피드 발행 실패', error: '내부 피드 발행 실패: pack failed' },
     ]);
@@ -296,23 +296,23 @@ test('failed internal feed skips remotes, continues local and records the feed f
 });
 
 test('remote hosts see the installer bin dir, and opsRestart restarts the hooks receiver where it runs', () => {
-  withContext({ opsHosts: ['cloud-vm', 'node-b'], opsRestart: true }, () => {
+  withContext({ opsHosts: ['gcp-dream', 'msb1'], opsRestart: true }, () => {
     const calls: Array<[string, string[]]> = [];
     const result = runOpsUpgrade((cmd, args) => {
       calls.push([cmd, args]);
       const line = args.join(' ');
-      if (line.includes('elanous-hooks.service')) return { status: 0, stdout: args[0] === 'cloud-vm' ? 'active\n' : 'absent\n', stderr: '' };
+      if (line.includes('elanous-hooks.service')) return { status: 0, stdout: args[0] === 'gcp-dream' ? 'active\n' : 'absent\n', stderr: '' };
       return line.includes('--version') && !line.includes('update') ? { status: 0, stdout: '0.2.7 revised\n', stderr: '' } : good;
     }, { exists: () => false, installSource: () => null });
     expect(result.outcome).toBe('ok');
     const updates = calls.filter(([, args]) => args.join(' ').includes(' update '));
     expect(updates.every(([, args]) => args[1]!.startsWith('PATH="$HOME/.local/share/elanous/bin:'))).toBe(true);
-    expect(result.hosts.map((h) => [h.host, (h as { hooks?: string }).hooks])).toEqual([['cloud-vm', 'active'], ['node-b', 'absent']]);
+    expect(result.hosts.map((h) => [h.host, (h as { hooks?: string }).hooks])).toEqual([['gcp-dream', 'active'], ['msb1', 'absent']]);
   });
 });
 
 test('without opsRestart the hooks receiver is not touched', () => {
-  withContext({ opsHosts: ['cloud-vm'] }, () => {
+  withContext({ opsHosts: ['gcp-dream'] }, () => {
     const calls: string[] = [];
     runOpsUpgrade((cmd, args) => { calls.push(args.join(' ')); return args.join(' ').includes('--version') && !args.join(' ').includes('update') ? { status: 0, stdout: '0.2.7 revised\n', stderr: '' } : good; }, { exists: () => false, installSource: () => null });
     expect(calls.some((c) => c.includes('elanous-hooks.service'))).toBe(false);
@@ -320,7 +320,7 @@ test('without opsRestart the hooks receiver is not touched', () => {
 });
 
 test('feed is packed from the release tag checkout, not the working tree, and carries the tag commit (10-04 0.2.11)', () => {
-  withContext({ opsHosts: ['node-b'], internalDist: '/tmp/dist' }, () => {
+  withContext({ opsHosts: ['msb1'], internalDist: '/tmp/dist' }, () => {
     const calls: Array<[string, string[], string | undefined]> = [];
     const run: CommandRunner = (cmd, args, cwd) => {
       calls.push([cmd, args, cwd]);
@@ -352,7 +352,7 @@ test('feed is packed from the release tag checkout, not the working tree, and ca
 });
 
 test('feed-source observation records linked or installed dependencies', () => {
-  for (const deps of ['linked', 'installed'] as const) withContext({ opsHosts: ['node-b'], internalDist: '/tmp/dist' }, () => {
+  for (const deps of ['linked', 'installed'] as const) withContext({ opsHosts: ['msb1'], internalDist: '/tmp/dist' }, () => {
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       const result = runOpsUpgrade((_cmd, args) => args[0] === 'scripts/publish-internal-dist.ts' ? feedGood
@@ -420,7 +420,7 @@ test('failed tag dependency install fails the feed, skips remotes and preserves 
     mkdirSync(join(repo, 'apps/pwa'), { recursive: true });
     for (const file of ['bun.lock', 'apps/pwa/bun.lock']) writeFileSync(join(repo, file), 'main-lock');
     for (const file of ['package.json', 'apps/pwa/package.json']) writeFileSync(join(repo, file), '{}');
-    withContext({ opsHosts: ['node-b', 'local'], internalDist: '/tmp/dist' }, () => {
+    withContext({ opsHosts: ['msb1', 'local'], internalDist: '/tmp/dist' }, () => {
       const calls: Array<[string, string[], string | undefined]> = [];
       let tree = '';
       const run: CommandRunner = (cmd, args, cwd) => {
@@ -441,7 +441,7 @@ test('failed tag dependency install fails the feed, skips remotes and preserves 
       };
       const result = runOpsUpgrade(run, { feedSource: tagFeedSource(run, repo), installSource: () => null });
       expect(result).toMatchObject({ outcome: 'fail', feed: 'failed', hosts: [
-        { host: 'node-b', ok: false, skipped: '내부 피드 발행 실패', error: expect.stringContaining('태그 의존성 설치 실패: install failed') },
+        { host: 'msb1', ok: false, skipped: '내부 피드 발행 실패', error: expect.stringContaining('태그 의존성 설치 실패: install failed') },
         { host: 'local', ok: true },
       ] });
       expect(calls.filter(([cmd]) => cmd === 'bun')).toEqual([['bun', ['install', '--frozen-lockfile'], tree]]);
@@ -456,7 +456,7 @@ test('failed tag dependency install fails the feed, skips remotes and preserves 
 test('feed refuses a tag that is not the release cut, or a pack that is not the tag commit', () => {
   const prior = process.env.ELANOUS_GRAPH_CONTEXT;
   try {
-    process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: '0.2.7', previousVersion: '0.2.6', opsHosts: ['node-b'], internalDist: '/tmp/dist' },
+    process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: '0.2.7', previousVersion: '0.2.6', opsHosts: ['msb1'], internalDist: '/tmp/dist' },
       outputs: { verify: { outcome: 'ok' }, publish: { outcome: 'ok', tag: 'v0.2.7' }, 'version-release': { outcome: 'ok', commit: 'd'.repeat(40) } } });
     const before = cleaned;
     const calls: string[] = [];
@@ -465,7 +465,7 @@ test('feed refuses a tag that is not the release cut, or a pack that is not the 
     expect(calls).not.toContain('bun');
     expect(cleaned).toBe(before + 1);
   } finally { if (prior === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = prior; }
-  withContext({ opsHosts: ['node-b'], internalDist: '/tmp/dist' }, () => {
+  withContext({ opsHosts: ['msb1'], internalDist: '/tmp/dist' }, () => {
     const result = runOpsUpgrade((cmd) => cmd === 'bun' ? { status: 0, stdout: `{"ok":true,"version":"0.2.7","commit":"${'e'.repeat(40)}"}\n`, stderr: '' } : good, { feedSource: tagSource });
     expect(result).toMatchObject({ outcome: 'fail', feed: 'failed', summary: expect.stringContaining('≠ 태그') });
   });

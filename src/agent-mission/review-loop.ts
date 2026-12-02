@@ -55,7 +55,7 @@ export interface ReviewLoopOpts {
   judgeBackend?: string;
   /** Configured ACP review backend, used when the CLI did not select one. */
   configuredJudgeBackend?: string;
-  /** ⭐ rework 에이전트 백엔드(codex|claude|gemini|grok). `judgeBackend` 의 짝 — 안 주면 지금까지와 같은
+  /** ⭐ rework 에이전트 백엔드(codex|claude|agy|grok). `judgeBackend` 의 짝 — 안 주면 지금까지와 같은
    *  driver 기본값(codex). claude 는 PTY 구독으로 돌아 API 과금이 없다. 미등록 이름은 `resolveBackend` 가
    *  명시 에러(조용한 codex 폴백 없음·애그노스틱 계약). */
   reworkBackend?: string;

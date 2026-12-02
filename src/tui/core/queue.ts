@@ -3,6 +3,8 @@ import { TURN_EVENT_SOURCES } from '../../turn-capsule/contract.js';
 import { emitTurnLife } from '../../debug/turn-life.js';
 import { detectReplacementCandidate, type ReplacementCandidate, type ReplacementDetection } from '../../chat/queue-supersede.js';
 import { pushNowToolDecision } from './tool-interrupt-class.js';
+import { agedNoticeOrder, readInboxAgingPolicy, type InboxAgingPolicy } from './queue-aging.js';
+import { firstClassRank } from '../../kit/first-class-lane/index.js';
 import {
   type NextTuiQueueInterruptReason,
   type NextTuiQueueSettle,
@@ -73,6 +75,8 @@ interface MutableItem {
   /** CLAUDE-OP-PROXY-LANE ⊕ COORD-QUESTION-LANE — rank inside the notices: 0 = crown / a person · 1 = the CEO's proxy ·
    *  2 = a coordinator's question to the HQ (src/tui/coord-question-lane.ts) · absent = the rest (3). */
   mailRank?: 0 | 1 | 2;
+  /** OP-FIRST-CLASS-DECISION-LANE — a first-class decision leads every other notice (kit/first-class-lane). */
+  firstClass?: 'crown' | 'incident' | 'card' | 'deadline';
   mailIntent?: string;
   mailKind?: string;
   replyTo?: number;
@@ -99,13 +103,23 @@ function snapshot(item: MutableItem): NextTuiQueueItem {
  * Consumption order at one boundary:
  *   1. kind — every `user` item before any `notice` (CEO addendum C);
  *   2. inside one kind — `steer` before `queue` (§6 invariant 1);
- *   3. inside one kind and delivery — ascending seq.
+ *   3. inside one kind and delivery — ascending seq;
+ *   INBOX-1C-II: inside the ordinary notice lane — TOX priority score with age (src/tui/core/queue-aging.ts).
  */
-function deliveryOrder(a: MutableItem, b: MutableItem): number {
+function deliveryOrder(a: MutableItem, b: MutableItem, aging?: { policy: InboxAgingPolicy; now: number }): number {
   if (a.kind !== b.kind) return a.kind === 'user' ? -1 : 1;
+  // OP-FIRST-CLASS-DECISION-LANE (대표 12-02) — a first-class decision (crown · P0 incident · decision card · decision with a deadline)
+  // leads every other notice; arrival order is kept among first-class items (falls through to the rules below).
+  if (a.kind === 'notice' && !!a.firstClass !== !!b.firstClass) return a.firstClass ? -1 : 1;
+  // OP-TURN-KPI-FIRST ① — among first-class items: crown → incident (KPI drop · P0) → card (a hand's decision) → deadline
+  // (first-class-decision-lane.yaml reason_order); arrival order kept inside one reason.
+  if (a.kind === 'notice' && a.firstClass && b.firstClass && a.firstClass !== b.firstClass) return firstClassRank(a.firstClass) - firstClassRank(b.firstClass);
   // CLAUDE-OP-PROXY-LANE — crown / a person's mail, then the CEO's proxy, then (COORD-QUESTION-LANE) a coordinator's question,
   // then every other notice (machine notices · digests · scheduled wakes · urgent machine mail).
   if (a.kind === 'notice' && (a.mailRank ?? 3) !== (b.mailRank ?? 3)) return (a.mailRank ?? 3) - (b.mailRank ?? 3);
+  // INBOX-1C-II — the ordinary notice lane (no mailRank · same delivery) ages: TOX compareByPriority over the mail adapter
+  // (src/tui/core/queue-aging.ts · graphs/policies/inbox-aging.yaml). The fixed lanes above and steer stay rules-first.
+  if (aging && a.kind === 'notice' && a.mailRank === undefined && b.mailRank === undefined && a.delivery === b.delivery) return agedNoticeOrder(a, b, aging.policy, aging.now);
   if (a.kind === 'notice' && a.urgent !== b.urgent) {
     const rank = (item: MutableItem) => TURN_EVENT_SOURCES.indexOf(item.urgent ? 'urgent-mail' : 'mail');
     return rank(a) - rank(b);
@@ -115,10 +129,12 @@ function deliveryOrder(a: MutableItem, b: MutableItem): number {
 }
 
 /** Owns submissions made while a Next TUI turn is running. The input layer owns key interpretation. */
-export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog?: (event: string, data: Record<string, unknown>) => void; now?: () => number } = {}) {
+export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog?: (event: string, data: Record<string, unknown>) => void; now?: () => number; aging?: InboxAgingPolicy | null } = {}) {
   const log = options.log ?? defaultQueueLog;
   /** SEAT-QUEUE-PRIORITY-LANES — the clock seam (sim scenes step the digest window without sleeping). */
   const now = options.now ?? (() => Date.now());
+  /** INBOX-1C-II — the aging policy (injected in tests · `null` = off · default = the shipped YAML, read once). */
+  const agingPolicy = options.aging === undefined ? readInboxAgingPolicy() : options.aging;
   // OBSERVE-TURN-EVENT-LIFECYCLE — 주입 없이도 기본 경로(debug) 로 방출된다(fail-open).
   const turnLifeLog = options.turnLifeLog ?? emitTurnLife;
   /** Every item ever enqueued, by id — terminal items stay so a late op is a conflict, not a silent no-op. */
@@ -163,7 +179,10 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
   };
   const queued = (): MutableItem[] => waiting;
   const logical = (): MutableItem[] => waiting.flatMap((item) => mailGroups.get(item) ?? [item]);
-  const ordered = (): MutableItem[] => logical().sort(deliveryOrder);
+  const ordered = (): MutableItem[] => {
+    const aging = agingPolicy ? { policy: agingPolicy, now: now() } : undefined;
+    return logical().sort((a, b) => deliveryOrder(a, b, aging));
+  };
   /** Passive rows join the automatic door once the oldest one has waited {@link PASSIVE_RESULT_IDLE_WAKE_MS}. */
   // SEAT-MAIL-COALESCE-NOTICE — an info seat mail (`passive`) waits like a passive result: no turn of its own.
   // RUNSHELL-BG-ENDS-TURN — a promised-wake capsule (A2 shell detach) makes its summary row actionable at once.
@@ -240,7 +259,8 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
     // 만들고, capsule-done 의 capsulePending 이 가이드 항목을 물어 캡슐 제거가 가이드를 취소한다.
     const group = fields.source === 'seat-mail' && fields.msgId !== undefined
       ? [...mailGroups.entries()].find(([, members]) => members.length < 5) : undefined;
-    if (fields.kind === 'notice' && (fields.source === 'seat-mail' || fields.source === 'seat-mail-guide')) {
+    // OP-FIRST-CLASS-DECISION-LANE — a first-class decision is never folded into the overflow guide (it keeps its own row).
+    if (fields.kind === 'notice' && fields.firstClass === undefined && (fields.source === 'seat-mail' || fields.source === 'seat-mail-guide')) {
       const waitingNotices = logical().filter((item) => item.status === 'queued' && item.kind === 'notice' && item.id !== overflowNoticeId);
       if (waitingNotices.length >= NEXT_TUI_NOTICE_CAP) {
         droppedNotices += 1;
@@ -412,7 +432,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
      * A completion notice. It always waits behind user utterances and never steers the running turn:
      * seat mail that lands during a turn stays `queue` until the idle door opens the next turn.
      */
-    enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digestWindowMs?: number; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1 | 2; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta } = {}): NextTuiQueueItem {
+    enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digestWindowMs?: number; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1 | 2; firstClass?: 'crown' | 'incident' | 'card' | 'deadline'; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta } = {}): NextTuiQueueItem {
       return accept({
         kind: 'notice',
         mode: 'chat',
@@ -423,6 +443,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
         ...(meta.urgent ? { urgent: true } : {}),
         ...(meta.mailClass === undefined ? {} : { mailClass: meta.mailClass }),
         ...(meta.mailRank === undefined ? {} : { mailRank: meta.mailRank }),
+        ...(meta.firstClass === undefined ? {} : { firstClass: meta.firstClass }),
         ...(meta.mailIntent === undefined ? {} : { mailIntent: meta.mailIntent }),
         ...(meta.mailKind === undefined ? {} : { mailKind: meta.mailKind }),
         ...(meta.replyTo === undefined ? {} : { replyTo: meta.replyTo }),
@@ -701,6 +722,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
           ...(item.passive ? { passive: true } : {}), ...(item.digest === undefined ? {} : { digest: item.digest }),
           ...(item.mailClass === undefined ? {} : { mailClass: item.mailClass }),
           ...(item.mailRank === undefined ? {} : { mailRank: item.mailRank }),
+          ...(item.firstClass === undefined ? {} : { firstClass: item.firstClass }),
           ...(item.mailIntent === undefined ? {} : { mailIntent: item.mailIntent }),
           ...(item.mailKind === undefined ? {} : { mailKind: item.mailKind }),
           ...(item.replyTo === undefined ? {} : { replyTo: item.replyTo }),

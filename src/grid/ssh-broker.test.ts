@@ -191,10 +191,10 @@ test('grid ssh broker retries the ssh-fail signature and respects the retry ceil
       transport: () => ({ status: 255, stdout: '', stderr: 'ssh-fail: Session open refused' }),
     });
 
-    const result = await broker.run('node-b', 'true');
+    const result = await broker.run('msb1', 'true');
 
     expect(result.status).toBe(255);
-    expect(broker.snapshot('node-b')[0]).toMatchObject({ completed: 3, retries: 2, refused: 3 });
+    expect(broker.snapshot('msb1')[0]).toMatchObject({ completed: 3, retries: 2, refused: 3 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -233,7 +233,7 @@ test('grid ssh broker contains observer failures and times out while queued', as
 test('grid ssh broker uses a stable ControlMaster socket per host', () => {
   const first = gridSshControlPath('gcp1', '/tmp/control');
   expect(gridSshControlPath('gcp1', '/tmp/control')).toBe(first);
-  expect(gridSshControlPath('node-b', '/tmp/control')).not.toBe(first);
+  expect(gridSshControlPath('msb1', '/tmp/control')).not.toBe(first);
   expect(gridSshControlPath('gcp1', '/tmp/control', ['-F', '/tmp/ssh-a']))
     .not.toBe(gridSshControlPath('gcp1', '/tmp/control', ['-F', '/tmp/ssh-b']));
   expect(gridSshControlOptions('gcp1', '/tmp/control')).toEqual([

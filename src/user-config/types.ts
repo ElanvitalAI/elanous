@@ -1738,17 +1738,17 @@ export interface EventsConfig { mode: 'shadow' | 'on'; routes: EventRoute[]; lin
 export type HqFenceRole = 'telegram-poller' | 'cron' | 'seat-loop' | 'release-run' | 'conatus' | 'git-push' | 'ledger-cli';
 
 export interface HqConfig {
-  /** ssh host that keeps the lease record — homes push to it; it never sshes back (default cloud-vm). */
+  /** ssh host that keeps the lease record — homes push to it; it never sshes back (default gcp-dream). */
   arbiter?: string;
   /** This host's identity in the lease (default os.hostname()). */
   hostName?: string;
-  /** Standby host (default node-b) — the quorum's third member; promoted only by the arbiter. */
+  /** Standby host (default msb1) — the quorum's third member; promoted only by the arbiter. */
   standby?: string;
   /** Lease TTL in seconds (default 1500 = 25 min). */
   ttlSeconds?: number;
   /** Arbiter silence threshold (default 3) · emergency partial promotion is on unless enabled=false (CEO 12-01). */
   autoPromote?: { enabled?: boolean; streak?: number };
-  /** Oldest node-b mirror a promotion accepts, in seconds (default planned 1800 · emergency 86400). */
+  /** Oldest msb1 mirror a promotion accepts, in seconds (default planned 1800 · emergency 86400). */
   mirrorMaxAgeSeconds?: { planned?: number; emergency?: number };
   /** Roles that may still run when this host is fenced only for lack of quorum (never when a newer generation exists). Absent = none. */
   failOpenRoles?: HqFenceRole[];
@@ -1770,7 +1770,7 @@ export interface HqConfig {
 export interface GateRemoteConfig {
   /** Auto-dispatch when the local 1-min load exceeds the threshold (default true). `--remote`/`--local` flags always win. */
   enabled?: boolean;
-  /** ssh host (default node-b). */
+  /** ssh host (default msb1). */
   host?: string;
   /** Local 1-min load average above which checks go remote (default 20). */
   loadThreshold?: number;

@@ -253,7 +253,7 @@ describe('probeLmstudio · remote', () => {
     let capturedHost = '';
     let capturedUser: string | undefined;
     const r = await probeLmstudio(
-      { id: 'node-b', isLocal: false, sshHost: 'node-b', sshUser: 'user' },
+      { id: 'node-b', isLocal: false, sshHost: 'node-b', sshUser: 'joosung' },
       {
         runRemote: async (host, _argv, opts) => {
           capturedHost = host;
@@ -264,7 +264,7 @@ describe('probeLmstudio · remote', () => {
       },
     );
     expect(capturedHost).toBe('node-b');
-    expect(capturedUser).toBe('user');
+    expect(capturedUser).toBe('joosung');
     expect(r.reachable).toBe(true);
     expect(r.models[0]!.id).toBe('qwen3.5-9b-mlx');
     expect(r.baseUrl).toBe('http://node-b:1234/v1');

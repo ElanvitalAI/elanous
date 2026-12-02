@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-RES-LOOP-ALERT-BATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "RES loop alert batching emits first RED and P0 immediately, buffers repeats for 30 minutes, and flushes one consolidated digest"
+    }
+  }
+}

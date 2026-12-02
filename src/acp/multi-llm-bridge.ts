@@ -164,15 +164,15 @@ export interface MultiLlmTarget {
   model?: string;
   /** DM stage 2 (#1982 follow-up · agent CLI dispatch) — when
    *  `'agent'`, the bridge routes this target via
-   *  `globalDualRoleManager().clientSessionSend` (real codex/claude/
-   *  gemini CLI sub-process) instead of the LLM API path. Default =
+   *  `globalDualRoleManager().clientSessionSend` (real codex/claude
+   *  CLI sub-process) instead of the LLM API path. Default =
    *  `'chat'` (legacy LLM API). chat panels MUST NOT set this field
    *  to `'agent'` (sanitized server-side regardless). */
   kind?: 'chat' | 'agent';
   /** DM stage 2 — agent backend id when `kind === 'agent'`. Mirrors
    *  `nexus/chat/backend-mapping.AcpBackendIdLike`. Required for
    *  agent targets, ignored for chat. */
-  backend?: 'codex-app-server' | 'claude' | 'gemini';
+  backend?: 'codex-app-server' | 'claude';
   /** §6.4 — optional persona binding. The global PersonaRegistry
    *  (`src/persona/global-registry.ts`) is consulted at dispatch time
    *  to resolve `systemPrompt` (via `assemblePersonaPrompt`). Unknown
@@ -240,7 +240,7 @@ export function readMultiLlmHint(
     // drop to chat (defensive: client could ship malformed hint).
     if (rec.kind === 'agent') {
       const b = rec.backend;
-      if (b === 'codex-app-server' || b === 'claude' || b === 'gemini') {
+      if (b === 'codex-app-server' || b === 'claude') {
         target.kind = 'agent';
         target.backend = b;
       }

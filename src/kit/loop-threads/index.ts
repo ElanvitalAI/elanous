@@ -1,0 +1,133 @@
+// kit/loop-threads — LOOP-AGENT v4 threads (COS-LOOP-V4 · 0.4.4 P0 · 대표 12-02 16:4x «COS 를 루프 에이전트 v4 로 · 메시지 처리 + 연방
+// 용량 결정 동시에» · «합침 + v4 쓰레드»). Umbrella: 내부 문서 `LOOP-AGENT-V4` §7 · 내부 문서 `DECISION-TIERS` §11.
+//
+// S: COS (steward-mail) is the one doorkeeper of OP's box and also the federation's capacity calibrator (op-phase-calibrate). One
+//    agent, two jobs — if either job runs long the other starves, and a dead COS made OP blind or flooded.
+// C: v4 already says «the main tick decides, heavy work is a separate run». A loop agent with several jobs needs each job's own
+//    budget and lag, a backlog that becomes an incident, and a stop that someone else notices.
+// Q: how does one agent.yaml declare its threads so the shared kind, the run doctor and the door read the same numbers?
+// A: agent.yaml `threads:` (this parser) — per thread: id · mode (in-tick = a slice of the main tick's budget · trigger = its own
+//    trigger tick, the main tick only watches its lag) · budget_sec · lag_target_min. Declaration-level: stall_after_min (no tick
+//    this long = stalled → the incident owner's case · the door's first-class-only fallback) · backlog_ticks (a thread over its lag
+//    target this many ticks in a row → one incident) · incident_owner. Numbers may be `$policies.<name>` (the agent's own policies).
+//    Plugin principle: no agent-specific TS — any agent.yaml with `threads:` gets the same watch.
+//
+// 세 얼굴: 관측 = the kind writes `threads` into its file (usedSec · lagMin · done · deferred per thread) / 판단 근거 = agent.yaml
+//   threads ⊕ policies / 수복과 인계 = backlog → incident (owner = incident_owner) · stall → the run doctor's incident ⊕ the door
+//   sends only first-class ⊕ crown to OP (the rest waits in the doorkeeper's box — lost 0).
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+
+export type ThreadMode = 'in-tick' | 'trigger';
+export interface ThreadSpec {
+  readonly id: string; readonly mode: ThreadMode; readonly budgetSec: number; readonly lagTargetMin: number;
+  /** trigger mode: the trigger id whose tick does the work (graphs/triggers/<id>.yaml). */
+  readonly trigger: string | null;
+  readonly what: string;
+}
+export interface LoopThreadsDecl {
+  readonly threads: readonly ThreadSpec[];
+  readonly stallAfterMin: number;
+  readonly backlogTicks: number;
+  readonly incidentOwner: string;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const SEAT = /^[A-Z][A-Z0-9_-]{0,63}$/u;
+
+/** Parse an agent.yaml document's `threads:` block · null = none · errors = refused rows (loud). Pure. */
+export function parseLoopThreads(doc: unknown): { decl: LoopThreadsDecl | null; errors: string[] } {
+  const errors: string[] = [];
+  if (!isObj(doc) || doc.threads === undefined) return { decl: null, errors };
+  const t = doc.threads;
+  if (!isObj(t)) return { decl: null, errors: ['threads: a mapping { incident_owner, stall_after_min, backlog_ticks, list }'] };
+  const policies = isObj(doc.policies) ? doc.policies : {};
+  const num = (v: unknown, at: string, min = 0): number => {
+    const ref = typeof v === 'string' && v.startsWith('$policies.') ? policies[v.slice('$policies.'.length)] : v;
+    if (typeof ref === 'number' && Number.isFinite(ref) && ref >= min) return ref;
+    errors.push(`${at}: a number ≥ ${min} (or $policies.<name>)`); return Number.NaN;
+  };
+  const owner = typeof t.incident_owner === 'string' ? t.incident_owner.trim().toUpperCase() : '';
+  if (!SEAT.test(owner)) errors.push('threads.incident_owner: one seat address');
+  const stallAfterMin = num(t.stall_after_min, 'threads.stall_after_min', 1);
+  const backlogTicks = num(t.backlog_ticks, 'threads.backlog_ticks', 1);
+  const threads: ThreadSpec[] = [];
+  const seen = new Set<string>();
+  for (const [i, raw] of (Array.isArray(t.list) ? t.list : []).entries()) {
+    if (!isObj(raw)) { errors.push(`threads.list[${i}]: a mapping`); continue; }
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!/^[a-z][a-z0-9-]{0,40}$/u.test(id) || seen.has(id)) { errors.push(`threads.list[${i}].id: a unique kebab id`); continue; }
+    seen.add(id);
+    const mode = raw.mode === 'trigger' ? 'trigger' : raw.mode === 'in-tick' ? 'in-tick' : null;
+    if (!mode) { errors.push(`threads ${id}: mode in-tick | trigger`); continue; }
+    const trigger = typeof raw.trigger === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(raw.trigger) ? raw.trigger : null;
+    if (mode === 'trigger' && !trigger) errors.push(`threads ${id}: trigger mode names its trigger id`);
+    threads.push({ id, mode, budgetSec: num(raw.budget_sec, `threads ${id}.budget_sec`), lagTargetMin: num(raw.lag_target_min, `threads ${id}.lag_target_min`, 1), trigger, what: typeof raw.what === 'string' ? raw.what.trim() : '' });
+  }
+  if (!threads.length) errors.push('threads.list: at least one thread');
+  return { decl: errors.length ? null : { threads, stallAfterMin, backlogTicks, incidentOwner: owner }, errors };
+}
+
+/** One agent's declaration from graphs/loop-agents/<id>/agent.yaml · null = none / unreadable / refused. */
+export function readLoopThreads(agentId: string, defsRoot: string): LoopThreadsDecl | null {
+  try { return parseLoopThreads(parse(readFileSync(join(defsRoot, agentId, 'agent.yaml'), 'utf8'))).decl; } catch { return null; }
+}
+
+/** One thread's numbers for one tick (null lag = unknown — never read as 0). */
+export interface ThreadStat { readonly id: string; readonly usedSec: number | null; readonly budgetSec: number; readonly lagMin: number | null; readonly done: number; readonly deferred: number }
+export interface ThreadIncident { readonly key: string; readonly owner: string; readonly detail: string; readonly severity?: string; readonly refs?: readonly string[] }
+
+/**
+ * Pure: the backlog verdict of one tick. `prev` = consecutive over-target ticks per thread (state) → `next`. A thread over its lag
+ * target for `backlogTicks` ticks in a row → one incident `loop-thread-backlog:<agent>:<thread>` (the incident ledger merges repeats).
+ * Unknown lag keeps the count (neither breach nor recovery).
+ */
+export function threadBacklog(agent: string, decl: LoopThreadsDecl, stats: readonly ThreadStat[], prev: Readonly<Record<string, number>>): { next: Record<string, number>; incidents: ThreadIncident[]; over: string[] } {
+  const next: Record<string, number> = {}; const incidents: ThreadIncident[] = []; const over: string[] = [];
+  for (const spec of decl.threads) {
+    const s = stats.find(x => x.id === spec.id);
+    const was = prev[spec.id] ?? 0;
+    if (!s || s.lagMin === null) { next[spec.id] = was; continue; }
+    const n = s.lagMin > spec.lagTargetMin ? was + 1 : 0;
+    next[spec.id] = n;
+    if (n > 0) over.push(spec.id);
+    if (n >= decl.backlogTicks) incidents.push({ key: `loop-thread-backlog:${agent}:${spec.id}`, owner: decl.incidentOwner, severity: 'P1',
+      detail: `${agent} 쓰레드 ${spec.id} 적체 — 지연 ${s.lagMin}분 > 목표 ${spec.lagTargetMin}분 · ${n}틱 연속 (미룸 ${s.deferred} · ${spec.what})`,
+      refs: [`loop:${agent}`, `thread:${spec.id}`] });
+  }
+  return { next, incidents, over };
+}
+
+/** A loop agent's last tick age (state.json lastTickAt ⊕ last-tick.json at · the newer) · null = never / unreadable. */
+export function loopTickAgeMs(stateRoot: string, agentId: string, nowMs: number): number | null {
+  const at = (file: string, field: string): number => {
+    try { const v = (JSON.parse(readFileSync(join(stateRoot, 'loop-agents', agentId, file), 'utf8')) as Record<string, unknown>)[field]; return typeof v === 'string' ? Date.parse(v) : Number.NaN; }
+    catch { return Number.NaN; }
+  };
+  const last = Math.max(...[at('state.json', 'lastTickAt'), at('last-tick.json', 'at')].filter(Number.isFinite), Number.NEGATIVE_INFINITY);
+  return Number.isFinite(last) ? Math.max(0, nowMs - last) : null;
+}
+
+/** Every agent under `defsRoot` that declares threads, and whether its main tick stopped (no tick for stall_after_min). */
+export interface LoopStall { readonly agent: string; readonly ageMin: number | null; readonly stallAfterMin: number; readonly owner: string }
+export function stalledLoopAgents(stateRoot: string, defsRoot: string, nowMs: number, ageOf: (agent: string) => number | null = a => loopTickAgeMs(stateRoot, a, nowMs)): LoopStall[] {
+  let ids: string[] = [];
+  try { ids = readdirSync(defsRoot, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('_')).map(d => d.name).sort(); } catch { return []; }
+  const out: LoopStall[] = [];
+  for (const agent of ids) {
+    const decl = readLoopThreads(agent, defsRoot);
+    if (!decl) continue;
+    const ms = ageOf(agent);
+    // never ticked = not deployed here (no state) — the fleet audit owns «never»; a stop is a tick that was and is no more
+    if (ms === null || ms < decl.stallAfterMin * 60_000) continue;
+    out.push({ agent, ageMin: Math.round(ms / 60_000), stallAfterMin: decl.stallAfterMin, owner: decl.incidentOwner });
+  }
+  return out;
+}
+
+/** The run doctor's incident for one stall (key = the fault: the agent's main tick stopped). */
+export function stallIncident(s: LoopStall): ThreadIncident {
+  return { key: `loop-stalled:${s.agent}`, owner: s.owner, severity: 'P1', refs: [`loop:${s.agent}`],
+    detail: `루프 에이전트 ${s.agent} 메인 틱 정지 ${s.ageMin ?? '?'}분(기준 ${s.stallAfterMin}분) — 틱 재기동 확인 · 그 사이 문은 일급(대표 원문 포함)만 OP 직행(나머지는 대기 · 유실 0)` };
+}

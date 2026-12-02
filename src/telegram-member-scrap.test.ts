@@ -30,7 +30,7 @@ test('Telegram connection and invite show only the public member ID and never th
   try {
     const member = store.register({ sub: 'telegram-public-id', email: 'public-id@example.test', emailVerified: true, name: 'Owner' },
       { consents: { privacy: 'v1', terms: 'v1' } });
-    expect(store.claimHandle(member.id, 'ElanvitalAI')).toBe('ElanvitalAI');
+    expect(store.claimHandle(member.id, 'joosung80')).toBe('joosung80');
     const secretKey = issueTelegramMemberCode(dir, member.id);
     const sent: string[] = [];
     let polls = 0;
@@ -52,11 +52,11 @@ test('Telegram connection and invite show only the public member ID and never th
       scrapRouteOptions: { instanceRoot: dir, extractors: { digestWeb: async () => { throw new Error('not used'); } } },
       onMessage: async () => 'unexpected' });
     await bot.start();
-    expect(telegramMemberPublicHandle(dir, identity)).toBe('ElanvitalAI');
+    expect(telegramMemberPublicHandle(dir, identity)).toBe('joosung80');
     expect(sent).toHaveLength(2);
     for (const reply of sent) {
-      expect(reply).toContain('회원 ID: ElanvitalAI');
-      expect(reply).toContain('https://elanous.ai/r/ElanvitalAI');
+      expect(reply).toContain('회원 ID: joosung80');
+      expect(reply).toContain('https://elanous.ai/r/joosung80');
       expect(reply).not.toContain(secretKey);
       expect(reply).not.toContain(member.id);
     }

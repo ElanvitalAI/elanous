@@ -29,14 +29,21 @@ case $step in
       for r in ~/elanous-hq/repo.git ~/elanous-hq/repo-fresh.git; do [ -d "$r" ] && git -C "$r" worktree prune || true; done
       pct=$(df -P ~ | awk "NR==2{gsub(\"%\",\"\",\$5); print 100-\$5}")
       mem=$(awk "/MemAvailable/{print int(\$2/1048576)}" /proc/meminfo 2>/dev/null || echo 99)
-      echo "{\"diskFreePct\":$pct,\"memAvailGiB\":$mem}"
+      os=$(uname -s | tr "[:upper:]" "[:lower:]")
+      els_sys="na"; pty_ok="na"; ts_ok="na"
+      if [ "$os" = "linux" ]; then
+        systemctl --user is-active --quiet elanous-els.service 2>/dev/null && els_sys="active" || els_sys="inactive"
+        (command -v bun >/dev/null 2>&1 && bun -e "import(\"node-pty\").then(()=>process.exit(0)).catch(()=>process.exit(1))" 2>/dev/null) && pty_ok="ok" || pty_ok="missing"
+        tailscale status >/dev/null 2>&1 && ts_ok="online" || ts_ok="offline"
+      fi
+      echo "{\"diskFreePct\":$pct,\"memAvailGiB\":$mem,\"os\":\"$os\",\"elsSystemd\":\"$els_sys\",\"nodePty\":\"$pty_ok\",\"tailscale\":\"$ts_ok\"}"
       [ "$pct" -ge 15 ] && [ "$mem" -ge 4 ]' ;;
   catchup) exec python3 "$SS/RES/tools/rail-catchup.py" --host "$host" --ssh-wait 300 ;;
   auth)
     if [ -x "$SS/OP/tools/codex-mirror-push.sh" ]; then exec "$SS/OP/tools/codex-mirror-push.sh" "$host"; fi
     ssh_ 'test -s ~/.codex/auth.json && echo codex-auth-present' ;;
   smoke)
-    pr=${ELANOUS_RES_SMOKE_PR:-$(gh pr list --repo ElanvitalAI/elanous --state open --search draft:false -L 1 --json number -q '.[0].number' 2>/dev/null)}
+    pr=${ELANOUS_RES_SMOKE_PR:-$(gh pr list --repo joosung80/elanous-agent --state open --search draft:false -L 1 --json number -q '.[0].number' 2>/dev/null)}
     [ -n "$pr" ] || { echo "no smoke PR" >&2; exit 2; }
     exec python3 "$SS/RES/tools/pregate.py" "$pr" --light --host "$host" ;;
   inflight) ssh_ 'ps -eo args | grep -c "[h]eavy-slot.py --class review"' 2>/dev/null || echo 0 ;;

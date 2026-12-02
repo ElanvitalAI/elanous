@@ -199,3 +199,31 @@ describe('claimedWithoutTurn (kit/work-pull/claim-for)', () => {
     expect(claimedWithoutTurn({ 'claim-for:C1@H1': at(0) }, [{ seat: 'H1', state: 'idle', since: ms(3) }], ms(12), 10, 45)).toEqual([]);
   });
 });
+
+// DECISION-TIERS-COORDINATOR-OWN (대표 12-02 14:4x): DSP «기술 막힘은 TC → L0 OP» (#266653 · #266483) — the voice names the owner
+// and the card goes there · an unknown / own address falls back to the L0 · the prompt carries the owners line.
+describe('dsp voice escalate «to» (decision routing)', () => {
+  test('to TC → TC (not OP) · to a hand or itself → L0 OP · the rights prompt names the owners', async () => {
+    let system = '';
+    const llm: VoiceLlm = {
+      async complete(sys, user) {
+        system = sys;
+        const said = user.slice(user.lastIndexOf('## 받은 말'));
+        const to = /to=(\S+)/u.exec(said)?.[1];
+        return { model: 'fake', text: JSON.stringify({ reply: '배정 밖이다.', actions: [{ cmd: 'escalate', why: '배정 밖 판단', ...(to ? { to } : {}) }] }) };
+      },
+    };
+    const h = harness(5, { llm });
+    const deps = { card: h.card, body: h.body, ports: h.ports, now: T0 };
+    const r1 = await voiceAgent(deps, msg(11, 'LAND-GRAPH', 'ratchet preflight 실패 to=TC'));
+    expect(r1.escalated).toBe(true);
+    expect(h.posts.filter(p => p.key.startsWith('voice-esc:')).map(p => p.to)).toEqual(['TC']);
+    expect(h.posts.at(-1)!.body.startsWith('[DSP (배정자) → TC] LAND-GRAPH')).toBe(true);
+    await voiceAgent(deps, msg(12, 'HAND-07', '모르는 곳 to=HAND-07'));
+    await voiceAgent(deps, msg(13, 'HAND-08', '자기 자신 to=DSP'));
+    await voiceAgent(deps, msg(14, 'HAND-09', '대상 없음'));
+    expect(h.posts.filter(p => p.key.startsWith('voice-esc:')).map(p => p.to)).toEqual(['TC', 'OP', 'OP', 'OP']);
+    expect(system).toContain('조율자 몫이면 "to":"<주인>"');
+    expect(system).toContain('→TC');
+  });
+});

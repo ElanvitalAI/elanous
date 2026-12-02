@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   // process.env 로 폴백하고 그 합성 환경이 PTY 자식에 그대로 전달되어 입양 비밀이 pane 에 샌다.
   // 캡처 실패 = fail-closed: 그 pane 의 spawn 을 거부하고 명시 오류로 나간다(홀더 환경 대체 금지).
   // 단 loginEnvOptedOut()(ELANOUS_SKIP_LOGIN_ENV=1 · TERM_PROGRAM=monad-agent-nested)은 «캡처를
-  // 시도하지 않는 정상 경로»다 — 게이트 호스트(node-b pregate)·중첩 에이전트가 여기에 해당하며 이때의
+  // 시도하지 않는 정상 경로»다 — 게이트 호스트(msb1 pregate)·중첩 에이전트가 여기에 해당하며 이때의
   // process.env 기반은 설계상 경로지 폴백이 아니다(fc4 RED 원문: 옵아웃 환경에서 스폰 전면 거부).
   if (!capturedEnvAvailable() && !loginEnvOptedOut()) {
     process.stderr.write('holder-main: login-env capture unavailable — refusing to spawn the pane child (holder-env substitution would leak adoption secrets); fail-closed\n');

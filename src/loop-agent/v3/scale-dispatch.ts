@@ -38,7 +38,7 @@ import {
   type CapsuleSignSink,
 } from '../../kit/loop-scale-out/capsule-executor.js';
 import type { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
-import type { CompiledAgent } from './agent-yaml.js';
+import type { AgentScalePolicy, CompiledAgent } from './agent-yaml.js';
 import { createAgentScaleOutExecutor, runScaleOutDispatchTick } from './scale-out-kind.js';
 
 export interface ScaleDispatchDeps {
@@ -184,13 +184,26 @@ export function guardianSupplyLanes(_agentId: string): readonly ScaleSupplyLane[
 // ── live deps ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 function readJson(p: string): unknown { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }
 
+/** OP-PHASE (구독 확장): scale.max_parallel follows the agent's phase knob scale_max_parallel (agent.yaml phase: · REVIEW-LOOP) —
+ *  per_host never above it. A non-subscriber / any error = the compiled numbers (fail-open). */
+export function phaseScale(address: string, scale: AgentScalePolicy, policies: Readonly<Record<string, number>>, stateRoot: string, nowMs: number): AgentScalePolicy {
+  if (process.env.ELANOUS_PHASE_OFF === '1' || policies.scale_max_parallel !== scale.maxParallel) return scale; // not $policies.scale_max_parallel
+  try {
+    const op = require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js');
+    const v = op.phasePolicies(address, policies, stateRoot, nowMs).scale_max_parallel;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v === scale.maxParallel) return scale;
+    return { ...scale, maxParallel: v, perHost: Math.min(scale.perHost, v) };
+  } catch { return scale; }
+}
+
 /** The live dispatch for agent `id` (the shared door runs it as the `loop-scale-out.dispatch` node). */
 export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = Date.now()): Promise<ScaleDispatchResult> {
   const { lintAgentDir } = await import('./agent-yaml.js');
   const { cardsRoot } = await import('../card.js');
   const dir = join(cardsRoot(), id);
-  const agent = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled;
-  if (!agent?.scale) throw new Error(`${id}: agent.yaml has no scale: block — loop-scale-out.dispatch needs one`);
+  const compiled = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled;
+  if (!compiled?.scale) throw new Error(`${id}: agent.yaml has no scale: block — loop-scale-out.dispatch needs one`);
+  const agent = { ...compiled, scale: phaseScale(compiled.address, compiled.scale, compiled.policies, stateRoot, nowMs) };
   const { WorkerRegistryStore } = await import('../../nexus/worker-registry/store.js');
   const { nexusRootDir } = await import('../../nexus/paths.js');
   mkdirSync(nexusRootDir(), { recursive: true });
@@ -271,8 +284,13 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       },
     });
     mkdirSync(home, { recursive: true });
+    // PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다» · 200/200 «unknown option '--remote'»): capsule success over the contract
+    // window (KPI capsule_success_ratio · agent.yaml from last-scale.json successRatio) ⊕ a fail streak → ONE incident to the run doctor
+    // (capsule-failing:<agent> · resolved by the next success) — never the capacity knob (the pipeline board reads it as «failing»).
+    const health = capsuleHealthLive(id, stateRoot, join(home, 'capsule-receipts.jsonl'), agent.address);
     writeFileSync(join(home, 'last-scale.json'), JSON.stringify({
       ...r.status,
+      ...(health ? { successRatio: health.successRatio, successWindow: health.window, failStreak: health.failStreak } : {}),
       leased: r.leased,
       hostsRegistered: r.hostsRegistered,
       cards: r.cards,
@@ -285,6 +303,29 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
     }));
     return r;
   } finally { registry.close(); }
+}
+
+/** PIPELINE-RNR-ONE-STREAM: the receipts' health ⊕ the run doctor's incident on a fail streak (opened once · resolved on a success) ·
+ *  null = no contract / unreadable (fail-open: last-scale.json goes without it). */
+export function capsuleHealthLive(id: string, stateRoot: string, ledgerPath: string, address: string, now = new Date()): import('../../kit/pipeline/index.js').CapsuleHealth | null {
+  try {
+    const pl = require('../../kit/pipeline/live.js') as typeof import('../../kit/pipeline/live.js');
+    const pk = require('../../kit/pipeline/index.js') as typeof import('../../kit/pipeline/index.js');
+    const c = pl.loadPipelineContract();
+    if (!c) return null;
+    const { readCapsuleReceipts } = require('../../kit/loop-scale-out/capsule-executor.js') as typeof import('../../kit/loop-scale-out/capsule-executor.js');
+    const h = pk.capsuleHealth(readCapsuleReceipts(ledgerPath, c.capsule.successWindow) as unknown as Parameters<typeof pk.capsuleHealth>[0], c.capsule.successWindow);
+    try {
+      const k = require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js');
+      const live = require('../../kit/incident/live.js') as typeof import('../../kit/incident/live.js');
+      const io = live.liveIncidentIo(stateRoot, live.msgStoreMail(address));
+      const key = `capsule-failing:${id}`;
+      if (io && h.failStreak >= c.capsule.failStreakIncident) k.raise(io, { key, owner: c.capsule.incidentOwner, by: address, severity: 'P1', refs: [`loop:${id}`],
+        detail: `[${id} · 캡슐 연속 실패 ${h.failStreak}] 성공률 ${h.successRatio ?? '?'}(최근 ${h.window}) · 마지막: ${h.lastError ?? '?'} — 용량 문제 아님(단계판 failing · 상한 고정) · 문·도구·argv 진단` }, now);
+      else if (io && h.failStreak === 0) k.resolve(io, key, { by: address, why: `캡슐 성공 — 성공률 ${h.successRatio ?? '?'}` }, now);
+    } catch { /* incident kit unreadable — last-scale.json still carries the ratio */ }
+    return h;
+  } catch { return null; }
 }
 
 /** loop dump line: «scale capsules 3/8 · hosts a:2 b:1 · queue 5 · oldest 4.2m / 10m». */

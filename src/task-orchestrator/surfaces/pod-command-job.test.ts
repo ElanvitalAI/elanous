@@ -322,7 +322,7 @@ describe('pod command job manifest', () => {
     const snapshotPath = `/var/lib/elanous/gate-volume-snapshots/${original.identitySha256}/git-mirror/snapshot/tree`;
     let snapshotCalls = 0;
     const result = await runPodCommand({
-      command: ['true'], pool: 'pool-node-b@node-b:1', checkPool: (members) => ({ ok: true, ready: [...members], dropped: [] }),
+      command: ['true'], pool: 'pool-msb1@msb1:1', checkPool: (members) => ({ ok: true, ready: [...members], dropped: [] }),
       syncImages: async (members) => new Map([[members[0]!.context, { ok: true, action: 'fresh' as const, detail: '', ms: 0, imageRef: 'registry.test/harness:cut' }]]), imageCommit: 'a'.repeat(40), clone: true, source: { kind: 'commit', sha: 'a'.repeat(40) },
       provenanceGate: true, provenance: { ...testProvenance, kind: 'gate-shard', entrance: process.env.ELANOUS_RELEASE_ENTRANCE?.trim() || 'release-run' },
       hostMirror: original.hostPath, externalVolumeRefs: [original], externalVolumeExpectations,
@@ -341,7 +341,7 @@ describe('pod command job manifest', () => {
     const spec = job.spec.template.spec;
     expect(spec.containers.find((container: any) => container.name === 'child').image).toBe(`registry.test/harness@${externalVolumeExpectations.imageDigest}`);
     expect(snapshotCalls).toBe(1);
-    expect(result.context).toBe('pool-node-b');
+    expect(result.context).toBe('pool-msb1');
     expect(result.externalVolumeSnapshotMs).toBe(17);
     expect(spec.volumes.find((volume: any) => volume.name === 'host-mirror').hostPath.path).toBe(snapshotPath);
     expect(spec.containers[0].volumeMounts.find((mount: any) => mount.name === 'host-mirror')).toMatchObject({ mountPath: '/host-mirror', readOnly: true });
@@ -421,13 +421,13 @@ describe('pod command job manifest', () => {
     let prepCalls = 0;
     try {
       await runPodCommand({
-        command: ['true'], pool: 'pool-node-b@node-b:1', checkPool: (members) => ({ ok: true, ready: [...members], dropped: [] }),
+        command: ['true'], pool: 'pool-msb1@msb1:1', checkPool: (members) => ({ ok: true, ready: [...members], dropped: [] }),
         syncImages: async (members) => new Map([[members[0]!.context, { ok: true, action: 'fresh' as const, detail: '', ms: 0, imageRef: 'registry.test/harness:cut' }]]),
         imageCommit: 'a'.repeat(40), clone: true, source: { kind: 'commit', sha: 'a'.repeat(40) },
         provenanceGate: true, provenance: { ...testProvenance, kind: 'gate-shard', entrance: process.env.ELANOUS_RELEASE_ENTRANCE?.trim() || 'release-run' },
         hostMirror: original.hostPath, externalVolumeRefs: [original], externalVolumeExpectations,
         ghToken: () => 'test-token', env: {}, configHostMirror: () => undefined,
-        prepareExternalVolumeSnapshots: async () => { prepCalls++; return { ok: false, ms: 23, host: 'pool-node-b', detail: 'source-copy-mismatch' }; },
+        prepareExternalVolumeSnapshots: async () => { prepCalls++; return { ok: false, ms: 23, host: 'pool-msb1', detail: 'source-copy-mismatch' }; },
         kubectl: () => { throw new Error('Job must not be applied after failed snapshot preparation'); },
       });
       throw new Error('expected external snapshot preparation to fail');
@@ -435,7 +435,7 @@ describe('pod command job manifest', () => {
       info = podCommandJobFailureInfo(error);
     }
     expect(prepCalls).toBe(1);
-    expect(info).toMatchObject({ context: 'pool-node-b', launchState: 'preflight-failed', externalVolumeSnapshotMs: 23 });
+    expect(info).toMatchObject({ context: 'pool-msb1', launchState: 'preflight-failed', externalVolumeSnapshotMs: 23 });
   });
 
   test('invalid external image pin keeps a named preflight attempt for the gate ledger', async () => {
@@ -542,7 +542,7 @@ describe('pod command job manifest', () => {
     const spec = (slotted.spec as { template: { spec: { volumes: unknown[]; containers: Array<Record<string, unknown> & { volumeMounts: unknown[] }>; initContainers?: unknown[] } } }).template.spec;
     expect(spec.volumes).toContainEqual({ name: 'install-slots', hostPath: { path: '/var/lib/elanous/gate-install-slots', type: 'DirectoryOrCreate' } });
     expect(spec.containers[0]!.volumeMounts).toContainEqual({ name: 'install-slots', mountPath: '/gate-install-slots', readOnly: false });
-    // GATE-WARM-BOOT-NO-INIT (10-15): #27805 measured init 2 → 354 s · init 1 → 41 s · none → 1 s on node-b k3d.
+    // GATE-WARM-BOOT-NO-INIT (10-15): #27805 measured init 2 → 354 s · init 1 → 41 s · none → 1 s on msb1 k3d.
     expect(spec.initContainers).toBeUndefined();
     expect(spec.containers[0]!.securityContext).toBeUndefined();
     const script = podCommandScript(slotted);
@@ -962,7 +962,7 @@ describe('runPodCommand', () => {
     const commit = 'a'.repeat(40);
     const image = 'k3d-elanous-registry:5050/elanous-harness:aaaaaaaaaaaa';
     const applied: Record<string, any>[] = [];
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5050' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5050' };
     const run = (tag: boolean) => runPodCommand({ command: ['bun', 'bin/elanous.mjs', '--test', '--version'], image, shelfImage: image,
       shelfLookup: () => tag ? image : null,
       imageCommit: commit, clone: true, source: { kind: 'commit', sha: commit }, ghToken: () => 'test-token',
@@ -975,7 +975,7 @@ describe('runPodCommand', () => {
       },
       syncImages: async () => { throw new Error('shelf must not re-sync a mutable image'); },
       // Registry lookup is remote; a missing tag must fail rather than launching :local.
-      env: { ELANOUS_POD_POOL: 'pool-node-b@node-b:1#k3d-elanous-registry:5050' },
+      env: { ELANOUS_POD_POOL: 'pool-msb1@msb1:1#k3d-elanous-registry:5050' },
     });
     await expect(run(false)).rejects.toThrow('selected image unavailable');
     expect(applied.find((entry) => entry.kind === 'Job')).toBeUndefined();
@@ -1023,7 +1023,7 @@ describe('runPodCommand', () => {
   });
 
   test('a registry sync forwards the selected lite image into the Job, with registry pull policy', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5051' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5051' };
     let syncedImage = '';
     let applied: Record<string, any> | undefined;
     const imageRef = 'k3d-elanous-registry:5051/elanous-harness-lite:abcdef123456';
@@ -1043,10 +1043,10 @@ describe('runPodCommand', () => {
   });
 
   test('POOLGLOBAL-REG: a caller-supplied scheduler (the gate) launches past cluster occupancy — own Jobs only', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 8, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 8, k3dCluster: 'elanous-pool' };
     let occupancyReads = 0;
     // The cluster reports 17 goal Pods on an 8-slot spec: the pre-fix scheduler would wait here forever.
-    const pool = new PodPoolScheduler([member], { occupancy: () => { occupancyReads++; return { 'pool-node-b': { occupied: 17 } }; } });
+    const pool = new PodPoolScheduler([member], { occupancy: () => { occupancyReads++; return { 'pool-msb1': { occupied: 17 } }; } });
     let applied = false;
     const result = await runPodCommand({ command: ['true'], poolScheduler: pool, name: 'gate-self-capped',
       sleep: async () => { throw new Error('waited for a slot'); },
@@ -1060,11 +1060,11 @@ describe('runPodCommand', () => {
     expect(result.job).toBe('gate-self-capped');
     expect(applied).toBe(true);
     expect(occupancyReads).toBe(0);
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
   });
 
   test('GATE-MULTI-HOST: a Job whose status stays unreadable (member gone mid-Job) throws after statusUnreadableMs instead of polling forever; omitted = keeps polling', async () => {
-    const member: PodPoolMember = { context: 'pool-node-c', sshHost: 'node-c', capacity: 2, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-minih', sshHost: 'minih', capacity: 2, k3dCluster: 'elanous-pool' };
     const run = (statusUnreadableMs: number | undefined, polls: { n: number }, boundedShadow = false) => {
       const pool = new PodPoolScheduler([member]);
       const commands: string[][] = [];
@@ -1080,9 +1080,9 @@ describe('runPodCommand', () => {
     };
     const bounded = { n: 0 };
     const a = run(0, bounded, true);
-    await expect(a.done).rejects.toThrow(/Job 상태를 0초 동안 못 읽었다\(pool-node-c\)/);
+    await expect(a.done).rejects.toThrow(/Job 상태를 0초 동안 못 읽었다\(pool-minih\)/);
     expect(bounded.n).toBe(0);
-    expect(a.pool.snapshot()).toEqual({ 'pool-node-c': 0 });
+    expect(a.pool.snapshot()).toEqual({ 'pool-minih': 0 });
     expect(a.commands.some((args) => args.includes('delete') && args.includes('job') && args.includes('--wait=false') && args.includes('-l')
       && args[args.indexOf('-l') + 1]?.startsWith('elanous.job=gate-lost-member,elanous.launch='))).toBe(true);
     const ordinary = run(0, { n: 0 });
@@ -1096,7 +1096,7 @@ describe('runPodCommand', () => {
 
   test('PRLAND-SHADOW-HOST-TIMEOUT: abort stops Pending polling and deletes only its own Job', async () => {
     const controller = new AbortController();
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const pool = new PodPoolScheduler([member]);
     const commands: string[][] = [];
     let polls = 0;
@@ -1116,11 +1116,11 @@ describe('runPodCommand', () => {
     expect(commands.filter((args) => args.includes('delete') && args.includes('job') && args.includes('--wait=false') && args.includes('-l')
       && args[args.indexOf('-l') + 1]?.startsWith('elanous.job=shadow-timeout-test,elanous.launch='))).toHaveLength(1);
     expect(commands.some((args) => args.includes('delete') && args.includes('secret'))).toBe(true);
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
   });
 
   test('PRLAND-SHADOW-HOST-TIMEOUT: wall clock catches a deadline crossed inside synchronous status read', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const pool = new PodPoolScheduler([member]);
     const commands: string[][] = [];
     let clock = 0;
@@ -1139,12 +1139,12 @@ describe('runPodCommand', () => {
     await expect(pending).rejects.toThrow('pod shadow: host timeout');
     expect(commands.filter((args) => args.includes('delete') && args.includes('job') && args.includes('--wait=false') && args.includes('-l')
       && args[args.indexOf('-l') + 1]?.startsWith('elanous.job=shadow-wall-deadline,elanous.launch='))).toHaveLength(1);
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
   });
 
   test('PRLAND-SHADOW-HOST-TIMEOUT: a Pending Pod poll that crosses the host deadline ends the loop with exactly one timeout record', async () => {
     // 격리 45분 교착 재현 입력: the Job status reads fine but never finishes — without the host deadline the loop never ends.
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const pool = new PodPoolScheduler([member]);
     const commands: string[][] = [];
     const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
@@ -1174,12 +1174,12 @@ describe('runPodCommand', () => {
       category: 'pod.command', data: { job: 'shadow-host-loop-timeout', hostDeadlineAtMs: 2_700_000, finalState: 'timeout' },
     });
     expect((timeouts[0]!.data as { nowMs?: number }).nowMs).toBeGreaterThanOrEqual(2_700_000);
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
   });
 
   test('PRLAND-SHADOW-HOST-TIMEOUT: abort during pre-Job image sync returns and releases lease', async () => {
     const controller = new AbortController();
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const pool = new PodPoolScheduler([member]);
     let entered!: () => void;
     const syncing = new Promise<void>((resolve) => { entered = resolve; });
@@ -1192,13 +1192,13 @@ describe('runPodCommand', () => {
     await syncing;
     controller.abort(new Error('shadow deadline during image sync'));
     await expect(pending).rejects.toThrow('shadow deadline during image sync');
-    expect(pool.snapshot()).toEqual({ 'pool-node-b': 0 });
+    expect(pool.snapshot()).toEqual({ 'pool-msb1': 0 });
     expect(commands.some((args) => args.includes('apply'))).toBe(false);
   });
 
   test('PRLAND-SHADOW-HOST-TIMEOUT: late pool acquisition is released after caller abort', async () => {
     const controller = new AbortController();
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     let finish!: (member: PodPoolMember) => void;
     let releases = 0;
     const pool = {
@@ -1216,7 +1216,7 @@ describe('runPodCommand', () => {
   });
 
   test('pool registry tag uses IfNotPresent for the child (no init container)', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5050' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5050' };
     const ref = 'k3d-elanous-registry:5050/elanous-harness:abcdef123456';
     const run: RemoteRun = (_host, cmd) => ({ status: 0, stdout: cmd.includes('/tags/list') ? '{"tags":["abcdef123456"]}' : 'abcdef1234567890', stderr: '' });
     let job: Record<string, any> | undefined;
@@ -1227,7 +1227,7 @@ describe('runPodCommand', () => {
         if (input) { const body = JSON.parse(input); if (body.kind === 'Job') job = body; }
         if (args.some((arg) => arg.includes('.status.conditions'))) return { status: 0, stdout: 'Complete', stderr: '' };
         return { status: 0, stdout: '0', stderr: '' };
-      }, env: { ELANOUS_POD_POOL: 'pool-node-b@node-b:1#k3d-elanous-registry:5050' }, configHostMirror: () => undefined, artifactsRoot: '/tmp/pod-command-registry-test',
+      }, env: { ELANOUS_POD_POOL: 'pool-msb1@msb1:1#k3d-elanous-registry:5050' }, configHostMirror: () => undefined, artifactsRoot: '/tmp/pod-command-registry-test',
     });
     expect(result.image).toBe(ref);
     expect(job!.spec.template.spec.initContainers).toBeUndefined();
@@ -1235,7 +1235,7 @@ describe('runPodCommand', () => {
   });
 
   test('GATE-WARM-BOOT: a commit-pinned clone on a pool host seeds that commit into the host mirror before the Job', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5050' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool', registry: 'k3d-elanous-registry:5050' };
     const run: RemoteRun = (_host, cmd) => ({ status: 0, stdout: cmd.includes('/tags/list') ? '{"tags":["abcdef123456"]}' : 'abcdef1234567890', stderr: '' });
     const sha = 'e1783835d5b719e397b697452d1c2fe358b7c3f1';
     const order: string[] = [];
@@ -1251,12 +1251,12 @@ describe('runPodCommand', () => {
         if (input && JSON.parse(input).kind === 'Job') order.push('job');
         if (args.some((arg) => arg.includes('.status.conditions'))) return { status: 0, stdout: 'Complete', stderr: '' };
         return { status: 0, stdout: '0', stderr: '' };
-      }, env: { ELANOUS_POD_POOL: 'pool-node-b@node-b:1#k3d-elanous-registry:5050' }, configHostMirror: () => opts.mirror, artifactsRoot: '/tmp/pod-command-seed-test',
+      }, env: { ELANOUS_POD_POOL: 'pool-msb1@msb1:1#k3d-elanous-registry:5050' }, configHostMirror: () => opts.mirror, artifactsRoot: '/tmp/pod-command-seed-test',
     });
     await launch({ source: { kind: 'commit', sha }, mirror: '/mirror-host/elanous-agent.git' });
     expect(seeds).toEqual([{ host: member.sshHost!, commit: sha, cwd: '/repo' }]);
     expect(order).toEqual(['seed', 'job']);
-    expect(events).toEqual([['mirror-seed', { host: 'node-b', commit: sha, ok: true, ms: 5 }]]);
+    expect(events).toEqual([['mirror-seed', { host: 'msb1', commit: sha, ok: true, ms: 5 }]]);
     // No mirror configured, or not a commit-pinned clone: nothing is pushed.
     await launch({ source: { kind: 'commit', sha } });
     await launch({ mirror: '/mirror-host/elanous-agent.git' });
@@ -1264,14 +1264,14 @@ describe('runPodCommand', () => {
   });
 
   test('GATE-WARM-BOOT-NO-INIT: host dirs are handed over on the placed member once before the Job; failure only logs', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const order: string[] = [];
     const preps: Array<{ member: PodPoolMember; hostPaths: readonly string[] }> = [];
     const events: Array<Record<string, unknown>> = [];
     const launch = (o: { ok: boolean; installSlots?: string; pool?: boolean }) => runPodCommand({ command: ['true'], name: 'host-dirs-prep', imageCommit: null,
       ...(o.pool === false ? {} : { poolScheduler: new PodPoolScheduler([member]) }),
       ...(o.installSlots ? { installSlots: o.installSlots, bunCache: '/srv/bun-cache' } : {}),
-      prepareHostDirs: async (p) => { order.push('prep'); preps.push(p); return o.ok ? { host: 'node-b', ok: true, ms: 7 } : { host: 'node-b', ok: false, ms: 3, detail: 'no k3d node' }; },
+      prepareHostDirs: async (p) => { order.push('prep'); preps.push(p); return o.ok ? { host: 'msb1', ok: true, ms: 7 } : { host: 'msb1', ok: false, ms: 3, detail: 'no k3d node' }; },
       log: (_c, e, d) => { if (e === 'host-dirs-prep') events.push(d as Record<string, unknown>); },
       syncImages: async () => new Map([[member.context, { ok: true, action: 'fresh' as const, detail: 'ready', ms: 1 }]]),
       kubectl: (args, input) => {
@@ -1283,7 +1283,7 @@ describe('runPodCommand', () => {
     await launch({ ok: true, installSlots: '/var/lib/elanous/gate-install-slots' });
     expect(order).toEqual(['prep', 'job']);
     expect(preps).toEqual([{ member, hostPaths: ['/srv/bun-cache', '/var/lib/elanous/gate-install-slots'] }]);
-    expect(events).toEqual([{ host: 'node-b', ok: true, ms: 7, paths: ['/srv/bun-cache', '/var/lib/elanous/gate-install-slots'] }]);
+    expect(events).toEqual([{ host: 'msb1', ok: true, ms: 7, paths: ['/srv/bun-cache', '/var/lib/elanous/gate-install-slots'] }]);
     // A failed hand-over still launches the Job (the child falls back) and leaves the reason in the log.
     order.length = 0;
     await launch({ ok: false, installSlots: '/var/lib/elanous/gate-install-slots' });
@@ -1308,13 +1308,13 @@ describe('runPodCommand', () => {
   });
 
   test('GATE-WARM-BOOT-NO-INIT: when the node-side hand-over did not succeed the Job keeps a root host-dirs init (uid 1000 can write)', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const initsOf = async (o: { prep?: 'ok' | 'fail'; pool?: boolean; hostDirs?: boolean }) => {
       let job: { spec: { template: { spec: { initContainers?: Array<{ name: string; securityContext?: { runAsUser: number }; args: string[]; volumeMounts: Array<{ mountPath: string }> }> } } } } | undefined;
       await runPodCommand({ command: ['true'], name: 'host-dirs-init', imageCommit: null,
         ...(o.pool === false ? {} : { poolScheduler: new PodPoolScheduler([member]) }),
         ...(o.hostDirs === false ? {} : { installSlots: '/var/lib/elanous/gate-install-slots', bunCache: '/srv/bun-cache' }),
-        ...(o.prep ? { prepareHostDirs: async () => o.prep === 'ok' ? { host: 'node-b', ok: true, ms: 1 } : { host: 'node-b', ok: false, ms: 1, detail: 'no k3d node' } } : {}),
+        ...(o.prep ? { prepareHostDirs: async () => o.prep === 'ok' ? { host: 'msb1', ok: true, ms: 1 } : { host: 'msb1', ok: false, ms: 1, detail: 'no k3d node' } } : {}),
         log: () => {},
         syncImages: async () => new Map([[member.context, { ok: true, action: 'fresh' as const, detail: 'ready', ms: 1 }]]),
         kubectl: (args, input) => {
@@ -1374,14 +1374,14 @@ exit 0
       runs.push(host); scripts.push(script);
       return { rc, output: rc ? 'docker: not found' : '' };
     };
-    const member = { sshHost: 'node-b', k3dCluster: 'elanous-pool' };
-    expect(await prepareHostDirsOnce({ member, hostPaths: ['/a'], shell })).toMatchObject({ host: 'node-b', ok: false, detail: 'docker: not found' });
+    const member = { sshHost: 'msb1', k3dCluster: 'elanous-pool' };
+    expect(await prepareHostDirsOnce({ member, hostPaths: ['/a'], shell })).toMatchObject({ host: 'msb1', ok: false, detail: 'docker: not found' });
     rc = 0;
     const [a, b] = await Promise.all([prepareHostDirsOnce({ member, hostPaths: ['/a'], shell }), prepareHostDirsOnce({ member, hostPaths: ['/a'], shell })]);
     expect([a.ok, b.ok]).toEqual([true, true]);
     await prepareHostDirsOnce({ member: { k3dCluster: 'elanous-h1' }, hostPaths: ['/a'], shell });
     // failure not memoized (retried) · concurrent calls share one run · a local member runs without ssh.
-    expect(runs).toEqual(['node-b', 'node-b', undefined]);
+    expect(runs).toEqual(['msb1', 'msb1', undefined]);
     // Same node set → remembered (no new run).
     expect((await prepareHostDirsOnce({ member, hostPaths: ['/a'], shell })).ok).toBe(true);
     expect(runs).toHaveLength(3);
@@ -1434,7 +1434,7 @@ exit 0
   test('an unavailable registry tag falls back to the local image with one observable reason', async () => {
     let job: Record<string, any> | undefined;
     const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
-    const result = await runPodCommand({ command: ['true'], pool: 'pool-node-b@node-b:1', imageCommit: 'abcdef1234567890',
+    const result = await runPodCommand({ command: ['true'], pool: 'pool-msb1@msb1:1', imageCommit: 'abcdef1234567890',
       checkPool: (members) => ({ ok: true, ready: [...members], dropped: [] }),
       syncImages: async (members) => new Map([[members[0]!.context, { ok: true, action: 'shipped' as const, detail: 'local image imported', ms: 1 }]]),
       kubectl: (args, input) => {
@@ -1464,7 +1464,7 @@ exit 0
     });
     const job = inputs.map((body) => JSON.parse(body) as { kind: string }).find((item) => item.kind === 'Job');
     expect(job).toBeDefined();
-    expect(podCommandScript(job!)).toContain(podSourceScript(source, 'https://github.com/ElanvitalAI/elanous'));
+    expect(podCommandScript(job!)).toContain(podSourceScript(source, 'https://github.com/joosung80/elanous-agent'));
   });
 
   test('runPodCommand selects hostMirror by option > env > config and permits explicit opt-out', async () => {
@@ -1580,13 +1580,13 @@ exit 0
   test('풀 자리를 잡고 Job 을 적용한 뒤 산출을 회수하고 Secret 을 한 번 지운다', async () => {
     const calls: string[][] = [];
     const inputs: string[] = [];
-    const member: PodPoolMember = { context: 'pool-node-b', capacity: 1, k3dCluster: 'elanous-pool' };
+    const member: PodPoolMember = { context: 'pool-msb1', capacity: 1, k3dCluster: 'elanous-pool' };
     const pool = new PodPoolScheduler([member]);
     const kubectl: Kubectl = (args, input) => {
       calls.push([...args]);
       if (input) inputs.push(input);
       const joined = args.join(' ');
-      if (joined.includes('current-context')) return { status: 0, stdout: 'pool-node-b\n', stderr: '' };
+      if (joined.includes('current-context')) return { status: 0, stdout: 'pool-msb1\n', stderr: '' };
       if (joined.startsWith('apply')) return { status: 0, stdout: 'ok\n', stderr: '' };
       if (joined.includes('jsonpath={.status.conditions')) return { status: 0, stdout: 'Complete', stderr: '' };
       if (joined.includes('containerStatuses')) return { status: 0, stdout: '3', stderr: '' };
@@ -1606,14 +1606,14 @@ exit 0
       artifactsRoot: '/tmp/pod-artifacts-test',
       readSkillEnv: () => ({ 'yt-vault': 'A=1\n' }),
       grokCredentials: () => ({ grokAuth: JSON.stringify({ s: { key: 'k' } }), ghToken: 'nope' }),
-      syncImages: async () => new Map([['pool-node-b', { ok: true, action: 'fresh', detail: 'same', ms: 1 }]]),
+      syncImages: async () => new Map([['pool-msb1', { ok: true, action: 'fresh', detail: 'same', ms: 1 }]]),
       sleep: async () => {},
       log: (_c, event, data) => { events.push({ event, ...data }); },
     });
     expect(result.exitCode).toBe(3);
     expect(result.job).toBe('cmdjob1');
     expect(result.artifactsDir).toBe('/tmp/pod-artifacts-test/cmdjob1');
-    expect(pool.snapshot()['pool-node-b']).toBe(0);
+    expect(pool.snapshot()['pool-msb1']).toBe(0);
     const deletes = calls.filter((c) => c.includes('delete') && c.includes('secret'));
     expect(deletes).toHaveLength(1);
     const finished = events.find((e) => e.event === 'job-finished');
@@ -2046,7 +2046,7 @@ describe('POD-CPU-REQUEST-RIGHTSIZE-2-FU — gate16+harness40 공존 재측정',
       const joined = args.join(' ');
       if (joined.includes('auth can-i')) return { status: 0, stdout: `${o.canI ?? 'yes'}\n`, stderr: '' };
       if (args.includes('nodes')) {
-        const nodes = o.nodes ?? [{ name: 'node-b-node', allocatableCpu: '8' }];
+        const nodes = o.nodes ?? [{ name: 'msb1-node', allocatableCpu: '8' }];
         return { status: 0, stdout: JSON.stringify({ items: nodes.map((n) => ({ metadata: { name: n.name }, status: { allocatable: { cpu: n.allocatableCpu } } })) }), stderr: '' };
       }
       if (args.includes('pods') && joined.includes('--all-namespaces')) {
@@ -2096,33 +2096,33 @@ describe('POD-CPU-REQUEST-RIGHTSIZE-2-FU — gate16+harness40 공존 재측정',
   });
 
   test('풀 슬롯·SSH·Pod admission·allocatable/request 기준선을 기록하고 하나라도 불가하면 발사 0·사유·HITL 이며 local substrate 로 대체하지 않는다', async () => {
-    const member: PodPoolMember = { context: 'pool-node-b', sshHost: 'node-b', capacity: 1, k3dCluster: 'elanous-pool' };
-    const blocked = rightsizeStage({ canI: 'no', nodes: [{ name: 'node-b-node', allocatableCpu: '2' }], pods: [{ nodeName: 'node-b-node', cpu: '1500m' }] });
+    const member: PodPoolMember = { context: 'pool-msb1', sshHost: 'msb1', capacity: 1, k3dCluster: 'elanous-pool' };
+    const blocked = rightsizeStage({ canI: 'no', nodes: [{ name: 'msb1-node', allocatableCpu: '2' }], pods: [{ nodeName: 'msb1-node', cpu: '1500m' }] });
     const samples = [{ label: 'gate16', requestMillis: 1000, usageMillis: 2200, waitMs: 1_000 }];
     await expect(runPodCommand({
       command: ['true'], name: 'rightsize-blocked', imageCommit: null, env: {}, configHostMirror: () => undefined,
       artifactsRoot: '/tmp/pod-command-rightsize-blocked', kubectl: blocked.kubectl, log: blocked.log,
       poolScheduler: new PodPoolScheduler([member]),
       syncImages: async () => new Map([[member.context, { ok: true, action: 'fresh' as const, detail: 'ready', ms: 1 }]]),
-      sshProbe: () => ({ status: 255, stdout: '', stderr: 'ssh: connect to host node-b port 22: Connection refused' }),
+      sshProbe: () => ({ status: 255, stdout: '', stderr: 'ssh: connect to host msb1 port 22: Connection refused' }),
       cpuRightsize: { samples },
     })).rejects.toThrow('발사 선행 조건 미충족(ssh, admission, baseline) — 발사 0 · HITL');
     expect(blocked.applied).toEqual([]);
     const refused = blocked.events.find((e) => e.event === 'rightsize-launch-refused')!;
-    expect(refused.data).toMatchObject({ condition: POD_RIGHTSIZE_CONDITION, host: 'node-b', blocked: ['ssh', 'admission', 'baseline'], launched: false, fallback: 'none', hitl: true, substrate: 'pod' });
+    expect(refused.data).toMatchObject({ condition: POD_RIGHTSIZE_CONDITION, host: 'msb1', blocked: ['ssh', 'admission', 'baseline'], launched: false, fallback: 'none', hitl: true, substrate: 'pod' });
     expect(refused.data.preconditions).toMatchObject({
       slots: { ok: true, ready: 1, capacity: 1 },
-      ssh: { ok: false, host: 'node-b', detail: 'ssh: connect to host node-b port 22: Connection refused' },
+      ssh: { ok: false, host: 'msb1', detail: 'ssh: connect to host msb1 port 22: Connection refused' },
       admission: { ok: false, detail: 'can-i no' },
       baseline: {
-        ok: false, node: 'node-b-node', allocatableCpuMillis: 2000, requestedCpuMillis: 1500,
+        ok: false, node: 'msb1-node', allocatableCpuMillis: 2000, requestedCpuMillis: 1500,
         requestCpuMillis: 1000, freeCpuMillis: 500, detail: 'free 500m < request 1000m',
       },
     });
 
     // 풀 슬롯 0 — 자리가 없으면 발사하지 않고 slots 를 사유로 남긴다.
     const noSlot = rightsizeStage();
-    const emptyPool = { context: 'pool-node-b', capacity: 0, k3dCluster: 'elanous-pool' } as PodPoolMember;
+    const emptyPool = { context: 'pool-msb1', capacity: 0, k3dCluster: 'elanous-pool' } as PodPoolMember;
     const stubPool = {
       members: [emptyPool],
       tryAcquire: async () => emptyPool,
@@ -2138,7 +2138,7 @@ describe('POD-CPU-REQUEST-RIGHTSIZE-2-FU — gate16+harness40 공존 재측정',
       .toEqual({ ok: false, ready: 0, capacity: 0, detail: 'no ready pool member' });
 
     // 선행 조건이 다 충족되면 같은 기록이 ok 이고 Job 이 실제로 발사된다.
-    const passing = rightsizeStage({ pods: [{ nodeName: 'node-b-node', cpu: '2000m' }] });
+    const passing = rightsizeStage({ pods: [{ nodeName: 'msb1-node', cpu: '2000m' }] });
     const oneSlotPool = { members: [member], tryAcquire: async () => member, release: () => {} } as unknown as PodPoolScheduler;
     await runPodCommand({
       command: ['true'], name: 'rightsize-provided', imageCommit: null, env: {}, configHostMirror: () => undefined,
@@ -2146,14 +2146,14 @@ describe('POD-CPU-REQUEST-RIGHTSIZE-2-FU — gate16+harness40 공존 재측정',
       poolScheduler: oneSlotPool,
       syncImages: async () => new Map([[member.context, { ok: true, action: 'fresh' as const, detail: 'ready', ms: 1 }]]),
       sshProbe: () => ({ status: 0, stdout: '', stderr: '' }),
-      cpuRightsize: { samples, host: 'node-b' },
+      cpuRightsize: { samples, host: 'msb1' },
     });
     const recorded = passing.events.find((e) => e.event === 'rightsize-preconditions')!.data.preconditions;
     expect(recorded).toMatchObject({
       slots: { ok: true, ready: 1, capacity: 1 },
-      ssh: { ok: true, host: 'node-b' },
+      ssh: { ok: true, host: 'msb1' },
       admission: { ok: true },
-      baseline: { ok: true, node: 'node-b-node', allocatableCpuMillis: 8000, requestedCpuMillis: 2000, freeCpuMillis: 6000, requestCpuMillis: 1000 },
+      baseline: { ok: true, node: 'msb1-node', allocatableCpuMillis: 8000, requestedCpuMillis: 2000, freeCpuMillis: 6000, requestCpuMillis: 1000 },
     });
     expect(jobOf(passing)).toBeDefined();
   });
@@ -2163,18 +2163,18 @@ describe('POD-CPU-REQUEST-RIGHTSIZE-2-FU — gate16+harness40 공존 재측정',
       { label: 'gate16', requestMillis: 1000, usageMillis: 2200, waitMs: 4_000 },
       { label: 'harness40', requestMillis: 1000, usageMillis: 1900, waitMs: 6_000 },
     ];
-    const green = rightsizeStage({ pods: [{ nodeName: 'node-b-node', cpu: '2000m' }] });
+    const green = rightsizeStage({ pods: [{ nodeName: 'msb1-node', cpu: '2000m' }] });
     await runPodCommand({
       command: ['true'], name: 'rightsize-green', imageCommit: null, env: {}, configHostMirror: () => undefined,
       artifactsRoot: '/tmp/pod-command-rightsize-green', kubectl: green.kubectl, log: green.log,
-      cpuRightsize: { host: 'node-b', samples: coResident },
+      cpuRightsize: { host: 'msb1', samples: coResident },
     });
     expect(resources(jobOf(green)!)).toEqual({ requests: { cpu: '2800m', memory: '6Gi' }, limits: { memory: '16Gi', cpu: '4' } });
     // 매니페스트에 실린 값 = 측정 판정값(같은 계산이 두 곳에 있지 않다).
     expect(podCpuRightsize(coResident)).toMatchObject({ status: 'green', request: '2800m', requestMillis: 2800 });
     expect(resources(jobOf(green)!).requests.cpu).toBe(podCpuRightsize(coResident).request);
     const verdict = green.events.find((e) => e.event === 'cpu-rightsize')!.data;
-    expect(verdict).toMatchObject({ condition: POD_RIGHTSIZE_CONDITION, host: 'node-b', status: 'green', request: '2800m' });
+    expect(verdict).toMatchObject({ condition: POD_RIGHTSIZE_CONDITION, host: 'msb1', status: 'green', request: '2800m' });
     expect(verdict.reason).toContain('peak usage 2200m over 2 samples');
     expect(verdict.samples).toEqual([
       { label: 'gate16', requestMillis: 1000, usageMillis: 2200, waitMs: 4_000, eviction: null },

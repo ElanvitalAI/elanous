@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "guardian-install-smoke",
+  "title": "Bundled post-install verification scene for the guardian loop agent plugin",
+  "agent": "guardian",
+  "steps": [
+    {
+      "id": "observe-host-health",
+      "action": "observe",
+      "expectStatus": "ok",
+      "kpiAfter": {
+        "unnormalized_cases": 0,
+        "orphans_over_2h": 0
+      }
+    },
+    {
+      "id": "normalize-stale-case",
+      "action": "normalize",
+      "expectStatus": "ok",
+      "kpiAfter": {
+        "unnormalized_cases": 0
+      }
+    },
+    {
+      "id": "verify-baseline-drift",
+      "action": "verify",
+      "expectStatus": "ok",
+      "kpiAfter": {
+        "host_baseline_drift": 0
+      }
+    }
+  ]
+}

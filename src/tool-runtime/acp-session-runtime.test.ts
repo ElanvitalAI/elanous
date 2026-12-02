@@ -34,14 +34,14 @@ describe('ACP session subscription boundary', () => {
   test('external-agent non-Claude backend still opens', async () => {
     const manager = globalDualRoleManager();
     const start = spyOn(manager, 'clientSessionCreate').mockImplementation(async (opts) => ({
-      id: 'acp-cli:gemini:fake', backendId: opts.backendId, backendSessionId: 'fake',
+      id: 'acp-cli:grok:fake', backendId: opts.backendId, backendSessionId: 'fake',
       cwd: opts.cwd ?? '.', createdAt: 1, lastSeenAt: 1, chainDepth: 0,
     }) as never);
     try {
-      const result = await acpSessionCreateRuntime.run({ brand: 'gemini' }, {
+      const result = await acpSessionCreateRuntime.run({ brand: 'grok' }, {
         surface: 'tui', requestOrigin: 'external-agent',
       });
-      expect(result.backendId).toBe('gemini');
+      expect(result.backendId).toBe('grok');
       expect(start).toHaveBeenCalledTimes(1);
     } finally {
       start.mockRestore();
@@ -63,7 +63,7 @@ describe('ACP session subscription boundary', () => {
       brand: 'claude', initialMessage: 'hello',
     }, ctx)).rejects.toBeInstanceOf(ClaudeSubscriptionNotAllowedError);
     await expect(acpPlanThenExecuteRuntime.run({
-      parentSessionId: 'parent', brand: 'gemini', executeBrand: 'claude',
+      parentSessionId: 'parent', brand: 'grok', executeBrand: 'claude',
       planPrompt: 'plan', executePrompt: 'execute',
     }, ctx)).rejects.toBeInstanceOf(ClaudeSubscriptionNotAllowedError);
   });

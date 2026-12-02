@@ -41,8 +41,18 @@ export interface StaleExpireItemReceipt {
   readonly from: string;
   readonly to: string;
   readonly cellId: string | null;
-  readonly outcome: 'replied-and-acked' | 'steward-carded' | 'excluded-crown' | 'skipped-fresh' | 'skipped-kind';
+  readonly outcome:
+    | 'replied-and-acked'
+    | 'steward-carded'
+    | 'excluded-crown'
+    | 'skipped-fresh'
+    | 'skipped-kind'
+    | 'skipped-concurrent'
+    | 'read-failed'
+    | 'write-failed';
   readonly postedId?: number;
+  readonly reusedExistingPost?: boolean;
+  readonly error?: string;
 }
 
 export interface StaleExpireSweepReceipt {
@@ -54,6 +64,10 @@ export interface StaleExpireSweepReceipt {
   readonly excludedCrown: number;
   readonly skippedFresh: number;
   readonly skippedOtherKind: number;
+  readonly skippedConcurrent: number;
+  readonly writeFailures: number;
+  readonly readFailed: boolean;
+  readonly readError?: string;
   readonly remainingStaleUnacked: number;
   readonly items: readonly StaleExpireItemReceipt[];
 }
@@ -150,6 +164,49 @@ export interface SweepCoordinatorStaleOptions {
   readonly policy?: MailStaleExpirePolicy;
   /** Resolve whether a referenced cell moved since `message.createdAt` (null / moved:false = stalled). */
   readonly lookupCell: (cellId: string, message: Message) => CellProgressState | null;
+  /** Optional test hook invoked right before writing reply/card/ack for a candidate (concurrency/crash injection seam). */
+  readonly onBeforeMessageWrite?: (message: Message, moved: boolean) => void;
+}
+
+const inFlightByStore = new WeakMap<object, Set<string>>();
+
+function claimInFlightMessage(store: MsgStore, key: string): boolean {
+  let active = inFlightByStore.get(store as unknown as object);
+  if (!active) {
+    active = new Set<string>();
+    inFlightByStore.set(store as unknown as object, active);
+  }
+  if (active.has(key)) return false;
+  active.add(key);
+  return true;
+}
+
+function releaseInFlightMessage(store: MsgStore, key: string): void {
+  inFlightByStore.get(store as unknown as object)?.delete(key);
+}
+
+function findPostedStaleExpireId(store: MsgStore, provenanceKey: string): number | null {
+  try {
+    const db = (store as { db?: { query?: (sql: string) => { get: (...args: unknown[]) => unknown } } }).db;
+    if (!db || typeof db.query !== 'function') return null;
+    const row = db
+      .query('SELECT p.message_id AS id FROM msg_provenance p JOIN msg_messages m ON m.id = p.message_id WHERE p.provenance_key = ?')
+      .get(provenanceKey) as { id?: unknown } | null;
+    return typeof row?.id === 'number' && row.id > 0 ? row.id : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordStaleExpireProvenance(store: MsgStore, provenanceKey: string, messageId: number): void {
+  if (!Number.isInteger(messageId) || messageId <= 0) return;
+  try {
+    const db = (store as { db?: { query?: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+    if (!db || typeof db.query !== 'function') return;
+    db.query('INSERT OR IGNORE INTO msg_provenance(provenance_key, message_id) VALUES (?, ?)').run(provenanceKey, messageId);
+  } catch {
+    /* fail-open when provenance table is mocked/absent */
+  }
 }
 
 function unackedMessagesFor(store: MsgStore, seat: string, limit: number): Message[] {
@@ -180,22 +237,49 @@ export function countRemainingStaleUnacked(
 
 /**
  * Sweep one coordinator's inbox for 12h+ stale hand-raise & steward-exception mail:
- * - Moved cell -> 1-line current-status reply + per-id `ackMessage(seat, id, 'done')`.
- * - Stalled cell -> 1 steward card to `policy.stewardSeat` + per-id `ackMessage(seat, id, 'done')`.
+ * - Moved cell -> 1-line current-status reply + per-id ack (`done`).
+ * - Stalled cell -> 1 steward card to `stewardSeat` + per-id ack (`done`).
  * - Crown original text & `crown-directive` mail -> strictly untouched.
- * - Zero deletion from `MsgStore`.
+ * - Never deletes any row from `MsgStore` (`deleted === 0`).
+ * - Captures read failures (`readFailed`), write failures (`writeFailures`), concurrent overlaps
+ *   (`skippedConcurrent`), and crash/restart reruns via persisted `msg_provenance` keys.
  */
 export function sweepCoordinatorStaleMail(options: SweepCoordinatorStaleOptions): StaleExpireSweepReceipt {
   const policy = options.policy ?? loadMailStaleExpirePolicy();
   const seat = canonicalSeatId(options.seat);
   const cutoffMs = policy.staleHours * 3_600_000;
-  const rows = unackedMessagesFor(options.store, seat, policy.maxPerSweep);
+
+  let rows: Message[];
+  try {
+    rows = unackedMessagesFor(options.store, seat, policy.maxPerSweep);
+  } catch (error) {
+    const readError = error instanceof Error ? error.message : String(error);
+    debug.log('mail-route.stale-expire', 'read-failed', { seat, error: readError.slice(0, 200) });
+    return {
+      seat,
+      scanned: 0,
+      repliedAndAcked: 0,
+      stewardCards: 0,
+      deleted: 0,
+      excludedCrown: 0,
+      skippedFresh: 0,
+      skippedOtherKind: 0,
+      skippedConcurrent: 0,
+      writeFailures: 0,
+      readFailed: true,
+      readError,
+      remainingStaleUnacked: 0,
+      items: [{ msgId: 0, from: seat, to: seat, cellId: null, outcome: 'read-failed', error: readError }],
+    };
+  }
 
   let repliedAndAcked = 0;
   let stewardCards = 0;
   let excludedCrown = 0;
   let skippedFresh = 0;
   let skippedOtherKind = 0;
+  let skippedConcurrent = 0;
+  let writeFailures = 0;
   const items: StaleExpireItemReceipt[] = [];
 
   for (const message of rows) {
@@ -220,49 +304,101 @@ export function sweepCoordinatorStaleMail(options: SweepCoordinatorStaleOptions)
     const cellIds = extractCellIds(message.refs);
     const primaryCell = cellIds[0] ?? null;
     const progress = primaryCell ? options.lookupCell(primaryCell, message) : null;
+    const moved = Boolean(progress?.moved);
+    const lockKey = `${seat}:${message.id}`;
 
-    if (progress?.moved) {
-      const reply = options.store.post(
-        {
-          from: seat,
-          to: message.from,
-          kind: 'report',
-          needsAck: false,
-          replyTo: message.id,
-          body: `[12h+ 자동 정리] 칸 ${progress.cellId} 현재 상태: ${progress.statusLine}`,
-          refs: ['stale-expire:moved', `stale-mail:${message.id}`, `cell:${progress.cellId}`],
-        },
-        { dedupe: false },
-      );
+    if (!claimInFlightMessage(options.store, lockKey)) {
+      skippedConcurrent += 1;
+      items.push({ msgId: message.id, from: message.from, to: seat, cellId: primaryCell, outcome: 'skipped-concurrent' });
+      continue;
+    }
+
+    let postedId: number | undefined;
+    try {
+      options.onBeforeMessageWrite?.(message, moved);
+      if (options.store.explicitAck(seat, message.id) === 'done') {
+        skippedConcurrent += 1;
+        items.push({ msgId: message.id, from: message.from, to: seat, cellId: primaryCell, outcome: 'skipped-concurrent' });
+        continue;
+      }
+
+      const provenanceKey = `stale-expire:${seat}:${message.id}:${moved ? 'reply' : 'card'}`;
+      const existingId = findPostedStaleExpireId(options.store, provenanceKey);
+      const reusedExistingPost = existingId !== null;
+
+      if (existingId !== null) {
+        postedId = existingId;
+      } else if (progress?.moved) {
+        const reply = options.store.post(
+          {
+            from: seat,
+            to: message.from,
+            kind: 'report',
+            needsAck: false,
+            replyTo: message.id,
+            body: `[12h+ 자동 정리] 칸 ${progress.cellId} 현재 상태: ${progress.statusLine}`,
+            refs: ['stale-expire:moved', `stale-mail:${message.id}`, `cell:${progress.cellId}`],
+          },
+          { dedupe: false },
+        );
+        postedId = reply.id;
+        recordStaleExpireProvenance(options.store, provenanceKey, reply.id);
+      } else {
+        const ageHours = Math.floor(ageMs / 3_600_000);
+        const cellLabel = primaryCell ?? '미지정';
+        const card = options.store.post(
+          {
+            from: seat,
+            to: policy.stewardSeat,
+            kind: 'steward-exception',
+            needsAck: false,
+            body: `[12h+ 정체 행정관 카드] ${seat} 우편 #${message.id} (${message.from} · ${ageHours}h 경과 · 칸 ${cellLabel}) 정체 — 확인 필요`,
+            refs: [
+              'stale-expire:stalled',
+              `stale-mail:${message.id}`,
+              'steward-card',
+              ...(primaryCell ? [`cell:${primaryCell}`] : []),
+            ],
+          },
+          { dedupe: false },
+        );
+        postedId = card.id;
+        recordStaleExpireProvenance(options.store, provenanceKey, card.id);
+      }
+
       options.store.ackMessage(seat, message.id, 'done');
-      repliedAndAcked += 1;
-      items.push({ msgId: message.id, from: message.from, to: seat, cellId: progress.cellId, outcome: 'replied-and-acked', postedId: reply.id });
-    } else {
-      const ageHours = Math.floor(ageMs / 3_600_000);
-      const cellLabel = primaryCell ?? '미지정';
-      const card = options.store.post(
-        {
-          from: seat,
-          to: policy.stewardSeat,
-          kind: 'steward-exception',
-          needsAck: false,
-          body: `[12h+ 정체 행정관 카드] ${seat} 우편 #${message.id} (${message.from} · ${ageHours}h 경과 · 칸 ${cellLabel}) 정체 — 확인 필요`,
-          refs: [
-            'stale-expire:stalled',
-            `stale-mail:${message.id}`,
-            'steward-card',
-            ...(primaryCell ? [`cell:${primaryCell}`] : []),
-          ],
-        },
-        { dedupe: false },
-      );
-      options.store.ackMessage(seat, message.id, 'done');
-      stewardCards += 1;
-      items.push({ msgId: message.id, from: message.from, to: seat, cellId: primaryCell, outcome: 'steward-carded', postedId: card.id });
+      if (moved) {
+        repliedAndAcked += 1;
+        items.push({ msgId: message.id, from: message.from, to: seat, cellId: progress?.cellId ?? primaryCell, outcome: 'replied-and-acked', postedId, ...(reusedExistingPost ? { reusedExistingPost } : {}) });
+      } else {
+        stewardCards += 1;
+        items.push({ msgId: message.id, from: message.from, to: seat, cellId: primaryCell, outcome: 'steward-carded', postedId, ...(reusedExistingPost ? { reusedExistingPost } : {}) });
+      }
+    } catch (error) {
+      const writeError = error instanceof Error ? error.message : String(error);
+      writeFailures += 1;
+      items.push({
+        msgId: message.id,
+        from: message.from,
+        to: seat,
+        cellId: primaryCell,
+        outcome: 'write-failed',
+        error: writeError,
+        ...(postedId !== undefined ? { postedId } : {}),
+      });
+      debug.log('mail-route.stale-expire', 'write-failed', { seat, msgId: message.id, error: writeError.slice(0, 200) });
+    } finally {
+      releaseInFlightMessage(options.store, lockKey);
     }
   }
 
-  const remainingStaleUnacked = countRemainingStaleUnacked(options.store, seat, options.now, policy);
+  let remainingStaleUnacked = 0;
+  try {
+    remainingStaleUnacked = countRemainingStaleUnacked(options.store, seat, options.now, policy);
+  } catch {
+    remainingStaleUnacked = Math.max(0, writeFailures);
+  }
+
   debug.log('mail-route.stale-expire', 'sweep', {
     seat,
     scanned: rows.length,
@@ -271,6 +407,8 @@ export function sweepCoordinatorStaleMail(options: SweepCoordinatorStaleOptions)
     deleted: 0,
     excludedCrown,
     skippedFresh,
+    skippedConcurrent,
+    writeFailures,
     remainingStaleUnacked,
   });
 
@@ -283,6 +421,9 @@ export function sweepCoordinatorStaleMail(options: SweepCoordinatorStaleOptions)
     excludedCrown,
     skippedFresh,
     skippedOtherKind,
+    skippedConcurrent,
+    writeFailures,
+    readFailed: false,
     remainingStaleUnacked,
     items,
   };
@@ -304,14 +445,22 @@ export function createStaleExpireAgentBody(deps: {
 
   return {
     observe(ctx): Observation {
-      const staleCount = countRemainingStaleUnacked(deps.store, seat, ctx.now, policy);
+      let staleCount = 0;
+      let readErr: string | null = null;
+      try {
+        staleCount = countRemainingStaleUnacked(deps.store, seat, ctx.now, policy);
+      } catch (error) {
+        readErr = error instanceof Error ? error.message : String(error);
+      }
       const subjects: Subject[] = staleCount > 0
         ? [{ id: `stale-inbox:${seat}`, kind: 'stale-coordinator-inbox', summary: `${seat} 12h+ 미ack ${staleCount}통` }]
         : [];
       return {
         kpi: staleCount,
         subjects,
-        facts: [`${seat} 12h+ stale unacked raise/exception: ${staleCount}`],
+        facts: readErr
+          ? [`[read-failed] ${seat}: ${readErr}`]
+          : [`${seat} 12h+ stale unacked raise/exception: ${staleCount}`],
       };
     },
     plan(obs): readonly PlannedAction[] {
@@ -331,12 +480,140 @@ export function createStaleExpireAgentBody(deps: {
           });
           deps.onSweep?.(receipt);
           return {
-            ok: receipt.remainingStaleUnacked === 0 && receipt.deleted === 0,
-            line: `replied+ack=${receipt.repliedAndAcked} cards=${receipt.stewardCards} crown=${receipt.excludedCrown} deleted=${receipt.deleted} remain=${receipt.remainingStaleUnacked}`,
+            ok: !receipt.readFailed && receipt.writeFailures === 0 && receipt.remainingStaleUnacked === 0 && receipt.deleted === 0,
+            line: `replied+ack=${receipt.repliedAndAcked} cards=${receipt.stewardCards} crown=${receipt.excludedCrown} writeFail=${receipt.writeFailures} readFail=${receipt.readFailed ? 1 : 0} deleted=${receipt.deleted} remain=${receipt.remainingStaleUnacked}`,
             after: `remain:${receipt.remainingStaleUnacked}`,
           };
         },
       },
     },
   };
+}
+
+export interface ChecklistProgressEvent {
+  readonly at: string;
+  readonly by: string;
+  readonly field: string;
+  readonly to: unknown;
+}
+
+export interface AllCoordinatorsStaleSweepReceipt {
+  readonly receipts: readonly StaleExpireSweepReceipt[];
+  readonly repliedAndAcked: number;
+  readonly stewardCards: number;
+  readonly deleted: number;
+  readonly excludedCrown: number;
+  readonly skippedConcurrent: number;
+  readonly writeFailures: number;
+  readonly readFailures: number;
+  readonly remainingStaleUnacked: number;
+  readonly line: string;
+}
+
+/**
+ * Pure: resolve whether a referenced cell moved since `message.createdAt` from checklist history events.
+ * Returns `moved: true` if the cell is already green/done or saw a post-mail progress write; `null` when stalled.
+ */
+export function checklistCellProgress(
+  cellId: string,
+  message: Pick<Message, 'createdAt'>,
+  historyOf: (id: string) => readonly ChecklistProgressEvent[],
+): CellProgressState | null {
+  let events: readonly ChecklistProgressEvent[];
+  try {
+    events = historyOf(cellId);
+  } catch {
+    return null;
+  }
+  if (!events.length) return null;
+  const latestStatus = [...events].reverse().find((e) => e.field === 'status');
+  if (latestStatus && (latestStatus.to === 'green' || latestStatus.to === 'done')) {
+    return { cellId, moved: true, statusLine: `status ${String(latestStatus.to)} by ${latestStatus.by}` };
+  }
+  const sinceMs = Date.parse(message.createdAt);
+  if (!Number.isFinite(sinceMs)) return null;
+  const movedEvent = [...events]
+    .reverse()
+    .find((e) => Date.parse(e.at) > sinceMs && e.field !== 'add');
+  if (!movedEvent) return null;
+  const toLabel =
+    typeof movedEvent.to === 'string' || typeof movedEvent.to === 'number' || typeof movedEvent.to === 'boolean'
+      ? String(movedEvent.to)
+      : movedEvent.to && typeof movedEvent.to === 'object' && 'seat' in movedEvent.to && typeof (movedEvent.to as { seat?: unknown }).seat === 'string'
+        ? (movedEvent.to as { seat: string }).seat
+        : JSON.stringify(movedEvent.to ?? '');
+  return {
+    cellId,
+    moved: true,
+    statusLine: `${movedEvent.field} -> ${toLabel} by ${movedEvent.by}`,
+  };
+}
+
+/** Sweep every declared coordinator in `policy.coordinators` for 12h+ stale hand-raise / steward-exception mail. */
+export function sweepAllCoordinatorsStaleMail(options: {
+  readonly store: MsgStore;
+  readonly now: Date;
+  readonly policy?: MailStaleExpirePolicy;
+  readonly lookupCell: (cellId: string, message: Message) => CellProgressState | null;
+}): AllCoordinatorsStaleSweepReceipt {
+  const policy = options.policy ?? loadMailStaleExpirePolicy();
+  const receipts: StaleExpireSweepReceipt[] = [];
+  for (const coordinator of policy.coordinators) {
+    receipts.push(
+      sweepCoordinatorStaleMail({
+        store: options.store,
+        seat: coordinator,
+        now: options.now,
+        policy,
+        lookupCell: options.lookupCell,
+      }),
+    );
+  }
+  const repliedAndAcked = receipts.reduce((sum, r) => sum + r.repliedAndAcked, 0);
+  const stewardCards = receipts.reduce((sum, r) => sum + r.stewardCards, 0);
+  const deleted = receipts.reduce((sum, r) => sum + r.deleted, 0);
+  const excludedCrown = receipts.reduce((sum, r) => sum + r.excludedCrown, 0);
+  const skippedConcurrent = receipts.reduce((sum, r) => sum + r.skippedConcurrent, 0);
+  const writeFailures = receipts.reduce((sum, r) => sum + r.writeFailures, 0);
+  const readFailures = receipts.filter((r) => r.readFailed).length;
+  const remainingStaleUnacked = receipts.reduce((sum, r) => sum + r.remainingStaleUnacked, 0);
+  const line =
+    repliedAndAcked + stewardCards + writeFailures + readFailures > 0
+      ? `stale-expire ${policy.staleHours}h+: reply+ack=${repliedAndAcked} · cards=${stewardCards} · deleted=${deleted} · writeFail=${writeFailures} · readFail=${readFailures} · remain=${remainingStaleUnacked}`
+      : `stale-expire ${policy.staleHours}h+: 0 moved/stalled (crown=${excludedCrown})`;
+  return {
+    receipts,
+    repliedAndAcked,
+    stewardCards,
+    deleted,
+    excludedCrown,
+    skippedConcurrent,
+    writeFailures,
+    readFailures,
+    remainingStaleUnacked,
+    line,
+  };
+}
+
+/** Live wiring for steward HQ / `eln msg hand beacon`: memoized checklist lookup + fail-open sweep across coordinators. */
+export function liveSweepCoordinatorStaleMail(store: MsgStore, now: Date = new Date()): AllCoordinatorsStaleSweepReceipt {
+  const policy = loadMailStaleExpirePolicy();
+  const memo = new Map<string, readonly ChecklistProgressEvent[]>();
+  const historyOf = (cellId: string): readonly ChecklistProgressEvent[] => {
+    if (!memo.has(cellId)) {
+      try {
+        const cl = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+        memo.set(cellId, cl.checklistHistory(cellId));
+      } catch {
+        memo.set(cellId, []);
+      }
+    }
+    return memo.get(cellId)!;
+  };
+  return sweepAllCoordinatorsStaleMail({
+    store,
+    now,
+    policy,
+    lookupCell: (cellId, message) => checklistCellProgress(cellId, message, historyOf),
+  });
 }

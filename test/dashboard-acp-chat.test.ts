@@ -38,14 +38,14 @@ describe('parseAcpBackend', () => {
   test('accepts canonical backend ids', () => {
     expect(parseAcpBackend('claude')).toBe('claude');
     expect(parseAcpBackend('codex')).toBe('codex-app-server');
-    expect(parseAcpBackend('gemini')).toBe('gemini');
+    expect(parseAcpBackend('gemini')).toBeNull();
     expect(parseAcpBackend('codex-app-server')).toBe('codex-app-server');
   });
 
   test('accepts aliases', () => {
     expect(parseAcpBackend('cc')).toBe('claude');
     expect(parseAcpBackend('cx')).toBe('codex-app-server');
-    expect(parseAcpBackend('gm')).toBe('gemini');
+    expect(parseAcpBackend('gm')).toBeNull();
     expect(parseAcpBackend('cas')).toBe('codex-app-server');
   });
 

@@ -8,7 +8,7 @@
 //   - the path is taken and a connect is refused (a dead server's socket) → unlink → bind once more;
 //   - two `serve` started at the same moment after a crash, both cleaning the dead socket, is NOT supported.
 
-import { appendFileSync, chmodSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { homedir, hostname } from 'node:os';
 import { buildCommitTime, cliBuildIdentity } from '../version/build-stamp.js';
@@ -16,7 +16,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { dirname, basename, join } from 'node:path';
 import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import { stateDirSourceForChild } from '../agent/identity-env.js';
+import { stateDirSourceForChild } from '../instance/state-dir-source.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { declaredFederationSeats } from '../msg/seat-mail-trust.js';
 import { loadFederationLadder } from '../msg/hand-raise-ladder.js';
@@ -29,6 +29,7 @@ import type { MailBadgeCompute } from './mail-badge-cache.js';
 import { startCeoChannelWiring, type CeoChannelWiring } from './ceo-ingress-wiring.js';
 import type { CeoClock } from '../agent-events/ceo-ingress.js';
 import { createChildTabs, type ChildScene, type ChildSource, type ChildTabs, type ChildTabsDeps } from './child-tabs.js';
+import { createCapsuleSpectatorManager, type CapsuleSpectatorManager } from './capsule-spectator.js';
 import { readCeoSideAlert } from './ceo-side-alert.js';
 import { ActorBindings } from './actor-binding.js';
 import { BatonLease, type BatonActor, type BatonAlert } from './baton.js';
@@ -36,6 +37,8 @@ import { BatonWatch } from './baton-watch.js';
 import { readUnreadCount } from '../msg/msg-store.js';
 import { createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
 import { createUnifiedWorkerRegistry, type UnifiedWorkerRegistry } from './worker-registry.js';
+import { createLiveElsWorkerReporter, livePaneFacts } from './worker-ledger-live.js';
+import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { PodTabStopHandler, PodWorkerRegistryMirror } from './pod-tab-worker.js';
 import { elsJournalPath, loadJournal, saveJournal } from './journal.js';
 import { LAYOUT_OPS, recordLayout } from './layout-audit.js';
@@ -54,7 +57,14 @@ import { createOverlayRegistry, serveOverlayWatch, type OverlayRegistry, type Ov
 import { createChannelHub, type ChannelCaller, type ChannelHub, type ChannelRequest } from './channel-log.js';
 import { loopVoiceResolver } from './loop-voice.js';
 import { createTabHostSync, hostPaneMayAct } from './element-host.js';
-import { attachToast, serveElnAttach, sshFetch, type ElnAttachDeps } from './eln-attach.js';
+import { attachToast, serveElnAttach, sshFetch, type ElnAttachDeps, type ElnAttachResult } from './eln-attach.js';
+import { classifySideShellLine, serveSideShell, SIDE_SHELL_WS, sideShellPair, sideShellTitle, staleSideShells, type SideShellCaller, type SideShellPorts, type SideShellRequest, type SideShellRow, type SideShellStates } from './side-shell.js';
+import { forwardElnInput, type ElnInputPorts, type ElnInputRequest } from './eln-input.js';
+import { loadSideShellPolicy, type SideShellPolicy } from './side-shell-policy.js';
+import { castFrames, loginShellWhich, missionSummary, type MissionSummary, type SideLineVerdict } from './side-mission.js';
+import { cardHitlAsk, heldLineTitle } from './card-hitl.js';
+import { approvalCardDir, FileApprovalCardStore } from '../hitl/store.js';
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { createMemoStore, watchMemoClose } from './memo-store.js';
 import { clearRestoredSidechat, createSidechatHub, pushSidechat, sidechatPanes, watchSidechatClose, type SidechatStream } from './sidechat-hub.js';
 import { productModelCall, productWebSearch, searchSidechatStream, type SidechatToolDeps } from './sidechat-tools.js';
@@ -73,7 +83,7 @@ import { loadAllowList } from './control.js';
 /** ELS-CLAUDE-OP-MASTER: the kernel peer (pid ⊕ pre-lookup start) → verified Claude OP session, or undefined. Injectable for test worlds. */
 export type MasterPeerVerifier = (pid: number | undefined, expectStart: string | undefined) => { readonly grantId: string; readonly live: () => boolean } | undefined;
 import { runtimeProcessIdentity, SeatRuntimeRegistry, type RuntimeProcess, type RuntimeClaim } from './seat-runtime.js';
-import { peerPid, processIdentity, processStartStamp, baselineBeforePidLookup, resolvePeerSeatWithAnchor, resolveElsPeerSeat, resolveAncestorPane, inspectReadAncestry, verifyPanePeer, type ProcessIdentity } from './peer-seat.js';
+import { peerPid, processIdentity, processStartStamp, baselineBeforePidLookup, resolvePeerSeatWithAnchor, resolveElsPeerSeat, resolveAncestorPane, inspectReadAncestry, verifyPanePeer, verifyPanePeerTtyless, type ProcessIdentity } from './peer-seat.js';
 type PeerSeat = { pane: string; seat: string; anchor?: ProcessIdentity; runtimeLive?: () => boolean };
 type SeatLookup = (pid: number | undefined, baseline?: ProcessIdentity) => Promise<PeerSeat | undefined> | PeerSeat | undefined;
 const sameSeatGeneration = (a: PeerSeat, b: PeerSeat): boolean => {
@@ -142,16 +152,24 @@ export type ElsRequest =
   | { readonly op: 'grep'; readonly pattern: string }
   /** ELS-ATTACH: a file into an open agent pane's input line (@-mention / path · never Enter) — src/els/eln-attach.ts. */
   | { readonly op: 'eln-attach'; readonly path: string; readonly source: string; readonly ws?: string; readonly pane?: string }
+  /** ELS-SIDE-SHELL-PTY-LOOP: the right panel's shell, driven by an eln tab (SideShell) or the person (ctrl+b y / Y) — src/els/side-shell.ts. */
+  | SideShellRequest
+  /** ELN-INPUT-API: a structured request to an eln tab's input line (attach · paste · draft · submit · state) — src/els/eln-input.ts. */
+  | ElnInputRequest
+  /** ELS-SIDE-SHELL-PTY-LOOP PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): the els owner view answers an open side-shell
+   *  approval card (surface tui · by tui:els-owner) — the same card the desktop/PWA row and Telegram answer; first answer wins. */
+  | { readonly op: 'side-ask'; readonly id: string; readonly approve: boolean }
   | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string }
   | { readonly op: 'read'; readonly pane: string; readonly at?: { readonly ws: string; readonly tab: string }; readonly ansi?: boolean }
   | { readonly op: 'send'; readonly pane: string; readonly text: string }
   | { readonly op: 'status'; readonly pane: string }
   | { readonly op: 'send-verified'; readonly pane: string; readonly text: string; readonly requireEmpty?: boolean }
-  | { readonly op: 'attach'; readonly pane: string; readonly cols?: number; readonly rows?: number; readonly diff?: boolean; readonly focusEvents?: boolean; readonly frameAck?: boolean; readonly byteStream?: boolean; readonly afterOffset?: number }
+  | { readonly op: 'attach'; readonly pane: string; readonly cols?: number; readonly rows?: number; readonly diff?: boolean; readonly focusEvents?: boolean; readonly frameAck?: boolean; readonly byteStream?: boolean; readonly byteAck?: boolean; readonly afterOffset?: number }
   | { readonly op: 'seat-focus'; readonly pane: string }
   | { readonly op: 'focus-empty'; readonly ws: string }
   | { readonly op: 'focus-ack'; readonly id: string; readonly accepted: boolean }
   | { readonly op: 'frame-ack'; readonly seq: number }
+  | { readonly op: 'byte-ack'; readonly seq: number }
   // #38608 REVIEW must ② — `input` is the raw person path (attach keystrokes, `els pane run`/`send-keys`):
   // control bytes stay raw by design. A top-level input names its pane; an attach stream supplies the attached pane.
   | { readonly op: 'input'; readonly bytes: string; readonly pane?: string }
@@ -179,7 +197,9 @@ export type ElsRequest =
   | { readonly op: 'child'; readonly action: 'start' | 'progress' | 'status' | 'end' | 'scene' | 'pin' | 'unpin' | 'dismiss' | 'tree' | 'summary';
       readonly id?: string; readonly ws?: string; readonly cwd?: string; readonly source?: ChildSource; readonly label?: string;
       readonly parent?: string; readonly line?: string; readonly state?: 'working' | 'blocked' | 'idle'; readonly ok?: boolean; readonly summary?: string;
-      readonly scene?: ChildScene };
+      readonly scene?: ChildScene }
+  | { readonly op: 'capsule'; readonly action: 'list' | 'open' | 'close' | 'steer' | 'promote' | 'read';
+      readonly workerId?: string; readonly pane?: string; readonly input?: string; readonly from?: string; readonly ws?: string };
 
 // 출처: a request line is a small JSON object (a pane ref, a command line or a short text to type); anything larger is
 // not a client of this server.
@@ -204,6 +224,7 @@ export function elsSocketTaken(socketPath: string): Promise<'live' | 'dead' | 'n
 
 const RESULTS_MAX_BYTES = 256 * 1024;
 const childTabsOf = new WeakMap<ElsCore, ChildTabs>();
+const capsulesOf = new WeakMap<ElsCore, CapsuleSpectatorManager>();
 /** ELS-SIDECHAT-SEARCH: the search tools' facts — vault (config obsidian.vault), the journal lastFocus pane's folder, web. */
 function sidechatToolDeps(core: ElsCore): SidechatToolDeps {
   return {
@@ -221,6 +242,247 @@ function sidechatToolDeps(core: ElsCore): SidechatToolDeps {
 const overlaysOf = new WeakMap<ElsCore, OverlayRegistry>();
 /** ELS-CHANNEL P0: one channel hub per server core (memory ⊕ <els>/channels/*.jsonl). */
 const channelsOf = new WeakMap<ElsCore, ChannelHub>();
+/** ELS-SIDE-SHELL-PTY-LOOP: one side shell memory per server core, and the foreground probe's tick (its start time) —
+ *  the side shell's «command ended» check rides the existing 1 s probe, never a timer of its own. */
+const sideShellStates = new WeakMap<ElsCore, SideShellStates>();
+const sideShellProbes = new WeakMap<ElsCore, { at: number; readonly listeners: Set<(at: number) => void> }>();
+const sideShellStateOf = (core: ElsCore): SideShellStates => { let states = sideShellStates.get(core); if (!states) { states = new Map(); sideShellStates.set(core, states); } return states; };
+const sideShellProbeOf = (core: ElsCore): { at: number; readonly listeners: Set<(at: number) => void> } => { let probe = sideShellProbes.get(core); if (!probe) { probe = { at: 0, listeners: new Set() }; sideShellProbes.set(core, probe); } return probe; };
+/** PR2 test seams for the side shell's mission actions (startElsServer `sideShell`): the mission work root (never the real
+ *  hand root in a test), the PATH lookup, the secret store. Absent = the real ones. */
+export interface SideShellSeams {
+  readonly missionRoot?: string;
+  readonly which?: (names: readonly string[]) => Promise<ReadonlyMap<string, string>>;
+  readonly secret?: (name: string) => Promise<string | undefined>;
+}
+const sideShellSeams = new WeakMap<ElsCore, SideShellSeams>();
+/** PR2: the side shell's open approval cards (memory only) — `els ls` shows them (sideAsks) so the els owner view can answer. */
+const sideAskCards = new WeakMap<ElsCore, Map<string, { readonly title: string; readonly tab?: string; readonly shell: string; readonly expiresAt: number }>>();
+const sideAskMap = (core: ElsCore): Map<string, { readonly title: string; readonly tab?: string; readonly shell: string; readonly expiresAt: number }> => {
+  let map = sideAskCards.get(core);
+  if (!map) { map = new Map(); sideAskCards.set(core, map); }
+  return map;
+};
+/** The open side-shell cards for `els ls` (expired or answered ones dropped), or undefined when none. */
+function openSideAsks(core: ElsCore, stateRoot: string): Array<{ readonly id: string; readonly title: string; readonly tab?: string; readonly shell: string }> | undefined {
+  const map = sideAskCards.get(core);
+  if (!map?.size) return undefined;
+  const store = new FileApprovalCardStore(approvalCardDir(stateRoot));
+  const now = Date.now();
+  for (const [id, card] of [...map]) if (card.expiresAt <= now || store.answerOf(id)) map.delete(id);
+  return map.size ? [...map].map(([id, card]) => ({ id, title: card.title, ...(card.tab ? { tab: card.tab } : {}), shell: card.shell })) : undefined;
+}
+/** PR2: the side shells' running missions for `els ls` (sideMissions · keyed by the shell pane), or undefined when none. */
+function sideMissionSummaries(core: ElsCore): Record<string, MissionSummary> | undefined {
+  const out: Record<string, MissionSummary> = {};
+  for (const [pane, state] of sideShellStates.get(core) ?? []) if (state.mission) out[pane] = missionSummary(state.mission);
+  return Object.keys(out).length ? out : undefined;
+}
+/** The els owner view's y/n on a side-shell card: only a card this server's side-shell door opened, answered through the card
+ *  store's single answer door (surface tui) — the door sees it on its next poll; a second answer anywhere is refused. */
+function answerSideAsk(core: ElsCore, stateRoot: string, request: { readonly id?: unknown; readonly approve?: unknown }): ElsResult {
+  const id = typeof request.id === 'string' ? request.id : '';
+  const known = sideAskCards.get(core)?.get(id);
+  if (!known || typeof request.approve !== 'boolean') return { exitCode: 1, message: JSON.stringify({ ok: false, message: 'No side shell approval is waiting with that id' }) };
+  const got = new FileApprovalCardStore(approvalCardDir(stateRoot)).answer({ approvalId: id, approved: request.approve, surface: 'tui', by: 'tui:els-owner' });
+  sideAskCards.get(core)?.delete(id);
+  if (got.accepted) return { exitCode: 0, message: JSON.stringify({ ok: true, id, approved: request.approve }) };
+  return { exitCode: 1, message: JSON.stringify({ ok: false, id, reason: got.reason, message: got.reason === 'already-answered' ? 'Already answered on another screen' : `Not answered (${got.reason})` }) };
+}
+function sideShellProbed(core: ElsCore, startedAt: number): void {
+  const probe = sideShellProbes.get(core);
+  if (!probe) return;
+  probe.at = Math.max(probe.at, startedAt);
+  for (const listener of [...probe.listeners]) { try { listener(startedAt); } catch { /* a waiter never breaks the probe */ } }
+}
+function listedRows(core: ElsCore): SideShellRow[] {
+  try { return (JSON.parse(core.list().message) as { panes?: SideShellRow[] }).panes ?? []; } catch { return []; }
+}
+/** ELN-INPUT-API §4 «고아 0»: close a tab's side shell once its tab is gone, and any side shell idle past the policy — a shell
+ *  still running something is closed with one toast line. Runs on the core's change event (debounced) and the reap tick. */
+function sweepSideShells(core: ElsCore): void {
+  let policy: SideShellPolicy;
+  try { policy = loadSideShellPolicy(); } catch { return; }
+  const rows = listedRows(core) as Array<SideShellRow & { readonly lastEventAtMs?: number }>;
+  const alive = new Set(rows.filter((row) => row.state !== 'exited').map((row) => row.pane));
+  const stale = staleSideShells(rows, {
+    tabAlive: (pane) => alive.has(pane),
+    lastOutputAt: (pane) => rows.find((row) => row.pane === pane)?.lastEventAtMs,
+    busy: (pane) => { const kind = core.foregroundKind(pane); return kind !== undefined && kind !== 'shell'; },
+    now: Date.now(), idleMs: policy.idleCloseMinutes * 60_000,
+  });
+  for (const one of stale) {
+    if (one.busy) queueMicrotask(() => { overlaysOf.get(core)?.apply({ action: 'open', kind: 'toast', props: { text: `Closed a side shell (${one.reason === 'tab-closed' ? 'its tab closed' : 'idle'}) — it was still running ${core.foregroundKind(one.pane) ?? 'a program'}`, level: 'warning' } }); });
+    core.close(one.pane, one.reason === 'tab-closed' ? 'side shell: its tab closed' : 'side shell: idle');
+    sideShellStates.get(core)?.delete(one.pane);
+  }
+}
+const sideSweepPending = new WeakSet<ElsCore>();
+/** The change event fires for every structural change: one sweep a second at most. */
+function scheduleSideSweep(core: ElsCore): void {
+  if (sideSweepPending.has(core)) return;
+  sideSweepPending.add(core);
+  const timer = setTimeout(() => { sideSweepPending.delete(core); sweepSideShells(core); }, 1_000);
+  (timer as { unref?: () => void }).unref?.();
+}
+/** Does this pane run eln in its foreground right now (the last foreground probe)? */
+function sideShellCallerRunsEln(core: ElsCore, pane: string): boolean {
+  return core.foregroundKind(pane) === 'eln';
+}
+/** The side-shell op's server facts: the listing, a new side shell, the door (danger table ⊕ policy → one approval card
+ *  keyed to the asking eln tab · audit · bracketed paste + Enter), ctrl+c, screens, the output stream, the probe tick,
+ *  artifacts under <state>/artifacts/side-shell, eln-attach and the secret redactor. */
+function sideShellPorts(core: ElsCore, stateRoot: string, policy: SideShellPolicy, uid: number | undefined): SideShellPorts {
+  const elsDir = dirname(elsSocketPath(stateRoot));
+  const seams = sideShellSeams.get(core);
+  const toast = (text: string, level: 'info' | 'warning' | 'error'): void => { queueMicrotask(() => { overlaysOf.get(core)?.apply({ action: 'open', kind: 'toast', props: { text: text.slice(0, 190), level } }); }); };
+  let store: FileApprovalCardStore | undefined;
+  try { store = new FileApprovalCardStore(approvalCardDir(stateRoot)); } catch { store = undefined; }
+  return {
+    policy,
+    now: Date.now,
+    rows: () => listedRows(core),
+    create: async (cwd, pair) => {
+      const shell = process.env.SHELL?.trim() || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
+      const made = core.newPane({ ws: SIDE_SHELL_WS, cwd, command: [shell], title: sideShellTitle(pair) });
+      if (made.exitCode !== 0) return undefined;
+      try { const pane = (JSON.parse(made.message) as { pane?: unknown }).pane; return typeof pane === 'string' ? pane : undefined; } catch { return undefined; }
+    },
+    door: (input) => {
+      const caller = input.caller;
+      const cards = store;
+      const asks = sideAskMap(core);
+      // PR2: the verdict may name the card's head (over the mission budget); otherwise «Run in the side shell».
+      let head: string | undefined;
+      // The card belongs to the asking eln tab: its desktop/PWA Agents row shows Approve/Reject (the side shell is never listed);
+      // the els owner view sees it in `els ls` (sideAsks) and answers with ctrl+b v / d.
+      const hitl = cards ? cardHitlAsk({
+        store: {
+          open: (card) => {
+            const opened = cards.open({ ...card, ...(caller.pane ? { pane: caller.pane } : {}) });
+            asks.set(opened.approvalId, { title: opened.title, ...(caller.pane ? { tab: caller.pane } : {}), shell: input.pane, expiresAt: opened.expiresAt });
+            return opened;
+          },
+          answerOf: (id) => cards.answerOf(id),
+          close: (id, by) => { asks.delete(id); return cards.close(id, by); },
+        },
+        ttlMs: policy.cardTtlMs,
+        title: (request) => `${head ?? 'Run in the side shell'}: ${heldLineTitle(request).replace(/^Run: /, '')}`,
+        log: (event, data) => {
+          if (event === 'card-opened') toast('Approval needed: the eln wants to run a line in the side shell — ctrl+b v approve · d reject, or its Agents row / Telegram', 'warning');
+          if ((event === 'card-answered' || event === 'card-closed') && typeof data.approvalId === 'string') asks.delete(data.approvalId);
+        },
+      }) : undefined;
+      const door = createControl({
+        stateDir: elsDir,
+        ...(hitl ? { hitl } : {}),
+        classify: (line) => { const verdict: SideLineVerdict = input.classify ? input.classify(line) : classifySideShellLine(line, policy.ask); head = verdict.title; return verdict; },
+        execute: async (run) => core.machineInput(run.target.pane, `${run.text ?? ''}\r`),
+      });
+      return door.run({
+        principal: caller.human ? { id: uid === undefined ? 'local' : `local:${uid}`, kind: 'cli' } : { id: `els-pane:${caller.pane ?? ''}`, kind: 'eln', ...(caller.pane ? { callerPane: caller.pane } : {}) },
+        from: caller.human ? 'side-shell:person' : 'SideShell',
+        action: 'do',
+        target: { workspace: core.workspaceOf(input.pane)?.id ?? SIDE_SHELL_WS, pane: input.pane, shell: true },
+        text: input.text,
+      });
+    },
+    interrupt: async (pane) => core.input(pane, '\x03'),
+    screen: async (pane) => { const read = await core.read(pane); return read.exitCode === 0 ? read.message : ''; },
+    page: async (pane, back) => { const frame = await core.frame(pane, back); return frame.exitCode === 0 ? frame.message : ''; },
+    onOutput: (pane, cb) => core.onOutput(pane, cb),
+    onProbe: (cb) => { const probe = sideShellProbeOf(core); probe.listeners.add(cb); return { dispose: () => { probe.listeners.delete(cb); } }; },
+    foreground: (pane) => { const kind = core.foregroundKind(pane); return { ...(kind ? { kind } : {}), probedAt: sideShellProbeOf(core).at }; },
+    save: (name, body) => {
+      const dir = join(stateRoot, 'artifacts', 'side-shell');
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const path = join(dir, name);
+      writeFileSync(path, body, { mode: 0o600 });
+      return path;
+    },
+    // ELN-INPUT-API: the files go to the eln's input API in ONE request (chips, queued while the person types); an eln without
+    // it gets «@path» each.
+    attach: async (pane, paths) => {
+      const got = await forwardElnInput(elnInputPorts(core, stateRoot), pane, { op: 'eln-input', action: 'attach', paths: [...paths], source: 'side-shell' });
+      const title = listedRows(core).find((row) => row.pane === pane)?.title ?? pane;
+      return got.ok ? { ok: true, pane, title, mode: 'path', bytes: 0, runtime: 'eln', ...(got.queued ? { queued: true } : {}) } as ElnAttachResult
+        : { ok: false, reason: 'deliver-failed', message: String(got.message ?? got.code ?? 'not attached') };
+    },
+    redact: redactSecretText,
+    // ── PR2 · the mission workbench (src/els/side-mission.ts) ──
+    missionDir: () => {
+      const { loadHandWorkspacePolicy, makeJobScratch } = require('../kit/hand-workspace/index.js') as typeof import('../kit/hand-workspace/index.js');
+      const root = seams?.missionRoot;
+      return makeJobScratch('mission', root ? { policy: { ...loadHandWorkspacePolicy(), root, hostRoots: {} } } : {});
+    },
+    which: seams?.which ?? ((names) => loginShellWhich(names, { ...(process.env.SHELL ? { shell: process.env.SHELL } : {}), timeoutMs: policy.need.checkTimeoutMs })),
+    secret: seams?.secret ?? (async (name) => (require('../nexus/config/secrets/index.js') as typeof import('../nexus/config/secrets/index.js')).getSecretAsync(name)),
+    secretsDir: join(elsDir, 'side-shell-secrets'),
+    scriptsDir: join(stateRoot, 'side-shell', 'scripts'),
+    record: {
+      start: async (pane) => {
+        if (recordings.get(core)?.has(pane)) return { ok: false, message: 'the side shell is already being recorded' };
+        const got = startPaneRecording(core, stateRoot, pane, pane);
+        return got.exitCode === 0 ? { ok: true } : { ok: false, message: got.message.replace(/^els record: /, '') };
+      },
+      stop: async (pane, clean) => {
+        const live = recordings.get(core)?.get(pane);
+        if (!live) return { ok: false, message: 'the side shell is not being recorded' };
+        const got = stopPaneRecording(core, stateRoot, live, clean);
+        if (got.exitCode !== 0) return { ok: false, message: got.message.replace(/^els record: /, '') };
+        return { ok: true, path: String((JSON.parse(got.message) as { path?: unknown }).path) };
+      },
+    },
+    video: (castPath) => renderCastVideo(castPath, policy),
+    snapshot: async (pane) => {
+      const got = await snapshotPane(core, stateRoot, pane);
+      return got.exitCode === 0 ? { ok: true, path: String((JSON.parse(got.message) as { path?: unknown }).path) } : { ok: false, message: got.message.replace(/^els snapshot: /, '') };
+    },
+  };
+}
+/** PR2 · `record stop`: an mp4 beside the .cast when ffmpeg is on PATH (src/capture/encoders/mp4.ts) — frames sampled from the
+ *  cast (policy record.mp4_fps · mp4_max_frames). The answer waits at most record.render_wait_ms; a slower render keeps going
+ *  and lands at the same path. Never a failure: no ffmpeg or a broken render is one line. */
+async function renderCastVideo(castPath: string, policy: SideShellPolicy): Promise<{ readonly path?: string; readonly note?: string }> {
+  const { encodeMp4, probeFfmpeg } = require('../capture/encoders/mp4.js') as typeof import('../capture/encoders/mp4.js');
+  let ffmpeg: string | undefined;
+  try { ffmpeg = await probeFfmpeg(); } catch { ffmpeg = undefined; }
+  if (!ffmpeg) return { note: 'ffmpeg is not installed — no mp4 (the .cast plays with asciinema)' };
+  const path = castPath.replace(/\.cast$/, '.mp4');
+  const render = (async (): Promise<{ readonly path?: string; readonly note?: string }> => {
+    const frames = castFrames(readFileSync(castPath, 'utf8'), { fps: policy.record.mp4Fps, maxFrames: policy.record.mp4MaxFrames });
+    const video = await encodeMp4({ frames: frames.frames.map((ansi) => ({ ansi })), dims: { cols: frames.cols, rows: frames.rows }, fps: policy.record.mp4Fps, ffmpegPath: ffmpeg });
+    writeFileSync(path, video, { mode: 0o600 });
+    return { path };
+  })().catch((error: unknown) => ({ note: `mp4 not rendered: ${error instanceof Error ? error.message.slice(0, 120) : 'error'}` }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<{ readonly note: string }>((resolve) => { timer = setTimeout(() => resolve({ note: `the mp4 is still rendering — it will appear at ${path}` }), policy.record.renderWaitMs); });
+  try { return await Promise.race([render, late]); } finally { if (timer) clearTimeout(timer); }
+}
+/** ELN-INPUT-API: the forwarder's server facts — this els folder, the peer check (the process listening on the pane's input
+ *  socket descends from that pane's own process) and the «@path» paste for a pane without the API. */
+function elnInputPorts(core: ElsCore, stateRoot: string): ElnInputPorts {
+  return {
+    elsDir: dirname(elsSocketPath(stateRoot)),
+    peerPid,
+    verifyPeer: async (pane, pid) => {
+      if (pid === undefined) return false;
+      const hit = await resolveAncestorPane(pid, processIdentity(pid), core.shellPids());
+      return hit?.pane === pane;
+    },
+    pasteAttach: async (pane, path, source) => {
+      const got = await serveElnAttach(elnAttachDeps(core, dirname(elsJournalPath(stateRoot))), { path, source, pane });
+      return got.ok ? { ok: true } : { ok: false, message: got.message };
+    },
+  };
+}
+/** The eln tab a side shell belongs to (its title `side-shell:<pane>`), when `pane` is a side shell. */
+const pairOfPane = (core: ElsCore, pane: string | undefined): string | undefined => pane ? sideShellPair(listedRows(core).find((row) => row.pane === pane)?.title) : undefined;
+/** ELN-INPUT-API: the eln-input target — the named pane, or (none named) the caller side shell's own eln tab. */
+function elnInputTarget(core: ElsCore, request: { readonly pane?: unknown }, callerPane: string | undefined): string | undefined {
+  if (typeof request.pane === 'string' && request.pane) return core.paneExists(request.pane);
+  return pairOfPane(core, callerPane ? core.paneExists(callerPane) : undefined);
+}
 /** ELS-ATTACH: the attach op's server facts — the listing, the machine-input paste (never Enter: the adapter's text has
  *  none, and serveElnAttach refuses one), the vault, this els state folder (remote cache), ssh for host:/path files. */
 function elnAttachDeps(core: ElsCore, stateDir: string): ElnAttachDeps {
@@ -352,7 +614,7 @@ function recordingFor(core: ElsCore, ref: string): LiveRecording | undefined {
 
 /** Server close: every recording still running is stopped (its handle ends) and its store entry removed, not just its tap released. */
 function disposeRecordings(core: ElsCore): void {
-  const { dispatchStopPtyRecording } = require('../tool-runtime/pty-recording-runtimes.js') as typeof import('../tool-runtime/pty-recording-runtimes.js');
+  const { dispatchStopPtyRecording } = require('../capture/pty-recording.js') as typeof import('../capture/pty-recording.js');
   const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
   const store = getRecordingStore();
   for (const live of recordings.get(core)?.values() ?? []) {
@@ -361,6 +623,56 @@ function disposeRecordings(core: ElsCore): void {
     store.forget(live.recordingId);
   }
   recordings.delete(core);
+}
+
+/** `els record` start (also the side shell's `record start`): tap the pane's PTY output into a new asciicast recorder. */
+function startPaneRecording(core: ElsCore, stateRoot: string, paneId: string, ref: string): ElsResult {
+  const { dispatchRecordPtyOutput, dispatchStopPtyRecording } = require('../capture/pty-recording.js') as typeof import('../capture/pty-recording.js');
+  const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
+  const store = getRecordingStore();
+  const size = core.paneSize(paneId);
+  const out = dispatchRecordPtyOutput({ source: { paneId }, cols: size.cols, rows: size.rows }, store);
+  const entry = store.get(out.recordingId);
+  const tap = entry ? core.onOutput?.(paneId, (data) => { try { entry.handle.write(data, 'o'); } catch { /* stopped meanwhile */ } }) : undefined;
+  if (!tap) { // no stream to record: undo the store entry the start made, so failed calls cannot accumulate entries
+    try { dispatchStopPtyRecording({ recordingId: out.recordingId }, store); } catch { /* already stopped */ }
+    store.forget(out.recordingId);
+    return { exitCode: 1, message: 'els record: the pane has no live PTY stream' };
+  }
+  const map = recordings.get(core) ?? new Map<string, LiveRecording>();
+  const ownerSeat = loadJournal(elsJournalPath(stateRoot)).panes.find(p => p.id === paneId)?.ownerSeat;
+  const workspace = core.workspaceOf(paneId)?.name;
+  map.set(paneId, { recordingId: out.recordingId, paneId, refs: new Set([ref, paneId]), ...(ownerSeat ? { ownerSeat } : {}), ...(workspace ? { workspace } : {}), dispose: () => tap.dispose() });
+  recordings.set(core, map);
+  return { exitCode: 0, message: JSON.stringify({ recordingId: out.recordingId, pane: paneId }) };
+}
+
+/** `els record` stop (also the side shell's `record stop`): end the recording and keep the .cast (`clean` = the side shell's
+ *  secret redaction before it is written). */
+function stopPaneRecording(core: ElsCore, stateRoot: string, live: LiveRecording, clean: (cast: string) => string = (cast) => cast): ElsResult {
+  const { dispatchStopPtyRecording } = require('../capture/pty-recording.js') as typeof import('../capture/pty-recording.js');
+  const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
+  const store = getRecordingStore();
+  live.dispose();
+  recordings.get(core)?.delete(live.paneId);
+  const out = dispatchStopPtyRecording({ recordingId: live.recordingId }, store);
+  store.forget(live.recordingId); // the .cast is in `out`; a finished recording must not stay in the store
+  if (out.asciicast === undefined) return { exitCode: 1, message: `els record: no asciicast for ${live.recordingId}` };
+  return { exitCode: 0, message: JSON.stringify({ recordingId: live.recordingId, path: writeArtifact(stateRoot, 'record', live.paneId, 'cast', clean(out.asciicast)) }) };
+}
+
+/** `els snapshot` (also the side shell's `snapshot`): the pane's screen as one SVG (latest overwrites). */
+async function snapshotPane(core: ElsCore, stateRoot: string, paneId: string): Promise<ElsResult> {
+  // The owner's own render feeds the classic engine (captureImage = the call dispatchScreenshot makes once it has ANSI).
+  const frame = await core.frame(paneId);
+  if (frame.exitCode !== 0) return { exitCode: 1, message: `els snapshot: ${frame.message}` };
+  try {
+    const { captureImage } = require('../capture/engine.js') as typeof import('../capture/engine.js');
+    const shot = await captureImage({ target: { kind: 'pane', paneId }, format: 'svg', dims: core.paneSize(paneId), source: () => frame.message }, {});
+    return { exitCode: 0, message: JSON.stringify({ path: writeArtifact(stateRoot, 'snapshot', paneId, 'svg', shot.body, true) }) };
+  } catch (error) {
+    return { exitCode: 1, message: `els snapshot: ${error instanceof Error ? error.message : String(error)}` };
+  }
 }
 
 /** Artifacts live under the state root, owner-only; the file name is built from sanitized parts + random bytes, never from request text; a snapshot keeps one file per pane (latest overwrites, so calls cannot grow the directory). */
@@ -470,7 +782,9 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
     const tab = journal.tabs.find(t => t.id === request.id);
     const ws = journal.workspaces.find(w => w.id === tab?.workspaceId);
     const seat = paneSeat ?? actorSeat;
-    return !!seat && (seat === 'OP' || (!!ws && ws.coordinatorSeat === seat));
+    // ELS-TOOL-SHELL-PROOF: the tab's owning seat (every pane of the tab spawned for this seat) renames its
+    // own workspace's tab from its tool shell too — the same principal the close-tab ownership check accepts.
+    return !!seat && (seat === 'OP' || (!!ws && ws.coordinatorSeat === seat) || (!!tab && tabOwnedBySeat(journal, tab.id, seat)));
   })();
   if ((paneSeat !== undefined && !opCoordinator && !tabRenameAuthority && !['ping', 'ls', 'new'].includes(request.op)) ||
       (toolDoor && !['ping', 'ls', 'new', 'do', 'input-line', 'interrupt'].includes(request.op))) {
@@ -547,6 +861,18 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
     } else if (request.op === 'channel') {
       // ELS-CHANNEL §3-3: the hub judges the channel scope with the caller identity built below (never request fields).
       allowed = true;
+    } else if (request.op === 'eln-input') {
+      // ELN-INPUT-API: a pane reaches its own input line, a side shell its own eln tab's; OP every tab.
+      const own = callerPane ? core.paneExists(callerPane) : undefined;
+      const target = elnInputTarget(core, request, callerPane);
+      allowed = seat?.seat === 'OP' || (!!target && (target === own || pairOfPane(core, own) === target));
+    } else if (request.op === 'side-shell') {
+      // ELS-SIDE-SHELL-PTY-LOOP: the person's side shell is driven by an eln tab (its pane runs eln right now) or the OP seat;
+      // any other pane (codex · claude · a hand's shell) may not type into it.
+      const own = callerPane ? core.paneExists(callerPane) : (seat as { pane?: string } | undefined)?.pane;
+      allowed = seat?.seat === 'OP' || (!!own && sideShellCallerRunsEln(core, own));
+    } else if (request.op === 'capsule') {
+      allowed = seat?.seat === 'OP' || request.action === 'list' || (typeof request.pane === 'string' && ownPane(request.pane));
     } else if (request.op === 'close-workspace') allowed = ownWorkspace(request.ws);
     else if (request.op === 'close-tab') allowed = ownTab(request.tab);
     // COORD-RIGHTS (11-27): reads (every coordinator, every pane) and interrupt (in scope) go through the same grant.
@@ -581,10 +907,18 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const listed = core.list();
       if (listed.exitCode !== 0) return listed;
       const side = readCeoSideAlert(stateRoot);
+      // PR2: the side shells' missions (the panel head line) and their open approval cards (the els y/n) ride the listing the
+      // attach view already refreshes — no new poll.
+      const missions = sideMissionSummaries(core);
+      const asks = openSideAsks(core, stateRoot);
+      const capsuleRows = capsulesOf.get(core)?.sidebarRows() ?? [];
       // ELS-STALE-CLIENT: the server's own build rides every listing, so a client started before an update can see it is older.
-      if (side.kind === 'absent') return { ...listed, message: withServerBuild(listed.message) };
+      if (side.kind === 'absent' && !missions && !asks && capsuleRows.length === 0) return { ...listed, message: withServerBuild(listed.message) };
       const payload = JSON.parse(withServerBuild(listed.message)) as Record<string, unknown>;
-      payload.ceoSide = side.kind === 'ok' ? { pendingRed: side.pendingRed } : { error: 'unavailable' };
+      if (side.kind !== 'absent') payload.ceoSide = side.kind === 'ok' ? { pendingRed: side.pendingRed } : { error: 'unavailable' };
+      if (capsuleRows.length > 0) payload.capsules = capsuleRows;
+      if (missions) payload.sideMissions = missions;
+      if (asks) payload.sideAsks = asks;
       return { ...listed, message: JSON.stringify(payload) };
     }
     case 'grep': return core.grep(request.pattern);
@@ -597,6 +931,33 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
     case 'eln-attach': {
       const result = await serveElnAttach(elnAttachDeps(core, dirname(elsJournalPath(stateRoot))), request);
       return { exitCode: result.ok ? 0 : 1, message: JSON.stringify(result) };
+    }
+    case 'side-shell': {
+      let policy: SideShellPolicy;
+      try { policy = loadSideShellPolicy(); }
+      catch (error) { return { exitCode: 1, message: JSON.stringify({ ok: false, message: `side shell off — ${error instanceof Error ? error.message : String(error)}` }) }; }
+      // A person (the els owner view, a CLI) has no caller pane; an eln tab is its verified pane (the gate above checked it).
+      const pane = callerPane ? core.paneExists(callerPane) : toolDoor ? (await firstSeat?.())?.pane : undefined;
+      const cwd = pane ? listedRows(core).find((row) => row.pane === pane)?.cwd : undefined;
+      // Whose shell (ELN-INPUT-API §4): an eln tab drives its own; a person names a tab (`pane`) — an eln tab's own shell, else
+      // the shared one.
+      const named = typeof request.pane === 'string' && request.pane ? core.paneExists(request.pane) : undefined;
+      const namedCwd = named ? listedRows(core).find((row) => row.pane === named)?.cwd : undefined;
+      const caller: SideShellCaller = pane ? { human: false, pane, pair: pane, ...(cwd ? { cwd } : {}) }
+        : { human: true, ...(named && core.foregroundKind(named) === 'eln' ? { pair: named } : {}), ...(namedCwd ? { cwd: namedCwd } : {}) };
+      // Typing into the shell is the eln tab's (a person types in the panel itself): a caller with no pane — a CLI, a daemon —
+      // may look (status · read · wait) and capture, never type.
+      // PR2: the mission workbench (mission · need · secret · record · script save) is the eln tab's too; a person may list scripts.
+      if (caller.human && (request.action === 'run' || request.action === 'cwd' || request.action === 'stop' || (request.action === 'ensure' && !named)
+        || request.action === 'mission' || request.action === 'need' || request.action === 'secret' || request.action === 'record' || (request.action === 'script' && request.sub !== 'list')))
+        return { exitCode: 1, message: JSON.stringify({ ok: false, message: 'side shell: only an eln tab types into it (the person types in the panel)' }) };
+      return serveSideShell(sideShellPorts(core, stateRoot, policy, uid), sideShellStateOf(core), request, caller);
+    }
+    case 'eln-input': {
+      const target = elnInputTarget(core, request, callerPane);
+      if (!target) return { exitCode: 1, message: JSON.stringify({ ok: false, code: 'no-target', message: 'name the eln tab (--to <pane>) — this shell is not paired with one' }) };
+      const answer = await forwardElnInput(elnInputPorts(core, stateRoot), target, request);
+      return { exitCode: answer.ok ? 0 : 1, message: JSON.stringify(answer) };
     }
     case 'overlay': {
       const registry = overlaysOf.get(core);
@@ -670,6 +1031,13 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       return request.ansi ? core.frame(paneId) : core.read(paneId);
     }
     case 'send': {
+      const cap = capsulesOf.get(core);
+      if (cap?.isSpectatorPane(request.pane)) {
+        const steered = await cap.steer(request.pane, request.text, callerPane ?? 'send');
+        const ws = core.workspaceOf(request.pane);
+        appendSendAudit(sendAuditDir, { op: 'send', pane: request.pane, text: request.text, exitCode: steered.exitCode, socketAudit: { peerPid: pid, claimedPid }, ...(ws ? { workspace: ws.name } : {}) });
+        return steered;
+      }
       // #90792 P0 ④ — every send that reaches the owner over its socket leaves one audit line in the door's
       // ledger (the door already audits its own requests; this is the socket path). Same line shape, and the
       // text only as its length and its sha256 — never the raw text.
@@ -714,16 +1082,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
     case 'snapshot': {
       const paneId = core.paneExists(request.pane);
       if (!paneId) return { exitCode: 1, message: `els snapshot: unknown pane ${request.pane}` };
-      // The owner's own render feeds the classic engine (captureImage = the call dispatchScreenshot makes once it has ANSI).
-      const frame = await core.frame(paneId);
-      if (frame.exitCode !== 0) return { exitCode: 1, message: `els snapshot: ${frame.message}` };
-      try {
-        const { captureImage } = require('../capture/engine.js') as typeof import('../capture/engine.js');
-        const shot = await captureImage({ target: { kind: 'pane', paneId }, format: 'svg', dims: core.paneSize(paneId), source: () => frame.message }, {});
-        return { exitCode: 0, message: JSON.stringify({ path: writeArtifact(stateRoot, 'snapshot', paneId, 'svg', shot.body, true) }) };
-      } catch (error) {
-        return { exitCode: 1, message: `els snapshot: ${error instanceof Error ? error.message : String(error)}` };
-      }
+      return snapshotPane(core, stateRoot, paneId);
     }
     case 'record': {
       // Stop path first: a recording is found by id/ref even when its pane was closed meanwhile (see `recordings`).
@@ -732,33 +1091,8 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const known = recordingFor(core, request.pane);
       const paneId = resolved ?? known?.paneId;
       if (!paneId) return { exitCode: 1, message: `els record: unknown pane ${request.pane}` };
-      const { dispatchRecordPtyOutput, dispatchStopPtyRecording } = require('../tool-runtime/pty-recording-runtimes.js') as typeof import('../tool-runtime/pty-recording-runtimes.js');
-      const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
-      const store = getRecordingStore();
       const live = known ?? recordings.get(core)?.get(paneId);
-      if (live) { // second call: stop and keep the artifact
-        live.dispose();
-        recordings.get(core)?.delete(paneId);
-        const out = dispatchStopPtyRecording({ recordingId: live.recordingId }, store);
-        store.forget(live.recordingId); // the .cast is in `out`; a finished recording must not stay in the store
-        if (out.asciicast === undefined) return { exitCode: 1, message: `els record: no asciicast for ${live.recordingId}` };
-        return { exitCode: 0, message: JSON.stringify({ recordingId: live.recordingId, path: writeArtifact(stateRoot, 'record', paneId, 'cast', out.asciicast) }) };
-      }
-      const size = core.paneSize(paneId);
-      const out = dispatchRecordPtyOutput({ source: { paneId }, cols: size.cols, rows: size.rows }, store);
-      const entry = store.get(out.recordingId);
-      const tap = entry ? core.onOutput?.(paneId, (data) => { try { entry.handle.write(data, 'o'); } catch { /* stopped meanwhile */ } }) : undefined;
-      if (!tap) { // no stream to record: undo the store entry the start made, so failed calls cannot accumulate entries
-        try { dispatchStopPtyRecording({ recordingId: out.recordingId }, store); } catch { /* already stopped */ }
-        store.forget(out.recordingId);
-        return { exitCode: 1, message: 'els record: the pane has no live PTY stream' };
-      }
-      const map = recordings.get(core) ?? new Map<string, LiveRecording>();
-      const ownerSeat = loadJournal(elsJournalPath(stateRoot)).panes.find(p => p.id === paneId)?.ownerSeat;
-      const workspace = core.workspaceOf(paneId)?.name;
-      map.set(paneId, { recordingId: out.recordingId, paneId, refs: new Set([request.pane, paneId]), ...(ownerSeat ? { ownerSeat } : {}), ...(workspace ? { workspace } : {}), dispose: () => tap.dispose() });
-      recordings.set(core, map);
-      return { exitCode: 0, message: JSON.stringify({ recordingId: out.recordingId, pane: paneId }) };
+      return live ? stopPaneRecording(core, stateRoot, live) : startPaneRecording(core, stateRoot, paneId, request.pane);   // second call stops
     }
     case 'interrupt':
     case 'input-line': {
@@ -860,6 +1194,24 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       // to the outbound webhooks, fire-and-forget, after the local result is already in hand.
       if (tabs && result.exitCode === 0) emitChildWebhook(core, request);
       return result;
+    }
+    case 'capsule': {
+      const cap = capsulesOf.get(core);
+      if (!cap) return { exitCode: 1, message: 'els capsule: not available' };
+      const target = request.workerId ?? request.pane ?? '';
+      switch (request.action) {
+        case 'list': return { exitCode: 0, message: JSON.stringify({ capsules: cap.sidebarRows() }) };
+        case 'open': return cap.openTab(target, request.ws ? { ws: request.ws } : undefined);
+        case 'close': return cap.closeTab(target);
+        case 'steer': return cap.steer(target, request.input ?? '', request.from ?? callerPane ?? paneSeat ?? actorSeat ?? 'operator');
+        case 'promote': return cap.promote(target, request.ws ? { ws: request.ws } : undefined);
+        case 'read': {
+          const workerId = request.workerId ?? cap.isSpectatorPane(request.pane ?? '') ?? '';
+          const text = workerId ? cap.renderView(workerId) : null;
+          return text !== null ? { exitCode: 0, message: text } : { exitCode: 1, message: `els capsule: unknown worker ${target}` };
+        }
+        default: return { exitCode: 2, message: 'els capsule: unknown action' };
+      }
     }
     default: return { exitCode: 2, message: 'els: unknown request' };
   }
@@ -1042,24 +1394,34 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
   // snap.toOffset, and streamed strictly in offset order (0 duplicates · 0 gaps).
   let byteSub: { dispose(): void } | undefined;
   let discontSub: { dispose(): void } | undefined;
+  let handleByteAck: ((seq: number) => void) | undefined;
   if (request.byteStream === true && attachState.ptyBytes) {
     const store = attachState.ptyBytes;
     let byteSeq = 0;
     let sentOffset = -1;
     let snapshotReady = false;
     let snapshotGen = 0;
-    const pendingChunks: PtyByteChunk[] = [];
-    let pendingBytes = 0;
-    let pendingOverflowed = false;
+    // Keep only sequence/length metadata per viewer. The bounded pane store is the backlog;
+    // no per-viewer byte queue grows while the viewer is slow.
+    const MAX_UNACKED_CHUNKS = 8; // not-policy: wire-protocol window (t3code OutputProtocol · 내부 문서 `DESKTOP-APP` §4.3), not an ops knob
+    const MAX_UNACKED_BYTES = 64 * 1024; // not-policy: wire-protocol window (t3code OutputProtocol · 내부 문서 `DESKTOP-APP` §4.3), not an ops knob
+    const wantsByteAck = request.byteAck === true;
+    let byteAcked = 0;
+    const unacked: Array<{ seq: number; length: number }> = [];
+    let unackedBytes = 0;
     const emitByteChunk = (ev: PtyByteChunk): void => {
       if (closed || ev.endOffset <= sentOffset) return;
       const start = Math.max(0, sentOffset - ev.offset);
-      const slice = start > 0 ? ev.chunk.subarray(start) : ev.chunk;
-      if (slice.length === 0) return;
+      const slice = ev.chunk.subarray(start);
+      if (!slice.length) return;
       const offset = ev.offset + start;
-      sentOffset = ev.endOffset;
-      send({ type: 'pty-bytes', pane: paneId, seq: ++byteSeq, offset, endOffset: ev.endOffset, data: slice.toString('base64') });
+      sentOffset = offset + slice.length;
+      send({ type: 'pty-bytes', pane: paneId, seq: ++byteSeq, offset, endOffset: sentOffset, data: slice.toString('base64') });
     };
+    const pendingChunks: PtyByteChunk[] = [];
+    let pendingBytes = 0;
+    let pendingOverflowed = false;
+    let pump = (): void => {};
     const pushSnapshot = async (wantOffset: number | undefined, forceTruncated = false): Promise<void> => {
       const myGen = ++snapshotGen;
       snapshotReady = false;
@@ -1111,9 +1473,42 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       snapshotReady = true;
       pendingBytes = 0;
       for (const ev of pendingChunks.splice(0)) emitByteChunk(ev);
+      if (wantsByteAck) pump();
       if (!screenAligned) poke();
     };
+    pump = (): void => {
+      if (!snapshotReady || closed) return;
+      while (unacked.length < MAX_UNACKED_CHUNKS && unackedBytes < MAX_UNACKED_BYTES) {
+        const snap = store.snapshot(paneId, sentOffset);
+        if (snap.fromOffset !== sentOffset) {
+          // The shared ring evicted unsent bytes. Invalidate the old window before
+          // emitting an explicitly truncated snapshot; sequence numbers never reset.
+          snapshotReady = false;
+          unacked.length = 0;
+          unackedBytes = 0;
+          byteAcked = byteSeq;
+          void pushSnapshot(undefined, true).catch(() => socket.destroy());
+          return;
+        }
+        if (!snap.bytes.length) return;
+        const data = snap.bytes.subarray(0, MAX_UNACKED_BYTES - unackedBytes);
+        const offset = sentOffset;
+        sentOffset += data.length;
+        const seq = ++byteSeq;
+        unacked.push({ seq, length: data.length });
+        unackedBytes += data.length;
+        send({ type: 'pty-bytes', pane: paneId, seq, offset, endOffset: sentOffset, data: data.toString('base64') });
+      }
+    };
+    handleByteAck = (ack: number): void => {
+      // Reject future, duplicate and pre-resync ACKs; ACKs are cumulative.
+      if (!wantsByteAck || !Number.isSafeInteger(ack) || ack <= byteAcked || ack > byteSeq) return;
+      byteAcked = ack;
+      while (unacked.length && unacked[0]!.seq <= ack) unackedBytes -= unacked.shift()!.length;
+      pump();
+    };
     byteSub = store.subscribe(paneId, (ev) => {
+      if (wantsByteAck) { pump(); return; }
       if (!snapshotReady) {
         pendingChunks.push(ev);
         pendingBytes += ev.chunk.length;
@@ -1131,6 +1526,10 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     discontSub = store.subscribeDiscontinuity(paneId, () => {
       if (closed) return;
       snapshotReady = false;
+      // ELS-PTY-BYTE-ACK: a resync snapshot resets the offset world — the ack window starts fresh too.
+      unacked.length = 0;
+      unackedBytes = 0;
+      byteAcked = byteSeq;
       void pushSnapshot(undefined, true).catch(() => { /* regular frame tick handles errors/end */ });
     });
     void (async () => {
@@ -1180,6 +1579,9 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     }
     if (message.op === 'frame-ack') {
       if (request.frameAck && Number.isSafeInteger(message.seq) && message.seq === seq && message.seq > acknowledged) { acknowledged = message.seq; poke(); }
+    } else if (message.op === 'byte-ack') {
+      // ELS-PTY-BYTE-ACK: viewer confirms receipt of byte chunk `seq` → retire it, free the window, drain parked chunks.
+      handleByteAck?.(message.seq);
     } else if (message.op === 'focus-ack') {
       const pending = typeof message.id === 'string' ? attachState.focusPending?.get(message.id) : undefined;
       if (pending?.socket === socket && typeof message.accepted === 'boolean') pending.resolve(message.accepted);
@@ -1306,6 +1708,14 @@ export function handleSeatBind(request: { op: 'seat-bind'; seat: string; pane: s
   return { exitCode: 0, message: `els seat: OP actor bound to ${request.pane}` };
 }
 
+/** ELS-TOOL-SHELL-PROOF: a tab whose every pane is registered to the seat — the tab's owner renames/closes it
+ *  from its own tool shell (the same principal the close-tab ownership check accepts). Panes spawned parentless
+ *  carry no ownerSeat, so a foreign or parentless-spawned seat never inherits this. */
+function tabOwnedBySeat(journal: ReturnType<typeof loadJournal>, tabId: string, seat: string): boolean {
+  const panes = journal.panes.filter(pane => pane.tabId === tabId);
+  return panes.length > 0 && panes.every(pane => pane.ownerSeat === seat);
+}
+
 export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Socket, stateRoot: string, externalLookup: SeatLookup, guardRef: { current: RequestGuard | undefined }, sendAuditDir: string = dirname(elsSocketPath(stateRoot)), attachState: AttachState = { sockets: new Set<Socket>(), stopping: false }, toolDoor = false, runtimeRegistry?: SeatRuntimeRegistry, injectedSeatLookup = false, actorBindings?: ActorBindings, adoptNonce?: () => string | undefined, adoptSecret?: (pane: string) => string | undefined, serverIdentity?: { readonly pid: number; readonly start: string }, masterPeer: MasterPeerVerifier = (peerPid, expectStart) => claudeOpMasterPeer({ pid: peerPid, expectStart, stateRoot })): void {
   // Capture before any credential syscall; sampling afterward permits a newly reused PID.
   const beforePidLookup = Date.now();
@@ -1411,11 +1821,19 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     if (isServerOwnerRole(role) || (role.kind !== 'op' && role.kind !== 'hand')) return true;
     const core = boundCore;
     const pane = role.pane;
-    return !!core && !!paneToken && verifyPanePeer(pid, baseline, pane, () => {
+    if (!core || !paneToken) return false;
+    const binding = () => {
       const minted = guardRef.current?.paneBinding?.(paneToken!);
       const live = core.paneProcessBinding(pane);
       return minted && live && minted.pid === live.pid && minted.start === live.start && minted.generation === live.generation ? minted : undefined;
-    }, () => core.shellPids());
+    };
+    const shells = () => core.shellPids();
+    // ELS-TOOL-SHELL-PROOF: a tool shell spawned without a controlling tty (`setsid` — Claude Code·codex `hand`
+    // Bash) has no tty to pin, so the tty-pinned proof alone degraded every such shell to the local-operator
+    // fallback (auth-fallback:unprovable-pane-credential ×150-200/h) — an agent wearing the person-only
+    // operator role. The same descent is provable ttyless (start-time birth, exact claimed pane, stable chain),
+    // which keeps the seat's own pane role instead. See verifyPanePeerTtyless for the discipline.
+    return verifyPanePeer(pid, baseline, pane, binding, shells) || verifyPanePeerTtyless(pid, uid, pane, binding, shells, runtimeBaseline);
   };
   /** JUD #39484 — capture the exact issuance once, then re-verify that same capture per message. */
   function verifiedActor(lookupPid: number | undefined, lookupBaseline: ProcessIdentity | undefined):
@@ -1728,7 +2146,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     // 판정되고, 그 뒤의 input/resize 줄도 같은 판정을 받는다 (serveAttach judge).
     // A pane descendant cannot regain the human read path by omitting its pane credential.
     // Only positively verified human ancestry may use the uncredentialed read path.
-    if (operatorFallback && operatorFallbackRefusal(request.op) && (request.op === 'attach' || request.op === 'eln-attach')) {
+    if (operatorFallback && operatorFallbackRefusal(request.op) && (request.op === 'attach' || request.op === 'eln-attach' || request.op === 'side-shell' || request.op === 'eln-input')) {
       handled = true;
       auditOperator(sendAuditDir, { op: request.op, uid, pid, result: 'refused: operator fallback' });
       answer({ exitCode: 1, message: operatorFallbackRefusal(request.op)! });
@@ -1801,6 +2219,21 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
           return { exitCode: 0, message: JSON.stringify(lease.active()) };
         } catch (error) { return { exitCode: 1, message: `els baton: ${error instanceof Error ? error.message : String(error)}` }; }
       }).catch((): ElsResult => ({ exitCode: 1, message: 'els baton: identity verification failed' })).then(answer);
+      return;
+    }
+    // ELS-SIDE-SHELL-PTY-LOOP PR2: the els owner view's y/n on a side-shell approval card — the server owner credential only
+    // (a pane, a tool seat or a no-credential caller is refused): the same card the desktop/PWA row and Telegram answer.
+    if (request.op === 'side-ask') {
+      handled = true;
+      void Promise.all([roleReady, ready]).then(([, core]) => {
+        if (closed || ending || socket.destroyed) return;
+        if (!core || toolDoor || !isServerOwnerRole(role)) {
+          guard?.audit(request, role, 'side-ask requires the els owner view', pid, claimedPid);
+          answer({ exitCode: 1, message: JSON.stringify({ ok: false, message: 'side shell approval: only the els owner view answers here' }) });
+          return;
+        }
+        answer(answerSideAsk(core, stateRoot, request));
+      }).catch(() => answer({ exitCode: 1, message: JSON.stringify({ ok: false, message: 'side shell approval: unable to verify the owner' }) }));
       return;
     }
     // JUD #39484 — this op issues authority: never peer promotion, never the mutating door.
@@ -2059,14 +2492,17 @@ function psSnapshot(): Promise<string> {
 
 /** ELS-PANE-AGENT-DETECT: read every live pane's foreground (a failed `ps` changes nothing). */
 export async function probeForegrounds(core: ElsCore, ps: () => Promise<string> = psSnapshot): Promise<string[]> {
+  const startedAt = Date.now();
   const panes = core.shellPids();
-  if (panes.length === 0) return core.setForegrounds(new Map());
+  if (panes.length === 0) { const changed = core.setForegrounds(new Map()); sideShellProbed(core, startedAt); return changed; }
   const text = await ps();
   if (!text) return [];
   const table = parsePs(text);
   const next = new Map<string, Foreground>();
   for (const { pane, pid } of panes) { const fg = foregroundOf(pid, table); if (fg) next.set(pane, fg); }
-  return core.setForegrounds(next);
+  const changed = core.setForegrounds(next);
+  sideShellProbed(core, startedAt);
+  return changed;
 }
 
 function listen(server: Server, socketPath: string): Promise<NodeJS.ErrnoException | undefined> {
@@ -2111,6 +2547,8 @@ export interface ElsServerOptions {
   readonly notifyParent?: (ws: string, line: string) => void;
   /** ELS-PANE-AGENT-DETECT: the process table (`ps -A -o pid=,tpgid=,args=`); tests hand in text. */
   readonly ps?: () => Promise<string>;
+  /** ELS-SIDE-SHELL-PTY-LOOP PR2: the mission work root · PATH lookup · secret store for the side shell (tests). */
+  readonly sideShell?: SideShellSeams;
   /** Watch busy panes for stalls (mail + receipt). Overrides of the poller's own defaults for tests; `false` disables. */
   readonly stall?: StallAlertDeps | false;
   /** ELS-PTY-SNAPSHOT: per-pane raw byte disk cap (bytes; 0600 file under <state>/els/pty-bytes). */
@@ -2134,6 +2572,11 @@ export interface ElsServerOptions {
   readonly workerRegistryMirror?: PodWorkerRegistryMirror;
   /** ELS-POD-TAB: owner stop handler (routes verified runIds to harness stop) fired when a Pod tab stops/closes. */
   readonly onPodStop?: PodTabStopHandler;
+  /** ELS-WORKER-LEDGER-LIVE: the ONE worker registry (the nexus file) — `els serve` passes it, so every pty pane is a registry
+   *  worker (spawn · state on change · reconcile on start · terminal sweep). Absent (tests · sims) = no registry write. */
+  readonly workerLedger?: WorkerRegistryStore;
+  /** CAPSULE-VISIBLE-IN-ELS-TAB: custom spectator manager override for isolated tests. */
+  readonly capsules?: CapsuleSpectatorManager;
 }
 
 /** OP #128343(OP 승인 #128469): 입양 pane 의 workspace 이름 — 저널 tabId → workspaceId → name(재기동 전 서버가 적은 값). */
@@ -2149,7 +2592,7 @@ function adoptedWorkspaceName(journalPath: string, tabId: string): string {
  *  `lost` resolves (after this owner has closed itself) when a bound socket disappears at runtime —
  *  a Unix socket file can be removed without any event reaching this process, so without the guard
  *  a serve that lost its socket lingered forever with every pane holder still attached. */
-export async function startElsServer(options: ElsServerOptions = {}): Promise<{ server: Server; core: ElsCore; close: () => Promise<void>; lost: Promise<string>; workerRegistry: UnifiedWorkerRegistry; httpV1?: Server } | ElsResult> {
+export async function startElsServer(options: ElsServerOptions = {}): Promise<{ server: Server; core: ElsCore; close: () => Promise<void>; lost: Promise<string>; workerRegistry: UnifiedWorkerRegistry; capsules: CapsuleSpectatorManager; httpV1?: Server } | ElsResult> {
   const stateRoot = options.stateRoot ?? elanousStateRoot();
   const socketPath = elsSocketPath(stateRoot);
   const toolSocketPath = elsToolSocketPath(stateRoot);
@@ -2231,7 +2674,26 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   const workerRegistry = options.workerRegistry ?? createUnifiedWorkerRegistry({
     ...(options.now ? { now: () => new Date(options.now!()) } : {}),
   });
-  const core = createElsCore({ ...releaseHook, ...(options.now ? { now: options.now } : {}), workerRegistry, ...(options.workerRegistryMirror ? { workerRegistryMirror: options.workerRegistryMirror } : {}), ...(options.onPodStop ? { onPodStop: options.onPodStop } : {}), load: () => loadJournal(journalPath), save: (journal) => saveJournal(journalPath, journal),
+  // ELS-WORKER-LEDGER-LIVE: pane spawn/state → the nexus worker registry (a failed write never blocks a pane · stderr once per pane·op).
+  const ledgerReporter = options.workerLedger
+    ? createLiveElsWorkerReporter(options.workerLedger, {
+      ...(options.now ? { now: options.now } : {}),
+      journalPaneIds: () => { try { return new Set(loadJournal(journalPath).panes.map((pane) => pane.id)); } catch { return new Set<string>(); } },
+    })
+    : undefined;
+  const ledgerErrorsSeen = new Set<string>();
+  const ledgerDeps = ledgerReporter ? {
+    workerReporter: ledgerReporter,
+    onWorkerReportError: (op: 'spawn' | 'state', paneId: string, error: Error): void => {
+      const key = `${op}:${paneId}`;
+      if (ledgerErrorsSeen.has(key)) return;
+      ledgerErrorsSeen.add(key);
+      process.stderr.write(`els worker-ledger: ${op} ${paneId} not written: ${error.message}\n`);
+    },
+  } : {};
+  const core = createElsCore({ ...releaseHook, ...ledgerDeps, ...(options.now ? { now: options.now } : {}), workerRegistry, ...(options.workerRegistryMirror ? { workerRegistryMirror: options.workerRegistryMirror } : {}), ...(options.onPodStop ? { onPodStop: options.onPodStop } : {}),
+    onVirtualClosed: (paneId) => { capsulesOf.get(core)?.onVirtualPaneClosed(paneId); },
+    load: () => loadJournal(journalPath), save: (journal) => saveJournal(journalPath, journal),
     archiveExited: (pane) => { archiveExitedPane(stateRoot, pane); },
     // D1a: pane PTYs live in outside holders — the default, no option flag. A restart adopts them back (reattachHolder).
     // JUD #39096/#39053: registerSpawn 발급 pane 토큰·부모 역할 기록을 홀더 스폰 위에 얹는다.
@@ -2309,6 +2771,8 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     appendFileSync(resultsPath, `${JSON.stringify({ at: new Date().toISOString(), ws, line })}\n`, { mode: 0o600 });
   });
   childTabsOf.set(core, createChildTabs({ core, notifyParent, paneSize: (pane) => core.paneSize(pane), ...(options.childTabs ?? {}) }));
+  const capsules = options.capsules ?? createCapsuleSpectatorManager({ core, ...(options.workerLedger ? { store: options.workerLedger } : {}), ...(options.now ? { now: options.now } : {}) });
+  capsulesOf.set(core, capsules);
   // ELS-ZAXIS: the overlay registry — the Obsidian element's vault is the config key obsidian.vault (this universe's config).
   // ELS-SIDECHAT: the sidechat popup's session lives here (one per server, only while the popup is open).
   // ELS-SIDECHAT-SEARCH: the model may search the vault, the focused pane's folder and the web (read-only, bounded).
@@ -2354,6 +2818,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   watchMemoClose(overlaysOf.get(core)!, memo);
   clearRestoredSidechat(overlaysOf.get(core)!);              // ELS-SIDECHAT-EDGE A4: a restored layer shows no dead session
   if (options.ps) psOf.set(core, options.ps);
+  if (options.sideShell) sideShellSeams.set(core, options.sideShell);
   // JUD #39053 ⓒ1: every socket request is judged here in the server. The role comes from the
   // server-minted pane-token ledger; the CLI's env never decides anything.
   const elsDir = dirname(journalPath);
@@ -2414,7 +2879,9 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
         const ws = listed.workspaces.find(row => row.id === target?.workspaceId);
         const seat = role.kind === 'op' ? 'OP' : role.kind === 'hand' || role.kind === 'peer' ? role.seat : undefined;
         if (!target || !ws) return { allow: false, reason: 'els: tab rename denied — target not found or name is ambiguous' };
-        if (seat !== 'OP' && (!seat || ws.coordinatorSeat !== seat))
+        // ELS-TOOL-SHELL-PROOF: OP, the workspace coordinator, or the tab's owning seat (verified pane role)
+        // renames a tab — the same ownership the close-tab scope check accepts.
+        if (seat !== 'OP' && (!seat || (ws.coordinatorSeat !== seat && !tabOwnedBySeat(loadJournal(journalPath), target.id, seat))))
           return { allow: false, reason: 'els: tab rename denied — only OP or the workspace coordinator may rename tabs' };
         return { allow: true, verifiedRequest: { ...request, id: target.id } };
       }
@@ -2560,7 +3027,8 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   const drainTimer = setInterval(() => { void core.drain(); }, 1_000);
   // ELS-PANE-AGENT-DETECT: once a second, one `ps` snapshot → what each live pane runs in its foreground now.
   const foregroundTimer = setInterval(() => { void probeForegrounds(core, options.ps); }, 1_000);
-  const reapTimer = setInterval(() => { core.reapExited(); }, options.reapIntervalMs ?? 60_000);
+  const reapTimer = setInterval(() => { core.reapExited(); sweepSideShells(core); }, options.reapIntervalMs ?? 60_000);
+  const sideSweep = core.onChange(() => scheduleSideSweep(core));   // ELN-INPUT-API §4: a closed tab's side shell goes with it
   foregroundTimer.unref();
   drainTimer.unref();
   reapTimer.unref();
@@ -2570,6 +3038,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     ceoWiring?.stop();
     mailHub.stop(); // ELS-SERVER-EVENT-HUB-NO-DB-POLL — the watcher dies with its server; the badge state keeps its memory.
     mailBadgeState.dispose(); // JUD-B #132880 — frees the resync timer and the off-thread compute worker.
+    capsules.dispose();
     channelsOf.get(core)?.dispose(); // ELS-CHANNEL: pending waits answer «timeout» instead of hanging on a dead server.
     // D1a must-1(JUD-B #107693): attach 연결을 stopAll() «앞에» 서버 떠남으로 끝낸다 — 이 뒤 pane 들은 홀더에서 살아
     // 있고 새 서버가 입양한다. 이 경로에서 «pane exited» 를 보내면 클라가 자식이 죽은 줄로 뷰를 끊는다.
@@ -2586,6 +3055,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     clearInterval(drainTimer);
     clearInterval(foregroundTimer);
     clearInterval(reapTimer);
+    sideSweep.dispose();
     clearInterval(socketGuardTimer);
     stallAlert?.stop();
     mailWakeWatcher?.stop();
@@ -2627,6 +3097,14 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     return refused;
   }
   core.reapExited();
+  if (ledgerReporter) {
+    try {
+      const r = ledgerReporter.reconcile(livePaneFacts(loadJournal(journalPath)));
+      process.stderr.write(`els worker-ledger: reconcile registered ${r.registered} · closed ${r.closed} · swept ${r.swept} · refused ${r.refused}\n`);
+    } catch (error) {
+      process.stderr.write(`els worker-ledger: reconcile skipped: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
   // ELS-ELEMENT-HOST-FU ②: an element's tab comes back as that element — a host pane that lost its PTY is drawn again.
   try { tabHosts.restore(overlaysOf.get(core)?.stack().layers ?? []); } catch { /* the layers stay; frame switch still works */ }
   // ELS-ORPHAN-SERVE-REAP (OP #131393③ · 골 #132048③): a stateRoot can keep holder residue nobody owns —
@@ -2724,5 +3202,5 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     return { exitCode: 1, message: lostReason };
   }
   markReady(core);
-  return { server, core, close, lost, workerRegistry, ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
+  return { server, core, close, lost, workerRegistry, capsules, ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
 }

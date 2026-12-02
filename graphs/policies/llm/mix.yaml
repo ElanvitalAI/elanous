@@ -1,0 +1,126 @@
+# LLM-SUBSCRIPTION-PACING (0.4.4 P0 · owner GUARDIAN) · mix — 구독 소진 속도 ⊕ 선언형 혼합 비율.
+# 대표 12-02 15:5x «코덱스 계정이 생겼다고 해도 다 소진하면 안 되고 일주일 동안 써야 · 전략상 무엇을 먼저 소진 · 다른 계정들을 섞어 써서
+# 소진 속도를 조정» ⊕ 16:0x «무조건 구독일 때 코덱스를 많이 쓰는 것에서 전략적으로 섞어 쓰는 것을 yaml 파일로».
+#
+# S: accounts.yaml says only WHERE a window ends (subscription_cap_percent) — never HOW FAST to get there. With three fresh codex
+#    windows the hands, reviews and loop voices all went codex-first, so the three could be gone in two days and nothing else used.
+# C: «먼저 끝나는 창 먼저 · 창 끝에 딱 맞게 · 섞어 쓰기» lived nowhere; every reader walked a fixed order.
+# Q: one YAML that says the base share each use gives each payer, how the live burn speed bends it, and what each phase changes?
+# A: this file. ONE reader: src/kit/resource-facts/llm-mix.ts (pace · factor · weighted order · lint · show).
+#    Effective weight of a member = mix (base %) × adjust[pace state of its payer] × phases[op phase][payer], renormalised to 100.
+#    A weighted draw (seeded per cell / per turn — never pinned to a seat) picks who goes FIRST; the rest of the reader's own chain
+#    (roles.yaml order ⊕ fallback · uses.yaml grades) follows in its own order, zero-weight members last.
+#    Within one provider the llm-accounts route puts the lowest-pace account first (accounts even out) · a hot account is demoted.
+# 세 얼굴: 관측 = `eln usage` «페이스» table (pace · daily target vs actual · projected full · burn order) ⊕ `eln llm policy show` mix
+#          lines (base → effective now) · 판단 근거 = this file ⊕ the usage snapshot (<state>/status/llm-usage.json) ⊕ eln phase ·
+#          수복과 인계 = an unknown pace (no window fact) = factor 1 (never a silent block) · lint names file and key.
+version: 1
+
+# How fast each subscription window burns. pace = (used ÷ cap) ÷ (elapsed ÷ window) — 1.0 = the window ends exactly at its cap.
+pacing:
+  target: 1.0
+  warm_above: 0.95         # pace above this → «warm» (× adjust.warm) — holds the pace just under 1.0: the window ends ≤ 5 % short of its cap, never early
+  hot_above: 1.15          # pace above this → «hot» (the payer's weight × adjust.hot · the account demoted in its provider)
+  cold_below: 0.7          # pace below this AND the window ends within cold_window_hours → «cold» (use it before it is lost)
+  cold_window_hours: 48
+  # Where a slowed payer's share goes when no other subscription member is free (factor ≥ 1): the prepaid payer (OpenRouter ·
+  # its own daily budget / floor in accounts.yaml still apply) — over-demand spills to prepaid instead of burning every window early.
+  spill_to: [openrouter]
+  min_elapsed_percent: 5   # the first 5 % of a window is judged as if 5 % had passed (no divide-by-almost-zero spike)
+  # Window length per payer (`<provider>` or `<provider>:<account>` — the account key wins). The window END comes from the usage
+  # snapshot (resetsAt · resetsIn); its start = end − this length.
+  window_hours:
+    openai-codex: 168
+    grok: 168
+    zai:plan-week: 168
+    zai:plan-5h: 5
+    claude: 168
+
+# Declared factor per pace state (the payer's weight is multiplied by it).
+#   at_cap  used ≥ accounts.yaml subscription_cap_percent → 0 (never routed first)
+#   hot     pace > hot_above
+#   warm    pace > warm_above (≤ hot_above)
+#   cold    pace < cold_below and the window ends within cold_window_hours
+#   even    anything else · unknown = no window fact (factor 1 — never invented)
+adjust:
+  at_cap: 0
+  hot: 0.5
+  warm: 0.75
+  cold: 1.5
+  even: 1
+  unknown: 1
+
+# Who pays for each member name (hands.yaml models · roles.yaml aliases · DSP worker kinds · loop-voice routes) → the payer
+# (accounts.yaml provider · claude · agy). A provider with several accounts takes the factor of its best account.
+payers:
+  luna: openai-codex
+  terra: openai-codex
+  or-luna: openrouter
+  sol: openai-codex
+  codex-hand: openai-codex
+  claude-hand: claude
+  claude-acp: claude
+  agy: agy
+  agy-hand: agy
+  gemini-acp: agy
+  glm: zai
+  glm-flash: zai
+  glm-plan: zai
+  grok: grok
+  or-glm: openrouter
+  or-glm-flash: openrouter
+  or-neon: openrouter
+  luna-openrouter: openrouter
+  glm-openrouter: openrouter
+  gemini-openrouter: openrouter
+  hand-tab: mixed          # an eln hand tab runs whatever model its directive names — factor 1
+  remote-hand: mixed
+
+# Members that may never appear in a mix row (lint): always = in every column · no-subscription = in that column (codex is out).
+# sol = eln OP only · terra rides the codex subscription only (대표 12-02 17:1x lifts TERRA-OP-ONLY while codex is open —
+# uses.yaml terra.hands_when).
+forbid_members:
+  always: [sol]
+  no-subscription: [terra]
+
+# eln phase (graphs/policies/op-phase.yaml · `eln phase show`) → factor per payer, on top of adjust.
+phases:
+  NORMAL: {}
+  ACCEL: { openai-codex: 1.2, claude: 1.2 }        # 가속 — 구독 몫을 조금 더
+  BUDGET-TIGHT: { openrouter: 0 }                  # 예산 긴축 — 선불(OpenRouter) 몫 0
+  MAINT: { openai-codex: 0.5, claude: 0.5 }        # 정비 — 구독 아끼기
+
+# Time-bounded payer factors (each row expires — `until` required). They multiply on top of adjust × phases.
+# 대표 12-02 17:2x «GLM 주간 창(12-05) 끝 전 가중 ↑ · 12-05 뒤 terra·luna 로 이동»: the GLM week (zai) is raised until it resets
+# (the at_cap rule still stops it at its cap) · after the reset its share is halved until the codex week ends — the lost share
+# goes to the free subscription members (terra · luna on codex) by the effective-mix rule.
+dated:
+  - { until: '2026-12-05T03:51:00+09:00', payers: { zai: 1.25 }, why: 'GLM week ends 12-05 03:51 — burn it before it resets' }
+  - { from: '2026-12-05T03:51:00+09:00', until: '2026-12-09T13:51:00+09:00', payers: { zai: 0.5 }, why: 'after the GLM week, terra · luna carry medium (codex week to 12-09)' }
+
+# Base shares (%) per use × codex subscription phase (roles.yaml phase: subscription = a codex window open). Each row sums to 100.
+#   hand-hard · hand-medium · hand-easy  the eln / codex hand model directive (members = hands.yaml models)
+#   loop-voice-super · loop-voice-high · loop-voice-base  the loop voice grade (members = uses.yaml loop-voice route ids)
+# DSP worker kinds keep their base in dispatch.yaml mix (attribution weights) — only the payer factor (adjust × phases) multiplies
+# them here (payers: claude-hand · agy-hand · codex-hand). Review and authoring keep their own tables (roles.yaml review mix is PR-sticky · uses.yaml author pays credits) — not mixed here.
+mix:
+  hand-hard:
+    subscription:    { terra: 35, luna: 15, glm: 25, grok: 15, or-neon: 10 }   # 대표 12-02 17:1x codex terra + luna
+    no-subscription: { glm: 55, grok: 30, or-glm: 10, or-neon: 5 }
+  hand-medium:
+    # 대표 12-02 17:2x «중간 난이도는 glm 으로도 섞게»: codex terra 40 · GLM 정액 40 (glm 25 + glm-flash 15) · luna 10 · grok 10.
+    # agy's share of medium cells is the DSP worker kind (dispatch.yaml mix medium agy-hand) — a hand model row names models only.
+    subscription:    { terra: 40, glm: 25, glm-flash: 15, luna: 10, grok: 10 }
+    no-subscription: { glm: 40, glm-flash: 35, grok: 20, or-glm: 5 }
+  hand-easy:
+    subscription:    { luna: 40, glm-flash: 40, grok: 20 }                  # 대표 12-02 17:1x «난이도 낮은 건 luna»
+    no-subscription: { glm-flash: 50, or-luna: 25, glm: 15, grok: 10 }   # luna on OpenRouter while codex is out
+  loop-voice-super:
+    subscription:    { grok: 40, glm-plan: 40, luna-openrouter: 20 }
+    no-subscription: { grok: 40, glm-plan: 40, luna-openrouter: 20 }
+  loop-voice-high:
+    subscription:    { glm-plan: 50, grok: 35, luna-openrouter: 15 }
+    no-subscription: { glm-plan: 50, grok: 35, luna-openrouter: 15 }
+  loop-voice-base:
+    subscription:    { luna-openrouter: 60, glm-plan: 40 }
+    no-subscription: { luna-openrouter: 60, glm-plan: 40 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SIM-BUS-REPLAY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-BUS-REPLAY",
+      "reason": "Third simulation engine bus-replay matches legacy and graph engines across 5 seeds on MK 4x misroute incident fixture"
+    }
+  }
+}

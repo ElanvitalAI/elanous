@@ -5,9 +5,9 @@ import type { WarmWorkerCommand } from './pod-warm-worker-protocol.js';
 import { patchWarmLeaseMetadata, warmExecEnv } from './pod-warm-provenance.js';
 
 const cutSha = 'a'.repeat(40);
-const key = { context: 'pool-node-b', imageDigest: `sha256:${'b'.repeat(64)}`,
+const key = { context: 'pool-msb1', imageDigest: `sha256:${'b'.repeat(64)}`,
   lockHash: 'c'.repeat(64), architecture: 'amd64' };
-const spec: WarmPodSpec = { name: 'warm-worker-1', namespace: 'elanous-test', kubectlContext: 'node-b',
+const spec: WarmPodSpec = { name: 'warm-worker-1', namespace: 'elanous-test', kubectlContext: 'msb1',
   workerId: 'worker-1', image: `registry.example/elanous@${key.imageDigest}`,
   sourceUrl: 'https://github.com/ElanvitalAI/elanous.git', cutSha, key,
   hostProbeUrl: 'http://host.orb.internal:10001/health', prodProbeUrl: 'http://core.elanous-prod:10002/' };

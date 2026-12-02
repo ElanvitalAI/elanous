@@ -14,7 +14,7 @@ export const HANDLE_PATTERN = /^[a-z][a-z0-9]{2,19}$/;
 export const HANDLE_FALLBACK = 'member';
 
 /** Names that belong to us as a member handle. 출처: member-store.ts claimHandle (moved here unchanged so the suggester can see it). */
-export const RESERVED_MEMBER_HANDLES: ReadonlySet<string> = new Set(['admin', 'user', 'ElanvitalAI', 'elanvital', 'monad', 'elanous']);
+export const RESERVED_MEMBER_HANDLES: ReadonlySet<string> = new Set(['admin', 'joosung', 'joosung80', 'elanvital', 'monad', 'elanous']);
 
 /**
  * Bare names the relay refuses as a user label or serves from a fixed route. The first six repeat the literal list in relay-server.ts
@@ -30,7 +30,7 @@ export const STATIC_DISPATCH_HANDLE_NAMES: ReadonlySet<string> = new Set(['www',
 export function isReservedHandle(candidate: string, mayHoldJoosung = false, ownerUnlocked = false): boolean {
   if (STATIC_DISPATCH_HANDLE_NAMES.has(candidate)) return true;
   if (!RESERVED_MEMBER_HANDLES.has(candidate)) return false;
-  if (candidate === 'user' && mayHoldJoosung) return false;
+  if (candidate === 'joosung' && mayHoldJoosung) return false;
   return !(ownerUnlocked && OWNER_UNLOCKABLE_HANDLES.has(candidate));
 }
 

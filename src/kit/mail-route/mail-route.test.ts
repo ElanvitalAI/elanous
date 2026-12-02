@@ -128,7 +128,7 @@ test('Jev classifier: max-probability word → root · below threshold / unclear
   const seen: unknown[] = [];
   await cheapHandClassifier('token=sk-abcdefghijkl leaked', { decide: async (req) => { seen.push(req); return { model: 'm', answers: {} }; } });
   expect(JSON.stringify(seen)).not.toContain('sk-abcdefghijkl'); // the line is redacted before it leaves the process
-  expect(await resolveHandRoot({ reason: 'DEPENDENCY_WAIT', detail: 'disk full on node-b' }, async () => 'env')).toEqual({ root: 'env', by: 'classifier' });
+  expect(await resolveHandRoot({ reason: 'DEPENDENCY_WAIT', detail: 'disk full on msb1' }, async () => 'env')).toEqual({ root: 'env', by: 'classifier' });
   // HUMAN_DECISION is a refinable default (hand-routes.yaml refineReasons); PROVIDER_ERROR is decisive · TOOL_DENIED is no
   // code any more (HAND-ROUTE-GUARDIAN-MISROUTE · #204425 «panel access denied» is a coordinator's question) → the classifier
   expect(await resolveHandRoot({ reason: 'HUMAN_DECISION', detail: 'plan-limit' }, async () => 'env')).toEqual({ root: 'env', by: 'classifier' });
@@ -151,7 +151,7 @@ test('hand-block route: only OP/TC are relieved; design and unclear keep the old
   const wip = routeHandBlock({ seat: 'MK', defaultTo: 'OP', cause: 'writer-handover', reason: 'OWNER_UNKNOWN', detail: 'uncommitted files of UX in my path' });
   expect(wip.to).toBe('TC');
   expect(wip.attach).toContain('30분 무응답이면 보존 사본');
-  const hand = { from: 'TC-H-1', to: 'TC', body: 'node-b disk full', refs: ['block:b1', 'reason:DEPENDENCY_WAIT'] };
+  const hand = { from: 'TC-H-1', to: 'TC', body: 'msb1 disk full', refs: ['block:b1', 'reason:DEPENDENCY_WAIT'] };
   expect((await routeHandMail(hand, async () => 'env'))?.to).toBe('GUARDIAN');
   // AUTHOR-RESOLVE: unclear / no classifier → the reason's own root (fixed-answer → COS) · a TC-bound pick (run state · writer) keeps it
   expect(await routeHandMail(hand, async () => null)).toMatchObject({ to: 'COS', rerouted: true, root: 'fixed-answer' });
@@ -229,7 +229,7 @@ test('same ✋ ask inside 30 min: no new row, the first row answers by reference
   const store = new MsgStore(join(tmp(), 'messages.db'));
   try {
     const ask = { from: 'TC-H-POOL-1', kind: 'request', intent: 'decision' as const };
-    const first = store.post({ ...ask, to: 'GUARDIAN', body: '[✋] RES run record for node-c?', refs: ['block:b1', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-A'] }, { dedupe: true });
+    const first = store.post({ ...ask, to: 'GUARDIAN', body: '[✋] RES run record for minih?', refs: ['block:b1', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-A'] }, { dedupe: true });
     const again = store.post({ ...ask, to: 'TC', body: '[✋] still no RES record — need the exit receipt', refs: ['block:b2', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-A'] }, { dedupe: true });
     expect(again.id).toBe(first.id);
     expect(again.handAskRepeat).toBe(true);
@@ -237,10 +237,10 @@ test('same ✋ ask inside 30 min: no new row, the first row answers by reference
     expect(handAskReference(store, again).line).toBe(`✋ by reference: same ask as #${first.id} is still open at GUARDIAN — its answer resumes you; nothing new was sent`);
     const other = store.post({ ...ask, to: 'TC', body: '[✋] other cell', refs: ['block:b3', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-B'] }, { dedupe: true });
     expect(other.id).not.toBe(first.id);
-    const answer = store.post({ from: 'GUARDIAN', to: 'TC-H-POOL-1', replyTo: first.id, body: 'node-c run 77 exited 0 · receipt at runs/77' });
+    const answer = store.post({ from: 'GUARDIAN', to: 'TC-H-POOL-1', replyTo: first.id, body: 'minih run 77 exited 0 · receipt at runs/77' });
     const third = store.post({ ...ask, to: 'TC', body: '[✋] RES record?', refs: ['block:b4', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-A'] }, { dedupe: true });
     expect(third.id).toBe(first.id);
-    expect(handAskReference(store, third).line).toBe(`✋ answered by reference: same ask as #${first.id} — GUARDIAN answered #${answer.id}: node-c run 77 exited 0 · receipt at runs/77`);
+    expect(handAskReference(store, third).line).toBe(`✋ answered by reference: same ask as #${first.id} — GUARDIAN answered #${answer.id}: minih run 77 exited 0 · receipt at runs/77`);
     // a programmatic append (no dedupe) is never folded
     expect(store.post({ ...ask, to: 'TC', body: 'x', refs: ['block:b5', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-A'] }).id).not.toBe(first.id);
   } finally { store.close(); }
@@ -249,7 +249,7 @@ test('same ✋ ask inside 30 min: no new row, the first row answers by reference
 test('dormant watch: rerouted mail unanswered for 10 min → ONE OP card; answered or young → none; idempotent', () => {
   const store = new MsgStore(join(tmp(), 'messages.db'));
   try {
-    const old = store.post({ from: 'TC-H-POOL-2', to: 'GUARDIAN', kind: 'request', body: '[rerouted from RES · no live tab] lease for node-b?', refs: ['rerouted-from:RES'] });
+    const old = store.post({ from: 'TC-H-POOL-2', to: 'GUARDIAN', kind: 'request', body: '[rerouted from RES · no live tab] lease for msb1?', refs: ['rerouted-from:RES'] });
     const answered = store.post({ from: 'TC-H-CX-1', to: 'GUARDIAN', kind: 'request', body: '[rerouted from RES · no live tab] slot?', refs: ['rerouted-from:RES'] });
     store.post({ from: 'GUARDIAN', to: 'TC-H-CX-1', replyTo: answered.id, body: 'slot 2 is yours' });
     const young = store.post({ from: 'TC-H-CX-2', to: 'GUARDIAN', kind: 'request', body: '[rerouted from RES · no live tab] disk?', refs: ['rerouted-from:RES'] });
@@ -265,7 +265,7 @@ test('dormant watch: rerouted mail unanswered for 10 min → ONE OP card; answer
     expect(card.from).toBe('GUARDIAN');
     expect(card.priority).toBe(1);
     expect(card.refs).toEqual(['dormant-card', `dormant-unanswered:${old.id}`]);
-    expect(card.body).toContain(`#${old.id} TC-H-POOL-2→RES→GUARDIAN 12m «lease for node-b?»`);
+    expect(card.body).toContain(`#${old.id} TC-H-POOL-2→RES→GUARDIAN 12m «lease for msb1?»`);
     expect(sweepDormantUnanswered(store).cardId).toBeNull(); // carded once
   } finally { store.close(); }
 });

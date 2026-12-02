@@ -36,7 +36,7 @@ function ports(stateRoot: string, id: string, supervisor: string) {
 
 // ── reaper world (real planReap · fake ps / kill / audit) ─────────────────────────────────────────────────────────────
 function reaperWorld(seed: number, opts: { unkillable?: boolean; slowDeath?: boolean } = {}) {
-  const HOST = 'node-b';
+  const HOST = 'msb1';
   const orphan = 4100 + seed; const youngOrphan = 4200 + seed; const seat = 4300 + seed;
   let procs: Proc[] = [
     { pid: orphan, ppid: 1, pgid: orphan, ageMs: 3 * 3_600_000, cpu: 40, command: `bun bin/elanous.mjs --state-root /tmp/sim-${seed} --tui` },
@@ -113,7 +113,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const body = macrophageBody({ stateRoot: root, card }, w.deps);
         const r1 = await tickAgent(card, body, p, at(0));
         const r2 = await tickAgent(card, body, p, at(31));
-        if (JSON.stringify(r1.acted) !== JSON.stringify([`reap:node-b:${4100 + seed}`])) return fail('wrong-reap', `seed ${seed}: acted ${JSON.stringify(r1.acted)}`);
+        if (JSON.stringify(r1.acted) !== JSON.stringify([`reap:msb1:${4100 + seed}`])) return fail('wrong-reap', `seed ${seed}: acted ${JSON.stringify(r1.acted)}`);
         if (JSON.stringify(w.kills) !== JSON.stringify([{ pid: 4100 + seed, by: 'MACROPHAGE' }])) return fail('wrong-kill', `seed ${seed}: ${JSON.stringify(w.kills)}`);
         if (r1.kpi !== 1 || r2.kpi !== 0) return fail('kpi-stuck', `seed ${seed}: kpi ${r1.kpi} → ${r2.kpi}`);
         if (!p.memory.cases(50).some(c => c.kind === 'tick' && c.why.includes('orphans_over_2h 1'))) return fail('kpi-line-missing', `seed ${seed}`);

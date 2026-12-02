@@ -82,7 +82,7 @@ test('same release run parks on HITL after bounded landing recovery fails, then 
             sourceFiles: ['src/release/test.test.ts'], causePrs: [80420], unresolvedImports: [], confidence: 'high',
             method: 'first-parent-source-overlap', evidence: [] }],
           startRepairChild: async () => ({ ok: true, prNumber: 80421,
-            prUrl: 'https://github.com/ElanvitalAI/elanous/pull/80421' }),
+            prUrl: 'https://github.com/joosung80/elanous-agent/pull/80421' }),
           inspectRepairPr: async () => {
             if (repairMode === 'inspection-failure') throw new Error('injected child PR inspection failure');
             return { isDraft: false, files: ['src/release/test.test.ts'], headRefOid: 'c'.repeat(40) };
@@ -140,5 +140,5 @@ test('same release run parks on HITL after bounded landing recovery fails, then 
     expect(commandErrorRun.path).not.toContain(scenario.expected.pendingNode);
     expect(commandErrorRun.path.at(-1)).toBe('gate-heal-decision');
   } finally { rmSync(root, { recursive: true, force: true }); }
-// 출처: .rules/30-harness/testing-gates.md R-TST36; RES-Q10 focused2.log measured three graph runs at 49.8s on shared node-b.
+// 출처: .rules/30-harness/testing-gates.md R-TST36; RES-Q10 focused2.log measured three graph runs at 49.8s on shared msb1.
 }, { timeout: 120_000 });

@@ -564,3 +564,65 @@ test('unsupported slot has no value field or submit action', async () => {
   expect(tree.root.findAllByType('input')).toHaveLength(0);
   await act(async () => tree.unmount());
 });
+
+test('CRED-WEB-REGISTER-ERROR-STATE: reconnect load failure preserves existing QR and shows separate slot refresh error', async () => {
+  const claimUrl = 'https://nexus.example.test/app/credentials/register/claim/#t=keep-active-qr';
+  const createLink = async (id: string) => ({ slot: id, url: claimUrl, expiresAt: Date.now() + 60_000 });
+  const revokeLink = async () => ({ revoked: true as const });
+  const loadOk = async () => ({ credentials: [slot] });
+  const loadFail = async () => { throw new Error('reconnect load failed'); };
+
+  let tree!: ReturnType<typeof create>;
+  await act(async () => {
+    tree = create(<CredentialRegisterView slotId={slot.id} load={loadOk} createLink={createLink} revokeLink={revokeLink} />);
+    await Promise.resolve();
+  });
+  await act(async () => {
+    tree.root.findByType('button').props.onClick();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const qrBefore = tree.root.findByType('img').props.src as string;
+  expect(qrBefore).toContain('data:image/svg+xml');
+
+  // Reconnect triggers a failing load(): existing QR remains intact and separate "슬롯 갱신 실패" alert appears.
+  await act(async () => {
+    tree.update(<CredentialRegisterView slotId={slot.id} load={loadFail} createLink={createLink} revokeLink={revokeLink} />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const duringError = JSON.stringify(tree.toJSON());
+  expect(duringError).toContain('슬롯 갱신 실패');
+  expect(duringError).not.toContain('등록 링크를 만들지 못했습니다');
+  expect(duringError).not.toContain('휴대폰 등록 QR 만들기');
+  expect(tree.root.findAllByProps({ 'aria-label': '휴대폰 등록 QR' })).toHaveLength(1);
+  expect(tree.root.findByType('img').props.src).toBe(qrBefore);
+
+  // Subsequent successful reconnect load clears the separate slot refresh error while preserving the QR.
+  await act(async () => {
+    tree.update(<CredentialRegisterView slotId={slot.id} load={loadOk} createLink={createLink} revokeLink={revokeLink} />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const recovered = JSON.stringify(tree.toJSON());
+  expect(recovered).not.toContain('슬롯 갱신 실패');
+  expect(tree.root.findByType('img').props.src).toBe(qrBefore);
+  await act(async () => tree.unmount());
+});
+
+test('CRED-WEB-REGISTER-ERROR-STATE: initial load failure reports slot refresh error without link-creation error', async () => {
+  let tree!: ReturnType<typeof create>;
+  await act(async () => {
+    tree = create(<CredentialRegisterView slotId={slot.id}
+      load={async () => { throw new Error('initial load failed'); }}
+      createLink={async () => { throw new Error('must not issue'); }}
+      revokeLink={async () => ({ revoked: true })} />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const rendered = JSON.stringify(tree.toJSON());
+  expect(rendered).toContain('슬롯 갱신 실패');
+  expect(rendered).not.toContain('등록할 슬롯을 확인하고 있습니다');
+  expect(rendered).not.toContain('등록 링크를 만들지 못했습니다');
+  await act(async () => tree.unmount());
+});

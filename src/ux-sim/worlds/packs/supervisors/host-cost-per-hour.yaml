@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-HOST-COST-PER-HOUR
+    module: src/ux-sim/sim-world/supervisors/host-cost-per-hour.ts

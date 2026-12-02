@@ -201,19 +201,32 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
   const version = opts.version ?? req<typeof import('../../release-loop/working-version.js')>('../../release-loop/working-version.js').liveWorkingVersion().version;
   const seatStateRoot = opts.seatStateRoot ?? req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js').defaultSeatStateRoot();
   const msg = req<typeof import('../../msg/msg-store.js')>('../../msg/msg-store.js');
+  // WORK-NEXT-ALL-ACTIVE-VERSIONS ③ — one seat under its registry aliases (TC-H-CX-5 ≡ HAND-11).
+  const canon = (s: string): string => { try { return msg.canonicalSeatId(s); } catch { return s.trim().toUpperCase(); } };
   return {
     now: () => new Date(),
     claim: (cell) => {
       const item = checklist.listChecklist(version).items.find((i) => i.id === cell) as { id: string; status: string; owner?: string; writer?: { seat: string } } | undefined;
       return item ? { cell, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null } : null;
     },
-    clearWriter: (c, actor) => checklist.setWriterIf(version, c.cell, { expectedOwner: c.owner, expectedWriter: c.writer, to: null, actor, reason: 'hand-release: the hand returned the cell' }).outcome,
+    clearWriter: (c, actor) => {
+      const out = checklist.setWriterIf(version, c.cell, { expectedOwner: c.owner, expectedWriter: c.writer, to: null, actor, reason: 'hand-release: the hand returned the cell' }).outcome;
+      if (out === 'swapped' && c.writer) {
+        try {
+          const leaseMod = req<typeof import('../../nexus/cell-writer-lease.js')>('../../nexus/cell-writer-lease.js');
+          const { effectiveInstanceRoot } = req<typeof import('../../instance/resolve.js')>('../../instance/resolve.js');
+          leaseMod.releaseLease(leaseMod.fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')), { version, cell: c.cell, seat: c.writer, nowMs: Date.now() });
+        } catch { /* lease close never blocks board release */ }
+      }
+      return out;
+    },
     returnOwner: (c, to, actor) => checklist.swapOwnerIf(version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: the hand returned the cell to its coordinator' }).outcome,
     heldCells: (seat, except) => (checklist.listChecklist(version).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>)
-      .filter((i) => i.id !== except && i.status === 'yellow' && (firstSeat(i.owner) === seat || firstSeat(i.writer?.seat) === seat)).map((i) => i.id),
+      .filter((i) => i.id !== except && i.status === 'yellow' && [i.owner, i.writer?.seat].some((s) => !!firstSeat(s) && canon(firstSeat(s)) === canon(seat))).map((i) => i.id),
+    canonSeat: canon,
     coordinatorOf: (seat, c) => {
       const owner = firstSeat(c?.owner);
-      if (owner && owner !== seat) return owner;
+      if (owner && canon(owner) !== canon(seat)) return owner;
       return req<typeof import('../../msg/hand-raise-ladder.js')>('../../msg/hand-raise-ladder.js').loadFederationLadder().parentOf(seat);
     },
     seatDir: (seat) => join(dirname(seatStateRoot), policy.seatsDir, seat),
@@ -260,19 +273,25 @@ export function releaseHandLive(e: { seat: string; cell: string; event: HandRele
   try {
     if (inTestUniverse()) return null; // unit tests never sanitize a real seat
     const policy = loadHandReleasePolicy();
-    return releaseHand(e, policy, liveHandReleaseDeps(policy));
+    // WORK-NEXT-ALL-ACTIVE-VERSIONS ① — the board the cell is on (a fallthrough cell lives on a later board).
+    let version: string | undefined;
+    try { version = (require('../work-pull/board-walk-live.js') as typeof import('../work-pull/board-walk-live.js')).liveCellBoard(e.cell).version; } catch { version = undefined; }
+    return releaseHand(e, policy, liveHandReleaseDeps(policy, version ? { version } : {}));
   } catch { return null; }
 }
 
 /** `eln work release <cell>` — the hand returns its cell and itself to the pool (event `released`). */
-export async function runWorkReleaseCli(cellId: string, opts: { seat?: string; json?: boolean }): Promise<number> {
+export async function runWorkReleaseCli(cellId: string, opts: { seat?: string; version?: string; json?: boolean }): Promise<number> {
   if (inTestUniverse()) { console.error(`work release: ${TEST_REFUSAL}`); return 2; }
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work release: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
   let policy: HandReleasePolicy;
   try { policy = loadHandReleasePolicy(); } catch (e) { console.error(`work release: ${(e as Error).message}`); return 2; }
-  const report = releaseHand({ seat, cell: cellId, event: 'released' }, policy, liveHandReleaseDeps(policy));
+  // WORK-NEXT-ALL-ACTIVE-VERSIONS ① — no --version: the board the cell is on (12-01: a 0.4.3 cell answered «claim writer=not-held»
+  // because the ritual read the working 0.4.2 board).
+  const version = (await import('../work-pull/board-walk-live.js')).liveCellBoard(cellId, opts.version ? { version: opts.version } : {}).version;
+  const report = releaseHand({ seat, cell: cellId, event: 'released' }, policy, liveHandReleaseDeps(policy, { version }));
   if (opts.json) console.log(JSON.stringify(report));
   else {
     console.log(`hand-release ${report.status} · ${seat} · ${cellId}${report.reason ? ` · ${report.reason}` : ''}`);

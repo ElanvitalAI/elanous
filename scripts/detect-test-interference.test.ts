@@ -145,7 +145,7 @@ describe('detect test interference', () => {
       seen = options.env;
       return { stdout: new Blob(['1 pass\n0 fail\nRan 1 test across 1 file.\n']).stream(), stderr: new Blob([]).stream(), exited: Promise.resolve(0), signalCode: null };
     }) as BunSpawn;
-    const source = { HOME: '/Users/operator', PATH: '/opt/homebrew/bin:/usr/bin', OPENAI_API_KEY: 'sk-x', ELANOUS_STATE_DIR: '/Users/operator/.elanous', ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_RUN_ID: 'run-parent', ELANOUS_TA_PARENT_HOST: 'node-b' };
+    const source = { HOME: '/Users/operator', PATH: '/opt/homebrew/bin:/usr/bin', OPENAI_API_KEY: 'sk-x', ELANOUS_STATE_DIR: '/Users/operator/.elanous', ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_RUN_ID: 'run-parent', ELANOUS_TA_PARENT_HOST: 'msb1' };
     await runBunTest(['a.test.ts'], spawn, '/repo', source);
     expect(seen!.HOME).not.toBe('/Users/operator');
     expect(seen!.HOME!.startsWith(tmpdir())).toBe(true);

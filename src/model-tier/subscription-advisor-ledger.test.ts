@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'bun:test';
 import { Command } from 'commander';
 import { registerUsageCommand, type UsageCliDeps } from '../cli/usage-cli.js';
-import { subscriptionUsageFromLedgerRows } from './subscription-advisor-ledger.js'; // 정적 import — interference-ratchet 본문 동적 import 금지(PREGATE-RED 39662-9c72761b6365-node-b)
+import { subscriptionUsageFromLedgerRows } from './subscription-advisor-ledger.js'; // 정적 import — interference-ratchet 본문 동적 import 금지(PREGATE-RED 39662-9c72761b6365-msb1)
 import type { LogStoreRow } from '../mss/logging/log-store.js';
 
 function row(data: unknown, category = 'llm.usage', event = 'llm-usage', ageMs = 0, id = 1): LogStoreRow {
@@ -164,7 +164,7 @@ describe('미귀속 소진 0 오판 방지 — subscriptionUsageFromLedgerRows �
     expect(text).toContain('창 소진 미측정(계정 미구분 관측)'); // 미측정 이유로 하향(소진 수는 재판정 대기)
   });
   it('import subscriptionUsageFromLedgerRows 직접 — 미귀속 행의 exhaustions 칸은 null 이다(0 아님)', () => {
-    // interference-ratchet(PREGATE-RED 39662-9c72761b6365-node-b-052007) — 시험 본문 저장소 모듈 동적 import 신규 위반 → 정적 import 로 수리.
+    // interference-ratchet(PREGATE-RED 39662-9c72761b6365-msb1-052007) — 시험 본문 저장소 모듈 동적 import 신규 위반 → 정적 import 로 수리.
     const rows = [
       row({ billingProvider: 'openai-codex', billing: 'subscription' }, 'llm.usage', 'llm-usage', 1 * HOUR),
     ];

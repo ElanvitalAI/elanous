@@ -41,12 +41,12 @@ function owner(seats) {
 const local = owner([['TC','eln'], ['TC','eln']]);
 const remote = owner([['TC','eln'], ['UX','codex']]);
 try {
-  const fed = createFederation({ localHost: 'mshq', askLocal: async () => local.list(), registry: { hosts: [{ name: 'node-b', baseUrl: 'http://127.0.0.1:1' }], rejected: [] },
-    fetchJson: async () => { const r = await routeElsHttp(remote, 'node-b', 'GET', '/els/ls'); return { status: r.status, body: JSON.parse(r.body) }; } });
+  const fed = createFederation({ localHost: 'mshq', askLocal: async () => local.list(), registry: { hosts: [{ name: 'msb1', baseUrl: 'http://127.0.0.1:1' }], rejected: [] },
+    fetchJson: async () => { const r = await routeElsHttp(remote, 'msb1', 'GET', '/els/ls'); return { status: r.status, body: JSON.parse(r.body) }; } });
   let listing;
   for (let n=0; n<100; n++) { listing = JSON.parse((await fed.list()).message); if (listing.panes.every(p => p.build.age === 'older')) break; await new Promise(r => setTimeout(r, 25)); }
-  assert.deepEqual(listing.panes.map(p => [p.host,p.seat,p.kind,p.build.age]), [['mshq','TC','eln','older'],['mshq','TC','eln','older'],['node-b','TC','eln','older'],['node-b','UX','codex','older']]);
-  assert.equal(updatePreview(listing, '0.3.33', desired, desired), 'This Mac already has 0.3.33 (' + desired.slice(0,8) + '). 2 seats are still on an older build (this Mac 1 · node-b 1). Each switches to the new build when its current turn ends. Continue? [y/N] ');
+  assert.deepEqual(listing.panes.map(p => [p.host,p.seat,p.kind,p.build.age]), [['mshq','TC','eln','older'],['mshq','TC','eln','older'],['msb1','TC','eln','older'],['msb1','UX','codex','older']]);
+  assert.equal(updatePreview(listing, '0.3.33', desired, desired), 'This Mac already has 0.3.33 (' + desired.slice(0,8) + '). 2 seats are still on an older build (this Mac 1 · msb1 1). Each switches to the new build when its current turn ends. Continue? [y/N] ');
   console.log('origin-to-federated-preview: local=1 remote=1 duplicates=deduped codex=excluded');
 } finally { local.stopAll(); remote.stopAll(); }
 `);

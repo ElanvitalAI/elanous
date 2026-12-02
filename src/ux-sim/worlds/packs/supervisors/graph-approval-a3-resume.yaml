@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-GRAPH-APPROVAL-A3-RESUME, module: src/ux-sim/sim-world/supervisors/graph-approval-a3-resume.ts }

@@ -40,7 +40,8 @@ export const DEFAULT_WEIGHTS = Object.freeze({
   estimateUsd: 2,
 });
 
-export type PriorityWeights = typeof DEFAULT_WEIGHTS;
+/** INBOX-1C-II: `Object.freeze` keeps literal types — callers pass their own weights (policy YAML), so each key is a number. */
+export type PriorityWeights = { readonly [K in keyof typeof DEFAULT_WEIGHTS]: number };
 
 export interface PriorityContext {
   /** Clock — defaults to Date.now() at call time. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-WEBCHAT-SOCIAL-NOTE-MERGE-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Social evidence URL merges preserve every distinct Grok note on the same URL while deduplicating identical notes"
+    }
+  }
+}

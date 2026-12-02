@@ -94,7 +94,7 @@ export function runDocsLand(run: CommandRunner = runCommand, stateRoot = effecti
     added = true;
     const install = run('bun', ['install', '--frozen-lockfile'], deployTree);
     if (install.status !== 0) throw new Error(`docs deploy install failed: ${install.stderr}`);
-    const deploy = run('bun', ['website/scripts/deploy-pages.ts', '--remote', 'node-b', '--yes'], deployTree);
+    const deploy = run('bun', ['website/scripts/deploy-pages.ts', '--remote', 'msb1', '--yes'], deployTree);
     if (deploy.stderr) process.stderr.write(deploy.stderr);
     if (deploy.status === 1) return { outcome: 'fail' as const, verdict: 'fail' as const,
       summary: `docs deploy failed: ${deploy.stderr || deploy.stdout}`, docsFollow: recordFailure() };

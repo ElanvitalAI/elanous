@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LOOP-AGENT-PATTERNS-ADOPT-LIFECYCLE, module: src/ux-sim/sim-world/supervisors/loop-agent-patterns-adopt.ts }

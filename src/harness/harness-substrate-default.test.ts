@@ -34,7 +34,7 @@ const config = (substrate?: 'local' | 'pod', podPool?: string): Pick<UserConfig,
 
 describe('LAUNCH-POLICY-UNIV judgment line (injected config readers)', () => {
   const ops = { llm: { provider: 'openrouter', codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { default: 97 }, fallbackChain: ['codex-rotate'] },
-    harness: { podPool: 'pool-node-b@node-b:8' } } as unknown as UserConfig;
+    harness: { podPool: 'pool-msb1@msb1:8' } } as unknown as UserConfig;
   test('test universe without policy → plan uses the ops policy, exactly one warning', () => {
     const warnings: string[] = [];
     const reads: string[] = [];
@@ -45,15 +45,15 @@ describe('LAUNCH-POLICY-UNIV judgment line (injected config readers)', () => {
     expect(selected.llm?.codexAccountRotationThresholdPercentByAccount).toEqual({ default: 97 });
     expect(selected.llm?.fallbackChain).toEqual(['codex-rotate']);
     expect(selected.llm?.provider).toBe('openrouter');
-    expect(selected.harness?.podPool).toBe('pool-node-b@node-b:8');
+    expect(selected.harness?.podPool).toBe('pool-msb1@msb1:8');
     expect(warnings).toHaveLength(1);
   });
-  test('podPool differs (stale node-c) → ops wins, one warning', () => {
+  test('podPool differs (stale minih) → ops wins, one warning', () => {
     const warnings: string[] = [];
-    const derived = { ...ops, harness: { podPool: 'pool-node-b@node-b:8,pool-node-c@node-c:3' } } as UserConfig;
+    const derived = { ...ops, harness: { podPool: 'pool-msb1@msb1:8,pool-minih@minih:3' } } as UserConfig;
     const selected = harnessLaunchPolicyConfig({ derived, derivedRoot: '/derived', operationalRoot: '/ops',
       readOperational: () => ops, warn: (line) => warnings.push(line) });
-    expect(selected.harness?.podPool).toBe('pool-node-b@node-b:8');
+    expect(selected.harness?.podPool).toBe('pool-msb1@msb1:8');
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('운영 정책으로 발사');
   });
@@ -72,7 +72,7 @@ test('missing derived launch policy uses operational quota, per-account caps, fa
   const operationalRoot = join(root, 'operational');
   const derivedRoot = join(root, 'derived');
   mkdirSync(operationalRoot);
-  const policy = { llm: { provider: 'openrouter', codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { team: 97 }, fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-node-b@node-b:8' } };
+  const policy = { llm: { provider: 'openrouter', codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { team: 97 }, fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-msb1@msb1:8' } };
   writeFileSync(join(operationalRoot, 'config.json'), JSON.stringify(policy));
   const warnings: string[] = [];
   try {
@@ -81,8 +81,8 @@ test('missing derived launch policy uses operational quota, per-account caps, fa
     expect(selected.llm?.codexAccountRotationThresholdPercentByAccount).toEqual({ team: 97 });
     expect(selected.llm?.fallbackChain).toEqual(['codex-rotate']);
     expect(selected.llm?.provider).toBe('openrouter');
-    expect(selected.harness?.podPool).toBe('pool-node-b@node-b:8');
-    expect(resolvePodPoolSpec(undefined, {}, () => selected.harness?.podPool ?? selected.pod?.pool)).toBe('pool-node-b@node-b:8');
+    expect(selected.harness?.podPool).toBe('pool-msb1@msb1:8');
+    expect(resolvePodPoolSpec(undefined, {}, () => selected.harness?.podPool ?? selected.pod?.pool)).toBe('pool-msb1@msb1:8');
     const quota = resolveCodexQuotaPolicy(selected.llm).policy;
     expect(codexPolicyAllowsCredits(quota)).toBe(true);
     expect(normalizeFallbackChain(selected.llm?.fallbackChain).chain).toEqual(['codex-rotate']);
@@ -102,7 +102,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
   mkdirSync(derivedRoot);
   // SUBSCRIPTION-EXHAUST-REROUTE: this test measures the codex account plan, so the Pod child default (openrouter) is off —
   //   otherwise the result depends on whether the runner has an OpenRouter key.
-  const operational = { llm: { codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { team: 97, other: 99 }, fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-node-b@node-b:8' }, tools: { selfImplement: { podChildDefault: 'off' } } };
+  const operational = { llm: { codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { team: 97, other: 99 }, fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-msb1@msb1:8' }, tools: { selfImplement: { podChildDefault: 'off' } } };
   writeFileSync(join(operationalRoot, 'config.json'), JSON.stringify(operational));
   const originalHome = process.env.HOME;
   const originalXdg = process.env.XDG_CONFIG_HOME;
@@ -173,8 +173,8 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
     await program.parseAsync(['node', 'elanous', 'self', 'orchestrate', 'policy probe', '--substrate', 'pod', '--no-pod-rebuild', '--no-supervise', '--json']);
     expect(plans).toHaveLength(1);
     expect((plans[0] as { account: unknown }).account).toBeFunction();
-    expect((plans[0] as { pool: unknown }).pool).toEqual([{ context: 'pool-node-b', namespace: 'elanous-test' }]);
-    expect(poolSpecs).toEqual(['pool-node-b@node-b:8']);
+    expect((plans[0] as { pool: unknown }).pool).toEqual([{ context: 'pool-msb1', namespace: 'elanous-test' }]);
+    expect(poolSpecs).toEqual(['pool-msb1@msb1:8']);
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(broker).toHaveBeenCalledWith(expect.objectContaining({ thresholdPercentByAccount: { team: 97, other: 99 }, creditsAllowed: true, grokSubscription: false, grokApiKey: false }));
     expect(providerPlans).toEqual([{ provider: 'openai-codex', accounts: ['other'], excluded: [{ name: 'team', why: 'quota reached' }], grokSubscriptionEligible: false }]);
@@ -195,7 +195,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
     writeQuotaSignal(undefined, 98, otherHome);
     writeFileSync(join(derivedRoot, 'config.json'), JSON.stringify({
       ...operational, llm: { ...operational.llm, codexAccountRotationThresholdPercentByAccount: { team: 50, other: 50 } },
-      harness: { podPool: 'pool-node-c@node-c:3' },
+      harness: { podPool: 'pool-minih@minih:3' },
     }));
     warnings.length = 0;
     await program.parseAsync(['node', 'elanous', 'self', 'orchestrate', 'real account probe', '--substrate', 'pod', '--no-pod-rebuild', '--no-supervise', '--json']);
@@ -205,7 +205,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
     }));
     expect((broker.mock.calls.at(-1)?.[0].codexCandidates ?? []).map((c) => c.name).sort()).toEqual(['other', 'team']);
     expect(providerPlans.at(-1)).toEqual({ provider: 'openai-codex', accounts: ['other'], excluded: [{ name: 'team', why: 'used 100% ≥ 97%' }], grokSubscriptionEligible: false });
-    expect(poolSpecs.at(-1)).toBe('pool-node-b@node-b:8');
+    expect(poolSpecs.at(-1)).toBe('pool-msb1@msb1:8');
     expect(warnings.filter((line) => line.includes('launch policy: 파생 시험 우주 정책이 없거나 운영과 다르다'))).toHaveLength(1);
 
     // The remote-parent path enters harness say, which dispatches this self-orchestrate CLI before any Pod Job.
@@ -291,11 +291,11 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
 
 test('stale derived launch policy cannot reintroduce a removed Pod host', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-launch-policy-'));
-  writeFileSync(join(root, 'config.json'), JSON.stringify({ llm: { codexQuotaPolicy: 'credits', fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-node-b@node-b:8' } }));
+  writeFileSync(join(root, 'config.json'), JSON.stringify({ llm: { codexQuotaPolicy: 'credits', fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-msb1@msb1:8' } }));
   const warnings: string[] = [];
   try {
-    const selected = harnessLaunchPolicyConfig({ derived: { ...getUserConfig(join(root, 'missing.json')), llm: { codexQuotaPolicy: 'fallback', fallbackChain: ['codex-rotate', 'grok'] }, harness: { podPool: 'pool-node-c@node-c:3' } } as UserConfig, operationalRoot: root, derivedRoot: '/derived', warn: (line) => warnings.push(line) });
-    expect(selected.harness?.podPool).toBe('pool-node-b@node-b:8');
+    const selected = harnessLaunchPolicyConfig({ derived: { ...getUserConfig(join(root, 'missing.json')), llm: { codexQuotaPolicy: 'fallback', fallbackChain: ['codex-rotate', 'grok'] }, harness: { podPool: 'pool-minih@minih:3' } } as UserConfig, operationalRoot: root, derivedRoot: '/derived', warn: (line) => warnings.push(line) });
+    expect(selected.harness?.podPool).toBe('pool-msb1@msb1:8');
     expect(selected.llm?.codexQuotaPolicy).toBe('credits');
     expect(selected.llm?.fallbackChain).toEqual(['codex-rotate']);
     expect(warnings).toHaveLength(1);
@@ -305,7 +305,7 @@ test('stale derived launch policy cannot reintroduce a removed Pod host', () => 
 test('derived Grok API key opt-in mismatch warns once and selects the operational value', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-launch-opt-in-'));
   const path = join(root, 'config.json');
-  const policy = { llm: { codexQuotaPolicy: 'fallback', fallbackChain: ['codex-rotate', 'grok'] }, harness: { podPool: 'pool-node-b@node-b:8', pod: { grokApiKeyOptIn: true } } };
+  const policy = { llm: { codexQuotaPolicy: 'fallback', fallbackChain: ['codex-rotate', 'grok'] }, harness: { podPool: 'pool-msb1@msb1:8', pod: { grokApiKeyOptIn: true } } };
   writeFileSync(path, JSON.stringify(policy));
   const warnings: string[] = [];
   try {
@@ -356,12 +356,12 @@ test('unreadable operational config refuses rather than silently using stale pol
 test('matching derived launch policy emits no warning and still reads the operational config', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-launch-policy-match-'));
   const path = join(root, 'config.json');
-  writeFileSync(path, JSON.stringify({ llm: { codexQuotaPolicy: 'credits', fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-node-b@node-b:8' } }));
+  writeFileSync(path, JSON.stringify({ llm: { codexQuotaPolicy: 'credits', fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-msb1@msb1:8' } }));
   const warnings: string[] = [];
   try {
     const derived = getUserConfig(path);
     const selected = harnessLaunchPolicyConfig({ derived, operationalRoot: root, derivedRoot: '/derived', warn: (line) => warnings.push(line) });
-    expect(selected.harness?.podPool).toBe('pool-node-b@node-b:8');
+    expect(selected.harness?.podPool).toBe('pool-msb1@msb1:8');
     expect(warnings).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -533,7 +533,7 @@ describe('auto substrate routing', () => {
   test('real lease recommendation limited by memory feeds auto routing', () => {
     const gi = 1024 ** 3;
     const measure: PoolLeaseMeasure = { members: [{
-      context: 'pool-node-b', capacity: 8, running: 0, pending: 0, unleasedRunning: 0,
+      context: 'pool-msb1', capacity: 8, running: 0, pending: 0, unleasedRunning: 0,
       memoryLimitBytes: 0, allocatableMemoryBytes: 8 * gi, allocatableCpuMillicores: 8_000,
       availableMemoryByNodeBytes: [8 * gi], reason: null,
     }] };
@@ -547,7 +547,7 @@ describe('auto substrate routing', () => {
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
       expect(routeAutoSubstrate(spareHost)).toEqual({ substrate: 'local', reason: 'pod-memory-blocked-local-spare' });
-      expect(resolveHarnessSubstrate({ flag: { substrate: 'auto' }, config: config('pod', 'pool-node-b@node-b:8'), autoSignals: spareHost, env: {}, currentContext: context }))
+      expect(resolveHarnessSubstrate({ flag: { substrate: 'auto' }, config: config('pod', 'pool-msb1@msb1:8'), autoSignals: spareHost, env: {}, currentContext: context }))
         .toEqual({ substrate: 'local', pool: null, source: 'flag' });
       expect(log).toHaveBeenCalledWith('harness.substrate', 'route', { substrate: 'local', reason: 'pod-memory-blocked-local-spare', source: 'flag' });
     } finally { log.mockRestore(); }
@@ -686,7 +686,7 @@ describe('harness substrate default', () => {
 
   test('an explicit pool (flag · env · config) is not gated here — the launch site runs checkPodPool for it', () => {
     const refuse = () => { throw new Error('must not run the context check for an explicit pool'); };
-    expect(resolveHarnessSubstrate({ flag: { substrate: 'pod', podPool: 'pool-node-b@node-b:8' }, config: config(), env: {}, currentContext: () => 'k3d-gone', poolCheck: refuse }).pool).toBe('pool-node-b@node-b:8');
+    expect(resolveHarnessSubstrate({ flag: { substrate: 'pod', podPool: 'pool-msb1@msb1:8' }, config: config(), env: {}, currentContext: () => 'k3d-gone', poolCheck: refuse }).pool).toBe('pool-msb1@msb1:8');
     expect(resolveHarnessSubstrate({ config: config('pod'), env: { ELANOUS_POD_POOL: 'env-pool' }, currentContext: () => 'k3d-gone', poolCheck: refuse }).pool).toBe('env-pool');
     expect(resolveHarnessSubstrate({ config: config('pod', 'cfg-pool'), env: {}, currentContext: () => 'k3d-gone', poolCheck: refuse }).pool).toBe('cfg-pool');
   });
@@ -713,13 +713,13 @@ describe('harness substrate default', () => {
   test('user configuration parses and persists both harness fields', () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-config-'));
     const path = join(dir, 'config.json');
-    writeFileSync(path, JSON.stringify({ harness: { substrate: 'pod', podPool: 'pool-node-b@node-b:8' } }));
+    writeFileSync(path, JSON.stringify({ harness: { substrate: 'pod', podPool: 'pool-msb1@msb1:8' } }));
     const parsed = getUserConfig(path);
-    expect(parsed.harness).toMatchObject({ substrate: 'pod', podPool: 'pool-node-b@node-b:8' });
+    expect(parsed.harness).toMatchObject({ substrate: 'pod', podPool: 'pool-msb1@msb1:8' });
     saveUserConfig(parsed, path);
-    expect(JSON.parse(readFileSync(path, 'utf8')).harness).toMatchObject({ substrate: 'pod', podPool: 'pool-node-b@node-b:8' });
+    expect(JSON.parse(readFileSync(path, 'utf8')).harness).toMatchObject({ substrate: 'pod', podPool: 'pool-msb1@msb1:8' });
     const updated = getUserConfig(path);
-    expect(updated.harness).toMatchObject({ substrate: 'pod', podPool: 'pool-node-b@node-b:8' });
+    expect(updated.harness).toMatchObject({ substrate: 'pod', podPool: 'pool-msb1@msb1:8' });
     const emptyDir = mkdtempSync(join(tmpdir(), 'harness-empty-'));
     const initial = getUserConfig(join(emptyDir, 'missing.json'));
     expect(initial.harness?.substrate).toBeUndefined();
@@ -853,8 +853,8 @@ describe('harness substrate default', () => {
 });
 
 test('dev --ask on a Pod keeps --no-auto-merge (and only then sends autoMerge false)', () => {
-  expect(devAskPodDispatchInput({ autoMerge: false, base: 'main' }, 'docs/goals/g.md', 'pool-node-b@node-b:8'))
-    .toEqual({ entrance: 'cli-harness-ask', input: 'docs/goals/g.md', podPool: 'pool-node-b@node-b:8', base: 'main', autoMerge: false });
+  expect(devAskPodDispatchInput({ autoMerge: false, base: 'main' }, 'docs/goals/g.md', 'pool-msb1@msb1:8'))
+    .toEqual({ entrance: 'cli-harness-ask', input: 'docs/goals/g.md', podPool: 'pool-msb1@msb1:8', base: 'main', autoMerge: false });
   expect(devAskPodDispatchInput({}, 'g.md', 'p')).toEqual({ entrance: 'cli-harness-ask', input: 'g.md', podPool: 'p' });
 });
 

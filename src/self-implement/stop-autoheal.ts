@@ -415,3 +415,5 @@ function writeEntry(ctx: AutohealContext, deps: AutohealDeps, data: Record<strin
     return undefined;
   }
 }
+
+export * from './heal-single-actor.js';

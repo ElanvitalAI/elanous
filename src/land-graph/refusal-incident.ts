@@ -52,6 +52,8 @@ export interface IncidentPolicy {
   readonly fix: Readonly<Record<string, string>>;
   /** Classes that never open a case (transient · the land graph's own retries). */
   readonly skip: readonly string[];
+  /** INCIDENT-MAIL-KIND-EVENT: refusal classes where the owner must act (mail kind=request + deadline); others go as `event`. */
+  readonly actionRequiredClasses: readonly string[];
   readonly kpiWindowH: number;
 }
 
@@ -82,6 +84,9 @@ export function parseIncidentPolicy(text: string): IncidentPolicy | null {
       ownerFallback: wr.fallback,
       fix,
       skip: Array.isArray(s.skip) ? s.skip.filter((x): x is string => typeof x === 'string') : [],
+      actionRequiredClasses: Array.isArray(s.action_required_classes)
+        ? s.action_required_classes.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [],
       kpiWindowH: num(s.kpi_window_h, 24),
     };
   } catch { return null; }
@@ -130,13 +135,25 @@ export function fillFix(tpl: string, pr: number, head: string, extra: string): s
   return tpl.replaceAll('{pr}', String(pr)).replaceAll('{head}', head.slice(0, 12)).replaceAll('{extra}', extra);
 }
 
+/** True only when the refusal class requires the owner hand to fix/push code (mail kind=request + deadline). */
+export const isActionRequiredRefusal = (cls: string, p: Pick<IncidentPolicy, 'actionRequiredClasses'>): boolean =>
+  p.actionRequiredClasses.includes(cls);
+
+export interface IncidentPostOpts {
+  readonly kind: 'event' | 'request';
+  readonly deadlineAt: string;
+  readonly correlationId: string;
+  readonly threadRef: string;
+}
+
 /**
  * Reconcile the case ledger with this tick's refusals. `openPrs` = every open PR's current head (absent = closed / merged).
- * `post(to, body, opts)` sends one request mail. Pure apart from the ledger and `post`.
+ * `post(to, body, opts)` sends `request` for action-required refusals (with deadline) and `event` for informational notices.
+ * Pure apart from the ledger and `post`.
  */
 export function reconcileIncidents(o: {
   stateRoot: string; policy: IncidentPolicy; now: Date; refusals: readonly Refusal[];
-  openPrs: ReadonlyMap<number, string>; post(to: string, body: string, opts: { deadlineAt: string; correlationId: string }): void;
+  openPrs: ReadonlyMap<number, string>; post(to: string, body: string, opts: IncidentPostOpts): void;
   /** PRs not landable this tick (any refusal / wait class). A case clears only when its PR is out of this set. */
   stillBlocked: ReadonlySet<number>;
   domain?: string;
@@ -149,7 +166,7 @@ export function reconcileIncidents(o: {
   const nowIds = new Set(o.refusals.map(r => caseId(r.pr, r.cls)));
 
   const io: IncidentIo | null = (() => { const k = landKitPolicy(p); return k ? { stateRoot, policy: k, domain,
-    notify: n => { if (n.kind === 'mail' && n.deadlineAt) o.post(n.to, n.body, { deadlineAt: n.deadlineAt, correlationId: n.key }); } } : null; })();
+    notify: n => { if (n.kind === 'mail' && n.deadlineAt) o.post(n.to, n.body, { kind: n.mailKind, deadlineAt: n.deadlineAt, correlationId: n.key, threadRef: n.threadRef }); } } : null; })();
 
   // ① resolve: the owner pushed (head moved) · the class cleared on this head · the PR left the queue (landed / closed).
   for (const c of cases.values()) {
@@ -177,6 +194,7 @@ export function reconcileIncidents(o: {
     if (out.opened.length >= p.perTickMax) { out.deferred += 1; continue; }
     if (legacy && !moveCase(stateRoot, domain, id, 'resolved', { by: 'land-graph', why: 'migrated to kit/incident (opened before the kit · reopened now with the shared ladder)' }, now)) continue;
     const res = raise(io, { key: id, owner: r.owner.seat, coordinator: r.coordinator, by: 'land-graph', clockMin: p.clockMin, refs: [`#${r.pr}`, r.head],
+      actionRequired: isActionRequiredRefusal(r.cls, p),
       why: `owner by ${r.owner.basis}${r.owner.path ? ` (${r.owner.path})` : ''} · coordinator ${r.coordinator} · supervisor ${p.supervisor}`,
       detail: `#${r.pr}@${r.head.slice(0, 12)} ${r.cls} «${r.title.slice(0, 60)}» — ${r.fix} · owner by ${r.owner.basis} · supervisor ${p.supervisor}` }, now);
     if (res.outcome !== 'opened') continue; // write failed — the next tick opens it (the refusal is still there)

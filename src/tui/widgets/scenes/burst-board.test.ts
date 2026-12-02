@@ -14,9 +14,9 @@ describe('burst widgets', () => {
     expect(renderCountdown({ elapsedSec: 600, totalSec: 14400 }, 20)).toBe('10:00 / 4:00:00 · 3…');
   });
   test('HandGrid: new hand enters as + then ▪; closing fades', () => {
-    const hands = [{ host: 'mshq', state: 'busy' as const }, { host: 'mshq', state: 'idle' as const }, { host: 'node-b', state: 'new' as const, task: 'A301' }, { host: 'node-b', state: 'closing' as const }];
-    expect(renderHandGrid({ hands, frame: 0 }, 40)).toEqual(['mshq ▪ ·', 'node-b + ·  A301']);
-    expect(renderHandGrid({ hands, frame: 3 }, 40)).toEqual(['mshq ▪ ·', 'node-b ▪']);
+    const hands = [{ host: 'mshq', state: 'busy' as const }, { host: 'mshq', state: 'idle' as const }, { host: 'msb1', state: 'new' as const, task: 'A301' }, { host: 'msb1', state: 'closing' as const }];
+    expect(renderHandGrid({ hands, frame: 0 }, 40)).toEqual(['mshq ▪ ·', 'msb1 + ·  A301']);
+    expect(renderHandGrid({ hands, frame: 3 }, 40)).toEqual(['mshq ▪ ·', 'msb1 ▪']);
   });
   test('FlowLane: rate drives motion, zero rate holds, a jam piles right', () => {
     expect(renderFlowLane({ items: 2, speed: 1, tick: 0, frame: 0 }, 10)).toBe('•────•────');
@@ -25,9 +25,9 @@ describe('burst widgets', () => {
     expect(renderFlowLane({ items: 3, speed: 0, blocked: true, tick: 0, frame: 0 }, 10)).toBe('───────▓▓▓');
   });
   test('Ticker slides only a fresh event in', () => {
-    const events = [{ at: '00:41', text: 'review +1' }, { at: '00:35', text: 'node-b +1' }];
-    expect(renderTicker({ events, fresh: false, frame: 0 }, 40)).toBe('00:41 review +1 · 00:35 node-b +1');
-    expect(renderTicker({ events, fresh: true, frame: 0 }, 40)).toBe('           00:4 · 00:35 node-b +1');
+    const events = [{ at: '00:41', text: 'review +1' }, { at: '00:35', text: 'msb1 +1' }];
+    expect(renderTicker({ events, fresh: false, frame: 0 }, 40)).toBe('00:41 review +1 · 00:35 msb1 +1');
+    expect(renderTicker({ events, fresh: true, frame: 0 }, 40)).toBe('           00:4 · 00:35 msb1 +1');
   });
   test('HostTile states', () => {
     // 출처: #40144 fixture host slots — display literal, not a bound
@@ -37,7 +37,7 @@ describe('burst widgets', () => {
     // 출처: #40144 fixture host slots — display literal, not a bound
     expect(renderHostTile({ name: 'minim5', kind: 'lan', used: 4, cap: 4, load: 9, role: 'pregate 4', state: 'cap', frame: 0 }, 80)).toBe('minim5    ▓▓▓▓▓▓ 4/4 cap  load 9      pregate 4');
     // 출처: #40144 fixture host slots — display literal, not a bound
-    expect(renderHostTile({ name: 'node-b', kind: 'lan', used: 3, cap: 5, state: 'on', next: true, frame: 0 }, 80)).toBe('node-b      ▓▓▓▓░░ 3/5  ← next');
+    expect(renderHostTile({ name: 'msb1', kind: 'lan', used: 3, cap: 5, state: 'on', next: true, frame: 0 }, 80)).toBe('msb1      ▓▓▓▓░░ 3/5  ← next');
   });
   test('Sparkline marks the target crossing', () => {
     expect(renderSparkline({ label: 'Landed/h', values: [7, 14], target: 20 }, 60)).toBe('Landed/h ▃▆ 14 (target 20)');

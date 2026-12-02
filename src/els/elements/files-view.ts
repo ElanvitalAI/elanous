@@ -283,10 +283,26 @@ export function wrapCells(line: string, width: number): string[] {
   return out;
 }
 
-const entryLabel = (entry: FileEntry): string => `${entry.dir ? `${BLUE}▸ ` : '  '}${clean(entry.name)}${entry.dir ? `/${R}` : ''}`;
+const entryLabel = (entry: FileEntry, marked = false): string => `${entry.dir ? `${BLUE}▸ ` : marked ? `${YELLOW}●${R} ` : '  '}${clean(entry.name)}${entry.dir ? `/${R}` : ''}`;   // ● = marked (side panel)
+
+/** Where the list sits in a box of `size` (shared by renderFiles and a click → entry: ELS-RIGHT-SIDETAB): the first list row
+ *  (0-based, after the frame top and the host/filter lines), how many rows it has, the first entry shown and its width. */
+export function filesListLayout(props: FilesProps, size: { readonly w: number; readonly h: number }): { showFilter: boolean; showHosts: boolean; firstRow: number; bodyH: number; start: number; listW: number } {
+  const inner = size.w - 2;
+  const entries = props.entries ?? [];
+  const showFilter = props.filtering || props.filter !== '';
+  const showHosts = (props.hosts?.length ?? 0) > 1;
+  const bodyH = Math.max(0, size.h - 2 - (showFilter ? 1 : 0) - (showHosts ? 1 : 0));
+  const listW = inner >= SPLIT_MIN_INNER ? Math.max(20, Math.min(48, Math.floor(inner * 0.4))) : inner;
+  const cursor = Math.min(props.cursor, Math.max(0, entries.length - 1));
+  const start = entries.length <= bodyH ? 0 : Math.max(0, Math.min(cursor - Math.floor(bodyH / 2), entries.length - bodyH));
+  return { showFilter, showHosts, firstRow: 1 + (showHosts ? 1 : 0) + (showFilter ? 1 : 0), bodyH, start, listW };
+}
 
 /** Pure rows for a box of `size`: frame + path title, (filter line), list │ preview, key hint at the bottom. */
-export function renderFiles(props: FilesProps, size: { readonly w: number; readonly h: number }, focused: boolean, title = '📁'): string[] {
+/** `keys` replaces the key hint after the count (ELS-RIGHT-SIDETAB: the side panel's Esc goes back to the tab, it closes nothing);
+ *  `marked` = entry names drawn with a ● (the side panel's multi-select for attach). */
+export function renderFiles(props: FilesProps, size: { readonly w: number; readonly h: number }, focused: boolean, title = '📁', keys?: string, marked?: ReadonlySet<string>): string[] {
   const { w, h } = size;
   if (w < 4 || h < 3) return Array.from({ length: h }, () => fitAnsi('Files', w));
   const inner = w - 2;
@@ -296,19 +312,15 @@ export function renderFiles(props: FilesProps, size: { readonly w: number; reado
   const headCut = truncateCells(head, inner);
   const top = `${edge}┌${R}${BOLD}${headCut}${R}${edge}${'─'.repeat(Math.max(0, inner - visibleWidth(headCut)))}┐${R}`;
   const entries = props.entries ?? [];
-  const showFilter = props.filtering || props.filter !== '';
-  const showHosts = (props.hosts?.length ?? 0) > 1;
-  const bodyH = Math.max(0, h - 2 - (showFilter ? 1 : 0) - (showHosts ? 1 : 0));
+  const { showFilter, showHosts, bodyH, start, listW } = filesListLayout(props, size);
   const split = inner >= SPLIT_MIN_INNER;
-  const listW = split ? Math.max(20, Math.min(48, Math.floor(inner * 0.4))) : inner;
   const prevW = split ? inner - listW - 1 : 0;
   const cursor = Math.min(props.cursor, Math.max(0, entries.length - 1));
-  const start = entries.length <= bodyH ? 0 : Math.max(0, Math.min(cursor - Math.floor(bodyH / 2), entries.length - bodyH));
   let list: string[];
   if (props.error) list = wrapCells(clean(props.error), listW).map((line) => `${YELLOW}${line}${R}`);
   else if (props.loading && !entries.length) list = [`${DIM}⏳ reading ${props.host || 'folder'}…${R}`];
   else if (!entries.length) list = [`${DIM}${props.filter ? '(no match)' : '(empty folder)'}${R}`];
-  else list = entries.slice(start, start + bodyH).map((entry, at) => start + at === cursor ? `\u001b[7m${fitAnsi(entryLabel(entry).replace(/\u001b\[0m/g, ''), listW)}${R}` : entryLabel(entry));
+  else list = entries.slice(start, start + bodyH).map((entry, at) => { const mark = marked?.has(entry.name) ?? false; return start + at === cursor ? `\u001b[7m${fitAnsi(entryLabel(entry, mark).replace(/\u001b\[0m/g, ''), listW)}${R}` : entryLabel(entry, mark); });
   const preview = split ? (props.preview ? previewRows(props.preview, Math.max(1, prevW - 1)) : props.loading && entries.length ? [`${DIM}⏳ reading…${R}`] : []) : [];
   const scroll = Math.min(props.scroll, Math.max(0, preview.length - bodyH));
   const shownPreview = preview.slice(scroll, scroll + bodyH);
@@ -331,7 +343,7 @@ export function renderFiles(props: FilesProps, size: { readonly w: number; reado
   }
   const count = entries.length ? `${cursor + 1}/${props.total ?? entries.length}${(props.total ?? 0) > entries.length ? ` (first ${entries.length})` : ''}` : '0';
   const hint = props.filtering ? `type to filter · Enter done · ⌫ erase · ${count}`
-    : `${count} · j/k · Enter open · ⌫ up · . hidden · / filter · t tile · e edit · a → eln · s sidechat · J/K scroll${showHosts ? ' · [ ] host · R reload' : ''} · Esc close`;   // the count first: never cut
+    : keys !== undefined ? `${count} · ${keys}` : `${count} · j/k · Enter open · ⌫ up · . hidden · / filter · t tile · e edit · a → eln · s sidechat · J/K scroll${showHosts ? ' · [ ] host · R reload' : ''} · Esc close`;   // the count first: never cut
   const hintCut = truncateCells(` ${hint} `, inner);
   rows.push(`${edge}└${R}${DIM}${hintCut}${R}${edge}${'─'.repeat(Math.max(0, inner - visibleWidth(hintCut)))}┘${R}`);
   return rows;

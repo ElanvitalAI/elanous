@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-MKT-MEMBER-DISTRIBUTION-GUARD
+    module: src/ux-sim/sim-world/supervisors/mkt-member-distribution-guard.ts

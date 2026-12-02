@@ -1,0 +1,6 @@
+# ELS-EXITED-PANE-REAP (0.4.4 P1) — retention and archival policy for owner-dead exited panes.
+# Read by src/els/exited-archive.ts (loadExitedPaneReapPolicy); shared by els core auto-reap and macrophage.
+version: 1
+retention_minutes: 30
+archive_dir: els/reaped-panes
+operator_close_exited_only: true

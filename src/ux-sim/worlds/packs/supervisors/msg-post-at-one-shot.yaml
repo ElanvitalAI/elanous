@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MSG-POST-AT-ONE-SHOT, module: src/ux-sim/sim-world/supervisors/msg-post-at-one-shot.ts }

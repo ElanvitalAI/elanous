@@ -157,12 +157,12 @@ test('LAND-DRIFT-AUTOREPAIR-LIVE simulator bounds real launch decisions and meas
   const cmd = (command: string, args: readonly string[]) => {
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') return { ok: true, out: JSON.stringify({
       headRefOid: currentHead, headRefName: 'feat/fake-drift', baseRefName: 'main', state: 'OPEN', isDraft: false,
-      url: `https://github.com/ElanvitalAI/elanous/pull/${args[2]}`,
+      url: `https://github.com/joosung80/elanous-agent/pull/${args[2]}`,
     }) };
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'merge') mergeCalls.push(args.join(' '));
     if (command !== 'git') return { ok: true, out: '[]' };
     if (args[0] === 'remote' && args.length === 1) return { ok: true, out: 'origin\n' };
-    if (args[0] === 'remote' && args[1] === 'get-url') return { ok: true, out: 'https://github.com/ElanvitalAI/elanous.git\n' };
+    if (args[0] === 'remote' && args[1] === 'get-url') return { ok: true, out: 'https://github.com/joosung80/elanous-agent.git\n' };
     if (args[0] === 'rev-parse' && args.includes('HEAD')) return { ok: true, out: `${currentHead}\n` };
     if (args[0] === 'rev-parse' && args.includes('origin/main')) return { ok: true, out: `${main}\n` };
     if (args[0] === 'rev-list' && args[1] === '--left-right' && args[2] === '--count') return { ok: true, out: '0 0\n' };

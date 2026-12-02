@@ -706,7 +706,7 @@ export function dispatchSelfImplementManaged(
       if (!stop) return;
       void import('../../agent/task-notification.js').then(({ enqueueSelfImplementRunStopNotification, globalTaskNotificationQueue }) => {
         enqueueSelfImplementRunStopNotification(
-          { runId, taskId: task.id, feature, stop },
+          { runId, taskId: task.id, feature, stop, ...(ctx.sessionId ? { parentSessionId: ctx.sessionId } : {}) },
           runtime.taskNotifications ?? globalTaskNotificationQueue,
         );
         debug.log('daemon-tools.self-implement', 'run-stop-wake-enqueued', { runId, taskId: task.id, stopClass: stop.class, site: stop.site ?? null });
@@ -723,7 +723,22 @@ export function dispatchSelfImplementManaged(
       const result = await dispatchSelfImplement(args, { ...ctx, runId, signal }, run, authorGoal, runCli, seamsFactory);
       if (signal.aborted) throw signal.reason ?? new Error('SelfImplement aborted');
       if (result.kind === 'failed') throw new Error(result.reason);
-      admissionStore.update(requestKey, { state: 'done', result: JSON.stringify(result) });
+      const serialized = JSON.stringify(result);
+      admissionStore.update(requestKey, { state: 'done', result: serialized });
+      if (!('ok' in result) || result.ok) {
+        const { enqueueSelfImplementRunDoneNotification, globalTaskNotificationQueue } = await import('../../agent/task-notification.js');
+        enqueueSelfImplementRunDoneNotification(
+          {
+            runId,
+            taskId: task.id,
+            feature,
+            output: serialized,
+            ...(ctx.sessionId ? { parentSessionId: ctx.sessionId } : {}),
+            durationMs: Math.max(0, Date.now() - (task.startedAt ?? Date.now())),
+          },
+          runtime.taskNotifications ?? globalTaskNotificationQueue,
+        );
+      }
       return result;
     }, (result) => JSON.stringify(result)).catch((error) => {
       try { admissionStore.update(requestKey, { state: task.controller.signal.aborted ? 'aborted' : 'error', error: error instanceof Error ? error.message : String(error) }); } catch { /* registry remains authoritative for this process */ }

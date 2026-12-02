@@ -1,9 +1,9 @@
 // NEXUS · chat backend Quick Setup card (N-1 cleanup PR g.2).
 //
 // Rendered at the top of the Settings tab so a user with no chat
-// backend authenticated has a one-screen path to wire one. Three
+// backend authenticated has a one-screen path to wire one. Two
 // providers are surfaced as the chat-compatible set (codex / claude-
-// code / gemini). Grok / Anthropic-direct / OpenAI-direct stay out
+// code). Grok / Anthropic-direct / OpenAI-direct stay out
 // because they have no ACP wrap — they live in the daemon tab.
 //
 // Each entry shows:
@@ -34,14 +34,14 @@ export interface QuickSetupSnapshot {
 }
 
 export interface QuickSetupEntry {
-  provider: 'codex' | 'claude-code' | 'gemini';
+  provider: 'codex' | 'claude-code';
   label: string;
   /** Per-credential rows (OAuth + env-var paths). */
   paths: QuickSetupPath[];
 }
 
 export interface QuickSetupPath {
-  /** Short tag — 'OAuth' / 'OPENAI_API_KEY' / 'ANTHROPIC_API_KEY' / 'GEMINI_API_KEY'. */
+  /** Short tag — 'OAuth' / 'OPENAI_API_KEY' / 'ANTHROPIC_API_KEY'. */
   tag: string;
   /** User-facing setup command / hint. */
   hint: string;
@@ -60,7 +60,6 @@ export function buildQuickSetupSnapshot(opts: QuickSetupRenderOpts = {}): QuickS
   const codexOAuth = !!probe('openai-codex');
   const openaiKey = nonEmpty(env['OPENAI_API_KEY']);
   const anthropicKey = nonEmpty(env['ANTHROPIC_API_KEY']);
-  const geminiKey = nonEmpty(env['GEMINI_API_KEY']) || nonEmpty(env['GOOGLE_API_KEY']);
 
   const entries: QuickSetupEntry[] = [
     {
@@ -76,13 +75,6 @@ export function buildQuickSetupSnapshot(opts: QuickSetupRenderOpts = {}): QuickS
       label: 'Anthropic · Claude',
       paths: [
         { tag: 'ANTHROPIC_API_KEY', hint: '`export ANTHROPIC_API_KEY=sk-ant-...` env 설정', detected: anthropicKey },
-      ],
-    },
-    {
-      provider: 'gemini',
-      label: 'Google · Gemini',
-      paths: [
-        { tag: 'GEMINI_API_KEY',    hint: '`export GEMINI_API_KEY=AI...` (또는 GOOGLE_API_KEY)', detected: geminiKey },
       ],
     },
   ];

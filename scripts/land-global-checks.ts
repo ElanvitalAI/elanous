@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isReleaseDevBumpPrIdentity, loadVersionBumpPolicy } from '../src/cli/pr-land-version-bump.js';
 import type { SimAtLandPolicy } from '../src/kit/sim-at-land/index.js';
 import type { SimWorldPack, SimWorldSummary } from '../src/ux-sim/sim-world/types.js';
 
@@ -124,6 +125,13 @@ export interface LandSimContext {
   readonly policy?: SimAtLandPolicy;
 }
 
+export interface LandPrIdentity {
+  readonly branch?: string;
+  readonly title?: string;
+  readonly diff?: string;
+  readonly base?: string;
+}
+
 type LandGlobalChecksGateIo = {
   changedFiles: readonly string[];
   cwd: string;
@@ -133,7 +141,37 @@ type LandGlobalChecksGateIo = {
   runTests?: (tests: readonly string[], cwd: string) => LandGlobalChecksRun;
   /** SIM-AT-LAND-NOT-RAIL — PR 착지 컨텍스트가 주어지면 감독·그래프·시뮬 등록 PR 의 바뀐 장면 영수를 검사한다. */
   simContext?: LandSimContext;
+  /** RELEASE-DEVBUMP-NEXTMD-CHECK-FU — 발행 파이프 version-dev-bump PR 신원 확인용 컨텍스트. */
+  prIdentity?: LandPrIdentity;
 };
+
+/**
+ * RELEASE-DEVBUMP-NEXTMD-CHECK-FU: check whether this landing matches a release-pipeline
+ * `version-dev-bump` PR identity under `graphs/policies/review-exempt.yaml` so clearing
+ * shipped lines from `release/next.md` does not fail on pre-existing B11 headings (e.g. `## 알려진 문제`).
+ */
+export function shouldExemptNextMdGateForDevBump(
+  cwd: string,
+  prIdentity: LandPrIdentity,
+): { exempt: true; files: string[] } | { exempt: false; reason: string } {
+  const policy = loadVersionBumpPolicy(cwd) ?? loadVersionBumpPolicy();
+  if (!policy) return { exempt: false, reason: 'review-exempt.yaml unreadable or missing version_bump_only' };
+  let diff = prIdentity.diff;
+  if (diff === undefined) {
+    const args = prIdentity.base ? ['diff', '-U0', `${prIdentity.base}...HEAD`] : ['diff', '-U0', 'HEAD'];
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    diff = !r.error && r.status === 0 ? r.stdout : '';
+    if (!diff.trim() && prIdentity.base) {
+      const worktreeDiff = spawnSync('git', ['diff', '-U0', 'HEAD'], { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+      if (!worktreeDiff.error && worktreeDiff.status === 0) diff = worktreeDiff.stdout;
+    }
+  }
+  const verdict = isReleaseDevBumpPrIdentity({ diff, branch: prIdentity.branch, title: prIdentity.title }, policy);
+  if (verdict.ok && verdict.skipNextMdB11) return { exempt: true, files: verdict.files };
+  // RELEASE-NEXT-MD-CLEAR: 면제가 조용히 실패하면 다음 dev-bump가 B11에서 막혀도 로그에 아무
+  // 흔적이 남지 않았다(0.4.2 사고). 실패 사유를 남긴다 — B11 게이트 자체는 그대로 fail-closed.
+  return { exempt: false, reason: verdict.ok ? 'policy skipNextMdB11 미설정' : verdict.reason };
+}
 
 function readPacksAtRev(rev: string, cwd: string): SimWorldPack[] {
   const { loadSimWorldPack } = require('../src/ux-sim/sim-world/kernel.js') as typeof import('../src/ux-sim/sim-world/kernel.js');
@@ -231,7 +269,17 @@ function runDeterministic(tests: readonly string[], cwd: string): LandGlobalChec
  */
 export function runLandGlobalChecksGate(io: LandGlobalChecksGateIo): boolean {
   if (io.changedFiles.some((file) => NEXT_MD_PATTERN.test(file.replace(/\\/g, '/')))) {
-    if (!landNextMdGate(io.cwd, io)) return false;
+    const devBump = io.prIdentity ? shouldExemptNextMdGateForDevBump(io.cwd, io.prIdentity) : { exempt: false as const, reason: 'prIdentity 미전달' };
+    if (devBump.exempt) {
+      io.log(`✓ land-global-checks: version-dev-bump PR 신원 — release/next.md B11 검사 면제 (graphs/policies/review-exempt.yaml · ${devBump.files.join(' · ')})`);
+    } else {
+      // RELEASE-NEXT-MD-CLEAR(결함 2): 면제 판정 실패 사유를 로그에 남긴다 — 침묵은 0.4.2 dev-bump
+      // 붕괴를 진단 불능으로 만들었다. 게이트는 여전히 fail-closed(B11 그대로 검사).
+      io.log(`ℹ land-global-checks: version-dev-bump 면제 미발동 — ${devBump.reason} · release/next.md B11 검사 진행`);
+      if (!landNextMdGate(io.cwd, io)) {
+        return false;
+      }
+    }
   }
   if (io.simContext) {
     if (!landSimGate({ changedFiles: io.changedFiles, cwd: io.cwd, log: io.log, error: io.error, simContext: io.simContext })) return false;

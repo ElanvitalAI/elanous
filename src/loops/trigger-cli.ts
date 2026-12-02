@@ -20,9 +20,9 @@ import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
-import { listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
+import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   tickTriggers, triggerDeclSha, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
-import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopLaunch } from './trigger-launch.js';
+import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { CRON_PORT_BUNDLES, inventoryCronSources, portCronEntries, rollbackCronPort, type CronPortBundle } from './cron-port.js';
@@ -139,7 +139,11 @@ export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
     timeouts: loadRunTimeoutPolicy(),
     start: launch => spawnRunLaunch(pinned ?? root, stateRoot, launch.runId),
     alive: (pid, startedAt) => launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
-    stop: (pid, startedAt) => stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
+    stop: (pid, startedAt, ctx) => stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS, undefined, ctx ? { stateRoot, ...ctx } : undefined),
+    stopActiveNode: (graphId, runId) => {
+      const res = stopActiveGraphNode(stateRoot, graphId, runId, psProcessStartMs, START_TOLERANCE_MS);
+      return res.signaled ? res.detail : null;
+    },
     ledgerStatus: (graphId, runId) => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -315,6 +319,53 @@ async function reconcileLoopTabsQuietly(root: string, stateRoot: string): Promis
   try { await reconcileLoopTabs(root, stateRoot); } catch (error) { process.stderr.write(`loop tabs: ${error instanceof Error ? error.message : String(error)}\n`); }
 }
 
+/** LOOP-LIST-BY-SUPERVISOR: render the SUP supervisor-tree screen from the real trigger registry + repo ownership declarations. */
+export async function renderSupervisorLoopsScreen(opts: {
+  readonly root: string;
+  readonly stateRoot: string;
+  readonly expanded: ReadonlySet<string>;
+  readonly selected: number;
+  readonly width: number;
+  readonly height: number;
+  readonly colour: boolean;
+}): Promise<{ text: string; rows: import('../els/supervisor-list.js').SupervisorListRow[]; selected: number; summary: import('../els/supervisor-list.js').SupervisorTreeSummary }> {
+  const { accountability, readAgents } = await import('../kit/supervisor-index/owners.js');
+  const { buildSupervisorTree, supervisorListFailure, supervisorListLines } = await import('../els/supervisor-list.js');
+  try {
+    const db = openTriggerRegistry(opts.stateRoot);
+    let agents: import('../els/loop-agents.js').LoopAgent[];
+    try {
+      const rows = listTriggers(db);
+      const outcomes = listOutcomes(db);
+      agents = rows.map((row) => {
+        const outcome = outcomes.get(row.graphId);
+        return {
+          id: row.graphId,
+          owner: row.owner,
+          stage: row.stage,
+          lastStatus: row.lastStatus,
+          lastAt: row.lastAt,
+          ...(row.cron ? { cron: row.cron } : {}),
+          ...(row.timeZone ? { timeZone: row.timeZone } : {}),
+          ...(outcome ? { outcome: { summary: outcome.summary, bad: outcome.bad } } : {}),
+        };
+      });
+    } finally {
+      db.close();
+    }
+    const { rows, summary } = buildSupervisorTree(agents, readAgents(opts.root), accountability(opts.root), opts.expanded);
+    const nextSelected = rows.length ? Math.max(0, Math.min(opts.selected, rows.length - 1)) : 0;
+    const capacity = Math.max(1, opts.height - 4);
+    const start = Math.max(0, nextSelected - capacity + 1);
+    const lines = supervisorListLines(rows.slice(start, start + capacity), nextSelected - start, opts.width, opts.colour, summary);
+    return { text: `${lines.join('\n')}\n`, rows, selected: nextSelected, summary };
+  } catch (error) {
+    const { rows, summary } = supervisorListFailure(error);
+    const lines = supervisorListLines(rows, 0, opts.width, opts.colour, summary);
+    return { text: `${lines.join('\n')}\n`, rows, selected: 0, summary };
+  }
+}
+
 export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}): void {
   const trigger = loop.command('trigger').description('Graph trigger registry — one SSOT for cron-fired graphs (dedupe · goal · retry · shadow→live)');
   const roots = (opts: { stateRoot?: string }) => {
@@ -405,8 +456,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       }
     }));
   // 대표 11-26 11:1x «루프 탭이 너무 많다» · CEO 12-01 17:4x «트리거와 루프는 구분 · 스크롤 · 페이지»: the declared space holds two read-only
-  // list tabs — «↻ loops (N)» (loop agents · Enter opens `loop view <agent>`) and «⏱ triggers (M)» (live triggers · Enter opens
-  // `loop trigger watch <id>`). Both scroll / page / filter (src/els/list-scroll.ts); Ctrl-C in the opened view comes back here.
+  // list tabs — «↻ loops (N)» (supervisor tree in SUP via renderSupervisorLoopsScreen; else loop agents) and «⏱ triggers (M)»
+  // (live triggers · Enter opens `loop trigger watch <id>`). Both scroll / page / filter; Ctrl-C in the opened view comes back here.
   const listTab = (kind: 'loops' | 'triggers') => (space: string, opts: { once?: boolean; stateRoot?: string; height?: string }) => handle(async () => {
     const { statSync } = await import('node:fs');
     const { loadOrgMap } = await import('../org/org-map.js');
@@ -424,10 +475,22 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     let declared: string | undefined;
     try { declared = la.loadLoopTabsPolicy(la.loopTabsPolicyPath(root)).space; } catch { declared = undefined; }
     const everyLoop = la.isDeclaredLoopTabSpace(space, declared);
+    const supervisorTreeMode = kind === 'loops' && everyLoop;
+    const expanded = new Set<string>();
+    let visibleRows: import('../els/supervisor-list.js').SupervisorListRow[] = [];
+    let selected = 0;
     let state = ls.initialListState;
     let ids: string[] = [];
     const size = (): { width: number; height: number } => ({ width: process.stdout.columns || 100, height: Number(opts.height) || process.stdout.rows || 30 });
-    const screen = (colour: boolean): string => {
+    const screen = async (colour: boolean): Promise<string> => {
+      const { width, height } = size();
+      if (supervisorTreeMode) {
+        const rendered = await renderSupervisorLoopsScreen({ root, stateRoot, expanded, selected, width, height, colour });
+        visibleRows = rendered.rows;
+        selected = rendered.selected;
+        ids = [];
+        return rendered.text;
+      }
       const db = openTriggerRegistry(stateRoot);
       try {
         const rows = listTriggers(db);
@@ -438,7 +501,6 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const live = [...grouped.values()].flat();
         const agentCount = readAgents(root).length;
         const totals = { loopAgents: agentCount, triggers: live.length, fromCron: live.filter((one) => la.isPortedFromCron(one.id)).length, exceptions: live.filter((one) => la.loopTone(one) === 'error').length };
-        const { width, height } = size();
         let shown: import('../els/loop-agents.js').ListScreen;
         if (kind === 'triggers') {
           const mine = everyLoop ? live : grouped.get(seat) ?? [];
@@ -467,7 +529,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       } finally { db.close(); }
     };
     if (opts.once || !process.stdin.isTTY) {
-      process.stdout.write(screen(!opts.once));
+      process.stdout.write(await screen(!opts.once));
       if (opts.once) return;
     }
     const mtime = (one: string): string => { try { return String(statSync(one).mtimeMs); } catch { return '-'; } };
@@ -477,7 +539,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     let child: import('node:child_process').ChildProcess | undefined;
     // SGR mouse reporting on (the wheel scrolls) — off again before a child view runs and on exit
     const MOUSE_ON = '\u001b[?1000h\u001b[?1006h', MOUSE_OFF = '\u001b[?1000l\u001b[?1006l';
-    const draw = (): void => { last = stamp(); minute = Math.floor(Date.now() / 60_000); process.stdout.write(`\u001b[H\u001b[2J${screen(true)}`); };
+    const draw = async (): Promise<void> => { last = stamp(); minute = Math.floor(Date.now() / 60_000); process.stdout.write(`\u001b[H\u001b[2J${await screen(true)}`); };
     const quit = (): never => { process.stdout.write(MOUSE_OFF); process.exit(130); };
     // Ctrl-C while a child view runs ends only the view (the terminal signals the whole group); here it ends the list.
     process.on('SIGINT', () => { if (!child) quit(); });
@@ -488,6 +550,42 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       process.stdout.write(MOUSE_ON);
       stdin.on('data', (chunk: Buffer) => {
         if (child) return;
+        if (supervisorTreeMode) {
+          const key = chunk.toString('utf8');
+          if (key === '\u0003') quit();
+          if (key === '\u001b[A' || key === 'k') { selected = Math.max(0, selected - 1); void draw(); return; }
+          if (key === '\u001b[B' || key === 'j') { selected = Math.min(Math.max(0, visibleRows.length - 1), selected + 1); void draw(); return; }
+          if ((key === '\u001b[C' || key === 'l') && visibleRows[selected]?.expandable) {
+            expanded.add(visibleRows[selected]!.key);
+            void draw(); return;
+          }
+          if (key === '\u001b[D' || key === 'h') {
+            const cur = visibleRows[selected];
+            if (cur?.expandable && expanded.has(cur.key)) { expanded.delete(cur.key); void draw(); return; }
+            if (cur?.parentKey && expanded.has(cur.parentKey)) {
+              const parentIdx = visibleRows.findIndex((r) => r.key === cur.parentKey);
+              expanded.delete(cur.parentKey);
+              if (parentIdx >= 0) selected = parentIdx;
+              void draw(); return;
+            }
+          }
+          if ((key === '\r' || key === '\n' || key === ' ') && visibleRows[selected]?.expandable) {
+            const group = visibleRows[selected]!.key;
+            if (expanded.has(group)) expanded.delete(group); else expanded.add(group);
+            void draw(); return;
+          }
+          const watchId = visibleRows[selected]?.watch;
+          if ((key === '\r' || key === '\n') && watchId) {
+            stdin.setRawMode(false);
+            stdin.pause();
+            process.stdout.write(`${MOUSE_OFF}\u001b[H\u001b[2J`);
+            child = spawnElanous(['loop', 'trigger', 'watch', watchId, '--state-root', stateRoot], { bin: join(root, 'bin', 'elanous.mjs'), stateDir: stateRoot, stdio: 'inherit' });
+            const back = (): void => { child = undefined; stdin.setRawMode(true); stdin.resume(); process.stdout.write(MOUSE_ON); void draw(); };
+            child.on('exit', back);
+            child.on('error', back);
+          }
+          return;
+        }
         let open: string | undefined;
         for (const key of ls.splitKeys(chunk.toString('utf8'))) {
           const next = ls.listKey(state, key, ids.length, ls.listPageRows(size().height));
@@ -495,23 +593,23 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           state = next.state;
           if (next.action === 'open') open = ids[state.cursor];
         }
-        if (!open) { draw(); return; }
+        if (!open) { void draw(); return; }
         stdin.setRawMode(false);
         stdin.pause();
         process.stdout.write(`${MOUSE_OFF}\u001b[H\u001b[2J`);
         // the child carries this universe's stamp (spawnElanous), like the reconciler's els children
         const args = kind === 'loops' ? ['loop', 'view', open, '--state-root', stateRoot] : ['loop', 'trigger', 'watch', open, '--state-root', stateRoot];
         child = spawnElanous(args, { bin: join(root, 'bin', 'elanous.mjs'), stateDir: stateRoot, stdio: 'inherit' });
-        const back = (): void => { child = undefined; stdin.setRawMode(true); stdin.resume(); process.stdout.write(MOUSE_ON); draw(); };
+        const back = (): void => { child = undefined; stdin.setRawMode(true); stdin.resume(); process.stdout.write(MOUSE_ON); void draw(); };
         child.on('exit', back);
         child.on('error', back);
       });
     }
-    draw();
+    await draw();
     for (;;) {
       await new Promise((done) => setTimeout(done, 2_000));
       if (child) continue;
-      if (stamp() !== last || Math.floor(Date.now() / 60_000) !== minute) draw();
+      if (stamp() !== last || Math.floor(Date.now() / 60_000) !== minute) await draw();
     }
   });
   trigger.command('loops <space>').description('Read-only list of the loop agents (agent.yaml) — the «↻ loops (N)» els tab: scroll · page · / search · e exceptions · Enter opens the agent\'s view')
@@ -549,7 +647,15 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const sec = Number(opts.ifStale);
         if (!Number.isFinite(sec) || sec <= 0) throw new Error('--if-stale must be a positive number of seconds');
         const last = lastTriggerTickBeat(stateRoot);
-        if (!tickIsStale(last, new Date(at), sec)) { await output({ at, skipped: 'fresh', lastBeat: last, ifStaleSec: sec }, !!opts.json); return; }
+        if (!tickIsStale(last, new Date(at), sec)) {
+          // LOOP-RETRY-WAIT-STUCK: never skip a tick as fresh when a live trigger has a due retry-wait row.
+          const checkDb = openTriggerRegistry(stateRoot);
+          const dueRetries = (() => { try { return listDueRetryWait(checkDb, new Date(at)).length; } finally { checkDb.close(); } })();
+          if (dueRetries === 0) {
+            await output({ at, skipped: 'fresh', lastBeat: last, ifStaleSec: sec }, !!opts.json);
+            return;
+          }
+        }
       }
       const db = openTriggerRegistry(stateRoot);
       try {

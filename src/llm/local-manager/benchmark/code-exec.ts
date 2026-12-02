@@ -4,7 +4,7 @@
 // 동형: temperature 0·순차·실행 기반). 순수 실행 유틸 — 모델/네트워크 무관·주입(runner)로 테스트.
 //
 // 안전: `python3 -I`(격리 모드·유저 site 무시) + 하드 타임아웃 + stdin 차단. 코드는 로컬 벤치 전용이며
-// node-b/본머신 로컬 실행이라 매매/발송/외부와 무접촉(불변식). 절대 신뢰 입력이 아니므로 timeout·kill 강제.
+// msb1/본머신 로컬 실행이라 매매/발송/외부와 무접촉(불변식). 절대 신뢰 입력이 아니므로 timeout·kill 강제.
 
 import { spawn } from 'node:child_process';
 

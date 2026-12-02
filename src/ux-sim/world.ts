@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
@@ -9,8 +9,18 @@ import dgram from 'node:dgram';
 import dns from 'node:dns';
 import dnsPromises from 'node:dns/promises';
 import childProcess from 'node:child_process';
-import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import {
+  assertRealTargetGuards,
+  assertScenarioReceiptJsonSafe,
+  assertScenarioTargetAllowed,
+  resolveScenarioTarget,
+  type ScenarioTarget,
+  type ScenarioTargetDeclaration,
+  type ScenarioTargetSelection,
+  type ValidatedScenarioRealGuards,
+} from './scenario-target.js';
 import { parseSimChaos, parseSimWorld as parseSimWorldSchema, parseSimWorldExpectation, parseSimWorldInjections, parseSimWorldProcesses, type SimChaosFault, type SimRecoveryExpectation, type SimWorldApp, type SimWorldInjection, type SimWorldProcess } from './world-schema.js';
 import { createFakeGh } from './fake-gh.js';
 import { createFakeCred } from './fake-cred.js';
@@ -68,16 +78,16 @@ const WORLD_EVENT_TO_SCENARIO_INPUT: Readonly<Record<string, string>> = {
 } as const;
 
 const GATE_ROSTER_WORLD_CASES: Readonly<Record<string, { scenario: GateRosterScenario; verdict: string }>> = {
-  'gate-pools-pinned-sweep': { scenario: { poolSpec: 'pool-node-b@node-b:4,pool-mshq@mshq:2',
-    imageDigests: { 'pool-node-b': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'a'.repeat(64)}` } }, verdict: 'pass' },
-  'gate-mshq-unavailable': { scenario: { poolSpec: 'pool-mshq@mshq:2,pool-node-b@node-b:4', fileCount: 1,
-    imageDigests: { 'pool-node-b': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'a'.repeat(64)}` }, unreachableHosts: ['pool-mshq'] }, verdict: 'pass' },
-  'gate-both-unavailable': { scenario: { poolSpec: 'pool-node-b@node-b:4,pool-mshq@mshq:2',
-    imageDigests: { 'pool-node-b': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'a'.repeat(64)}` }, unreachableHosts: ['pool-node-b', 'pool-mshq'] }, verdict: 'measurement-unavailable' },
-  'gate-digest-mismatch': { scenario: { poolSpec: 'pool-node-b@node-b:4,pool-mshq@mshq:2',
-    imageDigests: { 'pool-node-b': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'b'.repeat(64)}` } }, verdict: 'image-fingerprint-mismatch' },
-  'gate-no-pinned-image': { scenario: { poolSpec: 'pool-node-b@node-b:4,pool-mshq@mshq:2',
-    imageDigests: { 'pool-node-b': null, 'pool-mshq': null } }, verdict: 'measurement-unavailable' },
+  'gate-pools-pinned-sweep': { scenario: { poolSpec: 'pool-msb1@msb1:4,pool-mshq@mshq:2',
+    imageDigests: { 'pool-msb1': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'a'.repeat(64)}` } }, verdict: 'pass' },
+  'gate-mshq-unavailable': { scenario: { poolSpec: 'pool-mshq@mshq:2,pool-msb1@msb1:4', fileCount: 1,
+    imageDigests: { 'pool-msb1': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'a'.repeat(64)}` }, unreachableHosts: ['pool-mshq'] }, verdict: 'pass' },
+  'gate-both-unavailable': { scenario: { poolSpec: 'pool-msb1@msb1:4,pool-mshq@mshq:2',
+    imageDigests: { 'pool-msb1': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'a'.repeat(64)}` }, unreachableHosts: ['pool-msb1', 'pool-mshq'] }, verdict: 'measurement-unavailable' },
+  'gate-digest-mismatch': { scenario: { poolSpec: 'pool-msb1@msb1:4,pool-mshq@mshq:2',
+    imageDigests: { 'pool-msb1': `sha256:${'a'.repeat(64)}`, 'pool-mshq': `sha256:${'b'.repeat(64)}` } }, verdict: 'image-fingerprint-mismatch' },
+  'gate-no-pinned-image': { scenario: { poolSpec: 'pool-msb1@msb1:4,pool-mshq@mshq:2',
+    imageDigests: { 'pool-msb1': null, 'pool-mshq': null } }, verdict: 'measurement-unavailable' },
 };
 
 export interface SimWorldSpec {
@@ -139,6 +149,24 @@ export interface WorldScenarioResult {
   appSimulationEvidence?: { events: string[]; tableRows: Record<string, number>; screenText: string; screenStatus?: 'unmeasured' };
   noviceVersioning?: { tasks: NoviceTaskEvidence[]; elapsedBasis: 'screen-and-action estimate' };
   externalNetworkEvents?: SimNetworkEvent[];
+  target?: ScenarioTarget;
+  targetSource?: ScenarioTargetSelection['source'];
+  realGuards?: ValidatedScenarioRealGuards;
+}
+
+export interface RunWorldScenarioOptions {
+  readonly target?: ScenarioTarget;
+}
+
+export interface ScenarioReceiptDifference {
+  readonly path: string;
+  readonly left: unknown;
+  readonly right: unknown;
+}
+
+export interface ScenarioReceiptDiff {
+  readonly equal: boolean;
+  readonly differences: readonly ScenarioReceiptDifference[];
 }
 
 /** Structural contract shared with runWorldRegressionSuite (R-MKT #36347). */
@@ -2239,7 +2267,12 @@ export function sandboxedRunnerCommand(testRoot: string, cwd: string): { command
   throw new Error(`network-zero simulation has no supported OS sandbox for ${process.platform}; refusing to execute without network isolation`);
 }
 
-function invokeSandboxedWorldRunner(world: SimWorld, scenarioFile: string, networkProbe = false): string {
+function invokeSandboxedWorldRunner(
+  world: SimWorld,
+  scenarioFile: string,
+  networkProbe = false,
+  targetEnv?: { readonly target: ScenarioTarget; readonly realGuards?: ValidatedScenarioRealGuards },
+): string {
   const testRoot = getTestStateRoot();
   if (!testRoot) throw new Error('sim worlds require an explicit --test universe');
   const cwd = process.cwd();
@@ -2251,22 +2284,130 @@ function invokeSandboxedWorldRunner(world: SimWorld, scenarioFile: string, netwo
     cwd, encoding: 'utf8',
     env: { ...process.env, ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
       ELANOUS_SIM_WORLD_SCENARIO: resolve(scenarioFile), ELANOUS_SIM_WORLD_OS_SANDBOXED: '1',
-      ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0' },
+      ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0',
+      ...(targetEnv ? {
+        ELANOUS_SIM_SCENARIO_TARGET: targetEnv.target,
+        ...(targetEnv.realGuards ? {
+          ELANOUS_SIM_REAL_STOP_FILE: targetEnv.realGuards.stopFile,
+          ELANOUS_SIM_REAL_SYNTHETIC_MARKER: '1',
+        } : {}),
+      } : {}) },
   });
   if (child.error) throw child.error;
   if (child.status !== 0) throw new Error((child.stderr || child.stdout || `sandbox runner exited ${child.status}`).trim());
   return child.stdout.trim();
 }
 
-export async function runWorldScenario(world: SimWorld, scenarioFile: string): Promise<WorldScenarioResult> {
-  const output = invokeSandboxedWorldRunner(world, scenarioFile);
+function readScenarioTargetDeclaration(scenarioFile: string): ScenarioTargetDeclaration {
+  const fullPath = resolve(scenarioFile);
+  if (fullPath.endsWith('.ts') || fullPath.endsWith('.js') || fullPath.endsWith('.mjs')) return {};
+  const parsed = parseYaml(readFileSync(fullPath, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const row = parsed as Record<string, unknown>;
+  return {
+    ...(row.target !== undefined ? { target: row.target as ScenarioTargetDeclaration['target'] } : {}),
+    ...(row.real !== undefined ? { real: row.real as ScenarioTargetDeclaration['real'] } : {}),
+  };
+}
+
+export async function runWorldScenario(
+  world: SimWorld,
+  scenarioFile: string,
+  options?: RunWorldScenarioOptions,
+): Promise<WorldScenarioResult> {
+  const declaration = readScenarioTargetDeclaration(scenarioFile);
+  const selection = resolveScenarioTarget(declaration.target, options?.target);
+  const testRoot = getTestStateRoot();
+  assertScenarioTargetAllowed(selection.target, testRoot);
+  const realGuards = assertRealTargetGuards(declaration, options?.target);
+  if (realGuards && existsSync(realGuards.stopFile)) {
+    throw new Error(`real target stop switch active: ${realGuards.stopFile}`);
+  }
+  const output = invokeSandboxedWorldRunner(world, scenarioFile, false, { target: selection.target, realGuards });
   let result: WorldScenarioResult;
   try { result = JSON.parse(output) as WorldScenarioResult; }
   catch { throw new Error(`sim world runner returned invalid JSON: ${output}`); }
   const completed = applyDeviceFidelity(result) as WorldScenarioResult;
   recordSimWorldCoverage({ world, deviceIds: result.devices, pass: completed.pass, verdict: completed.verdict, recordingIds: result.recordingIds,
     scenarioFile, observations: completed.observations });
-  return completed;
+  return {
+    ...completed,
+    target: selection.target,
+    targetSource: selection.source,
+    ...(realGuards ? { realGuards } : {}),
+  };
+}
+
+/** Deterministic structural diff for two JSON-safe scenario receipts (SIM-SCENARIO-TARGET-WIRE). */
+export function diffScenarioReceipts(left: unknown, right: unknown): ScenarioReceiptDiff {
+  assertScenarioReceiptJsonSafe(left);
+  assertScenarioReceiptJsonSafe(right);
+  const differences: ScenarioReceiptDifference[] = [];
+  const compare = (a: unknown, b: unknown, path: string): void => {
+    if (a === b) return;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) {
+      differences.push({ path, left: a, right: b });
+      return;
+    }
+    if (Array.isArray(a) && Array.isArray(b)) {
+      const len = Math.max(a.length, b.length);
+      for (let i = 0; i < len; i += 1) {
+        if (i >= a.length || i >= b.length) {
+          differences.push({ path: `${path}[${i}]`, left: i < a.length ? a[i] : undefined, right: i < b.length ? b[i] : undefined });
+        } else {
+          compare(a[i], b[i], `${path}[${i}]`);
+        }
+      }
+      return;
+    }
+    const leftObj = a as Record<string, unknown>;
+    const rightObj = b as Record<string, unknown>;
+    const keys = [...new Set([...Object.keys(leftObj), ...Object.keys(rightObj)])].sort();
+    for (const key of keys) {
+      const childPath = path ? `${path}.${key}` : key;
+      const hasLeft = Object.prototype.hasOwnProperty.call(leftObj, key);
+      const hasRight = Object.prototype.hasOwnProperty.call(rightObj, key);
+      if (!hasLeft || !hasRight) {
+        differences.push({ path: childPath, left: hasLeft ? leftObj[key] : undefined, right: hasRight ? rightObj[key] : undefined });
+      } else {
+        compare(leftObj[key], rightObj[key], childPath);
+      }
+    }
+  };
+  compare(left, right, '$');
+  return { equal: differences.length === 0, differences };
+}
+
+/** Write a real-target stop switch file strictly inside the active --test universe (SIM-SCENARIO-TARGET-WIRE). */
+export function writeScenarioStopSwitch(
+  stopFilePath: string,
+  reason = 'operator-stop',
+): { readonly stopFile: string; readonly stoppedAt: string; readonly reason: string } {
+  const testRoot = getTestStateRoot();
+  if (!testRoot) throw new Error('sim stop requires --test isolated mode');
+  if (!stopFilePath || !stopFilePath.trim()) throw new Error('stop-file path is required');
+  const logicalTestRoot = resolve(testRoot);
+  const physicalTestRoot = realpathSync(logicalTestRoot);
+  const rawResolved = isAbsolute(stopFilePath) ? resolve(stopFilePath) : resolve(physicalTestRoot, stopFilePath);
+  const logicalRel = relative(logicalTestRoot, rawResolved);
+  const resolvedTarget = logicalRel && logicalRel !== '..' && !logicalRel.startsWith(`..${sep}`) && !isAbsolute(logicalRel)
+    ? join(physicalTestRoot, logicalRel)
+    : rawResolved;
+  const parentDir = dirname(resolvedTarget);
+  const relCandidate = relative(physicalTestRoot, resolvedTarget);
+  if (!relCandidate || relCandidate === '..' || relCandidate.startsWith(`..${sep}`) || isAbsolute(relCandidate)) {
+    throw new Error('stop-file path must stay inside the active --test universe');
+  }
+  mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  const physicalParent = realpathSync(parentDir);
+  const relParent = relative(physicalTestRoot, physicalParent);
+  if (relParent === '..' || relParent.startsWith(`..${sep}`) || isAbsolute(relParent)) {
+    throw new Error('stop-file parent escaped the active --test universe');
+  }
+  const stopFile = join(physicalParent, resolvedTarget.slice(parentDir.length).replace(/^[/\\]+/, ''));
+  const stoppedAt = new Date().toISOString();
+  writeFileSync(stopFile, `${JSON.stringify({ stopped: true, stoppedAt, reason }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  return { stopFile, stoppedAt, reason };
 }
 
 /** Integration probe through the same runner and OS policy used by runWorldScenario. */

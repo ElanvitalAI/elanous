@@ -17,6 +17,25 @@ import { memoryDbPath, memoryDbPathIn, mergeStrayMemoryDbOnce, migrateLegacyMemo
 import { provenanceRefs, provenanceTags, elanousSelfProvenance } from './provenance.js';
 import { within } from '../time/db-window.js';
 import { debug } from '../debug/log.js';
+import {
+  ensureHumanOriginArchiveTable,
+  listHumanOriginArchive,
+  loadHumanOriginRetentionPolicy,
+  parseHumanOriginRetentionPolicy,
+  resolveHumanOriginRetentionPolicyPath,
+  type HumanOriginArchiveRow,
+  type HumanOriginRetentionPolicy,
+} from './human-origin-retention.js';
+
+export {
+  ensureHumanOriginArchiveTable,
+  listHumanOriginArchive,
+  loadHumanOriginRetentionPolicy,
+  parseHumanOriginRetentionPolicy,
+  resolveHumanOriginRetentionPolicyPath,
+  type HumanOriginArchiveRow,
+  type HumanOriginRetentionPolicy,
+};
 
 /** Cross-surface memory DB path — managed memory 네임스페이스(memory-db-path). scoped:
  *  ELANOUS_STATE_DIR 격리 인스턴스는 각자 ambient-recall store(운영 무오염). 종전 `~/.elanous/conatus/`
@@ -128,6 +147,7 @@ export function openSurfaceEventsDb(path: string = surfaceEventsDbPath()): Datab
   )`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_signals_ts ON signals(ts)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_signals_surface ON signals(surface, kind)`);
+  ensureHumanOriginArchiveTable(db);
   db.run(`CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_events_surface ON events(surface, direction)`);
   // GEN 마이그레이션 — 기존 DB에 category/domain 없으면 추가.
@@ -598,6 +618,8 @@ export interface PruneOpts {
   /** 이 미만 중요도만 대상(기본 5). 중요 발송은 보존. */
   importanceFloor?: number;
   nowExpr?: string; // 테스트 seam(기본 'now')
+  /** Declarative human-origin retention policy override (defaults to graphs/policies/mem-human-origin-retention.yaml). */
+  retentionPolicy?: HumanOriginRetentionPolicy;
 }
 
 /** ★ P4.3 retention/망각 — 오래되고(>90d) 덜 중요하며(imp<5) 한 번도 회상 안 된
@@ -606,14 +628,48 @@ export interface PruneOpts {
 export function pruneStaleEvents(db: Database, opts: PruneOpts = {}): number {
   const maxAgeDays = opts.maxAgeDays ?? 90;
   const impFloor = opts.importanceFloor ?? 5;
+  const nowExpr = opts.nowExpr ?? 'now';
   const cutoff = `-${maxAgeDays} days`;
+  const retentionPolicy = opts.retentionPolicy ?? loadHumanOriginRetentionPolicy();
+  const signalDays = retentionPolicy.rawSignalRetentionDays;
+  const humanRetentionDays = retentionPolicy.humanOriginRetentionDays;
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='signals'").get()) {
-    db.prepare(`DELETE FROM signals WHERE julianday(ts) < julianday(?, '-${SURFACE_SIGNAL_RETENTION_DAYS} days')`)
-      .run(opts.nowExpr ?? 'now');
+    if (retentionPolicy.archiveBeforeSignalPrune) {
+      ensureHumanOriginArchiveTable(db);
+      const expiring = db.prepare(
+        `SELECT id, ts, surface, direction, kind, session_id, thread_id, text, summary, importance, tags, refs, category, domain
+         FROM signals WHERE julianday(ts) < julianday(?, ?)`,
+      ).all(nowExpr, `-${signalDays} days`) as Array<{
+        id: string; ts: string; surface: string; direction: string; kind: string | null;
+        session_id: string | null; thread_id: string | null; text: string; summary: string | null;
+        importance: number | null; tags: string | null; refs: string | null;
+        category: string | null; domain: string | null;
+      }>;
+      const insertArchive = db.prepare(
+        `INSERT OR IGNORE INTO human_origin_archive
+         (id, ts, archived_at, surface, direction, kind, session_id, thread_id, text, summary, importance, tags, refs, category, domain)
+         VALUES (?, ?, datetime(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const row of expiring) {
+        if (classifySurfaceUtteranceOrigin(row) === 'human') {
+          insertArchive.run(
+            row.id, row.ts, nowExpr, row.surface, row.direction, row.kind,
+            row.session_id, row.thread_id, row.text, row.summary,
+            row.importance, row.tags, row.refs, row.category, row.domain,
+          );
+        }
+      }
+    }
+    db.prepare(`DELETE FROM signals WHERE julianday(ts) < julianday(?, ?)`)
+      .run(nowExpr, `-${signalDays} days`);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='human_origin_archive'").get()) {
+    db.prepare(`DELETE FROM human_origin_archive WHERE julianday(ts) < julianday(?, ?)`)
+      .run(nowExpr, `-${humanRetentionDays} days`);
   }
   const ids = (db.prepare(
     `SELECT id FROM events WHERE ts < datetime(?, ?) AND (importance IS NULL OR importance < ?) AND (recall_count IS NULL OR recall_count = 0)`,
-  ).all(opts.nowExpr ?? 'now', cutoff, impFloor) as Array<{ id: string }>).map(r => r.id);
+  ).all(nowExpr, cutoff, impFloor) as Array<{ id: string }>).map(r => r.id);
   if (!ids.length) return 0;
   const q = ids.map(() => '?').join(',');
   db.prepare(`DELETE FROM events_fts WHERE id IN (${q})`).run(...ids);

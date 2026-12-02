@@ -93,7 +93,7 @@ export function readShardHostResources(): ShardRunMode['hostResources'] | undefi
       if (availableKiB) freeMemoryGiB = Number(availableKiB) / (1024 ** 2);
     }
     if (process.platform === 'darwin') {
-      // macOS freemem excludes reclaimable cache; node-b reported 5 GiB free of 512 GiB while
+      // macOS freemem excludes reclaimable cache; msb1 reported 5 GiB free of 512 GiB while
       // memory_pressure reported 91% available. A freemem cap would silently serialize the gate.
       const pressure = Bun.spawnSync(['memory_pressure', '-Q'], { stdout: 'pipe', stderr: 'ignore', timeout: 2_000 });
       const percent = /System-wide memory free percentage:\s*(\d+(?:\.\d+)?)%/.exec(Buffer.from(pressure.stdout).toString('utf8'))?.[1];
@@ -704,7 +704,7 @@ export function remoteShardArgArgs(shard: RemoteShardSpec, options?: { planFile?
   return args;
 }
 
-/** Full remote command for one shard — the exact argv a remote host (e.g. an node-b pod shard) would run. */
+/** Full remote command for one shard — the exact argv a remote host (e.g. an msb1 pod shard) would run. */
 export function remoteShardArgv(shard: RemoteShardSpec, options?: { planFile?: string }): string[] {
   return ['bun', 'bin/elanous.mjs', '--test', 'self', 'gate', '--changed', '--shards', String(shard.totalShards), ...remoteShardArgArgs(shard, options)];
 }

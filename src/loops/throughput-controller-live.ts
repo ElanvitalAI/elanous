@@ -22,7 +22,9 @@ import { dirname, join } from 'node:path';
 import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
 import { ageMin, HOUR_MS, inWindow } from '../kit/kpi/index.js';
-import { boardLine, classifyRepairOwner, classifyVerdictDecision, decideThroughput, evaluateJudgeCandidateVerdicts, executeThroughput, FROZEN_MIN, renderThroughputBlock,
+import { runGhCliWithResult } from '../git-fs/gh-cli.js';
+import { boardLine, classifyCellLinkBoardScope, classifyRepairOwner, classifyVerdictDecision, decideThroughput, evaluateJudgeCandidateVerdicts, executeThroughput, FROZEN_MIN, LEVERS, renderThroughputBlock,
+  type CellLinkBoardInput, type CellLinkBoardScope, type CellLinkBoardScopeInput, type CellLinkPrMeta, type CellLinkSourceError, type CellLinkSweepRecord,
   type JudgeVerdictLedgerState, type JudgeVerdictRecord, type ThroughputActuators, type ThroughputSnapshot, type TpOpenPr, type TpReceipt, type TpRefusal } from './throughput-controller.js';
 import { hostsFor } from '../kit/resource-facts/index.js';
 import { liveLandSlots, liveThroughputTargets } from '../kit/stage-slots/live.js';
@@ -244,9 +246,150 @@ export function readLandLedger(stateRoot: string, nowMs: number, openHeads: Read
   return { graphLands, churn, awaiting, avgTickMin };
 }
 
-function gitLines(cwd: string, args: string[]): string[] | null {
+function gitStdout(cwd: string, args: string[]): string | null {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }); // Source: one log read per probe.
-  return r.status === 0 ? r.stdout.split('\n') : null;
+  return r.status === 0 ? r.stdout : null;
+}
+
+function gitLines(cwd: string, args: string[]): string[] | null {
+  const out = gitStdout(cwd, args);
+  return out === null ? null : out.split('\n');
+}
+
+function readRecentLandedPrs(cwd: string, nowMs: number): { readonly prs: readonly number[]; readonly metaByPr: Map<number, CellLinkPrMeta> } | null {
+  const raw = gitStdout(cwd, ['log', 'origin/main', `--since=${new Date(nowMs - HOUR).toISOString()}`, '--format=%x1e%s%x1f%b']);
+  if (raw === null) return null;
+  const prs: number[] = [];
+  const seen = new Set<number>();
+  const metaByPr = new Map<number, CellLinkPrMeta>();
+  for (const chunk of raw.split('\x1e')) {
+    if (!chunk.trim()) continue;
+    const sep = chunk.indexOf('\x1f');
+    const subject = (sep >= 0 ? chunk.slice(0, sep) : chunk).trim();
+    const body = sep >= 0 ? chunk.slice(sep + 1).trim() : '';
+    const m = /\(#(\d+)\)\s*$/u.exec(subject);
+    if (!m) continue;
+    const pr = Number(m[1]);
+    if (!seen.has(pr)) {
+      seen.add(pr);
+      prs.push(pr);
+    }
+    if (!metaByPr.has(pr)) {
+      metaByPr.set(pr, { number: pr, title: subject, body });
+    }
+  }
+  return { prs, metaByPr };
+}
+
+/** THROUGHPUT-CELL-LINK-BOARD-SCOPE: strictly read #40437 LAND-CELL-LINK-ALWAYS sweep rows (fail-closed on read/parse error). */
+export function readCellLinkSweepRowsStrict(stateRoot: string): { readonly rows: readonly CellLinkSweepRecord[]; readonly error?: string } {
+  const filePath = join(stateRoot, 'land-graph', 'cell-link.jsonl');
+  if (!existsSync(filePath)) return { rows: [] };
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch (e) {
+    return { rows: [], error: `cell-link.jsonl: ${short(e)}` };
+  }
+  const rows: CellLinkSweepRecord[] = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.pr !== 'number' || typeof parsed.action !== 'string' || !Array.isArray(parsed.cells)) continue;
+      rows.push({
+        pr: parsed.pr,
+        ...(typeof parsed.version === 'string' ? { version: parsed.version } : {}),
+        action: parsed.action,
+        cells: parsed.cells.filter((c): c is string => typeof c === 'string'),
+        ...(typeof parsed.basis === 'string' ? { basis: parsed.basis } : {}),
+        ...(Array.isArray(parsed.unknown) ? { unknown: parsed.unknown.filter((u): u is string => typeof u === 'string') } : {}),
+      });
+    } catch (e) {
+      return { rows: [], error: `cell-link.jsonl: ${short(e)}` };
+    }
+  }
+  return { rows };
+}
+
+export interface MergedPrProbeResult {
+  readonly metas?: readonly CellLinkPrMeta[];
+  readonly errors?: readonly CellLinkSourceError[];
+  readonly globalError?: string;
+}
+
+export interface ProbeCellLinkBoardScopeInput extends Omit<CellLinkBoardScopeInput, 'prMetaByNumber' | 'prReadErrors'> {
+  readonly localPrMeta?: ReadonlyMap<number, CellLinkPrMeta>;
+  readonly readMergedPrs?: (pendingPrs: readonly number[]) => MergedPrProbeResult;
+}
+
+/**
+ * THROUGHPUT-CELL-LINK-BOARD-SCOPE: classify recent lands locally first (current/other checklists + #40437 cell-link.jsonl
+ * + git commit metadata), then call `readMergedPrs` ONLY for still-unmatched PRs. Any gh/source refusal stays in
+ * `sourceReadFailed` and `boardUnknown` — never converted to 0 or linked.
+ */
+export function probeCellLinkBoardScope(input: ProbeCellLinkBoardScopeInput): CellLinkBoardScope {
+  const first = classifyCellLinkBoardScope({
+    ...input,
+    ...(input.localPrMeta ? { prMetaByNumber: input.localPrMeta } : {}),
+  });
+  const pendingPrs = [...new Set([...first.unattributed, ...first.boardUnknown])];
+  if (pendingPrs.length === 0 || !input.readMergedPrs) return first;
+
+  const probe = input.readMergedPrs(pendingPrs);
+  const mergedMeta = new Map<number, CellLinkPrMeta>(input.localPrMeta ?? []);
+  const returned = new Set<number>();
+  for (const meta of probe.metas ?? []) {
+    mergedMeta.set(meta.number, meta);
+    returned.add(meta.number);
+  }
+  const prReadErrors: CellLinkSourceError[] = [...(probe.errors ?? [])];
+  if (probe.globalError) {
+    const alreadyErrored = new Set(prReadErrors.map(e => e.pr).filter((n): n is number => typeof n === 'number'));
+    for (const pr of pendingPrs) {
+      if (!returned.has(pr) && !alreadyErrored.has(pr)) {
+        prReadErrors.push({ pr, source: 'gh', error: probe.globalError });
+      }
+    }
+  }
+  return classifyCellLinkBoardScope({
+    ...input,
+    prMetaByNumber: mergedMeta,
+    prReadErrors,
+  });
+}
+
+function fetchMergedPrMetaViaGh(cwd: string, pendingPrs: readonly number[]): MergedPrProbeResult {
+  const wanted = new Set(pendingPrs);
+  const res = runGhCliWithResult(['pr', 'list', '--state', 'merged', '--limit', '100', '--json', 'number,title,body,headRefName'], { cwd });
+  if (res.refused) return { globalError: `gh refused: ${res.refused}` };
+  if (!res.ok) return { globalError: `gh exit ${res.exitCode}: ${short(res.stderr.toString('utf8'))}` };
+  try {
+    const rows = JSON.parse(res.stdout.toString('utf8')) as Array<{ number?: unknown; title?: unknown; body?: unknown; headRefName?: unknown }>;
+    if (!Array.isArray(rows)) return { globalError: 'gh merged list returned non-array' };
+    const metas: CellLinkPrMeta[] = [];
+    const seen = new Set<number>();
+    for (const row of rows) {
+      if (typeof row.number !== 'number' || !wanted.has(row.number)) continue;
+      seen.add(row.number);
+      metas.push({
+        number: row.number,
+        title: typeof row.title === 'string' ? row.title : '',
+        body: typeof row.body === 'string' ? row.body : '',
+        headRef: typeof row.headRefName === 'string' ? row.headRefName : null,
+      });
+    }
+    const errors: CellLinkSourceError[] = [];
+    if (res.maybeTruncated) {
+      for (const pr of pendingPrs) {
+        if (!seen.has(pr)) errors.push({ pr, source: 'gh', error: 'gh merged list truncated before PR' });
+      }
+    }
+    return { metas, errors };
+  } catch (e) {
+    return { globalError: `gh merged parse: ${short(e)}` };
+  }
 }
 
 /** Files per merged PR from the squash commits of the last 3 h (refused PRs that have since landed). */
@@ -301,25 +444,56 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   const repo = resolveDevRepoRoot();
   if (!repo) unmeasured.push('repo(no git repo with origin/main: ELANOUS_REPO · repo.path · ~/elanous-hq/repo.git)');
   const cwd = repo ?? '';
-  const landedLines = repo ? gitLines(cwd, ['log', 'origin/main', `--since=${new Date(nowMs - HOUR).toISOString()}`, '--format=%s']) : null;
-  const landed = landedLines ? new Set(landedLines.flatMap(l => { const m = /\(#(\d+)\)\s*$/u.exec(l); return m ? [Number(m[1])] : []; })) : null;
+  const landedData = repo ? readRecentLandedPrs(cwd, nowMs) : null;
+  const landed = landedData ? new Set(landedData.prs) : null;
   if (!landed) unmeasured.push('lands(git log)');
 
   let version: string | null = null;
   let items: import('../release-loop/checklist.js').ChecklistItem[] | null = null;
+  let currentBoardReadError: string | undefined;
+  const otherBoards: CellLinkBoardInput[] = [];
   try {
     const { listChecklist } = await import('../release-loop/checklist.js');
     const { releaseLedgerRoot } = await import('../instance/resolve.js');
-    version = await throughputChecklistVersion(join(roots.seatState, '..'), releaseLedgerRoot());
-    items = listChecklist(version, releaseLedgerRoot()).items;
-  } catch (e) { unmeasured.push(`checklist(${short(e)})`); }
-  const greensLastHour = items ? items.filter(i => i.status === 'green' && inWindow(i.updatedAt, nowMs, HOUR)).length : null;
-  let landsWithoutCell: number | null = null;
-  if (items && landed) {
-    const cited = new Set<number>();
-    for (const i of items) for (const m of `${i.evidence ?? ''} ${i.source ?? ''} ${i.body ?? ''}`.matchAll(/#(\d{3,6})\b/gu)) cited.add(Number(m[1]));
-    landsWithoutCell = [...landed].filter(pr => !cited.has(pr)).length;
+    const ledgerRoot = releaseLedgerRoot();
+    version = await throughputChecklistVersion(join(roots.seatState, '..'), ledgerRoot);
+    items = listChecklist(version, ledgerRoot).items;
+    try {
+      const { assignedVersions } = await import('../release-loop/feature-store.js');
+      const curBase = version.trim().replace(/-.*$/u, '').toLowerCase();
+      for (const otherVer of assignedVersions(ledgerRoot)) {
+        if (otherVer.trim().replace(/-.*$/u, '').toLowerCase() === curBase) continue;
+        try {
+          otherBoards.push({ version: otherVer, items: listChecklist(otherVer, ledgerRoot).items });
+        } catch (e) {
+          otherBoards.push({ version: otherVer, items: null, readError: short(e) });
+        }
+      }
+    } catch (e) {
+      otherBoards.push({ version: '*', items: null, readError: `assignedVersions: ${short(e)}` });
+    }
+  } catch (e) {
+    currentBoardReadError = short(e);
+    unmeasured.push(`checklist(${currentBoardReadError})`);
   }
+  const greensLastHour = items ? items.filter(i => i.status === 'green' && inWindow(i.updatedAt, nowMs, HOUR)).length : null;
+  const sweep = readCellLinkSweepRowsStrict(roots.stateRoot);
+  const cellLinkScope = probeCellLinkBoardScope({
+    currentVersion: version,
+    landedPrs: landedData ? landedData.prs : null,
+    ...(!repo ? { landedReadError: 'no dev repo' } : !landedData ? { landedReadError: 'git log failed' } : {}),
+    currentBoardItems: items,
+    ...(currentBoardReadError ? { currentBoardReadError } : {}),
+    otherBoards,
+    sweepRows: sweep.rows,
+    ...(sweep.error ? { sweepReadError: sweep.error } : {}),
+    ...(landedData ? { localPrMeta: landedData.metaByPr } : {}),
+    ...(repo ? { readMergedPrs: (pending) => fetchMergedPrMetaViaGh(cwd, pending) } : {}),
+  });
+  const landsWithoutCell = cellLinkScope.currentBoardUnlinked;
+  if (cellLinkScope.sourceReadFailed.length > 0) unmeasured.push(`cell-link-source-read-failed(${cellLinkScope.sourceReadFailed.length})`);
+  if (cellLinkScope.missingBoards.length > 0) unmeasured.push(`cell-link-missing-boards(${cellLinkScope.missingBoards.map(m => m.version).join(',')})`);
+  if (cellLinkScope.boardUnknown.length > 0) unmeasured.push(`cell-link-board-unknown(${cellLinkScope.boardUnknown.length})`);
   let judgeReady: ThroughputSnapshot['judgeReady'] = null;
   let judgeVerdicts: JudgeVerdictLedgerState | undefined;
   try {
@@ -466,7 +640,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   return {
     throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
     now: now.toISOString(), version, targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
-    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell,
+    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell, cellLinkScope,
     land: { readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
       lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin, longestPhase: longestPhaseOf(tick?.phases) },
     churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, blockedHands, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
@@ -502,7 +676,7 @@ export function liveThroughputActuators(roots: TpRoots, nowMs = Date.now()): Thr
  * One controller run: snapshot → verdict → (live: machine levers + safety cards) → board line → block.
  * `stage` = live (the pulse) | manual (`eln pulse next` / `eln pulse throughput` without --execute: read only).
  */
-export async function runThroughputLive(roots: TpRoots, now: Date, stage: string): Promise<{ block: string; line: string }> {
+export async function runThroughputLive(roots: TpRoots, now: Date, stage: string): Promise<{ block: string; line: string; head: string }> {
   const snap = await liveThroughputSnapshot(roots, now);
   const verdict = decideThroughput(snap);
   const actuators = stage === 'live' ? liveThroughputActuators(roots, now.getTime()) : null;
@@ -524,6 +698,16 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
     const n = (st: string, ev?: string) => did.filter(d => d.status === st && (ev === undefined || d.evidence === ev)).length;
     appendFileSync(throughputLedgerPath(roots.stateRoot), `${JSON.stringify({ at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind),
       signal: verdict.binding.signal.slice(0, 240), actor: verdict.lever.actor, owner: verdict.lever.owner, sent: n('did'), inflight: n('skip', 'sent in the last 6 h'), failed: n('failed') })}\n`);
+    // OP-TURN-KPI-FIRST ③ — the KPI-tree root below target × drop.below_ratio on drop.consecutive rows = ONE OP incident (fail-open)
+    try { (await import('../kit/kpi-drop/live.js')).syncKpiDrop(roots.stateRoot, { slots: snap.land?.slots ?? null, idleHands: situation?.idleHands ?? null }, now); } catch { /* fail-open */ }
   }
-  return { block: renderThroughputBlock(verdict, did), line };
+  // OP-TURN-KPI-FIRST ② (pulse) — the pulse turn's fixed first line(s): the same verdict, the lever's owner, a wake line for a machine lever
+  let head = line;
+  try {
+    const kd = await import('../kit/kpi-drop/index.js');
+    const open = (await import('../kit/kpi-drop/live.js')).kpiDropOpen(roots.stateRoot)?.open === true;
+    head = kd.pulseHeadLines({ lands: verdict.measured.lands, greens: verdict.measured.greens, targets: verdict.measured.targets, binding: verdict.binding.kind,
+      lever: verdict.lever.id, actor: verdict.lever.actor, owner: verdict.lever.owner, wake: LEVERS[verdict.binding.kind]?.wake ?? null }, open).join('\n');
+  } catch { head = line; }
+  return { block: renderThroughputBlock(verdict, did), line, head };
 }

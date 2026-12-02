@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** On node-b, from a clean main checkout: bun scripts/measure-gate-shards.ts --shards 4 --measurements docs/measurements/td1-whole-gate-mechanical-2026-10-01.tsv
+/** On msb1, from a clean main checkout: bun scripts/measure-gate-shards.ts --shards 4 --measurements docs/measurements/td1-whole-gate-mechanical-2026-10-01.tsv
  * Runs the same tracked gate test files once together and once in GT2 memory-budgeted bundles.
  * Missing TSV planning rows are measured individually on this machine before either comparison run;
  * allow time for that calibration when the historical TSV is stale. No guessed RSS is used.
@@ -285,7 +285,7 @@ export async function measureGateComparison(options: {
 export async function main(argv: string[] = process.argv.slice(2), repo = process.cwd()): Promise<number> {
   const take = (flag: string): string | undefined => { const index = argv.indexOf(flag); return index < 0 ? undefined : argv[index + 1]; };
   if (argv.includes('--help')) {
-    console.error('bun scripts/measure-gate-shards.ts --shards N --measurements <TSV> [--budget-gib 8] (clean main checkout on node-b)');
+    console.error('bun scripts/measure-gate-shards.ts --shards N --measurements <TSV> [--budget-gib 8] (clean main checkout on msb1)');
     return 0;
   }
   const count = Number(take('--shards'));

@@ -23,27 +23,27 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 
 describe('policy allows / denies', () => {
   test('pre-approved test hosts need no RES approval in the test universe', () => {
-    for (const host of ['minim5', 'node-b', 'node-c'])
+    for (const host of ['minim5', 'msb1', 'minih'])
       expect(decideResAction(policy, { kind: 'test', host })).toMatchObject({ verdict: 'allow', rule: 'pre-approved-test-host' });
   });
   test('hand tests on mshq are denied with test-host alternatives', () => {
     const decision = decideResAction(policy, { kind: 'test', host: 'mshq' });
     expect(decision.verdict).toBe('deny');
     expect(decision.rule).toBe('forbidden-test-host');
-    expect(decision.alternatives).toEqual(['minim5', 'node-b', 'node-c']);
+    expect(decision.alternatives).toEqual(['minim5', 'msb1', 'minih']);
   });
   test('ops universe on a test host and unknown hosts go to RES', () => {
     expect(decideResAction(policy, { kind: 'test', host: 'minim5', universe: 'ops' })).toMatchObject({ verdict: 'ask', rule: 'ops-universe-needs-res' });
     expect(decideResAction(policy, { kind: 'test', host: 'aws1' })).toMatchObject({ verdict: 'ask', rule: 'cloud-host-needs-budget' });
-    expect(decideResAction(policy, { kind: 'test', host: 'user-laptop' })).toMatchObject({ verdict: 'ask', rule: 'unknown-host' });
+    expect(decideResAction(policy, { kind: 'test', host: 'joosung-laptop' })).toMatchObject({ verdict: 'ask', rule: 'unknown-host' });
   });
   test('pregate slot cap 2: one in flight allowed, two in flight denied with free alternatives', () => {
     expect(decideResAction(policy, { kind: 'pregate', host: 'minim5', inflight: 1 })).toMatchObject({ verdict: 'allow', rule: 'pregate-slot-free' });
     // Host-name keys stay quoted: the public export redacts private host literals, and an unquoted key is an identifier it must not rewrite.
-    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/node-c» are host-name fixtures, not numeric bounds.
-    const full = decideResAction(policy, { kind: 'pregate', host: 'minim5', inflight: 2, inflightByHost: { minim5: 2, 'node-b': 2, 'node-c': 0 } });
+    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/minih» are host-name fixtures, not numeric bounds.
+    const full = decideResAction(policy, { kind: 'pregate', host: 'minim5', inflight: 2, inflightByHost: { minim5: 2, 'msb1': 2, 'minih': 0 } });
     expect(full).toMatchObject({ verdict: 'deny', rule: 'pregate-slot-full' });
-    expect(full.alternatives).toEqual(['node-c']);
+    expect(full.alternatives).toEqual(['minih']);
     expect(decideResAction(policy, { kind: 'pregate', host: 'mshq', inflight: 0 })).toMatchObject({ verdict: 'deny', rule: 'forbidden-test-host' });
   });
   test('VM start within the $30/day budget is allowed; over the cap goes to RES; always-on is forbidden', () => {
@@ -57,14 +57,14 @@ describe('policy allows / denies', () => {
     expect(decideResAction(policy, { kind: 'vm-stop', host: 'aws2', idleMinutes: 29 })).toMatchObject({ verdict: 'deny', rule: 'vm-not-idle' });
   });
   test('config overrides apply; ill-typed fields fall back to the code default', () => {
-    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/node-c» are host-name fixtures, not numeric bounds.
-    const custom = resolveResPolicy({ policy: { defaultPregateSlots: 3, pregateSlots: { minim5: 1, 'node-b': 'four' }, load: { warnLoad1: -5, criticalLoad1: 70 }, preApprovedTestHosts: 'minim5' } });
+    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/minih» are host-name fixtures, not numeric bounds.
+    const custom = resolveResPolicy({ policy: { defaultPregateSlots: 3, pregateSlots: { minim5: 1, 'msb1': 'four' }, load: { warnLoad1: -5, criticalLoad1: 70 }, preApprovedTestHosts: 'minim5' } });
     expect(custom.defaultPregateSlots).toBe(3);
-    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/node-c» are host-name fixtures, not numeric bounds.
+    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/minih» are host-name fixtures, not numeric bounds.
     expect(custom.pregateSlots).toEqual({ minim5: 1 });
     expect(custom.load.warnLoad1).toBe(60);
     expect(custom.load.criticalLoad1).toBe(70);
-    expect(custom.preApprovedTestHosts).toEqual(['minim5', 'node-b', 'node-c']);
+    expect(custom.preApprovedTestHosts).toEqual(['minim5', 'msb1', 'minih']);
     expect(decideResAction(custom, { kind: 'pregate', host: 'minim5', inflight: 1 })).toMatchObject({ verdict: 'deny', rule: 'pregate-slot-full' });
   });
 });
@@ -169,7 +169,7 @@ describe('patrol thresholds trigger once', () => {
     expect(r2.fresh).toEqual([]);
   });
   test('VM pressure: all test hosts at load ≥ 40 starts one stopped VM within budget; idle 30 min stops it', () => {
-    const loaded = { ...emptySnapshot, hosts: [host('minim5', 45), host('node-b', 41), host('node-c', 52)],
+    const loaded = { ...emptySnapshot, hosts: [host('minim5', 45), host('msb1', 41), host('minih', 52)],
       vms: [{ host: 'aws1', state: 'stopped' as const }, { host: 'aws2', state: 'stopped' as const }] };
     const start = evaluatePatrol(loaded, policy, EMPTY_PATROL_STATE, at(0));
     expect(start.vm.map((v) => [v.action.kind, v.action.host, v.decision.verdict, v.decision.rule])).toEqual([['vm-start', 'aws1', 'allow', 'vm-start-within-budget']]);
@@ -185,7 +185,7 @@ describe('patrol thresholds trigger once', () => {
     expect(r.vm).toEqual([]);
   });
   test('card goes to OP (RES has no reader · KPI-OWNERS 11-29); nothing new = no card', () => {
-    const fresh = [{ key: 'load-warn:node-b', rule: 'load-warn', subject: 'node-b', severity: 'warn' as const, detail: 'load1 70.0 ≥ 60' }];
+    const fresh = [{ key: 'load-warn:msb1', rule: 'load-warn', subject: 'msb1', severity: 'warn' as const, detail: 'load1 70.0 ≥ 60' }];
     expect(patrolCard(fresh, false)?.to).toBe('OP');
     expect(patrolCard(fresh, false)?.body.startsWith('[수호자 · RES] 정책 밖 1건')).toBe(true);
     expect(patrolCard(fresh, true)?.to).toBe('OP');
@@ -200,7 +200,7 @@ describe('shadow report math', () => {
     const rows = [
       row('guardian', 'p1', 'allow'), row('res-tab', 'p1', 'allow'),
       row('guardian', 'p2', 'deny'), row('res-tab', 'p2', 'deny'),
-      row('guardian', 'p3', 'allow', 'node-b'), row('res-tab', 'p3', 'deny', 'node-b'),
+      row('guardian', 'p3', 'allow', 'msb1'), row('res-tab', 'p3', 'deny', 'msb1'),
       row('guardian', undefined, 'allow'), row('guardian', undefined, 'allow'),
       row('res-tab', 'p4', 'allow'),
       { ...row('guardian', 'p0', 'allow'), at: '2026-11-24T08:00:00.000Z' }, { ...row('res-tab', 'p0', 'deny'), at: '2026-11-24T08:00:00.000Z' },
@@ -209,7 +209,7 @@ describe('shadow report math', () => {
     expect(report.paired).toBe(3);
     expect(report.agreed).toBe(2);
     expect(report.agreementPercent).toBe(66.7);
-    expect(report.disagreements).toEqual([{ pairId: 'p3', at: '2026-11-25T11:00:00.000Z', action: 'pregate', host: 'node-b', guardian: 'allow', resTab: 'deny', rule: 'pregate-slot-free' }]);
+    expect(report.disagreements).toEqual([{ pairId: 'p3', at: '2026-11-25T11:00:00.000Z', action: 'pregate', host: 'msb1', guardian: 'allow', resTab: 'deny', rule: 'pregate-slot-free' }]);
     expect(report.guardianOnly).toBe(2);
     expect(report.resOnly).toBe(1);
     expect(report.days).toBe(1);
@@ -248,10 +248,10 @@ describe('ledger, inflight, collector, capsule', () => {
     const root = mkdtempSync(join(tmpdir(), 'res-decision-'));
     try {
       const path = join(root, 'events.jsonl');
-      recordResDecision({ source: 'res-tab', action: 'pregate', host: 'node-b', decision: 'deny', rule: 'res-tab', policyVersion: 'v1', pairId: 'p9', ref: 'mail#123' }, T0, path);
+      recordResDecision({ source: 'res-tab', action: 'pregate', host: 'msb1', decision: 'deny', rule: 'res-tab', policyVersion: 'v1', pairId: 'p9', ref: 'mail#123' }, T0, path);
       expect(readResourceLedger(path)).toEqual([{ event: 'res-decision', at: '2026-11-25T10:00:00.000Z',
-        row: { source: 'res-tab', action: 'pregate', host: 'node-b', decision: 'deny', rule: 'res-tab', policyVersion: 'v1', pairId: 'p9', ref: 'mail#123' } }]);
-      expect(() => parseResourceLedgerEvents('{"event":"res-decision","at":"2026-11-25T10:00:00.000Z","row":{"source":"guardian","action":"pregate","host":"node-b","decision":"maybe","rule":"x","policyVersion":"v1"}}\n'))
+        row: { source: 'res-tab', action: 'pregate', host: 'msb1', decision: 'deny', rule: 'res-tab', policyVersion: 'v1', pairId: 'p9', ref: 'mail#123' } }]);
+      expect(() => parseResourceLedgerEvents('{"event":"res-decision","at":"2026-11-25T10:00:00.000Z","row":{"source":"guardian","action":"pregate","host":"msb1","decision":"maybe","rule":"x","policyVersion":"v1"}}\n'))
         .toThrow('resource ledger invalid RES decision at line 1');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -260,11 +260,11 @@ describe('ledger, inflight, collector, capsule', () => {
     try {
       writeFileSync(join(dir, 'aaaaaaaaaaaa-light.lock'), '4101 minim5 tok1\n');
       writeFileSync(join(dir, 'bbbbbbbbbbbb-full.lock'), '4102 minim5 tok2\n');
-      writeFileSync(join(dir, 'cccccccccccc-full.lock'), '4103 node-b tok3\n');
-      writeFileSync(join(dir, 'dddddddddddd-full.lock'), '9999 node-b tok4\n');
+      writeFileSync(join(dir, 'cccccccccccc-full.lock'), '4103 msb1 tok3\n');
+      writeFileSync(join(dir, 'dddddddddddd-full.lock'), '9999 msb1 tok4\n');
       writeFileSync(join(dir, 'aaaaaaaaaaaa-light.lock.guard'), '');
-      // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/node-c» are host-name fixtures, not numeric bounds.
-      expect(pregateInflight(dir, (pid) => pid !== 9999)).toEqual({ minim5: 2, 'node-b': 1 });
+      // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/minih» are host-name fixtures, not numeric bounds.
+      expect(pregateInflight(dir, (pid) => pid !== 9999)).toEqual({ minim5: 2, 'msb1': 1 });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test('local live panes = distinct controlling ttys', () => {
@@ -284,10 +284,10 @@ describe('ledger, inflight, collector, capsule', () => {
     ])).toEqual([{ host: 'aws1', state: 'stopped' }, { host: 'gcp1', state: 'stopped' }, { host: 'gcp3', state: 'running' }]);
   });
   test('capsule brief carries the question, the policy and the instruction to record the verdict', () => {
-    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/node-c» are host-name fixtures, not numeric bounds.
+    // Source: 내부 문서 `LOOP-AGENTS` §2 rule 9 — «minim5/minih» are host-name fixtures, not numeric bounds.
     const brief = buildResCapsuleBrief({ question: 'Start aws1 for the 04:00 cut?', policy, events: [], hosts: [], pregateInflight: { minim5: 2 }, now: T0 });
     expect(brief).toContain('Start aws1 for the 04:00 cut?');
-    expect(brief).toContain('"preApprovedTestHosts": [\n    "minim5",\n    "node-b",\n    "node-c"\n  ]');
+    expect(brief).toContain('"preApprovedTestHosts": [\n    "minim5",\n    "msb1",\n    "minih"\n  ]');
     expect(brief).toContain('eln res shadow record --action <action> --host <host> --decision <allow|deny|ask> --ref capsule');
     expect(brief).toContain('{"minim5":2}');
   });
@@ -301,7 +301,7 @@ describe('patrol run (fake world · no signals · no network)', () => {
     const deps: PatrolRunDeps = {
       now: () => T0,
       config: () => ({ dormant: true }),
-      ledger: () => [{ event: 'host-readiness-heartbeat', at: '2026-11-25T09:58:00.000Z', heartbeat: { host: 'node-b', at: '2026-11-25T09:58:00.000Z', sshAvailable: true, maintenance: false, gateProtected: false, tools: {},
+      ledger: () => [{ event: 'host-readiness-heartbeat', at: '2026-11-25T09:58:00.000Z', heartbeat: { host: 'msb1', at: '2026-11-25T09:58:00.000Z', sshAvailable: true, maintenance: false, gateProtected: false, tools: {},
         sample: { loadPercent: 700, load15Percent: 600, memoryAvailablePercent: 40, rootDiskUsedPercent: 50, tmpDiskUsedPercent: 50, load1: 72 } } }],
       processTable: () => [
         { pid: 501, ppid: 1, pgid: 501, stat: 'S', tty: 'ttys001', rssKb: 1024, command: '/Users/x/.bun/bin/bun run worker.ts' },
@@ -326,13 +326,13 @@ describe('patrol run (fake world · no signals · no network)', () => {
     try {
       const w = world(root);
       const dry = await runResPatrol(w.deps, { dryRun: true });
-      expect(dry.fresh.map((f) => f.key)).toEqual(['load-warn:node-b']);
+      expect(dry.fresh.map((f) => f.key)).toEqual(['load-warn:msb1']);
       expect(w.cards).toEqual([]);
       expect(existsSync(join(root, 'state', 'state.json'))).toBe(false);
       const first = await runResPatrol(w.deps);
       expect(first.carded).toBe('OP');
       expect(w.cards.length).toBe(1);
-      expect(w.cards[0]!.body).toContain('load-warn · node-b — load1 72.0 ≥ 60');
+      expect(w.cards[0]!.body).toContain('load-warn · msb1 — load1 72.0 ≥ 60');
       const second = await runResPatrol(w.deps);
       expect(second.carded).toBeNull();
       expect(w.cards.length).toBe(1);
@@ -342,7 +342,7 @@ describe('patrol run (fake world · no signals · no network)', () => {
     const root = mkdtempSync(join(tmpdir(), 'res-patrol-vm-'));
     try {
       mkdirSync(join(root, 'inflight'));
-      for (const [name, hostName] of [['a1', 'minim5'], ['a2', 'minim5'], ['b1', 'node-b'], ['b2', 'node-b'], ['c1', 'node-c'], ['c2', 'node-c']] as const)
+      for (const [name, hostName] of [['a1', 'minim5'], ['a2', 'minim5'], ['b1', 'msb1'], ['b2', 'msb1'], ['c1', 'minih'], ['c2', 'minih']] as const)
         writeFileSync(join(root, 'inflight', `${name}-full.lock`), `7${name.charCodeAt(0)}${name.at(1)} ${hostName} tok\n`);
       let ran = 0;
       const w = world(root, { config: () => ({ vmStartCommand: 'echo start {host}' }), inflightDir: () => join(root, 'inflight'),

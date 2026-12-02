@@ -1811,11 +1811,11 @@ describe('gate baseline — introduced timeout-only standalone recheck', () => {
     const initial = buildGateBaselineReport(worktree, { status: 'pass', output: basePass, log: 'baseline clean' });
     expect(initial.introduced).toBe(1);
     const calls: unknown[][] = [];
-    const report = recheckTimeoutOnlyIntroducedFailures('/node-b/repo', initial, (cwd, target, name, timeoutMs) => {
+    const report = recheckTimeoutOnlyIntroducedFailures('/msb1/repo', initial, (cwd, target, name, timeoutMs) => {
       calls.push([cwd, target, name, timeoutMs]);
       return { observation: 'pass', elapsedMs: 2340, output: 'Ran 1 test across 1 file.\n1 pass' };
     });
-    expect(calls).toEqual([['/node-b/repo', file, 'waits for readiness', 60_000]]);
+    expect(calls).toEqual([['/msb1/repo', file, 'waits for readiness', 60_000]]);
     expect(report.introduced).toBe(0);
     expect(report.loadTimeout).toBe(1);
     expect(report.failures[0]?.attribution).toBe('load-timeout');
@@ -1828,13 +1828,13 @@ describe('gate baseline — introduced timeout-only standalone recheck', () => {
 
   test('failed timeout retry keeps introduced; mixed non-timeout failure skips all retries', () => {
     const initial = buildGateBaselineReport(worktree, { status: 'pass', output: basePass, log: 'baseline clean' });
-    const failed = recheckTimeoutOnlyIntroducedFailures('/node-b/repo', initial, () => ({ observation: 'failure', elapsedMs: 3210, output: '1 fail' }));
+    const failed = recheckTimeoutOnlyIntroducedFailures('/msb1/repo', initial, () => ({ observation: 'failure', elapsedMs: 3210, output: '1 fail' }));
     expect(failed.introduced).toBe(1);
     expect(failed.failures[0]?.attribution).toBe('introduced');
 
     const mixed = buildGateBaselineReport(`${worktree}\n${file}:\n(fail) asserts\nerror: expected true`, { status: 'pass', output: basePass, log: 'baseline clean' });
     let attempts = 0;
-    const unchanged = recheckTimeoutOnlyIntroducedFailures('/node-b/repo', mixed, () => { attempts += 1; return { observation: 'pass', elapsedMs: 1, output: 'pass' }; });
+    const unchanged = recheckTimeoutOnlyIntroducedFailures('/msb1/repo', mixed, () => { attempts += 1; return { observation: 'pass', elapsedMs: 1, output: 'pass' }; });
     expect(attempts).toBe(0);
     expect(unchanged.introduced).toBe(2);
     expect(unchanged.timeoutRechecks).toBeUndefined();
@@ -1850,7 +1850,7 @@ describe('gate baseline — introduced timeout-only standalone recheck', () => {
       })),
     };
     let attempts = 0;
-    const unchanged = recheckTimeoutOnlyIntroducedFailures('/node-b/repo', mixed, () => {
+    const unchanged = recheckTimeoutOnlyIntroducedFailures('/msb1/repo', mixed, () => {
       attempts += 1;
       return { observation: 'pass', elapsedMs: 1, output: 'pass' };
     });

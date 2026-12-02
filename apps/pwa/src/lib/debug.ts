@@ -89,6 +89,13 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
  *  회복된 뒤에도 「몇 건을 잃었나」를 물을 자리가 없었다 — 큐 상한 초과분을
  *  `splice` 로 ***조용히 버리고 세지 않았기 때문이다.***
  *  🔑 이 저장소의 규칙: ***세었으면 내보낸다. 그리고 「모른다」를 「없다」로 접지 않는다.*** */
+export const DEBUG_SKIP_BARE_CAPABILITY = 'skipped-bare-capability' as const;
+
+export type DebugSkipReason = typeof DEBUG_SKIP_BARE_CAPABILITY;
+
+/** 포워더 전송 결과 — 실제 전송 성공/실패와 bare 표면 미전송(생략)을 구별한다. */
+export type DebugFlushOutcome = boolean | 'sent' | 'failed' | DebugSkipReason;
+
 export interface ForwarderHealth {
   /** 지금 큐에 남은 레코드 수. */
   pending: number;
@@ -96,10 +103,14 @@ export interface ForwarderHealth {
   consecutiveFailures: number;
   /** 마지막 성공 업로드 시각(ms). 한 번도 성공 못 했으면 `null`. */
   lastOkAt: number | null;
+  /** 실제로 요청을 보낸 누적 배치 수(bare 미전송 생략은 포함하지 않는다). */
+  sentBatches: number;
   /** ⛔ 큐 상한을 넘겨 «버린» 누적 레코드 수 — 영영 잃은 것이다. */
   droppedByCap: number;
   /** 대체 통로(ACP)로 내보낸 누적 배치 수. */
   fallbackBatches: number;
+  /** 요청 없이 생략된 배치 수(사유별 구조 카운터). */
+  skipped: Readonly<Record<DebugSkipReason, number>>;
 }
 
 /** ⭐ 대체 전송기 — HTTP 가 굶을 때 쓸 «살아 있는» 통로(현재는 ACP WebSocket).
@@ -122,13 +133,15 @@ export class DebugForwarder {
   private inFlight = false;
   private consecutiveFailures = 0;
   private lastOkAt: number | null = null;
+  private sentBatches = 0;
   private droppedByCap = 0;
   private fallbackBatches = 0;
+  private skippedBareCapability = 0;
   /** 직전 flush 가 실패였나 — 회복 순간을 «한 번만» 알리기 위한 표시. */
   private wasFailing = false;
 
   constructor(
-    private readonly fetchFn: (body: string) => Promise<boolean> = defaultPost,
+    private readonly fetchFn: (body: string) => Promise<DebugFlushOutcome> = defaultPost,
     private readonly minLevel: ForwardLevel = 'debug',
     /** ⭐ 시험이 줄일 수 있게 열어 둔다 — 기본은 `POST_TIMEOUT_MS`. */
     private readonly postTimeoutMs: number = POST_TIMEOUT_MS,
@@ -140,8 +153,12 @@ export class DebugForwarder {
       pending: this.queue.length,
       consecutiveFailures: this.consecutiveFailures,
       lastOkAt: this.lastOkAt,
+      sentBatches: this.sentBatches,
       droppedByCap: this.droppedByCap,
       fallbackBatches: this.fallbackBatches,
+      skipped: {
+        [DEBUG_SKIP_BARE_CAPABILITY]: this.skippedBareCapability,
+      },
     };
   }
 
@@ -177,16 +194,28 @@ export class DebugForwarder {
     }
     const batch = this.queue.slice(0, MAX_BATCH);
     this.inFlight = true;
-    let ok = false;
+    let outcome: DebugFlushOutcome = false;
     // ⛔⭐⭐ **상한을 «여기»에도 둔다** — `defaultPost` 만 막으면 주입된 `fetchFn`(테스트·다른 전송기)이
     //   영영 pending 할 때 포워더가 그대로 잠긴다. 🔑 ***잠기면 그 창은 「눈을 잃고」 그것이 조용하다.***
     //   ⚠️ 타임아웃 뒤에도 원래 promise 는 계속 살아 있을 수 있다 — 결과를 «무시»할 뿐이다.
     //     그래서 큐를 비우지 않는다(아래 `if (ok)`): 중복 전송이 유실보다 낫고, 서버가 멱등이다.
     const body = JSON.stringify({ records: batch });
-    try { ok = await withTimeout(this.fetchFn(body), this.postTimeoutMs); }
-    catch { ok = false; }
+    try { outcome = await withTimeout(this.fetchFn(body), this.postTimeoutMs); }
+    catch { outcome = false; }
     finally { this.inFlight = false; }
 
+    // WEBCHAT-BARE-DEBUG-SKIP-COUNTER — bare 표면에서 요청 없이 생략한 배치는
+    // 전송 성공(lastOkAt/sentBatches/회복)으로 기록하지 않고 구조 카운터로만 집계한다.
+    if (outcome === DEBUG_SKIP_BARE_CAPABILITY) {
+      this.skippedBareCapability += 1;
+      this.queue.splice(0, batch.length);
+      if (this.queue.length > 0 && this.timer === null) {
+        this.timer = setTimeout(() => { void this.flush(); }, this.flushMs);
+      }
+      return;
+    }
+
+    const ok = outcome === true || outcome === 'sent';
     if (!ok) {
       this.consecutiveFailures += 1;
       // ⛔⭐⭐⭐ **HTTP 가 굶으면 «살아 있는» 통로로 나간다.**
@@ -221,6 +250,7 @@ export class DebugForwarder {
 
     const prevOkAt = this.lastOkAt;
     this.lastOkAt = Date.now();
+    this.sentBatches += 1;
     const failures = this.consecutiveFailures;
     this.consecutiveFailures = 0;
     this.queue.splice(0, batch.length);
@@ -283,11 +313,18 @@ export class DebugForwarder {
    *  device holds its records here too, and the batch goes with the stored token through a keepalive fetch — the old
    *  sendBeacon could carry no header, so a device without a same-origin cookie posted a batch that was always denied
    *  and dropped those records. */
-  beaconFlush(post: (body: string) => boolean = keepalivePost): void {
+  beaconFlush(post: (body: string) => DebugFlushOutcome = keepalivePost): void {
     if (this.queue.length === 0 || authRequiredNow()) return;
     try {
       const batch = this.queue.slice(0, MAX_BATCH);
-      if (post(JSON.stringify({ records: batch }))) this.queue.splice(0, batch.length);
+      const outcome = post(JSON.stringify({ records: batch }));
+      if (outcome === DEBUG_SKIP_BARE_CAPABILITY) {
+        this.skippedBareCapability += 1;
+        this.queue.splice(0, batch.length);
+      } else if (outcome === true || outcome === 'sent') {
+        this.sentBatches += 1;
+        this.queue.splice(0, batch.length);
+      }
     } catch { /* best-effort */ }
   }
 
@@ -295,21 +332,21 @@ export class DebugForwarder {
 }
 
 /** Page-leave send: a keepalive fetch outlives the page and, unlike sendBeacon, carries the token. Fire and forget. */
-function keepalivePost(body: string): boolean {
-  if (typeof fetch !== 'function') return false;
-  // OP #113435 — surface does not forward the debug batch: nothing to send, treat as handled.
-  if (!surfaceForwards(ENDPOINT)) return true;
+function keepalivePost(body: string): DebugFlushOutcome {
+  // WEBCHAT-BARE-DEBUG-SKIP-COUNTER — surface does not forward the debug batch: omit without a request and count it.
+  if (!surfaceForwards(ENDPOINT)) return DEBUG_SKIP_BARE_CAPABILITY;
+  if (typeof fetch !== 'function') return 'failed';
   const { baseUrl, token } = loadDaemonConfig();
   void fetch(`${baseUrl.replace(/\/+$/, '')}${ENDPOINT}`, {
     method: 'POST', keepalive: true, body,
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
   }).catch(() => {});
-  return true;
+  return 'sent';
 }
 
-async function defaultPost(body: string): Promise<boolean> {
-  // OP #113435 — surface does not forward the debug batch: handled without a request (queue drains).
-  if (!surfaceForwards(ENDPOINT)) return true;
+async function defaultPost(body: string): Promise<DebugFlushOutcome> {
+  // WEBCHAT-BARE-DEBUG-SKIP-COUNTER — surface does not forward the debug batch: omit without a request and count it.
+  if (!surfaceForwards(ENDPOINT)) return DEBUG_SKIP_BARE_CAPABILITY;
   // 상대 URL — PWA 는 데몬 origin 에서 서빙(same-origin auth 통과). HMR
   // dev(:3210 cross-origin)에선 404 → 실패로 큐 유지(콘솔은 불변).
   // The stored connection's token, like every other request (a tailnet device has no same-origin cookie).
@@ -326,7 +363,7 @@ async function defaultPost(body: string): Promise<boolean> {
       ? { signal: AbortSignal.timeout(POST_TIMEOUT_MS) }
       : {}),
   });
-  return res.ok;
+  return res.ok ? 'sent' : 'failed';
 }
 
 function readForwardKnobs(): { forward: boolean; level: ForwardLevel } {
@@ -356,6 +393,10 @@ function getForwarder(): DebugForwarder | null {
   } catch { /* non-DOM 환경 */ }
   forwarder = f;
   return f;
+}
+
+export function getDebugForwarderHealth(): ForwarderHealth | null {
+  return forwarder ? forwarder.health() : null;
 }
 
 export function _resetDebugForwarderForTest(): void { forwarder = undefined; }

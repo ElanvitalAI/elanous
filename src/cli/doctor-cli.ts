@@ -1819,7 +1819,10 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         json: opts.json,
       });
       // P5: sudo 설치 줄을 «먼저» 친다 — 빌드 도구가 서야 뒤의 node-pty 재빌드가 된다.
-      const sudoResult = opts.sudo ? (deps.applySudoFixes ?? applySudoFixes)(plan.manual) : undefined;
+      const sudoInteractive = process.stdin.isTTY === true && process.stderr.isTTY === true;
+      const sudoResult = opts.sudo
+        ? (deps.applySudoFixes ? deps.applySudoFixes(plan.manual) : applySudoFixes(plan.manual, { interactive: sudoInteractive }))
+        : undefined;
       // sudo 로 뭔가 깔았으면 보고서·준비 상태를 «다시 잰다» — 빌드 도구가 선 뒤에야 node-pty 재빌드가 계획에 오른다.
       const afterSudo = sudoResult?.runs.some((entry) => entry.result === 'ran') ? makeFixes(runDoctor(deps)) : fixes;
       let gitInstall: Awaited<ReturnType<typeof applyGitInstall>> | undefined;

@@ -29,8 +29,8 @@ describe('planControl', () => {
     expect(planControl(a, 'demote', { ...base, to: 'live' })).toEqual({ ok: false, why: '--to must be L1 · shadow · off' });
   });
   test('launchd: elanous-owned only · remote host goes over ssh · resume needs the plist', () => {
-    const tm = actor({ id: 'launchd:com.elanous.train-manager@node-b', kind: 'launchd', host: 'node-b', meta: { plist: '/U/LaunchAgents/com.elanous.train-manager.plist' } });
-    expect(planControl(tm, 'pause', base)).toEqual({ ok: true, argv: ['launchctl', 'bootout', 'gui/501/com.elanous.train-manager'], host: 'node-b', declaredState: 'off', undo: 'eln world control launchd:com.elanous.train-manager@node-b resume' });
+    const tm = actor({ id: 'launchd:com.elanous.train-manager@msb1', kind: 'launchd', host: 'msb1', meta: { plist: '/U/LaunchAgents/com.elanous.train-manager.plist' } });
+    expect(planControl(tm, 'pause', base)).toEqual({ ok: true, argv: ['launchctl', 'bootout', 'gui/501/com.elanous.train-manager'], host: 'msb1', declaredState: 'off', undo: 'eln world control launchd:com.elanous.train-manager@msb1 resume' });
     expect(planControl(tm, 'resume', base)).toMatchObject({ ok: true, argv: ['launchctl', 'bootstrap', 'gui/501', '/U/LaunchAgents/com.elanous.train-manager.plist'], declaredState: 'live' });
     expect(planControl(actor({ id: 'launchd:com.elanous.x@mshq', kind: 'launchd' }), 'resume', base).ok).toBe(false);
     expect(planControl(actor({ id: 'launchd:com.apple.Siri@mshq', kind: 'launchd' }), 'pause', base)).toEqual({ ok: false, why: 'launchd com.apple.Siri is not elanous-owned — no control path' });

@@ -9,11 +9,11 @@
 
 import { workerStateBadge, type WorkerBadgeProjection } from '../nexus/worker-registry/els-report.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
-import type { WorkerKind, WorkerRow, WorkerWatchEvent } from '../nexus/worker-registry/types.js';
+import type { BindingKind, WorkerKind, WorkerRole, WorkerRow, WorkerWatchEvent } from '../nexus/worker-registry/types.js';
 import type { WorkerState } from '../worker/contract.js';
 
-/** 장치 4종 — WORKER-UNIFY §1 지도의 이 호스트 작업자 곁가지. */
-export const WORKER_SOURCE_KINDS = ['eln', 'shell', 'pod', 'mission'] as const;
+/** 장치 6종 — WORKER-UNIFY §1 지도의 이 호스트 작업자 곁가지 + BROWSER-WORKER-KIND. */
+export const WORKER_SOURCE_KINDS = ['eln', 'shell', 'pod', 'mission', 'script', 'browser'] as const;
 export type WorkerSourceKind = (typeof WORKER_SOURCE_KINDS)[number];
 
 /** §4-2 상태는 공통 계약을 정본으로 사용한다. */
@@ -26,7 +26,7 @@ export type WorkerCompletionOutcome = (typeof WORKER_COMPLETION_OUTCOMES)[number
 
 /** §4-8 물리 위치 — 논리 트리(워크스페이스/탭)와 섞지 않는다. */
 export interface WorkerPlace {
-  readonly runtime: 'process' | 'pod';
+  readonly runtime: 'process' | 'pod' | 'browser';
   readonly host?: string;
 }
 
@@ -36,6 +36,10 @@ export interface UnifiedWorker {
   readonly kind: WorkerSourceKind;
   readonly title: string;
   readonly host: string | null;
+  readonly owner?: string;
+  readonly role?: WorkerRole;
+  readonly bindings?: readonly BindingKind[];
+  readonly capabilities?: Readonly<Record<string, unknown>>;
   readonly place?: Readonly<WorkerPlace>;
   readonly state: WorkerState;
   /** 장치별 죽이기 앞면(els close · ShellKill · Job 주인 stop · terminateMissionProcessTree). */
@@ -91,15 +95,20 @@ export interface UnifiedWorkerRegistryOpts {
 const SOURCE_TO_NEXUS_KIND: Readonly<Record<WorkerSourceKind, WorkerKind>> = {
   eln: 'pane-agent',
   shell: 'shell',
+  script: 'script',
   pod: 'cli',
   mission: 'inline-agent',
+  browser: 'browser',
 };
 
 const NEXUS_TO_SOURCE_KIND: Readonly<Record<WorkerKind, WorkerSourceKind>> = {
   'pane-agent': 'eln',
   'shell': 'shell',
+  'script': 'script',
   'cli': 'pod',
   'inline-agent': 'mission',
+  'browser': 'browser',
+  'elan': 'mission', // an Elan shows in the els ledger as a mission (its organs are their own rows)
 };
 
 export function isWorkerSourceKind(value: string): value is WorkerSourceKind {
@@ -123,13 +132,13 @@ function decodePlace(isolation: string | null): Readonly<WorkerPlace> | null {
   if (!isolation) return null;
   try {
     const parsed = JSON.parse(isolation) as { runtime?: unknown; host?: unknown };
-    if (parsed && (parsed.runtime === 'pod' || parsed.runtime === 'process')) {
+    if (parsed && (parsed.runtime === 'pod' || parsed.runtime === 'process' || parsed.runtime === 'browser')) {
       return typeof parsed.host === 'string'
         ? { runtime: parsed.runtime, host: parsed.host }
         : { runtime: parsed.runtime };
     }
   } catch {
-    if (isolation === 'pod' || isolation === 'process') return { runtime: isolation };
+    if (isolation === 'pod' || isolation === 'process' || isolation === 'browser') return { runtime: isolation };
   }
   return null;
 }
@@ -178,6 +187,10 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
         kind: mapSourceKindToNexus(worker.kind),
         goal: worker.title,
         host: worker.host ?? undefined,
+        ...(worker.owner ? { owner: worker.owner } : {}),
+        ...(worker.role ? { role: worker.role } : {}),
+        ...(worker.bindings ? { bindings: worker.bindings } : {}),
+        ...(worker.capabilities ? { capabilities: worker.capabilities } : {}),
         isolation: encodePlace(worker.place),
         paneId: worker.kind === 'eln' ? worker.id : undefined,
       });

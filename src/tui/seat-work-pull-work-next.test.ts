@@ -122,4 +122,33 @@ describe('KNOCK-USES-WORK-NEXT', () => {
     expect(k.pull()).toEqual({ noWork: '일감 조회 실패 — ladder unreadable' });
     expect(k.notices).toEqual([]);
   });
+
+  test('SEAT-WORK-PULL-SKIP-COORDINATOR — unmet-predecessor own cell and writer-less coordinator board cells never fire wip-continue', () => {
+    // 1. Hand holding a cell whose predecessor is still yellow → does NOT fire wip-continue; claims READY cell instead.
+    const uHand = universe([
+      { id: 'PRE-OPEN', title: 'open predecessor', status: 'yellow', owner: 'TC-H-2', priority: 'P1', updatedAt: OLD },
+      { id: 'WAIT-PRE', title: 'blocked by predecessor', status: 'yellow', owner: 'TC-H-1', predecessors: ['PRE-OPEN'], priority: 'P0', updatedAt: OLD },
+      { id: 'READY-CELL', title: 'ready cell', status: 'yellow', owner: 'TC', priority: 'P1', updatedAt: OLD },
+    ]);
+    const kHand = knock('TC-H-1', uHand.deps);
+    expect(kHand.pull()).toEqual({ claimed: 'READY-CELL' });
+    expect(kHand.notices[0]).toContain('[SEAT-WORK-PULL · eln work next] READY-CELL');
+    expect(kHand.notices[0]).not.toContain('wip-continue');
+
+    // 2. Coordinator owning board cells without writer → never fires wip-continue (returns no-work).
+    const uCoord = universe(leaderCells());
+    const kCoord = knock('TC', uCoord.deps);
+    const coordOut = kCoord.pull();
+    expect('noWork' in (coordOut as Record<string, unknown>)).toBe(true);
+    expect(kCoord.notices).toEqual([]);
+    expect(kCoord.injects()).toBe(0);
+
+    // 3. Board read failure thrown inside workNext.cells() is observed cleanly as noWork without throws, notices, or swaps.
+    const uBoardFail = universe([], { cells: () => { throw new Error('board read failed: sqlite busy'); } });
+    const kFail = knock('TC-H-1', uBoardFail.deps);
+    expect(kFail.pull()).toEqual({ noWork: '일감 조회 실패 — board read failed: sqlite busy' });
+    expect(uBoardFail.swaps).toEqual([]);
+    expect(kFail.notices).toEqual([]);
+    expect(kFail.injects()).toBe(0);
+  });
 });

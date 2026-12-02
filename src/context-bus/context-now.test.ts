@@ -95,10 +95,10 @@ test('ASK-OP bundle includes sourced decisions and incidents but excludes a heal
 
 test('ASK-OP public bundle excludes operational facts and sanitizes event source', () => {
   const snapshot: ContextNowAnswer = { at, topic: null, guide: [], events: [
-    { at, kind: 'train', summary: 'host node-b 열차 #123', source: 'elanous://context/event/private' },
+    { at, kind: 'train', summary: 'host msb1 열차 #123', source: 'elanous://context/event/private' },
   ], facts: [{ kind: 'run', goal: 'private run', phase: 'implement', elapsed: '1분', source: 'elanous://self-implement/running-runs/x' }] };
   const bundle = buildAskOpContextBundle('열차', snapshot, { audience: 'public-demo' });
-  expect(bundle.facts.some(fact => fact.summary.includes('node-b') || fact.summary.includes('#123'))).toBe(false);
+  expect(bundle.facts.some(fact => fact.summary.includes('msb1') || fact.summary.includes('#123'))).toBe(false);
   expect(bundle.facts.every(fact => fact.source !== 'elanous://context/event/private')).toBe(true);
 });
 

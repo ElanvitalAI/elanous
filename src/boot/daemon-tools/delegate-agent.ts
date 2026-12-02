@@ -2,7 +2,7 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // daemon tool · delegate_code_agent (2026-07-08)
 //
 // elanous(elanous-builtin)가 큰 코드 작업을 외부 코딩 에이전트(claude code / codex /
-// gemini / grok)에 위임하는 도구. self-improving 흐름에서 "더 강한 코더에 맡기기".
+// grok)에 위임하는 도구. self-improving 흐름에서 "더 강한 코더에 맡기기".
 // ACP dual-role manager 로 sub-process 세션을 열고 task 를 보내 완료까지 대기한 뒤
 // 누적 텍스트를 반환한다(블로킹). elanous 직접(Edit/Write/Bash)로 충분한 작은 작업엔
 // 쓰지 말 것 — 큰 구현·리팩토링·외부 기능 이식 등에만.
@@ -76,17 +76,69 @@ function expandHome(raw: string): string {
  *  enough not to wedge the sub-agent forever. */
 const DELEGATE_HITL_TIMEOUT_MS = 120_000;
 
-export const DELEGATE_BACKENDS = ['claude', 'codex-app-server', 'gemini', 'grok'] as const;
+export const DELEGATE_BACKENDS = ['claude', 'codex-app-server', 'grok'] as const;
 
-export function buildDelegateAgentTool(): LLMToolSpec {
+/**
+ * HAND-DIRECT-EDIT-WHEN-DELEGATION-UNAVAILABLE (0.4.12 P1):
+ * Structural fallback decision when delegation paths (SelfImplement / RunDevHarness / TA) are
+ * unavailable. Only implementation hand seats with declared direct-edit authority switch to
+ * direct isolated-worktree editing; gates remain mandatory and 0 new TA instances are spawned.
+ */
+export interface HandEditPolicyContext {
+  readonly directEditAuthorized: boolean;
+  readonly delegationAvailable: boolean;
+  readonly isolatedWorktree?: boolean;
+}
+
+export type HandEditExecutionMode =
+  | { readonly mode: 'delegate'; readonly directEditAllowed: false; readonly preserveGates: true; readonly spawnTa: false; readonly reason: string }
+  | { readonly mode: 'direct-edit'; readonly directEditAllowed: true; readonly preserveGates: true; readonly spawnTa: false; readonly reason: string }
+  | { readonly mode: 'blocked'; readonly directEditAllowed: false; readonly preserveGates: true; readonly spawnTa: false; readonly reason: string };
+
+export function resolveHandEditExecutionMode(context: HandEditPolicyContext): HandEditExecutionMode {
+  if (context.delegationAvailable) {
+    return {
+      mode: 'delegate',
+      directEditAllowed: false,
+      preserveGates: true,
+      spawnTa: false,
+      reason: 'delegation path available — route feature implementation through SelfImplement/RunDevHarness or explicit delegate_code_agent',
+    };
+  }
+  if (context.directEditAuthorized) {
+    return {
+      mode: 'direct-edit',
+      directEditAllowed: true,
+      preserveGates: true,
+      spawnTa: false,
+      reason: 'delegation unavailable on direct-edit-authorized hand seat — edit directly in isolated git worktree while preserving all pregate/review gates and spawning 0 TA',
+    };
+  }
+  return {
+    mode: 'blocked',
+    directEditAllowed: false,
+    preserveGates: true,
+    spawnTa: false,
+    reason: 'delegation unavailable and seat lacks declared direct-edit authority — direct edit refused',
+  };
+}
+
+const DIRECT_EDIT_FALLBACK_GUIDANCE =
+  ' 단, 직접 편집 권한이 선언된 구현 손에서 위임 경로(SelfImplement/RunDevHarness·TA)가 0이면 자기 격리 worktree에서 직접 Edit/Write/Bash로 구현하고 기존 관문(pregate·review)을 유지한다(TA 신규 발사 0).';
+
+export function buildDelegateAgentTool(options?: { readonly handEditPolicy?: HandEditPolicyContext }): LLMToolSpec {
+  const mode = options?.handEditPolicy ? resolveHandEditExecutionMode(options.handEditPolicy) : null;
+  const fallbackNote = mode?.mode === 'direct-edit' ? DIRECT_EDIT_FALLBACK_GUIDANCE : '';
   return {
     name: 'delegate_code_agent',
     description:
-      '코드 작업을 외부 코딩 에이전트에 위임한다. sub-process ACP 세션을 열고 task 를 보내 완료까지 대기한 뒤 결과를 반환. **사용자가 "claude/codex/gemini/grok 로 (구현/개발/리팩토링/코딩) 해줘" 처럼 특정 코딩 에이전트를 명시 지목한 경우에만 이 도구를 해당 backend 로 호출한다(대표 결정 2026-07-14). 지목이 없으면 네 재량으로 backend 를 골라 위임하지 마라 — 기능 구현·수정·리팩토링은 SelfImplement/RunDevHarness 로 가고, 한 줄 수정·설정값·문서처럼 작은 것만 직접 Edit/Write/Bash/PtyShell 로 코딩하라.** backend: claude(claude code) | codex-app-server(codex) | gemini | grok. task 는 자세히 적을 것(위임 에이전트가 독립 실행하므로 맥락 포함).',
+      '코드 작업을 외부 코딩 에이전트에 위임한다. sub-process ACP 세션을 열고 task 를 보내 완료까지 대기한 뒤 결과를 반환. **사용자가 "claude/codex/gemini/grok 로 (구현/개발/리팩토링/코딩) 해줘" 처럼 특정 코딩 에이전트를 명시 지목한 경우에만 이 도구를 해당 backend 로 호출한다(대표 결정 2026-07-14). 지목이 없으면 네 재량으로 backend 를 골라 위임하지 마라 — 기능 구현·수정·리팩토링은 SelfImplement/RunDevHarness 로 가고, 한 줄 수정·설정값·문서처럼 작은 것만 직접 Edit/Write/Bash/PtyShell 로 코딩하라.**' +
+      fallbackNote +
+      ' backend: claude(claude code) | codex-app-server(codex) | gemini | grok. task 는 자세히 적을 것(위임 에이전트가 독립 실행하므로 맥락 포함).',
     parameters: {
       type: 'object',
       properties: {
-        backend: { type: 'string', description: 'claude | codex-app-server | gemini | grok' },
+        backend: { type: 'string', description: 'claude | codex-app-server | grok' },
         task: { type: 'string', description: '위임할 작업 지시(맥락 포함·자세히).' },
         cwd: { type: 'string', description: '작업 디렉토리(선택·기본 daemon tool-cwd).' },
         missionId: { type: 'string', description: '미션 correlation id(선택). phaseId와 함께 줄 때만 브리핑 evidence로 기록.' },

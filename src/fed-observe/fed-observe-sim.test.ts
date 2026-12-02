@@ -117,7 +117,7 @@ describe('Terra r1 must-fix regressions (live sources)', () => {
 
   test('#6 remote seats resolve their session by argv; an unreadable transcript or session is named, never skipped', () => {
     const panes = panesFromListing({ workspaces: [], panes: [
-      { seat: 'TC-H-REMOTE-1', kind: 'eln', reach: 'up', host: 'node-b', fgCommand: ['eln', '--resume', 'remote-sess-1'] },
+      { seat: 'TC-H-REMOTE-1', kind: 'eln', reach: 'up', host: 'msb1', fgCommand: ['eln', '--resume', 'remote-sess-1'] },
       { seat: 'LOCAL-1', kind: 'eln', reach: 'local', fgCommand: ['eln', '--resume', 'local-sess-1'] },
       { seat: 'NOSESS', kind: 'eln', reach: 'local', fgCommand: ['eln'] },
       { seat: 'SHELL', kind: 'shell', reach: 'local' },
@@ -125,6 +125,6 @@ describe('Terra r1 must-fix regressions (live sources)', () => {
     expect(panes.find(p => p.seat === 'TC-H-REMOTE-1')!.sessionId).toBe('remote-sess-1');
     const r = seatTranscripts(panes, 1024, (id) => (id === 'local-sess-1' ? [{ role: 'user', ts: '2026-11-26T14:00:00.000Z', content: 'x' }] : null));
     expect(r.sessions.map(s => s.seat)).toEqual(['LOCAL-1']);
-    expect(r.unmeasured.sort()).toEqual(['session(NOSESS)', 'transcript(TC-H-REMOTE-1@node-b)']);
+    expect(r.unmeasured.sort()).toEqual(['session(NOSESS)', 'transcript(TC-H-REMOTE-1@msb1)']);
   });
 });

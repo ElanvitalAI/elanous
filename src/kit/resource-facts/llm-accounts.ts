@@ -108,7 +108,7 @@ export interface HandModelPlan {
   readonly fallback: readonly HandFallbackStep[];
   /** HAND-MODEL-MIX codex 보호 (OP 11-30 · 대표 «codex 구독을 아껴야»): in these tiers the models these payers bill are walked
    *  only after every other model of the tier had both steps (OpenRouter credits before codex headroom) · null = none. */
-  readonly protectSubscription: { readonly payers: readonly string[]; readonly tiers: readonly HandTier[] } | null;
+  readonly protectSubscription: { readonly payers: readonly string[]; readonly tiers: readonly HandTier[]; readonly unlessPaceBelow?: number } | null;
 }
 export interface LlmAccountPack {
   readonly version: 1;
@@ -121,6 +121,11 @@ export interface LlmAccountPack {
     readonly watermarks: Readonly<Record<'L1' | 'L2' | 'L3', Watermark>>;
     readonly actions: Readonly<Partial<Record<Level, readonly LevelAction[]>>>;
     readonly creditActions: Readonly<Partial<Record<Level, readonly LevelAction[]>>>;
+    /** GUARDIAN-STATE-STALE-CREDITS: a guardian llm-state older than this is UNKNOWN — its subscription levels and its phase
+     *  are not applied (subscription first; credits only on a confirmed exhaustion). The YAML states it (absent there = 45: the
+     *  guardian rewrites its state at least every 30 min — fuel-phase STATE_REFRESH_MS — and probes it every pulse tick).
+     *  Absent here = a hand-built pack (tests) — no staleness judgement. */
+    readonly stateMaxAgeMin?: number;
   };
   readonly phases: readonly PhaseRule[];
   readonly overrides: { readonly defaultHours: number };
@@ -133,7 +138,8 @@ const nonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const str = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every(str);
 const FALLBACK_STEP_NAMES = ['codex-rotate', 'grok', 'zai', 'claude-pty', 'openrouter', 'codex-credits']; // = oauth/fallback-chain FALLBACK_STEPS
-const RESOURCE_RE = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*(?::credits)?$/u;
+// FUEL-BUDGET-ENFORCE: `:credits:pace` = the account's hourly spend-trend resource (the 연료관 writes its level).
+const RESOURCE_RE = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*(?::credits(?::pace)?)?$/u;
 export const isResourceId = (v: unknown): v is string => typeof v === 'string' && RESOURCE_RE.test(v);
 
 function unknownKeys(node: Obj, allowed: readonly string[], path: string, errors: string[]): void {
@@ -209,8 +215,9 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
 
   const phaseNames = Array.isArray(raw.phases) ? raw.phases.map(p => (isObj(p) && str(p.name) ? p.name : '')).filter(Boolean) : [];
   const lv = isObj(raw.levels) ? raw.levels : (raw.levels === undefined ? {} : (errors.push('pack.levels must be a mapping'), {}));
-  unknownKeys(lv, ['dwell_min', 'watermarks', 'actions', 'credit_actions'], 'levels', errors);
+  unknownKeys(lv, ['dwell_min', 'watermarks', 'actions', 'credit_actions', 'state_max_age_min'], 'levels', errors);
   if (lv.dwell_min !== undefined && !nonNeg(lv.dwell_min)) errors.push('levels.dwell_min must be a number ≥ 0');
+  if (lv.state_max_age_min !== undefined && !(nonNeg(lv.state_max_age_min) && (lv.state_max_age_min as number) > 0)) errors.push('levels.state_max_age_min must be a number > 0');
   const wm: Record<string, Watermark> = { L1: { below: 30, exitAt: 35 }, L2: { below: 10, exitAt: 15 }, L3: { below: null, exitAt: 5 } };
   if (lv.watermarks !== undefined) {
     if (!isObj(lv.watermarks)) errors.push('levels.watermarks must be a mapping');
@@ -273,7 +280,8 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   return {
     pack: {
       version: 1, providers, fallback, handModels,
-      levels: { dwellMin: nonNeg(lv.dwell_min) ? lv.dwell_min : 15, watermarks: wm as LlmAccountPack['levels']['watermarks'], actions, creditActions },
+      levels: { dwellMin: nonNeg(lv.dwell_min) ? lv.dwell_min : 15, watermarks: wm as LlmAccountPack['levels']['watermarks'], actions, creditActions,
+        stateMaxAgeMin: nonNeg(lv.state_max_age_min) && (lv.state_max_age_min as number) > 0 ? lv.state_max_age_min as number : 45 },
       phases, overrides: { defaultHours: nonNeg(ov.default_hours) && (ov.default_hours as number) > 0 ? ov.default_hours as number : 24 },
     },
     errors, warnings,
@@ -325,12 +333,14 @@ function lintProtect(node: unknown, providers: Readonly<Record<string, ProviderP
   if (node === undefined) return null;
   const at = 'hand_models.protect_subscription';
   if (!isObj(node)) { errors.push(`${at} must map payers → [pack providers] and tiers → [${HAND_TIERS.join('|')}]`); return null; }
-  unknownKeys(node, ['payers', 'tiers'], at, errors);
+  unknownKeys(node, ['payers', 'tiers', 'unless_pace_below'], at, errors);
+  // LLM-SUBSCRIPTION-PACING (대표 12-02 17:2x): a payer whose window burns slower than this pace (mix.yaml) is not put last.
+  const unlessPaceBelow = node.unless_pace_below === undefined ? undefined : typeof node.unless_pace_below === 'number' && node.unless_pace_below > 0 ? node.unless_pace_below : (errors.push(`${at}.unless_pace_below must be a pace > 0`), undefined);
   const payers = strList(node.payers) && node.payers.length ? node.payers : (errors.push(`${at}.payers must be a non-empty list of pack providers`), []);
   for (const p of payers) if (!providers[p]) errors.push(`${at}.payers names ${p}, which has no providers.${p} section`);
   const tiers = strList(node.tiers) && node.tiers.length ? node.tiers : (errors.push(`${at}.tiers must be a non-empty list of ${HAND_TIERS.join('|')}`), []);
   for (const t of tiers) if (!(HAND_TIERS as readonly string[]).includes(t)) errors.push(`${at}.tiers names ${t} (${HAND_TIERS.join('|')})`);
-  return { payers, tiers: tiers.filter((t): t is HandTier => (HAND_TIERS as readonly string[]).includes(t)) };
+  return { payers, tiers: tiers.filter((t): t is HandTier => (HAND_TIERS as readonly string[]).includes(t)), ...(unlessPaceBelow !== undefined ? { unlessPaceBelow } : {}) };
 }
 
 /** Pure: deep merge (objects merge key by key, lists and scalars replace). */

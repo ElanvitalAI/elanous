@@ -14,8 +14,12 @@ export const isWorkerState = (value: unknown): value is WorkerState =>
   typeof value === 'string' && (WORKER_STATES as readonly string[]).includes(value);
 
 // --- §5 단위 kind · 격리 — 명세 한 꼴 ---
-export type WorkerKind = 'shell' | 'inline-agent' | 'pane-agent' | 'cli' | 'auto';
-export const WORKER_KINDS: readonly WorkerKind[] = ['shell', 'inline-agent', 'pane-agent', 'cli', 'auto'];
+/** `elan` = an Elan (LOOP-AGENT-V5-TASK-MODE · src/worker/fleet-elan.ts): a task-template instance with its own body — its organs are
+ *  child rows · send/steer reach the Elan from any surface through this one face (ELAN-V5 S12.c). */
+export type WorkerKind = 'shell' | 'script' | 'inline-agent' | 'pane-agent' | 'cli' | 'browser' | 'elan' | 'auto';
+export const WORKER_KINDS: readonly WorkerKind[] = ['shell', 'script', 'inline-agent', 'pane-agent', 'cli', 'browser', 'elan', 'auto'];
+export type WorkerOperation = 'spawn' | 'observe' | 'send' | 'steer' | 'collect' | 'stop';
+export const WORKER_OPERATIONS: readonly WorkerOperation[] = ['spawn', 'observe', 'send', 'steer', 'collect', 'stop'];
 export type WorkerIsolation = 'inline-isolated' | 'isolated-session' | 'session';
 export const WORKER_ISOLATIONS: readonly WorkerIsolation[] = ['inline-isolated', 'isolated-session', 'session'];
 
@@ -124,4 +128,28 @@ export const BINDING_KINDS: readonly BindingKind[] = ['msg-store', 'els-control-
 /** 작업자 능력 선언 — 받는 바인딩 목록. 보내는 쪽이 이 보고를 보고 바인딩을 자동 선택한다(§8). */
 export interface WorkerCapability {
   readonly receives: readonly BindingKind[];
+  /** 지원하는 워커 계약 6 동작(spawn·observe·send·steer·collect·stop). */
+  readonly operations?: readonly WorkerOperation[];
+  /** PTY 바이트 스트림 보유 여부 — browser 일꾼은 0(스크린샷·텍스트·상태만). */
+  readonly ptyBytes?: number;
 }
+
+export type BrowserObserveKind = 'screenshot' | 'text' | 'state';
+
+/** BROWSER-WORKER-KIND: Aside 브라우저 일꾼 능력 선언(PTY 바이트 0 · aside exec 경유). */
+export interface BrowserWorkerCapability extends WorkerCapability {
+  readonly kind: 'browser';
+  readonly operations: readonly WorkerOperation[];
+  readonly ptyBytes: 0;
+  readonly observeKinds: readonly BrowserObserveKind[];
+  readonly sendVia: 'aside-exec';
+}
+
+export const BROWSER_WORKER_CAPABILITY: Readonly<BrowserWorkerCapability> = {
+  kind: 'browser',
+  receives: ['mcp', 'cli', 'http'],
+  operations: WORKER_OPERATIONS,
+  ptyBytes: 0, // 출처: BROWSER-WORKER-KIND — 브라우저 일꾼은 PTY 바이트 0(스크린샷·텍스트·상태만)
+  observeKinds: ['screenshot', 'text', 'state'],
+  sendVia: 'aside-exec',
+};

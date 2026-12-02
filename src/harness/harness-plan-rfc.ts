@@ -80,3 +80,17 @@ export async function runHarnessPlanRfc(
   for (const question of authored.openQuestions) print(`열린 질문: ${question}`);
   return { path, markdown: authored.markdown, openQuestions: authored.openQuestions, dryRun: options.dryRun === true };
 }
+
+/** Structured stage-ready invocation of harness plan RFC authoring (GOAL-PLAN-STAGE). */
+export async function executeHarnessPlanStage(
+  goal: string,
+  options: HarnessPlanRfcOptions = {},
+  deps: HarnessPlanRfcDeps = {},
+): Promise<{ readonly ok: true; readonly result: HarnessPlanRfcResult } | { readonly ok: false; readonly error: string }> {
+  try {
+    const result = await runHarnessPlanRfc(goal, options, deps);
+    return { ok: true, result };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}

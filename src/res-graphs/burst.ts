@@ -5,7 +5,7 @@
  * one root (`{seatState}/RES/graph-state` by default) so the sim world, the test universe and live share the code:
  *   leases.json        — burst leases {host, ttl, budget, reason, requester} and their lifecycle
  *   ready.json         — per burst host: last verified ready state (age > maxAge or never = stale)
- *   reservation.json   — node-b release reservation (non-release pregate slots on node-b → 1)
+ *   reservation.json   — msb1 release reservation (non-release pregate slots on msb1 → 1)
  *   burst-hosts.json   — hosts a lease registered as pregate hosts (caps), read by pregate auto-select
  *   rail-permits/<h>.json — the rail window permit THIS graph issues (replaces the hand-written REL file)
  *   receipts.jsonl     — one line per lease/ready/reservation transition (start · stop · cost)
@@ -32,7 +32,7 @@ export interface Lease {
   local?: boolean;
 }
 export interface ReadyRow { host: string; state: 'ready' | 'failed'; verifiedAt: string; evidence: string; sha?: string | null }
-export interface Reservation { active: boolean; host: 'node-b'; nonReleaseSlots: number; phase: ReleasePhase; version: string | null; since: string; until?: string | null }
+export interface Reservation { active: boolean; host: 'msb1'; nonReleaseSlots: number; phase: ReleasePhase; version: string | null; since: string; until?: string | null }
 export interface RailPermit { issuer: 'res-graph'; leaseId: string; host: string; start: string; end: string; graph: string }
 export type ReleasePhase = 'pre-cut' | 'window' | 'idle';
 
@@ -365,7 +365,7 @@ export function syncReservation(root: string, stateRoot: string, now: Date): { c
   const { phase, version, until } = releasePhase(stateRoot, now);
   const prev = loadReservation(root);
   const active = phase !== 'idle';
-  const next: Reservation = { active, host: 'node-b', nonReleaseSlots: active ? 1 : 0, phase, version, until,
+  const next: Reservation = { active, host: 'msb1', nonReleaseSlots: active ? 1 : 0, phase, version, until,
     since: prev && prev.active === active && prev.version === version ? prev.since : now.toISOString() };
   const change = (prev?.active ?? false) === active && (prev?.version ?? null) === version ? 'unchanged' : active ? 'reserved' : 'lifted';
   writeJson(reservationPath(root), next);

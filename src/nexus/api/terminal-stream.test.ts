@@ -59,6 +59,44 @@ describe('GET /v1/terminals/:id/stream', () => {
     expect(listeners.size).toBe(0);
   });
 
+  test('FU-MIRROR-REMOTE-GRID-RESIZE-EVENT: daemon-owned PTY emits initial grid and two consecutive remote resize events in byte order', async () => {
+    const listeners = new Set<(ev: PtyEvent) => void>();
+    const res = handleTerminalStream(req('/v1/terminals/p-grid/stream'), OPTS, 'p-grid', {
+      getPty: () => ({ cols: 110, rows: 40, renderScreen: async () => 'INIT' }),
+      onPtyEvent: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
+      flushMs: 5,
+    });
+    setTimeout(() => {
+      for (const cb of listeners) {
+        cb({ type: 'output', id: 'p-grid', chunk: 'before-r1' });
+        cb({ type: 'resize', id: 'p-grid', cols: 132, rows: 45 });
+        cb({ type: 'output', id: 'p-grid', chunk: 'after-r1' });
+        cb({ type: 'resize', id: 'other', cols: 50, rows: 10 });
+        cb({ type: 'resize', id: 'p-grid', cols: 88, rows: 28 });
+        cb({ type: 'output', id: 'p-grid', chunk: 'after-r2' });
+        cb({ type: 'exit', id: 'p-grid', exitCode: 0 });
+      }
+    }, 20);
+    const events = await readEvents(res, (e) => e.some((x) => x.event === 'end'));
+    expect(events.filter((e) => e.event === 'resize').map((e) => e.data)).toEqual([
+      { cols: 110, rows: 40 },
+      { cols: 132, rows: 45 },
+      { cols: 88, rows: 28 },
+    ]);
+    // Bytes buffered prior to each resize are flushed before the grid geometry changes.
+    const ordered = events
+      .filter((e) => e.event === 'data' || e.event === 'resize')
+      .map((e) => (e.event === 'resize' ? `resize:${(e.data as { cols: number; rows: number }).cols}x${(e.data as { cols: number; rows: number }).rows}` : `data:${String(e.data)}`));
+    expect(ordered).toEqual([
+      'resize:110x40',
+      'data:before-r1',
+      'resize:132x45',
+      'data:after-r1',
+      'resize:88x28',
+      'data:after-r2',
+    ]);
+  });
+
   test('foreign PTY: server-side snapshots, only changes are sent, sourceRoot goes to the manifest', async () => {
     const screens = ['A', 'A', 'B'];
     const seen: Array<string | undefined> = [];

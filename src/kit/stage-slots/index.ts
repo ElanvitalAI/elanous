@@ -68,6 +68,9 @@ export interface StageCapPolicy {
   readonly behind: { readonly gapRatio: number; readonly waitPerSlotUp: number; readonly target: 'lands_per_hour' | 'greens_per_hour'; readonly holdDown: boolean };
   /** Review only: concurrent reviews per unblocked reviewer half (graphs/policies/review-mix.yaml terra · claude-acp). */
   readonly perReviewerSlots: number | null;
+  /** PIPELINE-RNR-ONE-STREAM: the knob whose value in force is this stage's ceiling (COS decides it · graphs/contracts/pipeline.yaml
+   *  stage knob) · null = the literal `ceiling` above. The live side reads it through the op-phase overlay (fail-open: the literal). */
+  readonly ceilingKnob?: { readonly actor: string; readonly name: string } | null;
 }
 export interface StageSlotsPolicy {
   /** A wired stage's numbers · null = «미배선» (not connected yet). */
@@ -133,6 +136,11 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
       behind: { gapRatio: num(beh, 'gap_ratio', `${p}.behind_target.gap_ratio`, 0, 1), waitPerSlotUp: num(beh, 'wait_per_slot_up', `${p}.behind_target.wait_per_slot_up`, 0), target,
         holdDown: (() => { const h = beh?.hold_down; if (h === undefined) return false; if (typeof h !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.behind_target.hold_down`); return h; })() },
       perReviewerSlots: stage === 'review' ? num(s, 'per_reviewer_slots', `${p}.per_reviewer_slots`, 1) : null,
+      ceilingKnob: (() => {
+        const k = s.ceiling_knob as Record<string, unknown> | undefined;
+        if (k === undefined) return null;
+        return { actor: str(k, 'actor', `${p}.ceiling_knob.actor`).toUpperCase(), name: str(k, 'name', `${p}.ceiling_knob.name`) };
+      })(),
     };
     if (stage === 'land' && !cap.remoteLane) throw new Error(`stage-slots policy: invalid ${p}.remote_lane.route_purpose`);
     if (cap.floor > cap.ceiling) throw new Error(`stage-slots policy: ${p}.floor above ceiling`);
@@ -193,12 +201,15 @@ export function stageSignals(rows: readonly unknown[], stage: Stage): StageSigna
 }
 
 /**
- * The land graph tick → one land signal. waiting = this tick's «slots N full» waits · done = landed · refused = the refusal
+ * The land graph tick → one land signal. waiting = this tick's capacity waits (CAPACITY_WAIT) · done = landed · refused = the refusal
  * rows the tick itself wrote (land-graph ledger rows at or after the tick start: `refused` events and new refuse / wait
  * decisions with a class) — a sticky refusal re-read every tick is not counted again.
  */
-/** The land conflict classes (src/land-graph CHURN_REFUSALS) — counted only after a slot was taken. */
+/** The land conflict classes (src/land-graph CHURN_REFUSALS) — counted only after a slot was taken.
+ *  SLOT-CONFLICT-EXCLUDE-SERIAL: `main-moved-overlap` is an intentional serial wait (SERIAL_WAIT_CLASSES) and is never counted. */
 export const CONFLICT_SIGNAL_CLASSES: ReadonlySet<string> = new Set(['stale-base-revert', 'merge-conflict', 'main-moved-overlap']);
+/** SLOT-CONFLICT-EXCLUDE-SERIAL: intentional hot-file serialization waits — never counted as land conflicts. */
+export const SERIAL_WAIT_CLASSES: ReadonlySet<string> = new Set(['main-moved-overlap']);
 /** SLOTS-SMART-MERGE-AWARE (대표 12-01 16:3x «스마트 머지 정책이 있는데 너무 구시대적»): the one land loss class the down rule counts
  *  (graphs/policies/stage-slots.yaml land.conflict_classes) — a post-slot conflict smart-merge could NOT merge by machine: a
  *  refusal no refresh can take (no finisher · cross-repo · no head branch) or a refresh that ended `semantic-conflict`. A
@@ -206,19 +217,32 @@ export const CONFLICT_SIGNAL_CLASSES: ReadonlySet<string> = new Set(['stale-base
 export const LAND_LOSS_CLASS = 'unmerged-conflict';
 type LandRowLike = { readonly at: string; readonly event: string; readonly action?: string; readonly cls?: string; readonly pr?: number; readonly head?: string;
   readonly autoMerge?: boolean; readonly result?: string; readonly persist?: boolean; readonly synthetic?: boolean };
-export function landSignalOf(tick: { readonly landed: readonly number[]; readonly decisions: ReadonlyArray<{ readonly action: string; readonly cls?: string; readonly why: string }> },
+/** LAND-CAPACITY-AUTOSCALE ① (12-02 07:34Z 실측: ready 124 · 22 «tick budget spent» · the signal said «대기 0»): a ready head that
+ *  did not start for want of capacity — a full slot cap, or the tick's own time budget (the tick is capacity too). Both are what the
+ *  guardian supplies against; serial waits (same files) and in-flight waits are not. */
+const CAPACITY_WAIT = /^slots \d+ full$|^tick budget spent/u;
+export const isCapacityWait = (d: { readonly action: string; readonly cls?: string; readonly why: string }): boolean => d.action === 'wait' && !d.cls && CAPACITY_WAIT.test(d.why);
+/** LAND-CAPACITY-AUTOSCALE ①: the land graph's landable backlog this tick — ready heads (every gate passes · no sticky refusal)
+ *  that neither took a slot nor run as a land job, and how long they have been ready (minutes · the ledger's first ready row). */
+export interface LandReadyBacklog { readonly count: number; readonly ageP50Min: number | null; readonly ageMaxMin: number | null }
+export function landSignalOf(tick: { readonly landed: readonly number[]; readonly decisions: ReadonlyArray<{ readonly action: string; readonly cls?: string; readonly why: string }>; readonly backlog?: LandReadyBacklog },
   rows: ReadonlyArray<LandRowLike>, cap: number, tickStart: Date, at: Date): Record<string, unknown> {
-  const waiting = tick.decisions.filter((d) => d.action === 'wait' && !d.cls && /^slots \d+ full$/u.test(d.why)).length;
+  const capacity = tick.decisions.filter(isCapacityWait);
+  const waiting = capacity.length;
+  const deferred = capacity.filter((d) => !/^slots /u.test(d.why)).length;
   const refused: Record<string, number> = {};
   const overlap: Record<string, number> = {};
   // LAND-TICK-CEILING (12-01 실측: cap pinned at floor 1 by «충돌 거절 94% (16/17)» — the 16 were zombie PRs already in conflict
   // with main (stale-base guard before any slot · sticky decisions), not lands colliding): a conflict class counts only for a PR
   // that took a slot this tick (a `landing` row) — the down rule asks «did parallel lands collide», not «is the backlog stale».
-  // SLOTS-SMART-MERGE-AWARE: and only when smart-merge cannot take it (no `autoMerge`) — else it is overlap (detail).
+  // SLOT-CONFLICT-EXCLUDE-SERIAL: intentional serial waits (`main-moved-overlap`) are excluded from conflict refusals altogether.
+  // SLOTS-SMART-MERGE-AWARE: a remaining conflict class counts only when smart-merge cannot take it (no `autoMerge`) — else it is overlap (detail).
+  // Other classes keep counting as before (signal detail).
   const fresh = rows.filter((r) => Date.parse(r.at) >= tickStart.getTime());
   const tookSlot = new Set(fresh.filter((r) => r.event === 'landing').map((r) => r.pr));
   for (const r of fresh) {
     if (!r.cls) continue;
+    if (SERIAL_WAIT_CLASSES.has(r.cls)) continue;
     if (CONFLICT_SIGNAL_CLASSES.has(r.cls)) {
       if (!(r.event === 'refused' && tookSlot.has(r.pr))) continue;
       if (r.autoMerge) overlap[r.cls] = (overlap[r.cls] ?? 0) + 1;
@@ -229,7 +253,9 @@ export function landSignalOf(tick: { readonly landed: readonly number[]; readonl
   }
   // STAGE-SLOTS-AUTO ③: the PRs this tick holds for a review (security-4 · review-mix) — the review stage's waiting count.
   const reviewWaiting = tick.decisions.filter((d) => d.cls === 'review-required').length;
-  return { at: at.toISOString(), stage: 'land', waiting, cap, done: tick.landed.length, refused, ...(Object.keys(overlap).length ? { overlap } : {}), reviewWaiting };
+  return { at: at.toISOString(), stage: 'land', waiting, cap, done: tick.landed.length, refused, ...(Object.keys(overlap).length ? { overlap } : {}), reviewWaiting,
+    ...(deferred ? { deferred } : {}),
+    ...(tick.backlog ? { ready: tick.backlog.count, readyAgeP50Min: tick.backlog.ageP50Min, readyAgeMaxMin: tick.backlog.ageMaxMin } : {}) };
 }
 
 /**
@@ -393,7 +419,7 @@ export function planStageCap(input: {
   const conflictRate = attempts ? round2(conflicts / attempts) : null;
   const waitPerSlot = fresh ? round2(fresh.waiting / Math.max(1, fresh.cap)) : null;
   const base = { stage: input.stage, prev, waitPerSlot, conflictRate, attempts };
-  // The lane bound applies whatever the rule says: never more slots than the remote hosts can check (node-b full → fewer).
+  // The lane bound applies whatever the rule says: never more slots than the remote hosts can check (msb1 full → fewer).
   const roomLabel: Record<Stage, string> = {
     land: '원격 착지 레인',
     test: '원격 테스트(pregate) 레인',
@@ -532,6 +558,9 @@ export function stageSlotsTick(input: {
   releaseRoom?: number;
   /** THROUGHPUT-FAST-MODE: the FAST window when one is open now (fastWindowOf) · null/absent = normal rules. */
   fast?: FastWindow | null;
+  /** PIPELINE-RNR-ONE-STREAM: a stage's ceiling in force from its ceiling_knob (COS desired › phase table › policies) · absent = the
+   *  policy literal. Never below the stage floor. */
+  ceilings?: Partial<Readonly<Record<Stage, number>>>;
 }): {
   snapshot: StageSlotsSnapshot;
   plan: StageCapPlan | null;
@@ -618,7 +647,9 @@ export function stageSlotsTick(input: {
     lines.push(`구현 슬롯 ${implPlan.prev}→${implPlan.cap}${implPlan.blocked ? ` [${implPlan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'}`);
   }
 
-  const r0 = input.policy.stages.review;
+  const rBase = input.policy.stages.review;
+  const rCeil = input.ceilings?.review;
+  const r0 = rBase && typeof rCeil === 'number' && Number.isFinite(rCeil) && rCeil >= rBase.floor ? { ...rBase, ceiling: rCeil } : rBase;
   // FAST: each unblocked reviewer half gives the FAST per-reviewer count · no fixed ceiling (the account room bounds it · overload
   // surges still shrink it).
   const r = r0 && r0.perReviewerSlots !== null && fast ? { ...r0, perReviewerSlots: Math.max(r0.perReviewerSlots, fast.reviewPerReviewerSlots), ceiling: Infinity } : r0;

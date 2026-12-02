@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { simCli } from '../../ux-sim/in-process-cli.js';
 import {
   loadCrownDirectivePolicy,
   measureSeatMemoryGaps,
@@ -226,17 +227,182 @@ describe('MEMORY-BACKFILL-CROWN — gap measurement, 4-source dedup/supersede/pi
     expect(ledger).toContain('대체됨');
     expect(ledger).toContain('5/5 (PASS');
 
-    // Idempotent second run writes 0 duplicates and leaves OP store count unchanged.
+    // Idempotent second run (simulating process restart) writes 0 duplicates and compares against existing store.
     const countBefore = listSeatMemories(opDir).length;
+    const restartLedgerPath = join(root, 'seat-state', 'OP', 'evidence', '20261205', 'MEMORY-BACKFILL-RERUN.md');
     const second = runCrownMemoryBackfill({
       stateRoot,
       memoryBase,
       sources: buildFixtureSources(5),
       now,
       policy: loadCrownDirectivePolicy(),
+      ledgerPath: restartLedgerPath,
     });
     expect(second.recordedNames).toEqual([]);
     expect(second.supersededExistingNames).toEqual([]);
+    expect(second.rerunComparison).toEqual({
+      existingBefore: countBefore,
+      duplicateSkipped: 7,
+      newRecorded: 0,
+      existingAfter: countBefore,
+      zeroDuplicates: true,
+    });
+    expect(readFileSync(restartLedgerPath, 'utf8')).toContain('## 8. 재실행 및 기존 카드 대조');
     expect(listSeatMemories(opDir)).toHaveLength(countBefore);
+  });
+
+  test('failure path 1: source read failure marks unread source in ledger while healthy sources continue', () => {
+    const root = mkdtempSync(join(tmpdir(), 'crown-backfill-read-fail-'));
+    tempRoots.push(root);
+    const stateRoot = join(root, 'state');
+    const ledgerPath = join(root, 'MEMORY-BACKFILL.md');
+    const baseSources = buildFixtureSources(5);
+
+    const res = runCrownMemoryBackfill({
+      stateRoot,
+      sources: {
+        contextBus: baseSources.contextBus,
+        crownDirectiveMail: baseSources.crownDirectiveMail,
+        claudeOpMemory: baseSources.claudeOpMemory,
+      },
+      sourceReaders: {
+        'crown-bus': () => {
+          throw new Error('crown-bus.jsonl permission denied');
+        },
+      },
+      now: utc(5, 12, 0),
+      policy: loadCrownDirectivePolicy(),
+      ledgerPath,
+    });
+
+    expect(res.unreadSources).toEqual([
+      { sourceKind: 'crown-bus', sourceRef: 'crown-bus', error: 'crown-bus.jsonl permission denied' },
+    ]);
+    expect(res.sourceCounts['crown-bus']).toBe(0);
+    expect(res.recordedNames).toHaveLength(5);
+    const ledger = readFileSync(ledgerPath, 'utf8');
+    expect(ledger).toContain('## 6. 미열람 출처 및 원천 읽기 실패');
+    expect(ledger).toContain('미열람');
+    expect(ledger).toContain('crown-bus.jsonl permission denied');
+  });
+
+  test('failure path 2: card write failure is recorded in ledger, excluded from success count, and retried cleanly', () => {
+    const root = mkdtempSync(join(tmpdir(), 'crown-backfill-write-fail-'));
+    tempRoots.push(root);
+    const stateRoot = join(root, 'state');
+    const memoryBase = join(stateRoot, 'elanous', 'memory');
+    const ledgerPath = join(root, 'MEMORY-BACKFILL.md');
+    const failCardNeedle = 'rail-cadence-on-demand';
+
+    const first = runCrownMemoryBackfill({
+      stateRoot,
+      memoryBase,
+      sources: buildFixtureSources(5),
+      now: utc(5, 12, 0),
+      policy: loadCrownDirectivePolicy(),
+      ledgerPath,
+      writeCard(input, dir, seat, gate) {
+        if (input.name.includes(failCardNeedle)) {
+          return { ok: false, error: 'disk-readonly-injected' };
+        }
+        return saveSeatMemory(input, dir, seat, gate);
+      },
+    });
+
+    expect(first.failedWrites).toHaveLength(1);
+    expect(first.failedWrites[0]!.cardName).toContain(failCardNeedle);
+    expect(first.failedWrites[0]!.error).toBe('disk-readonly-injected');
+    expect(first.recordedNames.some((n) => n.includes(failCardNeedle))).toBe(false);
+    expect(first.recordedNames).toHaveLength(6);
+
+    const ledger = readFileSync(ledgerPath, 'utf8');
+    expect(ledger).toContain('쓰기 실패 (disk-readonly-injected)');
+    expect(ledger).toContain('## 7. 쓰기 실패 후보 (성공 미집계)');
+    expect(ledger).toContain('- OP 신규 기록: 6건');
+    expect(ledger).toContain('- 쓰기 실패(성공 미집계): 1건');
+
+    // Retry without write fault records ONLY the previously failed card (zero duplicates).
+    const retry = runCrownMemoryBackfill({
+      stateRoot,
+      memoryBase,
+      sources: buildFixtureSources(5),
+      now: utc(5, 12, 0),
+      policy: loadCrownDirectivePolicy(),
+    });
+    expect(retry.failedWrites).toEqual([]);
+    expect(retry.recordedNames).toHaveLength(1);
+    expect(retry.recordedNames[0]).toContain(failCardNeedle);
+  });
+
+  test('CLI memory-backfill --seat eln-OP --universe test runs end-to-end and supports fault flags in test universe', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'crown-backfill-cli-'));
+    tempRoots.push(root);
+    const stateDir = join(root, 'cli-state');
+    const sourcesFile = join(root, 'sources.json');
+    const nowSources = buildFixtureSources(5);
+    writeFileSync(sourcesFile, JSON.stringify({
+      contextBus: nowSources.contextBus,
+      crownBus: (nowSources.crownBus ?? []).map((item) =>
+        item.slug === 'expired-directive-note'
+          ? { ...item, expiresAt: '2020-01-01T00:00:00.000Z' }
+          : item,
+      ),
+      crownDirectiveMail: nowSources.crownDirectiveMail,
+      claudeOpMemory: nowSources.claudeOpMemory,
+    }), 'utf8');
+
+    const okRun = await simCli([
+      'memory-backfill',
+      '--seat', 'eln-OP',
+      '--universe', 'test',
+      '--state-root', stateDir,
+      '--sources', sourcesFile,
+      '--json',
+    ], {
+      allowPaths: [['memory-backfill']],
+      stateRoot: stateDir,
+    });
+    expect(okRun.exitCode).toBe(0);
+    const parsed = JSON.parse(okRun.stdout) as {
+      universe: string;
+      seat: string;
+      recordedNames: string[];
+      ledgerPath: string;
+      unreadSources: unknown[];
+      failedWrites: unknown[];
+    };
+    expect(parsed.universe).toBe('test');
+    expect(parsed.seat).toBe('OP');
+    expect(parsed.recordedNames).toHaveLength(7);
+    expect(parsed.unreadSources).toEqual([]);
+    expect(parsed.failedWrites).toEqual([]);
+    expect(existsSync(parsed.ledgerPath)).toBe(true);
+
+    const faultStateDir = join(root, 'cli-fault-state');
+    const faultRun = await simCli([
+      'memory', 'backfill',
+      '--seat', 'eln-OP',
+      '--universe', 'test',
+      '--state-root', faultStateDir,
+      '--sources', sourcesFile,
+      '--fail-source', 'crown-bus',
+      '--fail-write',
+      '--json',
+    ], {
+      allowPaths: [['memory', 'backfill']],
+      stateRoot: faultStateDir,
+    });
+    expect(faultRun.exitCode).toBe(0);
+    const faultParsed = JSON.parse(faultRun.stdout) as {
+      recordedNames: string[];
+      unreadSources: { sourceKind: string }[];
+      failedWrites: unknown[];
+      ledgerMarkdown: string;
+    };
+    expect(faultParsed.recordedNames).toEqual([]);
+    expect(faultParsed.unreadSources.some((u) => u.sourceKind === 'crown-bus')).toBe(true);
+    expect(faultParsed.failedWrites.length).not.toBe(0);
+    expect(faultParsed.ledgerMarkdown).toContain('미열람');
+    expect(faultParsed.ledgerMarkdown).toContain('쓰기 실패');
   });
 });

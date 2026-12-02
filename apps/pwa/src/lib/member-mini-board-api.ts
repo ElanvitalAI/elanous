@@ -13,6 +13,7 @@ export interface MemberMiniBoardApi {
   approveCard?(cardId: string): Promise<{ dispatch?: { acceptanceId: string } }>;
   getBriefings(day: string, appSlug: string): Promise<unknown>;
   getBriefing?(id: string, appSlug: string): Promise<unknown>;
+  getAppVersions?(appSlug: string): Promise<unknown>;
   subscribe(memberId: string, onChange: () => void): () => void;
 }
 
@@ -59,6 +60,7 @@ export function createMemberMiniBoardApi(
     },
     getBriefings: (day, appSlug) => get(`/v1/briefings?day=${encodeURIComponent(day)}&appSlug=${encodeURIComponent(appSlug)}`),
     getBriefing: (id, appSlug) => get(`/v1/briefings/${encodeURIComponent(id)}?appSlug=${encodeURIComponent(appSlug)}`),
+    getAppVersions: (appSlug) => get(`/v1/apps/${encodeURIComponent(appSlug)}/versions`),
     subscribe(memberId, onChange) {
       const url = new URL(`${base}/v1/events`);
       url.searchParams.set('topics', 'briefing.ready,board.card');

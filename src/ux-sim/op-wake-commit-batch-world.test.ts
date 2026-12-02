@@ -150,8 +150,7 @@ describe('OP-WAKE-COMMIT-BATCH — pulse digest from facts', () => {
     const text = readPulseDigest('OP', since, 2, { ledger, timer, now: () => nowMs });
     expect(text).toBe([
       '[Pulse digest · done 1 · overdue 1 · needs action 1 · scheduled wakes 2] Outcomes are pre-evaluated from facts — act on overdue and needs-action only; done needs no reply.',
-      '✅ Done (1)',
-      '  - c-1 «land A1» · cell-status:A1=green · watch cell-status:A1=green: cell A1 status=green',
+      // OP-TURN-KPI-FIRST: done rows are counted in the head only — the list is the commitment ledger's (COS), not OP's turn
       '⏰ Overdue (1)',
       `  - c-2 «land B2» · cell-status:B2=green · not met by ${new Date('2026-11-25T20:30:00.000Z').getHours().toString().padStart(2, '0')}:30`,
       '▶ Needs action (1)',
@@ -160,9 +159,22 @@ describe('OP-WAKE-COMMIT-BATCH — pulse digest from facts', () => {
     ].join('\n'));
   });
 
-  test('facts missing (unreadable ledger) → the digest still names the wakes; nothing at all → no digest', () => {
+  test('facts missing (unreadable ledger) → the digest names the wakes AND says the outcomes are unknown — never a zero-count «all clear»', () => {
     expect(readPulseDigest('OP', 0, 3, { ledger: { list: () => { throw new Error('locked'); } } as unknown as CommitmentLedger }))
-      .toBe('[Pulse digest · done 0 · overdue 0 · needs action 0 · scheduled wakes 3] Outcomes are pre-evaluated from facts — act on overdue and needs-action only; done needs no reply.\nClose an overdue commitment as reassigned or blocked with a reason when its outcome will not come; «request sent» or a reply is not done.');
+      .toBe([
+        '[Pulse digest · done 0 · overdue 0 · needs action 0 · scheduled wakes 3] Outcomes are pre-evaluated from facts — act on overdue and needs-action only; done needs no reply.',
+        'Close an overdue commitment as reassigned or blocked with a reason when its outcome will not come; «request sent» or a reply is not done.',
+        '  ⚠ commitment ledger read failed — done/overdue/needs-action unknown (not zero) · retry on the next pulse',
+      ].join('\n'));
+    expect(readPulseDigest('OP', 0, 0, { ledger: { list: () => { throw new Error('locked'); } } as unknown as CommitmentLedger })).toBeNull();
     expect(formatPulseDigest(classifyDigest([], [], 0, 0), 0)).toBeNull();
+  });
+
+  // #40203 must-fix «blocked rows carry condition» — the blocked row names the condition it waits on, not only the reason.
+  test('a blocked commitment row carries its condition', () => {
+    const rows = classifyDigest([
+      { id: 'c-9', text: 'land D4', status: 'blocked', reason: 'waiting on TC', createdAt: '2026-11-25T19:00:00.000Z', updatedAt: '2026-11-25T19:30:00.000Z' } as never,
+    ], [{ commitmentId: 'c-9', condition: 'cell-status:D4=green', status: 'fired', armedAt: '2026-11-25T19:05:00.000Z', deadlineAt: '2026-11-25T19:35:00.000Z' } as never], 0, 0);
+    expect(rows.map((r) => r.line)).toEqual(['c-9 «land D4» · cell-status:D4=green · blocked: waiting on TC']);
   });
 });

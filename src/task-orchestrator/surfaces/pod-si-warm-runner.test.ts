@@ -12,7 +12,7 @@ const credentials = Buffer.from(JSON.stringify({ files: { 'gh-token': 'fixture' 
 const command: SiWarmCommand = {
   protocol: 'si-v1', runId: 'run-a', attemptId: 'attempt-a', executionKey: 'a'.repeat(64),
   sourceSha: 'b'.repeat(40), leaseId: 'lease-a', generation: 2, workerId: 'worker-a',
-  podUid: 'uid-a', key: { context: 'node-b', imageDigest: `sha256:${'c'.repeat(64)}`,
+  podUid: 'uid-a', key: { context: 'msb1', imageDigest: `sha256:${'c'.repeat(64)}`,
     lockHash: 'd'.repeat(64), architecture: 'arm64' },
   envProfile: 'si-standard-v1', deadlineAt: Date.now() + 60_000,
   payloadSha256: siWarmSha256(payload), credentialBundleSha256: siWarmSha256(credentials),

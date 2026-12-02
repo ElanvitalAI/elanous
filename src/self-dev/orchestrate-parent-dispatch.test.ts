@@ -6,10 +6,10 @@ describe('self orchestrate parent dispatch', () => {
     const calls: string[][] = [];
     const fallbacks: string[] = [];
     const result = await dispatchOrchestrateParent({ requested: true, worker: false, shareableInputs: true, args: ['self', 'orchestrate', 'goal'] }, {
-      runRemote: async (args) => { calls.push(args); return { dispatched: true, host: 'node-b', exitCode: 7 }; },
+      runRemote: async (args) => { calls.push(args); return { dispatched: true, host: 'msb1', exitCode: 7 }; },
       logLocalFallback: (reason) => fallbacks.push(reason),
     });
-    expect(result).toEqual({ mode: 'remote', host: 'node-b', exitCode: 7 });
+    expect(result).toEqual({ mode: 'remote', host: 'msb1', exitCode: 7 });
     expect(calls).toEqual([['self', 'orchestrate', 'goal']]);
     expect(fallbacks).toEqual([]);
   });
@@ -40,7 +40,7 @@ describe('self orchestrate parent dispatch', () => {
   test('remote worker marker prevents recursive dispatch', async () => {
     let calls = 0;
     const result = await dispatchOrchestrateParent({ requested: true, worker: true, shareableInputs: true, args: ['self', 'orchestrate'] }, {
-      runRemote: async () => { calls++; return { dispatched: true, host: 'node-b', exitCode: 0 }; },
+      runRemote: async () => { calls++; return { dispatched: true, host: 'msb1', exitCode: 0 }; },
       logLocalFallback: () => {},
     });
     expect(result.mode).toBe('local');

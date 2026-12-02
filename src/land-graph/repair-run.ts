@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendRepairRow, boardOf, excludedHeads, inParallel, readRepairRows, readRepairWake, repairedWaiting, selectTargets, writeRepairBoard, type RepairBoard, type RepairOutcome, type RepairPolicy, type RepairRow, type Target, type TargetClass, type TriageRow } from '../kit/smart-merge/repair-lane.js';
+import type { PrRefResolveResult } from '../kit/smart-merge/pr-ref-resolve.js';
 import { raise as raiseIncident, readIncidents, resolve as resolveIncident } from '../kit/incident/index.js';
 import { landHome, readLedger, type PrInfo } from './land-graph.js';
 import { coordinatorOf, landKitPolicy, reconcileIncidents, resolveOwner, type IncidentPolicy, type Refusal } from './refusal-incident.js';
@@ -31,7 +32,9 @@ export interface RepairRunDeps {
   p0?(): ReadonlySet<number>;
   /** ⑤ the land slot cap in force (the guardian's stage-slots snapshot) · null = unknown. */
   landCap?(): number | null;
-  post(to: string, body: string, opts?: { kind: 'request'; deadlineAt: string; correlationId: string }): void;
+  /** SMART-MERGE-SNAPSHOT-MISS: fallback branch/head lookup via `git ls-remote` when an open PR lacks `headRef` in snapshot. */
+  resolveMissingBranch?(pr: PrInfo): PrRefResolveResult;
+  post(to: string, body: string, opts?: { kind: 'request' | 'event'; deadlineAt?: string; correlationId: string; threadRef?: string }): void;
   synthetic?: boolean;
 }
 export interface RepairRunResult {
@@ -64,6 +67,17 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const open = d.prs.filter(p => p.state === 'OPEN');
   const byNo = new Map(open.map(p => [p.number, p] as const));
   const rows = readRepairRows(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic);
+  const record = (row: RepairRow) => { appendRepairRow(d.stateRoot, row); rows.push(row); };
+  const tag = d.synthetic ? { synthetic: true } : {};
+  const enrichedOpen = open.map(p => {
+    if (p.headRef || p.crossRepo || (p.base !== undefined && p.base !== 'main') || !d.resolveMissingBranch) return p;
+    let res: PrRefResolveResult;
+    try { res = d.resolveMissingBranch(p); }
+    catch (e) { res = { ok: false, pr: p.number, head: p.head, reason: 'ls-remote-failed', state: 'UNKNOWN', why: `resolveMissingBranch threw: ${String(e).slice(0, 200)}` }; }
+    if (res.ok) return { ...p, headRef: res.branch, head: p.head || res.head };
+    record({ at: d.now.toISOString(), pr: p.number, head: p.head || res.head || 'unknown', result: 'failed', why: `[repair-lane] snapshot-missing-branch · ls-remote fallback failed (${res.reason}): ${res.why}`.slice(0, 2000), ...tag });
+    return p;
+  });
   const landRows = readLedger(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic);
   const semantic = new Set(landRows.filter(r => r.event === 'smart-merge' && r.result === 'semantic-conflict').map(r => `${r.pr}@${r.head}`));
   // ④ the event entrance: a PR·head the land graph just refused for churn goes first (after roster P0) — the trigger woke us for it.
@@ -71,13 +85,11 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   let p0: ReadonlySet<number> = new Set();
   try { p0 = d.p0?.() ?? p0; } catch { /* the roster unreadable → no P0 order this tick */ }
   const sel = selectTargets({
-    prs: open.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
+    prs: enrichedOpen.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
     landRows, triage: readTriageRows(d.stateRoot), repairRows: rows,
     behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken,
     ...(d.classify ? { classify: (t: Target) => d.classify!(t, semantic.has(`${t.pr}@${t.head}`)) } : {}),
   });
-  const record = (row: RepairRow) => { appendRepairRow(d.stateRoot, row); rows.push(row); };
-  const tag = d.synthetic ? { synthetic: true } : {};
   // ③ a · c never take a repair slot: a vanished head → its row (off the land line · close recommended) · a semantic head → the
   // rework row straight away (the writer's case below) — the ladder already said so on this head and the policy settles nothing more.
   for (const t of sel.vanished) record({ at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'vanished', why: `${t.why} · ${t.clsWhy ?? ''}`.slice(0, 2000), ...tag });
@@ -122,7 +134,7 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     }
     const t = reconcileIncidents({ stateRoot: d.stateRoot, policy: d.incident, now: d.now, refusals, domain: REPAIR_DOMAIN,
       openPrs: new Map(open.map(p => [p.number, p.head] as const)), stillBlocked: blocked,
-      post: (to, body, o) => { try { d.post(to, body, { kind: 'request', ...o }); } catch { /* the case row stands */ } } });
+      post: (to, body, o) => { try { d.post(to, body, { ...o, kind: o.kind ?? 'event' }); } catch { /* the case row stands */ } } });
     cases = { opened: t.opened, open: t.open };
   }
   const settled = outcomes.filter(o => o.result !== 'transient').length;
@@ -137,7 +149,11 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     const k = landKitPolicy(d.incident);
     if (k) {
       const io = { stateRoot: d.stateRoot, policy: k, domain: LAND_WAIT_DOMAIN,
-        notify: (n: { kind: string; to: string; body: string; deadlineAt?: string; key: string }) => { if (n.kind === 'mail' && n.deadlineAt) { try { d.post(n.to, n.body, { kind: 'request', deadlineAt: n.deadlineAt, correlationId: n.key }); } catch { /* the case row stands */ } } } };
+        notify: (n: { kind: string; to: string; body: string; deadlineAt?: string; key: string; mailKind?: 'event' | 'request'; threadRef?: string }) => {
+          if (n.kind === 'mail') {
+            try { d.post(n.to, n.body, { kind: n.mailKind ?? 'event', ...(n.deadlineAt ? { deadlineAt: n.deadlineAt } : {}), correlationId: n.key, ...(n.threadRef ? { threadRef: n.threadRef } : {}) }); } catch { /* the case row stands */ }
+          }
+        } };
       try {
         if (landAlarm) raiseIncident(io, { key: LAND_WAIT_KEY, owner: LAND_WAIT_OWNER, by: 'loop:train-manager/repair-lane', severity: 'P2',
           detail: `수리됨 → 착지 대기 ${board.landWait.repairedWaiting} > land slot cap ${landCap} × ${d.policy.landWaitAlarmPerCap} — 수리 레인 처리량이 착지 슬롯에서 막힘 (land_slot_wait_p50 · graphs/policies/stage-slots.yaml stages.land)` }, d.now);

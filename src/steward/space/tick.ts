@@ -9,12 +9,14 @@ import { liveStewardCaps } from '../live-caps.js';
 // «[행정관] steward L1 stopped» (only when some scope is live), cleared by the next complete tick.
 
 import { hqBlockLines } from '../../fed-state/kpi.js';
+import { opMailAllowed } from '../../kit/mail-door/op-inbound-budget.js';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { ensureDaemonSpendIdentity } from '../../allocation/daemon-identity.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { defaultMsgStorePath, openMsgStore } from '../../msg/msg-store.js';
 import { loadHqPolicy, loadLiveR1Policy, planHqPairs, type HqPolicy } from '../../kit/steward-hq/index.js';
@@ -32,6 +34,7 @@ import {
 import { buildSnapshot, liveSources, missingFor, type SnapshotSources } from './sources.js';
 import { filterRoutable, hostsFor } from '../../kit/resource-facts/index.js';
 import type { ClaimForResult } from '../../kit/work-pull/claim-for.js';
+import { groupByRoute, routeDecisionLive } from '../../kit/decision-routing/index.js';
 
 export const STEWARD_SPACE_NODES = ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'x'] as const;
 export type StewardSpaceNode = typeof STEWARD_SPACE_NODES[number];
@@ -382,12 +385,20 @@ export function runStewardSpaceNode(node: StewardSpaceNode, input: TickInput, de
         const rollups = scope.scope === snap.hq ? allRollups(run, deps, scope.scope) : [];
         const blocked = scope.scope === snap.hq ? hqBlockLines(now.getTime()) : [];
         rows = [{ node, scope: scope.scope, action: 'digest', target: scope.scope, reason: line, done: true }];
-        deps.effects.mail({ to: scope.scope, kind: 'info', intent: 'info', refs: [`steward:${scope.scope}`, 'steward-digest'],
+        // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml ORCHESTRATOR per_day 0): the 30-min numbers to OP are state — the digest row is the
+        // record (rows · fed-state), no OP mail · a sub-scope's own digest as before
+        if (opMailAllowed(STEWARD_SENDER, scope.scope)) deps.effects.mail({ to: scope.scope, kind: 'info', intent: 'info', refs: [`steward:${scope.scope}`, 'steward-digest'],
           body: [`[행정관 · ${scope.scope}] 30분 숫자 — ${line}`, ...(rollups.length ? ['범위별:', ...rollups.map((l) => `- ${l}`)] : []), ...(blocked.length ? [`막힌 칸(30분 · fed-state · 우편 대신): ${blocked.length}`, ...blocked.map((l) => `- ${l}`)] : [])].join('\n') });
       }
     } else if (node === 'x') {
-      const card = exceptionCard(scope.scope, snap.hq, run.rows, state, now.getTime());
-      if (card) {
+      // DECISION-TIERS-COORDINATOR-OWN (대표 12-02): HQ's rows go to the decision's owner (claim-for-failed → DSP · pregate-stuck →
+      // TRAIN-MANAGER · cut-readiness → RELEASE-ROCKET …) — the HQ card keeps only what no coordinator owns.
+      // A sub-scope keeps its one card · escalate rows stay with HQ.
+      const routeOf = (r: Row): string | null => { if (r.action === 'escalate') return null; const route = routeDecisionLive({ signal: r.reason, fallback: snap.hq }); return route.rerouted ? route.to : null; };
+      const groups = scope.scope === snap.hq ? groupByRoute(exceptionRows(scope.scope, run.rows), routeOf, scope.scope) : new Map([[scope.scope, run.rows]]);
+      const cards = [...groups].map(([to, rs]) => exceptionCard(scope.scope, snap.hq, rs, state, now.getTime(), to)).filter((c): c is NonNullable<typeof c> => c !== null);
+      const digests: Row[] = [];
+      for (const card of cards) {
         for (const key of card.keys) state.cards[key] = at;
         // STEWARDS-LIVE — the card is ONE incident (kit/incident raise · owner = the scope's coordinator · its clock); the
         // plain mail stays only when the incident kit is absent or refuses (its line says why).
@@ -398,8 +409,9 @@ export function runStewardSpaceNode(node: StewardSpaceNode, input: TickInput, de
           if (raised) debug.log('steward.space', 'exception-incident-refused', { scope: scope.scope, line: raised.line });
           deps.effects.mail({ to: card.to, kind: 'steward-exception', intent: 'request', refs: [`steward:${scope.scope}`, `run:${run.runId}`], body: card.body });
         }
-        rows = [{ node, scope: scope.scope, action: 'digest', target: card.to, reason: `${card.title} · ${via}`.slice(0, 160), done: true }];
+        digests.push({ node, scope: scope.scope, action: 'digest', target: card.to, reason: `${card.title} · ${via}`.slice(0, 160), done: true });
       }
+      if (digests.length) rows = digests;
       // An incident whose exception rows are gone this tick is closed (the fault is fixed — no ladder climb for it).
       if (deps.effects.settleExceptions && state.incidents && Object.keys(state.incidents).length) {
         try { for (const key of deps.effects.settleExceptions({ scope: scope.scope, incidents: state.incidents, open: exceptionRows(scope.scope, run.rows).map(rowKey) })) delete state.incidents[key]; }
@@ -639,9 +651,16 @@ export function liveEffects(config: StewardSpaceConfig | undefined): StewardEffe
         let dormantLine = loopLine;
         try {
           const watch = watchModule.sweepDormantUnanswered(store, { live: true, log: (event, data) => { try { debug.log('msg', event, data); } catch { /* fail-open */ } } });
-          if (watch.overdue.length > 0) dormantLine = ` · ${watch.line}`;
+          if (watch.overdue.length > 0) dormantLine = `${dormantLine} · ${watch.line}`;
         } catch (error) { try { debug.log('msg', 'msg.dormant-watch', { phase: 'sweep-failed', error: String(error).slice(0, 200) }); } catch { /* fail-open */ } }
-        return { line: `${ladderModule.beaconLine(report)}${dormantLine}`, fired: report.fired };
+        // MAIL-STALE-EXPIRE — 12h+ stale coordinator hand-raise & steward-exception mail auto-triage (0 deletions, crown excluded).
+        let staleLine = '';
+        try {
+          const staleModule = require('../../kit/mail-route/stale-expire.js') as typeof import('../../kit/mail-route/stale-expire.js');
+          const stale = staleModule.liveSweepCoordinatorStaleMail(store, new Date());
+          if (stale.repliedAndAcked > 0 || stale.stewardCards > 0) staleLine = ` · ${stale.line}`;
+        } catch (error) { try { debug.log('msg', 'mail-route.stale-expire', { phase: 'sweep-failed', error: String(error).slice(0, 200) }); } catch { /* fail-open */ } }
+        return { line: `${ladderModule.beaconLine(report)}${dormantLine}${staleLine}`, fired: report.fired };
       } finally { store.close(); }
     },
     assignCell: ({ version, cellId, seat, actor, why }) => {
@@ -721,6 +740,8 @@ export function inputFromGraphContext(context: { runId?: unknown; input?: unknow
 }
 
 if (import.meta.main) {
+  // LLM-SPEND-METERING: 데몬 신원 스탬프 — 신원 env 없이 시작해도 계량이 unattributed 로 남지 않게.
+  ensureDaemonSpendIdentity('steward-space-tick');
   const node = process.argv[2] as StewardSpaceNode;
   if (!STEWARD_SPACE_NODES.includes(node)) { console.log(JSON.stringify({ outcome: 'fail', error: `unknown node ${process.argv[2]}` })); process.exit(1); }
   const contextPath = process.env.ELANOUS_GRAPH_CONTEXT;

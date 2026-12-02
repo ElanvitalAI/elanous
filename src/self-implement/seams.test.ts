@@ -5196,10 +5196,10 @@ describe('listOpenDraftsForLineage — 원장과 draft 를 PR «URL» 로 잇는
     try {
       // 먼저 열린(더 이른) 다른 저장소의 #5 — 번호로만 이으면 이것이 이긴다
       appendRunLedgerEntry({ runId: 'run-other-repo', event: 'pr-opened', timestamp: '2026-09-01T00:00:00Z', data: { number: 5, url: 'https://github.com/someone/other/pull/5' } }, dir);
-      appendRunLedgerEntry({ runId: 'run-this-repo', event: 'pr-opened', timestamp: '2026-09-20T00:00:00Z', data: { number: 5, url: 'https://github.com/ElanvitalAI/elanous/pull/5' } }, dir);
-      const drafts = listOpenDraftsForLineage(() => [{ number: 5, url: 'https://github.com/ElanvitalAI/elanous/pull/5' }], undefined, dir);
+      appendRunLedgerEntry({ runId: 'run-this-repo', event: 'pr-opened', timestamp: '2026-09-20T00:00:00Z', data: { number: 5, url: 'https://github.com/joosung80/elanous-agent/pull/5' } }, dir);
+      const drafts = listOpenDraftsForLineage(() => [{ number: 5, url: 'https://github.com/joosung80/elanous-agent/pull/5' }], undefined, dir);
       expect(drafts).toEqual([{ number: 5, runId: 'run-this-repo', openedAt: '2026-09-20T00:00:00Z' }]);
-      const unknown = listOpenDraftsForLineage(() => [{ number: 7, url: 'https://github.com/ElanvitalAI/elanous/pull/7' }], undefined, dir);
+      const unknown = listOpenDraftsForLineage(() => [{ number: 7, url: 'https://github.com/joosung80/elanous-agent/pull/7' }], undefined, dir);
       expect(unknown).toEqual([{ number: 7, runId: '', openedAt: '' }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -13,6 +13,7 @@
  *
  * Pure module: no ledger, no queue, no timers. The watcher and the plan share it.
  */
+import { retryBackoffMs } from './retry-backoff.js';
 import { emitTurnLife } from '../../debug/turn-life.js';
 import type { TurnEvent, TurnEventBus, TurnEventOutcome } from '../../turn-capsule/contract.js';
 
@@ -48,10 +49,18 @@ export interface MailSettle {
   readonly retryAt: number;
 }
 
+/**
+ * OP-FIRST-CLASS-DECISION-LANE (대표 12-02 «08:00 인증 실패 뒤 보류 · 사람 입력 전까지 재개 안 됨») — a failed turn (auth · provider ·
+ * transport: a cause outside the mail) spends no attempt of these msgIds: they stay parked on the path's back-off (≤ 240 s) and are
+ * offered again until a turn answers them. Cancel / stop still spend one attempt (the person's own choice).
+ */
+export interface MailSettleOptions { readonly keepOnFailure?: ReadonlySet<number> }
+
 export interface SeatMailAdapter {
-  claim(path: MailPath, msgIds: readonly number[]): MailClaim;
+  /** `bypassCircuit` (OP-FIRST-CLASS-DECISION-LANE): new first-class mail is tried even while the path's circuit is open. */
+  claim(path: MailPath, msgIds: readonly number[], opts?: { readonly bypassCircuit?: ReadonlySet<number> }): MailClaim;
   /** The turn that carried these msgIds ended. Only the owning path's ids are settled. */
-  settle(path: MailPath, msgIds: readonly number[], outcome: TurnEventOutcome): MailSettle;
+  settle(path: MailPath, msgIds: readonly number[], outcome: TurnEventOutcome, opts?: MailSettleOptions): MailSettle;
   /** The path dropped these before any turn (queue cancel · ledger trim): the claim is released, no attempt counted. */
   release(path: MailPath, msgIds: readonly number[]): void;
   /** Parked mail of this path whose back-off is over — the path offers it again (claim re-grants it). */
@@ -95,7 +104,7 @@ export function createSeatMailAdapter(deps: SeatMailAdapterDeps = {}): SeatMailA
   };
 
   return {
-    claim(path, msgIds) {
+    claim(path, msgIds, opts) {
       const granted: number[] = [];
       const duplicate: number[] = [];
       const waiting: number[] = [];
@@ -106,7 +115,7 @@ export function createSeatMailAdapter(deps: SeatMailAdapterDeps = {}): SeatMailA
           continue;
         }
         if (held && held.parkedUntil !== null && now() < held.parkedUntil) { waiting.push(id); continue; }
-        if (!held && circuitOpen(path)) { waiting.push(id); continue; }
+        if (!held && circuitOpen(path) && opts?.bypassCircuit?.has(id) !== true) { waiting.push(id); continue; }
         if (held) held.parkedUntil = null;
         else owned.set(id, { path, attempts: 0, parkedUntil: null });
         granted.push(id);
@@ -116,7 +125,7 @@ export function createSeatMailAdapter(deps: SeatMailAdapterDeps = {}): SeatMailA
       if (waiting.length > 0) log('mail-adapter-waiting', { path, msgIds: waiting, circuitOpen: circuitOpen(path), notBefore: pathOf(path).notBefore });
       return { granted, duplicate, waiting };
     },
-    settle(path, msgIds, outcome) {
+    settle(path, msgIds, outcome, opts) {
       const state = pathOf(path);
       const mine = [...new Set(msgIds)].filter((id) => owned.get(id)?.path === path);
       const seen: number[] = [];
@@ -131,15 +140,16 @@ export function createSeatMailAdapter(deps: SeatMailAdapterDeps = {}): SeatMailA
       }
       if (outcome === 'failed') {
         state.failures += 1;
-        retryAt = now() + Math.min(MAIL_BACKOFF_MAX_MS, pollMs * 2 ** (state.failures - 1));
+        retryAt = now() + retryBackoffMs(state.failures, pollMs, MAIL_BACKOFF_MAX_MS);
         state.notBefore = retryAt;
       }
       for (const id of mine) {
         const held = owned.get(id)!;
         // SEAT-MAIL-COALESCE-NOTICE — every unanswered turn spends an attempt (failed · cancelled · stopped): a mail is
         // re-injected at most once (11-23 live: #135347 re-injected 7 turns in a row). Cancel/stop still skip the back-off.
-        held.attempts += 1;
-        if (held.attempts >= MAIL_TURN_ATTEMPTS) {
+        const keep = outcome === 'failed' && opts?.keepOnFailure?.has(id) === true;
+        if (!keep) held.attempts += 1;
+        if (!keep && held.attempts >= MAIL_TURN_ATTEMPTS) {
           owned.delete(id);
           done.add(id); // given up for this process: no path offers it again; the ledger keeps it unseen
           gaveUp.push(id);
@@ -163,7 +173,7 @@ export function createSeatMailAdapter(deps: SeatMailAdapterDeps = {}): SeatMailA
     readFailed(path) {
       const state = pathOf(path);
       state.readFailures += 1;
-      const inMs = Math.min(pollMs, MAIL_READ_RETRY_BASE_MS * 2 ** (state.readFailures - 1));
+      const inMs = retryBackoffMs(state.readFailures, MAIL_READ_RETRY_BASE_MS, pollMs);
       turnLife('turn-life:mail-read-retry', { path, readFailures: state.readFailures, inMs });
       return inMs;
     },

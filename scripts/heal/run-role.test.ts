@@ -47,7 +47,7 @@ test('materialized mismatch uses collect output to refine a goal and request one
   expect(triage.outcome).toBe('reauthor-from-materialized');
   const events: Array<{ event: string; data: Record<string, unknown> }> = [];
   const revised = roleResult('revise-goal', { runId: 'hra-fixture', input: { goal }, outputs: { collect: { entries: [{
-    materializedPaths: ['src/actual.ts'], failedTestNames: ['node-b-fixture'], passedTestNames: ['smoke'], mustFix: ['same contract gap'],
+    materializedPaths: ['src/actual.ts'], failedTestNames: ['msb1-fixture'], passedTestNames: ['smoke'], mustFix: ['same contract gap'],
     diffSummary: ['changed implementation'], doctorVisits: [{ action: 'doctor' }], noProgressReason: 'unchanged diff',
   }] } } }, { writeLedger: (entry) => { events.push({ event: entry.event, data: entry.data }); } });
   expect(revised).toMatchObject({ outcome: 'ok', next: 'implement', reauthor: true, relaunchCount: 1, event: 'goal-refined' });

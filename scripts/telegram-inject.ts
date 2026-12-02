@@ -32,7 +32,7 @@ const apiHash = process.env.TELEGRAM_API_HASH ?? val('--api-hash') ?? '';
 // ★ config fallback(#24 후속·2026-07-22 role 확장) — `--to`/env 미지정 시 user-config 의 봇
 //   username 을 대상으로 쓴다. 우선순위: --to > env(TELEGRAM_TEST_BOT) > --role(운영 채널 조회) >
 //   testChannel.botUsername > 임의 channels[].botUsername. fail-soft(config 없거나 로드 실패면 무시).
-//   `--role mission` → 운영 config 의 해당 role 채널 봇(예: example_monad_bot). 이로써 봇 username 을
+//   `--role mission` → 운영 config 의 해당 role 채널 봇(예: monadelan_bot). 이로써 봇 username 을
 //   config 한 곳에서 관리(운영 봇은 channels[].botUsername·테스트 봇은 테스트 config 의 testChannel).
 let configBot: string | undefined;
 try {

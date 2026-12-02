@@ -3,7 +3,7 @@
 //   V3-LINT          — every shipped agent.yaml lints (12 · guardian included) · the guardian has 7 subs, each detector with a
 //                      ladder or an escalation · the trigger shim reads wake: from agent.yaml (same condition as before) ·
 //                      a detector that only «sees», a ladder step outside the sub's rights, a missing SLA → refused.
-//   SUB-LADDER       — 임대관: node-b overloaded → case opened → route-away recorded (acting) → node-b normal again → resolved ·
+//   SUB-LADDER       — 임대관: msb1 overloaded → case opened → route-away recorded (acting) → msb1 normal again → resolved ·
 //                      no card to anyone.
 //   OUT-OF-POLICY    — 맥박: an outcome bad 90 min → the reattach card (the sub's own) → case escalated at once, no second card ·
 //                      a host that does not answer (no ladder) → one card to the L0 after its SLA → resolved when it answers.
@@ -42,11 +42,11 @@ function harness(opts: { deadSupervisor?: boolean; badSupervisor?: boolean; stal
   const memory = fileMemory(root, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   const posts: Array<{ key: string; to: string; body: string }> = [];
   let probes: HostProbe[] = [
-    { host: 'node-b', reachable: true, load1: 4, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 },
-    { host: 'node-c', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 },
+    { host: 'msb1', reachable: true, load1: 4, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 },
+    { host: 'minih', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 },
   ];
   const post = (key: string, to: string, body: string) => { if (posts.some(p => p.key === key)) return null; posts.push({ key, to, body }); return 900 + posts.length; };
-  const view = (now: Date): GuardianView => ({ now, probes, procs: new Map([['node-b', []]]), registry: new Map(), ready: null, hands: null });
+  const view = (now: Date): GuardianView => ({ now, probes, procs: new Map([['msb1', []]]), registry: new Map(), ready: null, hands: null });
   const ports: GuardianPorts = { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post, audit: () => {} };
   const deps = (now: Date): PulseDeps => ({
     stateRoot: root, now, memory,
@@ -108,16 +108,16 @@ describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean ·
 });
 
 describe('SUB-LADDER · OUT-OF-POLICY — detector → normalize → resolved · out of policy → escalate (kit/case-ledger)', () => {
-  test('임대관: node-b overloaded → case · route-away (acting) → normal again → resolved · no card', () => {
+  test('임대관: msb1 overloaded → case · route-away (acting) → normal again → resolved · no card', () => {
     const h = harness();
-    h.setProbes([{ host: 'node-b', reachable: true, load1: 135, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 }, { host: 'node-c', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 }]);
+    h.setProbes([{ host: 'msb1', reachable: true, load1: 135, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 }, { host: 'minih', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 }]);
     const r1 = runResidentPulse(h.deps(T0));
-    expect(r1.cases!.opened).toContain('host-overload:node-b');
-    expect(r1.cases!.acting).toContain('host-overload:node-b');
-    h.setProbes([{ host: 'node-b', reachable: true, load1: 20, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 }, { host: 'node-c', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 }]);
+    expect(r1.cases!.opened).toContain('host-overload:msb1');
+    expect(r1.cases!.acting).toContain('host-overload:msb1');
+    h.setProbes([{ host: 'msb1', reachable: true, load1: 20, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 }, { host: 'minih', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 }]);
     const r2 = runResidentPulse(h.deps(at(16)));
-    expect(r2.cases!.resolved).toContain('host-overload:node-b');
-    const c = readCases(h.root, 'guardian-lease').find(x => x.id === 'host-overload:node-b')!;
+    expect(r2.cases!.resolved).toContain('host-overload:msb1');
+    const c = readCases(h.root, 'guardian-lease').find(x => x.id === 'host-overload:msb1')!;
     expect(c.history.map(x => x.state)).toEqual(['detected', 'acting', 'resolved']);
     expect(c.history[1]!.why).toBe('route-away: new work → minim5');
     expect(cardsTo(h.posts, 'guardian-case:')).toEqual([]);
@@ -135,7 +135,7 @@ describe('SUB-LADDER · OUT-OF-POLICY — detector → normalize → resolved ·
 
   test('맥박: a host that does not answer (no ladder) → one card to the L0 after 30 min → resolved when it answers', () => {
     const h = harness();
-    const down: HostProbe[] = [{ host: 'node-b', reachable: true, load1: 4, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 }, { host: 'node-c', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: false, load1: null, ncpu: null, why: 'ssh timeout' }];
+    const down: HostProbe[] = [{ host: 'msb1', reachable: true, load1: 4, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 }, { host: 'minih', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: false, load1: null, ncpu: null, why: 'ssh timeout' }];
     h.setProbes(down);
     runResidentPulse(h.deps(T0));
     runResidentPulse(h.deps(at(16)));
@@ -184,10 +184,10 @@ describe('KNOWHOW · RETRO · VOICE — v3 hooks on the guardian pulse', () => {
     const c = cards(h.root);
     expect(c.perHour).toBe(12);
     let system = '';
-    const view: GuardianView = { now: at(370), probes: [{ host: 'node-b', reachable: true, load1: 4, ncpu: 32 }], procs: new Map(), registry: new Map(), ready: null, hands: null };
+    const view: GuardianView = { now: at(370), probes: [{ host: 'msb1', reachable: true, load1: 4, ncpu: 32 }], procs: new Map(), registry: new Map(), ready: null, hands: null };
     await guardianVoiceTurn({ id: 7, from: 'OP', body: '지금 세계 건강은?', at: at(370).toISOString(), channel: 'mail' }, view, {
       memory: h.memory, budgetOk: true, soulText: c.soulText, goalText: c.goalText,
-      llm: { complete: async (s: string) => { system = s; return { text: '{"reply":"node-b 0.13 · 정상","actions":[]}', model: 'fake' }; } },
+      llm: { complete: async (s: string) => { system = s; return { text: '{"reply":"msb1 0.13 · 정상","actions":[]}', model: 'fake' }; } },
       cmds: { reap: () => '', route: () => '', proposeHands: () => '', escalate: () => '', demote: () => '' },
     });
     expect(system).toContain('## 영혼 (agent.yaml soul)');
@@ -210,5 +210,37 @@ describe('KNOWHOW · RETRO · VOICE — v3 hooks on the guardian pulse', () => {
     const none = guardianDef({ dir: pkg, stateRoot: join(root, 'empty'), fresh: true });
     expect(none.source).toBe('none');
     expect(() => gp('scale_ratio')).toThrow('guardian policy scale_ratio unavailable (none');
+  });
+
+  test('LKG-REFRESH: a clean load first read without a state root (tick begin) is still remembered when the pulse asks with one', () => {
+    // 12-02: the tick's op-phase read cached the clean load first → the pulse's stateRoot read hit the cache → the copy froze at 12-01
+    resetGuardianDef();
+    const root = mkdtempSync(join(tmpdir(), 'guardian-lkg-refresh-'));
+    const state = join(root, 'state');
+    expect(guardianDef().source).toBe('agent.yaml');
+    expect(existsSync(join(state, 'loop-agents', 'guardian', 'agent.lkg.json'))).toBe(false);
+    expect(guardianDef({ stateRoot: state }).source).toBe('agent.yaml');
+    expect(existsSync(join(state, 'loop-agents', 'guardian', 'agent.lkg.json'))).toBe(true);
+  });
+
+  test('GUARDIAN-STATE-STALE-CREDITS ⊕ LLM-PICK-RESOLVER ③: keys the last-known-good copy predates are merged from the shipped agent.yaml (no lint · warned) — absent there too → throw', () => {
+    // 12-02: the refused agent.yaml (supervises: gate-desk twice) ran on a 12-01 copy without fuel_pace_* → planFuelPhase threw 5 h
+    const root = mkdtempSync(join(tmpdir(), 'guardian-lkg-raw-'));
+    const pkg = join(root, 'graphs', 'loop-agents', 'guardian'); mkdirSync(pkg, { recursive: true });
+    cpSync(guardianPkgDir(), pkg, { recursive: true });
+    cpSync(join(REPO, 'graphs', 'triggers'), join(root, 'graphs', 'triggers'), { recursive: true });
+    const state = join(root, 'state');
+    expect(guardianDef({ dir: pkg, stateRoot: state, fresh: true }).source).toBe('agent.yaml');
+    // the remembered copy predates the key
+    const lkgPath = join(state, 'loop-agents', 'guardian', 'agent.lkg.json');
+    const lkgJson = JSON.parse(readFileSync(lkgPath, 'utf8')) as { policies: Record<string, number> };
+    delete lkgJson.policies.fuel_pace_min_window_min;
+    writeFileSync(lkgPath, JSON.stringify(lkgJson));
+    writeFileSync(join(pkg, 'agent.yaml'), readFileSync(join(pkg, 'agent.yaml'), 'utf8').replace('  scale_ratio: 2 ', '  scale_ratio: two '));
+    const lkg = guardianDef({ dir: pkg, stateRoot: state, fresh: true });
+    expect([lkg.source, lkg.policies.fuel_pace_min_window_min, lkg.policies.scale_ratio]).toEqual(['last-known-good', 15, 2]);
+    expect(lkg.errors.at(-1)).toBe('last-known-good predates 1 policy key(s) — merged from the shipped agent.yaml: fuel_pace_min_window_min');
+    expect(gp('fuel_pace_min_window_min')).toBe(15);
+    expect(() => gp('no_such_policy_key')).toThrow('guardian policy no_such_policy_key unavailable (last-known-good');
   });
 });

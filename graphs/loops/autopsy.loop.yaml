@@ -1,0 +1,41 @@
+apiVersion: elanous.dev/loop/v1
+id: 'loop:autopsy@1'
+card:
+  title: Run Autopsy Loop
+  supervises: [autopsy-agent, heal-loop]
+  role: healer
+  extensions: [elanous.dev/arg]
+trigger:
+  cron: '*/15 * * * *'
+  events: [run.died, pregate.red, land.failed]
+authority: [classify-failure, record-signature, handoff-macrophage, escalate-coordinator, hitl]
+policy:
+  scope: run
+  d1: [classify-failure, record-signature, handoff-macrophage]
+  d2: [escalate-coordinator]
+  d3: [hitl]
+  proposal: validate-before-apply
+  verificationFailure: rollback
+  approval: { resultType: input_required, requestState: required }
+knowledgePacks:
+  - ../loop-agents/_shared/knowhow.md
+  - ../loop-agents/run-doctor/knowhow.md
+supervisionGraph: ../triggers/autopsy-agent.yaml
+supervisor:
+  apiVersion: elanous.dev/supervisor/v1
+  kind: supervisor
+  ref: 'loop:autopsy@1'
+  role: healer
+  supervises: [autopsy-agent, heal-loop]
+  signals:
+    - { signal: run.died, actor: final }
+    - { signal: pregate.red, actor: final }
+    - { signal: land.failed, actor: observer }
+  authority: [classify-failure, record-signature, handoff-macrophage, escalate-coordinator, hitl]
+  reportsTo: 'loop:run-doctor@1'
+  escalation: { to: 'loop:run-doctor@1', silenceAfter: PT15M }
+  memory:
+    instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+    template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+    global: { read: card-bound-only, write: none, promote: none }
+    provenance: required

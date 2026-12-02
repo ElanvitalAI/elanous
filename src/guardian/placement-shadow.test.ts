@@ -20,21 +20,21 @@ const host = (name: string, overrides: Partial<PlacementSnapshot['hosts'][number
 const scenarios: Array<{ name: string; snapshot: PlacementSnapshot; llm: unknown; cio: string; expectedHost: string; expectedAction: 'none' | 'start' | 'stop' }> = [
   {
     name: 'local available',
-    snapshot: { workKind: 'test', hosts: [host('node-b'), host('minim5'), host('node-c'), host('aws1', { gateProtected: true }), host('unregistered-host')] },
-    // RESOURCE-FACTS-FROM-LEDGER: the local order is the registry's test-run order (code defaults: minim5 → node-b → node-c).
+    snapshot: { workKind: 'test', hosts: [host('msb1'), host('minim5'), host('minih'), host('aws1', { gateProtected: true }), host('unregistered-host')] },
+    // RESOURCE-FACTS-FROM-LEDGER: the local order is the registry's test-run order (code defaults: minim5 → msb1 → minih).
     llm: { host: 'minim5', workKind: 'test', reason: 'first eligible green local', confidence: 0.94, cloudAction: 'none' },
     cio: 'minim5', expectedHost: 'minim5', expectedAction: 'none',
   },
   {
     name: 'local full; cloud starts only as a shadow recommendation',
-    snapshot: { workKind: 'test', hosts: [host('node-b', { load1Pct: 91, load15Pct: 92 }), host('minim5', { load1Pct: 88, load15Pct: 85 }), host('mshq', { load1Pct: 89, load15Pct: 90 }), host('aws2', { cloudRunning: false })] },
+    snapshot: { workKind: 'test', hosts: [host('msb1', { load1Pct: 91, load15Pct: 92 }), host('minim5', { load1Pct: 88, load15Pct: 85 }), host('mshq', { load1Pct: 89, load15Pct: 90 }), host('aws2', { cloudRunning: false })] },
     llm: { host: 'aws2', workKind: 'test', reason: 'no eligible local host; green cloud candidate', confidence: 0.81, cloudAction: 'start' },
     cio: 'wait', expectedHost: 'aws2', expectedAction: 'start',
   },
   {
     name: 'local available; idle cloud stop remains shadow-only',
     snapshot: { workKind: 'test', hosts: [
-      host('node-b'), host('minim5'), host('mshq', { load1Pct: 75, load15Pct: 82 }),
+      host('msb1'), host('minim5'), host('mshq', { load1Pct: 75, load15Pct: 82 }),
       host('aws2', { load15Pct: 5, cloudIdleMinutes: 10, cloudRunning: true }),
     ] },
     llm: { host: 'minim5', workKind: 'test', reason: 'local capacity replaces idle cloud', confidence: 0.88, cloudAction: 'stop' },
@@ -80,26 +80,26 @@ test.each(scenarios)('placement shadow simulation: $name', async ({ snapshot, ll
 });
 
 test('a model cannot select cloud ahead of an eligible green local host', async () => {
-  const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [host('node-b'), host('aws2')] };
+  const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [host('msb1'), host('aws2')] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-cloud-priority-'));
   try {
-    const state = await runGraph(placementGraph, { runId: 'placement-cloud-priority', input: { snapshot, cioHost: 'node-b' }, deps: {
-      root, inProcessHandlers: createPlacementShadowGraphHandlers({ pickHostFallback: async () => 'node-b', recordShadow: async () => {} }),
+    const state = await runGraph(placementGraph, { runId: 'placement-cloud-priority', input: { snapshot, cioHost: 'msb1' }, deps: {
+      root, inProcessHandlers: createPlacementShadowGraphHandlers({ pickHostFallback: async () => 'msb1', recordShadow: async () => {} }),
       callLLM: async () => JSON.stringify({ host: 'aws2', workKind: 'test', reason: 'cloud seems convenient', confidence: 0.99, cloudAction: 'none' }),
     } });
     expectGraphDone(state);
     expect(JSON.parse(String(state.nodes.find(node => node.nodeId === 'placement-validate')?.output))).toMatchObject({
-      result: { host: 'node-b', cloudAction: 'none' }, evidence: { fallbackUsed: true },
+      result: { host: 'msb1', cloudAction: 'none' }, evidence: { fallbackUsed: true },
     });
     expect(JSON.parse(String(state.nodes.find(node => node.nodeId === 'placement-compare')?.output))).toMatchObject({
-      result: { proposedHost: 'node-b', agrees: true, cloudAction: 'none' },
+      result: { proposedHost: 'msb1', agrees: true, cloudAction: 'none' },
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('an invalid LLM JSON proposal uses pick-host fallback, then exposes the comparison from graph output', async () => {
   const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [
-    host('node-b', { maintenance: true }), host('minim5'), host('aws1', { gateProtected: true }), host('mbp'),
+    host('msb1', { maintenance: true }), host('minim5'), host('aws1', { gateProtected: true }), host('mbp'),
   ] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-shadow-invalid-'));
   const pickHostCalls: string[] = [];
@@ -128,13 +128,13 @@ test('an invalid LLM JSON proposal uses pick-host fallback, then exposes the com
 
 test('cloud stop proposal is rejected unless local count and every idle-cloud condition pass', async () => {
   const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [
-    host('node-b'), host('minim5'), host('aws2', { load15Pct: 5, cloudIdleMinutes: 10, tabCount: 1 }),
+    host('msb1'), host('minim5'), host('aws2', { load15Pct: 5, cloudIdleMinutes: 10, tabCount: 1 }),
   ] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-cloud-stop-'));
   try {
-    const state = await runGraph(placementGraph, { runId: 'placement-cloud-stop-invalid', input: { snapshot, cioHost: 'node-b' }, deps: {
+    const state = await runGraph(placementGraph, { runId: 'placement-cloud-stop-invalid', input: { snapshot, cioHost: 'msb1' }, deps: {
       root, inProcessHandlers: createPlacementShadowGraphHandlers({ pickHostFallback: async () => undefined, recordShadow: async () => {} }),
-      callLLM: async () => JSON.stringify({ host: 'node-b', workKind: 'test', reason: 'local first', confidence: 0.9, cloudAction: 'stop' }),
+      callLLM: async () => JSON.stringify({ host: 'msb1', workKind: 'test', reason: 'local first', confidence: 0.9, cloudAction: 'stop' }),
     } });
     expectGraphDone(state);
     expect(JSON.parse(String(state.nodes.find(node => node.nodeId === 'placement-validate')?.output))).toMatchObject({
@@ -144,11 +144,11 @@ test('cloud stop proposal is rejected unless local count and every idle-cloud co
 });
 
 test('model provider failure follows the graph fallback and still records CIO comparison', async () => {
-  const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [host('node-b'), host('aws2')] };
+  const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [host('msb1'), host('aws2')] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-provider-failure-'));
   const rows: unknown[] = [];
   try {
-    const state = await runPlacementShadowGraph({ snapshot, cioHost: 'node-b' }, {
+    const state = await runPlacementShadowGraph({ snapshot, cioHost: 'msb1' }, {
       graphPath: placementGraph, runId: 'placement-provider-failure', root,
       pickHost: async () => undefined, recordShadow: async row => { rows.push(row); },
       callLLM: async () => { throw new Error('simulated provider offline'); },
@@ -156,18 +156,18 @@ test('model provider failure follows the graph fallback and still records CIO co
     expectGraphDone(state);
     expect(state.nodes.map(node => node.nodeId)).toContain('placement-validate');
     expect(JSON.parse(String(state.nodes.find(node => node.nodeId === 'placement-validate')?.output))).toMatchObject({
-      result: { host: 'node-b', cloudAction: 'none' }, evidence: { fallbackUsed: true },
+      result: { host: 'msb1', cloudAction: 'none' }, evidence: { fallbackUsed: true },
     });
     expect(rows).toHaveLength(1);
     expect(JSON.parse(String(state.nodes.find(node => node.nodeId === 'placement-compare')?.output))).toMatchObject({
-      result: { proposedHost: 'node-b', cioHost: 'node-b', agrees: true },
+      result: { proposedHost: 'msb1', cioHost: 'msb1', agrees: true },
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a stopped cloud candidate cannot be recorded without start action', async () => {
   const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [
-    host('node-b', { load1Pct: 91, load15Pct: 92 }), host('minim5', { load1Pct: 91, load15Pct: 92 }),
+    host('msb1', { load1Pct: 91, load15Pct: 92 }), host('minim5', { load1Pct: 91, load15Pct: 92 }),
     host('mshq', { load1Pct: 91, load15Pct: 92 }), host('aws2', { cloudRunning: false }),
   ] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-stopped-cloud-'));
@@ -185,7 +185,7 @@ test('a stopped cloud candidate cannot be recorded without start action', async 
 
 test('cloud host with unknown running state is excluded before model and fallback', async () => {
   const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [
-    host('node-b', { load1Pct: 91, load15Pct: 92 }), host('minim5', { load1Pct: 91, load15Pct: 92 }),
+    host('msb1', { load1Pct: 91, load15Pct: 92 }), host('minim5', { load1Pct: 91, load15Pct: 92 }),
     host('mshq', { load1Pct: 91, load15Pct: 92 }), host('aws2', { cloudRunning: undefined }),
   ] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-cloud-state-unknown-'));
@@ -206,16 +206,16 @@ test('cloud host with unknown running state is excluded before model and fallbac
 
 test('yellow local candidate at its kind capacity is not eligible for one-more placement', async () => {
   const snapshot: PlacementSnapshot = { workKind: 'test', hosts: [
-    host('node-b', { load1Pct: 50, load15Pct: 55, runningKinds: ['test'], runningByKind: { test: { running: 2, max: 2 } } }), // Source: R-TST36; saturated test fixture validates seat-state/OP/BRIEF-LOCAL-FIRST-PLACEMENT-1111.md.
+    host('msb1', { load1Pct: 50, load15Pct: 55, runningKinds: ['test'], runningByKind: { test: { running: 2, max: 2 } } }), // Source: R-TST36; saturated test fixture validates seat-state/OP/BRIEF-LOCAL-FIRST-PLACEMENT-1111.md.
     host('minim5', { load1Pct: 91, load15Pct: 92 }), host('mshq', { load1Pct: 91, load15Pct: 92 }),
   ] };
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-yellow-capacity-'));
   try {
     const state = await runGraph(placementGraph, { runId: 'placement-yellow-capacity', input: { snapshot, cioHost: 'wait' }, deps: {
-      root, inProcessHandlers: createPlacementShadowGraphHandlers({ pickHostFallback: async () => 'node-b', recordShadow: async () => {} }),
+      root, inProcessHandlers: createPlacementShadowGraphHandlers({ pickHostFallback: async () => 'msb1', recordShadow: async () => {} }),
       callLLM: async prompt => {
-        expect(prompt).not.toContain('"host":"node-b"');
-        return JSON.stringify({ host: 'node-b', workKind: 'test', reason: 'reuse', confidence: 0.9, cloudAction: 'none' });
+        expect(prompt).not.toContain('"host":"msb1"');
+        return JSON.stringify({ host: 'msb1', workKind: 'test', reason: 'reuse', confidence: 0.9, cloudAction: 'none' });
       },
     } });
     expectGraphDone(state);
@@ -226,7 +226,7 @@ test('yellow local candidate at its kind capacity is not eligible for one-more p
 
 test('hosts with missing or wrongly typed required facts are excluded before model invocation', async () => {
   const rawSnapshot = { workKind: 'test', hosts: [
-    { ...host('node-b', { load1Pct: 91, load15Pct: 92 }), maintenance: undefined }, // Source: R-TST36; malformed JSON simulation omits a required maintenance fact.
+    { ...host('msb1', { load1Pct: 91, load15Pct: 92 }), maintenance: undefined }, // Source: R-TST36; malformed JSON simulation omits a required maintenance fact.
     { ...host('minim5', { load1Pct: 91, load15Pct: 92 }), ssh: 'false' }, // Source: R-TST36; malformed JSON simulation uses a string instead of an SSH boolean.
     host('mshq', { load1Pct: 91, load15Pct: 92 }),
   ] };
@@ -236,7 +236,7 @@ test('hosts with missing or wrongly typed required facts are excluded before mod
     const state = await runGraph(placementGraph, { runId: 'placement-invalid-host-facts', input: { snapshot, cioHost: 'wait' }, deps: {
       root, inProcessHandlers: createPlacementShadowGraphHandlers({ pickHostFallback: async () => undefined, recordShadow: async () => {} }),
       callLLM: async prompt => {
-        expect(prompt).not.toContain('"host":"node-b"');
+        expect(prompt).not.toContain('"host":"msb1"');
         expect(prompt).not.toContain('"host":"minim5"');
         return JSON.stringify({ host: 'wait', workKind: 'test', reason: 'no host facts verified', confidence: 0.9, cloudAction: 'none' });
       },
@@ -248,7 +248,7 @@ test('hosts with missing or wrongly typed required facts are excluded before mod
 
 test('cloud stop requires verified idle cloud facts and two distinct eligible local hosts', async () => {
   const snapshot = JSON.parse(JSON.stringify({ workKind: 'test', hosts: [
-    host('node-b'), host('node-b'), host('minim5'), host('aws2', { load15Pct: 5, cloudIdleMinutes: 10, cloudRunning: true }), null, // Source: R-TST36; synthetic duplicate local rows and idle cloud facts test distinct-host stop requirements.
+    host('msb1'), host('msb1'), host('minim5'), host('aws2', { load15Pct: 5, cloudIdleMinutes: 10, cloudRunning: true }), null, // Source: R-TST36; synthetic duplicate local rows and idle cloud facts test distinct-host stop requirements.
   ] })) as PlacementSnapshot;
   const root = mkdtempSync(join(tmpdir(), 'guardian-placement-cloud-stop-duplicates-'));
   try {

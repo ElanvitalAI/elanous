@@ -699,7 +699,7 @@ test('steward launch config preserves legacy live without mode, while missing mo
     expect(off).toMatchObject({ mode: 'off', launch: 'off' });
     writeFileSync(path, JSON.stringify({ loops: { steward: { mode: 'shadow', launch: 'off' } } }));
     expect(buildUserConfig(path).loops?.steward).toMatchObject({ mode: 'shadow', launch: 'off' });
-    // Invalid overrides stay absent; launch.ts applies maxParallel 3 · pool-node-b@node-b:8.
+    // Invalid overrides stay absent; launch.ts applies maxParallel 3 · pool-msb1@msb1:8.
     expect(off?.maxParallel).toBeUndefined();
     expect(off?.podPool).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }

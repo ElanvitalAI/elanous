@@ -1,5 +1,5 @@
 /**
- * 🖥️ 원격 무료 생성 — ***node-b 의 로컬 모델을 「이 기계의 노드」처럼 부른다.***
+ * 🖥️ 원격 무료 생성 — ***msb1 의 로컬 모델을 「이 기계의 노드」처럼 부른다.***
  *
  * ⛔⭐⭐ 이 파일이 답하는 것은 «하나»다:
  *   「무료 구현이 «다른 기계»에 있을 때, 파이프라인이 그것을 «자기 노드»로 쓸 수 있나」.
@@ -188,7 +188,7 @@ export function genMusicAcestep(host: string, opts: {
   //   🩸 실측 2026-09-22: 가사 4줄을 주고 불렀더니 받아쓰기가 이렇게 나왔다:
   //     "We are a young girl, young girl, bang집"  ×4  ⇒ 준 가사와 «한 줄도» 안 맞았다.
   //   ⇒ 나는 그것을 ***「이 엔진은 기악 전용인가 보다」로 읽을 뻔했다.*** 엔진 한계가 «아니라» 내 누락이다.
-  //   🔎 반증: ssh node-b 'cat ~/acestep.cpp/tests/request0.json' ⇒ `lyrics`·`vocal_language` 칸이 «있다».
+  //   🔎 반증: ssh msb1 'cat ~/acestep.cpp/tests/request0.json' ⇒ `lyrics`·`vocal_language` 칸이 «있다».
   //   🔑 ***「엔진이 못 한다」고 쓰기 전에 「내가 시켰나」를 먼저 재라.***
   //   ⛔ 빈 문자열을 보내지 않는다 — 기악을 원할 때 «빈 가사»는 다른 뜻이 될 수 있다.
   const req = JSON.stringify({

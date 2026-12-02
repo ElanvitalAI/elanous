@@ -12,7 +12,7 @@
 // Bun.spawn([process.execPath, holder-main.ts …]) 로 홀더를 뜨는데, 게이트(hq-find-guard)
 // 중호기 bun 래퍼의 안전 경로는 `/usr/bin/env -i` + 임시 HOME 로 돌아가 — 래퍼 자신의
 // `$HOME/.bun/bin/bun` 해석(래퍼 첫머리)이 임시 홈을 보고 실패해 홀더가 exit 127 로 즉사한다
-// (빈 화면·state=exited — PREGATE-RED 39676 r1/r2 원문 그대로; 재현: 같은 HEAD·같은 node-b
+// (빈 화면·state=exited — PREGATE-RED 39676 r1/r2 원문 그대로; 재현: 같은 HEAD·같은 msb1
 // 에서 일반 bun 1 pass, 중호기 bun 0 pass 1 fail). 홀더 간접(D1a)은 이 칸(OP #132782)의
 // 관찰 대상이 아니므로 서버의 공식 spawn 의존 주입(src/els/server.ts ElsServerOptions.spawn)
 // 으로 실 startPty(실 node-pty PTY)를 팬에 붙인다 — 칸이 요구한 실 요소(PTY·원장·
@@ -44,7 +44,7 @@ const spawnRealPty = (command: readonly string[], cwd: string, title: string, en
   // 서버 프로세스 자신이므로 같은 계약을 묶는다. 4차 수리(3차 e2f3b49 RED 원인): processIdentity 는 제어
   // tty·session·플래그 조건(peer-seat.ts:47)을 요구하는데 ssh 로 돈 bun test 서버 프로세스는 데몬이라
   // (제어 tty 없음 → tty=NODEV) 항상 undefined → processBinding 미배선 → seatBindings=빈 → 노크 0회·
-  // 로그 0줄·영수 0행(node-b e2f3b49 0 pass 1 fail [62.42s] · receiptLine undefined). 제품의 데몬 시작시각
+  // 로그 0줄·영수 0행(msb1 e2f3b49 0 pass 1 fail [62.42s] · receiptLine undefined). 제품의 데몬 시작시각
   // 원천(OP #129232 보안 HOLD 수리) processStartStamp — tty·session 조건 없는 proc_pidinfo sec:usec —
   // 로 start 를 묶는다. 홀더가 정확히 이것으로 묶는다(holder.ts:42). generation = 레지스트리 PTY id.
   const start = processStartStamp(process.pid);

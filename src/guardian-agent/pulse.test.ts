@@ -21,11 +21,11 @@ function harness(fuel: { snap?: UsageSnapshot | null; fresh?: UsageSnapshot | nu
   let refreshed = 0; let snap = fuel.snap ?? null;
   const posts: Array<{ key: string; to: string; body: string }> = []; const routes: string[] = []; const killed: number[] = [];
   let probes: HostProbe[] = [
-    { host: 'node-b', reachable: true, load1: 135, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 },
-    { host: 'node-c', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 },
+    { host: 'msb1', reachable: true, load1: 135, ncpu: 32 }, { host: 'minim5', reachable: true, load1: 1.9, ncpu: 18 },
+    { host: 'minih', reachable: true, load1: 3.8, ncpu: 14 }, { host: 'mbp', reachable: true, load1: 4.7, ncpu: 18 },
   ];
   const orphans: Proc[] = Array.from({ length: 5 }, (_, i) => ({ pid: 500 + i, ppid: 1, pgid: 500 + i, ageMs: 30 * H, cpu: 50, command: `bun /x/src/els/holder-main.ts --state-root /tmp/els-${i} --pane p${i}` }));
-  const view = (now: Date): GuardianView => ({ now, probes, procs: new Map([['node-b', orphans.filter(p => !killed.includes(p.pid))]]), registry: new Map(), ready: { total: 20, p0: 1 }, hands: [{ seat: 'H1', host: null, state: 'idle', idleMs: 0 }] });
+  const view = (now: Date): GuardianView => ({ now, probes, procs: new Map([['msb1', orphans.filter(p => !killed.includes(p.pid))]]), registry: new Map(), ready: { total: 20, p0: 1 }, hands: [{ seat: 'H1', host: null, state: 'idle', idleMs: 0 }] });
   const ports: GuardianPorts = { memory, kill: (_h, c) => { killed.push(...c.map(x => x.pid)); return { killed: c.map(x => x.pid), skipped: [] }; }, writeRoute: r => { routes.push(r.host ?? '-'); }, post: (key, to, body) => { posts.push({ key, to, body }); return posts.length; }, audit: () => {} };
   const deps = (now: Date): PulseDeps => ({
     stateRoot: root, now, memory,
@@ -47,7 +47,7 @@ function harness(fuel: { snap?: UsageSnapshot | null; fresh?: UsageSnapshot | nu
 }
 
 describe('guardian thin body — pulse aggregates, spawns sub-agents (one line each), decides the route', () => {
-  test('first pulse at 10:00 (node-b 135/32 · a dead and a bad supervisor): all 8 spawn once, each in its own line; the body writes the route', () => {
+  test('first pulse at 10:00 (msb1 135/32 · a dead and a bad supervisor): all 8 spawn once, each in its own line; the body writes the route', () => {
     const h = harness();
     const r = runResidentPulse(h.deps(T0));
     expect(r.spawned.map(s => s.split('(')[0]).sort()).toEqual(['fuel', 'host-baseline', 'keys', 'lease', 'macrophage', 'patrol', 'post', 'pulse']);
@@ -67,7 +67,7 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     // GUARDIAN-SUBS: patrol/post run (no peer registered in this world → «?», never «not built yet» and never a false 0)
     expect(renderKpiTable(snap.kpi)).toContain('· 순찰대(patrol) — 좀비 런 0 · 미분류 사망 0: 좀비 런 ? · 미분류 사망 ? · 실패 진단 ? · 루프 예외 0 · 응답 없는 서브 0/0');
     expect(renderKpiTable(snap.kpi)).toContain('· 우체국·레일지기(post) — SLA 초과 우편 0 · 레일 회귀 즉시 카드: SLA 초과 우편 ? · 잠든 수신처 ? · 레일 ? · 응답 없는 서브 0/0');
-    expect(renderWorld(snap.world)).toContain('node-b overloaded 4.22');
+    expect(renderWorld(snap.world)).toContain('msb1 overloaded 4.22');
     // every spawn is one line, opened and closed
     const lines = h.memory.cases().filter(c => c.kind === 'spawn');
     expect(lines.filter(c => c.why.startsWith('open')).length).toBe(8);
@@ -113,11 +113,11 @@ describe('world · sub-agent units', () => {
   });
 
   test('events → due sub-agents; diff reports changes', () => {
-    const ev = worldEvents([{ kind: 'host', id: 'node-b', owner: null, status: 'overloaded', lastSeen: null, facts: {} }, { kind: 'account', id: 'codex:team', owner: null, status: 'low', lastSeen: null, facts: { used: 0.93 } }]);
+    const ev = worldEvents([{ kind: 'host', id: 'msb1', owner: null, status: 'overloaded', lastSeen: null, facts: {} }, { kind: 'account', id: 'codex:team', owner: null, status: 'low', lastSeen: null, facts: { used: 0.93 } }]);
     expect([...ev].sort()).toEqual(['fuel-90', 'host-overload']);
     const all = Object.fromEntries(SUB_AGENTS.map(s => [s.id, T0.toISOString()]));
     expect(dueSubAgents(ev, all, T0.getTime() + 3 * 60_000).map(d => `${d.spec.id}:${d.why}`)).toEqual(['lease:event host-overload', 'fuel:event fuel-90', 'macrophage:event host-overload']);
-    expect(diffWorld([{ kind: 'host', id: 'node-b', owner: null, status: 'ok', lastSeen: null, facts: {} }], [{ kind: 'host', id: 'node-b', owner: null, status: 'overloaded', lastSeen: null, facts: {} }], 'now')).toEqual([{ at: 'now', kind: 'host', id: 'node-b', from: 'ok', to: 'overloaded' }]);
+    expect(diffWorld([{ kind: 'host', id: 'msb1', owner: null, status: 'ok', lastSeen: null, facts: {} }], [{ kind: 'host', id: 'msb1', owner: null, status: 'overloaded', lastSeen: null, facts: {} }], 'now')).toEqual([{ at: 'now', kind: 'host', id: 'msb1', from: 'ok', to: 'overloaded' }]);
   });
 });
 

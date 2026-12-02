@@ -16,14 +16,14 @@ cases:
       events: [gate.result.received, gate.failures.attributed, heal.classified, heal.hitl.decided]
   - id: incident-0306-image-missing-cut-pin
     incident: { runId: 912e5d70, version: 0.3.6, cut: c4f67fee }
-    inject: { outcome: error, executor: pod, gatePodPool: pool-node-b@node-b:4, error: "pod-gate-missing-cut-image-pin" }
+    inject: { outcome: error, executor: pod, gatePodPool: pool-msb1@msb1:4, error: "pod-gate-missing-cut-image-pin" }
     expect:
       classification: unmeasured
       action: append-image-repair-and-resume
       events: [gate.result.received, gate.failures.attributed, heal.classified, heal.image-repair-node.planned, heal.graph-append.planned, heal.resume.decided]
   - id: incident-0306-run-scope-missing
     incident: { runId: 912e5d70, version: 0.3.6, cut: c4f67fee }
-    inject: { outcome: error, executor: pod, gatePodPool: pool-node-b@node-b:4, error: "pod-gate-missing-run-scope" }
+    inject: { outcome: error, executor: pod, gatePodPool: pool-msb1@msb1:4, error: "pod-gate-missing-run-scope" }
     expect:
       classification: unmeasured
       action: append-image-repair-and-resume

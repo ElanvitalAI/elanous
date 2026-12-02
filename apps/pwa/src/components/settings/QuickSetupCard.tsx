@@ -33,7 +33,6 @@ const SWAP_OPTIONS: readonly { value: ChatBackendKind; label: string }[] = [
   { value: 'none',         label: 'none — auto-detect / Quick Setup 안내' },
   { value: 'codex',        label: 'codex — OpenAI Codex (OAuth or OPENAI_API_KEY)' },
   { value: 'claude-code',  label: 'claude-code — Anthropic (claude-code CLI 인증)' },
-  { value: 'gemini',       label: 'gemini — Google (GEMINI_API_KEY)' },
 ];
 
 export function QuickSetupCard() {

@@ -7,8 +7,8 @@ import { readHostLedger } from '../../src/nexus/host-registry/store.js';
 import type { HostLedger, HostRecord } from '../../src/nexus/host-registry/index.js';
 import type { ExportCheckResult } from './export-check-node.js';
 
-/** RELEASE-EXPORT-CHECK-REMOTE-LIVE (0.3.32 P0): the code default remote host is node-b. */
-export const EXPORT_CHECK_REMOTE_HOSTS = ['node-b', 'aws1', 'gcp2'] as const;
+/** RELEASE-EXPORT-CHECK-REMOTE-LIVE (0.3.32 P0): the code default remote host is msb1. */
+export const EXPORT_CHECK_REMOTE_HOSTS = ['msb1', 'aws1', 'gcp2'] as const;
 export const EXPORT_CHECK_REMOTE_TIMEOUT_MS = 45 * 60_000;
 /** A registered heartbeat older than this many ms counts as stale for host selection. */
 export const EXPORT_CHECK_HEARTBEAT_FRESH_MS = 5 * 60_000;
@@ -118,7 +118,7 @@ function freshestLiveRegisteredHost(ledger: HostLedger, now: number, exclude?: s
 function transmissionHost(host: string): { host: string } | { refused: string } {
   return (EXPORT_CHECK_REMOTE_HOSTS as readonly string[]).includes(host)
     ? { host }
-    : { refused: `export-check remote dispatch host ${host} is not on the allowlist (node-b, aws1, gcp2) — fail-closed` };
+    : { refused: `export-check remote dispatch host ${host} is not on the allowlist (msb1, aws1, gcp2) — fail-closed` };
 }
 
 /** Resolve the dispatch host from the requested host and the registry ledger; records the decision in the selection log. */
@@ -159,7 +159,7 @@ export function runExportCheckRemote(
   hostDeps: ExportCheckHostSelectionDeps = {},
 ): ExportCheckResult & { executor?: 'host'; host?: string; remote?: true } {
   if (!(EXPORT_CHECK_REMOTE_HOSTS as readonly string[]).includes(input.host)) {
-    return { outcome: 'error', verdict: 'fail', summary: `export-check remote host must be node-b, aws1 or gcp2 (got ${input.host})`, step: 'build', tail: '' };
+    return { outcome: 'error', verdict: 'fail', summary: `export-check remote host must be msb1, aws1 or gcp2 (got ${input.host})`, step: 'build', tail: '' };
   }
   if (!/^[0-9a-f]{40}$/i.test(input.commit)) {
     return { outcome: 'error', verdict: 'fail', summary: 'export-check remote requires a full 40-hex commit', step: 'export', tail: '' };
@@ -192,7 +192,7 @@ export function runExportCheckRemote(
     timeoutMs: input.timeoutMs ?? EXPORT_CHECK_REMOTE_TIMEOUT_MS,
   }, runner);
   // RELEASE-EXPORT-CHECK-REMOTE-LIVE + #39376 ①: an unresponsive requested host fails over once to a live registered
-  // host — node-b unavailability surfacing at the git push step (stage=push) is as unresponsive as an ssh-stage failure.
+  // host — msb1 unavailability surfacing at the git push step (stage=push) is as unresponsive as an ssh-stage failure.
   if (outcome.kind === 'infra' && (outcome.stage === 'ssh' || outcome.stage === 'push')) {
     const ledger = hostDeps.readLedger ? safeReadLedger(hostDeps.readLedger) : readHostLedger();
     const now = (hostDeps.now ?? Date.now)();

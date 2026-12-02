@@ -1,0 +1,41 @@
+apiVersion: elanous.dev/loop/v1
+id: 'loop:review-guard@1'
+card:
+  title: Review Guard Loop
+  supervises: [review-loop-agent, dev-review-post-impl]
+  role: primary
+  extensions: [elanous.dev/arg]
+trigger:
+  cron: '*/10 * * * *'
+  events: [review.loop-detected, review.must-fix, review.cap-reached]
+authority: [request-repair, cap-stop, issue-waiver-card, hitl]
+policy:
+  scope: run
+  d1: [request-repair, cap-stop]
+  d2: [issue-waiver-card]
+  d3: [hitl]
+  proposal: validate-before-apply
+  verificationFailure: rollback
+  approval: { resultType: input_required, requestState: required }
+knowledgePacks:
+  - ../loop-agents/_shared/knowhow.md
+  - ../loop-agents/review-loop/knowhow.md
+supervisionGraph: ../triggers/review-loop-agent.yaml
+supervisor:
+  apiVersion: elanous.dev/supervisor/v1
+  kind: supervisor
+  ref: 'loop:review-guard@1'
+  role: primary
+  supervises: [review-loop-agent, dev-review-post-impl]
+  signals:
+    - { signal: review.loop-detected, actor: final }
+    - { signal: review.must-fix, actor: final }
+    - { signal: review.cap-reached, actor: final }
+  authority: [request-repair, cap-stop, issue-waiver-card, hitl]
+  reportsTo: 'loop:coordinator@1'
+  escalation: { to: 'loop:coordinator@1', silenceAfter: PT10M }
+  memory:
+    instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+    template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+    global: { read: card-bound-only, write: none, promote: none }
+    provenance: required

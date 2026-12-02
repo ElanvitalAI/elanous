@@ -1,0 +1,97 @@
+# LAND20-HOURLY-GRAPH: hourly (:40) landing calibration loop under train-manager supervision.
+# Pipeline: sense -> evaluate-prior (auto-revert / 2-revert 6h freeze) -> compute-knobs
+# (in-bounds auto-apply, out-of-bounds decisions raise, cut-30m..publish lower-only) -> apply-and-record (CALIB-LEDGER).
+graph_id: landing-calibration
+version: 1
+supervisors:
+  - ref: 'loop:train-manager@1'
+    role: primary
+    scope: run
+    authority:
+      - repair
+      - hitl
+loop:
+  title: 착지 시간 캘리브레이션
+  root: 판정국
+  description: 매시 :40 센서 수집 → 이전 조정 효과 판정·자동 되돌림(2회 시 6시간 묶음) → 손잡이 계산(허용 범위 자동 · 범위 밖 decisions raise · 컷 30분 전~발행 내리기만) → CALIB-LEDGER 기록
+  trigger:
+    cron: '40 * * * *'
+entry_node: sense
+terminal_nodes:
+  - done
+  - failed
+nodes:
+  - node_id: sense
+    kind: observe
+    recipe: handler:land20-sense
+    max_visits: 1
+    contract:
+      inputs:
+        - nowIso
+        - ledgerPath
+      outputs:
+        - result
+        - evidence
+  - node_id: evaluate-prior
+    kind: judge
+    recipe: handler:land20-evaluate-prior
+    max_visits: 1
+    contract:
+      inputs:
+        - observation
+        - ledgerEntries
+      outputs:
+        - result
+        - evidence
+  - node_id: compute-knobs
+    kind: judge
+    recipe: handler:land20-compute-knobs
+    max_visits: 1
+    contract:
+      inputs:
+        - observation
+        - currentKnobs
+        - priorEvaluation
+      outputs:
+        - result
+        - evidence
+  - node_id: apply-and-record
+    kind: agent
+    recipe: handler:land20-apply-and-record
+    max_visits: 1
+    contract:
+      inputs:
+        - plan
+        - ledgerPath
+      outputs:
+        - result
+        - evidence
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: failed
+    kind: gate
+    recipe: none
+    max_visits: 1
+edges:
+  - from: sense
+    on: outcome
+    map:
+      ok: evaluate-prior
+      failed: failed
+  - from: evaluate-prior
+    on: outcome
+    map:
+      ok: compute-knobs
+      failed: failed
+  - from: compute-knobs
+    on: outcome
+    map:
+      ok: apply-and-record
+      failed: failed
+  - from: apply-and-record
+    on: outcome
+    map:
+      ok: done
+      failed: failed

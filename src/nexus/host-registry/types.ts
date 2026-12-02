@@ -3,7 +3,7 @@ export type HostState = 'current' | 'behind' | 'unknown' | 'stale';
 
 export interface HostRecord {
   host: string;
-  /** Other names this host reports itself by (e.g. a machine hostname such as «MacStudioB1» for the registry key «node-b»). */
+  /** Other names this host reports itself by (e.g. a machine hostname such as «MacStudioB1» for the registry key «msb1»). */
   aliases?: string[];
   seat?: string;
   channel: HostChannel;

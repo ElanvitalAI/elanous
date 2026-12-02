@@ -1,5 +1,20 @@
 graph_id: land-graph
 version: 1
+ops:
+  owner: TRAIN-MANAGER
+  purpose: 착지 줄 단일 작성자 그래프 — 열린 PR 판정·착지(land-one)·거절 다음행동 소유 · 옛 착지 작성선 흡수 (LAND-WRITERS-ONE)
+  replaces:
+    - '{seatState}/OP/tools/train-manager.py'
+    - '{seatState}/OP/tools/land-pulse-loop.sh'
+    - '{seatState}/OP/tools/land-runner/land-runner.sh'
+    - '{seatState}/OP/tools/land-runner/land-runner2.sh'
+    - '{seatState}/OP/tools/land-runner/serial-land.sh'
+    - '{seatState}/OP/tools/land-req-auto.py'
+    - '{seatState}/OP/tools/land-pulse.sh'
+    - '{seatState}/RES-INFRA/tools/land-mail-guard.py'
+    - '{seatState}/RES/tools/auto-regate-on-head.py'
+    - '{seatState}/JUD-B/land_feed.py'
+  effect: 착지 쓰기 주체 1(land-graph) 유지 · 시간당 착지 비감소 · 미등록 착지 스크립트 사건 0
 # LOOP-AGENT-DEMOTE (D18): the land graph names its owner supervisor — train-manager keeps lands_per_hour · landable_ratio (its agent.yaml supervises:)
 supervisors:
   - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
@@ -7,6 +22,7 @@ loop:
   title: 착지 그래프 — 기차 매니저의 착지 몸 (옛 착지 집사 흡수 12-01) · lane order · finisher · cell link · KPI · voice
   root: 판정국
   managed_by: trigger-registry
+  absorbs: [cron-land-feed-a38f]
   description: >-
     Condition-driven landing: fires when a new pregate receipt appears (PREGATE-GREEN changed) or every 10 min.
     One tick decides every open non-draft PR (same-head receipt · focused 0 fail · security-4 · hold) and, in live,
@@ -19,13 +35,16 @@ loop:
     p50 ≤ 30 m · refusals without next action 0) and one channel line per breach (loop:train-manager). This trigger is the ONLY
     firer of the land body; the train manager's own tick only pins. Each real fire stamps <stateRoot>/land-graph/fired.json
     (rail canary land-tick-age). Level: eln land steward level shadow|off → the plain body.
+    TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02): live lands are GATE-DESK land-run jobs — the tick collects finished lands,
+    settles them, then decides and submits only (never waits on a land · train-manager agent.yaml tick_budget_sec).
   owner: TC # org duty «landing» (landingOwner) — veto stays JUD
   # BLOCK-AUTO-ANSWER ① — the machine address this graph's mail speaks as (refusal cards · land notices): a declared system
   # sender (src/kit/mail-route/system-senders.ts), trusted at the seat-mail frame.
   voice: LAND-GRAPH
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }] }
+      # TRAIN-MANAGER v4: the gate desk rings {stateRoot}/gate-desk/done/land-graph.bell when a land-run job ends → the next tick collects it
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }] }
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire

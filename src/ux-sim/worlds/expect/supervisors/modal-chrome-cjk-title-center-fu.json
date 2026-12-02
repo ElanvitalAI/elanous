@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MODAL-CHROME-CJK-TITLE-CENTER-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Modal chrome centers Hangul/CJK titles by terminal display cell width and preserves close button bg/bold/fg effective SGR across new-tab and approval dialogs"
+    }
+  }
+}

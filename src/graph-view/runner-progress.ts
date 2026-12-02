@@ -4,6 +4,7 @@
 // release, harness children) that knows the whole stage list replaces this projection when it lands.
 import type { GraphProgressObservation } from '../graph-runner/graph-progress-observation.js';
 import type { GraphViewEvent, GraphViewStageStatus } from './model.js';
+import { createAppBuildGraphViewAdapter, isAppBuildGraphId } from './app-build-adapter.js';
 
 export interface RunnerProgressProjector {
   /** Accept one runner observation; returns the graph-view events it produced (empty when ignored). */
@@ -20,10 +21,14 @@ const STATUS: Record<GraphProgressObservation['kind'], GraphViewStageStatus> = {
 export function createRunnerProgressProjector(): RunnerProgressProjector {
   const events: GraphViewEvent[] = [];
   const loops = new Map<string, { ended: boolean; nodes: Map<string, GraphViewStageStatus> }>();
+  const appBuildAdapter = createAppBuildGraphViewAdapter();
   const push = (next: GraphViewEvent[]) => { events.push(...next); return next; };
   return {
     events,
     observe(event) {
+      if (isAppBuildGraphId(event.graphId)) {
+        return push(appBuildAdapter.observe(event));
+      }
       const at = Date.parse(event.at);
       const loopId = `${event.graphId}:${event.runId}`;
       let loop = loops.get(loopId);
@@ -44,7 +49,7 @@ export function createRunnerProgressProjector(): RunnerProgressProjector {
       return push(out);
     },
     settle(atMs) {
-      const out: GraphViewEvent[] = [];
+      const out: GraphViewEvent[] = [...appBuildAdapter.settle(atMs)];
       for (const [loopId, loop] of loops) {
         if (loop.ended) continue;
         loop.ended = true;

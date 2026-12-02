@@ -105,7 +105,7 @@ export const pregateLane = (lane: 'PREGATE-RED' | 'PREGATE-GREEN', seatState = s
 
 /** Admitted pregate hosts from RES/PREGATE-HOSTS.json (fallback = the hardcoded local lanes). */
 export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.now()): string[] {
-  const fallback = ['node-b', 'minim5'];
+  const fallback = ['msb1', 'minim5'];
   const p = join(seatState, 'RES', 'PREGATE-HOSTS.json');
   if (!existsSync(p)) return fallback;
   try {

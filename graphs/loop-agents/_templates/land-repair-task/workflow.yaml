@@ -1,0 +1,15 @@
+# The land-repair Elan's own workflow (graph runner v2 YAML · upper supervise layer) — work units on the Elan's organs, then the
+# done-when judge. The Elan's supervise tick may add an in-vocabulary node itself (L2 · cap L2) — each change is a graph version with
+# a receipt (src/loop-agent/v5/elan-graph.ts); a bad first run rolls it back · `eln elan rollback land-repair-task` takes one back.
+graph_id: elan-land-repair
+version: 1
+entry_node: work
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: work, kind: agent, recipe: 'handler:elan-work', max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+edges:
+  - { from: work, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: done, fail: failed } }

@@ -1,7 +1,7 @@
 {
  "pr": 21953,
  "state": "MERGED",
- "note": "실물 표본 — 09-29 ElanvitalAI/elanous#21953 의 PR 코멘트 8개(작성자 라운드 본문은 첫 두 줄로 줄임 · 리뷰어 라운드는 원문)",
+ "note": "실물 표본 — 09-29 joosung80/elanous-agent#21953 의 PR 코멘트 8개(작성자 라운드 본문은 첫 두 줄로 줄임 · 리뷰어 라운드는 원문)",
  "comments": [
   {
    "body": "<!-- elanous-pr-comment v1 role=author round=0 run=run-33962896-d5a1-4a0a-b474-18c0f1047148 -->\nRound 0: child implementation completed."

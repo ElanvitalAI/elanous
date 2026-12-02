@@ -65,7 +65,7 @@ applyConfigDirFlagFromArgv();
 
 // Only unambiguous root commands take the small registrar path. Root help,
 // unknown commands and unrecognized global flags keep the complete tree.
-const INDEX_FAST_ROOTS = new Set(['a2a', 'agent-env', 'away', 'bench', 'brief', 'card', 'connect', 'control', 'docs', 'doctor', 'fleet', 'flow', 'freeze', 'graph', 'guardian', 'import', 'intake', 'know', 'labels', 'launch-head', 'leader', 'live', 'llm', 'loop', 'machine', 'make', 'memory', 'msg', 'notify', 'ops', 'outputs', 'plugin', 'pod', 'provider', 'pty', 'publish', 'questions', 'relay', 'release', 'repo', 'research', 'res', 'resource', 'retro', 'role', 'runs', 'schedule', 'seat', 'shadow', 'skills', 'start', 'statusline', 'storage', 'tasks', 'watch', 'where']);
+const INDEX_FAST_ROOTS = new Set(['a2a', 'agent-env', 'away', 'bench', 'brief', 'card', 'connect', 'control', 'docs', 'doctor', 'fleet', 'flow', 'freeze', 'graph', 'guardian', 'import', 'intake', 'know', 'labels', 'launch-head', 'leader', 'live', 'llm', 'loop', 'machine', 'make', 'memory', 'memory-backfill', 'msg', 'notify', 'ops', 'outputs', 'plugin', 'pod', 'provider', 'pty', 'publish', 'questions', 'relay', 'release', 'repo', 'research', 'res', 'resource', 'retro', 'role', 'runs', 'schedule', 'seat', 'shadow', 'skills', 'start', 'statusline', 'storage', 'tasks', 'watch', 'where']);
 function selectedIndexFastRoot(args: readonly string[]): string | undefined {
   if (process.env.ELANOUS_TEST_FLAG_AUDIT === '1') return undefined;
   let index = 0;
@@ -128,7 +128,7 @@ const registerBenchCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'bench'
 const registerRetroCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'retro'
   ? (() => undefined)
   : (require('./cli/retro-cli.js') as typeof import('./cli/retro-cli.js')).registerRetroCommands) as typeof import('./cli/retro-cli.js').registerRetroCommands;
-const registerMemoryCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'memory'
+const registerMemoryCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'memory' && INDEX_FAST_ROOT !== 'memory-backfill'
   ? (() => undefined)
   : (require('./cli/memory-cli.js') as typeof import('./cli/memory-cli.js')).registerMemoryCommands) as typeof import('./cli/memory-cli.js').registerMemoryCommands;
 const registerA2ACommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'a2a'
@@ -390,6 +390,9 @@ const registerMcpGatewayCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__fu
 const registerRelayCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'relay'
   ? (() => undefined)
   : (require('./relay/relay-cli.js') as typeof import('./relay/relay-cli.js')).registerRelayCommand) as typeof import('./relay/relay-cli.js').registerRelayCommand;
+const registerIncidentCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'incident'
+  ? (() => undefined)
+  : (require('./cli/incident-cli.js') as typeof import('./cli/incident-cli.js')).registerIncidentCommand) as typeof import('./cli/incident-cli.js').registerIncidentCommand;
 
 
 import { Command, Option } from 'commander';
@@ -1246,7 +1249,7 @@ prShell.command('land').description('현재 브랜치 PR을 생성 또는 갱신
   .option('--base <branch>', 'PR base branch').option('--cwd <path>', '작업 트리 경로')
   .option('--pr <number>', '기존 PR 번호 고정 (--expected-head 와 함께)')
   .option('--expected-head <sha>', '리뷰된 PR 머리 SHA 고정 (--pr 와 함께)')
-  .option('--heavy-remote', '머리 고정 착지의 무거운 게이트를 node-b·node-c 중 빈 호스트에서 실행; head⊕main 증거가 없거나 실패하면 거부(로컬 폴백 없음)')
+  .option('--heavy-remote', '머리 고정 착지의 무거운 게이트를 msb1·minih 중 빈 호스트에서 실행; head⊕main 증거가 없거나 실패하면 거부(로컬 폴백 없음)')
   .option('--heavy-on-pod-shadow', '--heavy-remote 판정을 유지하고 같은 head/main의 Pod 타입·변경 시험 결과를 비교만 한다')
   .option('--dry-run', '변경 없이 landing 계획만 출력').option('--hold', 'PR을 생성 또는 갱신한 뒤 병합하지 않고 쌓아 둔다')
   .option('--title <title>', 'PR title').option('--title-file <path>', 'PR title file')
@@ -1344,6 +1347,8 @@ registerShadowCommand(program);
 registerLlmDetectCommand(program);
 // GOAL-ORCHESTRATION-NL: `eln orchestrate validate|plan|run|control|stop|layout|status` (orchestration/v1 specs).
 if (!INDEX_FAST_ROOT) (require('./orchestration/cli.js') as typeof import('./orchestration/cli.js')).registerOrchestrationSpecCommands(program);
+// APP-API-TRY-CLI: `eln api try <url>` (local & HAR-simulated app API trial CLI).
+if (!INDEX_FAST_ROOT) (require('./cli/api-try-cli.js') as typeof import('./cli/api-try-cli.js')).registerApiTryCommand(program);
 registerStorageDetectCommand(program);
 registerLeaderCommands(program);
 registerPodCommands(program);
@@ -1364,7 +1369,7 @@ registerAwayCommand(program);
 registerFreezeCommands(program);
 registerHerdrCommands(program);
 registerFlowCommands(program);
-// HQ-HB · HQ-FENCE (10-04): one writer across mbp · node-b · cloud-vm — lease on the arbiter, 2-of-3 quorum, generation fencing.
+// HQ-HB · HQ-FENCE (10-04): one writer across mbp · msb1 · gcp-dream — lease on the arbiter, 2-of-3 quorum, generation fencing.
 const hqCmd = program.command('hq').description('본부 임대 — 하트비트·중재·단일 작성자 래퍼');
 async function hqSink(): Promise<void> {
   try { await (await import('./domains/standalone-log-sink.js')).registerStandaloneLogSink('hq'); } catch { /* observation is fail-soft */ }
@@ -1449,7 +1454,7 @@ hqCmd.command('heartbeat').description('보유자는 갱신 · 아니면 대기(
       if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`); else console.log(`hq heartbeat: ${result.outcome}`);
     } catch (error) { console.error(`hq heartbeat: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
   });
-hqCmd.command('arbiter-check').description('중재자(cloud-vm)에서: 보유자 탐침 · 연속 2회 이중 불통이면 대기 호스트 승격').option('--json', 'JSON 출력')
+hqCmd.command('arbiter-check').description('중재자(gcp-dream)에서: 보유자 탐침 · 연속 2회 이중 불통이면 대기 호스트 승격').option('--json', 'JSON 출력')
   .action(async (opts: { json?: boolean }) => {
     try {
       await hqSink();
@@ -1489,6 +1494,13 @@ hqCmd.command('seat <role>').description('OP|MK|TC|UX 자리 워크트리 (깨�
       else if (result.outcome === 'removed') console.log(`hq seat ${role}: removed ${result.path}`);
       else console.log(`hq seat ${role}: ${result.outcome} ${result.path}`);
     } catch (error) { console.error(`hq seat: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+  });
+// HQ-QUERY-GATE (대표 12-02 «조회 관문을 둬서 캐시가 쓰이도록») — the same read question through this HQ's nexus gate (shared cache).
+hqCmd.command('query').description('Ask a read query through the HQ gate (nexus /hq/q · shared read model): eln hq query work next · eln hq query msg list --to <seat> — any miss runs the real command')
+  .argument('<argv...>', 'the command words, e.g. work next --json').option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK)')
+  .allowUnknownOption(true).passThroughOptions(true)
+  .action(async (argv: string[], opts: { seat?: string }) => {
+    process.exitCode = await (await import('./kit/hq-query-gate/cli.js')).runHqQueryCli(argv, opts.seat ? { seat: opts.seat } : {});
   });
 const hqWorkCmd = hqCmd.command('work').description('고칠 때만 작업 워크트리를 만들고 병합 후 회수');
 for (const action of ['new', 'done'] as const) hqWorkCmd.command(`${action} <role> <name>`)
@@ -1888,11 +1900,21 @@ workCmd.command('who <cell>').description('Who runs this cell now: the writer an
   .action(async (cell: string, opts: { version?: string; ref?: string[]; seat?: string; json?: boolean }) => {
     const { liveWorkWho } = await import('./kit/mail-route/block-answer-live.js');
     const { liveWorkingVersion } = await import('./release-loop/working-version.js');
-    const version = opts.version ?? liveWorkingVersion().version;
+    // WORK-NEXT-ALL-ACTIVE-VERSIONS ① — no --version: the board the cell is on (working board first).
+    const version = opts.version ?? (await import('./kit/work-pull/board-walk-live.js')).liveCellBoard(cell, { working: liveWorkingVersion().version }).version;
     const r = liveWorkWho(cell, { version, ...(opts.seat ?? process.env.ELANOUS_TRACK ? { by: opts.seat ?? process.env.ELANOUS_TRACK } : {}), ...(opts.ref?.length ? { refs: opts.ref } : {}) });
     if (opts.json) console.log(JSON.stringify({ cell, version, state: r.state, evidence: r.ev, lines: r.lines }));
     else for (const l of r.lines) console.log(l);
     process.exitCode = r.state === 'unknown' ? 5 : 0;
+  });
+workCmd.command('select <cell>').description('Select TA vs Hand tab (`kind: auto`) for a cell via graphs/policies/worker-selector.yaml and optionally record the outcome + reason in cell evidence')
+  .option('--version <v>', 'checklist version (default: current working board)')
+  .option('--kind <kind>', 'requested worker kind (default: auto)', 'auto')
+  .option('--record', 'append/update the selection result and reason line in the cell evidence')
+  .option('--by <seat>', 'attribution for --record (default: ELANOUS_TRACK or work-select)')
+  .option('--json', 'JSON output')
+  .action(async (cell: string, opts: { version?: string; kind?: string; record?: boolean; by?: string; json?: boolean }) => {
+    process.exitCode = await (await import('./worker/selector-cli.js')).runWorkSelectCli(cell, opts);
   });
 // BLOCK-AUTO-ANSWER ③ — the awaited seat answers its open blocks in a batch (the mail steward's table by pattern) or one by one.
 workCmd.command('answer [cells...]').description('Answer the open `work block` rows waiting on me: no args = list them by pattern (A WIP · B receipt · C writer · D launch path · E runner status · F canonical board · the rest = real decisions) · --pattern <A–F> --all = answer every block of that pattern by the mail steward table · <cell…> --text "<answer>" = my own answer (a ledger row bound to the block — it survives later cell changes)')
@@ -1909,8 +1931,9 @@ workCmd.command('answer [cells...]').description('Answer the open `work block` r
 // HAND-RELEASE-SANITIZE — a shared hand returns its cell and itself to the pool (kit/hand-release · graphs/policies/hand-release.yaml).
 workCmd.command('release <cell>').description('Shared hand return ritual: claim → coordinator · unpushed work archived · worktrees removed · their processes stopped (exact PID) · cell mail forwarded · session reset requested')
   .option('--seat <seat>', 'the hand (default: ELANOUS_TRACK or the seat folder)')
+  .option('--version <v>', 'checklist version (default: the board the cell is on — working board first, then the scheduled boards)')
   .option('--json', 'JSON report')
-  .action(async (cell: string, opts: { seat?: string; json?: boolean }) => {
+  .action(async (cell: string, opts: { seat?: string; version?: string; json?: boolean }) => {
     process.exitCode = await (await import('./kit/hand-release/live.js')).runWorkReleaseCli(cell, opts);
   });
 // DEV-REVIEW-COMMON — the review units the TA journey and the hand path share (graphs/review/*.yaml · src/kit/dev-review).
@@ -1941,15 +1964,20 @@ workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/d
 (await import('./loops/op-pulse-cli.js')).registerPulseCommands(program);
 // OP-PHASE-LEDGER — `eln phase set|show|capacity|explain|propose|calibrate|resource-plan|sign|cos-tick` (내부 문서 `OP-PHASE`).
 (await import('./cli/op-phase-cli.js')).registerPhaseCommands(program);
+(await import('./cli/risk-phase-cli.js')).registerRiskCommands(program); // RISK-PHASE-PROTOCOL — `eln risk tick · status · snapshot · report`
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
 // COACH-CONTEXT-AUTO-INJECT — `eln coach act|list` · `eln op world [--write]`.
 (await import('./op-world/op-world-cli.js')).registerOpWorldCommands(program);
 // WORLD-REGISTRY — `eln world ls|show|anomalies|sweep|register|update|summary` (one ledger of every actor · CEO 11-27).
 (await import('./resource-ledger/world-cli.js')).registerWorldCommands(program);
+// LOOP-V5-RECEPTOR-AUTOWIRE — `eln signal owners|post|ls|respond` (Elan signals · receivers resolved from the world guide).
+(await import('./nexus/world/guide/cli.js')).registerSignalCommands(program);
 // RESOURCE-FACTS-FROM-LEDGER — `eln route host <purpose>` (machines routed by the registry · CEO 11-27 10:5x).
 (await import('./kit/resource-facts/cli.js')).registerRouteCommands(program);
 // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`) — `eln job submit|status|collect|cancel|dispatch|run`.
 (await import('./kit/gate-desk/cli.js')).registerJobCommands(program);
+// HAND-WORKSPACE (HAND-WORKROOT-ENOENT · 대표 12-02) — `eln hand workspace ensure|status|path|gc`: one hand root per host, the only folder maker.
+(await import('./kit/hand-workspace/cli.js')).registerHandCommands(program);
 // LLM-ACCOUNT-POLICY-YAML — `eln policy show|lint|explain llm-accounts` · `eln policy override set|ls|clear` (CEO 11-27 16:2x).
 (await import('./kit/resource-facts/policy-cli.js')).registerPolicyCommands(program);
 // ALLOCATION-BUDGET — `eln alloc ls|who|by-purpose|by-period|top|budget|summary|advise|grant|release|reclaim|reconcile|policy` (CEO 11-27).
@@ -1966,8 +1994,8 @@ fedCmd.command('record <type>').description('Append one typed fact (land|green|c
     process.exitCode = (await import('./fed-state/fed-cli.js')).runFedRecordCli(type, opts as never);
   });
 fedCmd.command('kpi').description('The four federation KPIs: idle-with-work hands · landed/h · OP inbound/h · % OP turns opened by mail (+aux)')
-  .option('--window <w>', '30m · 1h · 1d', '1h').option('--json', 'JSON output')
-  .action(async (opts: { window?: string; json?: boolean }) => { process.exitCode = (await import('./fed-state/fed-cli.js')).runFedKpiCli(opts); });
+  .option('--window <w>', '30m · 1h · 1d', '1h').option('--json', 'JSON output').option('--advanced', 'git ⊕ live board walk (heavy · single flight · cached); default = light (no git)')
+  .action(async (opts: { window?: string; json?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-state/fed-cli.js')).runFedKpiCli(opts); });
 fedCmd.command('show <id>').description('Latest facts for a cell or seat').option('--limit <n>', 'rows', '20').option('--json', 'JSON output')
   .action(async (id: string, opts: { limit?: string; json?: boolean }) => { process.exitCode = (await import('./fed-state/fed-cli.js')).runFedShowCli(id, opts); });
 fedCmd.command('backfill').description('Backfill mail posts (msg store) and lands (origin/main «(#N)») for a window — idempotent').option('--window <w>', 'lookback', '24h').option('--repo <dir>', 'git repo for lands').option('--dry-run')
@@ -1975,7 +2003,8 @@ fedCmd.command('backfill').description('Backfill mail posts (msg store) and land
 // FED-OBSERVE (대표 11-26 23:3x) — whole-federation snapshot ⊕ the all-seat chat log, from structured sources (read-only).
 fedCmd.command('snapshot').description('One call, whole federation: per seat pane · build · queue · last turn · errors · mail; ✋ · holds · land · judge · loops · release; saved to <state>/fed-state/snapshots/latest.json')
   .option('--json', 'JSON output').option('--anomalies', 'only what is abnormal, one line why each').option('--no-save', 'do not write the snapshot file').option('--quiet', 'save only, print nothing').option('--all', 'table: include declared hands without a pane')
-  .action(async (opts: { json?: boolean; anomalies?: boolean; save?: boolean; quiet?: boolean; all?: boolean }) => { process.exitCode = await (await import('./fed-observe/fed-observe-cli.js')).runFedSnapshotCli(opts); });
+  .option('--advanced', 'also the git-derived fields (judge queue · landed/h · idle-with-work · landed PRs) — heavy, single flight; default = light (no git)')
+  .action(async (opts: { json?: boolean; anomalies?: boolean; save?: boolean; quiet?: boolean; all?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-observe/fed-observe-cli.js')).runFedSnapshotCli(opts); });
 fedCmd.command('chatlog').description('All-seat chat log: every seat\'s turns (input → reply → tools → outcome) and the mails between seats, one time-ordered stream (read-only)')
   .option('--since <w>', 'window (30m · 2h · 1d; default 30m unless --turns)').option('--turns <n>', 'last N turns per seat').option('--seat <csv>', 'only these seats (OP,TC,…)')
   .option('--grep <text>', 'only entries containing this text').option('--clip <n>', 'characters per body (0 = no clip)', '240').option('--no-mail', 'turns only')
@@ -2373,6 +2402,8 @@ telegramCmd
   .command('run')
   .description('넥서스와 같은 Q&A 경로를 따로 떠 있는 프로세스로 돌린다 (토큰마다 폴링 잠금을 잡은 뒤에만 · 넥서스가 폴링 중이면 30초 기다린 뒤 그 토큰은 포기). 넥서스를 끄려면 telegram.poller=standalone.')
   .action(async () => {
+    // LLM-SPEND-METERING: 데몬 신원 스탬프 — nexus run 과 같은 사유(미귀속 계량 방지).
+    { const { ensureDaemonSpendIdentity } = await import('./allocation/daemon-identity.js'); ensureDaemonSpendIdentity('telegram-run'); }
     const { runTelegramPoller } = await import('./telegram-run.js');
     try {
       await runTelegramPoller();
@@ -4037,6 +4068,8 @@ coordCmd.command('events')
     else for (const row of rows) console.log(`${row.at} [${row.refs.seat}] ${row.text}`);
   });
 
+registerIncidentCommand(program);
+
 const selfCmd = program.command('self').description('Self-awareness memory — 외부 도구(Claude Code/Codex)가 구현/변경 이력을 elanous 기억에 주입·회상');
 selfCmd.command('repair-commit-export <pr> <base-head> <child-output> <repo> <outbox>')
   .description('Pod commit-only repair artifact exporter (installed CLI)')
@@ -5032,7 +5065,7 @@ selfCmd
   .option('--fixed-shard-distribution', '--shards N 과 함께만: RSS 사전 측정 없이 정렬된 파일을 N 조각에 라운드로빈 고정 배정한다(opt-in · 메모리 보증 아님 · 조각 타임아웃/OOM = unmeasured)')
   .option('--include-importers', '변경 모듈을 가져오는 importer 시험도 실행한다 (기본 caller 한도 밖까지)')
   .option('--no-inherit', '이전 게이트 시험 영수증의 통과 시험을 상속하지 않고 전체 범위를 실행한다')
-  .option('--remote [host]', 'GATE-REMOTE — 같은 커밋을 원격 호스트(기본 config gateRemote.host=node-b)에서 돌리고 결과만 가져온다(재현 가능한 커밋 범위)')
+  .option('--remote [host]', 'GATE-REMOTE — 같은 커밋을 원격 호스트(기본 config gateRemote.host=msb1)에서 돌리고 결과만 가져온다(재현 가능한 커밋 범위)')
   .option('--local', '원격 실행을 끄고 명시적으로 로컬에서 돌린다')
   .option('--artifact-dir <dir>', '조각별 지금/기준 JUnit ⊕ summary.json 을 이 디렉토리에 남긴다(판정 불변 · JUnit 은 --shards 경로만 · 원격 실행이면 그 호스트에서 가져온다)')
   .option('--orchestration-id <id>', 'GATE-REMOTE-SHARD-PLAN — 조각 오케스트레이션 id. --shard-id · --shard-position 와 세벌 세트로만 쓰고 원격 명령줄에 그대로 실린다')
@@ -5385,7 +5418,7 @@ const selfOrchestrateCmd = selfCmd
   .option('--base <branch>', '각 잡 PR base 브랜치')
   .option('--decompose', 'S2 — goal 1개를 LLM 으로 의존성 서브-DAG(위상 병렬 + hot-file 직렬)로 분해 후 실행')
   .addOption(new Option('--pod-skill-env', 'pod: 필수 스킬(설정 pod-skills.txt)의 키(.env)를 이 런의 Secret 으로 넘긴다 — 명시 opt-in(유료 크레딧) · 이미지엔 안 들어간다').hideHelp())
-  .addOption(new Option('--pod-pool <spec>', 'pod 풀 — 컨텍스트[@ssh호스트][:상한][#k3d-레지스트리:포트] 쉼표, 앞이 우선(예 pool-node-b@node-b:12#k3d-elanous-registry:5051,pool-node-c@node-c:3#k3d-elanous-registry:5052) · 없으면 ELANOUS_POD_POOL · 그것도 없으면 현재 컨텍스트 하나').hideHelp())
+  .addOption(new Option('--pod-pool <spec>', 'pod 풀 — 컨텍스트[@ssh호스트][:상한][#k3d-레지스트리:포트] 쉼표, 앞이 우선(예 pool-msb1@msb1:12#k3d-elanous-registry:5051,pool-minih@minih:3#k3d-elanous-registry:5052) · 없으면 ELANOUS_POD_POOL · 그것도 없으면 현재 컨텍스트 하나').hideHelp())
   .addOption(new Option('--reduce', '끝에 PR 을 연 조각들을 통합 브랜치 하나로 모아(게이트 한 번) PR 하나 — `--open-pr` 과 짝 · `--auto-merge` 와는 함께 못 쓴다(elanous self reduce)').hideHelp())
   .option('--substrate <kind>', '실행 칸: local(기본 · 격리 워크트리) | pod(k8s Job · docker/harness 이미지 · MANUAL-pods-for-elanous-ops-and-dev)')
   .option('--pod-account <name>', 'pod: codex 계정(~/.elanous/auth.json openai-codex:<name> · refresh 제외 사본) · 없으면 브로커가 Job 마다 잔량 많은 계정을 돌려 준다')
@@ -7222,13 +7255,16 @@ async function loadJevAccessOrExit(): Promise<import('./decide/jev.js').JevAcces
   const { readFileSync, existsSync } = await import('node:fs');
   const { homedir } = await import('node:os');
   const { join } = await import('node:path');
-  const { resolveJevAccess } = await import('./decide/jev.js');
+  const { resolveJevAccess, TYPESAFE_CREDENTIAL_SLOT_ID } = await import('./decide/jev.js');
+  const { getSecretAsync } = await import('./nexus/config/secrets/index.js');
   const expand = (path: string): string => (path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
   const raw = getUserConfig().raw.decide;
   const config = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+  const storedSecret = await getSecretAsync(TYPESAFE_CREDENTIAL_SLOT_ID).catch(() => undefined);
   const resolved = resolveJevAccess({
     ...(config ? { config } : {}),
     env: process.env,
+    readSecret: () => storedSecret,
     readFile: (path) => { const file = expand(path); return existsSync(file) ? readFileSync(file, 'utf8') : undefined; },
     typesafeCachePath: join(homedir(), '.cache', 'typesafe_api_key'),
   });
@@ -7515,8 +7551,9 @@ codexMirrorCmd.command('push <host>')
       if (!hqFenceDecision('ledger-cli').run) throw new Error('HQ 주인 임대가 없어 Codex mirror push 를 거부한다');
       const target = parentHost.resolveParentHost({ host, cwd: process.cwd() }, { ...process.env, ELANOUS_TA_PARENT_HOST: undefined });
       if (!target) throw new Error('잘못된 원격 호스트 이름');
-      const { collectProviderAccessMirrors } = await import('./oauth/provider-access-mirror.js');
-      const providerMirrors = collectProviderAccessMirrors();
+      const { collectProviderAccessMirrorsWithReport, formatProviderMirrorSummary } = await import('./oauth/provider-access-mirror.js');
+      const providerReport = collectProviderAccessMirrorsWithReport({ autoRefreshGrok: true });
+      const providerMirrors = providerReport.mirrors;
       const accounts = accountsStore.listCodexAccountsInStore();
       if (accounts.length > 16) throw new Error('Codex 계정이 16개를 넘어 미러를 안전하게 교체할 수 없다');
       // One expiring account must not drop other providers or fresh Codex accounts.
@@ -7531,7 +7568,8 @@ codexMirrorCmd.command('push <host>')
       if (codex.mirrors.length) deliverCodexMirrorAndRecord(target.host, () => parentHost.installRemoteCodexCliMirror(target, codex.mirrors));
       parentHost.installRemoteProviderAccessMirrors(target, providerMirrors);
       const skippedText = codex.skipped.length ? ` · 건너뜀=${codex.skipped.map((s) => `${s.account}(${s.reason})`).join(',')}` : '';
-      console.log(`OAuth 접근 미러 설치 완료 · host=${target.host} · codex=${codex.mirrors.length} · providers=${providerMirrors.map((m) => m.provider).join(',') || '없음'}${skippedText} · refresh=미포함`);
+      const refreshText = providerReport.grokRefreshOutcome ? ` · grok갱신=${providerReport.grokRefreshOutcome}` : '';
+      console.log(`OAuth 접근 미러 설치 완료 · host=${target.host} · codex=${codex.mirrors.length} · ${formatProviderMirrorSummary(providerReport)}${refreshText}${skippedText} · refresh=미포함`);
     } catch (error) {
       console.error(`codex mirror push 실패: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;
@@ -7615,13 +7653,17 @@ agentCmd.command('plan <mission>')
   .action(async (mission: string, opts: { json?: boolean }) => {
     const { collectEnvProfile } = await import('./agent-mission/env-profile.js');
     const { chooseRung } = await import('./agent-mission/tool-ladder.js');
+    const { chooseRungRamAware, localRamFacts } = await import('./agent-mission/host-ram-aware.js');
     const profile = collectEnvProfile();
     const choice = chooseRung(mission, profile);
-    if (opts.json) await writeStdoutJson(JSON.stringify({ mission, profile, ...choice }) + '\n');
+    // CAPSULE-LADDER-HOST-RAM-AWARE: the plan also states this host's RAM-adjusted rung, concurrency cap and reason.
+    const ramAware = chooseRungRamAware(choice, {}, profile);
+    if (opts.json) await writeStdoutJson(JSON.stringify({ mission, profile, ...choice, ramAware: { rung: ramAware.rung, maxConcurrent: ramAware.maxConcurrent, reason: ramAware.reason, desktopProfile: ramAware.desktopProfile, delegateToGuardian: ramAware.delegateToGuardian } }) + '\n');
     else console.log([
       `Mission: ${mission}`,
       `Starting rung: ${choice.rung} · tool: ${choice.tool ?? 'Elanous'}`,
       `Why: ${choice.reason}`,
+      `RAM-aware: rung ${ramAware.rung} · concurrent ${ramAware.maxConcurrent} — ${ramAware.reason}`,
       `Missing tool (not installed): ${choice.install.join(', ') || 'none'}`,
     ].join('\n'));
   });
@@ -8283,7 +8325,7 @@ const selfDevCmd = program
   //   `drive --help` 에도 그대로 보이고 자식이 그것을 계약으로 읽는다.
   //   ⇒ 별칭을 없애지 않는다([[RFC-two-command-convergence-dev-and-pty-2026-07-28]] §6-2 = 층이 다르니
   //     `drive` 는 프리미티브로 **유지**한다) — 대신 **도움말이 그 갈림을 먼저 말하게** 한다.
-  .description('⛔ `drive` 별칭으로 부르면 옵션은 아홉뿐 (--goal · --attach · --max-steps · --poll-ms · --model · --cwd · --worktree · --json · --jail-home) — `--attach <ref>` 는 이미 있는 PTY 를 몬다(생략하면 셸 명령을 새로 띄운다). 나머지는 전부 `dev` 전용이고 `drive` 에서는 거부된다. dev 와 drive 는 한 명령이라 이 도움말을 공유하므로, 아래 목록은 `dev` 기준이다. ⚠️ 실험 — 통합 self-dev 파이프라인 runDevPipeline. --backend self(디폴트·elanous-chat 자체구현)|codex/claude/gemini/grok(외부). --transport pty(디폴트·worktree·--branch 필수)|acp(cwd 세션·U6·capability 미검증). 미배선 조합은 NotYetUnified 명시 거부. ★self 는 무인 완결이 기본(PR 개설→auto-review 라벨→리뷰 clean 시 병합) — 끄려면 --no-open-pr/--no-auto-review/--no-auto-merge. 관측=elanous logs --category dev-pipeline · 상세=docs/manual/MANUAL-frontdoor-selfdev-dogfood-mechanism-2026-07-25.md')
+  .description('⛔ `drive` 별칭으로 부르면 옵션은 아홉뿐 (--goal · --attach · --max-steps · --poll-ms · --model · --cwd · --worktree · --json · --jail-home) — `--attach <ref>` 는 이미 있는 PTY 를 몬다(생략하면 셸 명령을 새로 띄운다). 나머지는 전부 `dev` 전용이고 `drive` 에서는 거부된다. dev 와 drive 는 한 명령이라 이 도움말을 공유하므로, 아래 목록은 `dev` 기준이다. ⚠️ 실험 — 통합 self-dev 파이프라인 runDevPipeline. --backend self(디폴트·elanous-chat 자체구현)|codex/claude/agy/grok(외부). --transport pty(디폴트·worktree·--branch 필수)|acp(cwd 세션·U6·capability 미검증). 미배선 조합은 NotYetUnified 명시 거부. ★self 는 무인 완결이 기본(PR 개설→auto-review 라벨→리뷰 clean 시 병합) — 끄려면 --no-open-pr/--no-auto-review/--no-auto-merge. 관측=elanous logs --category dev-pipeline · 상세=docs/manual/MANUAL-frontdoor-selfdev-dogfood-mechanism-2026-07-25.md')
   .option('--file <path>', 'input 파일(verbatim 바이트·<text...> 대신)')
   // ⭐ 대표 2026-08-11 — 발사 절차 «넷»을 한 명령으로. ask 파일을 주면 ⑴저작 → ⑵열린 PR ⊕ ⑶도는 런 검사 → ⑷발사.
   //   ⛔ 걸리면 «이름을 대며» 멈춘다(조용히 진행하지 않는다). 우회는 --force-preflight 이고 그 사실이 관측에 남는다.
@@ -8295,7 +8337,7 @@ const selfDevCmd = program
   .option('--allow-no-evidence', 'file 골의 REQUIRED EVIDENCE 태그 0개 사전 거부를 명시적으로 우회(관측 기록)')
   .option('--allow-superseded-goal', 'file 골의 Superseded-By 사전 거부를 명시적으로 우회(관측 기록)')
   .option('--allow-goal-lint-errors', 'file 골의 goal lint ERROR 사전 거부를 명시적으로 우회(관측 기록)')
-  .addOption(new Option('--backend <id>', 'self(디폴트·자체구현)|codex|claude|gemini|grok(외부 PTY)').choices(['self', 'codex', 'claude', 'gemini', 'grok']).default('self'))
+  .addOption(new Option('--backend <id>', 'self(디폴트·자체구현)|codex|claude|agy|grok(외부 PTY)').choices(['self', 'codex', 'claude', 'agy', 'grok']).default('self'))
   .addOption(new Option('--transport <t>', 'external backend 구동 방식(pty 디폴트·acp=JSON-RPC 세션·cwd 실행·U6·capability 미검증)').choices(['pty', 'acp']).default('pty'))
   .option('--branch <name>', 'external+pty worktree 브랜치(외부 backend·pty 필수·acp 는 불요)')
   .option('--base <branch>', '분기 base')
@@ -8425,7 +8467,7 @@ const selfDevCmd = program
     }
     const executor = opts.backend === 'self'
       ? { kind: 'self' as const }
-      : { kind: 'external' as const, backend: opts.backend as 'codex' | 'claude' | 'gemini' | 'grok', transport: opts.transport as 'pty' | 'acp' };
+      : { kind: 'external' as const, backend: opts.backend as 'codex' | 'claude' | 'agy' | 'grok', transport: opts.transport as 'pty' | 'acp' };
     // ★ T7 — 옵션→spec 라우팅(plan/self?/mission?/completion/autoReview)은 테스트 가능 seam(buildDevCliSpec)으로.
     const { buildDevCliSpec } = await import('./self-dev/dev-cli.js');
     const { devResultOk } = await import('./self-dev/dev-pipeline.js');
@@ -10474,8 +10516,29 @@ program
         process.stderr.write('No config yet — run `elanous` once interactively (onboarding) before using repl --json / --stdin-jsonl.\n');
         process.exit(2);
       }
-      if (cfg.onboarding.webFirst === false) ui.info('No config yet — launching setup wizard first.');
-      if (!await runFirstSetupForCli(cfg, true)) return;
+      const { decideShellFirstRunGate, resolveLaunchProvider } = await import('./onboarding/shell-first-run-gate.js');
+      const replProvider = resolveLaunchProvider(undefined, undefined, process.env);
+      const replAlreadyChats = cfg.onboarding.ready === true
+        || (await (await import('./onboarding/first-run.js')).configuredFirstRunProvider(cfg)) !== undefined;
+      const replGate = decideShellFirstRunGate({
+        needsFirstRun: true,
+        alreadyChats: replAlreadyChats,
+        explicitProvider: replProvider.provider,
+        explicitSession: Boolean(opts.session || opts.continue || opts.resume !== undefined),
+        env: process.env,
+        isTTY: process.stdin.isTTY === true,
+        webFirst: cfg.onboarding.webFirst !== false,
+        locale: detectLocale() === 'en' ? 'en' : 'ko',
+      });
+      if (replGate.action === 'fail-one-line') {
+        process.stderr.write(`${replGate.line}\n`);
+        process.exitCode = replGate.exitCode;
+        return;
+      }
+      if (replGate.action === 'run-first-run') {
+        if (cfg.onboarding.webFirst === false) ui.info('No config yet — launching setup wizard first.');
+        if (!await runFirstSetupForCli(cfg, true)) return;
+      }
     }
     const refreshed = reloadUserConfig();
     // The sticky Next TUI REPL is a child process and does not inherit the
@@ -10506,6 +10569,8 @@ program
   });
 
 registerAgentCommands(program);
+// LOOP-AGENT-V5-TASK-MODE: `eln elan run|ls|wake|stop` — Elans (task agents with their own body · src/loop-agent/v5/elan-cli.ts).
+if (!INDEX_FAST_ROOT) (require('./loop-agent/v5/elan-cli.js') as typeof import('./loop-agent/v5/elan-cli.js')).registerElanCommands(program);
 
 // ── Local LLM (OpenAI-compatible endpoint: LM Studio / llama.cpp / ollama) ──
 //
@@ -10521,10 +10586,10 @@ const localCmd = program
   .addHelpText('after', [
     '',
     'Examples:',
-    '  elanous local ping  --url http://192.168.0.50:1234',
-    '  elanous local models --url http://192.168.0.50:1234',
-    '  elanous local test  --url http://192.168.0.50:1234 --model mlx-community/gemma-4-26b-a4b-it',
-    '  elanous local setup --url http://192.168.0.50:1234 --model mlx-community/gemma-4-26b-a4b-it',
+    '  elanous local ping  --url http://192.168.0.132:1234',
+    '  elanous local models --url http://192.168.0.132:1234',
+    '  elanous local test  --url http://192.168.0.132:1234 --model mlx-community/gemma-4-26b-a4b-it',
+    '  elanous local setup --url http://192.168.0.132:1234 --model mlx-community/gemma-4-26b-a4b-it',
     '',
     'When --url is omitted these commands fall back to the LOCAL_LLM_URL env var,',
     'then to `llm.baseUrl` in ~/.config/elanous/config.json (set by `elanous local setup`).',
@@ -10648,7 +10713,7 @@ localCmd
 localCmd
   .command('bench [models...]')
   .description('로컬 모델 벤치마크 — 100점 루브릭(코딩50·추론30·RAG10·형식10) · 실제 Python 실행 채점 · temp0 순차. 동시성 캡 2(머신당 1로드).')
-  .option('--url <base>', '단일 엔드포인트 강제(예: http://node-b:1234) — 지정 시 모든 모델을 이 엔드포인트로')
+  .option('--url <base>', '단일 엔드포인트 강제(예: http://msb1:1234) — 지정 시 모든 모델을 이 엔드포인트로')
   .option('--node <id>', '특정 노드로 제한(기본: 모델을 보유한 reachable lmstudio 노드 자동)')
   .option('--loaded', '모델 인자 없이, 현재 로드된 모델 전부 벤치')
   .option('--concurrency <n>', '동시 머신 수(1~2·기본 2)', (v) => Number.parseInt(v, 10))
@@ -10968,7 +11033,7 @@ localCmd
 localCmd
   .command('setup')
   .description('Save endpoint + model to ~/.config/elanous/config.json (provider=local)')
-  .option('--url <url>', 'Base URL (e.g. http://192.168.0.50:1234)')
+  .option('--url <url>', 'Base URL (e.g. http://192.168.0.132:1234)')
   .option('--model <id>', 'Model id (e.g. mlx-community/gemma-4-26b-a4b-it)')
   .option('--api-key <key>', 'Optional bearer token for the endpoint')
   .option('--no-activate', 'Save fields but do not switch provider to local')
@@ -11578,6 +11643,8 @@ const nexusRunCmd = nexusCmd
     toolCwd?: string;
     historyDir?: string;
   }) => {
+    // LLM-SPEND-METERING: 데몬 신원 스탬프 — 신원 env 없이 시작해도 계량이 unattributed 로 남지 않게.
+    { const { ensureDaemonSpendIdentity } = await import('./allocation/daemon-identity.js'); ensureDaemonSpendIdentity('nexus-run'); }
     // 0. --test mode: route to project-local isolated daemon. Test mode
     //    is interactive-only by design (you're verifying changes from a
     //    TTY); no auto-detect needed.
@@ -11976,17 +12043,13 @@ nexusPwaCmd
   .command('connect-link')
   .description('Issue a one-use 10-minute link to connect a remote PWA device.')
   .action(async () => {
-    const { runNexusShow } = await import('./cli/nexus-show.js');
-    const shown = await runNexusShow({ format: 'json', out: { log: () => {}, error: () => {} } });
-    const pwaUrl = shown.urls?.pwa.tailnet;
-    if (!pwaUrl) {
+    const { issuePwaConnectLink } = await import('./cli/pwa-connect-link.js');
+    const result = await issuePwaConnectLink();
+    if (!result.ok) {
       console.error('elanous nexus pwa connect-link: 원격 접속 URL이 없습니다. nexus pwa share enable 후 다시 시도하세요.');
       process.exit(1);
     }
-    const { issueSetupLinkToken } = await import('./auth/setup-link-tokens.js');
-    const { token } = issueSetupLinkToken();
-    const base = pwaUrl.replace(/\/app\/?$/, '').replace(/\/$/, '');
-    console.log(`${base}/app/live-run#t=${encodeURIComponent(token)}`);
+    console.log(result.url);
   });
 
 // Deprecation forward: `nexus pwa build` → `nexus build`.
@@ -13444,44 +13507,68 @@ async function main(): Promise<void> {
   // including in a headless session. Later bare invocations keep the dashboard's read-only probe.
   const firstRunStartedAt = Date.now();
   const cfg = entryConfig;
+  const { decideShellFirstRunGate, resolveLaunchProvider } = await import('./onboarding/shell-first-run-gate.js');
+  const launchProvider = resolveLaunchProvider(rootProvider.provider, rootProvider.model, process.env);
+  const explicitSession = resumeFromFlag !== undefined || continueLatest || Boolean(resumeSessionId);
   // Both TUIs are usable once provider setup is ready, even while optional
   // web onboarding remains incomplete. Keep setup for genuinely unready installs.
-  if ((await import('./onboarding.js')).needsFirstRun(cfg)
-    && cfg.onboarding.ready !== true) {
+  const shellNeedsFirstRun = (await import('./onboarding.js')).needsFirstRun(cfg)
+    && cfg.onboarding.ready !== true;
+  if (shellNeedsFirstRun) {
     // A config that already chats (member session's proxy token, saved or env key) is not «unready»: it skips the
     // web/terminal setup chooser and goes straight to first-run, which keeps that provider and persists `ready`.
     const alreadyChats = (await (await import('./onboarding/first-run.js')).configuredFirstRunProvider(cfg)) !== undefined;
-    if (cfg.onboarding.webFirst !== false && !alreadyChats) {
-      const { runWebFirstSetup } = await import('./onboarding/web-first.js');
-      if (await runWebFirstSetup({ config: cfg, startedAt: firstRunStartedAt, startIfMissing: true,
-        rememberTerminalChoice: rememberTerminalSetupChoice }) === 'link-shown') return;
+    const gate = decideShellFirstRunGate({
+      needsFirstRun: shellNeedsFirstRun,
+      alreadyChats,
+      explicitProvider: launchProvider.provider,
+      explicitSession,
+      env: process.env,
+      isTTY: process.stdin.isTTY === true,
+      webFirst: cfg.onboarding.webFirst !== false,
+      locale: detectLocale() === 'en' ? 'en' : 'ko',
+    });
+    if (gate.action === 'fail-one-line') {
+      process.stderr.write(`${gate.line}\n`);
+      process.exitCode = gate.exitCode;
+      return;
     }
-    const { runFirstRun } = await import('./onboarding/first-run.js');
-    if (process.stdin.isTTY === true) {
-      const setupIO = (await import('./onboarding.js')).realIO();
-      try {
-        const result = await runFirstRun({
-          config: cfg,
-          chooseProvider: async (detected) => {
-            const { promptProviderMenu } = await import('./onboarding/first-run.js');
-            return promptProviderMenu((prompt) => setupIO.ask(prompt), detected);
-          },
-          chooseOpenRouterModel: async (current) => {
-            const { promptOpenRouterModel } = await import('./onboarding/openrouter-model-picker.js');
-            return promptOpenRouterModel((prompt) => setupIO.ask(prompt), (line) => setupIO.print(line), current, detectLocale());
-          },
-          promptSecret: async (message) => setupIO.askSecret?.(message),
-          setupWhenNoProvider: async (config) => {
-          // DEMO-ZEROBASE-FIXES: inside an els pane the menu prompt cannot take `els send`; open the chat screen instead,
-          // where the first turn names the next step (login / key).
-          if (process.env.ELANOUS_ELS_PANE) return null;
-          const { runFirstRunProviderSetup } = await import('./cli/setup-keys.js');
-          return runFirstRunProviderSetup(setupIO, { config, loginWithCodex });
-          },
-        });
-        if (result.outcome !== 'ready') return;
-      } finally { setupIO.close(); }
-    } else if ((await runFirstRun({ config: cfg })).outcome !== 'ready') return;
+    if (gate.action === 'run-first-run') {
+      if (cfg.onboarding.webFirst !== false && !alreadyChats) {
+        const { runWebFirstSetup } = await import('./onboarding/web-first.js');
+        if (await runWebFirstSetup({ config: cfg, startedAt: firstRunStartedAt, startIfMissing: true,
+          rememberTerminalChoice: rememberTerminalSetupChoice }) === 'link-shown') return;
+      }
+      const { runFirstRun } = await import('./onboarding/first-run.js');
+      if (process.stdin.isTTY === true) {
+        const setupIO = (await import('./onboarding.js')).realIO();
+        try {
+          const result = await runFirstRun({
+            config: cfg,
+            chooseProvider: async (detected) => {
+              const { promptProviderMenu } = await import('./onboarding/first-run.js');
+              return promptProviderMenu((prompt) => setupIO.ask(prompt), detected);
+            },
+            chooseOpenRouterModel: async (current) => {
+              const { promptOpenRouterModel } = await import('./onboarding/openrouter-model-picker.js');
+              return promptOpenRouterModel((prompt) => setupIO.ask(prompt), (line) => setupIO.print(line), current, detectLocale());
+            },
+            promptSecret: async (message) => setupIO.askSecret?.(message),
+            setupWhenNoProvider: async (config) => {
+            // DEMO-ZEROBASE-FIXES: inside an els pane the menu prompt cannot take `els send`; open the chat screen instead,
+            // where the first turn names the next step (login / key).
+            if (process.env.ELANOUS_ELS_PANE) return null;
+            const { runFirstRunProviderSetup } = await import('./cli/setup-keys.js');
+            return runFirstRunProviderSetup(setupIO, { config, loginWithCodex });
+            },
+          });
+          if (result.outcome !== 'ready') return;
+        } finally { setupIO.close(); }
+      } else if ((await runFirstRun({ config: cfg })).outcome !== 'ready') {
+        if (gate.failExitCodeOnUnready) process.exitCode = gate.failExitCodeOnUnready;
+        return;
+      }
+    }
   }
 
   // Active-provider banner so users know WHICH model/auth is about to
@@ -13579,7 +13666,7 @@ async function main(): Promise<void> {
     const { showNextTui } = await import('./tui/entry.js');
     const tuiConfig = getUserConfig().tui;
     const nextOpts = { resumeSessionId, sidetabMode: tuiConfig?.sidetab ?? 'collapsed', compactHeight: tuiConfig?.next?.compactHeight,
-      ...(rootProvider.provider ? { initialProvider: { provider: rootProvider.provider, model: rootProvider.model } } : {}),
+      ...(launchProvider.provider ? { initialProvider: { provider: launchProvider.provider, model: launchProvider.model } } : {}),
       getNexusMemberSession, memberBoardSession: getNexusMemberSession };
     // TUI-RESTART-NESTED-CHAIN — start guard: a leaf of a nested restart chain (older restarts spawned waiting children)
     // logs `tui.restart nested-chain {depth}` and collapses its own chain off the boot path.
@@ -13706,6 +13793,10 @@ export interface TuiSelfRestartDeps {
   readonly probeEntry?: (command: string, scriptPath: string) => boolean;
   /** The session-scoped provider choice to carry into the child — default = this process's `/provider` selection. */
   readonly sessionProvider?: (sessionId: string) => { readonly provider: string; readonly model?: string } | undefined;
+  /** HAND-MODEL-ENFORCE: seat name for supply-plan model override on in-place hand restart (default = detectSeatTui(cwd)). */
+  readonly seat?: string | null;
+  /** HAND-MODEL-ENFORCE: supply-plan model resolver for hand seats on update-seat restart (overrides stale sessionProvider). */
+  readonly supplyPlanProvider?: (seat: string) => { readonly provider: string; readonly model?: string } | null;
   /** The old TUI no longer owns the screen while its replacement runs on the same PTY. */
   readonly retireCurrentTui?: () => void;
   /** The script to fall back to when the relaunched child fails fast — default = this process's own entry (`process.argv[1]`). */
@@ -13828,11 +13919,27 @@ export async function runTuiSelfRestartOnStaleBuild(deps: TuiSelfRestartDeps = {
   }
   const sessionProvider = (deps.sessionProvider
     ?? (await import('./tui-client/session-provider.js')).getSessionProvider)(decision.sessionId);
+  // HAND-MODEL-ENFORCE: when update-seat / stale-build restarts a hand tab, launch on the live supply-plan
+  // model rather than carrying a stale out-of-policy sessionProvider across the restart. OP and non-hand seats
+  // keep their session provider unchanged.
+  let restartProvider = sessionProvider;
+  try {
+    const { isHandSeat, resolveHandSupplyModel } = await import('./seat/hand-model-enforce.js');
+    const resolvedSeat = deps.seat !== undefined
+      ? deps.seat
+      : (await import('./seat/seat-identity.js')).resolveSeatIdentity({ cwd: process.cwd(), env: process.env })?.seat ?? null;
+    if (resolvedSeat && isHandSeat(resolvedSeat)) {
+      const supply = deps.supplyPlanProvider
+        ? deps.supplyPlanProvider(resolvedSeat)
+        : resolveHandSupplyModel(resolvedSeat, { root: (await import('./instance/resolve.js')).effectiveInstanceRoot() });
+      if (supply) restartProvider = supply;
+    }
+  } catch { /* fail-open to sessionProvider */ }
   const argv = planTuiRestartArgv({
     scriptPath: deps.scriptPath ?? (deps.migrateSessionId !== undefined ? currentScript : process.argv[1] ?? ''),
     args: deps.args ?? process.argv.slice(2),
     sessionId: decision.sessionId,
-    ...(sessionProvider ? { provider: sessionProvider } : {}),
+    ...(restartProvider ? { provider: restartProvider } : {}),
   });
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (typeof value === 'string') env[key] = value;

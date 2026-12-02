@@ -1,4 +1,5 @@
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
+import { suggestClosestEditSnippet } from '../../core-turn/tool-call-repair.js';
 // ── Edit tool (Claude Code-compatible exact-string replace) ──
 //
 // Ports claude-code-fork/src/tools/FileEditTool. Core guarantee:
@@ -174,10 +175,14 @@ export async function dispatchEdit(
   }
 
   if (count === 0) {
+    const suggestion = suggestClosestEditSnippet(original, oldString);
+    const closestHint = suggestion.found
+      ? ` Closest match (lines ${suggestion.startLine}-${suggestion.endLine}):\n${suggestion.snippet}`
+      : '';
     throw new Error(
       `Edit: old_string not found in ${resolved}. ` +
       `Verify the exact text including whitespace and line endings. ` +
-      `If you\'re unsure, Read the file first and copy the literal text.`);
+      `If you\'re unsure, Read the file first and copy the literal text.${closestHint}`);
   }
   if (count > 1 && !replaceAll) {
     throw new Error(

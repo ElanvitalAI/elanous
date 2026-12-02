@@ -12,7 +12,7 @@
 // Fleet fixups 2026-04-22 · self-alias filtering:
 //   On a Tailscale fleet it's common for the SSH host list to include
 //   the local machine's own magic-DNS name (e.g. `mbp` resolves to
-//   the local tun IP `100.64.0.2` for the user on elanous). SSH-ing
+//   the local tun IP `100.112.83.2` for the user on elanous). SSH-ing
 //   to self loops back to port 22 which typically rejects with
 //   `Permission denied (publickey,password,keyboard-interactive)`
 //   because the user doesn't maintain a self-login keyring. The probe
@@ -64,7 +64,7 @@ function blankStatus(): NodeStatus {
  *
  *  Call order guaranteed:
  *    1. `'local'` pseudo-node first (elanous host).
- *    2. SSH fleet in `ssh-hosts.ts` order (mba · node-b · mbp · minio · node-c
+ *    2. SSH fleet in `ssh-hosts.ts` order (mba · msb1 · mbp · minio · minih
  *       by default; user config override preserved).
  *
  *  Self-alias filtering (fleet fixups 2026-04-22): if

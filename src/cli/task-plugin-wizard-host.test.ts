@@ -249,7 +249,7 @@ describe('task plugin wizard host adapters', () => {
         sendReport: (report, kind) => { reports.push(`${kind}\n${report}`); },
       },
       handOpenPrRun: () => ({ status: 0, stdout: '[]' }),
-      handOriginRepo: () => 'ElanvitalAI/elanous',
+      handOriginRepo: () => 'joosung80/elanous-agent',
       output: (line) => lines.push(line),
     });
 

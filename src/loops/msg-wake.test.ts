@@ -28,7 +28,7 @@ test('noninteractive mail resolves the host-installed Herdr binary without a log
 test('mshq registry alias is local only on the HQ host', () => {
   expect(isLocalWakeHost('mshq', {}, 'Joosungui-MacStudio.local')).toBe(true);
   expect(isLocalWakeHost('mshq', {}, 'MacStudioB1')).toBe(false);
-  expect(isLocalWakeHost('node-b', {}, 'Joosungui-MacStudio.local')).toBe(false);
+  expect(isLocalWakeHost('msb1', {}, 'Joosungui-MacStudio.local')).toBe(false);
 });
 
 test('remote tmux wake sends once only after exact registry re-opt-in and never to another seat pane', async () => {
@@ -46,12 +46,12 @@ test('remote tmux wake sends once only after exact registry re-opt-in and never 
       return { code: 0, stdout: argv[0] === 'list-panes' ? ledger : '', stderr: '' };
     },
   };
-  registerSeatPaneAddress({ address: 'TC-H-CX-15', paneId: 'wJ:p10', host: 'node-b', enableWake: true }, deps);
-  registerSeatPaneAddress({ address: 'TC-H-CX-15', paneId: 'seat-TC-H-CX-15', host: 'node-b', kind: 'tmux', replace: true }, deps);
+  registerSeatPaneAddress({ address: 'TC-H-CX-15', paneId: 'wJ:p10', host: 'msb1', enableWake: true }, deps);
+  registerSeatPaneAddress({ address: 'TC-H-CX-15', paneId: 'seat-TC-H-CX-15', host: 'msb1', kind: 'tmux', replace: true }, deps);
   expect(readSeatRegistry(registryPath)).toMatchObject({ status: 'ready' });
   expect(await wakeRecipient('TC-H-CX-15', 10, { from: 'OP' }, deps)).toMatchObject({ result: 'skipped', optIn: false });
   expect(calls).toHaveLength(0);
-  registerSeatPaneAddress({ address: 'TC-H-CX-15', paneId: 'seat-TC-H-CX-15', host: 'node-b', kind: 'tmux', enableWake: true }, deps);
+  registerSeatPaneAddress({ address: 'TC-H-CX-15', paneId: 'seat-TC-H-CX-15', host: 'msb1', kind: 'tmux', enableWake: true }, deps);
   expect(await wakeRecipient('TC-H-CX-15', 11, { from: 'OP' }, deps)).toMatchObject({ result: 'injected', wake: 'tmux' });
   expect(calls.map(call => call.argv[0])).toEqual(['list-panes', 'send-keys']);
   expect(calls[1]!.argv).toContain('%21');
@@ -221,7 +221,7 @@ test('remote-host registry seats skip the local pane census; the remote prompt s
   // 등록부 host 가 로컬이 아니면 동기 검증은 통과시키고, 진짜 liveness/idle 관문은
   // herdrPrompt(requirePaneListStatus) 의 원격 census 에 맡긴다.
   const readRegistry: WakeDeps['readRegistry'] = () => ({ status: 'ready', registry: { version: 1, seats: [
-    { address: 'RES23N04', host: 'node-b', target: 'w5:p2N', wake: 'herdr', replyBody: 'agent', optIn: true },
+    { address: 'RES23N04', host: 'msb1', target: 'w5:p2N', wake: 'herdr', replyBody: 'agent', optIn: true },
   ] } });
   const deps = fixture({ readRegistry, listHerdrPanes: () => [] }).deps;
   expect(resolveWake('RES23N04', deps)).toMatchObject({ wake: 'herdr', target: 'w5:p2N', source: 'seat-registry' });
@@ -240,13 +240,13 @@ test('remote wake uses the remote census and never submits to a missing or worki
       localHostAliases: ['mshq'],
       listHerdrPanes: () => [],
       readRegistry: () => ({ status: 'ready', registry: { version: 1, seats: [
-        { address: 'RES23N04', host: 'node-b', target: 'w5:p2N', wake: 'herdr', replyBody: 'agent', optIn: true },
+        { address: 'RES23N04', host: 'msb1', target: 'w5:p2N', wake: 'herdr', replyBody: 'agent', optIn: true },
       ] } }),
       herdrRunForHost: host => { hosts.push(host); return remote.run; },
       herdrRun: async () => { throw new Error('local herdr must not be used'); },
     });
     const result = await wakeRecipient('RES23N04', 1, { from: 'OP' }, f.deps);
-    expect(hosts).toEqual(['node-b']);
+    expect(hosts).toEqual(['msb1']);
     expect(remote.calls().some(argv => argv[0] === 'pane' && argv[1] === 'list')).toBe(true);
     if (state === 'idle') {
       expect(result.result).toBe('injected');

@@ -226,9 +226,20 @@ export function installedBuildSha(
   } catch { return null; }
 }
 
-export async function collectFedSources(now: Date = new Date(), opts: { windowMin?: number } = {}): Promise<{ sources: FedSources; panes: LivePane[] }> {
+/**
+ * FED-SNAPSHOT-SINGLE-FLIGHT (대표 12-02 10:5x «가벼운 부분 무거운 부분 나눠주세요») — `advanced: false` (default) = the light
+ * snapshot: local ledgers · the els listing · the log store · the msg store only — no git, no board walk. The git-derived
+ * fields (judge queue · landed/h · idle-with-work · the pool's landed PRs) come from the last advanced run while it is younger
+ * than fed-observe.yaml advancedMaxAgeSeconds, else they are unmeasured. `advanced: true` computes them (and returns them
+ * for the caller to save as the next light runs' values).
+ */
+export async function collectFedSources(now: Date = new Date(), opts: { windowMin?: number; advanced?: boolean } = {}): Promise<{ sources: FedSources; panes: LivePane[]; advanced?: import('./run-control.js').AdvancedValues; advancedAgeMs?: number | null }> {
   const unmeasured: string[] = [];
   const nowMs = now.getTime();
+  const rc = req<typeof import('./run-control.js')>('./run-control.js');
+  const heavy = opts.advanced === true;
+  const cachedAdv = heavy ? null : rc.readAdvancedValues(nowMs, rc.readRunControl().advancedMaxAgeMs);
+  const adv = cachedAdv?.values ?? null;
   const windowMin = opts.windowMin ?? 60;
   const sinceMs = nowMs - windowMin * 60_000;
   const { effectiveInstanceRoot } = req<typeof import('../instance/resolve.js')>('../instance/resolve.js');
@@ -379,7 +390,8 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
 
   // judge queue (as the pulse measures it)
   let judge: FedSources['judge'] = null;
-  try {
+  if (!heavy) { judge = adv?.judge ?? null; if (!adv) unmeasured.push('judge(--advanced)'); }
+  else try {
     if (version && items) {
       const { PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = req<typeof import('../release-loop/green-triage.js')>('../release-loop/green-triage.js');
       const { readdirSync } = req<typeof import('node:fs')>('node:fs');
@@ -427,11 +439,35 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
   // KPIs · hand pool
   let kpi: FedSources['kpi'] = null;
   // WORK-NEXT-CURRENT-BOARD-FIRST — idleWithWork = the same judgment as `eln work next` (board walk · peek · kpi.ts liveHasWork).
-  try { const kp = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js'); const k = kp.fedKpi({ window: '1h', now, hasWork: kp.liveHasWork(now) }); kpi = { landedPerHour: k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: k.idleWithWorkSeats }; }
+  let advLanded: number | null = null; let advIdle: string[] | null = null;
+  try {
+    const kp = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js');
+    if (heavy) {
+      const k = kp.fedKpi({ window: '1h', now, hasWork: kp.liveHasWork(now) });
+      advLanded = k.landedPerHour; advIdle = k.idleWithWorkSeats;
+      kpi = { landedPerHour: k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: k.idleWithWorkSeats };
+    } else {
+      // light: mail ⊕ fact ledger only (no git log · no board walk); landed/h ⊕ idle-with-work from the last advanced run.
+      const k = kp.fedKpi({ window: '1h', now, gitLands: false });
+      if (!adv) unmeasured.push('kpi.landed·idle(--advanced)');
+      kpi = { landedPerHour: adv?.landedPerHour ?? k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: [...(adv?.idleWithWork ?? k.idleWithWorkSeats)] };
+    }
+  }
   catch (e) { unmeasured.push(`kpi(${short(e)})`); }
   let pool: PoolIn[] | null = null;
+  let advLandedPrs: number[] | null = null;
   try {
-    const entries = await req<typeof import('../seat/hand-pool-live.js')>('../seat/hand-pool-live.js').liveHandPool({ now: nowMs, ...(rawPanes ? { panes: rawPanes } : {}) });
+    // light: the pool's landed PRs from the last advanced run, else the land graph ledger (local) — never `git log`.
+    const lightLanded = heavy ? undefined : new Set<number>(adv?.landedPrs ?? (() => {
+      try { return req<typeof import('../land-graph/land-graph.js')>('../land-graph/land-graph.js').readLedger(stateRoot).filter(r => r.event === 'landed' && !r.synthetic && Date.parse(r.at) >= nowMs - 48 * 3_600_000).map(r => r.pr); } catch { return []; } // the pool's 48 h window
+    })());
+    if (heavy) {
+      const hp = req<typeof import('../seat/hand-pool-live.js')>('../seat/hand-pool-live.js');
+      const g = spawnSync('git', ['log', 'origin/main', '--since=48.hours', '--format=%s'], { encoding: 'utf8', timeout: 10_000 });
+      if (g.status === 0) advLandedPrs = [...hp.landedPrsFromSubjects(g.stdout)];
+    }
+    const landedPrs = heavy ? (advLandedPrs ? new Set(advLandedPrs) : undefined) : lightLanded;
+    const entries = await req<typeof import('../seat/hand-pool-live.js')>('../seat/hand-pool-live.js').liveHandPool({ now: nowMs, ...(rawPanes ? { panes: rawPanes } : {}), ...(landedPrs ? { landedPrs } : {}) });
     pool = entries.map(h => ({ seat: h.seat, home: h.home, state: h.state, ...(h.cell ? { cell: h.cell } : {}), ...(h.since ? { since: h.since } : {}) }));
   } catch (e) { unmeasured.push(`hand-pool(${short(e)})`); }
 
@@ -460,7 +496,12 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
     finally { store.close(); }
   } catch (e) { unmeasured.push(`waits(${short(e)})`); }
 
-  return { panes: panes ?? [], sources: { now, installedSha, panes, pool, turns, errors, queues, mail, hands, blocks, holdLedger, landingFreeze, landHolds, commitments, land, judge, loops, release, kpi, world, overlap, budget, waits, addressBook, openBlocks, loopAgents, unmeasured } };
+  // HND-ONE-SPACE: the hand pool's one space (seat-roles.yaml hands.home_workspace) — unreadable = each pane's own workspace.
+  let handsHome: string | null = null;
+  try { handsHome = req<typeof import('../kit/seat-area/index.js')>('../kit/seat-area/index.js').liveSeatRoles().policy.hands?.homeWorkspace ?? null; } catch { handsHome = null; }
+  const sources: FedSources = { now, installedSha, panes, pool, handsHome, turns, errors, queues, mail, hands, blocks, holdLedger, landingFreeze, landHolds, commitments, land, judge, loops, release, kpi, world, overlap, budget, waits, addressBook, openBlocks, loopAgents, unmeasured };
+  if (heavy) return { panes: panes ?? [], sources, advanced: { at: now.toISOString(), judge, landedPerHour: advLanded, idleWithWork: advIdle, landedPrs: advLandedPrs } };
+  return { panes: panes ?? [], sources, advancedAgeMs: cachedAdv?.ageMs ?? null };
 }
 
 /** The latest action of a loop agent in one line: its newest journal case, unless the last tick (acted · answered mail) is newer. */

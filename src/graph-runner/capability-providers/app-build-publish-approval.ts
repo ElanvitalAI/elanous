@@ -10,7 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import type { InProcessHandlerContext } from '../in-process-registry.js';
 import { createSourceBuildRegistry } from './source-build.js';
 import { inspectTuiMemberSessionFile, tuiMemberSessionPath, type TuiMemberSessionFileState } from '../../tui/member-session-contract.js';
-import { assertMemberSessionCovers, MemberSessionExpiringError } from '../../tui/member-session-budget.js';
+import { assertMemberSessionCovers, BUILD_MEMBER_SESSION_EXPIRING, MemberSessionExpiringError } from '../../tui/member-session-budget.js';
 
 export type ApprovalAction = 'approval-start' | 'approval-poll';
 export type ApprovalTransport = (action: ApprovalAction, appSlug: string, runId: string,
@@ -27,7 +27,7 @@ function refuse(): never { throw new Error('APP_BUILD_PUBLISH_APPROVAL_REFUSED')
 export const APP_BUILD_APPROVAL_UNTRUSTED_RESUME = 'APP_BUILD_APPROVAL_UNTRUSTED_RESUME';
 /** Codes contract dispatch must not mask; the trusted CLI resume keys on them. */
 export const APP_BUILD_APPROVAL_PRESERVED_FAILURES = [APP_BUILD_APPROVAL_UNTRUSTED_RESUME,
-  'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE'] as const;
+  'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE', BUILD_MEMBER_SESSION_EXPIRING] as const;
 export function appBuildUntrustedResumeError(runId: string): string {
   const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(runId) ? runId : '<runId>';
   return `${APP_BUILD_APPROVAL_UNTRUSTED_RESUME}: 신뢰 경로로 재개 필요: eln graph run <app-build.yaml> --resume ${id} --from publish-approval`;

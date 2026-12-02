@@ -9,14 +9,14 @@ import { _setSystemGcloudPathsForTesting } from '../cli/role-cli.js';
 
 const bucket = 'gs://example-bucket';
 const uri = `${bucket}/${ROLE_LEASE_OBJECT_PATH}`;
-const doc = JSON.stringify({ holder: 'node-b', generation: 7, state: 'held', renewedAt: 123 });
+const doc = JSON.stringify({ holder: 'msb1', generation: 7, state: 'held', renewedAt: 123 });
 const ok = (stdout: string) => ({ code: 0, stdout, said: stdout });
 
 test('async read describes, cats and re-describes a stable object generation', async () => {
   const calls: string[][] = [];
   const replies = [ok('5\n'), ok(doc), ok('5\n')];
   const read = await readRoleLeaseAsync(bucket, { run: async args => { calls.push(args); return replies.shift()!; } });
-  expect(read).toEqual({ kind: 'present', doc: { holder: 'node-b', generation: 7, state: 'held', renewedAt: 123 } });
+  expect(read).toEqual({ kind: 'present', doc: { holder: 'msb1', generation: 7, state: 'held', renewedAt: 123 } });
   expect(calls).toEqual([
     ['storage', 'objects', 'describe', uri, '--format=value(generation)'],
     ['storage', 'cat', uri],
@@ -30,7 +30,7 @@ test('lease reads log their measured kind, holder, generation and elapsed millis
     const replies = [ok('5'), ok(doc), ok('5')];
     await readRoleLeaseAsync(bucket, { run: async () => replies.shift()! });
     expect(log).toHaveBeenCalledWith('control.lease', 'read', {
-      kind: 'present', holder: 'node-b', generation: 7, ms: expect.any(Number), reason: null,
+      kind: 'present', holder: 'msb1', generation: 7, ms: expect.any(Number), reason: null,
     });
     await readRoleLeaseAsync(bucket, { run: async () => { throw new Error('timeout (8s)'); } });
     expect(log).toHaveBeenCalledWith('control.lease', 'read', {

@@ -286,7 +286,7 @@ test('release.loop config builds the full graph input with ledger previousVersio
   record(root, '0.10.0', { version: '0.10.0', publishedAt: 'now' });
   const configPath = join(root, 'config.json');
   const loop = { gatePodPool: 'gate-pool', gatePodBunCache: '/var/cache/elanous-bun', gatePodShards: 4, gatePodShardTimeoutSeconds: 240, autoAppendRepair: true,
-    gateRemote: 'node-b', gateRemoteMirror: '/mirror/repo.git', opsHosts: ['local', 'node-b'], internalDist: '~/dist', opsRestart: true };
+    gateRemote: 'msb1', gateRemoteMirror: '/mirror/repo.git', opsHosts: ['local', 'msb1'], internalDist: '~/dist', opsRestart: true };
   writeFileSync(configPath, JSON.stringify({ release: { loop } }));
   expect(buildReleaseRunInput('0.11.0', { ledgerRoot: root, configPath })).toEqual({ version: '0.11.0', previousVersion: '0.10.0', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', ...loop, opApprovalMarker: 'publish requires human approval' });
 }));
@@ -334,7 +334,7 @@ test('RELEASE-POLICY-PACK: production run input selects the measured Pod method 
   const base = buildReleaseRunInput('0.2.41', { ledgerRoot: root, config: { gatePodPool: 'release-pool' } });
   expect(base).toMatchObject({ version: '0.2.41', previousVersion: '0.2.40', gateExecutor: 'pod', gatePodPool: 'release-pool', gateImagePin: 'cut-commit' });
   expect(() => buildReleaseRunInput('0.2.41', { ledgerRoot: root, config: { gatePodPool: 'release-pool' } }, undefined,
-    { executor: 'host', host: 'node-b' })).toThrow('gate executor host conflicts with release policy pod');
+    { executor: 'host', host: 'msb1' })).toThrow('gate executor host conflicts with release policy pod');
 }));
 
 test('dry run reports input but never invokes the checklist or graph; completed release refreshes morning RLA scorecard', async () => {

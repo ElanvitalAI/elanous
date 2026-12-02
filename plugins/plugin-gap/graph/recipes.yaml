@@ -1,0 +1,2 @@
+# Handler-only graph: all nodes execute via in-process runner handlers (`handler:plugin-gap-*`).
+{}

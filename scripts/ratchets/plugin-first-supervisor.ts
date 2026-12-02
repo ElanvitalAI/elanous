@@ -157,7 +157,24 @@ export function checkPluginFirstRatchet(root: string): string[] {
     if (base.ok && base.out && base.out !== baseline.sourceRef) for (const e of inventoryAtRef(root, base.out)) allowed.add(e);
   }
   const current = inventoryFromTree(root);
-  const newFiles = new Set(current.filter((e) => !e.includes('#') && !e.includes('!') && !allowed.has(e)));
+  // PLUGIN-FIRST-RENAME: a file MOVED inside the roots is a rename, not a new supervisor file — the same dir loses a
+  // baseline file and gains a new one whose exported names cover every name the old file exported (⊆). The moved file and
+  // its surviving exports re-baseline in the same PR; export names added on top of the move stay RED (new-function), and
+  // an unrelated brand-new file never finds a vanished donor with a covering set, so it stays new-file.
+  const currentFiles = current.filter((e) => !e.includes('#') && !e.includes('!'));
+  const allowedFiles = [...allowed].filter((e) => !e.includes('#') && !e.includes('!'));
+  for (const f of currentFiles.filter((e) => !allowed.has(e))) {
+    const newNames = new Set(current.filter((e) => e.startsWith(`${f}#`)).map((e) => e.slice(e.indexOf('#'))));
+    const oldFile = allowedFiles.find((o) => !currentFiles.includes(o)
+      && o.slice(0, o.lastIndexOf('/')) === f.slice(0, f.lastIndexOf('/'))
+      && [...allowed].every((e) => !e.startsWith(`${o}#`) || newNames.has(e.slice(e.indexOf('#')))));
+    if (oldFile !== undefined) {
+      const oldNames = new Set([...allowed].filter((e) => e.startsWith(`${oldFile}#`)).map((e) => e.slice(e.indexOf('#'))));
+      allowed.add(f);
+      for (const e of current) if (e.startsWith(`${f}#`) && oldNames.has(e.slice(e.indexOf('#')))) allowed.add(e);
+    }
+  }
+  const newFiles = new Set(currentFiles.filter((e) => !allowed.has(e)));
   return current.flatMap((e) => {
     if (allowed.has(e)) return [];
     if (e.endsWith('!parse-error')) return [`plugin-first:parse-error:${e.slice(0, -'!parse-error'.length)} — ${PARSE_GUIDANCE}`];

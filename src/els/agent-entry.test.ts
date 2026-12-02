@@ -42,10 +42,10 @@ test('hand title (#40117 format) read back; ages', () => {
   expect(ageLabel(undefined, 5)).toBeUndefined();
 });
 
-test('entry: eln seat = «SEAT model», lent codex hand on node-b = cell · @space · codex-cli · ⇄node-b · age; never «eln»', () => {
+test('entry: eln seat = «SEAT model», lent codex hand on msb1 = cell · @space · codex-cli · ⇄msb1 · age; never «eln»', () => {
   expect(agentEntry({ name: 'OP', title: 'OP', agent: 'eln', model: 'gpt-6.1-terra', groupSpace: 'op' }, 0)).toEqual({ head: 'OP terra', detail: '', model: 'terra' });
   expect(agentEntry({ name: 'TC-H-CX-1', title: 'TC-H-CX-1 · UX · SIDETAB-INFO · terra', agent: 'codex', command: ['codex', '-m', 'gpt-6.1-terra'],
-    groupSpace: 'hands', remote: 'node-b', lastEventAtMs: 1_000 }, 181_000)).toEqual({ head: 'TC-H-CX-1 🌐 terra', detail: '@UX · codex-cli · ⇄node-b · 3m · SIDETAB-INFO', model: 'terra' });
+    groupSpace: 'hands', remote: 'msb1', lastEventAtMs: 1_000 }, 181_000)).toEqual({ head: 'TC-H-CX-1 🌐 terra', detail: '@UX · codex-cli · ⇄msb1 · 3m · SIDETAB-INFO', model: 'terra' });
   expect(agentEntry({ name: 'UX', title: 'UX', agent: 'claude', groupSpace: 'ux' }, 0)).toEqual({ head: 'UX', detail: 'claude-code' });
   expect(agentEntry({ name: 'TC-H-CC-2', title: 'TC-H-CC-2 · TC · A-VERY-LONG-CELL-IDENTIFIER-99 · opus', agent: 'eln', model: 'claude-opus-5-5', groupSpace: 'TC' }, 0))
     .toEqual({ head: 'TC-H-CC-2 opus', detail: 'A-VERY-LONG-CELL-…', model: 'opus' });
@@ -95,7 +95,7 @@ for (const [cols, rowsN] of [[120, 36], [80, 24]] as const) {
 
 
 test('a remote seat carries «⇄» after its id, before the model', () => {
-    expect(agentEntry({ name: 'TC-H-REMOTE-1', title: 'x', model: 'gpt-6.1-terra', groupSpace: 'TC', remote: 'node-b' }, 0).head).toBe('TC-H-REMOTE-1 🌐 terra');
+    expect(agentEntry({ name: 'TC-H-REMOTE-1', title: 'x', model: 'gpt-6.1-terra', groupSpace: 'TC', remote: 'msb1' }, 0).head).toBe('TC-H-REMOTE-1 🌐 terra');
   });
 test('a local seat has no marker', () => {
     expect(agentEntry({ name: 'TC', title: 'x', model: 'gpt-6.1-terra', groupSpace: 'TC' }, 0).head).toBe('TC terra');

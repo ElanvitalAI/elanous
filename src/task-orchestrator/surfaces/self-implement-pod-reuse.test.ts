@@ -11,7 +11,7 @@ const returned: SiWarmReturnedBytes = { terminal: bytes('{"ok":true,"stage":"pr-
   ledger: bytes('{"event":"done"}\n'), log: bytes('child done\n'), artifacts: [] };
 const command: SiWarmCommand = { protocol: 'si-v1', runId: 'run-1', attemptId: 'attempt-1',
   executionKey: 'a'.repeat(64), sourceSha: 'b'.repeat(40), leaseId: 'lease-1', generation: 1,
-  workerId: 'worker-1', podUid: 'uid-1', key: { context: 'node-b', imageDigest: `sha256:${'c'.repeat(64)}`,
+  workerId: 'worker-1', podUid: 'uid-1', key: { context: 'msb1', imageDigest: `sha256:${'c'.repeat(64)}`,
     lockHash: 'd'.repeat(64), architecture: 'amd64' }, envProfile: 'si-standard-v1', deadlineAt: 2000,
   payloadSha256: siWarmSha256(payload), credentialBundleSha256: siWarmSha256(credentialBundle) };
 const reply: SiWarmReply = { protocol: 'si-v1', runId: command.runId, attemptId: command.attemptId,

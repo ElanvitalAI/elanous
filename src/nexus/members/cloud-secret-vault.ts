@@ -43,6 +43,20 @@ export interface CloudSecretVaultOptions {
 const PURPOSE = /^[a-z][a-z0-9.-]{0,63}$/;
 const MAX_VALUE_BYTES = 8 * 1024;
 const MAX_SECRETS = 5;
+const ALLOWED_PLANS = new Set(['free', 'advanced']);
+
+/** Tier-specific cloud vault ceilings (CRED-FREE-TIER-LIMITS · issue #37578/TC). */
+export interface CloudVaultTierPolicy {
+  readonly slots: number;
+  readonly bytes: number;
+  readonly monthlyOps: number;
+}
+
+export const CLOUD_VAULT_TIER_POLICIES: Readonly<Record<'free' | 'advanced', CloudVaultTierPolicy>> = {
+  free: { slots: 2, bytes: 2048, monthlyOps: 100 },
+  advanced: { slots: MAX_SECRETS, bytes: MAX_VALUE_BYTES, monthlyOps: 10_000 },
+};
+
 // Source: TC #27113 — a pending remote write must stay fenced from orphan cleanup.
 const PENDING_WRITE_LEASE_MS = 5 * 60_000;
 
@@ -53,11 +67,22 @@ function cleanPurposes(purposes: readonly string[]): string[] {
     || purposes.some(p => typeof p !== 'string' || !PURPOSE.test(p))) deny('PURPOSE_INVALID');
   return [...new Set(purposes)].sort();
 }
-function limit(plan: MemberPlanEntitlements, key: string, fallback: number): number {
+function entitlementNumber(plan: MemberPlanEntitlements, key: string, fallback: number): number {
   const value = plan.entitlements[key];
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) deny('PLAN_INVALID');
   return value;
+}
+
+/** Resolve effective slot count, value byte size, and monthly billable operation ceiling for a plan. */
+export function resolveCloudVaultTierPolicy(plan: MemberPlanEntitlements): CloudVaultTierPolicy {
+  if (!ALLOWED_PLANS.has(plan.plan)) deny('PLAN_DENIED');
+  const tier = CLOUD_VAULT_TIER_POLICIES[plan.plan as 'free' | 'advanced'];
+  return {
+    slots: Math.min(tier.slots, entitlementNumber(plan, 'cloud.secret.maxItems', tier.slots)),
+    bytes: Math.min(tier.bytes, entitlementNumber(plan, 'cloud.secret.maxBytes', tier.bytes)),
+    monthlyOps: Math.min(tier.monthlyOps, entitlementNumber(plan, 'cloud.secret.monthlyOps', tier.monthlyOps)),
+  };
 }
 
 export function createCloudSecretVault(options: CloudSecretVaultOptions) {
@@ -141,8 +166,19 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
     let found: MemberPlanEntitlements | null;
     try { found = options.memberStore.memberPlanForMember(memberId); }
     catch { deny('PLAN_UNAVAILABLE'); }
-    if (!found || found.plan !== 'advanced' || found.entitlements[`cloud.secret.${scope}`] !== true) deny('PLAN_DENIED');
+    if (!found || !ALLOWED_PLANS.has(found.plan) || found.entitlements[`cloud.secret.${scope}`] !== true) deny('PLAN_DENIED');
     return found;
+  };
+  const monthlyOpsUsed = (memberId: string): number => {
+    const monthPrefix = now().slice(0, 7); // YYYY-MM (UTC)
+    const rowCount = db.query(`SELECT COUNT(*) AS n FROM vault_audit a
+      JOIN vault_secrets s ON s.id = a.secret_id
+      WHERE s.owner = ? AND a.event IN ('register-pending','rotate-pending','use-authorized')
+      AND substr(a.at, 1, 7) = ?`).get(memberId, monthPrefix) as { n: number };
+    return rowCount.n;
+  };
+  const assertMonthlyCostAllowance = (memberId: string, policy: CloudVaultTierPolicy) => {
+    if (monthlyOpsUsed(memberId) >= policy.monthlyOps) deny('COST_LIMIT');
   };
   const owned = (p: TrustedVaultPrincipal, secretId: string) => {
     const memberId = principal(p);
@@ -211,15 +247,18 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
 
   async function register(p: TrustedVaultPrincipal, input: { provider: 'gcp' | 'aws'; purposes: readonly string[]; value: string }) {
     const paid = plan(p, 'store');
+    const policy = resolveCloudVaultTierPolicy(paid);
     const memberId = principal(p);
     if (input.provider !== 'gcp' && input.provider !== 'aws') deny('PROVIDER_INVALID');
+    if (options.backend.id !== input.provider) deny('PROVIDER_MISMATCH');
     const purposes = cleanPurposes(input.purposes);
     if (typeof input.value !== 'string' || input.value.length === 0
-      || Buffer.byteLength(input.value, 'utf8') > Math.min(MAX_VALUE_BYTES, limit(paid, 'cloud.secret.maxBytes', MAX_VALUE_BYTES))) deny('VALUE_INVALID');
+      || Buffer.byteLength(input.value, 'utf8') > policy.bytes) deny('VALUE_INVALID');
     const secretId = id();
     db.transaction(() => {
+      assertMonthlyCostAllowance(memberId, policy);
       const count = db.query("SELECT COUNT(*) AS n FROM vault_secrets WHERE owner=? AND state IN ('pending','active','deleting')").get(memberId) as {n:number};
-      if (count.n >= Math.min(MAX_SECRETS, limit(paid, 'cloud.secret.maxItems', MAX_SECRETS))) deny('QUOTA');
+      if (count.n >= policy.slots) deny('QUOTA');
       db.query("INSERT INTO vault_secrets(id,owner,provider,purposes,generation,state,created_at) VALUES (?,?,?,?,1,'pending',?)")
         .run(secretId, memberId, input.provider, JSON.stringify(purposes), now());
       const lease = leaseUntil();
@@ -249,11 +288,14 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
 
   async function rotate(p: TrustedVaultPrincipal, secretId: string, value: string) {
     const paid = plan(p, 'store');
+    const policy = resolveCloudVaultTierPolicy(paid);
     const current = owned(p, secretId);
+    if (current.provider !== options.backend.id) deny('PROVIDER_MISMATCH');
     if (typeof value !== 'string' || value.length === 0
-      || Buffer.byteLength(value, 'utf8') > Math.min(MAX_VALUE_BYTES, limit(paid, 'cloud.secret.maxBytes', MAX_VALUE_BYTES))) deny('VALUE_INVALID');
+      || Buffer.byteLength(value, 'utf8') > policy.bytes) deny('VALUE_INVALID');
     let next = 0;
     db.transaction(() => {
+      assertMonthlyCostAllowance(current.owner, policy);
       const latest = owned(p, secretId);
       if (latest.state !== 'active' || latest.generation !== current.generation) deny('CONFLICT');
       // A crashed rotation's target stays reserved, never reused: once its cleanup
@@ -311,17 +353,24 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
   }
 
   async function use<T>(p: TrustedVaultPrincipal, secretId: string, purpose: string, consume: (value: string) => Promise<T>): Promise<T> {
-    plan(p, 'use');
+    const activePlan = plan(p, 'use');
+    const policy = resolveCloudVaultTierPolicy(activePlan);
     const found = owned(p, secretId);
+    if (found.provider !== options.backend.id) deny('PROVIDER_MISMATCH');
     if (found.state !== 'active' || !PURPOSE.test(purpose) || !(JSON.parse(found.purposes) as string[]).includes(purpose)) deny('USE_DENIED');
+    assertMonthlyCostAllowance(found.owner, policy);
     let value: string | undefined;
     try { value = await options.backend.get(remoteId(secretId, found.generation)); }
     catch { deny('BACKEND_UNAVAILABLE'); }
     if (value === undefined) deny('BACKEND_UNAVAILABLE');
-    plan(p, 'use');
+    const recheckedPlan = plan(p, 'use');
+    const recheckedPolicy = resolveCloudVaultTierPolicy(recheckedPlan);
     const latest = owned(p, secretId);
     if (latest.state !== 'active' || latest.generation !== found.generation) deny('USE_DENIED');
-    db.transaction(() => audit(secretId, 'use-authorized'))();
+    db.transaction(() => {
+      assertMonthlyCostAllowance(latest.owner, recheckedPolicy);
+      audit(secretId, 'use-authorized');
+    })();
     return consume(value);
   }
 

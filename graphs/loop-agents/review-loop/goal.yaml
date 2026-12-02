@@ -60,3 +60,4 @@ policies:
   scale_max_parallel: 8
   scale_per_host: 4
   scale_lease_ttl_min: 2
+  capsule_success_ratio_min: 0.8

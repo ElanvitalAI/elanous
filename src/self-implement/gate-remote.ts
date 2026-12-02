@@ -26,7 +26,7 @@ export interface GateRemoteSettings {
 export const MAX_HOST_CAP = 8;
 
 export const GATE_REMOTE_DEFAULTS: GateRemoteSettings = {
-  enabled: true, host: 'node-b', loadThreshold: 20, hostCap: 2, hostCaps: {}, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 600,
+  enabled: true, host: 'msb1', loadThreshold: 20, hostCap: 2, hostCaps: {}, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 600,
 };
 
 const hostPattern = /^(?:[\w.-]+@)?[\w.-]+$/;
@@ -64,7 +64,7 @@ export function gateRemoteHostCap(settings: GateRemoteSettings, host: string): n
 }
 
 /** The token after a bare `--remote` is its host when it is a valid ssh destination that is not an existing path and does
- *  not look like a test/list file — so `--remote node-b.lan a.test.ts` takes the host and `--remote a.test.ts` keeps the file. */
+ *  not look like a test/list file — so `--remote msb1.lan a.test.ts` takes the host and `--remote a.test.ts` keeps the file. */
 export function looksLikeHost(token: string, exists: (path: string) => boolean = existsSync): boolean {
   if (!isValidGateHost(token) || exists(token)) return false;
   return !/\.(?:test\.)?(?:[cm]?[jt]sx?|txt|json|md)$/i.test(token);
@@ -596,8 +596,8 @@ export interface DispatchOptions {
   reportRemoteHost?: boolean;
   /** Release gate host reservations shared by every heavy remote check. */
   reservationRoot?: string;
-  /** Self gate only: hosts to try when the first host holds a release reservation (default: `host-e-wsl` for
-   *  `node-b`, the same alternative the unmeasured hint names — a reservation is never a local fallback). */
+  /** Self gate only: hosts to try when the first host holds a release reservation (default: `elanainuc-wsl` for
+   *  `msb1`, the same alternative the unmeasured hint names — a reservation is never a local fallback). */
   reservationAltHosts?: string[];
   /** Self gate only: bounded wait for the reservation release, in seconds (default: `settings.slotWaitSeconds`). */
   reservationWaitSeconds?: number;
@@ -626,10 +626,10 @@ export interface DispatchDeps {
   write?: { out: (data: string | Uint8Array) => void; err: (data: string | Uint8Array) => void };
 }
 
-/** Hosts a reserved self gate may fall back to: an explicit list wins, otherwise `node-b` (the only host the old
- *  unmeasured hint named an alternative for) falls back to `host-e-wsl`. Invalid or duplicate entries are dropped. */
+/** Hosts a reserved self gate may fall back to: an explicit list wins, otherwise `msb1` (the only host the old
+ *  unmeasured hint named an alternative for) falls back to `elanainuc-wsl`. Invalid or duplicate entries are dropped. */
 export function gateReservationAlternateHosts(reservedHost: string, explicit?: string[]): string[] {
-  const candidates = explicit ?? (reservedHost === 'node-b' ? ['host-e-wsl'] : []);
+  const candidates = explicit ?? (reservedHost === 'msb1' ? ['elanainuc-wsl'] : []);
   const seen = new Set<string>([reservedHost]);
   const hosts: string[] = [];
   for (const candidate of candidates) {
@@ -674,7 +674,7 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
   const env = deps.env ?? process.env;
   const write = deps.write ?? { out: (d: string | Uint8Array) => process.stdout.write(d), err: (d: string | Uint8Array) => process.stderr.write(d) };
   let flags = opts.tool === 'self-gate' && !opts.flags.local ? { ...opts.flags, remote: opts.flags.remote ?? true } : opts.flags;
-  // PREGATE-HOST-BALANCE (수호자 · 11-27 07:3x node-b 135/32 while minim5/node-c/mbp idled): an unnamed --remote goes to the
+  // PREGATE-HOST-BALANCE (수호자 · 11-27 07:3x msb1 135/32 while minim5/minih/mbp idled): an unnamed --remote goes to the
   // guardian's least-loaded local host (<state>/res/route.json, ≤ 15 min old) instead of always gateRemote.host. Fail-open.
   if (flags.remote === true) {
     const routed = (() => { try { return (deps.routeHost ?? (deps.runner ? () => null : defaultRouteHost))(); } catch { return null; } })();
@@ -791,8 +791,8 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
           const reason = latestPodPoolReason ?? `host-reserved: ${host} (${latest.reason})`;
           const manualAlternative = reservationHost === 'aws1'
             ? '; try --remote aws2 or --remote minim5 after checking availability'
-            : reservationHost === 'node-b'
-              ? '; if available, non-PWA checks may explicitly select --remote host-e-wsl' : '';
+            : reservationHost === 'msb1'
+              ? '; if available, non-PWA checks may explicitly select --remote elanainuc-wsl' : '';
           debug.log('gate.remote', 'host-reserved-unmeasured', { host, reason, ...(latestPodPoolReason ? { podReservations: latest.podReservations } : { owner }), reservedAt: latest.reservedAt ?? first.reservedAt, observedAt, waitedMs, alternates: alternates.length });
           write.err(opts.tool === 'self-gate'
             ? `[gate.remote] remote unmeasured on ${host} (stage=host-reserved, rc=unknown) — ${reason}${latestPodPoolReason ? '' : `; owner=${owner} ${stamp}`} waited=${Math.floor(waitedMs / 1000)}s${manualAlternative}\n`

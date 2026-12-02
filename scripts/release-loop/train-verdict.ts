@@ -46,7 +46,7 @@ const validCount = (value: unknown): value is number => Number.isInteger(value) 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 const canonicalHost = (value: unknown): string | undefined => {
   if (typeof value !== 'string' || value !== value.trim() || value !== value.toLowerCase()) return undefined;
-  return /^(?:aws[1-3]|gcp[1-3]|node-c|minim5|mshq|node-b)$/.test(value) ? value : undefined;
+  return /^(?:aws[1-3]|gcp[1-3]|minih|minim5|mshq|msb1)$/.test(value) ? value : undefined;
 };
 
 function artifactMatches(artifactJson: unknown, artifactSha256: unknown, expected: { base: string; head: string; failures: Array<{ id: string; file: string }> }): boolean {

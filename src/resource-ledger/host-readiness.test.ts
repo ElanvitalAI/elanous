@@ -37,7 +37,7 @@ test('projects simulated Nexus host heartbeats into rubric grades and marks 24h+
     recordHostReadinessHeartbeat(heartbeat('minim5', now.toISOString(), { sample: {
       loadPercent: 55, load15Percent: 65, memoryAvailablePercent: 22, rootDiskUsedPercent: 86, tmpDiskUsedPercent: 88,
     } }), path);
-    recordHostReadinessHeartbeat(heartbeat('node-c', now.toISOString(), { sample: {
+    recordHostReadinessHeartbeat(heartbeat('minih', now.toISOString(), { sample: {
       loadPercent: 72, load15Percent: 81, memoryAvailablePercent: 10, rootDiskUsedPercent: 92, tmpDiskUsedPercent: 92,
     } }), path);
     recordHostReadinessHeartbeat(heartbeat('aws1', now.toISOString(), { gateProtected: true, sample: undefined }), path);
@@ -46,7 +46,7 @@ test('projects simulated Nexus host heartbeats into rubric grades and marks 24h+
     expect(projectHostReadiness(readResourceLedger(path), now).map(({ host, grade, symbol, stale }) => ({ host, grade, symbol, stale }))).toEqual([
       { host: 'mshq', grade: 'green', symbol: '🟢', stale: false },
       { host: 'minim5', grade: 'yellow', symbol: '🟡', stale: false },
-      { host: 'node-c', grade: 'red', symbol: '🔴', stale: false },
+      { host: 'minih', grade: 'red', symbol: '🔴', stale: false },
       { host: 'aws1', grade: 'black', symbol: '⚫', stale: false },
       { host: 'cloud', grade: 'black', symbol: '⚫', stale: true },
     ]);
@@ -106,14 +106,14 @@ test('legacy TSV remains visible until a newer resource-ledger heartbeat replace
     const heartbeatAt = new Date(now.getTime() - 30_000).toISOString();
     writeFileSync(legacy, [
       'host\titem\tstatus\trepaired\tat\tdetail',
-      `node-c\tverdict\tBLOCKED\tno\t${heartbeatAt}\tspace,pods`,
+      `minih\tverdict\tBLOCKED\tno\t${heartbeatAt}\tspace,pods`,
       `mshq\tverdict\tUNMEASURED\tno\t${legacyAt}\treason=probe-unavailable`,
       `gcp2\tverdict\tBLOCKED\tno\t${legacyAt}\tspace`,
     ].join('\n'));
-    recordHostReadinessHeartbeat(heartbeat('node-c', heartbeatAt), path);
+    recordHostReadinessHeartbeat(heartbeat('minih', heartbeatAt), path);
     recordHostReadinessHeartbeat(heartbeat('gcp2', heartbeatAt), path);
     expect(withLegacyLedgerPath(legacy, () => readHostReadiness(path))).toMatchObject([
-      { host: 'node-c', at: heartbeatAt, verdict: 'BLOCKED', failed: ['space', 'pods'] },
+      { host: 'minih', at: heartbeatAt, verdict: 'BLOCKED', failed: ['space', 'pods'] },
       { host: 'mshq', at: legacyAt, verdict: 'UNMEASURED', reason: 'probe-unavailable' },
       { host: 'gcp2', at: heartbeatAt, grade: 'green', verdict: 'READY' },
     ]);
@@ -131,14 +131,14 @@ test('a newer failed probe overrides legacy READY and starts failure freshness a
     const legacyAt = new Date(Date.now() - 10 * 60_000).toISOString();
     const tickAt = new Date();
     writeFileSync(legacy, ['host\titem\tstatus\trepaired\tat\tdetail',
-      `node-b\tverdict\tREADY\tno\t${legacyAt}\tlegacy`].join('\n'));
-    recordHostReadinessHeartbeat(heartbeat('node-b', priorAt), path);
-    const result = await collectHostReadinessTick({ hosts: () => [{ name: 'node-b', host: 'node-b' }],
+      `msb1\tverdict\tREADY\tno\t${legacyAt}\tlegacy`].join('\n'));
+    recordHostReadinessHeartbeat(heartbeat('msb1', priorAt), path);
+    const result = await collectHostReadinessTick({ hosts: () => [{ name: 'msb1', host: 'msb1' }],
       run: () => ({ status: 255, stdout: '', stderr: 'unreachable' }),
       events: () => readResourceLedger(path), record: row => recordHostReadinessHeartbeat(row, path), now: () => tickAt });
-    expect(result.unmeasured).toEqual(['node-b']);
+    expect(result.unmeasured).toEqual(['msb1']);
     expect(withLegacyLedgerPath(legacy, () => readHostReadiness(path))).toMatchObject([
-      { host: 'node-b', at: tickAt.toISOString(), freshness: 'unmeasured', verdict: 'UNMEASURED', reason: 'ssh-unavailable' },
+      { host: 'msb1', at: tickAt.toISOString(), freshness: 'unmeasured', verdict: 'UNMEASURED', reason: 'ssh-unavailable' },
     ]);
     const latest = readResourceLedger(path).at(-1);
     expect(latest?.event === 'host-readiness-heartbeat' ? latest.heartbeat.freshnessAt : undefined).toBe(tickAt.toISOString());
@@ -152,12 +152,12 @@ test('a recent successful sample cannot make a failed SSH or incomplete metrics 
       const path = join(dir, `${name}.jsonl`);
       const tickAt = new Date();
       const priorAt = new Date(tickAt.getTime() - 60_000).toISOString();
-      recordHostReadinessHeartbeat(heartbeat('node-b', priorAt), path);
-      await collectHostReadinessTick({ hosts: () => [{ name: 'node-b', host: 'node-b' }],
+      recordHostReadinessHeartbeat(heartbeat('msb1', priorAt), path);
+      await collectHostReadinessTick({ hosts: () => [{ name: 'msb1', host: 'msb1' }],
         run: () => ({ status, stdout: '', stderr: status ? 'unreachable' : '' }),
         events: () => readResourceLedger(path), record: row => recordHostReadinessHeartbeat(row, path), now: () => tickAt });
       expect(withLegacyLedgerPath(join(dir, 'missing.tsv'), () => readHostReadiness(path))).toMatchObject([
-        { host: 'node-b', at: tickAt.toISOString(), freshness: 'unmeasured', verdict: 'UNMEASURED', reason },
+        { host: 'msb1', at: tickAt.toISOString(), freshness: 'unmeasured', verdict: 'UNMEASURED', reason },
       ]);
       const latest = readResourceLedger(path).at(-1);
       expect(latest?.event === 'host-readiness-heartbeat' ? latest.heartbeat.sample : undefined).toBeUndefined();

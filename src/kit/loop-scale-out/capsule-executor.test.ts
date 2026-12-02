@@ -1,5 +1,5 @@
 // CAPSULE-EXECUTOR (0.4.4 P0) — focused + E4 tests for remote capsule execution:
-// 1. Existing remote door routing by ScaleWorkKind (land-graph pregate · eln self review --remote · eln mission)
+// 1. Existing door routing by ScaleWorkKind (land-graph pregate · eln self review · eln mission) — argv parse = capsule-executor.argv.test.ts
 // 2. Guardian LLM supply plan routing + GLM/z-ai/zhipu fail-closed refusal
 // 3. D1 lease renewal heartbeat during long remote execution (never prematurely reaped)
 // 4. Generation fencing (stale/dead capsule completing late -> 0 double-signs)
@@ -120,10 +120,10 @@ test('buildCapsuleDoorInvocation routes each ScaleWorkKind to its existing remot
   if (e4CellOnly.ok) {
     expect(e4CellOnly.invocation.door).toBe('land-graph-pregate');
     expect(e4CellOnly.invocation.command).toBe('eln');
-    expect(e4CellOnly.invocation.args).toEqual(['release', 'checklist', 'evidence', 'run', 'CELL-E1', '--remote', 'sim-host-a', '--version', '0.4.4']);
+    expect(e4CellOnly.invocation.args).toEqual(['release', 'checklist', 'evidence', 'run', 'CELL-E1', '--host', 'sim-host-a', '--version', '0.4.4']);
   }
 
-  // 3. security-review -> `eln self review <pr> --remote <host> --json` + guardian LLM supply plan flags
+  // 3. security-review -> `eln self review <pr> --json` (no host flag exists) + guardian LLM supply plan flags
   const secApi = buildCapsuleDoorInvocation(
     baseLease(makeItem({ id: 'S-1', kind: 'security-review', cell: 'CELL-S1', pr: 42101 }), 'reviewer-half-a'),
     { supplyPlan },
@@ -132,7 +132,7 @@ test('buildCapsuleDoorInvocation routes each ScaleWorkKind to its existing remot
   if (secApi.ok) {
     expect(secApi.invocation.door).toBe('self-review-remote');
     expect(secApi.invocation.command).toBe('eln');
-    expect(secApi.invocation.args).toEqual(['self', 'review', '42101', '--remote', 'sim-host-a', '--json', '--model', 'sim-model-alpha']);
+    expect(secApi.invocation.args).toEqual(['self', 'review', '42101', '--json', '--model', 'sim-model-alpha']);
   }
 
   const secAcp = buildCapsuleDoorInvocation(
@@ -142,11 +142,11 @@ test('buildCapsuleDoorInvocation routes each ScaleWorkKind to its existing remot
   expect(secAcp.ok).toBe(true);
   if (secAcp.ok) {
     expect(secAcp.invocation.args).toEqual([
-      'self', 'review', '42102', '--remote', 'sim-host-a', '--json', '--acp', '--acp-backend', 'sim-acp', '--acp-model', 'sim-model-beta',
+      'self', 'review', '42102', '--json', '--acp', '--acp-backend', 'sim-acp', '--acp-model', 'sim-model-beta',
     ]);
   }
 
-  // 4. generic (long work) -> `eln mission run --host <host>` hand
+  // 4. generic (long work) -> `eln mission run --prompt <cell@head>` hand (mission run has no host option)
   const genericInv = buildCapsuleDoorInvocation(
     baseLease(makeItem({ id: 'G-1', kind: 'generic', cell: 'CELL-G1', pr: undefined })),
   );
@@ -154,7 +154,7 @@ test('buildCapsuleDoorInvocation routes each ScaleWorkKind to its existing remot
   if (genericInv.ok) {
     expect(genericInv.invocation.door).toBe('mission-hand');
     expect(genericInv.invocation.command).toBe('eln');
-    expect(genericInv.invocation.args).toEqual(['mission', 'run', '--host', 'sim-host-a', '--goal', 'CELL-G1@abcdef012345', '--output-format', 'json']);
+    expect(genericInv.invocation.args).toEqual(['mission', 'run', '--prompt', 'CELL-G1@abcdef012345', '--output-format', 'json']);
   }
 });
 

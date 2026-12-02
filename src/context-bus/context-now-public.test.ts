@@ -16,7 +16,7 @@ const answer: ContextNowAnswer = {
     { kind: 'decision', id: 'D2', title: '/Users/alice/internal', status: 'open', dueAt: null, source: 'elanous://decisions/D2' },
     { kind: 'seat', seat: 'TC', at: '2026-10-04T03:00:00.000Z', id: 'K6', title: '공개 기능', status: 'doing', source: 'elanous://seat-loop/TC/2026-10-04#1' },
   ],
-  events: [{ at: '2026-10-04T03:00:00.000Z', kind: 'report', summary: 'PR #1234 on run-abcdef12 at node-b.tailnet /home/alice/private', source: 'https://github.com/org/repo/pull/1234' }],
+  events: [{ at: '2026-10-04T03:00:00.000Z', kind: 'report', summary: 'PR #1234 on run-abcdef12 at msb1.tailnet /home/alice/private', source: 'https://github.com/org/repo/pull/1234' }],
   guide: ['OP 확인: PR #5678 — /Users/alice/notes'],
 };
 
@@ -82,7 +82,7 @@ test('public demo replaces machine-specific tokens in every free-text channel an
   expect(filtered.events[0]?.source).toBe('공개 주소');
   expect(filtered.guide[0]).toContain('운영 확인: 공개 변경');
   const output = JSON.stringify(filtered);
-  for (const token of ['#1234', '#5678', 'run-abcdef12', 'OP', 'TC', 'node-b', '.tailnet', '/home/alice', '/Users/alice', 'github.com']) {
+  for (const token of ['#1234', '#5678', 'run-abcdef12', 'OP', 'TC', 'msb1', '.tailnet', '/home/alice', '/Users/alice', 'github.com']) {
     expect(output).not.toContain(token);
   }
 });

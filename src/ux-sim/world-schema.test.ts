@@ -6,7 +6,7 @@ const validWorld = {
   world: 'night-train-1',
   seed: 42,
   hosts: [
-    { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate', 'train'] },
+    { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate', 'train'] },
     { name: 'gcp2', arch: 'amd64', cpu: 8, egress: false },
   ],
   providers: { codex: { accounts: ['default:61%', 'team:1%'] }, claude: { quota: 'exhausted' } },
@@ -24,7 +24,7 @@ const VALID_WORLD_YAML = `
 world: night-train-1
 seed: 42
 hosts:
-  - name: node-b
+  - name: msb1
     arch: arm64
     cpu: 32
     pools: [gate, train]
@@ -69,7 +69,7 @@ describe('SIM world YAML schema', () => {
     expect(parsed.seed).toBe(validWorld.seed);
     expect(parsed.devices).toEqual(['fake-kubectl', 'fake-llm', 'fake-github', 'fake-clock', 'fake-herdr', 'fake-ps']);
     expect(parsed.hosts?.map(({ name, arch, cpu, pools, egress }) => ({ name, arch, cpu, pools, egress }))).toEqual([
-      { name: 'node-b', arch: 'arm64', cpu: 32, pools: ['gate', 'train'], egress: false },
+      { name: 'msb1', arch: 'arm64', cpu: 32, pools: ['gate', 'train'], egress: false },
       { name: 'gcp2', arch: 'amd64', cpu: 8, pools: [], egress: false },
     ]);
     expect(parsed.providers).toEqual(validWorld.providers);
@@ -186,32 +186,32 @@ describe('SIM world YAML schema', () => {
   test('gorilla and disaster faults target declared hosts and carry measurable recovery inputs', () => {
     const gorilla = { ...validWorld, chaos: [{ at: '+5m', gorilla: { host: 'gcp2', egress: false, cpu: 2, for: '+20m' } }] };
     expect(parseSimWorld(source(gorilla)).chaos).toEqual([{ at: '+5m', gorilla: { host: 'gcp2', egress: false, cpu: 2, for: '+20m' } }]);
-    const hqProcess = { id: 'headquarters', host: 'node-b', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff' };
-    const disaster = { ...validWorld, processes: [...validWorld.processes, hqProcess], chaos: [{ at: '+10m', disaster: { host: 'node-b', down: true } }], injections: undefined };
-    expect(parseSimWorld(source(disaster)).chaos).toEqual([{ at: '+10m', disaster: { host: 'node-b', down: true } }]);
+    const hqProcess = { id: 'headquarters', host: 'msb1', releaseVersion: '0.3.5', role: 'headquarters', fingerprint: 'fp_hq_headquarters', lane: 'hand', mission: 'hq-handoff' };
+    const disaster = { ...validWorld, processes: [...validWorld.processes, hqProcess], chaos: [{ at: '+10m', disaster: { host: 'msb1', down: true } }], injections: undefined };
+    expect(parseSimWorld(source(disaster)).chaos).toEqual([{ at: '+10m', disaster: { host: 'msb1', down: true } }]);
     expect(() => parseSimWorld(source({ ...validWorld, chaos: [{ at: '+1m', gorilla: { host: 'unknown', egress: false, cpu: 2, for: '+1m' } }] })))
       .toThrow('gorilla.host must name exactly one declared world host');
     expect(() => parseSimWorld(source({ ...validWorld, chaos: [{ at: '+1m', gorilla: { host: 'gcp2', egress: false, cpu: 8, for: '+1m' } }] })))
       .toThrow('gorilla.cpu must reduce');
     expect(() => parseSimWorld(source({ ...validWorld, chaos: [
-      { at: '+1m', gorilla: { host: 'node-b', egress: false, cpu: 2, for: '+5m' } },
-      { at: '+6m', gorilla: { host: 'node-b', egress: false, cpu: 2, for: '+1m' } },
-    ] }))).toThrow('overlaps another host fault for node-b');
-    expect(() => parseSimWorld(source({ ...validWorld, hosts: [validWorld.hosts[0]], processes: [hqProcess], chaos: [{ at: '+1m', disaster: { host: 'node-b', down: true } }] })))
+      { at: '+1m', gorilla: { host: 'msb1', egress: false, cpu: 2, for: '+5m' } },
+      { at: '+6m', gorilla: { host: 'msb1', egress: false, cpu: 2, for: '+1m' } },
+    ] }))).toThrow('overlaps another host fault for msb1');
+    expect(() => parseSimWorld(source({ ...validWorld, hosts: [validWorld.hosts[0]], processes: [hqProcess], chaos: [{ at: '+1m', disaster: { host: 'msb1', down: true } }] })))
       .toThrow('needs a surviving declared host');
     expect(() => parseSimWorld(source({ ...validWorld, chaos: [{ at: '+1m', disaster: { host: 'gcp2', down: true } }] })))
       .toThrow('must identify the world\'s exactly one headquarters process');
     const unmarkedHeadquarters = { ...hqProcess, role: undefined };
     expect(() => parseSimWorld(source({ ...validWorld, processes: [...validWorld.processes, unmarkedHeadquarters],
-      chaos: [{ at: '+1m', disaster: { host: 'node-b', down: true } }] })))
+      chaos: [{ at: '+1m', disaster: { host: 'msb1', down: true } }] })))
       .toThrow('must identify the world\'s exactly one headquarters process');
     const secondHeadquarters = { ...hqProcess, id: 'second-headquarters', host: 'gcp2', fingerprint: 'fp_hq_second', mission: 'second-handoff' };
     expect(() => parseSimWorld(source({ ...validWorld, processes: [...validWorld.processes, hqProcess, secondHeadquarters],
-      chaos: [{ at: '+1m', disaster: { host: 'node-b', down: true } }] })))
+      chaos: [{ at: '+1m', disaster: { host: 'msb1', down: true } }] })))
       .toThrow('must identify the world\'s exactly one headquarters process');
     expect(() => parseSimWorld(source({ ...validWorld, processes: [...validWorld.processes, hqProcess], chaos: [
-      { at: '+1m', disaster: { host: 'node-b', down: true } },
-      { at: '+2m', gorilla: { host: 'node-b', egress: false, cpu: 2, for: '+1m' } },
-    ] }))).toThrow('overlaps another host fault for node-b');
+      { at: '+1m', disaster: { host: 'msb1', down: true } },
+      { at: '+2m', gorilla: { host: 'msb1', egress: false, cpu: 2, for: '+1m' } },
+    ] }))).toThrow('overlaps another host fault for msb1');
   });
 });

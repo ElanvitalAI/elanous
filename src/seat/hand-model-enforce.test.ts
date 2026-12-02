@@ -10,6 +10,8 @@ import {
   loadHandModelEnforcePolicy,
   modelFromArgv,
   readHandModelEnforceReceipts,
+  readUsedShareLive,
+  resolveHandSupplyModel,
   sameHandModel,
 } from './hand-model-enforce.js';
 import { readSeatModelDirective, seatModelPath, writeSeatModelDirective } from './model-by-difficulty.js';
@@ -240,5 +242,47 @@ describe('modelFromArgv / handModelTabRowFromPane', () => {
     expect(fromCommand).toEqual({ seat: 'HAND-26', runtime: 'eln', model: 'arc-plan' });
     expect(handModelTabRowFromPane({ seat: 'TC', kind: 'eln' }, root)).toBeNull();
     expect(handModelTabRowFromPane({ seat: '', kind: 'eln' }, root)).toBeNull();
+  });
+
+  test('pane 행 → 라이브 보고 pane.model · WORKING busyMs · exited 제외 · agy exempt', () => {
+    const root = mkroot();
+    claimDirective(root, 'HAND-07', 'or-glm');
+    const nowMs = Date.parse('2026-12-01T10:45:00.000Z');
+    const sinceMs = Date.parse('2026-12-01T10:00:00.000Z');
+    const liveRow = handModelTabRowFromPane(
+      { seat: 'HAND-07', kind: 'eln', model: 'terra-xl', status: { state: 'WORKING', since: sinceMs }, command: ['eln'] },
+      root,
+      { nowMs },
+    );
+    expect(liveRow).toEqual({ seat: 'HAND-07', runtime: 'eln', model: 'terra-xl', busyMs: 45 * 60_000 });
+    expect(handModelTabRowFromPane({ seat: 'HAND-08', kind: 'eln', state: 'exited', model: 'terra-xl' }, root)).toBeNull();
+
+    const agyRow = handModelTabRowFromPane({ seat: 'HAND-AGY-5', kind: 'other', command: ['agy', '--effort', 'high'] }, root);
+    expect(agyRow).toEqual({ seat: 'HAND-AGY-5', runtime: 'agy', model: '' });
+    const agySweep = enforceHandModelPolicy([agyRow!], env(root));
+    expect(agySweep.outOfPolicy).toBe(0);
+    expect(agySweep.verdicts[0]).toMatchObject({ kind: 'exempt', seat: 'HAND-AGY-5', why: 'agy-subscription' });
+  });
+
+  test('readUsedShareLive 누락 파일 안전 fallback · resolveHandSupplyModel 공급 계획 계산', () => {
+    const root = mkroot();
+    const share = readUsedShareLive(join(root, 'missing-usage.json'));
+    expect(share('zhipu')).toBeNull();
+
+    claimDirective(root, 'HAND-09', 'terra', 'hard');
+    expect(
+      resolveHandSupplyModel('HAND-09', {
+        root,
+        usedShare,
+        pick: fakePick as unknown as typeof import('./model-by-difficulty.js')['pickHandModel'],
+      }),
+    ).toEqual({ provider: 'zhipu', model: 'or-neon' });
+    expect(
+      resolveHandSupplyModel('OP', {
+        root,
+        usedShare,
+        pick: fakePick as unknown as typeof import('./model-by-difficulty.js')['pickHandModel'],
+      }),
+    ).toBeNull();
   });
 });

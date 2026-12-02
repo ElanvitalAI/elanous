@@ -35,7 +35,7 @@ const PANES: PeekPaneRow[] = [
   { pane: 'p1', address: 'mshq:w1/t1/p1', title: 'OP', workspace: 'w1', tab: 't1', state: 'exited', reach: 'local', kind: 'eln', pid: 100 },
   { pane: 'p2', address: 'mshq:w1/t2/p2', title: 'OP', workspace: 'w1', tab: 't2', state: 'idle', reach: 'local', kind: 'eln', pid: 200,
     fgCommand: ['bun', 'elanous.mjs', '--resume', 'argv-session-0001'], status: { state: 'IDLE' }, model: 'gpt-x' },
-  { pane: 'p3', address: 'node-b:w9/t9/p3', title: 'TC-H-CX-2', workspace: 'w9', tab: 't9', state: 'working', reach: 'remote', kind: 'eln', host: 'node-b' },
+  { pane: 'p3', address: 'msb1:w9/t9/p3', title: 'TC-H-CX-2', workspace: 'w9', tab: 't9', state: 'working', reach: 'remote', kind: 'eln', host: 'msb1' },
 ];
 
 describe('text hygiene', () => {
@@ -62,7 +62,7 @@ describe('pane resolution', () => {
     expect(resolvePane(PANES, 'p3').ok).toBe(true);
     const short = resolvePane(PANES, 'w9/t9/p3');
     expect(short.ok && short.row.title).toBe('TC-H-CX-2');
-    const full = resolvePane(PANES, 'node-b:w9/t9/p3');
+    const full = resolvePane(PANES, 'msb1:w9/t9/p3');
     expect(full.ok && full.row.pane).toBe('p3');
   });
   test('an unknown name is an error, not a guess', () => {
@@ -205,7 +205,7 @@ describe('runners (fake els, fake store)', () => {
     expect(await runPeek('TC-H-CX-2', { json: true, mail: 0 }, deps(['x'], out))).toBe(0);
     const parsed = JSON.parse(out.join('\n')) as { session: unknown; sessionNote: string; screen: string[] };
     expect(parsed.session).toBeNull();
-    expect(parsed.sessionNote).toBe("session history is read on the pane's own host (node-b); showing screen and mail only");
+    expect(parsed.sessionNote).toBe("session history is read on the pane's own host (msb1); showing screen and mail only");
     expect(parsed.screen).toEqual(['x']);
   });
   test('bad numbers are refused before anything is read', async () => {

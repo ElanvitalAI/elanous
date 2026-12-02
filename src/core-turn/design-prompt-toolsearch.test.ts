@@ -196,4 +196,34 @@ describe('ELN-DESIGN-PROMPT-TOOLSEARCH-DROP', () => {
     expect(dispatchDoneEvents).toContainEqual(expect.objectContaining({ tool: TOOL_SEARCH_NAME, success: false }));
     expect(res.finalText).toContain('ToolSearch unavailable');
   });
+
+  test('synthesized ToolSearch passes dispatch repair check while unknown typos are still rejected', async () => {
+    spyOn(deferredModule, 'applyDeferredTools').mockImplementation((messages, tools, opts) =>
+      applyDeferredToolsActual(messages, tools, { ...opts, enabled: true }));
+
+    const pool: LLMToolSpec[] = [readTool, gcpExpandRouteTool];
+    let unknownResult: unknown;
+    let searchMatched: unknown;
+
+    spyOn(llmModule, 'streamLLMWithTools').mockImplementation(async (_messages, handlers) => {
+      searchMatched = await handlers.dispatchTool(TOOL_SEARCH_NAME, { query: 'route:GCP 확장안' });
+      unknownResult = await handlers.dispatchTool('nonexistent_mystery_tool', {});
+      return 'done';
+    });
+
+    await runCoreTurn({
+      sessionId: 'design-prompt-tool-repair-vs-synthesized-toolsearch',
+      userText: 'SCENE5-GCP 티켓팅 설계 GCP 확장안',
+      messages: [{ role: 'user', content: 'SCENE5-GCP 티켓팅 설계 GCP 확장안' }],
+      tools: pool,
+      signal: new AbortController().signal,
+      dispatchTool: async (name, args) => {
+        if (isToolSearchCall(name)) return routeToolSearch(args, pool, { surface: 'tui-next' });
+        return { error: `INVALID TOOL: ${name}` };
+      },
+    }, { researchRouteOverride: { decision: 'skipped', by: 'structured', reason: 'local-only' } });
+
+    expect(searchMatched).toMatchObject({ matched: ['gcp_architect_expand'] });
+    expect(unknownResult).toEqual({ error: 'Unknown tool "nonexistent_mystery_tool".' });
+  });
 });

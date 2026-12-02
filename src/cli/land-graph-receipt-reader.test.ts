@@ -14,9 +14,9 @@ const remoteNever: RemoteGrep = () => { throw new Error('remote must not be aske
 
 describe('pregate receipt reader (real light/full receipt layout)', () => {
   test('receipt.json fields: head, ssh host (not actualHost), focused files, rawDir, focused step exit, raw SHA', () => {
-    const r = readReceipt(join(FIX, '39636-125b88e8f22c-node-b'))!;
+    const r = readReceipt(join(FIX, '39636-125b88e8f22c-msb1'))!;
     expect(r.head).toBe('125b88e8f22c97dca0df7d93f5e03afd93ae9046');
-    expect(r.host).toBe('node-b');
+    expect(r.host).toBe('msb1');
     expect(r.rawDir).toBe('/var/folders/6w/lwcnwd3146s1sd01fxn67ggr0000gn/T/res-a161-2sfybtkj');
     expect(r.focusedExit).toBe(0);
     expect(r.focusedSha).toMatch(/^[0-9a-f]{64}$/);
@@ -26,19 +26,19 @@ describe('pregate receipt reader (real light/full receipt layout)', () => {
   });
 
   test('local focused.raw next to the receipt (SHA match) → bun summary 24 pass 0 fail, no ssh', () => {
-    expect(readFocused(readReceipt(join(FIX, '39636-125b88e8f22c-node-b'))!, remoteNever)).toEqual({ pass: 24, fail: 0 });
+    expect(readFocused(readReceipt(join(FIX, '39636-125b88e8f22c-msb1'))!, remoteNever)).toEqual({ pass: 24, fail: 0 });
   });
 
   test('local copy from another run (SHA mismatch) is ignored', () => {
-    const dir = join(mkdtempSync(join(tmpdir(), 'lg-rcpt-')), '39636-125b88e8f22c-node-b');
-    cpSync(join(FIX, '39636-125b88e8f22c-node-b'), dir, { recursive: true });
+    const dir = join(mkdtempSync(join(tmpdir(), 'lg-rcpt-')), '39636-125b88e8f22c-msb1');
+    cpSync(join(FIX, '39636-125b88e8f22c-msb1'), dir, { recursive: true });
     writeFileSync(join(dir, 'focused.raw'), ' 99 pass\n 0 fail\n');
     expect(readFocused(readReceipt(dir)!, remoteMissing)).toEqual({ swept: true, exit: 0 });
   });
 
   test('raws/ subdir mirror is read', () => {
-    const dir = join(mkdtempSync(join(tmpdir(), 'lg-rcpt-')), '39636-125b88e8f22c-node-b');
-    cpSync(join(FIX, '39636-125b88e8f22c-node-b'), dir, { recursive: true });
+    const dir = join(mkdtempSync(join(tmpdir(), 'lg-rcpt-')), '39636-125b88e8f22c-msb1');
+    cpSync(join(FIX, '39636-125b88e8f22c-msb1'), dir, { recursive: true });
     mkdirSync(join(dir, 'raws')); cpSync(join(dir, 'focused.raw'), join(dir, 'raws', 'focused.raw'));
     writeFileSync(join(dir, 'focused.raw'), 'other run\n');
     expect(readFocused(readReceipt(dir)!, remoteNever)).toEqual({ pass: 24, fail: 0 });

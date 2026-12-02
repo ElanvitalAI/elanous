@@ -72,7 +72,7 @@ function attachAuth(socketPath: string): string | undefined {
   catch { return owner; }
 }
 
-export function attachEls(socketPath: string, pane: string, size: { cols: number; rows: number }, handlers: AttachHandlers, opts?: { diff?: boolean; byteStream?: boolean; afterOffset?: number }): Attached {
+export function attachEls(socketPath: string, pane: string, size: { cols: number; rows: number }, handlers: AttachHandlers, opts?: { diff?: boolean; byteStream?: boolean; afterOffset?: number; byteAck?: boolean }): Attached {
   let ended = false;
   const tooLong = elsSocketPathProblem(socketPath);
   // JUD-B must #107737: end 는 socket 선언 뒤에 정의한다 — tooLong 조기 반환 경로에는 socket 이 없어서, end 가
@@ -94,7 +94,7 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
   // ELS-ATTACH-FRAME-DIFF (OP #127484 ③): `diff:true` asks the server for row diffs; the assembler below rebuilds the
   // full screen before the handlers see it, so the AttachHandlers contract (a full frame) never changes.
   const wantsBytes = opts?.byteStream === true || handlers.onSnapshot !== undefined || handlers.onBytes !== undefined;
-  write({ op: 'attach', pane, frameAck: true, cols: size.cols, rows: size.rows, ...(opts?.diff ? { diff: true } : {}), ...(handlers.onFocus ? { focusEvents: true } : {}), ...(wantsBytes ? { byteStream: true } : {}), ...(typeof opts?.afterOffset === 'number' ? { afterOffset: opts.afterOffset } : {}) });
+  write({ op: 'attach', pane, frameAck: true, cols: size.cols, rows: size.rows, ...(opts?.diff ? { diff: true } : {}), ...(handlers.onFocus ? { focusEvents: true } : {}), ...(wantsBytes ? { byteStream: true } : {}), ...(opts?.byteAck === true ? { byteAck: true } : {}), ...(typeof opts?.afterOffset === 'number' ? { afterOffset: opts.afterOffset } : {}) });
   // The row-diff assembler: the last full screen this attach assembled. A `frame` (always full) resets it; a
   // `frame-diff` patches the changed rows. Cleared on end — a re-attach starts from a server full frame again.
   let assembled: string[] | undefined;
@@ -144,6 +144,10 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
         endOffset: Number(value.endOffset ?? 0),
         data: Buffer.from(value.data, 'base64'),
       });
+      // ELS-PTY-BYTE-ACK: the viewer confirms each byte chunk so the server's unacked window stays
+      // bounded (DESKTOP-APP.md §4.3/§5-4). The default attach acks automatically — the
+      // acked-seq counter stays monotone because the server numbers chunks per attach.
+      if (opts?.byteAck === true) write({ op: 'byte-ack', seq: Number(value.seq ?? 0) });
     } else if (value.type === 'focus' && typeof value.pane === 'string' && typeof value.id === 'string') {
       const id = value.id;
       handlers.onFocus?.(value.pane, accepted => write({ op: 'focus-ack', id, accepted }));

@@ -1,0 +1,12 @@
+schemaVersion: 1
+policyId: mem-cloud-restore-recall-parity
+dataKind: memory
+bundleFormatVersion: 1
+requireEmptyTargetDir: true
+rebuildIndexOnRestore: true
+includeIndexInBundle: false
+allowedFileExtension: .md
+ignoredFilenames:
+  - MEMORY.md
+minParityQueries: 5
+verifyInjectionParity: true

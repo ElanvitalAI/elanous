@@ -82,13 +82,17 @@ export function registerMsgHandCommands(msg: Command, deps: MsgHandCliDeps): voi
           // BEACON-LADDER — the OP steward watcher's rule, one shot (the steward HQ tick runs the same call).
           const { liveDormantSeats } = await import('../steward/space/tick.js');
           const { sweepDormantUnanswered, sweepLoopHandSla } = await import('../kit/mail-route/dormant-watch.js');
+          const { liveSweepCoordinatorStaleMail } = await import('../kit/mail-route/stale-expire.js');
           // GUARDIAN-HAND-SLA — first, as the steward HQ tick does: loop-agent ✋ past their SLA back to the domain owner.
           const loopSla = sweepLoopHandSla(store, { hq: ladder.hq, parentOf: ladder.parentOf, log: (event, data) => { try { debug.log('msg', event, data); } catch { /* fail-open */ } } });
           const report = ladderModule.beaconHands(store, { ...ladderDeps, dormantSeats: liveDormantSeats() });
           // DORMANT-SEAT-ROUTE — the same one shot: rerouted dormant-seat mail unanswered for 10 min → one OP card.
           const dormant = sweepDormantUnanswered(store, { log: (event, data) => { try { debug.log('msg', event, data); } catch { /* fail-open */ } } });
-          if (opts.json) out.log(JSON.stringify({ ...report, dormant, loopSla }));
-          else { out.log(loopSla.line); out.log(ladderModule.beaconLine(report)); for (const f of report.fired) out.log(`beacon ✋ #${f.leadId} ${f.seat}@${f.leader} → #${f.cardId}: ${f.why}`); out.log(dormant.line); }
+          // MAIL-STALE-EXPIRE — 12h+ stale coordinator hand-raise & steward-exception auto-triage (crown excluded, 0 deletions).
+          let staleExpire: ReturnType<typeof liveSweepCoordinatorStaleMail> | null = null;
+          try { staleExpire = liveSweepCoordinatorStaleMail(store, new Date(now())); } catch (error) { try { debug.log('msg', 'mail-route.stale-expire', { phase: 'sweep-failed', error: String(error).slice(0, 200) }); } catch { /* fail-open */ } }
+          if (opts.json) out.log(JSON.stringify({ ...report, dormant, loopSla, ...(staleExpire ? { staleExpire } : {}) }));
+          else { out.log(loopSla.line); out.log(ladderModule.beaconLine(report)); for (const f of report.fired) out.log(`beacon ✋ #${f.leadId} ${f.seat}@${f.leader} → #${f.cardId}: ${f.why}`); out.log(dormant.line); if (staleExpire) out.log(staleExpire.line); }
           return;
         }
         if (target === 'memory') {

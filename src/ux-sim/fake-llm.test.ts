@@ -288,6 +288,10 @@ test('도구 호출 스크립트: 표지 있는 사람 발화엔 도구 호출 �
   expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(asked))).toEqual([
     { type: 'tool_call', id: 'call_fake_llm_tool_1', name: 'ScheduleWakeup', args: { delaySeconds: 60, reason: '점검' } },
   ]);
+  const askedWithTrailingSystem = [...asked, { role: 'system' as const, content: 'citation hint' }];
+  expect(await Array.fromAsync(testFakeLlmProvider.streamChat!(askedWithTrailingSystem))).toEqual([
+    { type: 'tool_call', id: 'call_fake_llm_tool_2', name: 'ScheduleWakeup', args: { delaySeconds: 60, reason: '점검' } },
+  ]);
   const answered = [
     ...asked,
     { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'call_fake_llm_tool_1', name: 'ScheduleWakeup', input: {} }] },

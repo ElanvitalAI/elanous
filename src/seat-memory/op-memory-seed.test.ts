@@ -474,7 +474,7 @@ describe('ELN-OP-MEMORY-SEED — 관측(진단 §2 원장)', () => {
 describe('ELN-OP-MEMORY-SEED — CLI 기본 허용 출처(OP #128879)', () => {
   test('기본 허용 출처 = OP 승인 4곳 상등 (다른 프로젝트 Claude 폴더·타자리 seat-state 경로 전부 밖)', () => {
     expect([...OP_SEED_ALLOWED_SOURCE_ROOTS]).toEqual([
-      join(homedir(), '.claude', 'projects', '-Users-user-elanous-hq-repo-git', 'memory'),
+      join(homedir(), '.claude', 'projects', '-Users-joosung-elanous-hq-repo-git', 'memory'),
       join(homedir(), 'elanous-hq', 'seat-state', 'OPS', 'OPS-RULES.md'),
       join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'DECISIONS-OP.tsv'),
       join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'LANDING-KNOWHOW.md'),
@@ -483,7 +483,7 @@ describe('ELN-OP-MEMORY-SEED — CLI 기본 허용 출처(OP #128879)', () => {
 
   test('승인 4곳 밖 claudeDir는 그 소스만 skip — 승인 경로는 진행', () => {
     const roots = [...OP_SEED_ALLOWED_SOURCE_ROOTS];
-    const foreignDir = join(homedir(), '.claude', 'projects', '-Users-user-elanous-hq-other-repo', 'memory');
+    const foreignDir = join(homedir(), '.claude', 'projects', '-Users-joosung-elanous-hq-other-repo', 'memory');
     const mk = (claudeDir: string) => planOpMemorySeed({
       claudeDir, opsRulesPath: roots[1]!, decisionsPath: roots[2]!, landingPath: roots[3]!,
       allowedSourceRoots: roots, to: join(temp('cli-scope'), 'seats', 'OP'), seat: 'OP',

@@ -58,9 +58,9 @@ export function resolveRemoteExportCheckInvocation(
   const context = argv.includes('--commit') ? undefined : readContext();
   const identity = resolveExportCheckIdentity(argv, context ? () => context : readContext);
   const configuredHost = context?.input.exportCheckRemote;
-  // RELEASE-EXPORT-CHECK-REMOTE-LIVE (0.3.32 P0): the code default remote host is node-b.
+  // RELEASE-EXPORT-CHECK-REMOTE-LIVE (0.3.32 P0): the code default remote host is msb1.
   return {
-    host: remote ?? (typeof configuredHost === 'string' ? configuredHost : 'node-b'),
+    host: remote ?? (typeof configuredHost === 'string' ? configuredHost : 'msb1'),
     ...identity,
     ...(context ? { graphContext: JSON.stringify(context) } : {}),
   };

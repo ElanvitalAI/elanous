@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-AUTOPSY-SUBSCRIBER": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "AUTOPSY-SUBSCRIBER (0.4.12 P0): subscribes to release.failed/release.expired, attributes PR causes, and records idempotently in record-only ledger"
+    }
+  }
+}

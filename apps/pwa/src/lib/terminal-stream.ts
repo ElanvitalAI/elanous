@@ -1,8 +1,9 @@
 // PWA 웹 터미널 실시간 — `GET /v1/terminals/:id/stream`(SSE) 파서(순수 · 시험 대상).
-// 이벤트: `mode {mode:'bytes'|'screen', pollMs?}` · `reset {screen}` · `data "<바이트>"` · `screen {screen}` · `status {status}` · `end {reason}`.
+// 이벤트: `mode {mode:'bytes'|'screen', pollMs?}` · `resize {cols, rows}` · `reset {screen}` · `data "<바이트>"` · `screen {screen}` · `status {status}` · `end {reason}`.
 
 export type TerminalStreamEvent =
   | { type: 'mode'; mode: 'bytes' | 'screen'; pollMs?: number }
+  | { type: 'resize'; cols: number; rows: number }
   | { type: 'reset'; screen: string }
   | { type: 'data'; chunk: string }
   | { type: 'screen'; screen: string }
@@ -28,6 +29,7 @@ export function parseTerminalSse(buffer: string): { events: TerminalStreamEvent[
     try { data = JSON.parse(dataLines.join('\n')); } catch { continue; }
     const d = (data ?? {}) as Record<string, unknown>;
     if (name === 'mode' && (d.mode === 'bytes' || d.mode === 'screen')) events.push({ type: 'mode', mode: d.mode, ...(typeof d.pollMs === 'number' ? { pollMs: d.pollMs } : {}) });
+    else if (name === 'resize' && typeof d.cols === 'number' && typeof d.rows === 'number' && Number.isInteger(d.cols) && Number.isInteger(d.rows) && d.cols >= 2 && d.rows >= 2) events.push({ type: 'resize', cols: d.cols, rows: d.rows });
     else if (name === 'reset' && typeof d.screen === 'string') events.push({ type: 'reset', screen: d.screen });
     else if (name === 'data' && typeof data === 'string') events.push({ type: 'data', chunk: data });
     else if (name === 'screen' && typeof d.screen === 'string') events.push({ type: 'screen', screen: d.screen });

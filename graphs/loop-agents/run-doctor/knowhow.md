@@ -7,7 +7,7 @@
 - 처방(힐링): 작성자에게 넘기지 않는다. 다른 허용 호스트로 같은 PR 을 한 번 재실행하고, 같은 호스트가 반복되면 RES 에 저장소 수리를 올린다.
 - 재는 명령: ~/elanous-hq/seat-state/RES/tools/pregate <PR> --host <다른 호스트> --plan
 - 종류: playbook
-- 검증: 2026-11-18 참 (#38520 node-b fetch-head → minim5 · #38561 → aws1 PASS)
+- 검증: 2026-11-18 참 (#38520 msb1 fetch-head → minim5 · #38561 → aws1 PASS)
 - 출처: LANDING-KNOWHOW L5 · 상태: active
 
 ## K-RUN-DOCTOR-002 changed-tsc exit 124 = 시간 초과 — 호스트 문제다 (2026-11-27)

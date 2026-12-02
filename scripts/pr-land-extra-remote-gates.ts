@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /** Extra landing gates on the pinned head/main integration tree. */
 import { spawnSync } from 'node:child_process';
-import { runLandGlobalChecksGate, type LandSimContext } from './land-global-checks.js';
+import { runLandGlobalChecksGate, type LandPrIdentity, type LandSimContext } from './land-global-checks.js';
 import { runTestInterferenceGate } from './ci-test-interference-gate.js';
 
 export interface PrLandExtraGateDeps {
@@ -9,6 +9,7 @@ export interface PrLandExtraGateDeps {
   runGlobal?: (files: readonly string[], cwd: string, simContext?: LandSimContext) => boolean;
   runInterference?: (files: readonly string[], cwd: string, log: (message: string) => void) => Promise<number>;
   simContext?: LandSimContext;
+  prIdentity?: LandPrIdentity;
 }
 
 function changedFiles(base: string, cwd: string): string[] {
@@ -33,13 +34,34 @@ export function simContextFromEnv(base: string, env: Readonly<Record<string, str
   };
 }
 
+/** Read PR identity (branch/title) for policy-backed version-dev-bump exemptions. */
+function prIdentityFromRepo(base: string, cwd: string, env: Readonly<Record<string, string | undefined>> = process.env): LandPrIdentity {
+  const branch = env.ELANOUS_LAND_BRANCH?.trim() || undefined;
+  let title = env.ELANOUS_LAND_TITLE?.trim() || undefined;
+  if (!title) {
+    // On a heavy-remote merge tree (`git merge --no-ff <base>`), HEAD^1 is the PR head commit.
+    const headParent = spawnSync('git', ['log', '-1', '--format=%s', 'HEAD^1'], { cwd, encoding: 'utf8' });
+    if (!headParent.error && headParent.status === 0 && headParent.stdout.trim()) {
+      title = headParent.stdout.trim();
+    } else {
+      const head = spawnSync('git', ['log', '-1', '--format=%s', 'HEAD'], { cwd, encoding: 'utf8' });
+      if (!head.error && head.status === 0 && head.stdout.trim()) title = head.stdout.trim();
+    }
+  }
+  return { base, ...(branch ? { branch } : {}), ...(title ? { title } : {}) };
+}
+
 export async function runPrLandExtraRemoteGates(base: string, cwd = process.cwd(), deps: PrLandExtraGateDeps = {}): Promise<number> {
   if (!/^[a-f0-9]{40}$/i.test(base)) throw new Error('invalid pinned base');
   const files = (deps.changedFiles ?? changedFiles)(base, cwd);
   const simContext = deps.simContext ?? simContextFromEnv(base);
-  const globalOk = (deps.runGlobal ?? ((paths, root, sim) => runLandGlobalChecksGate({
-    changedFiles: paths, cwd: root, log: console.log, error: console.error, ...(sim ? { simContext: sim } : {}),
-  })))(files, cwd, simContext);
+  const globalOk = deps.runGlobal
+    ? deps.runGlobal(files, cwd, simContext)
+    : runLandGlobalChecksGate({
+      changedFiles: files, cwd, log: console.log, error: console.error,
+      ...(simContext ? { simContext } : {}),
+      prIdentity: deps.prIdentity ?? prIdentityFromRepo(base, cwd),
+    });
   if (!globalOk) return 1;
   let interferenceMeasured = true;
   const interferenceLog = (message: string): void => {

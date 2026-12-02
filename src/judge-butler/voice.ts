@@ -17,6 +17,7 @@ import type { CellIn, Verdict } from './done-when.js';
 import { BUTLER_DEMOTERS, BUTLER_LEVELS, BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel, type ButlerMemory, type Case } from './memory.js';
 import { denyCards } from '../kit/agent-rights/profile.js';
 import { escalationTarget } from '../kit/judge-standards/index.js';
+import { escalationOwner, foldTarget, loadDecisionRouting } from '../kit/decision-routing/index.js';
 
 export interface VoiceMessage { readonly id: number | string; readonly from: string; readonly body: string; readonly at: string; readonly channel: string }
 /** The input adapter: mail today, the els channel (`loop:judge-butler`) later — the agent never knows which. */
@@ -45,7 +46,8 @@ export interface VoiceCommands {
   explain(cell: string): string;
   proposeNarrow(hold: string, from: string): { ok: boolean; line: string; ref?: string };
   expireDue(): { line: string; refs: string[] };
-  escalate(to: 'JUD' | 'OP', why: string, msg: VoiceMessage): { line: string; ref?: string };
+  /** JUD (the standards L0) · OP · DECISION-TIERS (대표 12-02): a coordinator owner of the decision-routing table. */
+  escalate(to: string, why: string, msg: VoiceMessage): { line: string; ref?: string };
   demote(to: ButlerLevel, by: string, why: string): { ok: boolean; line: string };
   /** JUDGE-BUTLER-RIGHTS: the declared rights table (judge-standards.yaml#rights · src/kit/agent-rights) — its prompt lines … */
   readonly rightsText?: string;
@@ -129,7 +131,8 @@ export async function runVoiceActions(actions: readonly VoiceAction[], msg: Voic
       case 'propose-narrow': { const r = cmds.proposeNarrow(String(a.hold ?? ''), msg.from); lines.push(r.line); if (r.ref) refs.push(r.ref); tokens.push(actionToken(r.ok ? 'propose-narrow' : 'propose-refused', String(a.hold ?? ''))); break; }
       case 'expire-due': { const r = cmds.expireDue(); lines.push(r.line); refs.push(...r.refs); tokens.push(actionToken('expire-due', String(r.refs.length))); break; }
       case 'escalate': {
-        const to = String(a.to ?? '').toUpperCase() === 'OP' ? 'OP' : 'JUD';
+        const asked = String(a.to ?? '').toUpperCase();
+        const to = asked === 'OP' ? 'OP' : escalationOwner(loadDecisionRouting(), asked, BUTLER_SEAT) ?? 'JUD';
         const r = cmds.escalate(to, String(a.why ?? '').slice(0, 300) || '판단 요청', msg); lines.push(r.line); if (r.ref) refs.push(r.ref); tokens.push(actionToken('escalate', to)); escalated = true; break;
       }
       case 'demote': {
@@ -184,8 +187,10 @@ export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: bool
 export function foldedReply(msg: VoiceMessage, state: VoiceState, why: string, cmds: VoiceCommands): { reply: string; refs: string[] } {
   const named = cellsNamed(msg.body, state.cells).map(c => verdictLine(c, state.verdicts.get(c.id)));
   const holds = holdsNamed(msg.body, state.holds).map(h => `${h.id} ${h.state} · ${h.owner} · ${h.cells.join(',')} · 만료 ${h.expiresAt.slice(0, 16)}Z`);
-  const esc = cmds.escalate('JUD', `판정 집사 목소리 접힘(${why}) — ${msg.from} #${msg.id} 판단 요청: ${msg.body.slice(0, 160)}`, msg);
-  return { reply: [`[판정 집사 · 목소리 접힘: ${why}]`, ...named, ...holds, `판단이 필요한 부분은 JUD 로 올렸다 — ${esc.line}`].join('\n'), refs: esc.ref ? [esc.ref] : [] };
+  // DECISION-TIERS-COORDINATOR-OWN (대표 12-02): a folded voice is loop health (RUN-DOCTOR) / LLM supply (GUARDIAN) — not the L0's decision
+  const to = foldTarget(why, BUTLER_SEAT, 'JUD').to;
+  const esc = cmds.escalate(to, `판정 집사 목소리 접힘(${why}) — ${msg.from} #${msg.id} 판단 요청: ${msg.body.slice(0, 160)}`, msg);
+  return { reply: [`[판정 집사 · 목소리 접힘: ${why}]`, ...named, ...holds, `판단이 필요한 부분은 ${to} 로 올렸다 — ${esc.line}`].join('\n'), refs: esc.ref ? [esc.ref] : [] };
 }
 
 /** One voice turn for one message (budget-checked by the caller via `voiceBudgetOk`). */
@@ -194,7 +199,7 @@ export async function voiceTurn(msg: VoiceMessage, state: VoiceState, deps: Voic
   let folded = false; let reply = ''; let refs: string[] = []; let model: string | null = null; let escalated = false; let actions: string[] = [];
   // MAIL-CAPS-IMPORTANCE: `budgetOk` false = a duplicate (same dedupe key in the window) or no voice (per_hour_max 0) — never a count
   const why = state.level !== 'live' ? `수준 ${state.level}` : !deps.llm ? 'LLM 없음' : !budgetOk ? (deps.perHourMax <= 0 ? '목소리 없음(per_hour_max 0)' : '중복(같은 내용 1시간 안)') : null;
-  if (why) { folded = true; ({ reply, refs } = foldedReply(msg, state, why, deps.cmds)); escalated = true; actions = [actionToken('escalate', 'JUD')]; }
+  if (why) { folded = true; ({ reply, refs } = foldedReply(msg, state, why, deps.cmds)); escalated = true; actions = [actionToken('escalate', foldTarget(why, BUTLER_SEAT, 'JUD').to)]; }
   else {
     const { liveSituationPort } = require('../loop-agent/v3/smart.js') as typeof import('../loop-agent/v3/smart.js');
     const prompt = buildVoicePrompt({ soulText: deps.soulText, goalText: deps.goalText, msg, state, cases: mem.cases(30), lessons: mem.lessons(10), knowhow: deps.knowhow?.(msg.body) ?? '', ...(deps.cmds.rightsText ? { rights: deps.cmds.rightsText } : {}),
@@ -207,7 +212,8 @@ export async function voiceTurn(msg: VoiceMessage, state: VoiceState, deps: Voic
       escalated = acted.escalated; refs = acted.refs; actions = acted.tokens;
       reply = [parsed.reply || '(빈 답)', ...(acted.lines.length ? [`— 행동: ${acted.lines.join(' · ')}`] : [])].join('\n');
     } catch (e) {
-      folded = true; ({ reply, refs } = foldedReply(msg, state, `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`, deps.cmds)); escalated = true; actions = [actionToken('escalate', 'JUD')];
+      const llmWhy = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;
+      folded = true; ({ reply, refs } = foldedReply(msg, state, llmWhy, deps.cmds)); escalated = true; actions = [actionToken('escalate', foldTarget(llmWhy, BUTLER_SEAT, 'JUD').to)];
     }
   }
   const caseRefs = [`${msg.channel}:${msg.id}`, ...refs];

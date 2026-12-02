@@ -1,7 +1,11 @@
 import type { GraphEvent } from './graph-events.js';
+import type { HandlerMemoryRequest } from './graph-memory-port.js';
 import type { GraphSupervisorObservationInput } from './graph-progress-observation.js';
 import type { KgsPackNodeContext } from './kgs-pack-binding.js';
 import type { GraphNodeProgress } from './node-progress.js';
+import { taRememberHandler } from './ta-remember-handler.js';
+import { taExecuteHandler } from './ta-execute-handler.js';
+import { taDecideHandler, taMakeHandler } from './ta-decide-make-handlers.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
 export interface InProcessHandlerContext {
@@ -64,13 +68,29 @@ export interface InProcessHandlerResult {
   readonly evidence?: Readonly<Record<string, unknown>>;
   /** Execute-unit compensation plan. Only declared `undo` outputs reach the run ledger. */
   readonly undo?: unknown;
+  /** Remember-unit 3-layer memory request applied by the runner through GRAPH-MEMORY-SCOPES. */
+  readonly memory?: HandlerMemoryRequest;
   readonly error?: string;
+  /** USD this node spent (a provider call inside the handler) — metered against the run's budgetUsd like a command node's
+   *  stdout `costUsd` (ELAN-V5 S6.a). Absent = the node is listed as unmeasured, never counted as $0. `evidence.costUsd` is read
+   *  the same way when the field is absent (handlers that already audit their spend there). */
+  readonly costUsd?: number;
 }
 
 export type InProcessHandler = (context: InProcessHandlerContext) =>
   InProcessHandlerResult | Promise<InProcessHandlerResult>;
 
 export type InProcessHandlerRegistry = Readonly<Record<string, InProcessHandler>>;
+
+/** Production in-process handlers registered by default when a run does not pass an explicit registry override. */
+export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
+  return {
+    'ta-execute': taExecuteHandler,
+    'ta-remember': taRememberHandler,
+    'ta-decide': taDecideHandler,
+    'ta-make': taMakeHandler,
+  };
+}
 
 function inProcessHandlerName(recipe: string): string | undefined {
   if (!recipe.startsWith('handler:')) return undefined;
@@ -83,7 +103,8 @@ export function requireInProcessHandler(recipe: string, nodeId: string,
   registry: InProcessHandlerRegistry | undefined): InProcessHandler | undefined {
   const name = inProcessHandlerName(recipe);
   if (name === undefined) return undefined;
-  const handler = registry && Object.hasOwn(registry, name) ? registry[name] : undefined;
+  const effective = registry ?? defaultProductionInProcessHandlers();
+  const handler = Object.hasOwn(effective, name) ? effective[name] : undefined;
   if (typeof handler !== 'function') throw new Error(`unknown in-process handler for ${nodeId}: ${name}`);
   return handler;
 }

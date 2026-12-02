@@ -101,7 +101,7 @@ async function runWarmLandCanary(input: {
   let config: WarmReuseSwitchConfig | undefined;
   try { config = input.warmConfig ? input.warmConfig() : getUserConfig().pod?.warmReuse; }
   catch { return { reason: 'warm-config-unavailable' }; }
-  if (input.host !== 'node-b') return { reason: 'canary-host-mismatch' };
+  if (input.host !== 'msb1') return { reason: 'canary-host-mismatch' };
   if (config?.land !== true) return { reason: 'land-canary-flag-off' };
   if (!input.files.length) return { reason: 'changed-test-files-unmeasured' };
   const coldFiles = input.files.map((file, index) => {
@@ -170,7 +170,7 @@ export async function runLandingPodShadowJob(input: LandingPodShadowInput, deps:
 } = {}): Promise<LandingPodShadowVerdict> {
   let warmConfig: WarmReuseSwitchConfig | undefined;
   try { warmConfig = deps.warmConfig ? deps.warmConfig() : getUserConfig().pod?.warmReuse; } catch { /* no warm launch without readable config */ }
-  const canaryEnabled = input.host === 'node-b' && warmConfig?.land === true;
+  const canaryEnabled = input.host === 'msb1' && warmConfig?.land === true;
   const files = canaryEnabled ? deps.testFiles ?? (input.repo ? changedLandWarmTestFiles(input.repo, input.head, input.main) : []) : [];
   const attemptId = randomUUID();
   const script = landingPodShadowScript(input.head, input.main, landWarmColdTestScript(files, input.head, attemptId));

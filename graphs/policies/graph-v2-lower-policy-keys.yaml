@@ -1,0 +1,35 @@
+# GRAPH-V2-LOWER-POLICY-KEYS (0.4.12 P1 · src/graph-v2/policy-manifest.ts)
+# Declarative schema keys for lowering v2 allow/forbid/policy blocks into v1 graphManifests.
+version: 1
+allow_keys:
+  - recipes
+  - skills
+  - domainPacks
+  - capabilities
+  - mcp
+  - maxSideEffects
+forbid_keys:
+  - recipes
+  - skills
+  - capabilities
+policy_meta_keys:
+  - ext
+  - hitl
+  - forbid
+  - forbid_recipes
+  - disclaimers
+policy_types:
+  - string
+  - enum
+  - enum[]
+  - int
+  - number
+  - boolean
+  - glob[]
+  - versions
+  - accept-item[]
+  - ref
+max_side_effects_values:
+  - none
+  - write
+  - spawn

@@ -24,7 +24,7 @@ actors:
   # ── 사람 ──
   CROWN:          { kind: person, area: 대표 · 마지막 결정, answerable: true, sla_min: 240, up: null }
   # ── 자리(탭) ──
-  OP:             { kind: seat, area: HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, JUDGE-BUTLER, REVIEW-LOOP, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, TC-SUPER-AGENT] }
+  OP:             { kind: seat, area: HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, TC-SUPER-AGENT] }
   TC:             { kind: seat, area: 기술 1차 응답 · 인프라 · 착지 의무(org duty landing), answerable: true, sla_min: 30, up: OP, side: [BRD, RUN-DOCTOR], down: [TRAIN-MANAGER] }
   # TC-ADV 은퇴(11-30 · federation.yaml org.seats TC-ADV: null · 같은 일 = ✋ 답 기억 #41000) — 행 삭제(FEDERATION-YAML-1201)
   MK:             { kind: seat, area: 브랜드·마케팅, answerable: true, sla_min: 60, up: OP }
@@ -35,15 +35,17 @@ actors:
   # ── 루프 에이전트 (주소 = agent.yaml identity.address) ──
   # BRD-LOOP-AGENT (대표 12-01 11:3x «BRD 도 루프 에이전트 · 실행에 제약이 없도록»): 자리 탭 → 루프(graphs/loop-agents/brd · 같은 주소) · 탭이 살아 있는 동안은 탭이 답한다
   BRD:            { kind: loop, area: 판·피처 서브 조율 · 준비 칸 공급, answerable: budget, sla_min: 15, up: OP, side: [DSP, TC], kpis: { ready_cells: at_least } }
-  COS:            { kind: loop, area: OP 비서실장 · 우편 대기열, answerable: budget, sla_min: 10, up: OP }
+  # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): COS = OP 비서실장 ⊕ 파이프라인 용량 A(단계 상한 결정 · graphs/contracts/pipeline.yaml) —
+  # 단계 루프(리뷰·판정·게이트 데스크)의 둘째 칸(up) · OP 에는 일급만(서명 상한 밖 · 국면 · 조직)
+  COS:            { kind: loop, area: OP 비서실장 · 우편 대기열 · 연방 용량 결정(파이프라인 단계 상한), answerable: budget, sla_min: 10, up: OP, down: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK], kpis: { stage_balance_breaches: at_most } }
   DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸, answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN] }
   # GUARDIAN-CAPACITY-DOOR (대표 12-01 «수호자가 자원 관리 책임을 지고 답을»): 머신·슬롯·VM·현황 = GUARDIAN 에 던진다 — 자원 문
   # (graphs/policies/doors/resource.yaml: res:status · res:gate:<n> · res:need · res:release:<host>) 이 같은 틱(1분 맥박)에 집행·영수 답
   GUARDIAN:       { kind: loop, area: 자원 · 호스트 · 슬롯 · 손 풀 · 머신 요구·현황(자원 문), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER] }
-  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록, answerable: budget, sla_min: 15, up: OP, side: [TRAIN-MANAGER, REVIEW-LOOP] }
+  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록, answerable: budget, sla_min: 15, up: COS, side: [TRAIN-MANAGER, REVIEW-LOOP] }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · OP 일급만
   # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
   TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 착지 A(R&R), answerable: budget, sla_min: 15, up: TC, side: [JUDGE-BUTLER, GUARDIAN], kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most } }
-  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: OP, side: [JUDGE-BUTLER] }
+  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: COS, side: [JUDGE-BUTLER, GUARDIAN] }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · 리뷰어 공급 = GUARDIAN(옆)
   # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 18:0x «손이 멈춰 있는 것은 누가 확인? 런닥터» · 18:5x «런닥터 상으로»): 손 정지 확인·해소 A · 등급 상(uses.yaml super) · L0 = OP
   RUN-DOCTOR:     { kind: loop, area: 런 실패 진단 · 손 정지 확인·해소, answerable: budget, sla_min: 30, up: OP, side: [TC, DSP], kpis: { re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most } }
   RELEASE-ROCKET: { kind: loop, area: 발행, answerable: budget, sla_min: 30, up: OP, side: [RAIL-CANARY] }
@@ -52,9 +54,13 @@ actors:
   MEMORY-STEWARD: { kind: loop, area: 메모리 집사 · 기억 정리·회상 카나리, answerable: budget, sla_min: 60, up: OP }
   # TC-SUPER-AGENT (#41188 · 그림자 · agent.yaml levels.start shadow): TC 기술·착지·수리 판단 그림자 일치율 측정 — 실행 A 없음(배정 = DSP)
   TC-SUPER-AGENT: { kind: loop, area: TC 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [TC] }
+  # MK-SUPER-AGENT · UX-SUPER-AGENT ( graphs/loop-agents/mk-super-agent · ux-super-agent · 그림자 — supervisor.duty escalation-parent → L0 = OP ): MK·UX 판단 그림자 일치율 측정 — 실행 A 없음
+  MK-SUPER-AGENT: { kind: loop, area: MK 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [MK] }
+  UX-SUPER-AGENT: { kind: loop, area: UX 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [UX] }
   # AUD (SUP 대표 · 감독 감사관 그래프 몸 supervisor-auditor-agent) 는 행위자가 아니다 — addresses.yaml 이 AUD → JUDGE-BUTLER 로 전달(주인 = 판정 집사)
   # GATE-DESK (게이트 접수처 · 수호자 산하 · 내부 문서 `GATE-INTAKE` · 2b 착지 = 루프 에이전트 v4 graphs/loop-agents/gate-desk): 수요 → 증설·축소 요청 행 · 집행은 GUARDIAN
-  GATE-DESK:      { kind: loop, area: 게이트 접수처 · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: GUARDIAN, side: [JUDGE-BUTLER, TRAIN-MANAGER] }
+  # PIPELINE-RNR-ONE-STREAM: pregate 단계 A(옛 GUARDIAN) — 실행 문 주인 = 책임 주인 · 수호자 = 공급(옆) · 둘째 칸 = COS
+  GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: COS, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER] }
 
 # 사건 종류 → 주인 ⊕ 구독자. match = kit/incident 사건 키(정규식). 사건이 열리면 구독자마다 버스 한 줄(같은 사건은 접힘 · 해소도 같은
 # 줄의 짝) · 구독자인 루프는 이 사건에 대한 답을 목소리 예산으로 접지 못한다.
@@ -66,6 +72,11 @@ events:
     match: '^land-stall(:|$)'
     domain: 착지
     also: [DSP, BRD, OP]        # 착지 정지 = P0 — 배정(DSP)·공급(BRD)·HQ(OP)도 같은 줄을 듣는다
+  kpi-drop:             # OP-TURN-KPI-FIRST (대표 12-02 21:4x) — 착지/h 또는 초록/h 가 목표 × drop.below_ratio 밑으로 drop.consecutive 회 연속
+    match: '^kpi-drop(:|$)'   # (graphs/policies/throughput-targets.yaml drop · src/kit/kpi-drop) · 회복하면 자동 해소
+    domain: ~                   # KPI 나무 뿌리 = OP 일급(KPI 정렬) — 단계 주인은 원인 후보로 듣는다
+    owner: OP
+    subscribers: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, BRD, GUARDIAN]
   loop-read-failure:
     match: '^subject-lost:'
     domain: ~
@@ -112,6 +123,11 @@ events:
     domain: ~                   # 운영 메타(세계 원장 원칙 «미등록 실행 = 이상») — 수호자가 제안 주인(ops-work.yaml census.owners)에게 카드
     owner: GUARDIAN
     subscribers: [OP]
+  capsule-failing:      # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): 리뷰·판정 스케일아웃 캡슐 연속 실패(graphs/contracts/pipeline.yaml capsule)
+    match: '^capsule-failing:'   # src/loop-agent/v3/scale-dispatch.ts capsuleHealthLive — 성공 한 번이면 해소
+    domain: ~                   # 운영 메타(런 실패 진단) — 상한 문제 아님(단계판 failing · COS 상한 고정)
+    owner: RUN-DOCTOR
+    subscribers: [COS, TC]      # COS = 단계판(용량 결정 보류) · TC = 기술 1차(문·도구·argv)
   hq-or-balance-low:    # OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter 잔액 경보 (graphs/policies/llm/uses.yaml alerts.openrouter_balance)
     match: '^hq-or-balance-low(:|$)'
     domain: ~                   # 운영 메타(연료관 잔액 경보) — owner GUARDIAN · subscribers OP
@@ -132,11 +148,15 @@ kpi_tree:
     - { stage: 배정-전환, owner: DSP, kpi: hand_switch_p50_min, sign: '-', measure: handSwitchP50, want: { at_most: 3 } }   # 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) p50 · 10분 넘는 손 = hand-switch-slow 사건 · kit/work-pull/hand-switch
     - { stage: 구현,     kpi: re_success_ratio,             sign: '+', measure: null,           want: null }   # A = RUN-DOCTOR · 상황판에 재성공 비율 숫자가 아직 없다(미측정)
     - { stage: 손 정지,  kpi: stalled_hands_over_10m,        sign: '-', measure: null,           want: null }   # A = RUN-DOCTOR · 10분+ 정지 손 0 (graphs/policies/hand-stall.yaml · <agentHome>/hand-stall-kpi.json)
-    - { stage: pregate,  kpi: land_slot_wait_p50,           sign: '-', measure: awaitingPregate, want: { at_most: 3 } }
-    - { stage: 리뷰,     kpi: review_waiting,               sign: '-', measure: null,           want: null }   # 상황판에 리뷰 대기 숫자가 아직 없다(미측정 · 가장 모자란 단계 계산에서 빠짐)
+    # PIPELINE-RNR-ONE-STREAM: 파이프라인 단계(graphs/contracts/pipeline.yaml order)의 measure null = eln federation lint error · want = A 의 agent.yaml KPI 목표와 같은 값
+    - { stage: pregate,  kpi: pregate_waiting,              sign: '-', measure: awaitingPregate, want: { at_most: 3 } }   # A = GATE-DESK(pregate_waiting_max 3)
+    - { stage: 리뷰,     kpi: review_waiting,               sign: '-', measure: reviewWaitingOverSlots, want: { at_most: 0 } }   # 리뷰 단계 원장 대기 − 리뷰 슬롯(한 바퀴로 못 받는 대기) · A = REVIEW-LOOP(review_waiting_max 0)
     - { stage: 판정,     kpi: greens_per_hour,              sign: '+', measure: greensPerH,     want: { at_least: $targets.greens_per_hour } }
     - { stage: 착지,     kpi: lands_per_hour,               sign: '+', measure: landsPerH,      want: { at_least: $targets.lands_per_hour } }
     - { stage: 레일,     kpi: late_milestones,              sign: '-', measure: null,           want: null }   # A = RELEASE-ROCKET(발행 매니저)
+    # PIPELINE-RNR-ONE-STREAM — 파이프라인 용량(COS)·공급(수호자): 단계판(kit/pipeline foldPipelineBoard) 숫자
+    - { stage: 파이프라인 용량, kpi: stage_balance_breaches, sign: '-', measure: pipelineBalanceBreaches, want: { at_most: 0 } }   # A = COS · 대기 ÷ 슬롯 > 2 가 30분 지속인 단계 수
+    - { stage: 파이프라인 공급, kpi: supply_lag_min,         sign: '-', measure: pipelineSupplyLagMaxMin, want: { at_most: 15 } }   # A = GUARDIAN · COS desired 상한 → 관측 cap(supply_lag_max_min 15)
 
     # ── KPI-ORPHAN-CLEANUP 이음 — 지원 KPI(기존 구현·레일 중복 제외) 상황판 미측정(measure:null · want:null → 가장 모자란 단계 계산에서 빠짐 · 리뷰/레일과 같은 선례) · 각 처분 근거는 PR 본문 표 ──
     - { stage: op-대기열,     owner: COS,           kpi: op_queue_depth,               sign: '-', measure: null, want: null }
@@ -152,7 +172,7 @@ kpi_tree:
     - { stage: 자원-손준비,   owner: GUARDIAN,      kpi: hand_ready_per_idle,          sign: '-', measure: null, want: null }
     - { stage: 자원-첫턴,     owner: GUARDIAN,      kpi: hand_first_turn_fail_rate,    sign: '-', measure: null, want: null }
     - { stage: 자원-버스트,   owner: GUARDIAN,      kpi: burst_hosts_ready,            sign: '+', measure: resBurstReady, want: { at_least: 1 } }   # res-burst-lease mark 노드 burst-ready.json ready
-    - { stage: 판정-대기,     owner: JUDGE-BUTLER,  kpi: judge_queue_median_wait,      sign: '-', measure: null, want: null }
+    - { stage: 판정-대기,     owner: JUDGE-BUTLER,  kpi: judge_queue_median_wait,      sign: '-', measure: judgeWaitMin, want: { at_most: 15 } }   # PIPELINE-RNR: 집사 last-tick kpi.judgeQueueMedianWaitMin(judge_queue_median_wait_max_min 15)
     - { stage: 판정-동결,     owner: JUDGE-BUTLER,  kpi: frozen_hands,                 sign: '-', measure: null, want: null }
     - { stage: 판정-답SLA,    owner: JUDGE-BUTLER,  kpi: hand_answer_sla,              sign: '-', measure: null, want: null }
     - { stage: 판정-대기칸,   owner: JUDGE-BUTLER,  kpi: live_wait_cells,              sign: '-', measure: null, want: null }
@@ -481,7 +501,7 @@ rnr:
       R: [HANDS, TA]
       D: { 범위 변경: BRD }
       C: [TC]
-      I: [DSP, TC-SUPER-AGENT]   # TC-SUPER-AGENT = TC 판단 그림자(일치율 측정)
+      I: [DSP, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT]   # TC·MK·UX-SUPER-AGENT = 각 영역 판단 그림자(일치율 측정 · 구현)
       note: A = 구현 단계 감독 · C TC(기술 막힘)
       action_rights:
         commands: [eln work who, eln recipe find, eln msg post]
@@ -503,18 +523,20 @@ rnr:
         commands: [eln work who, eln msg post, eln msg hand list]
         ledgers: [fed-state, msg-ledger, hand-stall]
         policies: [graphs/policies/hand-stall.yaml, graphs/policies/hand-stuck.yaml, graphs/policies/hand-release.yaml]
+    # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «게이트 데스크 … 책임을 확실하게»): pregate A GUARDIAN → GATE-DESK — pregate-light job 을
+    # 디스패치하는 문의 주인이 책임 주인 · 수호자 = C(호스트 room 공급) · 계약 graphs/contracts/pipeline.yaml stages.pregate · ⚠ eln OP 확인 요청
     pregate:
       kind: stage
-      A: GUARDIAN
+      A: GATE-DESK
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
-      R: [GUARDIAN, HANDS]
-      C: [TRAIN-MANAGER]
-      I: [HANDS]
-      note: R 수호자(호스트·슬롯) · 손(실행) · D 없음
+      R: [GATE-DESK, HANDS]
+      C: [GUARDIAN]
+      I: [TRAIN-MANAGER, HANDS]
+      note: R 게이트 데스크(pregate-light 디스패치) · 손(요청·실행) · C 수호자(호스트·슬롯 공급) · D 없음
       action_rights:
-        commands: [eln world facts, eln seat pool, eln msg post]
-        ledgers: [pregate-receipts, stage-slots, resource-facts]
-        policies: [graphs/policies/stage-slots.yaml, graphs/policies/steward-caps.yaml]
+        commands: [eln job status, eln job capacity, eln job dispatch, eln msg post]
+        ledgers: [gate-desk-jobs, pregate-receipts, stage-slots]
+        policies: [graphs/policies/job-kinds.yaml, graphs/policies/stage-slots.yaml, graphs/contracts/pipeline.yaml]
     리뷰:
       kind: stage
       A: REVIEW-LOOP
@@ -523,7 +545,8 @@ rnr:
       D: { 보안 실결함 HOLD: JUDGE-BUTLER }
       C: [GUARDIAN]
       I: [AUTHOR]
-      note: R Terra/Claude ACP · C 수호자(리뷰 슬롯·LLM)
+      kpis: [capsule_success_ratio]   # PIPELINE-RNR: 캡슐 성공률(12-02 200/200 실패 10시간 침묵 재발 방지)
+      note: R Terra/Claude ACP · C 수호자(리뷰 슬롯·LLM) · 계약 graphs/contracts/pipeline.yaml stages.review
       action_rights:
         commands: [eln release checklist list, eln msg post]
         ledgers: [stage-ledger/review, fed-state]
@@ -535,7 +558,8 @@ rnr:
       D: { 정책 밖·보안 이의: OP }
       C: [REVIEW-LOOP]
       I: [BRD, AUTHOR]
-      note: CROWN 은 비가역만
+      kpis: [capsule_success_ratio]   # PIPELINE-RNR: 판정 캡슐 성공률
+      note: CROWN 은 비가역만 · 계약 graphs/contracts/pipeline.yaml stages.judge(착지 뒤 · merged PR 영수)
       # JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x): the voice's declared rights (인계 접수·칸 이관·HOLD·재리뷰·반송·처분) ⊕ deny list (L0 card)
       rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/policies/judge-standards.yaml#rights]
       action_rights:
@@ -574,6 +598,35 @@ rnr:
         commands: [eln release status, eln release checklist list, eln msg post]
         ledgers: [stage-ledger/rail, release-checklist, fed-state]
         policies: [graphs/policies/stage-ledger/rail.yaml, graphs/policies/release-proof.yaml, graphs/policies/rail-canary.yaml]
+    # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합») — 파이프라인 용량 = COS(단계 상한 결정 · 서명 상한 안 자동 · 밖 = OP 일급) ·
+    # 파이프라인 공급 = 수호자(그 상한만큼 호스트·슬롯·리뷰어 계정을 대고 관측 cap 을 쓴다). 계약 graphs/contracts/pipeline.yaml · ⚠ eln OP 확인 요청
+    파이프라인 용량:
+      kind: stage
+      A: COS
+      R: [COS]
+      D: { 서명 상한 밖 상한: OP, 국면: OP }
+      C: [GUARDIAN]
+      I: [GATE-DESK, REVIEW-LOOP, TRAIN-MANAGER, JUDGE-BUTLER]
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      note: 단계판 포화 30분 → 그 단계 상한 손잡이 한 단(op-phase desired · by COS) · 실패·대기·무응답 = 상한 고정(단계 A · 런 닥터)
+      action_rights:
+        commands: [eln phase capacity, eln phase show, eln msg post]
+        ledgers: [op-phase, stage-slots]
+        policies: [graphs/contracts/pipeline.yaml, graphs/policies/op-phase.yaml]
+    파이프라인 공급:
+      kind: stage
+      A: GUARDIAN
+      R: [GUARDIAN]
+      D: { 월 예산 밖: OP }
+      C: [COS]
+      I: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK]
+      kpis: [land_slot_wait_p50]   # 옛 pregate 단계 KPI(슬롯 대기 = 공급 관측) — pregate 단계 A 는 GATE-DESK(pregate_waiting)
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      note: COS desired 상한 → 리뷰어 반쪽 × per_reviewer_slots · 호스트 room · 임대 · 관측 cap(stage-slots.json)
+      action_rights:
+        commands: [eln world facts, eln phase sign, eln msg post]
+        ledgers: [stage-slots, resource-facts, op-phase]
+        policies: [graphs/policies/stage-slots.yaml, graphs/policies/res-budget.yaml, graphs/contracts/pipeline.yaml]
     # ── 자원 ──
     # LLM-ROUTING-POLICY-PACK (대표 12-01 08:0x): rights = 수호자의 행동권 = LLM 라우팅 정책 팩(구독·크레딧·예산·바닥 · 쓰임별 주 경로·폴백·
     # 비율·지불 · 손 런타임 배분). 수호자는 이 키(⊕ 라이브 덧씌움 · eln policy override)로만 배분을 바꾼다 · 비용 상한·새 공급자 = 대표.
@@ -697,6 +750,18 @@ rnr:
         commands: [eln rnr show, eln federation lint, eln msg post]
         ledgers: [msg-ledger, context-bus]
         policies: [graphs/policies/liaison-map.yaml, graphs/policies/cos-door.yaml, graphs/policies/context-bus.yaml]
+    # ELAN-V5 S3.c (#42091 판정표) — 엘란의 need.capacity(일손·슬롯이 모자람) 신호가 닿는 R&R 영역. 지금까지 COS 의 용량 결정은
+    # steward-mail 스레드에만 있었고 영역이 없어 지도에서 주인을 풀 수 없었다(신호 → OP 로 새어 감).
+    연방 용량:
+      kind: ops
+      A: COS
+      C: [GUARDIAN, DSP]
+      I: [OP]
+      note: A 비서실장(용량 신호 접수 · 자원 문 GUARDIAN·배정 DSP 와 협의 · OP 는 통보만) · 엘란 need.capacity 의 주인
+      action_rights:
+        commands: [eln msg list, eln msg post]
+        ledgers: [msg-ledger, context-bus]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/steward-mail-queue.yaml]
     행정:
       kind: ops
       A: OP

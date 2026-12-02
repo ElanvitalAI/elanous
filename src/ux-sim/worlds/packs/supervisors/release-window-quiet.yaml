@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-RELEASE-WINDOW-QUIET, module: src/ux-sim/sim-world/supervisors/release-window-quiet.ts }

@@ -26,6 +26,8 @@ export interface LlmUsageAccount {
   readonly leftUsd?: number;
   /** Time until the window refills (`3d 8h`); absent for prepaid balances or when unknown. */
   readonly resetsIn?: string;
+  /** LLM-SUBSCRIPTION-PACING: the window end (epoch ms) — the pace reader measures from it (resetsIn is rounded for display). */
+  readonly resetsAt?: number;
   readonly status: 'ok' | 'error' | 'unknown';
 }
 
@@ -82,7 +84,7 @@ export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: nu
     const subscriptionEnd = row.subscription.status === 'available' ? row.subscription.resetsAt : Number.NaN;
     const end = Number.isFinite(subscriptionEnd) ? subscriptionEnd : credits.periodEnd ? Date.parse(credits.periodEnd) : Number.NaN;
     const resetsIn = windowResetsIn(end, nowMs);
-    return { ...base, usedPercent: used, ...(resetsIn ? { resetsIn } : {}), status: used === null ? 'unknown' : 'ok' };
+    return { ...base, usedPercent: used, ...(resetsIn ? { resetsIn, resetsAt: end } : {}), status: used === null ? 'unknown' : 'ok' };
   });
   return { ts: nowMs, accounts };
 }

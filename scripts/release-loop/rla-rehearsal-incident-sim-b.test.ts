@@ -82,7 +82,7 @@ test('RLA repair node routes draft or multi-file child PRs to HITL before waitin
       const result = await runSimulatedGateRepairNode(context, {
         root,
         startRepairChild: async () => ({ ok: true, prNumber: 80422,
-          prUrl: 'https://github.com/ElanvitalAI/elanous/pull/80422' }),
+          prUrl: 'https://github.com/joosung80/elanous-agent/pull/80422' }),
         attributeFailures: () => attributedSource(failureId, 'src/release/test.test.ts', repairFile),
         inspectRepairPr: async () => inspection,
         waitForLanded: async () => { waitCalls++; throw new Error('wait must not start for an invalid child PR'); },
@@ -110,7 +110,7 @@ test('RLA repair node rejects a landing event for a different child PR head', as
       root,
       attributeFailures: () => attributedSource('src/release/test.test.ts > regression', 'src/release/test.test.ts', 'src/release/gate.ts'),
       startRepairChild: async () => ({ ok: true, prNumber: 80423,
-        prUrl: 'https://github.com/ElanvitalAI/elanous/pull/80423' }),
+        prUrl: 'https://github.com/joosung80/elanous-agent/pull/80423' }),
       inspectRepairPr: async () => ({ isDraft: false, headRefOid: 'a'.repeat(40), files: ['src/release/gate.ts'] }),
       waitForLanded: async () => ({ schema: 1, prNumber: 80423, repairRunId: context.runId!,
         head: 'b'.repeat(40), mergeSha: 'c'.repeat(40), base: 'main', mergedAt: '2026-11-07T00:00:00Z' }),
@@ -162,7 +162,7 @@ test('GATE-REPAIR-MULTI-FILE sim: independent source failures launch in parallel
           }
         });
         const prNumber = 80500 + files.indexOf(file);
-        return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+        return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
       },
       inspectRepairPr: async (prNumber) => {
         inspections++;
@@ -205,7 +205,7 @@ test('GATE-REPAIR-MULTI-FILE sim: repairs all 15 independent files in rounds of 
     active -= children.length;
     for (const child of children) {
       const prNumber = 80700 + files.indexOf(child.file);
-      child.resolve({ ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` });
+      child.resolve({ ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` });
     }
   };
   try {
@@ -308,7 +308,7 @@ test('GATE-REPAIR-MULTI-FILE sim: equal merge timestamps select the mainline hea
         const file = files.find((candidate) => body.includes(`Attributed source file: ${candidate}`))!;
         const prNumber = 80700 + files.indexOf(file);
         landedByPr.set(prNumber, commits[files.indexOf(file)]!);
-        return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+        return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
       },
       inspectRepairPr: async (prNumber) => ({ isDraft: false, headRefOid: 'a'.repeat(40), files: [files[prNumber - 80700]!] }),
       waitForLanded: async (prNumber) => ({ schema: 1, prNumber, repairRunId: context.runId!,
@@ -338,7 +338,7 @@ test('GATE-REPAIR-MULTI-FILE sim: only landed repairs missing from mainline are 
         const body = await Bun.file(featureFile).text();
         const file = files.find((candidate) => body.includes(`Attributed source file: ${candidate}`))!;
         const prNumber = 80800 + files.indexOf(file);
-        return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+        return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
       },
       inspectRepairPr: async (prNumber) => ({ isDraft: false, headRefOid: 'a'.repeat(40), files: [files[prNumber - 80800]!] }),
       waitForLanded: async (prNumber) => {
@@ -393,7 +393,7 @@ test('GATE-REPAIR-MULTI-FILE sim: fetches landed repair commit into an old check
     const result = await runSimulatedGateRepairNode(context, {
       root, repo,
       startRepairChild: async () => ({ ok: true, prNumber: 80900,
-        prUrl: 'https://github.com/ElanvitalAI/elanous/pull/80900' }),
+        prUrl: 'https://github.com/joosung80/elanous-agent/pull/80900' }),
       inspectRepairPr: async () => ({ isDraft: false, headRefOid: 'a'.repeat(40), files: ['src/repaired.ts'] }),
       waitForLanded: async () => ({ schema: 1, prNumber: 80900, repairRunId: context.runId!,
         head: 'a'.repeat(40), mergeSha, base: 'main', mergedAt: '2026-11-07T00:00:00Z' }),
@@ -426,7 +426,7 @@ test('GATE-REPAIR-MULTI-FILE sim: tangled and failed files go to HITL while land
         const body = await Bun.file(featureFile).text();
         const file = files.find((candidate) => body.includes(`Attributed source file: ${candidate}`))!;
         const prNumber = 80600 + files.indexOf(file);
-        return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+        return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
       },
       inspectRepairPr: async (prNumber) => {
         const file = files[prNumber - 80600]!;
@@ -465,7 +465,7 @@ test('GATE-REPAIR-MULTI-FILE sim: landing recovery waits for sibling repairs and
         const body = await Bun.file(featureFile).text();
         const file = files.find((candidate) => body.includes(`Attributed source file: ${candidate}`))!;
         const prNumber = 81000 + files.indexOf(file);
-        return { ok: true, prNumber, prUrl: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}` };
+        return { ok: true, prNumber, prUrl: `https://github.com/joosung80/elanous-agent/pull/${prNumber}` };
       },
       inspectRepairPr: async (prNumber) => ({ isDraft: false, files: [files[prNumber - 81000]!], headRefOid: 'a'.repeat(40) }),
       waitForLanded: async (prNumber) => {
@@ -610,7 +610,7 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
           repairPrLifecycle.push('opened');
           expect(base).toBe('main');
           expect(await Bun.file(featureFile).text()).toContain(`Attributed source file: ${sourceFile}`);
-          return { ok: true, prNumber: 80421, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/80421',
+          return { ok: true, prNumber: 80421, prUrl: 'https://github.com/joosung80/elanous-agent/pull/80421',
             branch: 'self-impl/gate-repair', checkedHeadCommit: 'd'.repeat(40) };
         },
         inspectRepairPr: async (prNumber, repo) => {
@@ -652,7 +652,7 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
                   if (args[1] === 'HEAD') return { ok: true, out: 'd'.repeat(40) };
                   if (args[1] === '--show-toplevel') return { ok: true, out: process.cwd() };
                 }
-                if (command === 'git' && args[0] === 'remote') return { ok: true, out: args[1] === 'get-url' ? 'https://github.com/ElanvitalAI/elanous.git' : 'origin' };
+                if (command === 'git' && args[0] === 'remote') return { ok: true, out: args[1] === 'get-url' ? 'https://github.com/joosung80/elanous-agent.git' : 'origin' };
                 if (command === 'git' && args[0] === 'diff') return { ok: true, out: '' };
                 if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') {
                   if (args.includes('title,headRefOid,baseRefName,mergedAt,mergeCommit')) return { ok: true, out: JSON.stringify({
@@ -683,7 +683,7 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
               out: { log: () => {}, error: () => {} },
               manager: {
                 findPrForBranchOutcome: () => ({ status: 'NOT_FOUND' }),
-                upsertPr: () => ({ ok: true, url: `https://github.com/ElanvitalAI/elanous/pull/${prNumber}`, reused: false }),
+                upsertPr: () => ({ ok: true, url: `https://github.com/joosung80/elanous-agent/pull/${prNumber}`, reused: false }),
                 mergePrOutcome: () => ({ ok: true, kind: 'merged' }),
               } as never,
             });

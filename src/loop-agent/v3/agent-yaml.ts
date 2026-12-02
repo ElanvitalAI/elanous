@@ -28,6 +28,8 @@ import { parseKpiRollup, type RollupSpec } from '../../kit/kpi/rollup.js';
 import { parseResourceCheck, type ResourceCheckSpec } from './resource-check.js';
 import { resolveAgentRights } from '../../kit/agent-rights/profile.js';
 import { parseStateConverge, type ConvergeSpec } from './state-converge.js';
+import { fleetDriverIds, parseAgentMode, parseTaskBlock, type AgentMode, type TaskSpec } from '../v5/task-spec.js';
+import { parseElanPack, parseElanWorkflow } from '../v5/elan-pack.js';
 
 export const AGENT_API_VERSION = 'elanous/loop-agent@3';
 export const AGENT_FILE = 'agent.yaml';
@@ -151,11 +153,38 @@ export interface CompiledAgent {
   readonly scale?: AgentScalePolicy | null;
   /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract (subscribe_roles · lesson_to_policy_after · effect_window). */
   readonly memory?: AgentMemoryConfig | null;
+  /** SHADOW-AGREEMENT-OBSERVE: declarative shadow-agreement observation config (target_seat · categories · sources · thresholds). */
+  readonly shadowAgreement?: AgentShadowAgreementSpec | null;
+  /** LOOP-AGENT-V5-TASK-MODE: resident (v3/v4 · the default) | task (a cell template — instances wake, finish, sleep). */
+  readonly mode?: AgentMode;
+  /** `task:` block of a task template (src/loop-agent/v5/task-spec.ts) · null for a resident agent. */
+  readonly task?: TaskSpec | null;
+  /** The task template's domain pack text (task.domain_pack inside the package) · '' = the minimal pack. */
+  readonly domainPackText?: string;
+  /** The Elan pack's workflow text (graph runner v2 YAML next to the pack) · '' = the default one-work-step workflow. */
+  readonly workflowText?: string;
 }
 export interface AgentMemoryConfig {
   readonly subscribeRoles: readonly string[];
   readonly lessonToPolicyAfter: number;
   readonly effectWindow: number;
+}
+export const SHADOW_AGREEMENT_SOURCE_KINDS = ['seat-mail', 'land-ledger', 'repair-lane'] as const;
+export type ShadowAgreementSourceKind = (typeof SHADOW_AGREEMENT_SOURCE_KINDS)[number];
+export interface ShadowAgreementSourceSpec {
+  readonly kind: ShadowAgreementSourceKind;
+  readonly category: string;
+}
+export interface AgentShadowAgreementSpec {
+  readonly targetSeat: string;
+  readonly inScopeCategories: readonly string[];
+  readonly outOfScopeOwners: Readonly<Record<string, string>>;
+  readonly sources: readonly ShadowAgreementSourceSpec[];
+  readonly minSamples: number;
+  readonly agreementMinPct: number;
+  readonly windowH: number;
+  readonly maxPerTick: number;
+  readonly minModelIntervalMin: number;
 }
 export const SCALE_SHARD_KEYS = ['cell+head', 'cell', 'pr+head', 'item'] as const;
 export type ScaleShardBy = (typeof SCALE_SHARD_KEYS)[number];
@@ -182,6 +211,14 @@ export interface LintEnv {
   /** Override what the install provides (sim: «missing kit» case). */
   readonly installedKits?: readonly string[];
   readonly nodeKindOk?: (kind: string) => boolean;
+  /** LOOP-AGENT-V5-TASK-MODE: the fleet driver ids a task template's capsule ladder may name · absent = graphs/policies/worker-fleet.yaml. */
+  readonly fleetDrivers?: readonly string[];
+}
+
+/** The repo's worker-fleet policy drivers (task templates name ladder rungs from it). */
+function installedFleetDrivers(): string[] {
+  const p = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'worker-fleet.yaml');
+  try { return existsSync(p) ? fleetDriverIds(readFileSync(p, 'utf8')) : []; } catch { return []; }
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -212,11 +249,24 @@ function readRef(dir: string, ref: string, at: string, errors: string[]): string
 }
 
 /** Parse + validate one agent.yaml text. `dir` resolves soul/knowhow refs. Never throws. */
+/** Top-level agent.yaml keys something reads: this compiler, plus keys a node kind or the loop runtime reads from the raw file
+ *  (absorbs · canary · doors · mail_queue · memory_steward · obligations · phase · rights_turn · threads). A new field joins here
+ *  in the same PR as its reader. */
+const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
+  'apiVersion', 'manifest', 'identity', 'soul', 'mode', 'task', 'supervisor', 'space', 'goal', 'policies', 'kpis', 'done_when', 'never_auto',
+  'wake', 'body', 'voice', 'subs', 'budget', 'levels', 'actions', 'card', 'bus', 'authority', 'supervises', 'scale', 'shadow_agreement',
+  'memory', 'rights', 'absorbs', 'canary', 'doors', 'mail_queue', 'memory_steward', 'obligations', 'phase', 'rights_turn', 'threads',
+  // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
+  'contract', 'receptors',
+]);
+
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
   const errors: string[] = []; const warnings: string[] = [];
   let j: Record<string, unknown>;
   try { const v = parse(text) as unknown; j = isObj(v) ? v : {}; } catch (e) { return { ok: false, id: null, errors: [`bad yaml — ${e instanceof Error ? e.message : String(e)}`], warnings, compiled: null }; }
   if (j.apiVersion !== AGENT_API_VERSION) errors.push(`apiVersion must be ${AGENT_API_VERSION} (got ${String(j.apiVersion ?? '—')})`);
+  // ELAN-V5 S8.e: a top-level key nobody reads (a typo · a field not built yet) used to pass silently — now one warning each.
+  for (const k of Object.keys(j)) if (!AGENT_TOP_KEYS.has(k)) warnings.push(`${k}: unknown top-level key — nothing reads it (typo, or a field that is not built)`);
 
   // ── identity ──
   const ident = isObj(j.identity) ? j.identity : {};
@@ -224,6 +274,8 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   if (!ID_RE.test(id)) errors.push(`identity.id must match ${ID_RE}`);
   const address = (str(ident.address) || id.toUpperCase()).toUpperCase();
   if (!SEAT_RE.test(address)) errors.push(`identity.address ${address} is not a mail address`);
+  // ── mode (LOOP-AGENT-V5-TASK-MODE): absent = resident — every v3/v4 agent.yaml is unchanged ──
+  const mode = parseAgentMode(j.mode, errors);
 
   // ── manifest (plugin package) ──
   const man = isObj(j.manifest) ? j.manifest : {};
@@ -329,7 +381,10 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   const wf = isObj(w.failure) ? w.failure : null;
   const failure = wf ? { goalDeadlineMin: typeof wf.goal_deadline_min === 'number' ? wf.goal_deadline_min : null, maxAttempts: typeof wf.max_attempts === 'number' ? wf.max_attempts : null,
     backoffSec: Array.isArray(wf.backoff_sec) ? wf.backoff_sec.filter((n): n is number => typeof n === 'number' && n >= 0) : [] } : null;
-  if (!cond === !cron) errors.push('wake.trigger needs exactly one of cron (5 fields) | condition (predicate | when · cooldown_min · max_wait_min)');
+  if (mode === 'task' && !trig) {
+    // a task template wakes when a parent instantiates it — no trigger of its own (a task template MAY also declare one)
+    wake = { registeredAs: null, predicate: null, cron: null, cooldownMin: 0, maxWaitMin: null, onMaxWait: 'fire', failure };
+  } else if (!cond === !cron) errors.push('wake.trigger needs exactly one of cron (5 fields) | condition (predicate | when · cooldown_min · max_wait_min)');
   else if (cron) {
     if (cron.split(/\s+/u).length !== 5) errors.push(`wake.trigger.cron must be a 5-field cron (got «${cron}»)`);
     else wake = { registeredAs: str(w.registered_as) || null, predicate: null, cron, cooldownMin: 0, maxWaitMin: null, onMaxWait: 'fire', failure };
@@ -362,6 +417,20 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
       } catch (e) { errors.push(`wake.registered_as ${wake.registeredAs}: trigger file unreadable — ${e instanceof Error ? e.message : String(e)}`); }
     }
   }
+
+  // ── task (LOOP-AGENT-V5-TASK-MODE): the Elan knobs — every number a $policies ref ──
+  let task: TaskSpec | null = null; let domainPackText = ''; let workflowText = '';
+  if (mode === 'task') {
+    task = parseTaskBlock(j.task, (v, a) => resolve(v, a)?.n ?? null, env.fleetDrivers ?? installedFleetDrivers(), errors);
+    if (task?.domainPack) domainPackText = readRef(dir, task.domainPack, 'task.domain_pack', errors);
+    const pk = parseElanPack(domainPackText, id);
+    for (const e of pk.errors) errors.push(`task.domain_pack: ${e}`);
+    if (pk.pack?.workflow && task?.domainPack) {
+      const packDir = task.domainPack.includes('/') ? task.domainPack.slice(0, task.domainPack.lastIndexOf('/') + 1) : '';
+      workflowText = readRef(dir, `${packDir}${pk.pack.workflow}`, 'Elan pack workflow', errors);
+    }
+    if (workflowText) for (const e of parseElanWorkflow(workflowText).errors) errors.push(`Elan pack workflow: ${e}`);
+  } else if (j.task !== undefined) errors.push('task: is only read with mode: task');
 
   // ── card (v2 card fields · goal.yaml is generated from them) ──
   let card: AgentCardBlock | null = null;
@@ -600,6 +669,80 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     }
   }
 
+  // ── shadow_agreement (SHADOW-AGREEMENT-OBSERVE): target_seat · categories · canonical sources · thresholds ──
+  let shadowAgreement: AgentShadowAgreementSpec | null = null;
+  if (j.shadow_agreement !== undefined) {
+    const sa = isObj(j.shadow_agreement) ? j.shadow_agreement : null;
+    if (!sa) {
+      errors.push('shadow_agreement: must be a mapping { target_seat, in_scope_categories, sources, min_samples, agreement_min_pct, window_h, max_per_tick }');
+    } else {
+      const targetSeat = str(sa.target_seat).toUpperCase();
+      if (!targetSeat || !SEAT_RE.test(targetSeat)) errors.push(`shadow_agreement.target_seat must be a seat id (got ${targetSeat || '—'})`);
+      const inScopeCategories = strs(sa.in_scope_categories);
+      if (!inScopeCategories.length) errors.push('shadow_agreement.in_scope_categories needs at least one category');
+      const outOfScopeOwners: Record<string, string> = {};
+      if (sa.out_of_scope_owners !== undefined) {
+        if (!isObj(sa.out_of_scope_owners)) errors.push('shadow_agreement.out_of_scope_owners must be a mapping { category: SEAT }');
+        else for (const [k, v] of Object.entries(sa.out_of_scope_owners)) {
+          const owner = str(v).toUpperCase();
+          if (!k.trim() || !SEAT_RE.test(owner)) errors.push(`shadow_agreement.out_of_scope_owners.${k} must be a seat id`);
+          else outOfScopeOwners[k.trim()] = owner;
+        }
+      }
+      const sources: ShadowAgreementSourceSpec[] = [];
+      if (!Array.isArray(sa.sources) || !sa.sources.length) {
+        errors.push('shadow_agreement.sources needs at least one canonical source');
+      } else {
+        sa.sources.forEach((rawSrc, si) => {
+          const s = isObj(rawSrc) ? rawSrc : {};
+          const sk = str(s.kind);
+          const sc = str(s.category);
+          if (!(SHADOW_AGREEMENT_SOURCE_KINDS as readonly string[]).includes(sk)) {
+            errors.push(`shadow_agreement.sources[${si}].kind must be one of ${SHADOW_AGREEMENT_SOURCE_KINDS.join('|')} (got ${sk || '—'})`);
+          }
+          if (!sc) errors.push(`shadow_agreement.sources[${si}].category is required`);
+          else if (inScopeCategories.length && !inScopeCategories.includes(sc)) {
+            errors.push(`shadow_agreement.sources[${si}].category ${sc} is not in in_scope_categories`);
+          }
+          if ((SHADOW_AGREEMENT_SOURCE_KINDS as readonly string[]).includes(sk) && sc) {
+            sources.push({ kind: sk as ShadowAgreementSourceKind, category: sc });
+          }
+        });
+      }
+      const minSamples = resolve(sa.min_samples, 'shadow_agreement.min_samples');
+      const agreementMinPct = resolve(sa.agreement_min_pct, 'shadow_agreement.agreement_min_pct');
+      const windowH = resolve(sa.window_h, 'shadow_agreement.window_h');
+      const maxPerTick = resolve(sa.max_per_tick, 'shadow_agreement.max_per_tick');
+      const minModelIntervalMin = resolve(sa.min_model_interval_min, 'shadow_agreement.min_model_interval_min');
+      if (!minSamples || !Number.isInteger(minSamples.n) || minSamples.n < 1) errors.push('shadow_agreement.min_samples must be an integer >= 1');
+      if (!agreementMinPct || !(agreementMinPct.n > 0 && agreementMinPct.n <= 100)) errors.push('shadow_agreement.agreement_min_pct must be in (0, 100]');
+      if (!windowH || !(windowH.n > 0)) errors.push('shadow_agreement.window_h must be a positive number');
+      if (!maxPerTick || !Number.isInteger(maxPerTick.n) || maxPerTick.n < 1) errors.push('shadow_agreement.max_per_tick must be an integer >= 1');
+      if (!minModelIntervalMin || !Number.isInteger(minModelIntervalMin.n) || minModelIntervalMin.n < 1) errors.push('shadow_agreement.min_model_interval_min must be an integer >= 1');
+      if (targetSeat && SEAT_RE.test(targetSeat) && inScopeCategories.length && sources.length
+        && minSamples && Number.isInteger(minSamples.n) && minSamples.n >= 1
+        && agreementMinPct && agreementMinPct.n > 0 && agreementMinPct.n <= 100
+        && windowH && windowH.n > 0
+        && maxPerTick && Number.isInteger(maxPerTick.n) && maxPerTick.n >= 1
+        && minModelIntervalMin && Number.isInteger(minModelIntervalMin.n) && minModelIntervalMin.n >= 1) {
+        shadowAgreement = {
+          targetSeat,
+          inScopeCategories,
+          outOfScopeOwners,
+          sources,
+          minSamples: minSamples.n,
+          agreementMinPct: agreementMinPct.n,
+          windowH: windowH.n,
+          maxPerTick: maxPerTick.n,
+          minModelIntervalMin: minModelIntervalMin.n,
+        };
+      }
+    }
+  }
+  if (nodes.some(n => n.kind === 'shadow-agreement.observe') && !shadowAgreement) {
+    errors.push('node kind shadow-agreement.observe requires a valid shadow_agreement: block');
+  }
+
   // ── voice · memory · budget · levels ──
   const v = isObj(j.voice) ? j.voice : {};
   const ble = v.breach_line_every_min === undefined ? null : resolve(v.breach_line_every_min, 'voice.breach_line_every_min');
@@ -708,7 +851,8 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), supervisor, space, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },
-    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises, scale,
+    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises, scale, shadowAgreement,
+    ...(mode === 'task' ? { mode, task, domainPackText, workflowText } : {}),
     ...(memoryConfig ? { memory: memoryConfig } : {}),
   } : null;
   return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled };

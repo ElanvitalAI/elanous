@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GOAL-DECOMPOSE-STAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GOAL-DECOMPOSE-STAGE: verifies W1 1c decompose stage launches 3 children for 3 pieces and stays at 3 children on re-run via idempotent launchKey across 5 seeds"
+    }
+  }
+}

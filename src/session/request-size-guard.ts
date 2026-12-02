@@ -389,6 +389,97 @@ function trimmedAt(messages: readonly LLMMessage[], cut: number, marker: string)
  * `keepTail` messages stay. The dropped messages are archived first; no archive (disabled or write failure) → null,
  * nothing changes (fail closed). null also when no cut reaches the target.
  */
+function trimCurrentTurnToolPairs(
+  messages: readonly LLMMessage[],
+  measure: (messages: LLMMessage[]) => number,
+  targetChars: number,
+  opts: { sessionId: string; dir: string; keepTail: number },
+): Promise<{ messages: LLMMessage[]; reason: string; dropped: number } | null> {
+  const currentUserIndex = currentUserTextIndex(messages as LLMMessage[]);
+  if (currentUserIndex < 0) return Promise.resolve(null);
+  const end = Math.max(currentUserIndex + 1, messages.length - opts.keepTail);
+  if (end <= currentUserIndex + 1) return Promise.resolve(null);
+
+  const useAt = new Map<string, number>();
+  const resultAt = new Map<string, number>();
+  for (let i = currentUserIndex + 1; i < end; i++) {
+    const message = messages[i]!;
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (message.role === 'assistant' && block.type === 'tool_use') useAt.set(block.id, i);
+      if (message.role === 'user' && block.type === 'tool_result') resultAt.set(block.tool_use_id, i);
+    }
+  }
+
+  const eligibleUseMessages = new Set<number>();
+  const eligibleResultMessages = new Set<number>();
+  const completeId = (id: string): boolean => useAt.has(id) && resultAt.has(id);
+  for (const [id, use] of useAt) {
+    const useMessage = messages[use]!;
+    const blocks = Array.isArray(useMessage.content) ? useMessage.content : [];
+    // Do not remove a message that also carries assistant/user text or image data,
+    // or a parallel tool call whose result has not completed yet.
+    if (blocks.some(block => block.type === 'tool_use')
+      && blocks.every(block => (block.type === 'tool_use' && completeId(block.id)) || block.type === 'text')) eligibleUseMessages.add(use);
+  }
+  for (const [id, result] of resultAt) {
+    const resultMessage = messages[result]!;
+    const blocks = Array.isArray(resultMessage.content) ? resultMessage.content : [];
+    if (blocks.length > 0 && blocks.every(block => block.type === 'tool_result' && completeId(block.tool_use_id))) eligibleResultMessages.add(result);
+  }
+  const pairedIds = [...useAt].flatMap(([id, use]) => {
+    const result = resultAt.get(id);
+    return result !== undefined && eligibleUseMessages.has(use) && eligibleResultMessages.has(result) ? [{ use, result }] : [];
+  });
+  if (pairedIds.length === 0) return Promise.resolve(null);
+
+  // Connected components keep every tool round whose calls/results share a
+  // message together (including parallel calls in one assistant message).
+  const parent = new Map<number, number>();
+  const find = (value: number): number => {
+    const p = parent.get(value);
+    if (p === undefined) { parent.set(value, value); return value; }
+    if (p === value) return value;
+    const root = find(p); parent.set(value, root); return root;
+  };
+  const union = (a: number, b: number): void => { const ra = find(a); const rb = find(b); if (ra !== rb) parent.set(rb, ra); };
+  for (const pair of pairedIds) union(pair.use, pair.result);
+  const components = new Map<number, Set<number>>();
+  for (const index of [...eligibleUseMessages, ...eligibleResultMessages]) {
+    const root = find(index);
+    const component = components.get(root) ?? new Set<number>();
+    component.add(index); components.set(root, component);
+  }
+  const ordered = [...components.values()].sort((a, b) => Math.min(...a) - Math.min(...b));
+  const drop = new Set<number>();
+  const sessionId = opts.sessionId;
+  const dir = opts.dir;
+  const build = (candidateDrop: Set<number>): { messages: LLMMessage[]; marker: string; archived: Array<{ index: number; message: LLMMessage }> } => {
+    const archived = [...candidateDrop].sort((a, b) => a - b).map(index => ({ index, message: messages[index]! }));
+    const marker = `${TRIM_MARKER_PREFIX}${archived.length} completed tool message(s) · ${JSON.stringify(archived).length.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Re-run a tool or read the archive if you need them.`;
+    const compacted: LLMMessage[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      compacted.push(messages[i]!);
+      if (i === currentUserIndex) compacted.push({ role: 'user', content: marker, speaker: 'system' } as LLMMessage);
+      if (candidateDrop.has(i)) compacted.pop();
+    }
+    return { messages: compacted, marker, archived };
+  };
+
+  for (const component of ordered) {
+    for (const index of component) drop.add(index);
+    const candidate = build(drop);
+    if (measure(candidate.messages) > targetChars || !preservesActiveInstructions(messages as LLMMessage[], candidate.messages)) continue;
+    if (!appendArchiveEntry({
+      ts: Date.now(), layer: 'truncate-proportional', sessionId,
+      origin: { kind: 'truncated_tail', messageIndex: currentUserIndex + 1 },
+      content: JSON.stringify(candidate.archived), replacement: candidate.marker,
+    }, dir)) return Promise.resolve(null);
+    return Promise.resolve({ messages: candidate.messages, reason: 'trim-current-turn-tool-pairs', dropped: drop.size });
+  }
+  return Promise.resolve(null);
+}
+
 export async function trimOldestMessages(
   messages: readonly LLMMessage[],
   measure: (messages: LLMMessage[]) => number,
@@ -396,30 +487,36 @@ export async function trimOldestMessages(
   opts: { sessionId?: string; archiveEnabled?: boolean; archiveDir?: string; keepTail?: number } = {},
 ): Promise<{ messages: LLMMessage[]; reason: string; dropped: number } | null> {
   if (opts.archiveEnabled === false) return null;
-  const cuts = trimCutPoints(messages, opts.keepTail ?? 2);
-  if (cuts.length === 0) return null;
   const sessionId = opts.sessionId ?? 'default';
   const dir = opts.archiveDir ?? getDefaultArchiveDir();
-  const markerFor = (cut: number): string => {
-    const dropped = messages.slice(0, cut).filter(message => message.role !== 'system');
-    const chars = JSON.stringify(dropped).length;
-    return `${TRIM_MARKER_PREFIX}${dropped.length} message(s) · ${chars.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Ask for them or read the archive if you need them.`;
-  };
-  // Monotone: a later cut drops more. Binary search the first cut that fits.
-  const fits = (cut: number) => measure(trimmedAt(messages, cut, markerFor(cut))) <= targetChars;
-  if (!fits(cuts[cuts.length - 1]!)) return null;
-  let lo = 0; let hi = cuts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (fits(cuts[mid]!)) hi = mid; else lo = mid + 1;
+  const cuts = trimCutPoints(messages, opts.keepTail ?? 2);
+  if (cuts.length > 0) {
+    const markerFor = (cut: number): string => {
+      const dropped = messages.slice(0, cut).filter(message => message.role !== 'system');
+      const chars = JSON.stringify(dropped).length;
+      return `${TRIM_MARKER_PREFIX}${dropped.length} message(s) · ${chars.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Ask for them or read the archive if you need them.`;
+    };
+    // Monotone: a later cut drops more. Binary search the first cut that fits.
+    const fits = (cut: number) => measure(trimmedAt(messages, cut, markerFor(cut))) <= targetChars;
+    if (fits(cuts[cuts.length - 1]!)) {
+      let lo = 0; let hi = cuts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (fits(cuts[mid]!)) hi = mid; else lo = mid + 1;
+      }
+      const cut = cuts[lo]!;
+      const marker = markerFor(cut);
+      const droppedMessages = messages.slice(0, cut).filter(message => message.role !== 'system');
+      if (!appendArchiveEntry({
+        ts: Date.now(), layer: 'truncate-proportional', sessionId,
+        origin: { kind: 'truncated_tail', messageIndex: 0 },
+        content: JSON.stringify(droppedMessages), replacement: marker,
+      }, dir)) return null;
+      return { messages: trimmedAt(messages, cut, marker), reason: 'trim-oldest', dropped: droppedMessages.length };
+    }
   }
-  const cut = cuts[lo]!;
-  const marker = markerFor(cut);
-  const droppedMessages = messages.slice(0, cut).filter(message => message.role !== 'system');
-  if (!appendArchiveEntry({
-    ts: Date.now(), layer: 'truncate-proportional', sessionId,
-    origin: { kind: 'truncated_tail', messageIndex: 0 },
-    content: JSON.stringify(droppedMessages), replacement: marker,
-  }, dir)) return null;
-  return { messages: trimmedAt(messages, cut, marker), reason: 'trim-oldest', dropped: droppedMessages.length };
+  // Single-turn tool loops put the current user prompt near the front, so the
+  // historical prefix cut cannot reach their completed tool rounds. Only this
+  // fallback may discard those rounds, pair-safely, and it archives first.
+  return trimCurrentTurnToolPairs(messages, measure, targetChars, { sessionId, dir, keepTail: opts.keepTail ?? 2 });
 }

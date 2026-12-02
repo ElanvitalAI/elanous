@@ -12,8 +12,8 @@
 // Hosts are read in parallel with a time budget each; a down host stays in the summary as down and the dump goes on.
 // Secrets on screen are masked with the shared text rules (src/debug/secret-redaction.ts) in every file written.
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { capture } from '../capture/engine.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
@@ -56,12 +56,97 @@ export interface DumpDeps {
 export interface DumpOptions {
   /** The folder the time-named dump folder goes into. */
   readonly root: string;
+  readonly loopRoot?: string;
   readonly hosts?: readonly string[];
   readonly spaces?: readonly string[];
   /** Keep only the last n screen lines (default: the whole screen). */
   readonly lines?: number;
   /** graphs/policies/els-dump.yaml (readDumpPolicy). */
   readonly policy: DumpPolicy;
+}
+
+export interface LoopRow {
+  readonly id: string;
+  readonly address?: string;
+  readonly host?: string;
+  readonly file: string;
+  readonly state: string;
+  readonly blocker: { readonly code: string; readonly line: string } | null;
+}
+
+const NON_BLOCKER_LOOP_CODES = new Set(['ok', 'no-input']);
+
+/** Extract loop agent id from a pane command such as `["eln", "loop", "view", "steward-mail", ...]`. */
+export function loopIdFromCommand(command: readonly string[] | undefined): string | null {
+  if (!Array.isArray(command) || command.length < 3) return null;
+  for (let i = 0; i < command.length - 2; i += 1) {
+    if (command[i] === 'loop' && command[i + 1] === 'view') {
+      const id = command[i + 2]?.trim();
+      if (id && !id.startsWith('-')) return id;
+    }
+  }
+  return null;
+}
+
+/** Read the newest complete loop dump, without allowing an absent or incomplete dump to break els dump. */
+export function latestLoopRows(loopRoot: string, readFile: (p: string) => string | null, listDir: (p: string) => string[]): { dir: string; at: string; rows: Map<string, LoopRow> } | null {
+  try {
+    // loop dump currently uses ISO with ':' and '.' replaced by '-', not els dump's compact stamp.
+    const stamps = listDir(loopRoot)
+      .filter((s) => /^\d{8}-\d{6}$/u.test(s) || /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/u.test(s))
+      .sort((a, b) => a.replace(/\D/gu, '').localeCompare(b.replace(/\D/gu, '')));
+    for (let i = stamps.length - 1; i >= 0; i -= 1) {
+      const stamp = stamps[i]!;
+      const dir = resolve(loopRoot, stamp);
+      const text = readFile(join(dir, 'index.json'));
+      if (text === null) continue;
+      let index: { at?: unknown; rows?: unknown };
+      try { index = JSON.parse(text) as { at?: unknown; rows?: unknown }; } catch { continue; }
+      if (!index || !Array.isArray(index.rows)) continue;
+      const rows = new Map<string, LoopRow>();
+      for (const row of index.rows) {
+        if (!row || row.kind !== 'loop' || typeof row.id !== 'string' || typeof row.address !== 'string' || typeof row.file !== 'string' || typeof row.state !== 'string') continue;
+        const resolvedFile = resolve(dir, row.file);
+        const relFile = relative(dir, resolvedFile);
+        if (!relFile || relFile.startsWith('..') || isAbsolute(relFile)) continue;
+        const blocker = row.blocker && typeof row.blocker.code === 'string' && typeof row.blocker.line === 'string'
+          ? { code: row.blocker.code, line: redactSecretText(row.blocker.line) }
+          : null;
+        const host = typeof row.host === 'string' && row.host.trim() ? row.host.trim() : undefined;
+        const value: LoopRow = { id: row.id, address: row.address, ...(host ? { host } : {}), file: row.file, state: row.state, blocker };
+        const idKey = row.id.trim().toLowerCase();
+        const addrUpper = row.address.trim().toUpperCase();
+        const addrLower = row.address.trim().toLowerCase();
+        if (idKey) rows.set(idKey, value);
+        if (addrUpper) rows.set(addrUpper, value);
+        if (addrLower) rows.set(addrLower, value);
+        if (host) {
+          const h = host.toLowerCase();
+          if (idKey) rows.set(`${h}::${idKey}`, value);
+          if (addrLower) rows.set(`${h}::${addrLower}`, value);
+        }
+      }
+      return { dir, at: typeof index.at === 'string' ? index.at : stamp, rows };
+    }
+    return null;
+  } catch { return null; }
+}
+
+/** Match one els pane row to a loop-dump entry (cmd `loop view <id>` → seat → title → tab label; host-qualified first). */
+export function matchLoopRow(
+  pane: { readonly host?: string; readonly seat?: string | null; readonly title?: string; readonly tab?: string; readonly command?: readonly string[]; readonly cmd?: readonly string[] },
+  rows: ReadonlyMap<string, LoopRow>,
+): LoopRow | undefined {
+  const candidates = [loopIdFromCommand(pane.command ?? pane.cmd), pane.seat, pane.title, pane.tab]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean);
+  const hostPrefix = typeof pane.host === 'string' && pane.host.trim() ? `${pane.host.trim().toLowerCase()}::` : '';
+  for (const c of candidates) {
+    const lower = c.toLowerCase();
+    const hit = (hostPrefix ? rows.get(`${hostPrefix}${lower}`) : undefined) ?? rows.get(lower) ?? rows.get(c.toUpperCase());
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 export type DumpActivity = 'working' | 'idle' | 'blocked' | 'exited' | 'unknown';
@@ -82,6 +167,7 @@ export interface DumpPaneRow {
   readonly doing: string;
   readonly owns: string;
   readonly warn: string;
+  readonly loop?: LoopRow & { readonly at: string };
   readonly coloured: boolean;
   readonly files: { readonly txt: string; readonly ans: string; readonly svg: string } | null;
   readonly error?: string;
@@ -109,6 +195,7 @@ export interface DumpResult {
 interface LsRow {
   readonly host?: string; readonly reach?: string; readonly address?: string; readonly ws?: string; readonly workspace?: string;
   readonly tab?: string; readonly pane?: string; readonly title?: string; readonly seat?: string | null; readonly kind?: string;
+  readonly command?: readonly string[]; readonly cmd?: readonly string[];
   readonly state?: string; readonly activityState?: string; readonly stalled?: boolean; readonly lastEventAtMs?: number;
   readonly lastInputAtMs?: number; readonly size?: { cols?: number; rows?: number }; readonly git?: { branch?: string };
 }
@@ -205,20 +292,34 @@ export function hostSummaryLines(hosts: readonly DumpHostRow[]): string[] {
     ...hosts.map((h) => `| ${mdCell(h.host)} | ${h.reach} | ${h.active} | ${h.waiting} | ${h.stuck} | ${h.exited} | ${h.unread} | ${mdCell(h.reason ?? '')} |`)];
 }
 
+function formatLoopMarkdown(loop: NonNullable<DumpPaneRow['loop']>): string {
+  const link = `[${mdCell(loop.id)}](${loop.file})`;
+  if (!loop.blocker) return link;
+  const badge = NON_BLOCKER_LOOP_CODES.has(loop.blocker.code) ? '·' : '✋';
+  return `${link} ${badge} [${mdCell(loop.blocker.code)}] ${mdCell(clip(redactSecretText(loop.blocker.line), 160))}`;
+}
+
+function formatLoopHtml(loop: NonNullable<DumpPaneRow['loop']>): string {
+  const link = `<a href="${html(loop.file)}">${html(loop.id)}</a>`;
+  if (!loop.blocker) return link;
+  const badge = NON_BLOCKER_LOOP_CODES.has(loop.blocker.code) ? '·' : '✋';
+  return `${link} ${badge} [${html(loop.blocker.code)}] ${html(clip(redactSecretText(loop.blocker.line), 160))}`;
+}
+
 export function spaceTableLines(rows: readonly DumpPaneRow[], linkPrefix: string): string[] {
-  return ['| 호스트 | 탭 | pane | 자리 | 상태 | 마지막 출력 | 마지막 입력 | 지금 하는 일 | 담당 | 경고 | 화면 |', '|---|---|---|---|---|---|---|---|---|---|---|',
-    ...rows.map((r) => `| ${mdCell(r.host)} | ${mdCell(r.tab)} | ${mdCell(r.pane)} | ${mdCell(r.seat ?? '')} | ${STATE_WORD[r.state]} | ${ago(r.lastOutputAgoMin)} | ${ago(r.lastInputAgoMin)} | ${mdCell(r.error ? `읽기 실패: ${r.error}` : r.doing)} | ${mdCell(r.owns)} | ${r.warn} | ${r.files ? `[txt](${linkPrefix}${r.files.txt}) · [ans](${linkPrefix}${r.files.ans}) · [svg](${linkPrefix}${r.files.svg})` : '—'} |`)];
+  return ['| 호스트 | 탭 | pane | 자리 | 상태 | 마지막 출력 | 마지막 입력 | 지금 하는 일 | 담당 | 경고 | 루프 | 화면 |', '|---|---|---|---|---|---|---|---|---|---|---|---|',
+    ...rows.map((r) => `| ${mdCell(r.host)} | ${mdCell(r.tab)} | ${mdCell(r.pane)} | ${mdCell(r.seat ?? '')} | ${STATE_WORD[r.state]} | ${ago(r.lastOutputAgoMin)} | ${ago(r.lastInputAgoMin)} | ${mdCell(r.error ? `읽기 실패: ${r.error}` : r.doing)} | ${mdCell(r.owns)} | ${r.warn} | ${r.loop ? formatLoopMarkdown(r.loop) : '—'} | ${r.files ? `[txt](${linkPrefix}${r.files.txt}) · [ans](${linkPrefix}${r.files.ans}) · [svg](${linkPrefix}${r.files.svg})` : '—'} |`)];
 }
 
 function screensHtml(ws: string, at: string, rows: readonly DumpPaneRow[], svgs: ReadonlyMap<string, string>): string {
-  const table = rows.map((r) => `<tr class="${r.bucket}"><td>${html(r.host)}</td><td>${html(r.tab)}</td><td>${html(r.pane)}</td><td>${html(r.seat ?? '')}</td><td>${r.state}</td><td>${ago(r.lastOutputAgoMin)}</td><td>${ago(r.lastInputAgoMin)}</td><td>${html(r.error ? `읽기 실패: ${r.error}` : r.doing)}</td><td>${html(r.owns)}</td><td>${html(r.warn)}</td></tr>`).join('\n');
+  const table = rows.map((r) => `<tr class="${r.bucket}"><td>${html(r.host)}</td><td>${html(r.tab)}</td><td>${html(r.pane)}</td><td>${html(r.seat ?? '')}</td><td>${r.state}</td><td>${ago(r.lastOutputAgoMin)}</td><td>${ago(r.lastInputAgoMin)}</td><td>${html(r.error ? `읽기 실패: ${r.error}` : r.doing)}</td><td>${html(r.owns)}</td><td>${html(r.warn)}</td><td>${r.loop ? formatLoopHtml(r.loop) : '—'}</td></tr>`).join('\n');
   const grid = rows.map((r) => `<figure class="${r.bucket}"><figcaption>${html(`${r.host} · ${r.tab} · ${r.pane} · ${r.state}${r.warn ? ` · ${r.warn}` : ''}`)}</figcaption>${r.files ? `<div class="shot">${svgs.get(r.address) ?? ''}</div>` : `<p>${html(r.error ?? 'no screen')}</p>`}</figure>`).join('\n');
   return `<!doctype html><html><head><meta charset="utf-8"><title>els dump ${html(ws)} ${html(at)}</title><style>
 body{font-family:ui-monospace,Menlo,monospace;background:#111;color:#ddd;margin:16px}table{border-collapse:collapse;font-size:12px;margin-bottom:16px}
 td,th{border:1px solid #333;padding:2px 6px;text-align:left}tr.stuck td{color:#f7b955}tr.active td{color:#7bd88f}tr.unread td{color:#ff6b6b}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:12px}figure{margin:0;border:1px solid #333;padding:6px}
 figure.stuck{border-color:#f7b955}figcaption{font-size:12px;margin-bottom:4px}.shot svg{width:100%;height:auto}
-</style></head><body><h1>${html(ws)} — ${html(at)}</h1><table><tr><th>호스트</th><th>탭</th><th>pane</th><th>자리</th><th>상태</th><th>마지막 출력</th><th>마지막 입력</th><th>지금 하는 일</th><th>담당</th><th>경고</th></tr>
+</style></head><body><h1>${html(ws)} — ${html(at)}</h1><table><tr><th>호스트</th><th>탭</th><th>pane</th><th>자리</th><th>상태</th><th>마지막 출력</th><th>마지막 입력</th><th>지금 하는 일</th><th>담당</th><th>경고</th><th>루프</th></tr>
 ${table}</table><div class="grid">${grid}</div></body></html>
 `;
 }
@@ -292,7 +393,13 @@ export async function runDump(deps: DumpDeps, options: DumpOptions): Promise<Dum
 
   const perHost = await Promise.all([...byHost.values()].map((rows) => readHost(rows)));
   const order = (a: DumpPaneRow, b: DumpPaneRow): number => a.ws.localeCompare(b.ws) || a.host.localeCompare(b.host) || a.tab.localeCompare(b.tab) || a.pane.localeCompare(b.pane);
-  const panes = perHost.flat().sort(order);
+  const loopDump = options.loopRoot ? latestLoopRows(options.loopRoot, p => { try { return readFileSync(p, 'utf8'); } catch { return null; } }, p => readdirSync(p)) : null;
+  const rowByAddress = new Map(kept.map((r) => [r.address!, r]));
+  const panes = perHost.flat().map((p) => {
+    const raw = rowByAddress.get(p.address);
+    const loop = loopDump ? matchLoopRow({ host: p.host, seat: p.seat, title: raw?.title, tab: p.tab, command: raw?.command, cmd: raw?.cmd }, loopDump.rows) : undefined;
+    return loop && loopDump ? { ...p, loop: { ...loop, file: resolve(loopDump.dir, loop.file), at: loopDump.at } } : p;
+  }).sort(order);
 
   const count = (host: string, bucket: DumpBucket): number => panes.filter((p) => p.host === host && p.bucket === bucket).length;
   const hosts: DumpHostRow[] = hostList.map((h) => ({ host: h.name, reach: h.reach, ...(h.reason ? { reason: clip(h.reason, 120) } : {}),
@@ -307,7 +414,7 @@ export async function runDump(deps: DumpDeps, options: DumpOptions): Promise<Dum
     '', '## 호스트', '', ...hostSummaryLines(hosts)];
   for (const ws of spaces) {
     const rows = panes.filter((p) => p.ws === ws);
-    md.push('', `## 공간 ${ws}`, '', `[screens.html](${fileSegment(ws)}/screens.html) — 활동 표 + 화면 그대로`, '', ...spaceTableLines(rows, ''));
+    md.push('', `## 공간 ${ws}`, '', `[screens.html](${fileSegment(ws)}/screens.html) — 활동 표(판정+지금 하는 일+담당+경고+루프) + 화면 그대로`, '', ...spaceTableLines(rows, ''));
     deps.mkdir(join(dir, fileSegment(ws)));
     deps.write(join(dir, fileSegment(ws), 'screens.html'), screensHtml(ws, at, rows, svgs));
   }

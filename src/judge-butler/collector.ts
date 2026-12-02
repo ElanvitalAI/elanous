@@ -76,7 +76,8 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     const own = !d.cells ? null : bindingOf(pr, meta, { cells: d.cells, ...(d.pipelineCells ? { pipeline: d.pipelineCells } : {}), ...(d.trail ? { trail: d.trail } : {}), ...(d.policy ? { policy: d.policy } : {}) });
     const landedHead = d.landedHead(pr) ?? meta.head;
     const receipt = landedHead ? (() => { try { return d.receipt(pr, landedHead); } catch { return null; } })() : null;
-    const securityFindings = landedHead ? (() => { try { return d.security(pr, landedHead); } catch { return []; } })() : [];
+    // An unavailable security check is not a clean result: route to JUD rather than auto-signing.
+    const securityFindings = landedHead ? (() => { try { return d.security(pr, landedHead); } catch { return ['security check unavailable']; } })() : [];
     const olderReceiptHead = landedHead && !receipt && d.olderReceiptHead ? (() => { try { return d.olderReceiptHead!(pr, landedHead); } catch { return null; } })() : null;
     const receiptDelta = olderReceiptHead && landedHead && d.receiptDelta ? (() => { try { return d.receiptDelta!(pr, olderReceiptHead, landedHead) ?? null; } catch { return null; } })() : null;
     // JUDGE-SIM-RECEIPT: the PR body's scene table · SIM-SCENES-OWN-DIFF (11-28 11:44Z): only the scenes the PR's OWN change

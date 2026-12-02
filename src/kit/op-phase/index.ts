@@ -15,6 +15,8 @@
 //          수복과 인계 = until passes → one `expired` row and the default phase · a budget over its cap → refusal row + incident card ·
 //          a stale subscriber → «응답 없음» gap on the show table.
 
+import type { EscalationRow, OpCardRow, VerifyRow } from './delegate.js';
+
 export const PHASE_SCHEMA = 'op-phase@1';
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 
@@ -37,6 +39,10 @@ export interface PhasePolicy {
   /** 대표 21:5x C안: the resource side (RES-PLANNER forecasts · GUARDIAN signs). */
   readonly recovery: { readonly autoEnter: boolean; readonly windowMin: number; readonly requester: string; readonly notify: string };
   readonly resource: { readonly planner: string; readonly signer: string; readonly horizonH: number; readonly everyMin: number; readonly staleAfterMin: number; readonly avgRows: number; readonly actors: readonly string[] };
+  /** COS-CALIBRATE-AUTO-ADOPT (CEO 12-02 14:1x): inside the signed caps COS adopts by itself after the reject window · verify · revert. */
+  readonly delegation: { readonly enabled: boolean; readonly rejectWindowMin: number; readonly verifyAfterMin: number; readonly verifyWaitMaxMin: number; readonly floorSdK: number; readonly kpiTolerancePct: number; readonly revertedCooldownH: number };
+  /** CEO 12-02 14:2x «일급 결정»: OP decision mail deadline · then the CEO card (decisions raise). */
+  readonly opCard: { readonly deadlineMin: number; readonly escalate: boolean; readonly crownDueH: number };
 }
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
@@ -92,14 +98,22 @@ export function parsePhasePolicy(doc: unknown): PhasePolicy {
     resource: (() => { const r = obj(d.resource); return { planner: addr(r.planner, 'resource.planner'), signer: addr(r.signer, 'resource.signer'), horizonH: num(r, 'horizon_h', 'resource', 1),
       everyMin: num(r, 'every_min', 'resource', 1), staleAfterMin: num(r, 'stale_after_min', 'resource', 1), avgRows: num(r, 'avg_rows', 'resource', 1),
       actors: Array.isArray(r.actors) ? r.actors.map((a, i) => addr(a, `resource.actors[${i}]`)) : bad('resource.actors') }; })(),
+    delegation: (() => { const g = obj(d.delegation); if (typeof g.enabled !== 'boolean') bad('delegation.enabled');
+      return { enabled: g.enabled as boolean, rejectWindowMin: num(g, 'reject_window_min', 'delegation'), verifyAfterMin: num(g, 'verify_after_min', 'delegation', 1), verifyWaitMaxMin: num(g, 'verify_wait_max_min', 'delegation', 1),
+        floorSdK: num(g, 'floor_sd_k', 'delegation'), kpiTolerancePct: num(g, 'kpi_tolerance_pct', 'delegation'), revertedCooldownH: num(g, 'reverted_cooldown_h', 'delegation') }; })(),
+    opCard: (() => { const c2 = obj(d.op_card); if (typeof c2.escalate !== 'boolean') bad('op_card.escalate');
+      return { deadlineMin: num(c2, 'deadline_min', 'op_card', 1), escalate: c2.escalate as boolean, crownDueH: num(c2, 'crown_due_h', 'op_card', 1) }; })(),
   };
 }
 
 // ── agent.yaml `phase:` block (each subscriber's own knob table) ─────────────────────────────────────────────────────────
 
-/** A capacity source: a JSON (or JSONL newest row) file under the state root · a key path · optionally the sum of a field over a list. */
-export interface CapacitySource { readonly file: string; readonly path: readonly string[]; readonly sum?: string; readonly jsonl?: boolean }
-export const CAPACITY_FIELDS = ['rate_per_h', 'room', 'queue', 'queue_age_min', 'ceiling'] as const;
+/** A capacity source: a JSON (or JSONL newest row) file under the state root · a key path · optionally the sum of a field over a list ·
+ *  or (jsonl) `count` = the rows whose fields equal `count.where` inside the last `count.window_min` minutes (by their `at`) — a rate. */
+export interface CapacitySource { readonly file: string; readonly path: readonly string[]; readonly sum?: string; readonly jsonl?: boolean; readonly count?: { readonly where: Readonly<Record<string, string>>; readonly windowMin: number } }
+// PIPELINE-RNR-ONE-STREAM: running · executed · failed — the pipeline board tells saturation (running = cap) from failure (failed ÷
+// executed) · graphs/contracts/pipeline.yaml balance.
+export const CAPACITY_FIELDS = ['rate_per_h', 'room', 'queue', 'queue_age_min', 'ceiling', 'running', 'executed', 'failed'] as const;
 export type CapacityField = (typeof CAPACITY_FIELDS)[number];
 export interface PhaseSubscription {
   readonly actor: string;          // the mail address (GUARDIAN · TRAIN-MANAGER)
@@ -132,7 +146,13 @@ export function parsePhaseSubscription(doc: unknown, phases: readonly string[]):
     if (!(CAPACITY_FIELDS as readonly string[]).includes(f)) throw new Error(`${agentId} phase.capacity.${f}: one of ${CAPACITY_FIELDS.join(' · ')}`);
     const s = obj(raw);
     if (typeof s.file !== 'string' || !s.file.startsWith('{stateRoot}/') || s.file.includes('..') || !Array.isArray(s.path)) throw new Error(`${agentId} phase.capacity.${f}: { file: '{stateRoot}/…', path: [...] }`);
-    capacity[f as CapacityField] = { file: s.file, path: s.path.map(String), ...(typeof s.sum === 'string' ? { sum: s.sum } : {}), ...(s.jsonl === true ? { jsonl: true } : {}) };
+    let count: CapacitySource['count'];
+    if (s.count !== undefined) {
+      const c = obj(s.count); const w = obj(c.where);
+      if (s.jsonl !== true || typeof c.window_min !== 'number' || !(c.window_min > 0) || !Object.keys(w).length || !Object.values(w).every(v => typeof v === 'string')) throw new Error(`${agentId} phase.capacity.${f}.count: { where: { field: value }, window_min: N } on a jsonl file`);
+      count = { where: w as Record<string, string>, windowMin: c.window_min };
+    }
+    capacity[f as CapacityField] = { file: s.file, path: s.path.map(String), ...(typeof s.sum === 'string' ? { sum: s.sum } : {}), ...(s.jsonl === true ? { jsonl: true } : {}), ...(count ? { count } : {}) };
   }
   return { actor, agentId, knobs, capacity };
 }
@@ -149,8 +169,17 @@ export interface DesiredRow extends RowBase {
   readonly decision: 'approved'; readonly calibration?: string;
   /** RECOVERY (emergency path): the cause every supervisor reads — DSP · TRAIN-MANAGER · JUDGE-BUTLER · GATE-INTAKE wire it in their cells. */
   readonly recovery?: RecoveryCause;
+  /** COS-CALIBRATE-AUTO-ADOPT: COS adopted `of` (a calibration) inside the signed caps · how to undo · the floor the verify holds it to. */
+  readonly delegated?: true; readonly of?: string; readonly revert?: string;
+  readonly priorKnobs?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  readonly predict?: { readonly baseline: { lands: number | null; greens: number | null }; readonly floor: { lands: number | null; greens: number | null }; readonly verifyAt: string; readonly bestLands: number | null; readonly bestGreens: number | null };
+  /** A revert row: the delegated desired it undoes. */
+  readonly revertOf?: string;
+  /** PIPELINE-RNR-ONE-STREAM: COS moved one pipeline stage's capacity knob (graphs/contracts/pipeline.yaml · kit/pipeline). */
+  readonly stageCapacity?: { readonly stage: string; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly action: 'raise' | 'relax' };
 }
-export interface RecoveryCause { readonly cause: string; readonly count: number; readonly hands: readonly string[]; readonly owner: string; readonly kinds: readonly string[]; readonly incidentId: string }
+/** The RECOVERY payload (desired.recovery). cells · prs = the cluster's own cells / PRs (run doctor · optional — an older row has none). */
+export interface RecoveryCause { readonly cause: string; readonly count: number; readonly hands: readonly string[]; readonly owner: string; readonly kinds: readonly string[]; readonly incidentId: string; readonly cells?: readonly string[]; readonly prs?: readonly number[] }
 /** Run doctor rows (contract for RUN-DOCTOR-HINTS): the cluster it saw · the phase it asks · the cause gone. */
 export interface IncidentRow extends RowBase { readonly type: 'incident'; readonly cause: string; readonly count: number; readonly hands: readonly string[]; readonly owner: string; readonly kinds: readonly string[] }
 export interface PhaseRequestRow extends RowBase { readonly type: 'phase-request'; readonly phase: string; readonly of: string; readonly cause: string; readonly decision: 'approved' | 'refused'; readonly desiredId: string | null }
@@ -169,6 +198,8 @@ export interface CalibrationRow extends RowBase {
   readonly plans?: readonly PlanResult[]; readonly best?: string | null;
   readonly diff?: Readonly<Record<string, Readonly<Record<string, { from: number; to: number }>>>>;
   readonly targets?: PhaseTargets;
+  /** COS-CALIBRATE-AUTO-ADOPT: the route at collection (delegate · op · noop …) and, for delegate, when COS adopts unless OP rejects. */
+  readonly route?: string; readonly routeWhy?: string; readonly adoptAt?: string | null;
 }
 export interface PlanResult {
   readonly name: string; readonly knobs: Readonly<Record<string, Readonly<Record<string, number>>>>;
@@ -188,9 +219,12 @@ export interface ResourcePlanRow extends RowBase {
   /** per phase: the resource knob caps (actor → knob → max value) COS may plan up to. */
   readonly plans: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, number>>>>>>;
   readonly sim: string | null; readonly refusals: readonly string[];
+  /** per phase: the caps of the non-resource sim knobs (op-phase.yaml sim_knobs max) — signed with the plan, so every knob COS may
+   *  adopt by itself has a signed cap. An older plan without it → non-resource knobs go to OP. */
+  readonly simCaps?: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, number>>>>>>;
 }
 export interface SignatureRow extends RowBase { readonly type: 'signature'; readonly of: string; readonly decision: 'approved' | 'refused' }
-export type PhaseRow = DesiredRow | RefusalRow | ExpiredRow | ObservedRow | CapacityRow | CalibrationRow | ProposalRow | JobRow | ResourcePlanRow | SignatureRow | IncidentRow | PhaseRequestRow | ResolvedRow;
+export type PhaseRow = DesiredRow | RefusalRow | ExpiredRow | ObservedRow | CapacityRow | CalibrationRow | ProposalRow | JobRow | ResourcePlanRow | SignatureRow | IncidentRow | PhaseRequestRow | ResolvedRow | OpCardRow | EscalationRow | VerifyRow;
 
 /** The newest resource plan GUARDIAN signed (approved) · its age · null = none. */
 export function signedResourcePlan(rows: readonly PhaseRow[]): ResourcePlanRow | null {
@@ -236,6 +270,25 @@ export function activePhase(rows: readonly PhaseRow[], policy: PhasePolicy, stan
   const def = policy.phases[policy.defaultPhase]!;
   return { phase: def.name, targets: def.targets ?? standing, budgets: {}, until: null, by: 'policy', why: def.why, desiredId: null, fast: def.fast, knobs: {},
     toExpire: last && !expired.has(last.id) ? last : null };
+}
+
+/** OP-PHASE subscribers (DSP · JUDGE-BUTLER · GATE-DESK) read the RECOVERY payload through this one shape: what the cause covers.
+ *  null = no RECOVERY in force (the hold lifts by itself when the phase ends — resolved row or window). */
+export interface RecoveryHold { readonly cause: string; readonly owner: string; readonly desiredId: string | null; readonly cells: ReadonlySet<string>; readonly prs: ReadonlySet<number>; readonly kinds: ReadonlySet<string>; readonly hands: ReadonlySet<string> }
+export function recoveryHold(active: Pick<ActivePhase, 'phase' | 'recovery' | 'desiredId'>): RecoveryHold | null {
+  const r = active.recovery;
+  if (active.phase !== 'RECOVERY' || !r) return null;
+  return { cause: r.cause, owner: r.owner, desiredId: active.desiredId, cells: new Set((r.cells ?? []).map(c => c.toUpperCase())), prs: new Set(r.prs ?? []),
+    kinds: new Set(r.kinds.map(k => k.toLowerCase())), hands: new Set(r.hands.map(h => h.toUpperCase())) };
+}
+/** Does the hold cover this cell (id) or any of its PRs? → the line the subscriber writes, else null. */
+export function recoveryCovers(hold: RecoveryHold | null, cell: string | null, prs: readonly number[] = []): string | null {
+  if (!hold) return null;
+  const c = cell ? cell.toUpperCase() : null;
+  const pr = prs.find(p => hold.prs.has(p));
+  if (c && hold.cells.has(c)) return `수습 국면 — 원인 ${hold.cause} 의 칸(주인 ${hold.owner} 수리 우선)`;
+  if (pr !== undefined) return `수습 국면 — 원인 ${hold.cause} 의 PR #${pr}(주인 ${hold.owner} 수리 우선)`;
+  return null;
 }
 
 /** The value of `knob` for `actor` in force: the decided knob (calibration) › the agent.yaml phase table › the base policy. */
@@ -429,4 +482,26 @@ export function proposalRow(sub: PhaseSubscription, phase: string, knobs: Readon
   for (const k of Object.keys(knobs)) if (!(k in sub.knobs)) throw new Error(`${sub.actor} 제안 ${k}: 자기 phase.knobs 에 없는 손잡이`);
   const at = now.toISOString();
   return { v: 1, id: rowId('proposal', at, sub.actor.toLowerCase()), type: 'proposal', at, by: sub.actor, why, actor: sub.actor, phase, knobs, evidence };
+}
+
+/**
+ * COS-LOOP-V4 (calibrate thread): how far the calibration thread is behind. Pure over the ledger rows. lagMin = the larger of
+ * ① the oldest outstanding phase-dryrun job (queued · running · done-but-not-collected — a job is outstanding until its last state is
+ * collected or failed) ② how far the newest «recommended» calibration is past every_min (0 when inside it). No calibration and no job
+ * yet = null (unknown · never 0 — a fresh install is not «on time»).
+ */
+export function calibrationLag(rows: readonly PhaseRow[], everyMin: number, now: number): { lagMin: number | null; waiting: number; lastAgeMin: number | null } {
+  const last = new Map<string, JobRow>();
+  for (const r of rows) if (r.type === 'job') last.set(r.launchKey, r);
+  const first = new Map<string, number>();
+  for (const r of rows) if (r.type === 'job' && !first.has(r.launchKey)) first.set(r.launchKey, Date.parse(r.at));
+  const open = [...last.values()].filter(j => j.state !== 'collected' && j.state !== 'failed');
+  const oldest = open.length ? Math.min(...open.map(j => first.get(j.launchKey) ?? Date.parse(j.at))) : null;
+  const rec = [...rows].reverse().find((r): r is CalibrationRow => r.type === 'calibration' && r.decision === 'recommended');
+  const lastAgeMin = rec ? Math.max(0, (now - Date.parse(rec.at)) / 60_000) : null;
+  if (oldest === null && lastAgeMin === null) return { lagMin: null, waiting: 0, lastAgeMin: null };
+  const jobLag = oldest === null ? 0 : Math.max(0, (now - oldest) / 60_000);
+  const overdue = lastAgeMin === null ? 0 : Math.max(0, lastAgeMin - everyMin);
+  const r1 = (n: number): number => Math.round(n * 10) / 10;
+  return { lagMin: r1(Math.max(jobLag, overdue)), waiting: open.length, lastAgeMin: lastAgeMin === null ? null : r1(lastAgeMin) };
 }

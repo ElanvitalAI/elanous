@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { captureFailedPodJobs, ledgerLineToLogEvent } from './pod-ledger-events.js';
 
-const placement = { host: 'node-b', context: 'k3d-elanous-pool', namespace: 'elanous-test' };
-const jobs = ['si-incident', 'si-pool-node-b'];
+const placement = { host: 'msb1', context: 'k3d-elanous-pool', namespace: 'elanous-test' };
+const jobs = ['si-incident', 'si-pool-msb1'];
 
 function stage(rows: Array<{ event: string; data: Record<string, unknown> }>) {
   const dir = mkdtempSync(join(tmpdir(), 'pod-autopsy-'));
@@ -79,7 +79,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
           state: { terminated: { reason: 'Error', exitCode: 255, finishedAt: '2026-11-03T05:45:00Z' } } }] },
       }] }), stderr: '' };
       if (args[4] === 'get' && args[5] === 'events' && args.includes(`involvedObject.uid=${podUid}`)) {
-        return { status: 255, stdout: '', stderr: 'ssh: connect to host node-b port 22: Connection refused' };
+        return { status: 255, stdout: '', stderr: 'ssh: connect to host msb1 port 22: Connection refused' };
       }
       return s.kubectl(host, args);
     };
@@ -98,7 +98,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
 
   test('pod failure 요약은 허용된 로그 projection에 실리고 credential·본문·artifact path는 제외된다', () => {
     const event = ledgerLineToLogEvent(JSON.stringify({ runId: 'incident', event: 'pod-failure-capture', data: {
-      job: 'si-incident', jobUid: 'uid-si-incident', childRunId: 'run-si-incident', host: 'node-b', context: 'k3d-elanous-pool',
+      job: 'si-incident', jobUid: 'uid-si-incident', childRunId: 'run-si-incident', host: 'msb1', context: 'k3d-elanous-pool',
       namespace: 'elanous-test', attempt: 2, podName: 'si-incident-pod', podUid: 'pod-si-incident', podPhase: 'Failed',
       containerReason: 'Error', containerExitCode: -1, containerFinishedAt: '2026-10-31T01:00:00Z', containerRestartCount: 1,
       currentLogReadStatus: 'empty', currentLogBytes: 0, previousLogReadStatus: 'captured', previousLogBytes: 82,
@@ -107,7 +107,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
     } }), 'incident');
     expect(event?.event).toBe('pod-failure-capture');
     expect(event?.data).toMatchObject({ runId: 'incident', job: 'si-incident', jobUid: 'uid-si-incident', childRunId: 'run-si-incident',
-      host: 'node-b', podName: 'si-incident-pod', podUid: 'pod-si-incident', podPhase: 'Failed', containerReason: 'Error',
+      host: 'msb1', podName: 'si-incident-pod', podUid: 'pod-si-incident', podPhase: 'Failed', containerReason: 'Error',
       containerExitCode: -1, containerFinishedAt: '2026-10-31T01:00:00Z', containerRestartCount: 1,
       currentLogReadStatus: 'empty', currentLogBytes: 0, previousLogReadStatus: 'captured', previousLogBytes: 82,
       previousLogStderrCaptureStatus: 'saved', resultMarkerPresent: true, outcome: 'collected' });
@@ -118,7 +118,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
     expect(JSON.stringify(event)).not.toContain('private terminal payload');
   });
 
-  test('mbp incident와 pool-node-b 두 Job을 ledger placement에서 수집하고 기존 증거를 보존한다', () => {
+  test('mbp incident와 pool-msb1 두 Job을 ledger placement에서 수집하고 기존 증거를 보존한다', () => {
     const s = stage([{ event: 'incident', data: { host: 'mbp' } }, ...jobs.map(job => entered(job))]);
     expect(s.rows()[0]?.data).toMatchObject({ host: 'mbp' });
     for (const job of jobs) captureFailedPodJobs({ runId: 'incident', job, ledgerPath: s.ledger, artifactDir: s.dir, kubectl: s.kubectl, record: s.record, now: () => 1000 });
@@ -133,7 +133,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
       expect(row.data.childRunId).toBe(`run-${row.data.job}`);
     }
     expect(s.calls).toHaveLength(8);
-    expect(s.calls.every(call => call.host === 'node-b' && call.args[1] === placement.context && call.args[3] === placement.namespace)).toBe(true);
+    expect(s.calls.every(call => call.host === 'msb1' && call.args[1] === placement.context && call.args[3] === placement.namespace)).toBe(true);
     const firstEvidence = String(results[0]!.data.jobEvidence);
     expect(readFileSync(firstEvidence, 'utf8')).toContain(jobs[0]!);
     captureFailedPodJobs({ runId: 'incident', job: jobs[0]!, ledgerPath: s.ledger, artifactDir: s.dir, kubectl: s.kubectl, record: s.record, now: () => 2000 });
@@ -505,7 +505,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
       }] }), stderr: '' };
       if (args[4] === 'get' && args[5] === 'events') {
         eventReads++;
-        return eventReads === 1 ? { status: 255, stdout: '', stderr: 'ssh: connect to host node-b: Connection refused' }
+        return eventReads === 1 ? { status: 255, stdout: '', stderr: 'ssh: connect to host msb1: Connection refused' }
           : { status: 0, stdout: JSON.stringify({ items: [{ type: 'Warning', reason: 'FailedScheduling', eventTime: '2026-11-03T06:01:00Z' }] }), stderr: '' };
       }
       return s.kubectl(host, args);
@@ -541,7 +541,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
   test('Job 조회 실패는 SSH stderr 꼬리와 종료 코드를 사설 증거로 남긴다', () => {
     const job = jobs[0]!;
     const s = stage([entered(job)]);
-    const stderr = 'ssh: connect to host node-b port 22: Connection timed out';
+    const stderr = 'ssh: connect to host msb1 port 22: Connection timed out';
     captureFailedPodJobs({ runId: 'incident', job, ledgerPath: s.ledger, artifactDir: s.dir,
       kubectl: () => ({ status: 255, stdout: '', stderr }), record: s.record });
     const result = s.rows().at(-1)?.data;
@@ -598,10 +598,10 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
   test('podSelfImplementSpawn의 Failed Job 두 건은 mbp가 아닌 ledger host에서 수집한다', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pod-autopsy-entry-'));
     const runId = 'incident';
-    const spaces = ['incident', 'pool-node-b'];
+    const spaces = ['incident', 'pool-msb1'];
     const jobNames = spaces.map(podJobName);
     const reads: Array<{ host: string; args: readonly string[] }> = [];
-    const pool = { tryAcquire: () => ({ context: placement.context, sshHost: 'node-b', capacity: 2, k3dCluster: 'elanous-pool' }), release: () => {}, snapshot: () => ({}) };
+    const pool = { tryAcquire: () => ({ context: placement.context, sshHost: 'msb1', capacity: 2, k3dCluster: 'elanous-pool' }), release: () => {}, snapshot: () => ({}) };
     const kubectl: Kubectl = (args) => {
       const text = args.join(' ');
       if (text.includes('jsonpath={.metadata.uid}')) return { status: 0, stdout: '12345678-1234-1234-1234-123456789abc Running', stderr: '' };
@@ -611,7 +611,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
     };
     const failureCaptureKubectl = (host: string, args: readonly string[]) => {
       reads.push({ host, args });
-      if (host !== 'node-b' || args[1] !== placement.context || args[3] !== placement.namespace) return { status: 1, stdout: '', stderr: 'wrong host or placement' };
+      if (host !== 'msb1' || args[1] !== placement.context || args[3] !== placement.namespace) return { status: 1, stdout: '', stderr: 'wrong host or placement' };
       const job = args[4] === 'logs' ? args[5]?.replace(/^pod\//, '').replace(/-pod$/, '') : args[5] === 'pods' ? args[7]?.replace('job-name=', '') : args[6];
       if (!jobNames.includes(job ?? '')) return { status: 1, stdout: '', stderr: 'NotFound' };
       if (args[5] === 'job') return { status: 0, stdout: JSON.stringify({ metadata: { name: job, uid: '12345678-1234-1234-1234-123456789abc' } }), stderr: '' };
@@ -638,7 +638,7 @@ describe('AUTOPSY-FAILURE-IMMEDIATE-CAPTURE', () => {
         expect(readFileSync(String(row.data.logEvidence), 'utf8')).toBe(`${placement.host}:${row.data.job} log`);
       }
       expect(reads).toHaveLength(8);
-      expect(reads.every(read => read.host === 'node-b' && read.args[1] === placement.context && read.args[3] === placement.namespace)).toBe(true);
+      expect(reads.every(read => read.host === 'msb1' && read.args[1] === placement.context && read.args[3] === placement.namespace)).toBe(true);
       const foreignJob = podJobName('foreign-host');
       appendRunLedgerEntry({ runId, event: 'pod-job-applied', data: { job: foreignJob, childRunId: 'run-child', jobUid: '12345678-1234-1234-1234-123456789abc', ...placement, host: 'other-host' } }, dir);
       await podSelfImplementSpawn({ kubectl, failureCaptureRemote: failureCaptureKubectl, pool: pool as never,

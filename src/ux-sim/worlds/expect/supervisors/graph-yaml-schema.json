@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-YAML-SCHEMA": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-YAML-SCHEMA (GAP row 21): graphs/_schema/graph.v2.schema.yaml matches lowerGraphV2 parser parity and subsumes release-graph.schema.yaml"
+    }
+  }
+}

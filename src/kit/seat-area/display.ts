@@ -3,12 +3,12 @@
 // key, registry row, pane seat — and the stored tab label is not touched.
 //   general hand here           → display.hand.local   «🖐️ HAND-07»
 //   general hand on another host → display.hand.remote  «🛰️ HAND-21 · minim5»
-//   any other seat on another host → display.seat.remote «TC-H-REMOTE-1 · node-b» (absent = unchanged)
+//   any other seat on another host → display.seat.remote «TC-H-REMOTE-1 · msb1» (absent = unchanged)
 //   any other seat here (OP · COS · BRD · loop tabs) → unchanged: their titles are already their names.
 // 세 얼굴: 관측 = the els side list / `eln seat pool` names · 판단 근거 = naming rule (generalName) ⊕ the templates · 수복 = no policy,
 //          no template or an unreadable file → undefined (the screen keeps the plain id).
 import { generalName } from './contract.js';
-import type { SeatRolesPolicy } from './index.js';
+import { seatRuleOf, type SeatRolesPolicy } from './index.js';
 
 const fill = (t: string, seat: string, host: string): string => t.replaceAll('{seat}', seat).replaceAll('{host}', host);
 
@@ -27,4 +27,12 @@ export function seatDisplayName(seatRaw: string, host: string | undefined, polic
 export function isGeneralHand(seat: string, policy: SeatRolesPolicy): boolean {
   const g = generalName(seat, policy);
   return g.ok && g.kind === 'hand';
+}
+
+/** HND-ONE-SPACE (대표 12-02): is `seat` a hand of the shared pool — a declared `kind: hand · pool: true` row (HAND-* covers HAND-07,
+ *  HAND-CC-1 and HAND-AGY-4 · TC-H-* · HAND-TUI-* · MVP-B)? Its space is hands.home_workspace (HND) on whichever host its pane runs.
+ *  The policy default never makes a pool hand here (an undeclared seat keeps its own space). */
+export function isPoolHand(seat: string, policy: SeatRolesPolicy): boolean {
+  const { key, rule } = seatRuleOf(seat, policy);
+  return key !== 'default' && rule.kind === 'hand' && rule.pool;
 }

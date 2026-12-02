@@ -4,7 +4,7 @@
  *  the cwd and the version — the Next TUI uses it from 120 columns only while both still fit (next-tui.ts).
  *  turn/model/elapsed/tokens/queue/background stay defined for user layouts.
  *  STATUSLINE-SOURCES-RESPONSIVE slice 1: `fleet` (source machines · sources/machines.ts) — one exception-first value
- *  for the hosts («●» healthy · «⚑ node-c 1.4×» hot in red · «▲ …» warm in amber · «node-b ?» unknown), in md and lg
+ *  for the hosts («●» healthy · «⚑ minih 1.4×» hot in red · «▲ …» warm in amber · «msb1 ?» unknown), in md and lg
  *  after the version and dropped first; drawn only when a poller feeds it. provider / alerts stay for later slices. */
 // #38392 (대표): model_lg is the model on its own in the wide layout, drawn only when the turn sentence (facts, which
 // already names the model) is left out of the bottom line during a turn — so the model shows idle and running, once.

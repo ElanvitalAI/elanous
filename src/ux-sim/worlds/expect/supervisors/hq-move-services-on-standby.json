@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-MOVE-SERVICES-ON-STANDBY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HQ-MOVE-SERVICES-ON-STANDBY",
+      "reason": "HQ-MOVE-SERVICES-ON-STANDBY (0.4.3 P0): standby installs 4 inactive hqstate plists, promote hands off temporary nexus before launchd bootstrap with 0 port 31416 contention, duplicate nexus exits 0 cleanly, and handback restores primary with 0 overlap"
+    }
+  }
+}

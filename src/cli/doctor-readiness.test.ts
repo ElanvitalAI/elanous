@@ -130,7 +130,7 @@ describe('checkReadiness', () => {
     const tool = byId({ ...healthy, distro: 'debian', rgOnPath: false, codexOnPath: false, nodeOnPath: false }, 'harness-tools');
     expect(tool.status).toBe('manual');
     expect(tool.evidence).toContain('rg and codex missing');
-    expect(tool.remedy).toBe('sudo apt-get update && sudo apt-get install -y ripgrep');
+    expect(tool.remedy).toBe('sudo apt-get update && sudo apt-get install -y ripgrep && sudo apt-get update && sudo apt-get install -y ca-certificates curl && curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs && sudo npm install -g @openai/codex');
   });
 
   // 🩸 2026-09-25 amazonlinux:2: node 를 깔 줄이 없는데 `sudo npm install -g @openai/codex` 만 나가 npm 없음으로 죽었다.
@@ -163,10 +163,10 @@ describe('checkReadiness', () => {
     expect(unknown.remedy).toBeUndefined();
     expect(byId({ distro: 'unknown', rgOnPath: true, codexOnPath: false, nodeOnPath: true }, 'harness-tools').remedy).toBeUndefined();
     expect(byId({ distro: 'debian', rgOnPath: true, codexOnPath: false, nodeOnPath: false }, 'harness-tools').remedy)
-      .toBe('Install Node.js 20+ using the official distribution instructions at https://nodejs.org/en/download');
+      .toBe('sudo apt-get update && sudo apt-get install -y ca-certificates curl && curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs && sudo npm install -g @openai/codex');
     expect(byId({ rgOnPath: true, codexOnPath: true, nodeOnPath: true }, 'harness-tools').status).toBe('ok');
     const missingNode = byId({ distro: 'debian', rgOnPath: true, codexOnPath: true, nodeOnPath: false }, 'harness-tools');
-    expect(missingNode).toMatchObject({ status: 'manual', remedy: 'Install Node.js 20+ using the official distribution instructions at https://nodejs.org/en/download' });
+    expect(missingNode).toMatchObject({ status: 'manual', remedy: 'sudo apt-get update && sudo apt-get install -y ca-certificates curl && curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs' });
     expect(missingNode.evidence).toContain('node missing');
     const unknownMissingNode = byId({ distro: 'unknown', rgOnPath: true, codexOnPath: true, nodeOnPath: false }, 'harness-tools');
     expect(unknownMissingNode.status).toBe('manual');

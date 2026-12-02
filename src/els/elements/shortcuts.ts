@@ -129,9 +129,9 @@ export const shortcuts: ElementDef<ShortcutsProps> = {
   frames: ['popup'],
   dress: {},                                              // ELS-POPUP-STYLE fancy: bar · shading · shadow
   props: (raw) => shortcutsProps(raw),
-  // 출처: ELS-SHORTCUTS-POPUP — 110×27 cells holds both columns (≈46 lines → 24 a column) with the fancy shadow; a smaller
+  // 출처: ELS-SHORTCUTS-POPUP — 110×31 cells holds both columns (56 lines → 29 a column, ELS-RIGHT-SIDETAB 12-02) with the fancy shadow; a smaller
   // view clamps the box to itself (resolveRect) and the list turns into one scrolling column.
-  rect: () => ({ anchor: 'center', w: 110, h: 27 }),
+  rect: () => ({ anchor: 'center', w: 110, h: 31 }),
   render: (props, size, focused) => renderShortcuts(props, size, focused),
   key: (layer, bytes) => {
     const props = shortcutsProps(layer.props);

@@ -50,7 +50,7 @@ export const targetLabel = (t: SupplyTarget): string => `${t.kind}:${t.name}`;
 export interface SupplyPolicy { readonly allow: ReadonlyArray<{ readonly item: string; readonly targets: readonly string[] }> }
 
 /** 키 모양 거부 — sk-·ghp_·ems_·emt_·eyJ·긴 무작위. */
-const SECRET_SHAPE = /(sk-|ghp_|gho_|ems_|emt_|eyJ)|[A-Za-z0-9+/_=-]{40,}/;
+export const SECRET_SHAPE = /(sk-|ghp_|gho_|ems_|emt_|eyJ)|[A-Za-z0-9+/_=-]{40,}/;
 const TARGET_SPEC = /^(pod|ta|host|config-dir)(:[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$/;
 
 /** 순수 검증. 하나라도 어긋나면 정책 전체 무효(=전부 거부). */
@@ -122,6 +122,8 @@ export interface SupplyDelegates {
   readonly staticIssue: (item: string, to: string, ttlMs: number | undefined) => Promise<{ ok: true; leaseId: string; expiresAt: number } | { ok: false; reason: string }>;
   /** Pod/TA 주입기(Job Secret 마운트·env 이름 / 같은 Pod 경로). 미배선이면 거부. */
   readonly podSupply?: (item: string, target: SupplyTarget, ttlMs: number | undefined) => Promise<{ leaseId: string; expiresAt: number }>;
+  /** Pod/TA 주입 회수(Job Secret 마운트·env 제거) — podSupply 의 짝. 미배선이면 Pod/TA 임대 회수는 실패(=잔해)로 남는다. */
+  readonly podRevoke?: (leaseId: string) => Promise<boolean>;
   readonly oauthRevoke: (leaseId: string) => Promise<boolean>;
   readonly staticRevoke: (leaseId: string) => Promise<boolean>;
 }
@@ -178,7 +180,11 @@ export async function supply(req: { item: string; to: string; ttlMs?: number }, 
 }
 
 export async function revokeSupply(leaseId: string, deps: SupplyDeps): Promise<{ ok: boolean }> {
-  const ok = /^[A-Za-z0-9_-]{4,64}$/.test(leaseId) && ((await deps.delegates.staticRevoke(leaseId)) || (await deps.delegates.oauthRevoke(leaseId)));
+  // 회수 길 = 그 임대를 낸 길(원장 via). Pod/TA 임대(via pod)는 TTL 만료만 기다리지 않고 주입기 짝(podRevoke)으로 거둔다.
+  const via = readSupplyLedger(deps.configDir).filter(r => r.action === 'supply' && r.leaseId === leaseId).at(-1)?.via;
+  const ok = /^[A-Za-z0-9_-]{4,64}$/.test(leaseId) && (via === 'pod'
+    ? (deps.delegates.podRevoke ? await deps.delegates.podRevoke(leaseId) : false)
+    : ((await deps.delegates.staticRevoke(leaseId)) || (await deps.delegates.oauthRevoke(leaseId))));
   try { appendSupplyLedger(deps.configDir, { at: new Date((deps.now ?? Date.now)()).toISOString(), who: (deps.who ?? whoAmI)(), action: 'revoke', item: '-', target: '-', leaseId, ...(ok ? {} : { reason: 'not-found' }) }); } catch { /* */ }
   return { ok };
 }

@@ -11,8 +11,16 @@ export interface PluginNodeLoadResult {
 function parseRunSpec(raw: unknown): NodeKindRun {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('run must be an object');
   const spec = raw as Record<string, unknown>;
-  if (Object.keys(spec).length !== 1 || !['bash', 'http', 'skill', 'mcp', 'cft'].some((key) => key in spec)) {
-    throw new Error('run must contain exactly one bash, http, skill, mcp or cft executor');
+  if (Object.keys(spec).length !== 1 || !['bash', 'http', 'skill', 'mcp', 'cft', 'code'].some((key) => key in spec)) {
+    throw new Error('run must contain exactly one bash, http, skill, mcp, cft or code executor');
+  }
+  if ('code' in spec) {
+    const code = spec.code;
+    if (!code || typeof code !== 'object' || Array.isArray(code)
+      || typeof (code as Record<string, unknown>).lang !== 'string'
+      || typeof (code as Record<string, unknown>).file !== 'string') {
+      throw new Error('code run requires lang and file (inline code is forbidden)');
+    }
   }
   if ('mcp' in spec) {
     const mcp = spec.mcp;

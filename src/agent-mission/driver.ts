@@ -181,10 +181,10 @@ export type EvidenceMode =
   | { kind: 'test'; testPath: string; fileRel?: string };   // 변경 + tsc 0 + 특정 test pass
 
 // ── Agent backend (agent-agnostic PTY RFC) ──
-//   elanous 이 PTY 로 모는 코딩 에이전트를 교체 가능하게 추상화. 지금은 codex, 이후 claude/gemini/grok 확장.
+//   elanous 이 PTY 로 모는 코딩 에이전트를 교체 가능하게 추상화. 지금은 codex, 이후 claude/agy/grok 확장.
 //   (폴더/개념이 codex-mission 이던 것을 agent-mission 으로 일반화 — driver 는 backend 만 바꾸면 된다.)
 export interface AgentBackend {
-  name: 'codex' | 'claude' | 'gemini' | 'agy' | 'grok' | 'aside' | 'openclaw' | 'hermes';
+  name: 'codex' | 'claude' | 'agy' | 'grok' | 'aside' | 'openclaw' | 'hermes';
   /** PTY 실행 커맨드/인자. */
   cmd: string;
   args: string[];
@@ -214,10 +214,10 @@ export const codexBackend: AgentBackend = {
   },
 };
 
-// ── U3: claude/gemini/grok PTY backend 실구현 ──
+// ── U3: claude/agy/grok PTY backend 실구현 ──
 //   각 CLI 의 인터랙티브 PTY 모드를 auto-approve 플래그로 열어(codex --yolo 와 동형) 컨트롤 브레인이
 //   화면을 보며 몰 수 있게 한다. API 키는 scrubEnv 로 제거해 구독(oauth) 모드 강제(과금 회피·codex 패턴).
-//   플래그 출처(각 CLI --help): claude=--dangerously-skip-permissions · gemini=--yolo(전툴 자동승인) ·
+//   플래그 출처(각 CLI --help): claude=--dangerously-skip-permissions · agy=--dangerously-skip-permissions ·
 //   grok=--always-approve(전툴 자동승인).
 //   ⚠️ handleTrust 는 codex 전용(응답키 '1\r' 은 codex 메뉴 고유) — 다른 CLI 의 첫 trust/확인 화면
 //   응답키는 미검증이라 fabricate 하지 않는다(잘못된 키 주입이 무처리보다 나쁨). auto-approve 플래그가
@@ -270,7 +270,8 @@ export function claudeTrustChoice(screen: string): 'no-selected' | 'yes-selected
   return null;
 }
 
-/** gemini 백엔드 — ⭐ 실행체는 **Antigravity CLI(`agy`)** 다(대표 2026-08-18 결정).
+/** agy 백엔드 — **Antigravity CLI(`agy`)** 를 PTY 로 몬다(대표 2026-08-18 결정 · 11-30 «agy 자동으로»).
+ *  ✕ HAND-GEMINI-RETIRE — 옛 이름 `gemini` 는 별칭 없이 지웠다(내부 문서 `HAND-CONTRACT` §2·§2a).
  *
  *  ⛔⭐⭐⭐ 왜 `gemini` 가 아닌가 — ***그 CLI 는 «죽었다»***(2026-08-19 라이브 실측):
  *    `gemini -p "…"` ⇒ IneligibleTierError · ineligibleTiers=[{ reasonCode:'UNSUPPORTED_CLIENT',
@@ -280,8 +281,7 @@ export function claudeTrustChoice(screen: string): 'no-selected' | 'yes-selected
  *      ⇒ 📌 ***「인증이 산다」와 「쓸 수 있다」는 다른 값이다.*** 200 을 보고 「된다」고 읽지 마라.
  *    📄 배경·측정 = 내부 문서 `RFC-gemini-to-antigravity-cli-migration-2026-08-18` §4e-0
  *
- *  ⭐ 이름(`gemini`)은 «그대로 둔다»(대표 지시) — provider id·brand·budget·router 20+ 자리가 그 낱말을
- *    쓰고, 그것들은 이 backend 와 «다른 축»이다. 바뀌는 것은 «실행체»뿐이다.
+ *  ⭐ provider id·brand·budget·router 의 `gemini` 낱말은 이 backend 와 «다른 축»이라 그대로다.
  *
  *  🙋 ⛔ **사람 칸이 하나 있다** — `agy` 는 자기 OAuth 를 요구한다(client_id·redirect_uri 가 gemini-cli 와
  *    «다르다» · scope 에 aicode 포함). `~/.gemini/oauth_creds.json` 을 «안 쓴다».
@@ -290,8 +290,8 @@ export function claudeTrustChoice(screen: string): 'no-selected' | 'yes-selected
  *
  *  scrub: API 키(GEMINI/GOOGLE) + Vertex/ADC 트리거 → 과금 경로 차단, 남는 건 구독 로그인.
  *    ⚠️ agy 도 `GEMINI_API_KEY` 를 «본다»(CHANGELOG 1.1.13) — 그래서 이 목록이 여전히 필요하다. */
-export const geminiBackend: AgentBackend = {
-  name: 'gemini',
+export const agyBackend: AgentBackend = {
+  name: 'agy',
   cmd: 'agy',
   args: ['--dangerously-skip-permissions'],
   scrubEnv: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_APPLICATION_CREDENTIALS'],
@@ -353,7 +353,7 @@ export const asideBackend: AgentBackend = {
 const AGENT_BACKENDS: Record<string, AgentBackend> = {
   codex: codexBackend,
   claude: claudeBackend,
-  agy: { ...geminiBackend, name: 'agy' },
+  agy: agyBackend,
   grok: grokBackend,
   aside: asideBackend,
   openclaw: openclawBackend,
@@ -542,7 +542,7 @@ export function resolveDefaultBackend(
  * 이름으로 backend 해석. **미지정 → 디폴트 codex**(외부 에이전트 파이프라인 기본값·대표 허용).
  * ⚠️ U1(솔루션 애그노스틱) — **명시 지정한 미등록 backend 는 조용히 codex 로 폴백하지 않고 명시 에러**.
  *   조용한 폴백은 "선택 계약이 애그노스틱한 척하고 실배선은 codex 하나"인 것을 은폐한다(대표 지적:
- *   "지정해도 못 쓰는 게 결함"). U3 에서 claude/gemini/grok 실등록 완료(codex/claude/gemini/grok).
+ *   "지정해도 못 쓰는 게 결함"). U3 에서 claude/gemini/grok 실등록 완료 · HAND-GEMINI-RETIRE 로 gemini → agy(codex/claude/agy/grok).
  *   설계 = [[PLAN-unified-selfdev-cli-runDevPipeline-2026-07-25]] §3/§7 U1/U3.
  */
 export function resolveBackend(name?: string): AgentBackend {
@@ -638,7 +638,7 @@ export interface AgentMissionSpec {
   screensDir?: string;
   /** omni-crawl main.ts 경로. */
   omniCrawlPath?: string;
-  /** 구동할 에이전트 backend(기본 codexBackend). claude/gemini/grok 확장점. */
+  /** 구동할 에이전트 backend(기본 codexBackend). claude/agy/grok 확장점. */
   agent?: AgentBackend;
   /** Claude CLI 비대화형 stream-json 실행. 다른 backend 에서는 거부. */
   headless?: boolean;

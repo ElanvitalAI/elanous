@@ -39,7 +39,16 @@ export function liveContext(now: Date = new Date()): LiveContext {
   const target = butlerTarget({ hqRoot: join(homedir(), 'elanous-hq') });
   const version = target.version;
   const items = listChecklist(version).items;
-  const cells: CellIn[] = items.map(i => ({ id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.writer?.seat ? { writerSeat: i.writer.seat } : {}) }));
+  const leaseSeatFor = (cellId: string): string | undefined => {
+    try {
+      const { activeLease, fileLeaseStore } = require('../nexus/cell-writer-lease.js') as typeof import('../nexus/cell-writer-lease.js');
+      return activeLease(fileLeaseStore(join(stateRoot, 'nexus', 'cell-writer-leases.jsonl')).read(), version, cellId, now.getTime())?.seat;
+    } catch { return undefined; }
+  };
+  const cells: CellIn[] = items.map(i => {
+    const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat;
+    return { id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
+  });
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
   const lg = require('../land-graph/land-graph.js') as typeof import('../land-graph/land-graph.js');
   const landed = new Map<number, string>();
@@ -108,7 +117,8 @@ export function liveContext(now: Date = new Date()): LiveContext {
     sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts: (cell) => collectPrFacts(evidencePrRefs(cell.evidence ?? ''), collectorDeps),
-    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); return i ? { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(i.writer?.seat ? { writerSeat: i.writer.seat } : {}) } : null; },
+    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; return { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; },
+    leaseOf: (cell) => leaseSeatFor(cell),
     judgeCriterion: input => classifyBoardRequirements(input),
     decomposeCriterion: (cellId, criterion) => decomposeDoneCriterion(cellId, criterion),
     judgeModel: (() => { try { const r = judgeLlmRoute(); return r.ok ? `${r.provider}/${r.model}` : `unavailable: ${r.why}`; } catch (e) { return `unavailable: ${String(e).slice(0, 80)}`; } })(),
@@ -175,7 +185,7 @@ export function liveContext(now: Date = new Date()): LiveContext {
       const gl = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
       const root = effectiveInstanceRoot();
       return {
-        submit: (kind: 'e4-evidence' | 'sim-scene', params: Readonly<Record<string, string>>) => {
+        submit: (kind: 'e4-evidence' | 'sim-scene' | 'pregate-light', params: Readonly<Record<string, string>>) => {
           const r = gd.submit(gl.liveDeskStore(root), gl.loadJobKinds(), { kind, by: BUTLER_SEAT, params }, Date.now());
           return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt };
         },

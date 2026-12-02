@@ -25,6 +25,7 @@ done_when:
 rights:
   actions:
     - answer
+    - delegate
     - brief
     - fold
     - close
@@ -54,11 +55,13 @@ policies:
   op_queue_depth_max: 10
   op_inbound_decision_ratio_min: 0.5
   auto_closed_share_min: 0.6
-  op_wakes_per_hour_max: 20
+  op_wakes_per_hour_max: 6
   block_auto_answer_share_min: 50
   brief_window_min: 15
   brief_overdue_min: 30
   op_inbound_from_cos_per_hour_max: 6
+  bundle_guarantee_min: 30
+  fold_guarantee_min: 60
   steward_tick_every_min: 10
   jev_calls_per_tick: 12
   brief_llm_per_hour: 6
@@ -67,6 +70,20 @@ policies:
   kpi_window_h: 24
   state_keep_h: 48
   max_per_tick: 40
+  tick_budget_sec: 90
+  heavy_floor_sec: 15
+  items_per_tick_max: 40
+  queue_age_target_min: 15
+  info_consume_after_min: 120
+  thread_classify_budget_sec: 75
+  thread_delegate_budget_sec: 15
+  thread_delegate_items_max: 40
+  thread_delegate_lag_target_min: 15
+  thread_calibrate_lag_target_min: 70
+  thread_backlog_ticks: 3
+  cos_stall_after_min: 15
+  op_inbound_total_per_day_max: 100
+  stage_balance_breaches_max: 0
   cooldown_min: 2
   escalate_after_min: 30
   heartbeat_every_min: 5
@@ -85,12 +102,14 @@ policies:
 authority:
   executes:
     - answer
+    - delegate
     - brief
     - fold
     - close
     - crown-draft
   undo:
     answer: reopen
+    delegate: reopen
     brief: reopen
     fold: reopen
     close: reopen
@@ -102,6 +121,17 @@ authority:
     - brief_llm_per_hour
     - crown_drafts_per_tick
     - op_inbound_from_cos_per_hour_max
+    - bundle_guarantee_min
     - brief_window_min
     - brief_overdue_min
+    - fold_guarantee_min
+    - tick_budget_sec
+    - heavy_floor_sec
+    - items_per_tick_max
+    - info_consume_after_min
+    - thread_classify_budget_sec
+    - thread_delegate_budget_sec
+    - thread_delegate_items_max
+    - thread_backlog_ticks
+    - cos_stall_after_min
   respect_hold: true

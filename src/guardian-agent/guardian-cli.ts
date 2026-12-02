@@ -19,6 +19,28 @@ export function cards(root: string | null = (() => { try { return stateRoot(); }
 
 export function registerGuardianCommands(loop: Command): void {
   const g = loop.command('guardian').description('수호자 (guardian) — loop agent v2: sanitize test universes · route to the least-loaded local host · hand capacity vs ready supply · voice (loop:guardian)');
+  // An explicit, fixture-only door: never consumes live inboxes or reaches the operational host catalog.
+  g.command('onboard-simulate <message>').description('Run res:onboard:<host> against an isolated JSON fixture (no real registration)')
+    .requiredOption('--fixture <path>', 'JSON map of simulated host inputs')
+    .option('--mail-isolated', 'deliver through a new disposable mail and registry universe')
+    .action(async (message: string, o: { fixture: string; mailIsolated?: boolean }) => {
+      try {
+        const { OnboardSimulation } = await import('../res-graphs/onboard-simulation.js');
+        const { runNode } = await import('../res-graphs/res-nodes.js');
+        const hosts = JSON.parse(readFileSync(o.fixture, 'utf8'));
+        if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) throw new Error('fixture must be a host map');
+        if (o.mailIsolated) {
+          const { runIsolatedOnboardMail } = await import('../res-graphs/onboard-mail-isolated.js');
+          const receipt = runIsolatedOnboardMail(message, hosts);
+          console.log(JSON.stringify(receipt));
+          if (receipt.result.outcome !== 'registered') process.exitCode = 1;
+          return;
+        }
+        const result = runNode('onboard-simulate', { nodeInput: { message } }, { onboardSimulation: new OnboardSimulation(hosts) });
+        console.log(JSON.stringify(result));
+        if (result.outcome !== 'registered') process.exitCode = 1;
+      } catch (error) { console.error(`guardian onboard-simulate: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
   g.command('tick').description('One wake: sanitize → route → hand-scale proposals → report, then voice turns for waiting mail').option('--json').action(async (o: { json?: boolean }) => {
     try {
       const { guardianLive } = await import('./live.js');

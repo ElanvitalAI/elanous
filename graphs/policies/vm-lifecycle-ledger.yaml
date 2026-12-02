@@ -1,0 +1,16 @@
+# VM-LIFECYCLE-LEDGER declarative policy (0.4.12)
+# Durable code-backed VM start/stop/restart ledger replacing manual CLOUD-RESTART-LEDGER.
+schema: 1
+requireActor: true
+requireReason: true
+requireRestartCommandOnStop: true
+requireDiskPreservedFlagOnStop: true
+allowedActions:
+  - start
+  - stop
+  - restart
+allowedProviders:
+  - aws
+  - gcp
+  - local
+  - other

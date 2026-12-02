@@ -21,6 +21,7 @@ import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { resolveHandEditExecutionMode, type HandEditPolicyContext } from '../boot/daemon-tools/delegate-agent.js';
 
 export const LOCAL_INSTRUCTIONS_FILE = 'AGENTS.local.md';
 const COMPAT_LOCAL_FILE = 'CLAUDE.local.md';
@@ -88,7 +89,23 @@ export function extractFirstPrinciple(agentsMd: string): string | null {
   return body.length > PRINCIPLE_MAX ? `${body.slice(0, PRINCIPLE_MAX)}…` : body;
 }
 
-export function renderLocalInstructionsTemplate(input: { seat: string; readmeHead: string | null; principle: string | null; at: string }): string {
+export function renderHandDirectEditAuthorityGuidance(policy: HandEditPolicyContext): string | null {
+  const decision = resolveHandEditExecutionMode(policy);
+  if (decision.mode !== 'direct-edit') return null;
+  return [
+    '## 직접 편집 폴백 (위임 경로 0)',
+    '- 직접 편집 권한이 선언된 구현 손에서 위임 경로(SelfImplement/RunDevHarness·TA)가 0이므로 자기 격리 git worktree 에서 직접 구현한다.',
+    '- 기존 관문(pregate·리뷰·PR)을 그대로 유지하며 신규 TA 를 발사하지 않는다(TA 신규 발사 0).',
+  ].join('\n');
+}
+
+export function renderLocalInstructionsTemplate(input: {
+  seat: string;
+  readmeHead: string | null;
+  principle: string | null;
+  at: string;
+  directEditPolicy?: HandEditPolicyContext;
+}): string {
   const out = [
     `# ${input.seat} 자리 — 로컬 지시 (TUI 가 ${input.at} 에 만들었다 · 사람이 고쳐도 된다)`,
     '',
@@ -98,6 +115,12 @@ export function renderLocalInstructionsTemplate(input: { seat: string; readmeHea
     input.readmeHead ?? `- 미관측: ~/elanous-hq/seat-state/${input.seat}/README.md 없음 — 역할은 사람에게 묻고 이 절을 채워라.`,
     '',
   ];
+  const directEditGuidance = input.directEditPolicy
+    ? renderHandDirectEditAuthorityGuidance(input.directEditPolicy)
+    : null;
+  if (directEditGuidance) {
+    out.push(directEditGuidance, '');
+  }
   if (input.principle) {
     out.push('## 제1원칙 (요지)', '> 정본 = 저장소 AGENTS.md §제1원칙 — 아래는 발췌다. 어긋나면 정본이 이긴다.', '', input.principle, '');
   }

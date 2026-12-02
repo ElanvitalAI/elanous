@@ -7,3 +7,13 @@ numericAssertions:
   - { id: paired-baseline, rule: Compare baseline and candidate on the same test set and record both outcomes. }
   - { id: measured-time-budget, rule: Compare elapsed duration with the declared timeout from the same execution. }
   - { id: generation-based-expiry, rule: Expire accepted regressions by release-run generations, not wall-clock guesses. }
+reviewRound1RequirementCheck:
+  source: 'OPS-RULES §리뷰 1라운드'
+  requiredOnRound: 1
+  omitFromRound: 2
+  missingAction: mustFix
+  fields:
+    - { key: goal, label: '골·판정식' }
+    - { key: split, label: '골 쪼개기·기존 구현 중복' }
+    - { key: universe, label: '시험 우주·시뮬 우주·이벤트 합성 활용' }
+    - { key: coreEdge, label: '핵심/엣지 분리' }

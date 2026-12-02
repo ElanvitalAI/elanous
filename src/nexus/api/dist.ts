@@ -9,7 +9,7 @@
 // The manifest is a small XML document that points at the IPA and
 // declares bundle-id / version / title. Both files have to be served
 // over HTTPS; the Tailscale Serve TLS terminator we already run
-// (`pwa share enable` → `https://mbp.tailnet-example.ts.net:31415/...`)
+// (`pwa share enable` → `https://mbp.tail42c899.ts.net:31415/...`)
 // satisfies that requirement at zero additional cost.
 //
 // Files live under `~/.elanous/dist/`:

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CLEANUP-VM-BURST-STANDBY, module: src/ux-sim/sim-world/supervisors/cleanup-vm-burst.ts }

@@ -19,6 +19,9 @@ export interface StorageConfig {
   bucket: string;
   publicBucket: string;
   prefix: string;
+  /** Isolated test-account buckets (MEMBER-FILE-SPACE-OWNERSHIP): test accounts never write to production buckets. */
+  testBucket?: string;
+  testPublicBucket?: string;
   /** Shared SQLite path used to coordinate app quota reservations across remote-store writers. */
   quotaLedgerPath?: string;
   gcs?: { project: string };
@@ -73,6 +76,46 @@ export interface ObjectStore {
   publicUrl(key: string): string | null;
 }
 
+export type MemberFileVisibility = 'private' | 'public';
+
+/**
+ * Build a validated member-scoped object key (`members/<handle>/{private,public}/<rel>`).
+ * Decodes at most once and fails closed on traversal, NUL, encoded separators, or invalid handles.
+ */
+export function memberObjectKey(handle: string, visibility: MemberFileVisibility, key: string): string {
+  if (
+    !/^[a-z][a-z0-9_]{2,29}$/.test(handle)
+    || ['em_', 'emk_', 'emt_'].some((prefix) => handle.startsWith(prefix))
+    || (visibility !== 'private' && visibility !== 'public')
+  ) {
+    throw new Error('invalid member handle or visibility');
+  }
+  if (!key || key.startsWith('/') || key.includes('\\') || key.includes('\0') || key.startsWith('members/')) {
+    throw new Error('invalid member-relative object key');
+  }
+  let decoded = key;
+  if (key.includes('%')) {
+    try {
+      decoded = decodeURIComponent(key);
+    } catch {
+      throw new Error('invalid member-relative object key: bad encoding');
+    }
+    if (decoded.includes('%') || decoded.includes('\\') || decoded.includes('\0')) {
+      throw new Error('invalid member-relative object key: encoded separator or double encoding');
+    }
+    const rawSlashes = (key.match(/\//g) ?? []).length;
+    const decSlashes = (decoded.match(/\//g) ?? []).length;
+    if (decSlashes !== rawSlashes) {
+      throw new Error('invalid member-relative object key: encoded path separator');
+    }
+  }
+  const parts = decoded.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part))) {
+    throw new Error('invalid member-relative object key');
+  }
+  return `members/${handle}/${visibility}/${parts.join('/')}`;
+}
+
 /** Build a validated app-scoped key without accepting a caller supplied prefix. */
 export function appObjectKey(appSlug: string, key: string): string {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(appSlug)
@@ -101,6 +144,8 @@ interface RawStorage {
   provider?: unknown;
   bucket?: unknown;
   publicBucket?: unknown;
+  testBucket?: unknown;
+  testPublicBucket?: unknown;
   prefix?: unknown;
   localDir?: unknown;
   quotaLedgerPath?: unknown;
@@ -153,6 +198,10 @@ export function resolveStorageConfig(
   if (env.ELANOUS_S3_DISABLED === '1') provider = 'local';
 
   const cfg: StorageConfig = { provider, localDir, bucket, publicBucket, prefix };
+  const testBucket = str(storage.testBucket) || str(env.ELANOUS_STORAGE_TEST_BUCKET);
+  const testPublicBucket = str(storage.testPublicBucket) || str(env.ELANOUS_STORAGE_TEST_PUBLIC_BUCKET);
+  if (testBucket) cfg.testBucket = testBucket;
+  if (testPublicBucket) cfg.testPublicBucket = testPublicBucket;
   if (str(storage.quotaLedgerPath)) cfg.quotaLedgerPath = expandHome(str(storage.quotaLedgerPath));
   const project = str(storage.gcs?.project);
   if (project) cfg.gcs = { project };
@@ -205,6 +254,40 @@ export function resolveBucket(cfg: StorageConfig, key: string, forcePublic = fal
     throw new Error(`저장소 버킷이 설정되지 않았다: ${which}`);
   }
   return { kind, bucket };
+}
+
+/**
+ * Resolve the storage bucket for a member file space, enforcing isolated test-account buckets
+ * (fail-closed if a test account lacks a distinct isolated bucket from production).
+ */
+export function resolveMemberBucket(
+  cfg: StorageConfig,
+  visibility: MemberFileVisibility,
+  options?: { readonly isolatedTestAccount?: boolean },
+): { kind: BucketKind; bucket: string; isolated: boolean } {
+  const kind: BucketKind = visibility === 'public' ? 'public' : 'private';
+  if (options?.isolatedTestAccount) {
+    const prodBucket = kind === 'public' ? cfg.publicBucket : cfg.bucket;
+    if (cfg.provider === 'local') {
+      const configured = kind === 'public' ? cfg.testPublicBucket : cfg.testBucket;
+      const bucket = configured || `test-${kind}`;
+      if (prodBucket && bucket === prodBucket) {
+        throw new Error('isolated test bucket must be distinct from production bucket');
+      }
+      return { kind, bucket, isolated: true };
+    }
+    const testBucket = kind === 'public' ? cfg.testPublicBucket : cfg.testBucket;
+    if (!testBucket) {
+      const which = kind === 'public' ? 'storage.testPublicBucket' : 'storage.testBucket';
+      throw new Error(`isolated test bucket required for test account: ${which}`);
+    }
+    if (testBucket === prodBucket) {
+      throw new Error('isolated test bucket must be distinct from production bucket');
+    }
+    return { kind, bucket: testBucket, isolated: true };
+  }
+  const resolved = resolveBucket(cfg, `members/placeholder/${visibility}/file`, visibility === 'public');
+  return { ...resolved, isolated: false };
 }
 
 function logOp(event: 'put' | 'get' | 'delete' | 'failed', data: { provider: StorageProvider; bucketKind: BucketKind; key: string; ms: number }): void {

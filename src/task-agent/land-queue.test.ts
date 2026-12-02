@@ -14,7 +14,7 @@ const input = (): QueueLandingInput => {
   roots.push(root);
   return { card: 'ta-example', pr: 123, head, cwd: root, statePath: join(root, 'tasks.json'),
     reviewResult: join(root, 'review-results', `ta-example-123-${head.slice(0, 12)}.json`),
-    command: '/ops/land-enqueue.sh', remote: 'node-c', entry: '/ops/bin/elanous.mjs', configDir: root };
+    command: '/ops/land-enqueue.sh', remote: 'minih', entry: '/ops/bin/elanous.mjs', configDir: root };
 };
 // LAND-REFUSAL-EXEC — these cases pin the refusal contract; the recover@1 run has its own tests
 // (src/cli/pr-land-refusal-edge.test.ts), so they skip the real unit spawn.
@@ -23,7 +23,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 
 const review = JSON.stringify({ pr: 123, headCommit: head, basedOn: 'c'.repeat(40),
   basedOnReview: 'baseline-123-cccccccccccc.json', verdict: 'warn', reviewed: true, mustFix: [] });
-const summary = { head40: head, base40: base, remoteHost: 'node-c', verdict: 'passed', exitCode: 0,
+const summary = { head40: head, base40: base, remoteHost: 'minih', verdict: 'passed', exitCode: 0,
   introduced: 0, unknown: 0, preconditionUnmet: 0 };
 
 test('exact-head review, measured remote gate, then one queue call; no merge command', async () => {
@@ -41,7 +41,7 @@ test('exact-head review, measured remote gate, then one queue call; no merge com
   });
   expect(result.status).toBe(0);
   expect(commands.map((call) => call.command)).toEqual([process.execPath, process.execPath, process.execPath, process.execPath, 'gh', source.command]);
-  expect(commands[3]!.args).toContain('node-c');
+  expect(commands[3]!.args).toContain('minih');
   expect(commands[3]!.args).toContain(base);
   expect(commands[5]!.args).toEqual(['123', source.cwd, '--review', source.reviewResult, '--expected-head', head]);
   expect(commands[5]!.env?.LAND_RR_DIR).toBe(dirname(source.reviewResult));

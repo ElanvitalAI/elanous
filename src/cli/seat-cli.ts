@@ -10,6 +10,8 @@ import { defaultMsgStorePath, readUnreadCount } from '../msg/msg-store.js';
 import { parseKnowhowItems, splitKnowhow } from '../seat-loop/seat-knowhow.js';
 import { scopeStopWarnings } from '../seat-scope/stop-expiry.js';
 import { auditSeatContracts, contractCardRows, contractLine, liveContractInputs, liveSeatContract, pruneCandidates, renameTargetName, type SeatContract } from '../kit/seat-area/contract.js';
+import { kindOfCommand } from '../els/foreground.js';
+import { shellExecsAgent } from '../els/core.js';
 
 export const SEAT_ROLES = ['OP', 'TC', 'MK', 'UX'] as const;
 export type SeatRole = typeof SEAT_ROLES[number];
@@ -313,7 +315,41 @@ export function collectSeatLadderSections(seat: string, agent: SeatAgent, option
   ];
 }
 
-/** The live els panes with a seat (local `els ls` · socket) · null = els unavailable (no live-pane anomalies). */
+const AGENT_LIVE_KINDS: ReadonlySet<string> = new Set(['eln', 'codex', 'claude', 'claude-code']);
+
+/** Infer agent runtime kind immediately after `els new`, before the async foreground probe ticks. */
+export function inferLivePaneKind(pane: { readonly kind?: string; readonly command?: readonly string[] }): string | undefined {
+  if (pane.kind && AGENT_LIVE_KINDS.has(pane.kind)) return pane.kind;
+  if (Array.isArray(pane.command) && pane.command.length > 0) {
+    const direct = kindOfCommand(pane.command);
+    if (AGENT_LIVE_KINDS.has(direct)) return direct;
+    if (shellExecsAgent(pane.command)) {
+      const m = /(?:^|[;&|\n]\s*)exec\s+(?:\S*\/)?(eln|elanous|codex|claude|grok)(?:\s[^;&|\n]*)?\s*$/u.exec((pane.command[2] ?? '').trim());
+      if (m?.[1]) return m[1] === 'elanous' ? 'eln' : m[1];
+    }
+  }
+  return pane.kind;
+}
+
+/** Parse `els ls` JSON payload into live seat pane descriptors; returns null on unreadable/non-object payloads. */
+export function parseLiveElsList(message: string): { panes: Array<{ seat: string; address: string; kind?: string }>; workspaces: Array<{ name: string; id?: string; coordinatorSeat?: string | null }> } | null {
+  try {
+    const list = JSON.parse(message) as { panes?: Array<{ seat?: string | null; address?: string; state?: string; ptyId?: string; kind?: string; command?: readonly string[] }>; workspaces?: Array<{ id?: string; name?: string; coordinatorSeat?: string | null }> };
+    if (!list || typeof list !== 'object' || !Array.isArray(list.panes)) return null;
+    return {
+      panes: list.panes
+        .filter((p) => p.seat && p.address && p.state !== 'exited' && p.ptyId)
+        .map((p) => {
+          const kind = inferLivePaneKind(p);
+          return { seat: p.seat!, address: p.address!, ...(kind ? { kind } : {}) };
+        }),
+      workspaces: (list.workspaces ?? [])
+        .filter((w) => typeof w.name === 'string' && w.name)
+        .map((w) => ({ name: w.name!, ...(w.id ? { id: w.id } : {}), ...(w.coordinatorSeat ? { coordinatorSeat: w.coordinatorSeat } : {}) })),
+    };
+  } catch { return null; }
+}
+
 /** The live els list (local socket): seat panes (not exited · with a PTY) ⊕ workspaces (name · coordinator) · null = els unavailable. */
 export async function liveElsList(): Promise<{ panes: Array<{ seat: string; address: string; kind?: string }>; workspaces: Array<{ name: string; id?: string; coordinatorSeat?: string | null }> } | null> {
   try {
@@ -321,11 +357,7 @@ export async function liveElsList(): Promise<{ panes: Array<{ seat: string; addr
     const { elsSocketPath } = await import('../els/server.js');
     const listed = await requestEls(elsSocketPath(), { op: 'ls' });
     if (listed.exitCode !== 0) return null;
-    const list = JSON.parse(listed.message) as { panes?: Array<{ seat?: string | null; address?: string; state?: string; ptyId?: string; kind?: string }>; workspaces?: Array<{ id?: string; name?: string; coordinatorSeat?: string | null }> };
-    return {
-      panes: (list.panes ?? []).filter((p) => p.seat && p.address && p.state !== 'exited' && p.ptyId).map((p) => ({ seat: p.seat!, address: p.address!, ...(p.kind ? { kind: p.kind } : {}) })),
-      workspaces: (list.workspaces ?? []).filter((w) => typeof w.name === 'string' && w.name).map((w) => ({ name: w.name!, ...(w.id ? { id: w.id } : {}), ...(w.coordinatorSeat ? { coordinatorSeat: w.coordinatorSeat } : {}) })),
-    };
+    return parseLiveElsList(listed.message);
   } catch { return null; }
 }
 
@@ -361,6 +393,20 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
         facts = contextFacts(snapshot);
       } catch { facts = []; contextUpdated = '미관측: contextNow 조회 실패'; }
       const sections = collectSeatBootSections(seat, { home, msgPath: options.msgPath?.() ?? defaultMsgStorePath(), ...(contract ? { contract: () => contract! } : {}) }).sections;
+      try {
+        const { isHandSeat, resolveHandSupplyModel } = await import('../seat/hand-model-enforce.js');
+        if (isHandSeat(seat)) {
+          const supply = resolveHandSupplyModel(seat, { root: dirname(seatStateRootOf(home)) });
+          if (supply) {
+            sections.push({
+              title: '공급 계획 모델',
+              source: 'graphs/policies/llm/hands.yaml',
+              updated: (options.now?.() ?? new Date()).toISOString(),
+              rows: [`시작 모델 ${supply.provider}/${supply.model} (HAND-MODEL-ENFORCE)`],
+            });
+          }
+        }
+      } catch { /* fail-open when supply policy is unavailable */ }
       if (agent !== undefined) sections.push(...collectSeatLadderSections(seat, agent as SeatAgent, { home, repoRoot: options.repoRoot?.() ?? fileURLToPath(new URL('../../', import.meta.url)), now: options.now?.() ?? new Date() }));
       console.log(renderSeatBootCard(seat as SeatRole, sections, facts, contextUpdated));
     });
@@ -496,27 +542,36 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
   // (전환 = 손 TUI 의 다음 턴 경계 적용 · 영수 원장 seat-model/enforce-receipts.jsonl) — claude/비-eln/30분+ 장기 턴/pick 없음은 OP 카드.
   command.command('model-enforce').description('Model-compliance sweep for running hand tabs (HAND-MODEL-ENFORCE): panes model vs the supply plan (llm/hands.yaml) — a mismatched eln tab switches at its next turn boundary (seat-model directive rewrite + receipt ledger) · claude/other runtime/long-turn/no-pick → OP card · readback «정책 밖 모델 탭 n» (guardian KPI out_of_policy_model_tabs)')
     .option('--dry', 'verdicts + receipts only — the directive and the ledger stay untouched')
+    .option('--snapshot', 'also write the guardian KPI snapshot ({stateRoot}/loop-agents/guardian/hand-model-enforce.json)')
     .option('--json', 'print as JSON (verdicts ⊕ receipts ⊕ KPI)')
-    .action(async (flags: { dry?: boolean; json?: boolean }) => {
-      const { enforceHandModelPolicy, handModelTabRowFromPane } = await import('../seat/hand-model-enforce.js');
+    .action(async (flags: { dry?: boolean; snapshot?: boolean; json?: boolean }) => {
+      const { enforceHandModelPolicy, handModelTabRowFromPane, readUsedShareLive } = await import('../seat/hand-model-enforce.js');
+      const { runHandModelEnforceTick } = await import('../seat/hand-model-enforce-tick.js');
       const { federationListing } = await import('./els-cli.js');
-      const { usedShareFromSnapshot } = await import('../seat/model-by-difficulty.js');
-      const { llmUsageCachePath, parseLlmUsageSnapshot } = await import('../statusline/sources/llm-usage.js');
       const { llmPackView } = await import('../kit/resource-facts/llm-pack.js');
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      if (flags.snapshot) {
+        const res = await runHandModelEnforceTick({ stage: flags.dry ? 'manual' : 'live' });
+        if (flags.json) {
+          console.log(JSON.stringify({ outOfPolicy: res.outOfPolicy, verdicts: res.snapshot.verdicts, receipts: res.snapshot.receipts, snapshotPath: res.snapshotPath }, null, 2));
+        } else {
+          for (const line of res.snapshot.lines) console.log(line);
+        }
+        return;
+      }
       const root = effectiveInstanceRoot();
+      const now = new Date();
       const listed = await federationListing();
       const rows = (listed?.panes ?? [])
-        .map(pane => handModelTabRowFromPane(pane, root))
+        .map(pane => handModelTabRowFromPane(pane, root, { nowMs: now.getTime() }))
         .filter((row): row is NonNullable<ReturnType<typeof handModelTabRowFromPane>> => row !== null);
-      const snap = parseLlmUsageSnapshot(readFileSync(llmUsageCachePath(), 'utf8'));
       const claudeHands = llmPackView('claude-hands') as { claude_code?: { launch?: { model?: string } } };
       const out = enforceHandModelPolicy(rows, {
         root,
-        usedShare: (provider) => usedShareFromSnapshot(snap, provider),
+        usedShare: readUsedShareLive(),
         claudeLaunchModel: claudeHands?.claude_code?.launch?.model ?? 'opus',
         opSeat: 'OP',
-        now: new Date(),
+        now,
         dry: flags.dry === true,
       });
       if (flags.json) {
@@ -579,8 +634,12 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
       const { seatVeto } = await import('../seat/seat-veto.js');
       const { liveSeatVetoDeps } = await import('../seat/seat-assign-live.js');
       const result = seatVeto({ cellId, actor, reason: flags.reason, ...(flags.to ? { to: flags.to } : {}), ...(flags.version ? { version: flags.version } : {}) }, liveSeatVetoDeps());
-      // FED-FACT-OP-ACTIONS — veto (unassign) or reassign (--to) is the vetoing seat's action. Fail-open.
-      if (result.ok) (await import('../fed-state/actions.js')).recordAction({ kind: result.to ? 'reassign' : 'veto', by: actor, cell: result.cellId, ...(result.to ? { to: result.to } : {}), ref: result.version, why: flags.reason, source: 'seat-veto' });
+      // FED-FACT-RELEASE-KIND — board returns record cell:release (separate from steward cell:veto); --to records cell:reassign. Fail-open.
+      if (result.ok) {
+        const actions = await import('../fed-state/actions.js');
+        const kind = actions.classifySeatVetoAction({ actor, from: result.from, to: result.to, audit: result.audit });
+        actions.recordAction({ kind, by: actor, cell: result.cellId, ...(result.to ? { to: result.to } : {}), ref: result.version, why: flags.reason, source: 'seat-veto' });
+      }
       if (flags.json) console.log(JSON.stringify(result));
       else if (result.ok) for (const line of result.lines) console.log(line);
       else console.error(result.reason);
@@ -598,6 +657,38 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
       console.log(claim.ok ? `wake claimed: ${seat.toUpperCase()} by ${flags.by}` : claim.line);
       // RAIL30 ⑤ — exit 6 = the seat ignored 2 wakes for this cause: raise one ✋ (first refusal only), do not wake.
       process.exitCode = claim.ok ? 0 : claim.unanswered ? 6 : 5;
+    });
+  command.command('attention <seat>').description('SIGNAL-ATTENTION-CHANNEL: send a wake-only panel signal (idle-nudge · coach-card · steward-wake · assign-wake) with 0 mail writes')
+    .requiredOption('--source <source>', 'idle-nudge | coach-card | steward-wake | assign-wake')
+    .requiredOption('--line <text>', 'single-line wake prompt')
+    .option('--cell <id>', 'the cell the wake is about')
+    .option('--json', 'JSON output')
+    .action(async (seat: string, flags: { source: string; line: string; cell?: string; json?: boolean }) => {
+      const { defaultAttentionAuditPath, normalizeAttentionSource, sendAttentionSignal } = await import('../seat/attention-channel.js');
+      const { defaultWakeLedgerPath } = await import('../seat/wake-ledger.js');
+      const { lastTurnAt } = await import('../msg/diverted-mail.js');
+      const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
+      let last: number | null = null;
+      try { last = lastTurnAt(seat); } catch { last = null; }
+      const source = normalizeAttentionSource(flags.source);
+      const result = sendAttentionSignal(
+        { seat, source, line: flags.line, ...(flags.cell ? { cell: flags.cell } : {}), ...(last === null ? {} : { lastActivityMs: last }) },
+        {
+          wakeLedgerPath: defaultWakeLedgerPath(),
+          auditPath: defaultAttentionAuditPath(),
+          deliverPane: ({ seat: targetSeat, line }) => {
+            const run = spawnElanousSync(['els', 'send', targetSeat, line], { encoding: 'utf8' });
+            return {
+              ok: run.status === 0,
+              transport: 'els-pane',
+              detail: String(run.stdout || run.stderr || '').trim() || `exit=${run.status ?? 1}`,
+            };
+          },
+        },
+      );
+      if (flags.json) console.log(JSON.stringify(result));
+      else console.log(`attention ${result.seat} [${result.source}] status=${result.status} mailWrites=${result.mailWrites}`);
+      process.exitCode = result.status === 'sent' ? 0 : result.status === 'suppressed' ? 5 : result.status === 'escalated' ? 6 : 1;
     });
   command.command('close <seat>').description('닫기 전 몫 목록을 보이고, 받는 자리가 없으면 거부한다')
     .option('--handoff-to <seat>', '몫을 받을 등록된 자리')

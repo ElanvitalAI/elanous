@@ -1,14 +1,14 @@
 {
   "name": "elanous",
   "mcpName": "io.github.ElanvitalAI/elanous",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Self-healing coding harness where eyes, hands, and memory all turn on one sentence — it authors its own goals, implements them in isolated worktrees, and reviews its own work.",
   "license": "Apache-2.0",
   "author": "Elanvital AI",
   "homepage": "https://elanous.ai",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ElanvitalAI/elanous.git"
+    "url": "git+https://github.com/joosung80/elanous-agent.git"
   },
   "type": "module",
   "bin": {

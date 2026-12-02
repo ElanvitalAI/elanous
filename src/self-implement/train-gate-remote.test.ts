@@ -73,7 +73,7 @@ describe('runTrainGateOnHost', () => {
     const runner = fakeRunner();
     const observed: TrainGateObservation[] = [];
     const result = await runTrainGateOnHost({ repo: '/r', commit: COMMIT, baseSha: BASE, changedFiles: ['src/a.ts', 'src/a.test.ts'], settings }, runner, { observe: (e) => observed.push(e) });
-    expect(result).toMatchObject({ outcome: 'pass', host: 'node-b', rc: 0 });
+    expect(result).toMatchObject({ outcome: 'pass', host: 'msb1', rc: 0 });
     for (const line of localText(runner)) for (const heavy of HEAVY) expect(line).not.toContain(heavy);
     expect(runner.calls.every((call) => call[0] === 'git')).toBe(true);
     expect(runner.scripts).toHaveLength(1);
@@ -83,7 +83,7 @@ describe('runTrainGateOnHost', () => {
     expect(script).toContain(`"baseSha":"${BASE}"`);
     expect(script).toContain('"changedFiles":["src/a.ts","src/a.test.ts"]');
     expect(script).toContain(`git checkout -q --detach ${COMMIT}`);
-    expect(observed).toEqual([expect.objectContaining({ host: 'node-b', commit: COMMIT, baseSha: BASE, outcome: 'pass', rc: 0, changedFiles: 2 })]);
+    expect(observed).toEqual([expect.objectContaining({ host: 'msb1', commit: COMMIT, baseSha: BASE, outcome: 'pass', rc: 0, changedFiles: 2 })]);
   });
 
   test('train receipts round-trip through the remote scratch payload into the shared git registry', async () => {
@@ -231,18 +231,18 @@ describe('runTrainGateOnHost', () => {
   test('an infra failure is unmeasured with its reason', async () => {
     const result = await runTrainGateOnHost({ repo: '/r', commit: COMMIT, baseSha: BASE, changedFiles: [], settings },
       fakeRunner({ ssh: { rc: 97, stdout: '', stderr: '__GATE_REMOTE_INFRA=clone\n' } }), { observe: () => {} });
-    expect(result).toEqual({ outcome: 'unmeasured', host: 'node-b', reason: 'remote-clone' });
+    expect(result).toEqual({ outcome: 'unmeasured', host: 'msb1', reason: 'remote-clone' });
   });
 });
 
 describe('runOnRemote explicit commit', () => {
   test('a dirty worktree with commit pushes that sha; without commit it stays dirty-tree', () => {
     const runner = fakeRunner({ dirty: true });
-    const pinned = runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', commit: COMMIT, argv: ['x'] }, runner);
+    const pinned = runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', commit: COMMIT, argv: ['x'] }, runner);
     expect(pinned).not.toEqual({ kind: 'infra', reason: 'dirty-tree' });
     expect(pinned).toMatchObject({ kind: 'ran', commit: COMMIT });
     expect(runner.calls.find((call) => call[1] === 'push')!.join(' ')).toContain(COMMIT);
-    expect(runOnRemote({ repo: '/r', host: 'node-b', mirror: '~/m.git', argv: ['x'] }, fakeRunner({ dirty: true }))).toEqual({ kind: 'infra', reason: 'dirty-tree' });
+    expect(runOnRemote({ repo: '/r', host: 'msb1', mirror: '~/m.git', argv: ['x'] }, fakeRunner({ dirty: true }))).toEqual({ kind: 'infra', reason: 'dirty-tree' });
   });
 });
 
@@ -274,9 +274,9 @@ describe('trainGateOnHost adapter', () => {
 });
 
 describe('gate host pin', () => {
-  test('a configured host other than node-b is «unmeasured» and never runs remotely (review must-fix)', async () => {
+  test('a configured host other than msb1 is «unmeasured» and never runs remotely (review must-fix)', async () => {
     const runner = fakeRunner({});
-    const result = await runTrainGateOnHost({ repo: '/r', commit: COMMIT, baseSha: BASE, changedFiles: ['src/a.ts'], settings: { ...settings, host: 'node-c' } }, runner, { observe: () => {} });
+    const result = await runTrainGateOnHost({ repo: '/r', commit: COMMIT, baseSha: BASE, changedFiles: ['src/a.ts'], settings: { ...settings, host: 'minih' } }, runner, { observe: () => {} });
     expect(result.outcome).toBe('unmeasured');
     expect(result.reason).toContain('host-not-gate-host');
     expect(runner.scripts).toHaveLength(0);

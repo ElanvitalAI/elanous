@@ -14,7 +14,7 @@ function joined(): string {
   const dir = mkdtempSync(join(tmpdir(), 'light-member-'));
   roots.push(dir);
   mkdirSync(join(dir, 'control'));
-  writeFileSync(join(dir, 'control', 'join.json'), JSON.stringify({ url: 'http://127.0.0.1:31413/', machine: 'node-b', token: credential }), { mode: 0o600 });
+  writeFileSync(join(dir, 'control', 'join.json'), JSON.stringify({ url: 'http://127.0.0.1:31413/', machine: 'msb1', token: credential }), { mode: 0o600 });
   return dir;
 }
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -35,15 +35,15 @@ test('two ticks register joined machine and image, then heartbeat failed probe w
       return Response.json({});
     },
   });
-  expect(result.machine).toBe('node-b');
+  expect(result.machine).toBe('msb1');
   expect(calls.map(call => call.path)).toEqual([
     '/v1/resources/register', '/v1/resources/register', '/v1/resources/machine%3Amsb1/heartbeat',
     '/v1/resources/image%3Amsb1%3Aregistry/heartbeat',
   ]);
   expect(calls.every(call => call.method === 'POST' && call.authorization === `Bearer ${credential}`)).toBe(true);
-  expect(calls[0]!.body).toMatchObject({ kind: 'machine', machine: 'node-b', attrs: { load: { observedAt: 1234 } }, ttlMs: 600_000 });
+  expect(calls[0]!.body).toMatchObject({ kind: 'machine', machine: 'msb1', attrs: { load: { observedAt: 1234 } }, ttlMs: 600_000 });
   expect(Object.keys(calls[0]!.body.attrs as object)).toEqual(['load']);
-  expect(calls[1]!.body).toMatchObject({ kind: 'image', name: 'registry', machine: 'node-b', endpoint: 'http://127.0.0.1:5050/', attrs: { reachable: true, bind: 'loopback' } });
+  expect(calls[1]!.body).toMatchObject({ kind: 'image', name: 'registry', machine: 'msb1', endpoint: 'http://127.0.0.1:5050/', attrs: { reachable: true, bind: 'loopback' } });
   expect(calls[3]!.body).toEqual({ attrs: { reachable: false, bind: 'loopback' } });
   expect(probes).toBe(2);
   expect(JSON.stringify(calls.map(call => call.body))).not.toContain(credential);
@@ -51,7 +51,7 @@ test('two ticks register joined machine and image, then heartbeat failed probe w
 
 test('profile duties and seat ranks ride on machine registration and heartbeat', async () => {
   const root = joined();
-  writeMachineProfile({ id: 'node-b', duties: ['compute', 'character'], seats: { control: { rank: 2 } } }, root);
+  writeMachineProfile({ id: 'msb1', duties: ['compute', 'character'], seats: { control: { rank: 2 } } }, root);
   const attrs: unknown[] = [];
   const stop = new AbortController();
   await runLightMember({ root, resources: [], intervalMs: 1, signal: stop.signal,
@@ -69,17 +69,17 @@ test('joined member refuses conflicting profile before posting registration', as
   writeFileSync(join(root, 'control', 'machine.json'), JSON.stringify({ id: 'demo', duties: ['edge'], seats: { control: { rank: 1 } } }));
   let posts = 0;
   await expect(runLightMember({ root, resources: [], once: true, fetch: async () => { posts++; return Response.json({}); } }))
-    .rejects.toThrow('machine id demo differs from joined machine node-b');
+    .rejects.toThrow('machine id demo differs from joined machine msb1');
   expect(posts).toBe(0);
 });
 
 test('mixed-case join refuses a lowercased profile instead of registering a different machine id', async () => {
   const root = joined();
   writeFileSync(join(root, 'control', 'join.json'), JSON.stringify({ url: 'http://127.0.0.1:31413/', machine: 'MSB1', token: credential }), { mode: 0o600 });
-  writeFileSync(join(root, 'control', 'machine.json'), JSON.stringify({ id: 'node-b', duties: ['compute'], seats: {} }));
+  writeFileSync(join(root, 'control', 'machine.json'), JSON.stringify({ id: 'msb1', duties: ['compute'], seats: {} }));
   let posts = 0;
   await expect(runLightMember({ root, resources: [], once: true, fetch: async () => { posts++; return Response.json({}); } }))
-    .rejects.toThrow('machine id node-b differs from joined machine MSB1');
+    .rejects.toThrow('machine id msb1 differs from joined machine MSB1');
   expect(posts).toBe(0);
 });
 
@@ -90,7 +90,7 @@ test('machine heartbeat observes an updated profile without a member restart', a
   await runLightMember({ root, resources: [], intervalMs: 1, signal: stop.signal,
     fetch: async (_input, init) => {
       attrs.push(JSON.parse(init!.body as string).attrs);
-      if (attrs.length === 1) writeMachineProfile({ id: 'node-b', duties: ['edge'], seats: { control: { rank: 3 } } }, root);
+      if (attrs.length === 1) writeMachineProfile({ id: 'msb1', duties: ['edge'], seats: { control: { rank: 3 } } }, root);
       if (attrs.length === 2) stop.abort();
       return Response.json({});
     },
@@ -117,7 +117,7 @@ test('member stops posting after a profile changes to a conflicting id', async (
       },
     });
     expect(posts).toEqual(['/v1/resources/register']);
-    expect(events).toContainEqual({ category: 'control.light-member', event: 'heartbeat-failed', data: { reason: 'machine id demo differs from joined machine node-b' } });
+    expect(events).toContainEqual({ category: 'control.light-member', event: 'heartbeat-failed', data: { reason: 'machine id demo differs from joined machine msb1' } });
   } finally { log.mockRestore(); }
 });
 
@@ -163,7 +163,7 @@ test('heartbeat 404 re-registers the joined resource on the next tick', async ()
   expect(paths).toEqual(['/v1/resources/register', '/v1/resources/register',
     '/v1/resources/machine%3Amsb1/heartbeat', '/v1/resources/image%3Amsb1%3Aregistry/heartbeat',
     '/v1/resources/machine%3Amsb1/heartbeat', '/v1/resources/register']);
-  expect(recovered).toMatchObject({ machine: 'node-b', name: 'registry' });
+  expect(recovered).toMatchObject({ machine: 'msb1', name: 'registry' });
 });
 
 test('default probe GETs each URL with a deadline and records HTTP failure as unreachable', async () => {
@@ -203,7 +203,7 @@ test('Tailscale IPv6 /48 bind is tailnet in registration and result, neighboring
   } });
   expect(result.resources.map(resource => resource.bind)).toEqual(['tailnet', 'tailnet', 'other']);
   expect(registrations.slice(1).map(row => (row.attrs as { bind: string }).bind)).toEqual(['tailnet', 'tailnet', 'other']);
-  expect(registrations.slice(1).every(row => row.machine === 'node-b')).toBe(true);
+  expect(registrations.slice(1).every(row => row.machine === 'msb1')).toBe(true);
 });
 
 test('rejects absent machine join, and classifies tailnet versus other hosts', async () => {

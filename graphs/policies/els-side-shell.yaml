@@ -1,0 +1,119 @@
+# ELS-SIDE-SHELL-PTY-LOOP (대표 12-02 16:1x «오른쪽 셸 = pty 인텔리전스를 실행하는 공간 · 결과물을 eln 창에 다시 넣는 선순환»).
+# The side shell's run rules (src/els/side-shell-policy.ts). A malformed pack throws, naming the field (the side-shell op
+# then answers that error — it never runs with silent defaults). Design: 내부 문서 `PTY-INTELLIGENCE`.
+version: 1
+side_shell:
+  # A command has ended when the PTY printed nothing for this long AND the server's 1 s foreground probe (taken at least
+  # settle_ms after the line was typed) sees the shell itself in the foreground again.
+  idle_ms: 600
+  settle_ms: 250
+  # One wait answers within this; a longer job answers «running» and the caller waits again (the channel wait's 25 s).
+  wait_max_ms: 25000
+  # A side shell just made prints its prompt first: the first line waits for its output to go quiet (idle_ms), at most this
+  # long — typed earlier, zsh echoes the line above its own prompt (live 12-02 16:5x scene 1).
+  start_wait_ms: 3000
+  # A command's captured output kept for the caller (the head and the tail survive; the middle is cut with a note).
+  output_max_bytes: 65536
+  # `read` / capture reach at most this many lines of screen + scrollback.
+  read_max_lines: 400
+  # How long the approval card for a held line stays answerable (then the line is not sent).
+  card_ttl_ms: 120000
+  # One side shell per eln tab (대표 12-02 17:1x «활성 탭과 짝») ⊕ one shared shell for other tabs — at most this many per
+  # els server; a new one beyond it is refused with the reason.
+  max_shells: 12
+  # A side shell with no output and the shell itself in the foreground for this long is closed (its tab keeps working;
+  # the next use makes a new one). A tab's shell closes as soon as its tab is gone.
+  idle_close_minutes: 240
+# Lines the side shell holds for one approval card, beyond the els door's own danger table (rm -rf · rm / · force push ·
+# sudo · doas · curl|sh · dd of=/dev · mkfs · chmod -R · overwrite redirect). Security is relaxed by default (대표 11-23
+# «기본 허용·파괴 명령만 묻기»): only installs, writes to somewhere else, secret printing and cloud deletes ask.
+# `pattern` is a JavaScript regular expression tested against the whole line. `except_read_post_hosts: true` = the rule
+# does not hold a curl whose every target host is in read_post_hosts (a POST there is a search/read API, not a write).
+ask:
+  - reason: installs a package
+    pattern: '\b(?:brew|apt|apt-get|dnf|yum|pacman|port|snap|choco|winget)\s+(?:install|reinstall|upgrade)\b'
+  - reason: installs a package
+    pattern: '\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\b[^;&|]*\s(?:-g|--global)\b'
+  - reason: installs a package
+    pattern: '\b(?:pip3?|pipx|gem|cargo|go)\s+install\b'
+  - reason: installs a package
+    pattern: '\buv\s+(?:pip\s+install|tool\s+install)\b'
+  - reason: writes to a remote
+    pattern: '\bgit\s+push\b'
+  - reason: writes to a remote
+    pattern: '\b(?:scp|rsync)\b[^;&|]*\s[^\s:]+:'
+  - reason: writes to a remote
+    pattern: '\bcurl\b[^;&|]*\s(?:-X\s*(?:POST|PUT|PATCH|DELETE)\b|--request\s+(?:POST|PUT|PATCH|DELETE)\b|-d\b|--data\b|--data-\w+\b|-F\b|--form\b|-T\b|--upload-file\b|--json\b)'
+    except_read_post_hosts: true
+  # PR2 (대표 12-02 16:2x «api 콜도 해서»): using a key is fine (`-H "Authorization: Bearer $X_TOKEN"`); PRINTING one asks —
+  # the whole environment (env · printenv · set · export -p, bare or piped), printenv NAME, or echo/printf/cat … $X_TOKEN.
+  - reason: prints secrets
+    pattern: '(?:^|[;&|(]\s*)(?:printenv|env|set|export\s+-p|declare\s+-p|typeset\s+-p)\s*(?:$|[|;&>)])'
+  - reason: prints secrets
+    pattern: '\bprintenv\s+[A-Za-z_]'
+  - reason: prints secrets
+    pattern: '\b(?:echo|printf|print|cat|tee)\b[^;&|]*\$\{?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z0-9_]*'
+  - reason: prints secrets
+    pattern: '(?:\.ssh/|\.aws/credentials|\.netrc\b|\.npmrc\b|\.pypirc\b|(?:^|[\s/])\.env\b)'
+  - reason: deletes cloud resources
+    pattern: '\b(?:aws|gcloud|az)\b[^;&|]*\s(?:delete|terminate-instances|rb|rm|remove|destroy)\b'
+  - reason: deletes cloud resources
+    pattern: '\bterraform\s+(?:destroy|apply)\b'
+
+# ── PR2 · the mission workbench (내부 문서 `PTY-INTELLIGENCE` §2 · §5 · §6) ─────────────────────────────────────
+# A POST to these hosts is a read (search · crawl · extract APIs): no card. Any other POST keeps asking.
+read_post_hosts: [api.firecrawl.dev, api.tavily.com]
+mission:
+  # What a mission start / step / end carries at most (one line each in the panel head and the summary).
+  goal_max_chars: 200
+  steps_max: 20
+  step_max_chars: 120
+  note_max_chars: 200
+  summary_max_bytes: 65536
+  # Per mission: past any of these, the next run is held for ONE approval card «Over the mission budget (…)» — approve =
+  # it runs (each further line asks again until the mission ends).
+  budget:
+    commands: 40
+    minutes: 60
+    network_commands: 20
+  # A line that talks to the network (counted against budget.network_commands).
+  network_pattern: '\b(?:curl|wget|http|https|xh|ssh|scp|rsync|sftp|gh|aws|gcloud|az|git\s+(?:clone|fetch|pull|ls-remote|submodule))\b'
+need:
+  # `command -v` in the person's login shell ($SHELL -lc) answers within this, else «not found».
+  check_timeout_ms: 8000
+  # Installers in user-area-first order; only those present on this machine make the plan. `any_tool: true` = it may
+  # install a tool this table does not name (the package is the command's name); others only the tools listed below.
+  installers:
+    - {name: brew, check: brew, line: 'brew install {package}', any_tool: true}
+    - {name: apt, check: apt-get, line: 'sudo apt-get install -y {package}', any_tool: true}
+    - {name: npm, check: npm, line: 'npm install -g {package}'}
+    - {name: pnpm, check: pnpm, line: 'pnpm add -g {package}'}
+    - {name: pipx, check: pipx, line: 'pipx install {package}'}
+    - {name: pip, check: pip3, line: 'pip3 install --user {package}'}
+    - {name: cargo, check: cargo, line: 'cargo install {package}'}
+    - {name: go, check: go, line: 'go install {package}@latest'}
+  # Per-tool packages: a plain name = that package on every any_tool installer; a map = exactly those installers.
+  tools:
+    rg: {brew: ripgrep, apt: ripgrep, cargo: ripgrep}
+    fd: {brew: fd, apt: fd-find, cargo: fd-find}
+    http: {brew: httpie, apt: httpie, pipx: httpie}
+    gh: {brew: gh, apt: gh}
+    aws: {brew: awscli, pipx: awscli}
+    gcloud: {brew: google-cloud-sdk}
+    az: {brew: azure-cli, pipx: azure-cli}
+    tsc: {npm: typescript, pnpm: typescript}
+    yt-dlp: {brew: yt-dlp, pipx: yt-dlp}
+    ag: the_silver_searcher
+script:
+  # A saved script (`<state>/side-shell/scripts/<name>.sh`) is at most this big; its description at most this long.
+  max_bytes: 65536
+  description_max_chars: 200
+secret:
+  # A secret shorter than this is refused: it could not be told apart from ordinary text when the screen is redacted.
+  min_chars: 8
+record:
+  # `record stop` renders an mp4 beside the .cast when ffmpeg is on PATH: frames per second, at most this many frames
+  # (a longer recording is sampled evenly), and the answer waits at most render_wait_ms (the render then finishes alone).
+  mp4_fps: 4
+  mp4_max_frames: 120
+  render_wait_ms: 20000

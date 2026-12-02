@@ -31,28 +31,28 @@ describe('planMaintenance', () => {
   const now = local(2026, 11, 27, 13, 0);
 
   test('the most overdue host drains (T-15 · 2 h block) — one at a time', () => {
-    const a = planMaintenance([H('node-b', { ...POOL, lastDoneAt: doneAt(now, 25) }), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 30) }), H('mbp', { ...POOL, lastDoneAt: doneAt(now, 2) })], now, P);
+    const a = planMaintenance([H('msb1', { ...POOL, lastDoneAt: doneAt(now, 25) }), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 30) }), H('mbp', { ...POOL, lastDoneAt: doneAt(now, 2) })], now, P);
     expect(a.map(x => [x.host, x.kind])).toEqual([['minim5', 'drain']]);
     expect(a[0]!.next).toMatchObject({ phase: 'draining', windowStart: new Date(now.getTime() + 15 * 60_000).toISOString(), windowEnd: new Date(now.getTime() + 135 * 60_000).toISOString() });
     // another host already out → nobody else drains
-    const b = planMaintenance([H('node-b', { phase: 'maintenance', defers: 0, windowStart: now.toISOString(), windowEnd: doneAt(now, -1) }), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 30) }), H('mbp')], now, P);
+    const b = planMaintenance([H('msb1', { phase: 'maintenance', defers: 0, windowStart: now.toISOString(), windowEnd: doneAt(now, -1) }), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 30) }), H('mbp')], now, P);
     expect(b).toEqual([]);
   });
 
   test('never overlaps the cut window (wait, not a defer)', () => {
     const t = local(2026, 11, 27, 1, 30);
-    const a = planMaintenance([H('node-b'), H('minim5', { ...POOL, lastDoneAt: doneAt(t, 1) }), H('mbp', { ...POOL, lastDoneAt: doneAt(t, 1) })], t, P);
-    expect(a.map(x => [x.host, x.kind])).toEqual([['node-b', 'wait']]);
+    const a = planMaintenance([H('msb1'), H('minim5', { ...POOL, lastDoneAt: doneAt(t, 1) }), H('mbp', { ...POOL, lastDoneAt: doneAt(t, 1) })], t, P);
+    expect(a.map(x => [x.host, x.kind])).toEqual([['msb1', 'wait']]);
     expect(a[0]!.why).toContain('cut window');
   });
 
   test('the only gate lease is never taken — not even after the defers run out', () => {
-    const a = planMaintenance([H('node-b', { ...POOL, defers: 2 }, { onlyGateLease: true }), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 1) }), H('mbp', { ...POOL, lastDoneAt: doneAt(now, 1) })], now, P);
-    expect(a.map(x => [x.host, x.kind])).toEqual([['node-b', 'wait']]);
+    const a = planMaintenance([H('msb1', { ...POOL, defers: 2 }, { onlyGateLease: true }), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 1) }), H('mbp', { ...POOL, lastDoneAt: doneAt(now, 1) })], now, P);
+    expect(a.map(x => [x.host, x.kind])).toEqual([['msb1', 'wait']]);
   });
 
   test('capacity tight → defer (1 h step) at most 2×, then forced', () => {
-    const two = (s: MaintState) => [H('node-b', s), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 1) }), H('mbp', { ...POOL, lastDoneAt: doneAt(now, 1) }, { healthy: false })];
+    const two = (s: MaintState) => [H('msb1', s), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 1) }), H('mbp', { ...POOL, lastDoneAt: doneAt(now, 1) }, { healthy: false })];
     const d1 = planMaintenance(two(POOL), now, P);
     expect(d1.map(x => [x.kind, x.next.defers])).toEqual([['defer', 1]]);
     expect(planMaintenance(two(d1[0]!.next), new Date(now.getTime() + 30 * 60_000), P).map(x => x.kind)).toEqual(['wait']);
@@ -65,21 +65,21 @@ describe('planMaintenance', () => {
 
   test('draining → begin once in-flight work is 0 · still busy at window end → cancel (counted)', () => {
     const s: MaintState = { phase: 'draining', defers: 0, windowStart: now.toISOString(), windowEnd: doneAt(now, -2) };
-    expect(planMaintenance([H('node-b', s, { inFlight: 2 })], now, P)).toEqual([]);
-    expect(planMaintenance([H('node-b', s)], now, P).map(x => [x.kind, x.next.phase])).toEqual([['begin', 'maintenance']]);
-    expect(planMaintenance([H('node-b', s, { inFlight: 1 })], new Date(now.getTime() + 2 * 3_600_000), P).map(x => [x.kind, x.next.phase, x.next.defers])).toEqual([['cancel', 'pool', 1]]);
+    expect(planMaintenance([H('msb1', s, { inFlight: 2 })], now, P)).toEqual([]);
+    expect(planMaintenance([H('msb1', s)], now, P).map(x => [x.kind, x.next.phase])).toEqual([['begin', 'maintenance']]);
+    expect(planMaintenance([H('msb1', s, { inFlight: 1 })], new Date(now.getTime() + 2 * 3_600_000), P).map(x => [x.kind, x.next.phase, x.next.defers])).toEqual([['cancel', 'pool', 1]]);
   });
 
   test('maintenance → finish at window end (holdFullBlock) or as soon as healthy (holdFullBlock false)', () => {
     const s: MaintState = { phase: 'maintenance', defers: 1, windowStart: now.toISOString(), windowEnd: doneAt(now, -1) };
-    expect(planMaintenance([H('node-b', s)], now, P)).toEqual([]);
-    expect(planMaintenance([H('node-b', s)], now, { ...P, holdFullBlock: false }).map(x => [x.kind, x.next.phase, x.next.defers])).toEqual([['finish', 'pool', 0]]);
-    expect(planMaintenance([H('node-b', s)], new Date(now.getTime() + 3_600_000), P).map(x => x.next.lastDoneAt)).toEqual([new Date(now.getTime() + 3_600_000).toISOString()]);
+    expect(planMaintenance([H('msb1', s)], now, P)).toEqual([]);
+    expect(planMaintenance([H('msb1', s)], now, { ...P, holdFullBlock: false }).map(x => [x.kind, x.next.phase, x.next.defers])).toEqual([['finish', 'pool', 0]]);
+    expect(planMaintenance([H('msb1', s)], new Date(now.getTime() + 3_600_000), P).map(x => x.next.lastDoneAt)).toEqual([new Date(now.getTime() + 3_600_000).toISOString()]);
   });
 
   test('per-host skip / cadence from policy', () => {
-    const pol = resolveMaintenancePolicy({ hosts: { 'node-b': { skip: true }, 'minim5': { everyH: 48 } } });
-    expect(planMaintenance([H('node-b'), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 30) })], now, pol)).toEqual([]);
+    const pol = resolveMaintenancePolicy({ hosts: { 'msb1': { skip: true }, 'minim5': { everyH: 48 } } });
+    expect(planMaintenance([H('msb1'), H('minim5', { ...POOL, lastDoneAt: doneAt(now, 30) })], now, pol)).toEqual([]);
   });
 });
 
@@ -90,8 +90,8 @@ describe('routing + world row', () => {
       const e = maintStateEvent(host, { phase, defers: 0 }, at);
       return { id: e.actor.id, kind: 'host', host, declaredState: 'live', state: 'live', reason: null, meta: e.actor.meta ?? {} };
     };
-    const facts = resolveFacts({ actors: [row('node-b', 'draining'), row('minim5', 'pool'), row('mbp', 'maintenance')], policy: null });
-    expect(hostsFor('pregate', { facts })).toEqual(['minim5', 'node-c']);
+    const facts = resolveFacts({ actors: [row('msb1', 'draining'), row('minim5', 'pool'), row('mbp', 'maintenance')], policy: null });
+    expect(hostsFor('pregate', { facts })).toEqual(['minim5', 'minih']);
     expect(row('minim5', 'pool').meta.health).toBeUndefined();
     expect(inMaintenance({ maintenance: { phase: 'pool' } })).toBe(false);
     expect(maintStateOf({ maintenance: 'junk' })).toEqual(POOL);
@@ -99,8 +99,8 @@ describe('routing + world row', () => {
 
   test('schedule lines for `eln loop guardian world`', () => {
     const now = local(2026, 11, 27, 13, 0);
-    const lines = scheduleLines([H('node-b', { ...POOL, lastDoneAt: doneAt(now, 20) }), H('minim5', { phase: 'draining', defers: 0, windowStart: local(2026, 11, 27, 13, 15).toISOString(), windowEnd: local(2026, 11, 27, 15, 15).toISOString() }), H('mbp')], now, P);
-    expect(lines).toEqual(['node-b     pool        next window in 4h · last 17:00', 'minim5   draining    13:15–15:15', 'mbp      pool        next window due now · never']);
+    const lines = scheduleLines([H('msb1', { ...POOL, lastDoneAt: doneAt(now, 20) }), H('minim5', { phase: 'draining', defers: 0, windowStart: local(2026, 11, 27, 13, 15).toISOString(), windowEnd: local(2026, 11, 27, 15, 15).toISOString() }), H('mbp')], now, P);
+    expect(lines).toEqual(['msb1     pool        next window in 4h · last 17:00', 'minim5   draining    13:15–15:15', 'mbp      pool        next window due now · never']);
   });
 });
 
@@ -110,18 +110,18 @@ describe('runMaintenanceTick', () => {
     const saved: Array<[string, string]> = []; const cmds: string[] = []; const digest: string[] = [];
     const ports: MaintPorts = {
       policy: () => P,
-      hosts: () => [H('node-b', { phase: 'draining', defers: 0, windowStart: now.toISOString(), windowEnd: doneAt(now, -2) })],
+      hosts: () => [H('msb1', { phase: 'draining', defers: 0, windowStart: now.toISOString(), windowEnd: doneAt(now, -2) })],
       save: (h, s) => { saved.push([h, s.phase]); },
       run: (_h, c) => { cmds.push(c); return { ok: true, out: '3' }; },
       reap: () => 'reaped 0',
       digest: (l) => { digest.push(l); },
     };
     const r = runMaintenanceTick(ports, now);
-    expect(saved).toEqual([['node-b', 'maintenance']]);
+    expect(saved).toEqual([['msb1', 'maintenance']]);
     expect(cmds.some(c => c.includes('worktree prune -n'))).toBe(true); // dry
     expect(cmds.some(c => c.includes('branch -d'))).toBe(false); // destructive step not applied
     expect(digest).toHaveLength(1);
-    expect(digest[0]).toContain('[정비] node-b begin');
+    expect(digest[0]).toContain('[정비] msb1 begin');
     expect(digest[0]).toContain('orphans reaped 0');
     expect(r.lines).toEqual(digest);
     const applied: string[] = [];

@@ -1,21 +1,40 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
+import {
+  deleteSecret,
+  deleteSecretAsync,
+  getSecret,
+  getSecretAsync,
+  importSecretBatchAsync,
+  listSecretIds,
+  listSecretIdsAsync,
+  registerBackend,
+  resetBackendRegistry,
+  setSecret,
+  setSecretAsync,
+  useBackend,
+} from '../config/secrets/index.js';
 import type { SecretBackend } from '../config/secrets/types.js';
 import { createMemberStore } from './member-store.js';
-import { createCloudSecretVault, type TrustedVaultPrincipal } from './cloud-secret-vault.js';
+import {
+  CLOUD_VAULT_TIER_POLICIES,
+  createCloudSecretVault,
+  resolveCloudVaultTierPolicy,
+  type TrustedVaultPrincipal,
+} from './cloud-secret-vault.js';
 
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
 
-function fixture() {
+function fixture(provider: 'gcp' | 'aws' = 'gcp') {
   const dir = mkdtempSync(join(process.cwd(), '.cloud-vault-test-'));
   const memberStore = createMemberStore({ path: join(dir, 'members.sqlite') });
   const values = new Map<string, string>();
   const calls = { get: 0, set: 0, delete: 0, failDelete: false };
   const backend: SecretBackend = {
-    id: 'gcp',
+    id: provider,
     async get(key) { calls.get++; return values.get(key); },
     async set(key, value) { calls.set++; values.set(key, value); },
     async delete(key) { calls.delete++; if (calls.failDelete) throw new Error('fake cloud unavailable'); return values.delete(key); },
@@ -71,7 +90,7 @@ test('trusted principal uses real member plan seam and fake backend; owner and p
 });
 
 test('downgrade keeps metadata and revoke; durable deny survives cloud deletion failure and restart', async () => {
-  const f = fixture();
+  const f = fixture('aws');
   const item = await f.vault.register(f.alice, { provider: 'aws', purposes: ['cloud.deploy'], value: 'CANARY-revoke' });
   f.memberStore.assignPlan(f.alice.memberId, 'free');
   expect(f.vault.list(f.alice)).toHaveLength(1);
@@ -513,4 +532,248 @@ test('remote set before local commit followed by process death is cleaned after 
   await f.vault.reconcile(); // durable intent must recheck even after an earlier successful delete
   expect([...f.values.values()]).toEqual(['old']);
   expect(f.vault.list(f.alice)[0]?.generation).toBe(1);
+});
+
+test('CRED-FREE-TIER-LIMITS: free tier enforces slot, byte-size, and monthly-ops ceilings while paid tier receives higher ceilings', async () => {
+  const f = fixture();
+  // Provision free tier with explicit cloud-secret entitlements (default free without entitlements stays PLAN_DENIED).
+  f.memberStore.provisionPlan({
+    plan: 'free',
+    entitlements: {
+      'cloud.secret.store': true,
+      'cloud.secret.use': true,
+      'cloud.secret.maxItems': 99, // clamped to free-tier ceiling (2)
+      'cloud.secret.maxBytes': 65_536, // clamped to free-tier ceiling (2048)
+      'cloud.secret.monthlyOps': 3, // explicit lower monthly ops boundary for testing
+    },
+  });
+  f.memberStore.assignPlan(f.bob.memberId, 'free');
+
+  const freePlan = f.memberStore.memberPlanForMember(f.bob.memberId)!;
+  expect(resolveCloudVaultTierPolicy(freePlan)).toEqual({
+    slots: CLOUD_VAULT_TIER_POLICIES.free.slots,
+    bytes: CLOUD_VAULT_TIER_POLICIES.free.bytes,
+    monthlyOps: 3,
+  });
+
+  // 1) Byte-size boundary: exact 2048 bytes allowed, 2049 bytes refused BEFORE remote write.
+  const exactFreePayload = 'a'.repeat(CLOUD_VAULT_TIER_POLICIES.free.bytes);
+  const overFreePayload = 'a'.repeat(CLOUD_VAULT_TIER_POLICIES.free.bytes + 1);
+  const writesBeforeOver = f.calls.set;
+  await expect(f.vault.register(f.bob, { provider: 'gcp', purposes: ['cloud.deploy'], value: overFreePayload }))
+    .rejects.toThrow('CLOUD_VAULT_VALUE_INVALID');
+  expect(f.calls.set).toBe(writesBeforeOver);
+
+  const firstFree = await f.vault.register(f.bob, { provider: 'gcp', purposes: ['cloud.deploy'], value: exactFreePayload });
+  expect(firstFree.state).toBe('active');
+  const secondFree = await f.vault.register(f.bob, { provider: 'aws', purposes: ['cloud.deploy'], value: 'slot-2' });
+  expect(secondFree.state).toBe('active');
+
+  // 2) Slot boundary: 3rd slot on free tier refused with CLOUD_VAULT_QUOTA before remote write.
+  const writesBeforeQuota = f.calls.set;
+  await expect(f.vault.register(f.bob, { provider: 'gcp', purposes: ['cloud.deploy'], value: 'slot-3' }))
+    .rejects.toThrow('CLOUD_VAULT_QUOTA');
+  expect(f.calls.set).toBe(writesBeforeQuota);
+
+  // 3) Monthly cost/ops boundary: 2 registers used 2 ops; 3rd op (use) succeeds, 4th op is refused with CLOUD_VAULT_COST_LIMIT.
+  expect(await f.vault.use(f.bob, secondFree.id, 'cloud.deploy', async (v) => v)).toBe('slot-2');
+  const getsBeforeCost = f.calls.get;
+  await expect(f.vault.use(f.bob, secondFree.id, 'cloud.deploy', async (v) => v))
+    .rejects.toThrow('CLOUD_VAULT_COST_LIMIT');
+  expect(f.calls.get).toBe(getsBeforeCost);
+
+  // 4) Next UTC month resets monthly ops allowance cleanly.
+  f.advance(31 * 24 * 60 * 60 * 1000);
+  const nextMonthBob: TrustedVaultPrincipal = { memberId: f.bob.memberId, sessionExpiresAt: '2026-12-31T00:00:00Z' };
+  expect(await f.vault.use(nextMonthBob, secondFree.id, 'cloud.deploy', async (v) => v)).toBe('slot-2');
+
+  // 5) Paid (advanced) tier still accepts larger values (>2048 up to 8192) and up to 5 slots.
+  const paidAlice: TrustedVaultPrincipal = { memberId: f.alice.memberId, sessionExpiresAt: '2026-12-31T00:00:00Z' };
+  const paidItem = await f.vault.register(paidAlice, { provider: 'gcp', purposes: ['cloud.deploy'], value: overFreePayload });
+  expect(paidItem.state).toBe('active');
+});
+
+test('provider/backend mismatch is rejected before any SQLite or backend write', async () => {
+  const gcpFixture = fixture('gcp');
+  await expect(
+    gcpFixture.vault.register(gcpFixture.alice, { provider: 'aws', purposes: ['cloud.deploy'], value: 'CANARY-mismatch-aws' }),
+  ).rejects.toThrow('CLOUD_VAULT_PROVIDER_MISMATCH');
+  expect(gcpFixture.calls.set).toBe(0);
+  expect(gcpFixture.values.size).toBe(0);
+  expect(gcpFixture.vault.list(gcpFixture.alice)).toEqual([]);
+  const db = new Database(gcpFixture.vaultPath, { readonly: true });
+  cleanup.push(() => db.close());
+  expect((db.query('SELECT COUNT(*) AS n FROM vault_secrets').get() as { n: number }).n).toBe(0);
+  expect((db.query('SELECT COUNT(*) AS n FROM vault_audit').get() as { n: number }).n).toBe(0);
+
+  const awsFixture = fixture('aws');
+  await expect(
+    awsFixture.vault.register(awsFixture.alice, { provider: 'gcp', purposes: ['cloud.deploy'], value: 'CANARY-mismatch-gcp' }),
+  ).rejects.toThrow('CLOUD_VAULT_PROVIDER_MISMATCH');
+  const created = await awsFixture.vault.register(awsFixture.alice, {
+    provider: 'aws',
+    purposes: ['cloud.deploy'],
+    value: 'CANARY-match-aws',
+  });
+  expect(created.provider).toBe('aws');
+
+  const wrongBackendVault = createCloudSecretVault({
+    dbPath: awsFixture.vaultPath,
+    backend: gcpFixture.backend,
+    memberStore: awsFixture.memberStore,
+    now: () => new Date('2026-11-13T00:00:00Z'),
+    isPrincipalActive: () => true,
+  });
+  cleanup.unshift(() => wrongBackendVault.close());
+  const gcpGetsBefore = gcpFixture.calls.get;
+  const gcpSetsBefore = gcpFixture.calls.set;
+  await expect(
+    wrongBackendVault.use(awsFixture.alice, created.id, 'cloud.deploy', async value => value),
+  ).rejects.toThrow('CLOUD_VAULT_PROVIDER_MISMATCH');
+  await expect(
+    wrongBackendVault.rotate(awsFixture.alice, created.id, 'CANARY-rotated'),
+  ).rejects.toThrow('CLOUD_VAULT_PROVIDER_MISMATCH');
+  expect(gcpFixture.calls.get).toBe(gcpGetsBefore);
+  expect(gcpFixture.calls.set).toBe(gcpSetsBefore);
+});
+
+test('isolation receipt: same paid member re-read after reopen, cross-member reject, post-revoke reject, and zero plaintext in responses/errors/ledger/SQLite bytes', async () => {
+  const f = fixture('gcp');
+  const canary = 'CANARY-VAULT-PLAINTEXT-9f4e2a1b-no-leak';
+  const capturedErrors: string[] = [];
+  const captureRejection = async (op: Promise<unknown>, expectedCode: string): Promise<void> => {
+    try {
+      await op;
+      throw new Error(`expected rejection ${expectedCode}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      capturedErrors.push(message);
+      expect(message).toContain(expectedCode);
+    }
+  };
+
+  // 1) Store as paid member alice
+  const stored = await f.vault.register(f.alice, {
+    provider: 'gcp',
+    purposes: ['cloud.deploy'],
+    value: canary,
+  });
+  expect(stored).toMatchObject({ provider: 'gcp', generation: 1, state: 'active' });
+
+  // 2) Same paid member re-read after full vault reopen
+  f.reopen();
+  const listedAlice = f.vault.list(f.alice);
+  expect(listedAlice).toHaveLength(1);
+  expect(listedAlice[0]?.id).toBe(stored.id);
+  const rereadOk = await f.vault.use(f.alice, stored.id, 'cloud.deploy', async value => value === canary);
+  expect(rereadOk).toBe(true);
+
+  // 3) Cross-member rejection (both free bob and paid bob) with 0 remote reads/writes/deletes
+  await captureRejection(f.vault.use(f.bob, stored.id, 'cloud.deploy', async () => 'bad'), 'CLOUD_VAULT_PLAN_DENIED');
+  f.memberStore.assignPlan(f.bob.memberId, 'advanced');
+  const callsBeforeBob = { ...f.calls };
+  expect(f.vault.list(f.bob)).toEqual([]);
+  await captureRejection(f.vault.use(f.bob, stored.id, 'cloud.deploy', async () => 'bad'), 'CLOUD_VAULT_NOT_FOUND');
+  await captureRejection(f.vault.rotate(f.bob, stored.id, 'bob-override'), 'CLOUD_VAULT_NOT_FOUND');
+  await captureRejection(f.vault.revoke(f.bob, stored.id), 'CLOUD_VAULT_NOT_FOUND');
+  try {
+    f.vault.auditEvents(f.bob, stored.id);
+    throw new Error('expected bob auditEvents rejection');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    capturedErrors.push(message);
+    expect(message).toContain('CLOUD_VAULT_NOT_FOUND');
+  }
+  expect(f.calls).toEqual(callsBeforeBob);
+
+  // 4) Revoke and verify post-revoke rejection (including after reopen)
+  const revoked = await f.vault.revoke(f.alice, stored.id);
+  expect(f.values.size).toBe(0);
+  f.reopen();
+  expect(f.vault.list(f.alice)).toEqual([]);
+  await captureRejection(f.vault.use(f.alice, stored.id, 'cloud.deploy', async () => 'bad'), 'CLOUD_VAULT_NOT_FOUND');
+  await captureRejection(f.vault.rotate(f.alice, stored.id, 'after-revoke'), 'CLOUD_VAULT_NOT_FOUND');
+
+  // 5) Zero plaintext across responses, errors, audit/SQLite tables, and raw on-disk SQLite/WAL bytes
+  const auditTrail = f.vault.auditEvents(f.alice, stored.id);
+  expect(auditTrail).toEqual(['register-pending', 'registered', 'use-authorized', 'revoked-local', 'remote-deleted']);
+  const responseBlob = JSON.stringify({ stored, listedAlice, revoked, auditTrail, capturedErrors });
+  expect(responseBlob).not.toContain(canary);
+
+  const inspectDb = new Database(f.vaultPath);
+  cleanup.push(() => inspectDb.close());
+  const tableDump = JSON.stringify({
+    secrets: inspectDb.query('SELECT * FROM vault_secrets').all(),
+    cleanup: inspectDb.query('SELECT * FROM vault_cleanup').all(),
+    audit: inspectDb.query('SELECT * FROM vault_audit').all(),
+  });
+  expect(tableDump).not.toContain(canary);
+
+  for (const suffix of ['', '-wal', '-shm']) {
+    const path = `${f.vaultPath}${suffix}`;
+    if (existsSync(path)) {
+      const raw = readFileSync(path);
+      expect(raw.includes(Buffer.from(canary, 'utf8'))).toBe(false);
+    }
+  }
+  inspectDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  expect(readFileSync(f.vaultPath).includes(Buffer.from(canary, 'utf8'))).toBe(false);
+});
+
+test('shared secrets/index.ts door refuses direct member-vault/* access and hides member-vault/* from shared listing', async () => {
+  const memberKey = 'member-vault/secret-isolated-1/v1';
+  const backing = new Map<string, string>([
+    [memberKey, 'CANARY-member-only-value'],
+    ['SHARED_PUBLIC_SLOT', 'shared-ok'],
+  ]);
+  const memberCalls = { get: 0, set: 0, delete: 0 };
+  const fakeBackend: SecretBackend = {
+    id: 'gcp',
+    async get(key) {
+      if (key.startsWith('member-vault/')) memberCalls.get++;
+      return backing.get(key);
+    },
+    async set(key, value) {
+      if (key.startsWith('member-vault/')) memberCalls.set++;
+      backing.set(key, value);
+    },
+    async delete(key) {
+      if (key.startsWith('member-vault/')) memberCalls.delete++;
+      return backing.delete(key);
+    },
+    async list() { return [...backing.keys()]; },
+    async isAvailable() { return { ok: true }; },
+    syncReadable: {
+      getSync(key) {
+        if (key.startsWith('member-vault/')) memberCalls.get++;
+        return backing.get(key);
+      },
+      listSync() { return [...backing.keys()]; },
+    },
+  };
+
+  try {
+    resetBackendRegistry();
+    await expect(importSecretBatchAsync({ [memberKey]: 'forged' }, false))
+      .rejects.toThrow('ELANOUS_MEMBER_VAULT_IMPORT_UNSUPPORTED');
+
+    registerBackend(fakeBackend);
+    useBackend('gcp');
+
+    await expect(getSecretAsync(memberKey)).rejects.toThrow('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+    await expect(setSecretAsync(memberKey, 'forged')).rejects.toThrow('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+    await expect(deleteSecretAsync(memberKey)).rejects.toThrow('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+    expect(await listSecretIdsAsync()).toEqual(['SHARED_PUBLIC_SLOT']);
+    expect(await getSecretAsync('SHARED_PUBLIC_SLOT')).toBe('shared-ok');
+
+    expect(() => getSecret(memberKey)).toThrow('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+    expect(() => setSecret(memberKey, 'forged')).toThrow('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+    expect(() => deleteSecret(memberKey)).toThrow('ELANOUS_MEMBER_VAULT_SERVICE_REQUIRED');
+    expect(listSecretIds()).toEqual(['SHARED_PUBLIC_SLOT']);
+    expect(getSecret('SHARED_PUBLIC_SLOT')).toBe('shared-ok');
+
+    expect(memberCalls).toEqual({ get: 0, set: 0, delete: 0 });
+  } finally {
+    resetBackendRegistry();
+  }
 });

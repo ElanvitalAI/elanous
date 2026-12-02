@@ -4,7 +4,7 @@
 //   progress (above the input, only while a turn runs)  ⠼ Working (15m 36s • esc to interrupt) · ↑63.7k ↓2.0k
 //   row 1 · seat                                       🚗 AUTO · OP · <goal> · gpt-6.1-terra · build 261124_1811·dev
 //   row 2 · work                                       ● Turn done · Queue 21 · Bg 17 · ✋ 1
-//   row 3 · accounts (≥24 rows)                        codex team 76% · third 57% · default ✗ │ OR $977 left │ mshq 12 · node-b 25⚠
+//   row 3 · accounts (≥24 rows)                        codex team 76% · third 57% · default ✗ │ OR $977 left │ mshq 12 · msb1 25⚠
 //
 // Two footer rows when the screen has STATUS_TWO_ROWS_MIN_HEIGHT rows or more, otherwise one row that keeps
 // attention > work > seat. A row that is too wide drops whole fields (lowest priority first, the rightmost of equals) —
@@ -33,7 +33,7 @@ const ACCOUNTS_STALE_MS = 600_000;
 export interface AccountsRowInput {
   /** The cached LLM account snapshot; null = no cache yet (no LLM fields). */
   readonly snapshot: LlmUsageSnapshot | null;
-  /** Per-host load texts (`mshq 12`, `node-b 25⚠`) from the fleet poller; empty/absent = no host field. */
+  /** Per-host load texts (`mshq 12`, `msb1 25⚠`) from the fleet poller; empty/absent = no host field. */
   readonly hosts?: readonly { readonly text: string }[];
   readonly nowMs: number;
 }
@@ -216,7 +216,7 @@ function providerItems(accounts: readonly LlmUsageAccount[]): string[] {
 
 /**
  * Row 3: LLM accounts (codex · OpenRouter · GLM · Claude · grok) then host load, e.g.
- * `codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠ │ mshq 12 · node-b 25⚠`.
+ * `codex team 76% · third 57% · default ✗ │ OR $977 left │ glm 5h 0% · week 100% ⚠ │ mshq 12 · msb1 25⚠`.
  * Too wide: the host field goes first, then provider fields from the right, then the last provider's accounts from the
  * right; a field is never cut. Nothing fits (or nothing is cached) → null, and the row is not drawn.
  */

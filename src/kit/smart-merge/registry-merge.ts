@@ -276,11 +276,18 @@ export function registryFiles(opts: { policyText?: string; churn?: () => readonl
 }
 /** Files by commit count on origin/main in the window (the 7-day churn top) · [] when git is unreadable. */
 export function churnTop(policy: RegistryPolicy, cwd = process.cwd()): string[] {
-  const r = spawnSync('git', ['log', `--since=${policy.autoWindowDays} days ago`, '--name-only', '--format=', 'origin/main'], { cwd, encoding: 'utf8', timeout: 20_000, maxBuffer: 64 << 20 });
-  if (r.status !== 0) return [];
-  const n = new Map<string, number>();
-  for (const f of r.stdout.split('\n')) if (f.trim()) n.set(f, (n.get(f) ?? 0) + 1);
-  return [...n.entries()].sort((a, b) => b[1] - a[1]).slice(0, policy.autoTop).map(([f]) => f);
+  const compute = (): string[] => {
+    const r = spawnSync('git', ['log', `--since=${policy.autoWindowDays} days ago`, '--name-only', '--format=', 'origin/main'], { cwd, encoding: 'utf8', timeout: 20_000, maxBuffer: 64 << 20 });
+    if (r.status !== 0) return [];
+    const n = new Map<string, number>();
+    for (const f of r.stdout.split('\n')) if (f.trim()) n.set(f, (n.get(f) ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1]).slice(0, policy.autoTop).map(([f]) => f);
+  };
+  // WORK-NEXT-GIT-SINGLE-FLIGHT — read twice per claim (registryFiles ⊕ hotFileSets) by every hand: one shared read per TTL.
+  try {
+    const kit = require('../git-read-cache/index.js') as typeof import('../git-read-cache/index.js');
+    return kit.sharedRead(`churn-top:${cwd}:${policy.autoWindowDays}:${policy.autoTop}`, { ttlMs: kit.gitReadTtlMs('churn_top') }, compute);
+  } catch { return compute(); }
 }
 export const isRegistryFile = (path: string, list: readonly string[] = registryFiles()): boolean => list.includes(path);
 let hotCache: { hot: string[]; registries: string[] } | null = null;

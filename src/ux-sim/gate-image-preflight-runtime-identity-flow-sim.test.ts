@@ -11,8 +11,8 @@ test('release preflight and gate pinning use one runtime identity before digest-
     }
     if (scenario.expected === 'gate-image-rejected') {
       expect(result).toMatchObject({ outcome: 'gate-image-rejected', pinExists: false,
-        gateImageProbeCalls: ['pool-node-b', 'pool-mshq'],
-        gateImageProbeRows: [{ context: 'pool-node-b', digest: `sha256:${'a'.repeat(64)}` },
+        gateImageProbeCalls: ['pool-msb1', 'pool-mshq'],
+        gateImageProbeRows: [{ context: 'pool-msb1', digest: `sha256:${'a'.repeat(64)}` },
           { context: 'pool-mshq', digest: `sha256:${'d'.repeat(64)}` }], probeHosts: ['aws1', 'aws2'] });
       expect(result.detail).toContain(scenario.detailIncludes);
       continue;

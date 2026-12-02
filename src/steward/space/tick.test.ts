@@ -34,7 +34,7 @@ function sources(): SnapshotSources {
     merged: () => ([{ number: 299, headRefName: 'tc/x', mergedAt: ago(15) }]),
     receipts: () => [{ pr: 302, head12: '444444444444', host: 'minim5', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: agoMs(45) }],
     verdicts: () => [],
-    util: () => ({ hosts: [{ host: 'minim5', load1: 3, ncpu: 18, stopped: false }, { host: 'node-c', load1: 2, ncpu: 14, stopped: false }], ageMs: 60_000 }),
+    util: () => ({ hosts: [{ host: 'minim5', load1: 3, ncpu: 18, stopped: false }, { host: 'minih', load1: 2, ncpu: 14, stopped: false }], ageMs: 60_000 }),
     ladder: () => buildFederationLadder({ hq: 'OP', spaces: [{ coordinator: 'TC', seats: ['TC-H-CX-1'] }, { coordinator: 'JUD', seats: ['JUD-B'] }] }),
     openHands: () => [],
   };
@@ -64,7 +64,7 @@ function runAll(d: TickDeps, input: { runId: string; scope?: string }): Array<{ 
 describe('steward space tick', () => {
   test('legacy shadow config = live: every node ok, effects called, rows done, one state file (state.live.json) per scope', () => {
     const effects = spy();
-    const HAND = 'TC-H-CX-1', JUDGE = 'JUD-B'; const PREGATE = ['minim5', 'node-c']; const POD = PREGATE[1]; // the fixture's seats and pregate hosts (deps above)
+    const HAND = 'TC-H-CX-1', JUDGE = 'JUD-B'; const PREGATE = ['minim5', 'minih']; const POD = PREGATE[1]; // the fixture's seats and pregate hosts (deps above)
     // An operator config written before the shadow stage was deleted: TC and JUD say `shadow` — they run live.
     const config = parseStewardSpaceConfig({ scopes: { TC: { mode: 'shadow' }, JUD: { mode: 'shadow' } }, pregateHosts: PREGATE });
     expect(config?.scopes).toEqual({ TC: { mode: 'live' }, JUD: { mode: 'live' } });
@@ -119,19 +119,19 @@ describe('steward space tick', () => {
 
   test('live for TC only: TC effects run, JUD/OP (off) are untouched, one TC digest and no TC card', () => {
     const effects = spy();
-    const results = runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }), { runId: 'run-live' });
+    const results = runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'minih'] }), { runId: 'run-live' });
     expect(results.every((r) => r.outcome === 'ok')).toBe(true);
     expect(effects.assigns).toEqual(['CELL-T1->TC-H-CX-1 by TC']);
-    expect(effects.dispatches).toEqual(['#301@333333333333 node-c']);
+    expect(effects.dispatches).toEqual(['#301@333333333333 minih']);
     expect(effects.mails.map((m) => [m.to, m.kind, m.body.split('\n')[0]])).toEqual([
-      ['TC-H-CX-1', 'info', '[행정관 · TC] #301@333333333333 같은 head 영수 없음 → pregate --light 디스패치(node-c). 영수는 PREGATE-GREEN 에 생깁니다 · 회신 불필요'],
+      ['TC-H-CX-1', 'info', '[행정관 · TC] #301@333333333333 같은 head 영수 없음 → pregate --light 디스패치(minih). 영수는 PREGATE-GREEN 에 생깁니다 · 회신 불필요'],
       ['TC', 'info', '[행정관 · TC] 30분 숫자 — TC · landed/h 1 · idle 1 · blocked 0 · ✋ 0'],
     ]);
     expect(existsSync(join(root, 'steward', 'space', 'dispatch', '301-333333333333.json'))).toBe(true);
     expect(existsSync(ledgerPath(root, 'JUD'))).toBe(false);
     // A second tick in the same 10 minutes: cooldowns hold, the marker blocks a second dispatch, the digest is not due.
     const again = spy();
-    runAll(deps(again, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }), { runId: 'run-live-2' });
+    runAll(deps(again, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'minih'] }), { runId: 'run-live-2' });
     expect([again.assigns, again.dispatches, again.mails]).toEqual([[], [], []]);
   });
 
@@ -146,7 +146,7 @@ describe('steward space tick', () => {
         { id: 'CELL-W1', title: 'w1', status: 'yellow', owner: 'TC-H-CX-1', priority: 'P1', updatedAt: ago(45) },
       ] }) };
     };
-    const d: TickDeps = { root, now: () => new Date(NOW), config: { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }, sources: () => withOwner(), effects };
+    const d: TickDeps = { root, now: () => new Date(NOW), config: { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'minih'] }, sources: () => withOwner(), effects };
     expect(runAll(d, { runId: 'run-wake', scope: 'TC' }).every((r) => r.outcome === 'ok')).toBe(true);
     // The owner is woken on CELL-W1 — it is not handed CELL-T1, which stays deferred for a free hand.
     expect(effects.assigns).toEqual(['CELL-W1->TC-H-CX-1 by TC']);
@@ -174,7 +174,7 @@ describe('steward space tick', () => {
       checklist: () => ({ version: '0.3.36', items: [
         { id: 'CELL-OLD', title: 'old', status: 'yellow', owner: 'TC-H-CX-1', priority: 'P1', updatedAt: ago(90) },
       ] }) });
-    const d: TickDeps = { root, now: () => new Date(NOW), config: { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }, sources: () => stale(), effects };
+    const d: TickDeps = { root, now: () => new Date(NOW), config: { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'minih'] }, sources: () => stale(), effects };
     expect(runAll(d, { runId: 'run-reclaim', scope: 'TC' }).every((r) => r.outcome === 'ok')).toBe(true);
     // els says idle 2 min; the session says 70 min → lease (max(90, 70) ago + 45) ran out 25 min ago.
     expect(effects.releases).toEqual(['CELL-OLD<-TC-H-CX-1 by TC']);
@@ -190,7 +190,7 @@ describe('steward space tick', () => {
   test('live refusal: seat assign refuses → one reject row on ONE card to the scope coordinator, nothing to HQ', () => {
     const effects = spy();
     effects.assignCell = (a) => { effects.assigns.push(`${a.cellId}->${a.seat} refused`); return { ok: false, error: 'live-writer:#301 writes src/a.ts' }; };
-    runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }), { runId: 'run-refused' });
+    runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'minih'] }), { runId: 'run-refused' });
     expect(effects.assigns).toEqual(['CELL-T1->TC-H-CX-1 refused']);
     const cards = effects.mails.filter((m) => m.kind === 'steward-exception');
     expect(cards.map((m) => [m.to, m.body.split('\n').slice(0, 2)])).toEqual([
@@ -204,7 +204,7 @@ describe('steward space tick', () => {
       rmSync(join(root, 'steward'), { recursive: true, force: true });
       const effects = spy();
       effects.assignCell = (a) => { effects.assigns.push(`${a.cellId}->${a.seat} refused`); return { ok: false, error }; };
-      runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }), { runId: `run-moved-${error.slice(0, 7)}` });
+      runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'minih'] }), { runId: `run-moved-${error.slice(0, 7)}` });
       expect(effects.assigns).toEqual(['CELL-T1->TC-H-CX-1 refused']);
       expect(effects.mails.filter((m) => m.kind === 'steward-exception')).toEqual([]);
       expect(readScopeState(root, 'TC').lastTick?.escalations).toEqual([]);

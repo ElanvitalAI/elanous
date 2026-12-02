@@ -60,7 +60,7 @@ const command: SiWarmCommand = {
   protocol: 'si-v1', runId: 'run-1', attemptId: 'attempt-1', executionKey: 'a'.repeat(64),
   sourceSha: 'b'.repeat(40), leaseId: 'lease-1', generation: 3, workerId: 'worker-1',
   podUid: '0a1b2c3d-0000-4000-8000-aabbccddeeff',
-  key: { context: 'node-b', imageDigest: `sha256:${'c'.repeat(64)}`,
+  key: { context: 'msb1', imageDigest: `sha256:${'c'.repeat(64)}`,
     lockHash: 'd'.repeat(64), architecture: 'amd64' },
   envProfile: 'si-standard-v1', deadlineAt: 2000,
   payloadSha256: siWarmSha256(payload), credentialBundleSha256: siWarmSha256(credentialBundle),

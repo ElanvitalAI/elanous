@@ -174,7 +174,7 @@ describe('nexus world — ACTOR-DESIRED-STATE-CONTROL', () => {
       const receipt = convergenceReceipt(store, selector, { withinMs: 5 * 60_000, now: clock });
       expect(receipt.ok).toBe(true);
       expect(receipt.total).toBe(1);
-      // 셀렉터 조건(host=node-b)으로도 잡힌다
+      // 셀렉터 조건(host=msb1)으로도 잡힌다
       expect(store.listActors(parseSelector(`host=${LAB_HOST}`)).map((a) => a.id)).toEqual(['HOST-MSB1']);
       store.close();
     } finally {

@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendLedger, classifyLandExit, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
+import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
 
 const pr = { number: 40001, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] };
 const receipt = { dir: '/r/40001-aaaaaaaaaaaa-minim5', head: 'a'.repeat(40), host: 'minim5', focused: ['src/x.test.ts'], rawDir: '/raw' };
@@ -102,6 +102,7 @@ describe('classifyLandExit (11-25 STOP lines)', () => {
     [4, 'STOP focused 원문 불명/실패: ', 'no-focused-stage'],
     [4, 'REFUSE base=feat/x', 'base-not-main'],
     [3, 'STOP 같은 head(abc) pregate 영수 없음 — 먼저 pregate.py 1 --light', 'no-receipt'],
+    [3, '', 'gh-error'],
     [5, 'STOP waiver rc=6', 'review-disposition'],
   ];
   for (const [rc, text, cls] of rows) test(`rc ${rc} «${text}» → ${cls}`, () => { expect(classifyLandExit(rc, `OK baseline-name-diff\n${text}`) as string | null).toBe(cls); });
@@ -287,7 +288,7 @@ describe('tickLand', () => {
       const root = mkdtempSync(join(tmpdir(), 'lg-')); let dir = receipt.dir;
       const { st, d } = world(root, { receipt: () => ({ ...receipt, dir }) });
       await tickLand(d);
-      dir = '/r/40001-aaaaaaaaaaaa-node-b';
+      dir = '/r/40001-aaaaaaaaaaaa-msb1';
       await tickLand(d); await tickLand(d);
       expect([st.guard, st.lands]).toEqual([2, 0]);
     });
@@ -372,8 +373,81 @@ describe('ratchet-preflight vs test-interference classification (TA-LAND-LAND-TE
     }
   });
 
-  test('tickLand records ratchet-preflight vs test-interference and carries ratchetCause into both ledger and author card', async () => {
-    const runOne = async (text: string) => {
+  // TI-ATTRIBUTION (AUTOPSY-LAND-TEST-INTERFERENCE · 71 repeats): the whole-repo scan blaming the author for
+  // files outside their diff is the structure that refired the same refusal 71 times.
+  test('attributedTestInterference splits violation files into the PR diff vs allowlist drift', () => {
+    const raw = [
+      'RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 [2100ms]',
+      'RATCHET_TEST +   "src/mine.test.ts:8 [env-without-restore] process.env.K = \'1\'",',
+      'RATCHET_TEST +   "src/other.test.ts:12 [body-dynamic-import] await import(\'./a.js\')",',
+      'RATCHET_TEST +   "src/mine.test.ts:40 [short-child-timeout] setTimeout 5",',
+      'STOP preflight rc=1',
+    ].join('\n');
+    expect(attributedTestInterference(raw, ['src/mine.test.ts', 'docs/x.md'])).toEqual({ authorFiles: ['src/mine.test.ts'], driftFiles: ['src/other.test.ts'] });
+    expect(attributedTestInterference(raw, ['src/unrelated.ts'])).toEqual({ authorFiles: [], driftFiles: ['src/mine.test.ts', 'src/other.test.ts'] });
+    expect(attributedTestInterference('STOP preflight test interference', ['src/mine.test.ts'])).toEqual({ authorFiles: [], driftFiles: [] });
+    expect(attributedTestInterference(raw, ['./src/mine.test.ts'])).toEqual({ authorFiles: ['src/mine.test.ts'], driftFiles: ['src/other.test.ts'] });
+  });
+
+  test('fixFor routes drift to the steward (OP) and keeps the author prescription for in-diff files', () => {
+    const mine = { ...pr, files: ['src/mine.test.ts'] };
+    const drift = fixFor('test-interference', mine, ' · attribution: drift');
+    expect(drift.to).toBe('OP');
+    expect(drift.fix).toContain('steward tightens the allowlist');
+    expect(drift.fix).toContain('the author has nothing to fix');
+    const author = fixFor('test-interference', mine, ' · attribution: author');
+    expect(author.to).toBe('author');
+    expect(author.fix).toContain('test-interference-patterns.ts');
+    // no attribution marker (older call sites) → the author prescription, unchanged
+    expect(fixFor('test-interference', mine).to).toBe('author');
+    // drift marker only fires for test-interference — ratchet-preflight keeps its own prescription
+    expect(fixFor('ratchet-preflight', mine, ' · attribution: drift').to).toBe('author');
+  });
+
+  test("tickLand TI-ATTRIBUTION: a drift refusal card goes to the landing owner, an author refusal cc's the author", async () => {
+    const runOne = async (files: string[], raw: string) => {
+      const root = mkdtempSync(join(tmpdir(), 'lg-tiattr-'));
+      // d.post is invoked once per recipient (land-graph.ts sendCard `for (const t of to) d.post(t, …)`), so each entry's `to` is a single seat.
+      const posts: Array<{ to: string; body: string }> = [];
+      const p = { ...pr, files };
+      await tickLand({
+        now: () => new Date('2026-12-01T16:00:00Z'), stateRoot: root, mode: 'live', slots: 1,
+        org: { path: ORG }, listPrs: async () => [p], prNow: async () => p,
+        receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+        land: async () => ({ rc: 6, text: raw }), post: (to: string, body: string) => { posts.push({ to, body }); }, record: () => {},
+      });
+      const refused = readLedger(root).find(r => r.event === 'refused');
+      return { refused, posts };
+    };
+    const driftRaw = [
+      'RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [2100ms]',
+      'RATCHET_TEST +   "src/someone-else.test.ts:8 [env-without-restore] process.env.K = \'1\'",',
+      'STOP preflight rc=1',
+    ].join('\n');
+    const drift = await runOne(['src/other.ts'], driftRaw);
+    expect(drift.refused?.cls).toBe('test-interference');
+    expect(drift.refused?.why).toContain('attribution: drift');
+    const driftCard = drift.posts.find(p => p.body.includes('[land-graph · test-interference]'));
+    expect(driftCard).toBeTruthy();
+    expect(driftCard!.to).toBe('TC'); // the landing owner only — never the PR author
+    expect(driftCard!.body).toContain('steward tightens the allowlist');
+    expect(driftCard!.body).toContain('author has nothing to fix');
+
+    const authorRaw = [
+      'RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [2100ms]',
+      `RATCHET_TEST +   "src/other.ts.test.ts:8 [env-without-restore] process.env.K = '1'",`,
+      'STOP preflight rc=1',
+    ].join('\n');
+    const author = await runOne(['src/other.ts.test.ts'], authorRaw);
+    expect(author.refused?.cls).toBe('test-interference');
+    expect(author.refused?.why).toContain('attribution: author');
+    const authorCard = author.posts.find(p => p.body.includes('[land-graph · test-interference]'));
+    expect(authorCard).toBeTruthy();
+    expect(authorCard!.to).toBe('TC'); // pr.author === 'TC' here; both routes keep the same recipients
+    expect(authorCard!.body).toContain('test-interference-patterns.ts');
+  });
+
+  test('tickLand records ratchet-preflight vs test-interference and carries ratchetCause into both ledger and author card', async () => {    const runOne = async (text: string) => {
       const root = mkdtempSync(join(tmpdir(), 'lg-ratchet-'));
       const posts: string[] = [];
       await tickLand({

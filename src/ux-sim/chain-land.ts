@@ -105,12 +105,12 @@ export async function simulateChainLand(input: ChainLandInput): Promise<ChainLan
     const gateRuns: ChainLandResult['gateRuns'][number][] = [];
     let gateAttempts = 0;
     const gateSettings: GateRemoteSettings = {
-      enabled: true, host: 'node-b', mirror: join(root, 'gate-mirror.git'), loadThreshold: 20,
+      enabled: true, host: 'msb1', mirror: join(root, 'gate-mirror.git'), loadThreshold: 20,
       hostCap: 2, hostCaps: {}, slotWaitSeconds: 0,
     };
     const gateRunner: GateRemoteRunner = {
       local(bin, args, cwd) {
-        if (bin === 'git' && args[0] === 'push' && args.some((arg) => arg.startsWith('node-b:'))) {
+        if (bin === 'git' && args[0] === 'push' && args.some((arg) => arg.startsWith('msb1:'))) {
           return { rc: 0, stdout: '', stderr: '' };
         }
         const result = spawnSync(bin, args, { cwd, encoding: 'utf8', timeout: 60_000 });

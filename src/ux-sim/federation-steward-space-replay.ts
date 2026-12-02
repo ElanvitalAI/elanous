@@ -68,7 +68,7 @@ export function snapshotFromWorld(world: World, atS: number): Snapshot {
     receipts: world.prs.filter((p) => p.receiptAtS !== null && p.receiptAtS <= atS)
       .map((p) => ({ pr: p.number, head12: p.head.slice(0, 12), host: 'minim5', status: 'LIGHT_PASS_NOT_FULL_GATE', atMs: T0 + p.receiptAtS! * 1000 })),
     verdicts: [],
-    hosts: [{ host: 'minim5', load1: 4, ncpu: 18, stopped: false }, { host: 'node-b', load1: 8, ncpu: 32, stopped: false }, { host: 'node-c', load1: 2, ncpu: 14, stopped: false }],
+    hosts: [{ host: 'minim5', load1: 4, ncpu: 18, stopped: false }, { host: 'msb1', load1: 8, ncpu: 32, stopped: false }, { host: 'minih', load1: 2, ncpu: 14, stopped: false }],
     utilAgeMs: 5 * 60_000, openHands: [], sourceErrors: [],
   };
 }
@@ -86,7 +86,7 @@ export function runSpaceTick(sources: SnapshotSources, nowMs: number, opts: { co
   const root = mkdtempSync(join(tmpdir(), 'sim-steward-space-'));
   const runNode = opts.runNode ?? runStewardSpaceNode;
   try {
-    const deps: TickDeps = { root, now: () => new Date(nowMs), config: opts.config ?? { defaultMode: 'live', pregateHosts: ['minim5', 'node-b', 'node-c'] }, sources: () => sources, effects: FAKE_OUTSIDE };
+    const deps: TickDeps = { root, now: () => new Date(nowMs), config: opts.config ?? { defaultMode: 'live', pregateHosts: ['minim5', 'msb1', 'minih'] }, sources: () => sources, effects: FAKE_OUTSIDE };
     const input: TickInput = { runId: `sim-${nowMs}` };
     for (const node of STEWARD_SPACE_NODES) {
       const result = runNode(node, input, deps);

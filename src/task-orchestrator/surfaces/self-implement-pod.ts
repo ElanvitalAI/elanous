@@ -12,6 +12,8 @@
 // 부작용(kubectl·파일)은 주입받는다 — 시험은 가짜 kubectl 로 누른다.
 
 import { taPodDeadlineSeconds } from '../../task-agent/work-order.js';
+import { podBunCacheVolume } from './pod-bun-cache.js';
+import { resolveTaPodDietPlan } from './ta-pod-diet.js';
 import { issuePodCodexLease, ownerPodLeaseTransport, type PodLeaseTransport } from './pod-codex-lease.js';
 import { resolveCodexCredentialOwnerHost } from '../../nexus/config/secrets/cred-owner.js';
 import { podSkillsDigest, readSkillEnvFiles, resolvePodSkills } from './pod-skills.js';
@@ -19,6 +21,7 @@ import { buildPodJobManifest } from './pod-job-spec.js';
 import { emitPodLifecycle, parseSiTaskDepsSkipped, parseSiTaskPodStages, siTaskPodK8sTiming, siTaskPodLifecycleEvent, siTaskPodStageShell } from './pod-lifecycle-stages.js';
 import { podSourceScript, type PodSource } from './pod-source-receive.js';
 import { podImageDigestGate, requestedImageDigest, verifyPodImageDigest, type PodImageDigestVerdict } from './pod-image-digest-check.js';
+import { parseSelfImplementEngine, SELF_IMPLEMENT_ENGINE_ENV, type SelfImplementEngine } from '../../self-implement/stages/si-engine.js';
 import { verifyPodSourceHead, podSourceHeadGate, type PodSourceHeadVerdict } from './pod-source-head-check.js';
 import { GROUNDING_TOKEN_ENV, GROUNDING_URL_ENV, mintGroundingToken, revokeGroundingRun, type GroundingTokenScope } from '../../grounding/token.js';
 import { POD_CREDENTIAL_GROK_PATH, POD_CREDENTIAL_GITHUB_PATH, POD_GITHUB_CREDENTIAL_TOKEN_ENV, POD_GITHUB_CREDENTIAL_URL_ENV, installationRepositories } from '../../nexus/api/pod-credential-api.js';
@@ -136,7 +139,7 @@ export function podJobFinishedTiming(input: { jobCreatedAt: string | null; jobCo
 /** 자식 컨테이너 «요청» — 🩸 2026-09-27: limits 만 두면 k8s 가 requests=limits(cpu 4)로 잡아, 32코어 노드에
  *  «자리 요청»이 88% 차서 잡이 Pending 인데 실사용은 14%였다(풀 25 자리 중 ~8 만 떴다). 상한(limits)은 그대로 두고
  *  예약만 실사용에 맞춘다. */
-// POD-DIET (10-06 03:47~05:18 · node-b goal Pods · 89 one-minute samples · 42 Pods): per-Pod observed max median 4.6Gi ·
+// POD-DIET (10-06 03:47~05:18 · msb1 goal Pods · 89 one-minute samples · 42 Pods): per-Pod observed max median 4.6Gi ·
 // p75 6.2Gi · p90 11.7Gi — 23/42 went above the old 4Gi request, so the scheduler over-packed. 6Gi ≈ p75; limits stay.
 // Node allocatable ≈ 343Gi ≫ 25 × 6Gi. One-minute samples can miss the true peak (lower bound).
 import { POD_LAUNCH_FINISHED_EVENT, POD_LAUNCH_STARTED_EVENT, provenanceRowFromAnnotations, siTaskPodProvenance } from './pod-launch-history.js';
@@ -231,7 +234,7 @@ export type WarmPodRequestHook = (request: { command: WarmWorkerCommand }) => Pr
 // still the credential source for gh and setup-git's helper. Install it privately
 // on that failure; rename keeps concurrent readers from seeing a partial token.
 const APP_GH_CONFIG_PATH = '$HOME/.config/gh';
-// PODCRED2 (10-05) — GitHub App installation tokens now carry `.` and `-` (390 chars on node-b); the old
+// PODCRED2 (10-05) — GitHub App installation tokens now carry `.` and `-` (390 chars on msb1); the old
 // `[A-Za-z0-9_]+` check rejected every real token, so any transient `gh auth login` failure became exit 7.
 export const APP_GH_AUTH_SCRIPT = 'const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");const token=fs.readFileSync(0,"utf8").replace(/\\r?\\n$/,"");if(!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(token))process.exit(1);const dir=process.env.GH_CONFIG_DIR||path.join(process.env.HOME,".config/gh");fs.mkdirSync(dir,{recursive:true,mode:0o700});const dest=path.join(dir,"hosts.yml"),temp=path.join(dir,".hosts.yml."+crypto.randomUUID());try{fs.writeFileSync(temp,"github.com:\\n    oauth_token: "+token+"\\n    git_protocol: https\\n",{mode:0o600,flag:"wx"});fs.renameSync(temp,dest);fs.chmodSync(dest,0o600)}finally{try{fs.unlinkSync(temp)}catch{}}';
 const APP_GH_AUTH_COMMAND = `bun -e '${APP_GH_AUTH_SCRIPT}'`;
@@ -249,6 +252,10 @@ export interface PodSpawnOptions {
   imageCommit?: string | null;
   /** TA-PREFLIGHT ② — 요청 이미지 digest pin(sha256:<64hex>). 없으면 이미지 ref 의 @sha256 를 쓴다. 둘 다 없으면 대조 없음(no-pin). */
   imageDigestPin?: string;
+  /** H7 (SI-POD-ENGINE-ENV-PIN) — Pod 자식 self-implement 엔진 전달(legacy|graph). 없으면 ELANOUS_SELF_IMPLEMENT_ENGINE env 확인. */
+  selfImplementEngine?: SelfImplementEngine;
+  /** H7 (SI-POD-ENGINE-ENV-PIN) — 요청 이미지 main SHA pin(7..40 소문자 hex). 설정 시 jobImageCommit 불일치·미관측을 fail-closed 거부. */
+  imageMainShaPin?: string;
   /** codex 계정 이름(`~/.elanous/auth.json` 의 `openai-codex:<이름>`). 기본 default. */
   account?: string;
   /** Job 마다 계정을 고른다(pod-account-broker) — 있으면 `account` 보다 먼저. */
@@ -606,9 +613,9 @@ export function hostCredentials(account: string, storePath: string = authStorePa
 
 /** POD-GROK-VALIDITY-FIT (10-17) — the Pod gets a refresh-less grok access copy, so the copy must outlive the Job.
  *  It used to require 3 h (= the full POD_JOB_DEADLINE_SECONDS), but the token lives only 6 h and the grok CLI renews it
- *  only right before expiry (`grok models`/`grok -p` leave `expires_at` unchanged — node-b refreshOutcome:"unchanged"), and
+ *  only right before expiry (`grok models`/`grok -p` leave `expires_at` unchanged — msb1 refreshOutcome:"unchanged"), and
  *  the CLI has no forced-refresh command (`grok --help`/`grok login --help` 10-17: login·logout only). So half of every
- *  day refused grok Pod launches (10-17 node-b·node-c·mbp 9 no-launch · 3 hand re-logins).
+ *  day refused grok Pod launches (10-17 msb1·minih·mbp 9 no-launch · 3 hand re-logins).
  *  ⇒ The Job is fitted to the token instead: a launch is allowed when the token has at least a minimum Job
  *  (POD_GROK_MIN_JOB_SECONDS) plus a margin left, and that launch's `activeDeadlineSeconds` is cut to the token's
  *  remaining life minus the margin (`fitPodDeadlineToGrok`) — so a long run ends as a classified DeadlineExceeded
@@ -1065,7 +1072,7 @@ export function podRunLabels(o: { runId?: string; parentRunId?: string }): Recor
 /** Pod 메모리 «등급» — 09-27 결정: PWA Pod 골이 16Gi 에서 OOM 으로 죽는다 ⇒ «high» 등급을 옵션으로 고른다.
  *  등급 = `standard`(`ELANOUS_POD_MEMORY` 또는 16Gi) · `high`(`ELANOUS_POD_MEMORY_HIGH` 또는 32Gi · standard 보다 작아지지 않는다).
  *  고르는 순서(앞이 이긴다): ① 발사 옵션 `--pod-memory <등급>`(→ `ELANOUS_POD_MEMORY_TIER`) ② 조각 문면 `Pod 메모리: lite|standard|high` ③ 조각의 `apps/pwa/` ④ 부모의 명시 메모리 줄·PWA 경로 ⑤ 실측 권고 ⑥ 권고 없는 research/document 는 lite ⑦ standard.
- *  node-b 노드 할당 가능 약 251Gi. */
+ *  msb1 노드 할당 가능 약 251Gi. */
 export const POD_MEMORY_DEFAULT = '16Gi';
 export const POD_MEMORY_HIGH_DEFAULT = '32Gi';
 /** POD7 — `lite`(`ELANOUS_POD_MEMORY_LITE` 또는 2Gi): research/document 기본값; OOM 시 standard 로 한 단계 승급한다. */
@@ -1131,7 +1138,7 @@ export function parsePodMemoryTier(v: string | undefined): PodMemoryTier | null 
 
 /**
  * POOL-LITE (10-07): which pool member a Job prefers. Lite tier, or a docs/measurement goal not raised to `high`,
- * goes small-first (node-c); everything else is an implementation Job and goes big-first (node-b).
+ * goes small-first (minih); everything else is an implementation Job and goes big-first (msb1).
  */
 export function podPlacementKind(tier: PodMemoryTier, declared: DeclaredGoalType | null, requestKind: string | null): PodPlacementKind {
   if (tier === 'lite') return 'lite';
@@ -1318,7 +1325,68 @@ export function podDeadlineWatchdogScript(input: { deadlineSeconds: number; job:
 
 export const POD_DEADLINE_AFTER_WAIT = `if [ "$rc" -ne 0 ] && [ -f /tmp/si.deadline-result ]; then printf '\\n' >> /tmp/si.out; cat /tmp/si.deadline-result >> /tmp/si.out; rc=124; fi`;
 
-export function podJobManifest(o: { name: string; namespace: string; image: string; workIdentity?: PodWorkIdentity; boundPrNumber?: number; /** 레지스트리 이미지면 IfNotPresent(노드가 pull) · 반입 이미지면 Never. */ imagePullPolicy?: 'Never' | 'IfNotPresent'; repoUrl: string; source?: PodSource; repairCommitOnly?: { pr: number; baseHead: string }; hostMirror?: string; args: readonly string[]; passEnv: readonly string[]; deadlineSeconds: number; runId?: string; parentRunId?: string; armEnv?: Readonly<Record<string, string>>; hostId?: string; imageCommit?: string | null; skillEnvs?: readonly string[]; memoryLimit?: string; memoryRequest?: string; goalDoc?: string; /** AUTHOR-POD2 — run `harness say` on /creds/feature inside the Pod (authoring happens off the host). */ authorSentence?: boolean; authorGrade?: 'full' | 'lite'; grokCredential?: 'subscription' | 'api_key'; codexAccounts?: readonly string[]; codexLease?: boolean; appCredential?: boolean; /** Test seam — default POD_GH_STALE_SECONDS. */ githubStaleSeconds?: number; /** Which goal execution and attempt this Job is — a resumed host verifies it before following the Job (POD9). */ execution?: { key: string; attempt: number }; hostLeaseAdmitted?: boolean; /** POD-ROLE-LLM — OpenRouter 자식 Pod 에 리뷰어용 codex 자격을 깐다. */ reviewerCodexAuth?: boolean; /** BEDROCK-PROVIDER ② — bedrock 자식만: 이름 있는 AWS Secret 의 키(secretKeyRef) ⊕ 리전 ⊕ 이그레스 라벨. */ bedrock?: BedrockPodSpec; /** ZAI-POD-CHILD — glm(ZAI) 자식만: 이름 있는 ZAI Secret 의 키(secretKeyRef) ⊕ 이그레스·동시 상한 라벨(Pod ⊕ Job). */ zai?: ZaiPodSpec; /** Codex Job may use the same named Secret only for an explicitly admitted ZAI fallback. */ zaiFallback?: ZaiPodSpec; fallbackChain?: { steps: readonly FallbackStep[]; source: 'host' | 'default' }; configSnapshotHash?: string; /** TA-POD-WARMBOOT-PARITY — the child's final line (podResultMarkerShellLine), just before `exit $rc`. */ resultMarkerLine?: string; /** POD-LAUNCH-PROVENANCE — the shared provenance set (labels ⊕ annotations ⊕ child env) for this si-task Job. */ provenance?: PodProvenanceMetadata }): Record<string, unknown> {
+export const POD_IMAGE_MAIN_SHA_ENV = 'ELANOUS_POD_IMAGE_MAIN_SHA';
+
+export type PodMainShaPinVerdict =
+  | { readonly verdict: 'no-pin'; readonly pinned: null; readonly observed: string | null }
+  | { readonly verdict: 'match'; readonly pinned: string; readonly observed: string }
+  | { readonly verdict: 'mismatch'; readonly pinned: string; readonly observed: string }
+  | { readonly verdict: 'unobserved'; readonly pinned: string; readonly observed: null };
+
+/** H7 (SI-POD-ENGINE-ENV-PIN): validate a 7..40 hex main-SHA image pin fail-closed. */
+export function normalizeMainShaPin(pin?: string | null): string | null {
+  if (pin === undefined || pin === null || pin === '') return null;
+  if (typeof pin !== 'string' || !/^[0-9a-f]{7,40}$/.test(pin)) {
+    throw new Error(`image main SHA pin 형식 불량: ${JSON.stringify(pin)} (소문자 7~40 hex)`);
+  }
+  return pin;
+}
+
+/** H7 (SI-POD-ENGINE-ENV-PIN): verify observed image commit against a pinned main SHA. */
+export function verifyPodMainShaImagePin(
+  pinned: string | null,
+  imageCommit: string | null | undefined,
+): PodMainShaPinVerdict {
+  const observed = typeof imageCommit === 'string' && /^[0-9a-f]{7,40}$/i.test(imageCommit.trim())
+    ? imageCommit.trim().toLowerCase()
+    : null;
+  if (!pinned) return { verdict: 'no-pin', pinned: null, observed };
+  if (!observed) return { verdict: 'unobserved', pinned, observed: null };
+  const matches = observed === pinned || observed.startsWith(pinned) || pinned.startsWith(observed);
+  return matches
+    ? { verdict: 'match', pinned, observed }
+    : { verdict: 'mismatch', pinned, observed };
+}
+
+export function podMainShaPinGate(verdict: PodMainShaPinVerdict): string | null {
+  if (verdict.verdict === 'mismatch') {
+    return `이미지 main SHA 불일치 — 요청 ${verdict.pinned.slice(0, 12)} ≠ 이미지 ${verdict.observed.slice(0, 12)}`;
+  }
+  if (verdict.verdict === 'unobserved') {
+    return `이미지 main SHA 미관측 — 요청 ${verdict.pinned.slice(0, 12)} (imageCommit 없음)`;
+  }
+  return null;
+}
+
+/** H7 (SI-POD-ENGINE-ENV-PIN): resolve Pod child engine from explicit option or env, failing closed on invalid values. */
+export function resolvePodSelfImplementEngine(
+  explicit?: SelfImplementEngine,
+  env: NodeJS.ProcessEnv = process.env,
+): SelfImplementEngine | undefined {
+  if (explicit !== undefined) {
+    const parsed = parseSelfImplementEngine(explicit);
+    if (!parsed) throw new Error(`invalid selfImplementEngine option: ${JSON.stringify(explicit)} (expected legacy|graph)`);
+    return parsed;
+  }
+  const raw = env[SELF_IMPLEMENT_ENGINE_ENV];
+  if (raw === undefined || raw === '') return undefined;
+  const parsed = parseSelfImplementEngine(raw);
+  if (!parsed) throw new Error(`invalid ${SELF_IMPLEMENT_ENGINE_ENV}: ${JSON.stringify(raw)} (expected legacy|graph)`);
+  return parsed;
+}
+
+export function podJobManifest(o: { name: string; namespace: string; image: string; workIdentity?: PodWorkIdentity; boundPrNumber?: number; /** 레지스트리 이미지면 IfNotPresent(노드가 pull) · 반입 이미지면 Never. */ imagePullPolicy?: 'Never' | 'IfNotPresent'; repoUrl: string; source?: PodSource; repairCommitOnly?: { pr: number; baseHead: string }; hostMirror?: string; /** TA-POD-MEMORY-DIET — shallow clone/fetch depth (1) & host shared bun-cache mount path. */ shallowDepth?: 1 | 50; bunCacheHostPath?: string; args: readonly string[]; passEnv: readonly string[]; deadlineSeconds: number; runId?: string; parentRunId?: string; armEnv?: Readonly<Record<string, string>>; hostId?: string; imageCommit?: string | null; selfImplementEngine?: SelfImplementEngine; imageMainShaPin?: string; skillEnvs?: readonly string[]; memoryLimit?: string; memoryRequest?: string; goalDoc?: string; /** AUTHOR-POD2 — run `harness say` on /creds/feature inside the Pod (authoring happens off the host). */ authorSentence?: boolean; authorGrade?: 'full' | 'lite'; grokCredential?: 'subscription' | 'api_key'; codexAccounts?: readonly string[]; codexLease?: boolean; appCredential?: boolean; /** Test seam — default POD_GH_STALE_SECONDS. */ githubStaleSeconds?: number; /** Which goal execution and attempt this Job is — a resumed host verifies it before following the Job (POD9). */ execution?: { key: string; attempt: number }; hostLeaseAdmitted?: boolean; /** POD-ROLE-LLM — OpenRouter 자식 Pod 에 리뷰어용 codex 자격을 깐다. */ reviewerCodexAuth?: boolean; /** BEDROCK-PROVIDER ② — bedrock 자식만: 이름 있는 AWS Secret 의 키(secretKeyRef) ⊕ 리전 ⊕ 이그레스 라벨. */ bedrock?: BedrockPodSpec; /** ZAI-POD-CHILD — glm(ZAI) 자식만: 이름 있는 ZAI Secret 의 키(secretKeyRef) ⊕ 이그레스·동시 상한 라벨(Pod ⊕ Job). */ zai?: ZaiPodSpec; /** Codex Job may use the same named Secret only for an explicitly admitted ZAI fallback. */ zaiFallback?: ZaiPodSpec; fallbackChain?: { steps: readonly FallbackStep[]; source: 'host' | 'default' }; configSnapshotHash?: string; /** TA-POD-WARMBOOT-PARITY — the child's final line (podResultMarkerShellLine), just before `exit $rc`. */ resultMarkerLine?: string; /** POD-LAUNCH-PROVENANCE — the shared provenance set (labels ⊕ annotations ⊕ child env) for this si-task Job. */ provenance?: PodProvenanceMetadata }): Record<string, unknown> {
+  const bunCache = o.bunCacheHostPath ? podBunCacheVolume(o.bunCacheHostPath) : null;
   if (o.repairCommitOnly && (o.source?.kind !== 'pr' || o.source.number !== o.repairCommitOnly.pr || !/^[0-9a-f]{40}$/.test(o.repairCommitOnly.baseHead) || o.args.includes('--open-pr') || o.args.includes('--merge-by-host') || o.args.includes('--auto-merge'))) {
     throw new Error('repair commit-only requires matching PR source and no PR/merge flags');
   }
@@ -1348,10 +1416,11 @@ export function podJobManifest(o: { name: string; namespace: string; image: stri
   const RUN_END = siTaskPodStageShell('run', 'end');
   const script = [
     'set -u',
+    ...(bunCache ? [bunCache.shellPrefix] : []),
     ...(o.codexLease ? ['unset ELANOUS_CODEX_ACCOUNT ELANOUS_CODEX_ACCOUNT_HOME CODEX_HOME ELANOUS_REMOTE_CODEX_MIRROR_PATH; export ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1; lease_dir="${ELANOUS_STATE_DIR:-${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/elanous}}"; lease_dir="${lease_dir:-$HOME/.elanous}"; mkdir -p "$lease_dir" && install -m 600 /creds/elanous-auth.json "$lease_dir/auth.json"'] : []),
     ...(o.fallbackChain ? [
       ...(o.configSnapshotHash ? [
-        'bun -e \'import { createHash } from "node:crypto"; import { readFileSync } from "node:fs"; const e = JSON.parse(readFileSync("/creds/config-snapshot.json", "utf8")); const c = JSON.parse(readFileSync("/creds/llm-fallback-config.json", "utf8")); const h = createHash("sha256").update(JSON.stringify({ version: e.version, keys: e.keys, sources: e.sources })).digest("hex"); if (h !== e.hash || JSON.stringify(c) !== JSON.stringify(e.keys)) process.exit(1);\' || exit 6',
+        'bun -e \'import { createHash } from "node:crypto"; import { readFileSync } from "node:fs"; const e = JSON.parse(readFileSync("/creds/config-snapshot.json", "utf8")); const c = JSON.parse(readFileSync("/creds/llm-fallback-config.json", "utf8")); const h = createHash("sha256").update(JSON.stringify({ version: e.version, keys: e.keys, sources: e.sources, ...(e.policy ? { policy: e.policy } : {}) })).digest("hex"); if (h !== e.hash || JSON.stringify(c) !== JSON.stringify(e.keys)) process.exit(1);\' || exit 6',
       ] : []),
       'mkdir -p "$HOME/.elanous" && { [ -e "$HOME/.elanous/config.json" ] || [ -L "$HOME/.elanous/config.json" ] || install -m 600 /creds/llm-fallback-config.json "$HOME/.elanous/config.json"; } || exit 6',
       `echo "ELANOUS_POD_FALLBACK_CHAIN source=${o.fallbackChain.source} steps=${o.fallbackChain.steps.join(',')}"`,
@@ -1388,7 +1457,7 @@ export function podJobManifest(o: { name: string; namespace: string; image: stri
     podMemoryStageToolWrappersScript(),
     podMemorySamplerScript(),
     siTaskPodStageShell('clone', 'start'),
-    podSourceScript(o.source ?? { kind: 'default' }, o.repoUrl, undefined, { stageMarkers: true }),
+    podSourceScript(o.source ?? { kind: 'default' }, o.repoUrl, undefined, { stageMarkers: true, ...(o.shallowDepth ? { shallowDepth: o.shallowDepth } : {}) }),
     siTaskPodStageShell('clone', 'end'),
     `printf 'setup\\n' > /tmp/si.stage`,
     // This image already contains runtime dependencies; there is no child install command.
@@ -1552,6 +1621,9 @@ if [ "$found" -eq 0 ]; then echo ELANOUS_RUN_LEDGER_NONE; fi`,
       { name: 'ELANOUS_POD_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
       ...(o.hostId ? [{ name: 'ELANOUS_HOST_ID', value: o.hostId }] : []),
       ...(o.imageCommit ? [{ name: 'ELANOUS_IMAGE_COMMIT', value: o.imageCommit }] : []),
+      // H7 (SI-POD-ENGINE-ENV-PIN): single-line engine env forwarding + pinned main SHA marker.
+      ...(o.selfImplementEngine ? [{ name: SELF_IMPLEMENT_ENGINE_ENV, value: o.selfImplementEngine }] : []),
+      ...(o.imageMainShaPin ? [{ name: POD_IMAGE_MAIN_SHA_ENV, value: o.imageMainShaPin }] : []),
       // POD-LAUNCH-PROVENANCE — the child knows who launched it, why and when (ELANOUS_POD_<key> · no secrets).
       ...(o.provenance?.env ?? []),
       // ⭐ 런 계약(graph-run-contract.ts) — 이 칸이 «실제로» Pod 이고, 부모가 정한 계약도 Pod 다. 안의 그래프가 노드마다 대조한다.
@@ -1563,8 +1635,8 @@ if [ "$found" -eq 0 ]; then echo ELANOUS_RUN_LEDGER_NONE; fi`,
       ...(o.bedrock ? bedrockPodEnv(o.bedrock) : []),
       ...(o.zai || o.zaiFallback ? zaiPodEnv(o.zai ?? o.zaiFallback!) : []),
     ],
-    volumeMounts: [{ name: 'creds', mountPath: '/creds', readOnly: true }, ...(o.hostMirror ? [{ name: 'host-mirror', mountPath: '/host-mirror', readOnly: true }] : [])],
-    volumes: [{ name: 'creds', secret: { secretName: `${o.name}-creds`, defaultMode: 0o400 } }, ...(o.hostMirror ? [{ name: 'host-mirror', hostPath: { path: o.hostMirror, type: 'Directory' } }] : [])],
+    volumeMounts: [{ name: 'creds', mountPath: '/creds', readOnly: true }, ...(o.hostMirror ? [{ name: 'host-mirror', mountPath: '/host-mirror', readOnly: true }] : []), ...(bunCache ? [bunCache.volumeMount] : [])],
+    volumes: [{ name: 'creds', secret: { secretName: `${o.name}-creds`, defaultMode: 0o400 } }, ...(o.hostMirror ? [{ name: 'host-mirror', hostPath: { path: o.hostMirror, type: 'Directory' } }] : []), ...(bunCache ? [bunCache.volume] : [])],
   });
 }
 
@@ -1714,7 +1786,7 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const namespace = options.namespace ?? 'elanous-test';
   const image = options.image ?? 'elanous-harness:local';
-  const repoUrl = options.repoUrl ?? 'https://github.com/ElanvitalAI/elanous';
+  const repoUrl = options.repoUrl ?? 'https://github.com/joosung80/elanous-agent';
   const repository = githubRepositoryFromUrl(repoUrl);
   const env = options.env ?? process.env;
   const hostMirror = (options.hostMirror ?? env.ELANOUS_POD_HOST_MIRROR ?? (options.configHostMirror ?? (options.kubectl ? () => undefined : configHostMirror))())?.trim() || undefined;
@@ -3003,13 +3075,17 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         }
         const fallbackChain = { steps: fallbackSteps, source: normalizedFallback.usedDefault ? 'default' as const : 'host' as const };
         const { buildPodConfigSnapshot } = await import('./pod-config-snapshot.js');
+        const llmDecide = await import('../../kit/resource-facts/llm-decide.js');
+        const podAccountPolicy = llmDecide.decidedPodAccountPolicy();
         const configSnapshot = buildPodConfigSnapshot(hostConfig, {
           steps: fallbackChain.steps, overage: zaiOverage,
           worktreeAddTimeoutSec: worktreeAddTimeoutSec(hostConfig.harness?.worktreeAddTimeoutSec) ?? 1200,
           // CODEX-CREDIT-ACCOUNTS — the host's effective list (resource facts override config); the Pod has no policy file.
           creditAccounts: (await import('../../oauth/codex-credit-accounts.js')).readCodexCreditAccounts(() => hostConfig.llm),
           // LLM-ACCOUNT-POLICY-YAML — stamp the revision/phase the host decided with (also its applied report `pod-snapshot`).
-          policyStamp: (await import('../../kit/resource-facts/llm-decide.js')).decidedSnapshotStamp(),
+          policyStamp: llmDecide.decidedSnapshotStamp(),
+          // LLM-POLICY-POD-SNAPSHOT — carry host decided route order · rotateAtPercent · skipped · credits into Pod snapshot.
+          ...(podAccountPolicy ? { accountPolicy: podAccountPolicy } : {}),
         });
         debug.log('self-implement.pod', 'config-snapshot', { job: name, hash: configSnapshot.hash, keyCount: configSnapshot.keyCount });
         debug.log('self-implement.pod', 'fallback-chain-carried', {
@@ -3050,6 +3126,12 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         // The local Docker label cannot prove that member image's commit.
         const localImageCommit = options.imageCommit !== undefined ? options.imageCommit : options.kubectl ? null : podImageFreshness({ image }).imageCommit;
         const jobImageCommit = jobImage === image ? localImageCommit : null;
+        const podEngine = resolvePodSelfImplementEngine(options.selfImplementEngine, env);
+        const imageMainShaPin = normalizeMainShaPin(options.imageMainShaPin ?? env[POD_IMAGE_MAIN_SHA_ENV] ?? null);
+        const mainShaPinFailure = podMainShaPinGate(verifyPodMainShaImagePin(imageMainShaPin, jobImageCommit));
+        if (mainShaPinFailure) {
+          return { exitCode: 1, output: '', error: { code: 'pod-image-main-sha-mismatch', message: mainShaPinFailure } };
+        }
         const imageDigestPin = requestedImageDigest(jobImage, options.imageDigestPin);
         let imageDigestCheck: PodImageDigestVerdict = verifyPodImageDigest(imageDigestPin, { digest: null, digestUnavailable: 'not-observed-yet' });
         const launchRunId = retryAccount || oomRetried || ghLoginRetried ? mintRunId() : childRunId;
@@ -3125,6 +3207,7 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         }
         if (!hostRefresh && ghTokenExpiresAt === null && !githubRelay) debug.log('self-implement.pod', 'gh-token-app-skipped', { job: name, reason: 'no-verified-app-or-refresh-path' });
         let appliedMemoryRequest: string | undefined;
+        let appliedDietReason: string | undefined;
         if (!reattach) {
         if (oomRetried && hasExistingJob && !failedExisting && memoryGi(reattachedMemoryLimit ?? '') === null) {
           return { exitCode: 1, output: '', error: { code: 'pod-memory-unavailable', message: `Job ${name} 실제 메모리 한도를 확인할 수 없다` } };
@@ -3217,10 +3300,29 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
           debug.log('pod.memory', 'request-adjusted', { spaceId: input.spaceId, kind: requestKind, measuredGi: rawMeasuredGi,
             requestGi: appliedGi, memoryLimit, reason: limitGi === appliedGi ? 'memory-limit' : 'admission-cap' });
         }
-        appliedMemoryRequest = memoryRequest;
+        const dietPlan = resolveTaPodDietPlan({
+          env,
+          memoryLimit,
+          memoryRequest,
+          memoryTier,
+          memorySource,
+          oomRetried,
+        });
+        const effectiveMemoryLimit = dietPlan.enabled ? dietPlan.memoryLimit : memoryLimit;
+        const effectiveMemoryRequest = dietPlan.enabled ? dietPlan.memoryRequest : memoryRequest;
+        if (dietPlan.enabled) {
+          memoryLimit = effectiveMemoryLimit;
+          appliedDietReason = dietPlan.reason;
+        }
+        appliedMemoryRequest = effectiveMemoryRequest;
+        debug.log('self-implement.pod', 'ta-diet-plan', {
+          spaceId: input.spaceId, job: name, enabled: dietPlan.enabled, reason: dietPlan.reason,
+          memoryLimit: effectiveMemoryLimit, memoryRequest: effectiveMemoryRequest,
+          shallowDepth: dietPlan.shallowDepth, sharedBunCache: Boolean(dietPlan.bunCacheHostPath),
+        });
         debug.log('self-implement.pod', 'memory-request', { spaceId: input.spaceId, job: name,
           tier: oomRetried ? retryTier : memoryTier, reason: oomRetried ? 'OOMKilled' : memoryReason,
-          memoryLimit, memoryRequest });
+          memoryLimit: effectiveMemoryLimit, memoryRequest: effectiveMemoryRequest });
         const ownerKind = env.ELANOUS_POD_OWNER_KIND;
         const workIdentity: PodWorkIdentity = {
           ...(ownerKind === 'seat' || ownerKind === 'steward' || ownerKind === 'orchestrator' || ownerKind === 'external'
@@ -3297,7 +3399,7 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
           provenance = podProvenanceMetadata(siTaskPodProvenance({ env, runId: launchRunId, ...(parentRunId ? { parentRunId } : {}), workIdentity,
             requestedAt: new Date((options.now ?? Date.now)()).toISOString(), feature: input.feature, launchHost: resolveHostId(env),
             commit: seedSource.kind === 'commit' ? seedSource.sha : seedCommit ?? jobImageCommit, ...(version ? { version } : {}),
-            ...(memoryRequest ? { memReq: memoryRequest } : {}) }));
+            ...(effectiveMemoryRequest ? { memReq: effectiveMemoryRequest } : {}) }));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           debug.log('pod.provenance', 'si-task-refused', { job: name, reason: message }, { level: 'warn' });
@@ -3306,7 +3408,7 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         }
         // 시도마다 대조 상태를 되돌린다 — 이전 시도의 match 가 이번 시도에 새어 통과하지 않게(commit 핀이면 missing 에서 시작).
         sourceHeadCheck = verifyPodSourceHead(null, options.source);
-        const job = podJobManifest({ provenance, name, namespace, fallbackChain, configSnapshotHash: configSnapshot.hash, ...(resultMarkerLine ? { resultMarkerLine } : {}), image: jobImage, workIdentity, ...(env.ELANOUS_TASK_BOUND_PR && /^[1-9]\d*$/.test(env.ELANOUS_TASK_BOUND_PR) && Number.isSafeInteger(Number(env.ELANOUS_TASK_BOUND_PR)) ? { boundPrNumber: Number(env.ELANOUS_TASK_BOUND_PR) } : {}), ...(member?.imageRef ? { imagePullPolicy: 'IfNotPresent' as const } : {}), repoUrl, ...((seedSource.kind === 'default' && sourceBaseSha) ? { source: { ...seedSource, baseSha: sourceBaseSha } } : options.source ? { source: options.source } : {}), ...(options.repairCommitOnly ? { repairCommitOnly: options.repairCommitOnly } : {}), ...(hostMirror ? { hostMirror } : {}), args: jobArgs, passEnv: jobPassEnv, deadlineSeconds: jobDeadlineSeconds, ...(goalDoc ? { goalDoc } : env.ELANOUS_POD_AUTHOR_ON_POD === '1' && !shard ? { authorSentence: true, ...(env.ELANOUS_POD_AUTHOR_GRADE === 'lite' || env.ELANOUS_POD_AUTHOR_GRADE === 'full' ? { authorGrade: env.ELANOUS_POD_AUTHOR_GRADE } : {}) } : {}), runId: launchRunId, ...(parentRunId ? { parentRunId } : {}), ...(jobArmEnv ? { armEnv: jobArmEnv } : {}), hostId: resolveHostId(env), skillEnvs: Object.keys(skillEnvs), memoryLimit, memoryRequest, imageCommit: jobImageCommit, ...(grok ? { grokCredential: 'grokAuth' in creds && creds.grokAuth ? 'subscription' as const : 'api_key' as const } : {}), ...(codexAccounts ? { codexAccounts } : {}), ...((codexLease || (roleCodexCredential && !roleCodexCredential.codexAuth)) ? { codexLease: true } : {}), ...(hostRefresh ? { appCredential: true } : {}), execution: { key: executionKey, attempt: oomRetried ? 2 : 1 }, hostLeaseAdmitted: !!releaseAdmission, ...(roleCodexCredential ? { reviewerCodexAuth: true } : {}), ...(bedrockSpec ? { bedrock: bedrockSpec } : {}), ...(zaiSpec ? { zai: zaiSpec } : {}), ...(zaiFallbackSpec ? { zaiFallback: zaiFallbackSpec } : {}) });   // kubectl 주입(=시험)이면 docker 를 부르지 않는다
+        const job = podJobManifest({ provenance, name, namespace, fallbackChain, configSnapshotHash: configSnapshot.hash, ...(resultMarkerLine ? { resultMarkerLine } : {}), image: jobImage, workIdentity, ...(env.ELANOUS_TASK_BOUND_PR && /^[1-9]\d*$/.test(env.ELANOUS_TASK_BOUND_PR) && Number.isSafeInteger(Number(env.ELANOUS_TASK_BOUND_PR)) ? { boundPrNumber: Number(env.ELANOUS_TASK_BOUND_PR) } : {}), ...(member?.imageRef ? { imagePullPolicy: 'IfNotPresent' as const } : {}), repoUrl, ...((seedSource.kind === 'default' && sourceBaseSha) ? { source: { ...seedSource, baseSha: sourceBaseSha } } : options.source ? { source: options.source } : {}), ...(options.repairCommitOnly ? { repairCommitOnly: options.repairCommitOnly } : {}), ...(hostMirror ? { hostMirror } : {}), ...(dietPlan.enabled ? { shallowDepth: dietPlan.shallowDepth, ...(dietPlan.bunCacheHostPath ? { bunCacheHostPath: dietPlan.bunCacheHostPath } : {}) } : {}), args: jobArgs, passEnv: jobPassEnv, deadlineSeconds: jobDeadlineSeconds, ...(goalDoc ? { goalDoc } : env.ELANOUS_POD_AUTHOR_ON_POD === '1' && !shard ? { authorSentence: true, ...(env.ELANOUS_POD_AUTHOR_GRADE === 'lite' || env.ELANOUS_POD_AUTHOR_GRADE === 'full' ? { authorGrade: env.ELANOUS_POD_AUTHOR_GRADE } : {}) } : {}), runId: launchRunId, ...(parentRunId ? { parentRunId } : {}), ...(jobArmEnv ? { armEnv: jobArmEnv } : {}), hostId: resolveHostId(env), skillEnvs: Object.keys(skillEnvs), memoryLimit: effectiveMemoryLimit, memoryRequest: effectiveMemoryRequest, imageCommit: jobImageCommit, ...(podEngine ? { selfImplementEngine: podEngine } : {}), ...(imageMainShaPin ? { imageMainShaPin } : {}), ...(grok ? { grokCredential: 'grokAuth' in creds && creds.grokAuth ? 'subscription' as const : 'api_key' as const } : {}), ...(codexAccounts ? { codexAccounts } : {}), ...((codexLease || (roleCodexCredential && !roleCodexCredential.codexAuth)) ? { codexLease: true } : {}), ...(hostRefresh ? { appCredential: true } : {}), execution: { key: executionKey, attempt: oomRetried ? 2 : 1 }, hostLeaseAdmitted: !!releaseAdmission, ...(roleCodexCredential ? { reviewerCodexAuth: true } : {}), ...(bedrockSpec ? { bedrock: bedrockSpec } : {}), ...(zaiSpec ? { zai: zaiSpec } : {}), ...(zaiFallbackSpec ? { zaiFallback: zaiFallbackSpec } : {}) });   // kubectl 주입(=시험)이면 docker 를 부르지 않는다
         const carriedBranch = goalDoc ? 'goal-doc' as const : env.ELANOUS_POD_AUTHOR_ON_POD === '1' && !shard ? 'author' as const : undefined;
         const carriedChildLlm = carriedBranch ? podDelegatedChildLlm(jobArgs) : undefined;
         jobApplyStartedAt = Date.now();
@@ -3394,7 +3496,7 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
             event: 'pod-child-run', data: { childRunId: liveChildRunId, job: name, attempt: oomRetried ? 2 : 1, ...(goalFile ? { goalFile } : {}) } }, ledgerDir);
           appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-job-applied', data: { job: name, childRunId: liveChildRunId, jobUid: lifecycleJobUid, host: member?.sshHost ?? resolveHostId(env), context, namespace } }, ledgerDir);
           if (lastPlacement) appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-placement', data: { job: name, childRunId: liveChildRunId, attempt: oomRetried ? 2 : 1, member: lastPlacement.member, kind: lastPlacement.kind, outcome: lastPlacement.outcome, preferred: lastPlacement.preferred, reason: lastPlacement.reason } }, ledgerDir);
-          appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-memory-selected', data: { job: name, childRunId: liveChildRunId, attempt: oomRetried ? 2 : 1, limit: memoryLimit, ...(appliedMemoryRequest ? { request: appliedMemoryRequest } : {}), tier: oomRetried ? retryTier : memoryTier, source: oomRetried ? 'oom-retry' : memorySource, reason: oomRetried ? 'OOMKilled' : memoryReason, declaredGoalType: selectedGoalType } }, ledgerDir);
+          appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-memory-selected', data: { job: name, childRunId: liveChildRunId, attempt: oomRetried ? 2 : 1, limit: memoryLimit, ...(appliedMemoryRequest ? { request: appliedMemoryRequest } : {}), tier: oomRetried ? retryTier : memoryTier, source: oomRetried ? 'oom-retry' : memorySource, reason: oomRetried ? 'OOMKilled' : appliedDietReason ? `${memoryReason};${appliedDietReason}` : memoryReason, declaredGoalType: selectedGoalType } }, ledgerDir);
           if (oomRetried && retryFromChildRunId) appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-oom-retry', data: { attempt: 2, from: retryFromMemoryLimit ?? selectedMemoryLimit, to: memoryLimit, tier: retryTier, reason: 'OOMKilled', job: name, childRunId: liveChildRunId, fromChildRunId: retryFromChildRunId } }, ledgerDir);
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
@@ -4851,4 +4953,14 @@ function configGroundingUrl(): string | undefined {
     const { getUserConfig } = require('../../user-config.js') as typeof import('../../user-config.js');
     return getUserConfig().pod?.groundingUrl;
   } catch { return undefined; }
+}
+
+/** ALLOCATOR-SUPERVISOR `pool-admit` seam for Pod dispatch admission before spawning a Task Agent Job. */
+export function evaluatePoolAdmitForAllocator(
+  input: import('../../harness/allocator-supervisor.js').ResourceAllocationInput,
+  deps: import('../../harness/allocator-supervisor.js').AllocatorDeps = {},
+): import('../../harness/allocator-supervisor.js').ResourceAllocationResult {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { allocateResource } = require('../../harness/allocator-supervisor.js') as typeof import('../../harness/allocator-supervisor.js');
+  return allocateResource(input, deps);
 }

@@ -30,7 +30,7 @@ export function readPhase(root: string): string {
   try {
     const data: unknown = JSON.parse(readFileSync(phasePath(root), 'utf8'));
     const phase = (data as { phase?: unknown } | null)?.phase;
-    if (typeof phase === 'string' && ['land-flood', 'dev-normal', 'hard-rehearsal', 'gate-window', 'publish'].includes(phase)) return phase;
+    if (typeof phase === 'string' && ['land-flood', 'dev-normal', 'hard-rehearsal', 'gate-window', 'release-window', 'publish'].includes(phase)) return phase;
   } catch { /* Unknown phase is fail-open, with an operator warning. */ }
   console.error('warning: phase unknown or unreadable; continuing');
   return 'unknown';
@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   if (context.graphId !== 'memory-lifecycle' || context.nodeId !== node) throw new Error('graph node identity mismatch');
   if (node === 'phase-guard') {
     const phase = readPhase(effectiveStateRoot());
-    const skipped = ['hard-rehearsal', 'gate-window'].includes(phase);
+    const skipped = ['hard-rehearsal', 'gate-window', 'release-window'].includes(phase);
     if (skipped) await record('skipped', { graphId: context.graphId, runId: context.runId, phase });
     console.log(JSON.stringify({ outcome: skipped ? 'skipped' : 'ok', phase }));
   } else if (node === 'verify-effect') {

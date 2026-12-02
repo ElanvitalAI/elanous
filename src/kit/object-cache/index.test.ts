@@ -159,4 +159,69 @@ describe('OBJECT-CACHE-BUS-INVALIDATED', () => {
     expect(await cache.getOrLoad('resource-ledger', 'fleet', async () => ({ n: ++loads }))).toEqual({ n: 2 });
     expect(loads).toBe(2);
   });
+
+  test('upstream read failure increments sourceLoadErrors without poisoning cache and recovers on next read', async () => {
+    const policy = loadObjectCachePolicy(POLICY_PATH);
+    const cache = createBusInvalidatedObjectCache({ policy, now: () => 200_000 });
+
+    let readCalls = 0;
+    await expect(Promise.all([
+      cache.getOrLoad('board', '0.4.7', async () => {
+        readCalls += 1;
+        throw new Error('upstream-read-failed');
+      }),
+      cache.getOrLoad('board', '0.4.7', async () => {
+        readCalls += 1;
+        return { recovered: true };
+      }),
+    ])).rejects.toThrow('upstream-read-failed');
+
+    expect(readCalls).toBe(1);
+    expect(cache.peek('board', '0.4.7')).toBeUndefined();
+    expect(cache.kpi().sourceLoadErrors).toBe(1);
+
+    const recovered = await cache.getOrLoad('board', '0.4.7', async () => {
+      readCalls += 1;
+      return { recovered: true };
+    });
+    expect(recovered).toEqual({ recovered: true });
+    expect(readCalls).toBe(2);
+  });
+
+  test('write failure that emits no bus event keeps cached value intact and records zero invalidations', async () => {
+    const policy = loadObjectCachePolicy(POLICY_PATH);
+    const cache = createBusInvalidatedObjectCache({ policy, now: () => 300_000 });
+
+    await cache.getOrLoad('cell', 'CELL-W', async () => ({ status: 'yellow' }));
+    let invalidationEmitted = false;
+    const writeWithBus = async (failWrite: boolean) => {
+      if (failWrite) throw new Error('write-failed');
+      cache.onBusEvent({ kind: 'cell.updated', objectId: 'CELL-W' });
+      invalidationEmitted = true;
+    };
+
+    await expect(writeWithBus(true)).rejects.toThrow('write-failed');
+    expect(invalidationEmitted).toBe(false);
+    expect(cache.kpi().invalidations).toBe(0);
+    expect(cache.peek<{ status: string }>('cell', 'CELL-W')).toEqual({ status: 'yellow' });
+  });
+
+  test('restart reset clears entries and invalidates wildcard prefix cleanly', async () => {
+    const policy = loadObjectCachePolicy(POLICY_PATH);
+    const cache = createBusInvalidatedObjectCache({ policy, now: () => 400_000 });
+
+    let loads = 0;
+    await cache.getOrLoad('board', '2026-12-01', async () => ({ v: ++loads }));
+    await cache.getOrLoad('board', '2026-12-02', async () => ({ v: ++loads }));
+    expect(cache.onBusEvent({ kind: 'board.updated', objectId: '*' })).toEqual(['board:*']);
+    expect(cache.kpi().invalidations).toBe(2);
+
+    await cache.getOrLoad('board', '2026-12-02', async () => ({ v: ++loads }));
+    expect(cache.peek<{ v: number }>('board', '2026-12-02')).toEqual({ v: 3 });
+
+    cache.reset();
+    expect(cache.peek('board', '2026-12-02')).toBeUndefined();
+    expect(await cache.getOrLoad('board', '2026-12-02', async () => ({ v: ++loads }))).toEqual({ v: 4 });
+    expect(cache.onBusEvent({ kind: 'board.updated', objectId: '2026-12-02' })).toEqual(['board:2026-12-02']);
+  });
 });

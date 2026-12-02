@@ -1,7 +1,7 @@
 # RAIL-CANARY-AUTO-ROLLBACK (0.3.40 P0 · 대표 11-29 02:3x): the probe pack of the loop agent rail-canary — what «the swap broke
 # operations» means, as data. Read by the shared kind canary.check (src/loop-agent/v3/canary-kind.ts ⊕ src/kit/canary). Every
 # probe threshold lives here; the loop numbers (window · confirm re-reads · 1 rollback per sha · verify) are agent.yaml policies.
-# A regression = a probe that fails now (confirm_reads reads, confirm_gap_sec apart) AND passed on the previous build, inside
+# A regression = a MEASURED probe that fails now (confirm_reads reads, confirm_gap_sec apart) AND passed on the previous build, inside
 # watch_window_min after install.json named a new commit. A probe the previous build never passed cannot regress (known break).
 # Templates: {stateRoot} {installRoot} {hqRepo} {uid} {date} · an argv item «{eln}» = the CLI of the build being judged.
 # The 11-28 night incidents each probe catches are named next to it (each stopped work 1–4 h after a rail).
@@ -19,13 +19,16 @@ probes:
     what: "seat-identified panes from els ls (pane.seat set) vs the previous build"
     read: { cmd: ['{eln}', side, ls, --json], timeout_sec: 20, json: { path: panes, count_present: seat } }
     fail_if: { drop_pct_over: 50 }
-    error_is_fail: true            # els ls itself failing after a swap is the build's own surface
+    # els ls itself failing after a swap may be the build's own surface — but a timeout under host load is not a measurement
+    # (12-02 09:41: `side ls: timeout 20s` at load ~100 rolled a healthy build back · 25 right after). A read that fails is «측정
+    # 못 함» (never a rollback); error_is_fail = still unmeasured when the window closes → one OP card «측정 불가 — 부하?».
+    error_is_fail: true
   # ② GH mirror insteadOf rewrites get-url; inspect the configured origin rather than the rewritten transport URL.
   - id: origin-slug
     what: "the HQ clone's origin still reads as a GitHub slug (the land graph and claim read it)"
     read: { cmd: [git, -C, '{hqRepo}', config, --get, remote.origin.url], timeout_sec: 10 }
     fail_if: { not_match: 'github\.com[:/][^/\s]+/[^/\s]+' }
-    error_is_fail: true
+    error_is_fail: true            # unmeasured through the window → card (never a rollback)
   # ③ the land graph stopped ticking (wake max_wait 10 min ⊕ one slow tick)
   - id: land-tick-age
     # LAND-STEWARD-TICK-RECORD (TRAIN-MANAGER-ABSORBS-LAND-STEWARD): the land graph's REAL valid execution time (stamped when a tick takes
@@ -47,6 +50,16 @@ probes:
     what: "hands with a pane in the fed snapshot (idle ⊕ holding ⊕ working)"
     read: { file: '{stateRoot}/fed-state/snapshots/latest.json', json: { sum: [totals.hands.idle, totals.hands.holding, totals.hands.working] }, max_age_min: 15 }
     fail_if: { under: 1 }
+  # ⑥ RAIL-CANARY-ATTRIBUTION (12-02): the guardian's own definition must lint — 38525dd4 shipped `supervises: gate-desk twice`,
+  #    the guardian ran on a stale last-known-good copy and its 연료관 froze 5 h. A build failing this is never «healthy», so the
+  #    canary never rolls ONTO it (12-02 16:04 it did). The exit status is the verdict (exit_nonzero) · a timeout = «측정 못 함».
+  - id: guardian-lint
+    what: "the installed build's guardian agent.yaml lints clean (eln loop agent lint guardian · exit 0)"
+    read: { cmd: ['{eln}', loop, agent, lint, guardian], timeout_sec: 60 }
+    fail_if: { exit_nonzero: true }
+# RAIL-CANARY-ATTRIBUTION ④: any probe may be card-only — `on_fail: card` here (a standing choice) or an expiring row in the agent
+# home `probe-overrides.yaml` (`probes: { <id>: { on_fail: card | rollback, until: <ISO>, why } }` · expired = ignored · listed in
+# the tick facts). ① needs no knob: an age probe whose stall began before the install is never the new build's fault.
 
 rollback:
   # the existing door: install.json previous → current (versions/<판>-dev.<sha12>) · it swaps current ↔ previous

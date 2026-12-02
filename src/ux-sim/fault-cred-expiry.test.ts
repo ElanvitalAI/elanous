@@ -5,7 +5,7 @@ import { credExpirySweep, renderCredExpiry, simCredExpiry } from './fault-cred-e
 const MIN = 60_000;
 
 describe('simCredExpiry — 결함 주입 «자격 만료» (grok 구독)', () => {
-  test('the node-b case (32 min left, refresh leaves the token unchanged) drops grok and says why, never throws', () => {
+  test('the msb1 case (32 min left, refresh leaves the token unchanged) drops grok and says why, never throws', () => {
     const obs = simCredExpiry({ expiresInMs: 32 * MIN, refresh: 'unchanged' });
     expect(obs.readiness).toMatchObject({ ready: false, reason: 'expiring' });
     expect(obs.usable).toMatchObject({ usable: false, reason: 'expiring' });

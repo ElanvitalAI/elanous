@@ -8,13 +8,14 @@
 //   관측 — every row and badge is read from the federated answer's codes (status · unreadMail · hosts[].reach), never a screen.
 //   판단 근거 — asking = seatMarks needsPerson (graphs/policies/seat-marks.yaml); down = hostReachVerdict (the attach app's rule);
 //              the rows are agentPanelRows' rows, in its order (no duplicate list).
-//   수복과 인계 — stop goes only through the control door request (mode «quit», no bypass); approve/reject are shown on asking
-//              rows as owner-key actions and handed to the later DESKTOP-AGENTS-ANSWER door — nothing is sent from here.
+//   수복과 인계 — stop goes only through the control door request (mode «quit», no bypass); approve/reject carry the pane's open
+//              approval card id when this host has one (APPROVAL-ONE-CARD-MANY-SURFACES · answered by id through the Nexus
+//              answer door), else they stay owner-key actions (answer in that terminal) — nothing is sent from here.
 import { hostReachVerdict, parsePaneRows, parseRemoteRows, UNREACHABLE_MARK, wordOfState, type PaneRow } from './attach-view.js';
 import type { HostReach } from './federation.js';
 import { tabMenuDoorRequest, type DoorRequest } from './migrate-door.js';
 import { seatMarks } from './seat-marks.js';
-import { agentPanelRows, markInput, withCommands } from './space-tabs-view.js';
+import { agentPanelRows, logicalSpaceRows, markInput, withCommands } from './space-tabs-view.js';
 import { TAB_MENU_ACTIONS } from './tab-badge.js';
 import type { StatusWord } from './status-vocab.js';
 
@@ -22,12 +23,16 @@ export interface AgentsListHost { readonly name: string; readonly reach: HostRea
 
 export type AgentsListAction =
   | { readonly kind: 'stop'; readonly request: DoorRequest }
-  /** Owner-key path only (DESKTOP-AGENTS-ANSWER): no door request exists for it in this model. */
+  /** An open approval card for this pane (APPROVAL-ONE-CARD-MANY-SURFACES): the desktop answers the card by id, once. */
+  | { readonly kind: 'approve' | 'reject'; readonly via: 'card'; readonly approvalId: string; readonly expiresAt: number; readonly title: string }
+  /** No card (an agent CLI that opens none · a remote host's pane): only the owner key in that terminal answers. */
   | { readonly kind: 'approve' | 'reject'; readonly via: 'owner-key' };
 
 export interface AgentsListRow {
   readonly pane: string;
   readonly host: string;
+  /** HND-ONE-SPACE (대표 12-02): the logical space (msb1's and minim5's HND hands both read «HND») — the host is `host`, not a space. */
+  readonly space?: string;
   readonly reach: HostReach;
   readonly seat?: string;
   readonly title: string;
@@ -53,6 +58,8 @@ export interface AgentsListView {
 export interface AgentsListOptions {
   /** The previous view's rows: those of a host now down are kept, marked stale (as the attach app keeps them). */
   readonly lastKnown?: readonly AgentsListRow[];
+  /** This host's open approval cards by pane id (FileApprovalCardStore.openByPane) — local rows only. */
+  readonly cards?: ReadonlyMap<string, { readonly approvalId: string; readonly expiresAt: number; readonly title: string }>;
 }
 
 const STOP_SPEC = TAB_MENU_ACTIONS.find((spec) => spec.action === 'stop');
@@ -66,11 +73,14 @@ function localPart(fedListJson: string): string {
   } catch { return '{}'; }
 }
 
-function actionsOf(row: PaneRow, asking: boolean): AgentsListAction[] {
+function actionsOf(row: PaneRow, asking: boolean, cards: AgentsListOptions['cards']): AgentsListAction[] {
   const out: AgentsListAction[] = [];
   const door = STOP_SPEC ? tabMenuDoorRequest(STOP_SPEC, row.seat ?? row.workspace) : undefined;
   if (door?.ok) out.push({ kind: 'stop', request: door.request });
-  if (asking && row.seatState === 'WAITING_APPROVAL') out.push({ kind: 'approve', via: 'owner-key' }, { kind: 'reject', via: 'owner-key' });
+  // A card is keyed by THIS host's pane id: a remote row (row.remote) never joins a local card.
+  const card = row.remote ? undefined : cards?.get(row.pane);
+  if (card) out.push(...(['approve', 'reject'] as const).map((kind) => ({ kind, via: 'card' as const, approvalId: card.approvalId, expiresAt: card.expiresAt, title: card.title })));
+  else if (asking && row.seatState === 'WAITING_APPROVAL') out.push({ kind: 'approve', via: 'owner-key' }, { kind: 'reject', via: 'owner-key' });
   return out;
 }
 
@@ -89,13 +99,13 @@ export function agentsListView(fedListJson: string, opts: AgentsListOptions = {}
   });
   const localHost = hosts.find((host) => host.reach === 'local')?.name ?? '';
   const local = localPart(fedListJson);
-  const shown = withCommands([...parsePaneRows(local), ...parseRemoteRows(fedListJson)], local);
+  const shown = logicalSpaceRows(withCommands([...parsePaneRows(local), ...parseRemoteRows(fedListJson)], local));
   const agents: AgentsListRow[] = agentPanelRows(shown.map((row) => ({ row })), shown).map(({ entry: { row }, exited }) => {
     const marks = seatMarks(markInput(row));
     const asking = marks.needsPerson;
-    return { pane: row.pane, host: row.remote ?? localHost, reach: row.remote ? 'up' as const : 'local' as const, ...(row.seat ? { seat: row.seat } : {}),
+    return { pane: row.pane, host: row.remote ?? localHost, space: row.remoteSpace ?? row.workspace.replace(/^⇄\S+ /u, ''), reach: row.remote ? 'up' as const : 'local' as const, ...(row.seat ? { seat: row.seat } : {}),
       title: row.title, word: wordOfState(row.state), activity: marks.activity, attention: marks.attention, asking, unread: row.unread ?? 0,
-      exited, stale: false, actions: exited ? [] : actionsOf(row, asking) };
+      exited, stale: false, actions: exited ? [] : actionsOf(row, asking, opts.cards) };
   });
   const down = new Set(hosts.filter((host) => host.reach === 'down').map((host) => host.name));
   const freshHosts = new Set(agents.map((row) => row.host));

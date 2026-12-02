@@ -5,15 +5,18 @@ import type { MiniBoardCard } from '@/lib/mini-board-projection';
 import type { MemberMiniBoardApi, VerifiedMemberOwner } from '@/lib/member-mini-board-api';
 import { MEMBER_WEBCHAT_LABEL, MEMBER_WEBCHAT_PATH } from '@/lib/member-webchat-entry';
 import {
-  MINI_BOARD_COLUMNS, msUntilNextSeoulMidnight, projectMemberBoardCards, recheckedBriefing, rowsForVerifiedMember, rowsFromApi, todayInSeoul,
-  type BriefingCard, type MemberBoardCard, type MemberBoardAttachment,
+  APP_VERSION_TRIGGER_LABELS, MINI_BOARD_COLUMNS, msUntilNextSeoulMidnight, projectMemberBoardCards,
+  recheckedBriefing, resolveInstalledVersionId, rowsForVerifiedMember, rowsFromApi, todayInSeoul, versionsForVerifiedApp,
+  type AppVersionHistoryItem, type BriefingCard, type MemberBoardCard, type MemberBoardAttachment,
 } from './member-board-model';
 
 export function MemberMiniBoardView({
-  briefings, cards, refreshedAt, loading, error, onRefresh,
+  briefings, cards, versions = [], installedVersionId = null, refreshedAt, loading, error, onRefresh,
 }: {
   briefings: readonly BriefingCard[];
   cards: readonly MemberBoardCard[];
+  versions?: readonly AppVersionHistoryItem[];
+  installedVersionId?: string | null;
   refreshedAt: string | null;
   loading: boolean;
   error: string | null;
@@ -83,6 +86,38 @@ export function MemberMiniBoardView({
         })}
       </div>
     </section>
+
+    <section aria-labelledby="app-versions-heading" className="space-y-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 id="app-versions-heading" className="text-lg font-semibold">내 앱 버전 기록</h2>
+        <span className="text-xs text-muted-foreground">
+          {versions.length}개 체크포인트{installedVersionId ? ` · 설치본 ${installedVersionId}` : ''}
+        </span>
+      </div>
+      {versions.length === 0 ? <p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">저장된 앱 버전 체크포인트가 없습니다.</p> :
+        <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {versions.map((version) => {
+            const isInstalled = installedVersionId !== null && version.versionId === installedVersionId;
+            return <li key={`${version.eventId}-${version.versionId}`} data-version-id={version.versionId} data-installed-match={String(isInstalled)}>
+              <article className="h-full space-y-2 rounded-xl border border-border bg-card p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-foreground">{version.versionId}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">{APP_VERSION_TRIGGER_LABELS[version.trigger]}</span>
+                    {isInstalled && <span className="rounded bg-primary/10 px-2 py-0.5 font-medium text-primary">현재 설치본</span>}
+                  </div>
+                </div>
+                <p className="text-sm text-foreground">{version.summary}</p>
+                <div className="rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs text-muted-foreground"
+                  data-thumbnail-key={version.thumbnailObjectKey}>
+                  <span className="font-medium text-foreground">썸네일</span> · <span className="break-all">{version.thumbnailObjectKey}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">{version.environment} · {version.occurredAt}</p>
+              </article>
+            </li>;
+          })}
+        </ul>}
+    </section>
   </main>;
 }
 
@@ -106,6 +141,7 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
   const [owner, setOwner] = useState<VerifiedMemberOwner | null>(null);
   const [briefings, setBriefings] = useState<BriefingCard[]>([]);
   const [cards, setCards] = useState<MemberBoardCard[]>([]);
+  const [versions, setVersions] = useState<AppVersionHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
@@ -135,12 +171,18 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
     setOwner(null);
     setCards([]);
     setBriefings([]);
+    setVersions([]);
     setRefreshedAt(null);
     void api.getVerifiedOwner().then(async (verifiedOwner) => {
-      const [board, briefingRows] = await Promise.all([api.getBoard(), api.getBriefings(todayInSeoul(), verifiedOwner.appSlug)]);
+      const [board, briefingRows, versionRows] = await Promise.all([
+        api.getBoard(),
+        api.getBriefings(todayInSeoul(), verifiedOwner.appSlug),
+        api.getAppVersions ? api.getAppVersions(verifiedOwner.appSlug).catch(() => ({ versions: [] })) : Promise.resolve({ versions: [] }),
+      ]);
       if (!active) return;
       setOwner(verifiedOwner);
       setCards(rowsForVerifiedMember(rowsFromApi<MemberBoardCard>(board, 'cards'), verifiedOwner.memberId));
+      setVersions(versionsForVerifiedApp(versionRows, verifiedOwner.appSlug));
       const listed = rowsForVerifiedMember(rowsFromApi<BriefingCard>(briefingRows, 'briefings'), verifiedOwner.memberId);
       const checked = await Promise.all(listed.map(async (briefing) => {
         if (!briefing.id || !api.getBriefing) return briefing;
@@ -155,6 +197,7 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
         setOwner(null);
         setCards([]);
         setBriefings([]);
+        setVersions([]);
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     }).finally(() => { if (active) setLoading(false); });
@@ -172,5 +215,7 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
     {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">{error}</p>}
     <p className="mt-4 text-sm text-muted-foreground">로그인한 회원 본인만 보드를 확인할 수 있습니다.</p>
   </main>;
-  return <MemberMiniBoardView briefings={briefings} cards={cards} refreshedAt={refreshedAt} loading={loading} error={error} onRefresh={refresh} />;
+  const installedVersionId = resolveInstalledVersionId(versions);
+  return <MemberMiniBoardView briefings={briefings} cards={cards} versions={versions} installedVersionId={installedVersionId}
+    refreshedAt={refreshedAt} loading={loading} error={error} onRefresh={refresh} />;
 }

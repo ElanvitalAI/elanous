@@ -1,7 +1,7 @@
 // ── 로컬 LLM 벤치마크 · 실행 러너 (2026-07-15) ──────────────────────────────────
 //
 // 대표 방식 이식: 모델 하나씩·같은 문항 같은 순서·temperature 0·순차. 코딩은 실제 Python 실행 채점.
-// chat 은 OpenAI-호환 /v1/chat/completions(LM Studio·본머신/node-b) 기본, 주입으로 테스트/다른 수단 대체.
+// chat 은 OpenAI-호환 /v1/chat/completions(LM Studio·본머신/msb1) 기본, 주입으로 테스트/다른 수단 대체.
 // 관측: 결과를 debug.log('llm.bench', ...) 로 남겨 `elanous logs --category llm.bench` 조회(제1원칙).
 
 import { debug } from '../../../debug/log.js';
@@ -10,11 +10,11 @@ import { runPython } from './code-exec.js';
 import { BENCH_TASKS, categoryMaxes, type BenchCategory, type BenchTask, type CodeExecutor } from './tasks.js';
 
 export interface BenchModelTarget {
-  /** 노드 id(node-b·local 등) — 표기·SSH RSS 프로브용. */
+  /** 노드 id(msb1·local 등) — 표기·SSH RSS 프로브용. */
   readonly node: string;
   /** 모델 id(엔드포인트가 서빙하는 이름). */
   readonly model: string;
-  /** OpenAI-호환 베이스 URL(예: http://node-b:1234). */
+  /** OpenAI-호환 베이스 URL(예: http://msb1:1234). */
   readonly endpoint: string;
 }
 

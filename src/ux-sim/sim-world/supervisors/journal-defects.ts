@@ -63,7 +63,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ctx.recorder.event('sup:jd-park', { seed, stuck: stuck1, ok: ok1, parks: parks1 });
         if (stuck1 !== 3) return fail('not-parked', `seed ${seed}: stuck target tried ${stuck1}× in 6 ticks (want 3)`);
         if (ok1 !== 6) return fail('starved', `seed ${seed}: healthy target acted ${ok1}× in 6 ticks (want 6)`);
-        if (JSON.stringify(parks1) !== '["TC"]') return fail('park-card', `seed ${seed}: park cards ${JSON.stringify(parks1)} (want ["TC"])`);
+        // DECISION-TIERS-COORDINATOR-OWN (#42011): act-parked is a run failure, so the card goes to RUN-DOCTOR, not the L0.
+        if (JSON.stringify(parks1) !== '["RUN-DOCTOR"]') return fail('park-card', `seed ${seed}: park cards ${JSON.stringify(parks1)} (want ["RUN-DOCTOR"])`);
         await tickAgent(card, body, r.ports, new Date(at(2).getTime() + 25 * HOUR));
         await tickAgent(card, body, r.ports, new Date(at(2).getTime() + 25 * HOUR + 21 * MIN));
         const stuck2 = tries.filter(t => t === 'pregate:stuck').length;
@@ -83,10 +84,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const root = join(ctx.universeRoot, `defunct-s${seed}`);
         const r = rig(root, 'run-supervisor', 'TC');
         const jobs: PregateJob[] = [
-          { id: '73e4a14301e3-light', pid: 50394, host: 'node-b', ageMin: 8669, alive: true },
-          { id: '91d47e5e3274-full', pid: 29634, host: 'node-b', ageMin: 6567, alive: true },
+          { id: '73e4a14301e3-light', pid: 50394, host: 'msb1', ageMin: 8669, alive: true },
+          { id: '91d47e5e3274-full', pid: 29634, host: 'msb1', ageMin: 6567, alive: true },
           { id: '1a85907c62e6-full', pid: 98853, host: 'minim5', ageMin: 11136 + seed, alive: true },
-          { id: 'aaaabbbbcccc-full', pid: 4242, host: 'node-b', ageMin: 95, alive: true },
+          { id: 'aaaabbbbcccc-full', pid: 4242, host: 'msb1', ageMin: 95, alive: true },
         ];
         const kills: number[] = []; const closed: string[] = [];
         const deps: RunSupervisorDeps = {

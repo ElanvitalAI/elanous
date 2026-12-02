@@ -1,0 +1,24 @@
+{
+  "id": "CLOUD-VM-REMOTE-TAB",
+  "name": "Cloud VM remote tab uses an approved fake gcp-iap tunnel, relay route, Nexus heartbeat, and idle stop",
+  "kind": "machine-infra",
+  "device": "sim-world-machine-infra",
+  "implementation": [
+    "src/ux-sim/sim-world/machine-infra/cloud-vm-remote-tab.ts",
+    "src/fleet/cloud-vm-remote-tab.ts",
+    "src/nexus/host-registry/store.ts"
+  ],
+  "tests": [
+    "src/els/cloud-vm-route.test.ts",
+    "src/ux-sim/sim-world/expect-load.test.ts"
+  ],
+  "trigger": "Run CLOUD-VM-REMOTE-TAB with the fake cloud VM and fake gcp-iap tunnel; real provider access is not part of this scenario.",
+  "observe": [
+    "unapproved paid VM and unapproved tunnel requests fail before any VM start",
+    "one approved fake demand starts a parked VM and uses gcp-iap before relay forwarding",
+    "relay new and close succeed and Nexus host-registry.json records the VM heartbeat",
+    "closing the last pane and advancing past idle timeout stops, never terminates, the fake VM",
+    "tunnel argv, environment, output, and audit records contain no long-lived keys"
+  ],
+  "expected": "The fake machine-infra scenario passes deterministically without contacting GCP or producing credentials."
+}

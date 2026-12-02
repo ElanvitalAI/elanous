@@ -36,6 +36,8 @@ export interface SeatVetoDeps {
   /** The scope whose 행정관 is live for this hand (null = none) — the same answer seat assign uses. */
   readonly liveStewardScope: (seat: string) => string | null;
   readonly federationSeats: () => ReadonlySet<string>;
+  /** FED-DYNAMIC-HANDS-SEAT-LOOKUP: dynamic hand matching `federation.yaml` `dynamic.hands.match` globs. */
+  readonly isDynamicHand?: (seat: string) => boolean;
   /** Compare-and-set on the owner; writes the checklist history claim row (the audit row). */
   readonly swapOwner: (version: string, cellId: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string }) =>
     { readonly outcome: 'swapped' | 'lost' | 'missing'; readonly owner: string | null };
@@ -66,7 +68,7 @@ export function seatVeto(input: SeatVetoInput, deps: SeatVetoDeps): SeatVetoResu
     log('seat.veto.refused', { cellId: cell.item.id, actor, owner, code: 'not-steward', scope });
     return { ok: false, code: 'not-steward', reason: `seat veto: only the live steward of ${owner}'s scope may veto${scope ? ` (steward:${scope})` : ' (no live steward)'} — ${actor || '(no seat)'} may not` };
   }
-  if (to && !deps.federationSeats().has(to)) return { ok: false, code: 'unknown-seat', reason: `seat veto: ${to} is not a registered federation seat` };
+  if (to && !deps.federationSeats().has(to) && deps.isDynamicHand?.(to) !== true) return { ok: false, code: 'unknown-seat', reason: `seat veto: ${to} is not a registered federation seat` };
   const asSteward = scope === actor;
   const label = asSteward ? `steward:${actor}` : `HQ:${actor}`;
   const audit = asSteward ? `veto by ${label}: ${reason.slice(0, 200)}` : `override by ${label}: ${reason.slice(0, 200)}`;
@@ -88,4 +90,20 @@ export function seatVeto(input: SeatVetoInput, deps: SeatVetoDeps): SeatVetoResu
   log('seat.veto', { cellId: cell.item.id, version: cell.version, actor, from: owner, to, reason: reason.slice(0, 200), mailId });
   return { ok: true, cellId: cell.item.id, version: cell.version, from: owner, to, mailId, audit,
     lines: [`⛔ veto ${cell.item.id}: ${action} · audit «${audit}» · ${mailId === null ? `no mail (${recipient} is the actor)` : `mail #${mailId} → ${recipient}`}`] };
+}
+
+/**
+ * FED-FACT-RELEASE-KIND — collapse self-returned SEAT-VETO board releases into one digest line
+ * instead of per-cell self-mails.
+ */
+export function formatSeatVetoSelfReturnDigest(
+  entries: ReadonlyArray<{ readonly cellId: string; readonly version: string; readonly actor: string }>,
+): string | null {
+  if (entries.length === 0) return null;
+  const actor = entries[0]!.actor.trim().toUpperCase();
+  const previewLimit = 3; // 출처: FED-FACT-RELEASE-KIND 다이제스트 한 줄 축약 표본 3건
+  const sample = entries.slice(0, previewLimit).map((e) => `${e.cellId}(${e.version})`).join(', ');
+  const extra = entries.length - previewLimit;
+  const cells = extra > 0 ? `${sample} (+${extra})` : sample;
+  return `[SEAT-RELEASE-DIGEST] ${actor} returned ${entries.length} cell(s) to board (0 self-mails): ${cells}`;
 }

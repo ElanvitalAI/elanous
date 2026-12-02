@@ -27,6 +27,24 @@ function seatHome(seat: string): { home: string; cwd: string } {
 }
 
 describe('자리 부트 카드 — 의도 승격 흐름(intent.escalate)', () => {
+  test('손은 격리 작업트리에서 직접 구현하고 조율자는 기존 승격 흐름을 유지한다', () => {
+    for (const seat of ['HAND-16', 'TC', 'OP']) {
+      resetSeatBootCacheForTest();
+      const { home, cwd } = seatHome(seat);
+      try {
+        const text = buildSeatBootSystemMessages({ cwd }, { home, msgPath: join(home, 'msg.db'), env: {} })
+          .map((message) => String(message.content)).join('\n');
+        if (seat === 'HAND-16') {
+          expect(text).not.toContain(SEAT_INTENT_ESCALATION_FLOW);
+          expect(text).not.toContain('SelfImplement');
+          expect(text).not.toContain('Edit/Write 로 직접 하지 않는다');
+          expect(text).toContain('격리 worktree');
+        } else {
+          expect(text).toContain(SEAT_INTENT_ESCALATION_FLOW);
+        }
+      } finally { resetSeatBootCacheForTest(); rmSync(home, { recursive: true, force: true }); }
+    }
+  });
   test('자리 카드가 흐름 다섯 칸 · 넘김 도구 · «원인 없음 · 근거» 끝맺음 · «다음 턴» 미룸 금지를 싣는다', () => {
     resetSeatBootCacheForTest();
     const { home, cwd } = seatHome('UX');

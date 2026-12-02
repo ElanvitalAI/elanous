@@ -117,7 +117,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
   const { policy, nowMs: now } = i;
   const by = i.by ?? 'GATE-DESK';
   const roomRow = latestRoom(i.rows);
-  const lanes = [...new Set([...[...i.kinds.kinds.values()].filter((k) => k.wired).map((k) => k.lane), ...Object.keys(roomRow?.lanes ?? {})])].sort();
+  const lanes = [...new Set([...[...i.kinds.kinds.values()].filter((k) => k.wired && k.room !== 'requester').map((k) => k.lane), ...Object.keys(roomRow?.lanes ?? {})])].sort();
   const pending = unanswered(i.rows).filter((r) => Date.parse(r.expiresAt) > now);
   const lastAt = (lane: string) => Math.max(-Infinity, ...i.rows.filter((r): r is RequestRow => r.type === 'request' && r.lane === lane).map((r) => Date.parse(r.at)));
   const requests: RequestRow[] = []; const out: LaneDemand[] = []; const mem: Record<string, LaneMemory> = {};

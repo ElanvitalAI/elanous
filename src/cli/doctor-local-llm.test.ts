@@ -127,7 +127,7 @@ describe('localInventory — doctor probes only this machine', () => {
     const probed: string[] = [];
     const answer = (reachable: boolean) => async (node: { id: string }) => { probed.push(node.id); return { reachable, models: [], warnings: [] }; };
     const local = { id: 'local', label: 'local', isLocal: true, lastProbedAt: 1, reachable: false, runtimes: [] } as unknown as LlmNode;
-    const remote = { id: 'node-b', label: 'node-b', isLocal: false, lastProbedAt: 1, reachable: false, runtimes: [] } as unknown as LlmNode;
+    const remote = { id: 'msb1', label: 'msb1', isLocal: false, lastProbedAt: 1, reachable: false, runtimes: [] } as unknown as LlmNode;
     const inv = await localInventory({ nodes: () => [local, remote], probes: { lmstudio: answer(true), ollama: answer(false), mlx: answer(false), docker: answer(false) } });
     expect(new Set(probed)).toEqual(new Set(['local']));
     expect(inv.nodes.map((n) => [n.id, n.reachable, n.runtimes])).toEqual([['local', true, ['lmstudio']]]);

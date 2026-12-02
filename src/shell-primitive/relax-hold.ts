@@ -15,8 +15,9 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isGuardianDisabled } from '../ask-user-question/guardian.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 
-export type RelaxHoldClass = 'destructive' | 'secret' | 'exposure' | 'guardian-off' | 'empty';
+export type RelaxHoldClass = 'destructive' | 'secret' | 'exposure' | 'guardian-off' | 'member-mail' | 'empty';
 export interface RelaxHold { readonly class: RelaxHoldClass; readonly reason: string }
+export interface CrossSeatMailRead { readonly callerSeat: string; readonly targetSeat: string }
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 // Prefix programs that run the rest of the argv as a command.
@@ -24,6 +25,7 @@ const WRAPPERS = new Set(['sudo', 'doas', 'exec', 'command', 'nohup', 'time', 'n
 const TEMP_ROOTS = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders'];
 const BUILD_DIRS = new Set(['node_modules', 'dist', '.cache', 'build', '.next', '.turbo', 'coverage', 'target', '.parcel-cache']);
 const ELN_DESTROY_VERBS = new Set(['delete', 'purge', 'wipe', 'drop', 'destroy']);
+const ELN_MSG_READ_SUBCOMMANDS = new Set(['list', 'thread', 'receipt', 'receipts', 'watch']);
 
 // (b) SQL statements are visible anywhere in the text (client argument or shell body).
 const SQL_DESTROY: readonly RegExp[] = [
@@ -299,12 +301,91 @@ function commandHold(segment: Segment, cwd: string): RelaxHold | null {
     }
     return null;
   }
-  const elnEntry = program === 'eln' || program === 'elanous'
-    ? args
-    : (program === 'bun' || program === 'node') && args[0] && /(?:^|\/)elanous\.mjs$/u.test(args[0]) ? args.slice(1) : undefined;
+  const elnEntry = elnArgsOf(segment);
   if (elnEntry) {
     const verb = elnEntry.find(arg => !arg.startsWith('-') && ELN_DESTROY_VERBS.has(arg.toLowerCase()));
     if (verb) return { class: 'destructive', reason: `eln ${verb} on an operational store` };
+    // RUNSHELL-MSG-OTHER-SEAT-READ (#39782 FU): member / other-user mailbox reads stay held for a signed grant.
+    const memberTarget = msgReadTargetsFromElnArgs(elnEntry).find(isMemberMailAddress);
+    if (memberTarget) return { class: 'member-mail', reason: `member mail read (${memberTarget}) requires signed grant` };
+  }
+  return null;
+}
+
+function elnArgsOf(segment: Segment): readonly string[] | undefined {
+  if (!segment.argv[0]) return undefined;
+  const program = basename(segment.argv[0]);
+  const args = segment.argv.slice(1);
+  if (program === 'eln' || program === 'elanous') return args;
+  if ((program === 'bun' || program === 'node') && args[0] && /(?:^|\/)elanous\.mjs$/u.test(args[0])) return args.slice(1);
+  return undefined;
+}
+
+function msgReadTargetsFromElnArgs(elnEntry: readonly string[]): string[] {
+  const msgIndex = elnEntry.findIndex(arg => !arg.startsWith('-'));
+  if (msgIndex < 0 || elnEntry[msgIndex]!.toLowerCase() !== 'msg') return [];
+  const rest = elnEntry.slice(msgIndex + 1);
+  const subIndex = rest.findIndex(arg => !arg.startsWith('-'));
+  if (subIndex < 0 || !ELN_MSG_READ_SUBCOMMANDS.has(rest[subIndex]!.toLowerCase())) return [];
+  const subArgs = rest.slice(subIndex + 1);
+  const targets: string[] = [];
+  for (let i = 0; i < subArgs.length; i++) {
+    const token = subArgs[i]!;
+    if (token === '--to' || token === '-t') {
+      const next = subArgs[i + 1];
+      if (next && !next.startsWith('-')) { targets.push(next); i++; }
+    } else if (token.startsWith('--to=')) {
+      const value = token.slice('--to='.length).trim();
+      if (value) targets.push(value);
+    }
+  }
+  return targets;
+}
+
+/** True when a mailbox target addresses a member / other-user inbox rather than an operator seat. */
+export function isMemberMailAddress(target: string): boolean {
+  const trimmed = target.trim();
+  if (!trimmed) return false;
+  if (/^(?:member|user|tenant|customer|external|account|u):/iu.test(trimmed)) return true;
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(trimmed);
+}
+
+/** Extract `--to` targets of any `eln msg list|thread|receipt|receipts|watch` invocation in argv or a shell body. */
+export function extractElnMsgReadTargets(argv: readonly string[], depth = 0): string[] {
+  if (!argv[0] || depth > 4) return [];
+  const segment = unwrap(argv);
+  if (segment.argv[0] && basename(segment.argv[0]) === 'ssh') {
+    const remote = sshRemoteBody(segment.argv.slice(1));
+    if (remote) return extractElnMsgReadTargets(['sh', '-c', remote], depth + 1);
+  }
+  const body = segment.argv[0] ? shellBody(segment.argv) : undefined;
+  if (body === undefined) {
+    const elnEntry = elnArgsOf(segment);
+    return elnEntry ? msgReadTargetsFromElnArgs(elnEntry) : [];
+  }
+  const targets: string[] = [];
+  for (const words of splitBody(body)) {
+    targets.push(...extractElnMsgReadTargets(words, depth + 1));
+  }
+  return targets;
+}
+
+/**
+ * RUNSHELL-MSG-OTHER-SEAT-READ (#39782 FU): reading another seat's mailbox under the same operator runs
+ * without a signed grant (outside the 4 irreversible hold classes), and is identified here so runtime.ts
+ * emits 1 audit row (`source: 'cross-seat-read'`). Member/other-user targets are held by `relaxHold`.
+ */
+export function detectCrossSeatMailRead(
+  argv: readonly string[],
+  callerSeat: string | undefined,
+): CrossSeatMailRead | null {
+  const caller = callerSeat?.trim().toUpperCase() ?? '';
+  if (!caller) return null;
+  for (const rawTarget of extractElnMsgReadTargets(argv)) {
+    if (isMemberMailAddress(rawTarget)) continue;
+    const target = rawTarget.trim().toUpperCase();
+    if (!target || target === caller) continue;
+    return { callerSeat: caller, targetSeat: target };
   }
   return null;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CODEX-TOOLS-STRICT-ARG-VALIDATE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Codex function tools preserve strict:true with nullable optional fields and dispatcher-side fail-closed argument validation blocks injected/malformed arguments"
+    }
+  }
+}

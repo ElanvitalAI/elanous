@@ -15,7 +15,7 @@ const MODULE = 'src/ux-sim/sim-world/graph/graph-map-general.ts';
 const IDS = ['GRAPH-MAP-WF-ITERATION', 'GRAPH-MAP-CALL-DYNAMIC', 'GRAPH-MAP-FAIL'] as const;
 // 출처: GRAPH-MAP-GENERAL 칸 완료 조건 — seed 1–5
 const SEEDS = [1, 2, 3, 4, 5] as const;
-// 출처: 3 장면 × 5 seed × 2 엔진 — 장면마다 runGraph 자식 런 수십 개(node-b 실측 여유 포함)
+// 출처: 3 장면 × 5 seed × 2 엔진 — 장면마다 runGraph 자식 런 수십 개(msb1 실측 여유 포함)
 const kernelBudgetMs = 600_000;
 // 출처: 한 장면 한 엔진 직접 실행(seed 1) 여유
 const sceneBudgetMs = 120_000;

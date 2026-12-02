@@ -111,10 +111,10 @@ test('TC silent: judgment class escalates to OP one tick before the ladder timer
 
 test('learning: a TC resolve on a ✋ becomes a precedent (cause ⊕ ctx keys ⊕ text) exactly once', () => {
   const { store, deps, raise } = setup();
-  const h = raise('slot', ['ctx:host=node-b']);
+  const h = raise('slot', ['ctx:host=msb1']);
   store.append({ from: 'TC', to: 'TC-H-1', kind: 'reply', intent: 'decision', replyTo: h.id, refs: ['hand-outcome:resolve', `hand-of:${h.id}`, `hand-msg:${h.id}`], body: '[✋ RESOLVED · TC] use minim5 slot 2' });
   const learned = learnFromCoordinator(store, deps, T0 - ONE_MINUTE);
-  expect(learned.map((p) => [p.cause, p.keys, p.answer])).toEqual([['slot-isolation', { host: 'node-b' }, 'use minim5 slot 2']]);
+  expect(learned.map((p) => [p.cause, p.keys, p.answer])).toEqual([['slot-isolation', { host: 'msb1' }, 'use minim5 slot 2']]);
   expect(learnFromCoordinator(store, deps, T0 - ONE_MINUTE)).toEqual([]);
   expect(readPrecedents(deps.precedentsPath).length).toBe(1);
 });

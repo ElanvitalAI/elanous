@@ -37,6 +37,8 @@ export interface OverlapPolicy {
   readonly levelMin: Readonly<Record<Level, number>>;
   readonly noticeSeverity: string; readonly clashSeverity: string; readonly noticeClockMin: number;
   readonly maxNodes: number; readonly mergeTreePairsMax: number; readonly symbolHeadsMax: number; readonly fetchHeadsMax: number; readonly gitTimeoutMs: number;
+  /** FED-SNAPSHOT-SINGLE-FLIGHT — one live map per process ⊕ state root is shared this long (0 / absent = no sharing). */
+  readonly shareTtlMs?: number;
   /** HOT-FILE-SPLIT-FROM-OVERLAP (hot-split.ts) — when a file hot day after day becomes a split refactor cell */
   readonly hotFileSplit: HotFileSplitPolicy;
 }
@@ -62,6 +64,7 @@ export function parseOverlapPolicy(text: string): OverlapPolicy {
     noticeSeverity: word(y.notice_severity, 'notice_severity'), clashSeverity: word(y.clash_severity, 'clash_severity'), noticeClockMin: pos(y.notice_clock_min, 'notice_clock_min'),
     maxNodes: pos(y.max_nodes, 'max_nodes'), mergeTreePairsMax: pos(y.merge_tree_pairs_max, 'merge_tree_pairs_max'), symbolHeadsMax: pos(y.symbol_heads_max, 'symbol_heads_max'),
     fetchHeadsMax: pos(y.fetch_heads_max, 'fetch_heads_max'), gitTimeoutMs: pos(y.git_timeout_ms, 'git_timeout_ms'),
+    ...(typeof y.share_ttl_ms === 'number' && Number.isFinite(y.share_ttl_ms) && y.share_ttl_ms > 0 ? { shareTtlMs: y.share_ttl_ms } : {}),
     hotFileSplit: parseHotFileSplit(y.hot_file_split, pos, word),
   };
 }

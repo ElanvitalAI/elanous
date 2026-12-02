@@ -133,7 +133,15 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
     withFileLockSync(sessionLockPath(destination), () => {
       if (!replaceStale) { linkSync(temporary, destination); return; }
       // The stale file must still be the regular file we judged stale; never rename over a link.
-      const current = lstatSync(destination);
+      // If a concurrent disconnect removed the stale file during exchange, linkSync publishes atomically.
+      let current: Stats | undefined;
+      try { current = lstatSync(destination); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (!current) {
+        linkSync(temporary, destination);
+        debug.log('member-session', 'refreshed', { reason: 'stale-removed-before-publish', appSlug }, { level: 'info' });
+        return;
+      }
       if (!current.isFile() || current.ino !== existing!.ino) throw Object.assign(new Error('changed'), { code: 'EEXIST' });
       renameSync(temporary, destination);
       // member-session.refreshed: reason and app slug only — never the token.

@@ -14,7 +14,7 @@
 import { debug } from '../debug/log.js';
 
 interface ActiveDelegation {
-  /** Slash backend key ('claude' | 'codex' | 'gemini' | 'grok') to re-dispatch with. */
+  /** Slash backend key ('claude' | 'codex' | 'grok') to re-dispatch with. */
   backendKey: string;
   /** Last-activity epoch ms (refreshed on each continued turn). */
   ts: number;
@@ -69,7 +69,7 @@ export function clearActiveDelegation(key: string): void {
  *   - backend  → switch to that ACP backend (user named a different one)
  *   - null     → no signal; continue the active backend
  *  Self-intent is checked FIRST so "codex가 만든 걸 self로 고쳐" → self. */
-export function classifyDelegationOverride(text: string): 'self' | 'claude' | 'codex' | 'gemini' | null {
+export function classifyDelegationOverride(text: string): 'self' | 'claude' | 'codex' | null {
   const t = text.toLowerCase();
   // Self / brain intent: self·브레인·brain, elanous-as-actor (엘라누스가/엘라누스로/
   // 엘라누스 직접·elanous가/로), or a bare "직접 <action>". Not a mere "monad-agent"
@@ -77,7 +77,6 @@ export function classifyDelegationOverride(text: string): 'self' | 'claude' | 'c
   if (/\bself\b|브레인|\bbrain\b|엘라누스\s*(가|로|직접)|elanous\s*(가|로|직접)|직접\s*(해|추가|수정|만들|고쳐|짜|작성|구현|바꿔|처리)/.test(t)) return 'self';
   if (/\bclaude\b|클로드/.test(t)) return 'claude';
   if (/\bcodex\b|\bcdx\b|코덱스/.test(t)) return 'codex';
-  if (/\bgemini\b|\bgem\b|제미나이/.test(t)) return 'gemini';
   return null;
 }
 

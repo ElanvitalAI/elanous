@@ -2,9 +2,11 @@
 // tmp-gc, wt-hygiene, host-orphan-pty, and host-gc into kit:reap + maintenance window.
 // All numeric thresholds come from graphs/policies/macrophage-hygiene.yaml (zero hardcoded policy constants).
 
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readAllOpenPrs } from '../work-pull/open-pr-pages.js';
 
 export interface AbsorbedTriggerSpec {
   readonly id: 'tmp-gc' | 'wt-hygiene' | 'host-orphan-pty' | 'host-gc';
@@ -29,6 +31,10 @@ export interface MacrophageHygienePolicy {
     readonly staleDays: number;
     readonly requireClean: boolean;
     readonly maxPrunePerTick: number;
+    readonly maxScanPerTick: number;
+    readonly scratchpadExpiryHours: number;
+    readonly skipExpiredScratchpads: boolean;
+    readonly scratchpadPathMarkers: readonly string[];
   };
   readonly hostOrphanPty: {
     readonly zombieMinAgeHours: number;
@@ -76,6 +82,8 @@ export interface MacrophageHygieneObservation {
   readonly diskUsedPct: number;
   readonly tmpEntries: readonly TmpDiskEntry[];
   readonly worktrees: readonly HygieneWorktreeEntry[];
+  readonly worktreeScanCursor?: number;
+  readonly worktreeCursorFile?: string;
   readonly ptyCandidates: readonly OrphanPtyCandidate[];
   readonly hostGcEntries: readonly HostGcCacheEntry[];
 }
@@ -86,6 +94,16 @@ export interface MacrophageHygieneActuators {
   readonly reapExactPid: (candidate: OrphanPtyCandidate) => boolean;
 }
 
+export interface WorktreeScanReceipt {
+  readonly total: number;
+  readonly skippedExpiredScratchpads: number;
+  readonly eligible: number;
+  readonly scanned: number;
+  readonly cursorStart: number;
+  readonly cursorNext: number;
+  readonly pageCapped: boolean;
+}
+
 export interface MacrophageHygieneReceipt {
   readonly schema: 'macrophage-hygiene-receipt/1';
   readonly at: string;
@@ -94,6 +112,7 @@ export interface MacrophageHygieneReceipt {
   readonly tmpGcRemoved: readonly string[];
   readonly prunedWorktrees: readonly string[];
   readonly skippedDirtyWorktrees: readonly string[];
+  readonly worktreeScan: WorktreeScanReceipt;
   readonly reapedPids: readonly number[];
   readonly hostGcRemoved: readonly string[];
   readonly freedBytes: number;
@@ -179,6 +198,15 @@ export function parseMacrophageHygienePolicy(yamlText: string): MacrophageHygien
       staleDays: reqPosNumber(wt.stale_days, 'wt_hygiene.stale_days'),
       requireClean: wt.require_clean !== false,
       maxPrunePerTick: reqPosNumber(wt.max_prune_per_tick, 'wt_hygiene.max_prune_per_tick'),
+      maxScanPerTick: reqPosNumber(wt.max_scan_per_tick, 'wt_hygiene.max_scan_per_tick'),
+      scratchpadExpiryHours: reqPosNumber(wt.scratchpad_expiry_hours, 'wt_hygiene.scratchpad_expiry_hours'),
+      skipExpiredScratchpads: wt.skip_expired_scratchpads !== false,
+      scratchpadPathMarkers: (() => {
+        if (!Array.isArray(wt.scratchpad_path_markers) || wt.scratchpad_path_markers.length === 0) {
+          throw new Error('macrophage-hygiene policy: wt_hygiene.scratchpad_path_markers must be non-empty');
+        }
+        return wt.scratchpad_path_markers.map((m) => String(m));
+      })(),
     },
     hostOrphanPty: {
       zombieMinAgeHours: reqPosNumber(pty.zombie_min_age_hours, 'host_orphan_pty.zombie_min_age_hours'),
@@ -288,6 +316,59 @@ export function createFilesystemHygieneActuators(reapExactPid: (c: OrphanPtyCand
   };
 }
 
+/** True when `targetPath` sits under a configured scratchpad directory marker. */
+export function isScratchpadWorktreePath(targetPath: string, policy: MacrophageHygienePolicy): boolean {
+  const normalized = targetPath.replaceAll('\\', '/');
+  return policy.wtHygiene.scratchpadPathMarkers.some((marker) => normalized.includes(marker));
+}
+
+/** True when an expired session scratchpad worktree should be skipped instead of scanned by wt-hygiene. */
+export function isExpiredScratchpadWorktree(targetPath: string, ageDays: number, policy: MacrophageHygienePolicy): boolean {
+  if (!policy.wtHygiene.skipExpiredScratchpads) return false;
+  if (!isScratchpadWorktreePath(targetPath, policy)) return false;
+  return ageDays * 24 >= policy.wtHygiene.scratchpadExpiryHours;
+}
+
+/** Slice one bounded rotating page from `entries` starting at `cursorStart`, wrapping modulo `entries.length`. */
+export function selectWorktreeScanPage<T>(
+  entries: readonly T[],
+  cursorStart: number,
+  pageCap: number,
+): { readonly page: readonly T[]; readonly cursorStart: number; readonly cursorNext: number; readonly pageCapped: boolean } {
+  const total = entries.length;
+  if (total === 0 || pageCap <= 0) {
+    return { page: [], cursorStart: 0, cursorNext: 0, pageCapped: total > 0 && pageCap <= 0 };
+  }
+  const normalizedStart = ((Math.trunc(cursorStart) % total) + total) % total;
+  if (total <= pageCap) {
+    return { page: [...entries], cursorStart: 0, cursorNext: 0, pageCapped: false };
+  }
+  const page: T[] = [];
+  for (let offset = 0; offset < pageCap; offset += 1) {
+    page.push(entries[(normalizedStart + offset) % total]!);
+  }
+  const cursorNext = (normalizedStart + page.length) % total;
+  return { page, cursorStart: normalizedStart, cursorNext, pageCapped: true };
+}
+
+/** Compute next cursor index after `removedOriginalIndices` are deleted from `[0..totalEligible - 1]`. */
+export function computeNextWorktreeCursor(
+  totalEligible: number,
+  cursorStart: number,
+  scannedCount: number,
+  removedOriginalIndices: readonly number[],
+  pageCapped: boolean,
+): number {
+  const remaining = totalEligible - removedOriginalIndices.length;
+  if (remaining <= 0 || !pageCapped) return 0;
+  const target = (cursorStart + scannedCount) % totalEligible;
+  let shifted = target;
+  for (const idx of removedOriginalIndices) {
+    if (idx < target) shifted -= 1;
+  }
+  return ((shifted % remaining) + remaining) % remaining;
+}
+
 /** Run one unified macrophage hygiene pass across all 4 absorbed tracks. */
 export function runMacrophageHygienePass(
   obs: MacrophageHygieneObservation,
@@ -322,11 +403,33 @@ export function runMacrophageHygienePass(
     deferredTracks.push('tmp-gc');
   }
 
-  // 2) wt-hygiene: maintenance window only; never deletes dirty or out-of-root worktrees.
+  // 2) wt-hygiene: maintenance window only; skip expired scratchpads before scanning a bounded page.
+  const initialCursor = obs.worktreeScanCursor ?? readCursorFile(obs.worktreeCursorFile);
+  let worktreeScan: WorktreeScanReceipt = {
+    total: obs.worktrees.length,
+    skippedExpiredScratchpads: 0,
+    eligible: 0,
+    scanned: 0,
+    cursorStart: initialCursor,
+    cursorNext: initialCursor,
+    pageCapped: false,
+  };
   if (inWindow) {
+    const nonExpiredScratchpads: HygieneWorktreeEntry[] = [];
+    let skippedExpiredScratchpads = 0;
+    for (const wt of obs.worktrees) {
+      if (isExpiredScratchpadWorktree(wt.path, wt.ageDays, policy)) {
+        skippedExpiredScratchpads += 1;
+        continue;
+      }
+      nonExpiredScratchpads.push(wt);
+    }
+    const indexedEntries = nonExpiredScratchpads.map((wt, origIdx) => ({ wt, origIdx }));
+    const sliced = selectWorktreeScanPage(indexedEntries, initialCursor, policy.wtHygiene.maxScanPerTick);
     let pruned = 0;
-    const sortedWts = [...obs.worktrees].sort((a, b) => b.ageDays - a.ageDays);
-    for (const wt of sortedWts) {
+    const removedIndices: number[] = [];
+    const sortedPage = [...sliced.page].sort((a, b) => b.wt.ageDays - a.wt.ageDays);
+    for (const { wt, origIdx } of sortedPage) {
       if (!wt.underAllowedRoot || wt.branch === null || wt.ageDays < policy.wtHygiene.staleDays) continue;
       if (policy.wtHygiene.requireClean && !wt.clean) {
         skippedDirtyWorktrees.push(wt.path);
@@ -335,9 +438,27 @@ export function runMacrophageHygienePass(
       if (pruned >= policy.wtHygiene.maxPrunePerTick) break;
       if (actuators.pruneWorktree(wt.path)) {
         prunedWorktrees.push(wt.path);
+        removedIndices.push(origIdx);
         pruned += 1;
       }
     }
+    const adjustedCursorNext = computeNextWorktreeCursor(
+      nonExpiredScratchpads.length,
+      sliced.cursorStart,
+      sliced.page.length,
+      removedIndices,
+      sliced.pageCapped,
+    );
+    writeCursorFile(obs.worktreeCursorFile, adjustedCursorNext, obs.now);
+    worktreeScan = {
+      total: obs.worktrees.length,
+      skippedExpiredScratchpads,
+      eligible: nonExpiredScratchpads.length,
+      scanned: sliced.page.length,
+      cursorStart: sliced.cursorStart,
+      cursorNext: adjustedCursorNext,
+      pageCapped: sliced.pageCapped,
+    };
   } else {
     deferredTracks.push('wt-hygiene');
   }
@@ -381,9 +502,385 @@ export function runMacrophageHygienePass(
     tmpGcRemoved,
     prunedWorktrees,
     skippedDirtyWorktrees,
+    worktreeScan,
     reapedPids,
     hostGcRemoved,
     freedBytes,
     deferredTracks,
+  };
+}
+
+export interface ParsedGitWorktreeEntry {
+  readonly path: string;
+  readonly head: string | null;
+  readonly branch: string | null;
+  readonly locked: boolean;
+  readonly prunable: boolean;
+}
+
+/** Parse `git worktree list --porcelain` blocks into structured rows. */
+export function parseGitWorktreePorcelain(stdout: string): ParsedGitWorktreeEntry[] {
+  const rows: ParsedGitWorktreeEntry[] = [];
+  let cur: { path: string; head: string | null; branch: string | null; locked: boolean; prunable: boolean } | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) {
+      if (cur) rows.push(cur);
+      cur = { path: line.slice(9).trim(), head: null, branch: null, locked: false, prunable: false };
+    } else if (!cur) {
+      continue;
+    } else if (line.startsWith('HEAD ')) {
+      cur.head = line.slice(5).trim();
+    } else if (line.startsWith('branch ')) {
+      cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
+    } else if (line === 'locked' || line.startsWith('locked ')) {
+      cur.locked = true;
+    } else if (line === 'prunable' || line.startsWith('prunable ')) {
+      cur.prunable = true;
+    }
+  }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
+export interface GitWorktreeHygieneResult {
+  readonly schema: 'wt-hygiene-page-receipt/1';
+  readonly repoPath: string;
+  readonly apply: boolean;
+  readonly protection: {
+    readonly openHeadsVerified: boolean;
+    readonly busyPathsVerified: boolean;
+    readonly openHeadCount: number;
+    readonly busyEntryCount: number;
+  };
+  readonly totalRegistered: number;
+  readonly missingDirCount: number;
+  readonly recentSkippedCount: number;
+  readonly skippedExpiredScratchpads: number;
+  readonly candidateCount: number;
+  readonly scannedCount: number;
+  readonly cursorStart: number;
+  readonly cursorNext: number;
+  readonly pageCapped: boolean;
+  readonly removed: readonly string[];
+  readonly skipped: Readonly<Record<string, number>>;
+}
+
+export interface GitWorktreeHygieneDeps {
+  readonly runGit: (args: readonly string[], cwd?: string) => { readonly status: number; readonly stdout: string; readonly stderr: string };
+  readonly pathExists: (p: string) => boolean;
+  readonly statMtimeMs: (p: string) => number | null;
+  readonly readText: (p: string) => string | null;
+  readonly resolveOpenHeads?: () => ReadonlySet<string> | null;
+  readonly resolveBusyPaths?: () => readonly string[] | null;
+  readonly now: () => Date;
+}
+
+const MS_PER_HOUR = 60 * 60 * 1000;
+const MS_PER_DAY = 24 * MS_PER_HOUR;
+
+function defaultRunGit(args: readonly string[], cwd?: string): { status: number; stdout: string; stderr: string } {
+  try {
+    const stdout = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return { status: 0, stdout, stderr: '' };
+  } catch (err) {
+    const e = err as { status?: number | null; stdout?: string; stderr?: string };
+    return { status: typeof e.status === 'number' ? e.status : 1, stdout: e.stdout ?? '', stderr: e.stderr ?? '' };
+  }
+}
+
+function defaultResolveOpenHeads(): ReadonlySet<string> {
+  const raw = readAllOpenPrs({ args: [] });
+  if (!Array.isArray(raw)) throw new Error('open PR snapshot did not return an array');
+  const heads = new Set<string>();
+  for (const row of raw) {
+    const pr = row as { headRefName?: unknown; headRefOid?: unknown };
+    if (typeof pr.headRefName === 'string' && pr.headRefName) heads.add(pr.headRefName);
+    if (typeof pr.headRefOid === 'string' && pr.headRefOid) heads.add(pr.headRefOid);
+  }
+  return heads;
+}
+
+/** Collect `/proc/<pid>/cwd` paths on Linux; fail closed if any living PID's cwd cannot be read. */
+export function collectLinuxProcCwdPaths(io: {
+  readonly listProc: () => readonly string[];
+  readonly readLink: (path: string) => string;
+  readonly pathExists: (path: string) => boolean;
+  readonly pidAlive: (pid: number) => boolean;
+} = {
+  listProc: () => readdirSync('/proc'),
+  readLink: (p) => readlinkSync(p),
+  pathExists: (p) => existsSync(p),
+  pidAlive: (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') return false;
+      throw err;
+    }
+  },
+}): string[] {
+  const cwds: string[] = [];
+  for (const pid of io.listProc()) {
+    if (!/^\d+$/.test(pid)) continue;
+    try {
+      const cwd = io.readLink(`/proc/${pid}/cwd`);
+      if (!cwd) throw new Error(`empty cwd for /proc/${pid}`);
+      cwds.push(cwd);
+    } catch (err) {
+      if (io.pathExists(`/proc/${pid}`) || io.pidAlive(Number(pid))) {
+        throw new Error(`wt-hygiene: cannot inspect /proc/${pid}/cwd (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
+  }
+  return cwds;
+}
+
+function defaultResolveBusyPaths(): readonly string[] {
+  const entries: string[] = [];
+  const psStdout = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const line of psStdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) entries.push(trimmed);
+  }
+  if (process.platform === 'linux') {
+    entries.push(...collectLinuxProcCwdPaths());
+  } else {
+    const lsofStdout = execFileSync('lsof', ['-w', '-d', 'cwd', '-Fn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    for (const line of lsofStdout.split(/\r?\n/)) {
+      if (line.startsWith('n/')) entries.push(line.slice(1));
+    }
+  }
+  return entries;
+}
+
+const DEFAULT_GIT_WT_DEPS: GitWorktreeHygieneDeps = {
+  runGit: defaultRunGit,
+  pathExists: (p) => existsSync(p),
+  statMtimeMs: (p) => { try { return statSync(p).mtimeMs; } catch { return null; } },
+  readText: (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
+  resolveOpenHeads: defaultResolveOpenHeads,
+  resolveBusyPaths: defaultResolveBusyPaths,
+  now: () => new Date(),
+};
+
+function matchesBusyEntry(wtPath: string, entry: string): boolean {
+  if (entry === wtPath || entry.startsWith(`${wtPath}/`)) return true;
+  let from = 0;
+  while (from <= entry.length - wtPath.length) {
+    const idx = entry.indexOf(wtPath, from);
+    if (idx === -1) return false;
+    const prev = idx === 0 ? '' : entry[idx - 1]!;
+    const next = entry[idx + wtPath.length] ?? '';
+    const leftOk = !prev || /[\s="'`:,]/.test(prev);
+    const rightOk = !next || /[\s/"'`:,]/.test(next);
+    if (leftOk && rightOk) return true;
+    from = idx + wtPath.length;
+  }
+  return false;
+}
+
+function worktreeAgeDays(wtPath: string, nowMs: number, deps: GitWorktreeHygieneDeps): number | null {
+  const mtimes: number[] = [];
+  const rootMtime = deps.statMtimeMs(wtPath);
+  if (rootMtime !== null) mtimes.push(rootMtime);
+  const gitFile = deps.readText(join(wtPath, '.git'));
+  if (gitFile) {
+    const gitDir = gitFile.trim().replace(/^gitdir:\s*/, '');
+    for (const sub of ['HEAD', 'index']) {
+      const m = deps.statMtimeMs(join(gitDir, sub));
+      if (m !== null) mtimes.push(m);
+    }
+  }
+  if (mtimes.length === 0) return null;
+  return Math.max(0, (nowMs - Math.max(...mtimes)) / MS_PER_DAY);
+}
+
+function readCursorFile(cursorFile: string | undefined): number {
+  if (!cursorFile || !existsSync(cursorFile)) return 0;
+  try {
+    const parsed = JSON.parse(readFileSync(cursorFile, 'utf8')) as { cursor?: unknown };
+    return typeof parsed.cursor === 'number' && Number.isFinite(parsed.cursor) && parsed.cursor >= 0 ? Math.trunc(parsed.cursor) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCursorFile(cursorFile: string | undefined, cursor: number, now: Date): void {
+  if (!cursorFile) return;
+  try {
+    mkdirSync(dirname(cursorFile), { recursive: true });
+    writeFileSync(cursorFile, `${JSON.stringify({ cursor, updatedAt: now.toISOString() })}\n`, 'utf8');
+  } catch (err) {
+    throw new Error(`wt-hygiene: cannot persist cursor file ${cursorFile}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Bounded paginated git worktree hygiene pass:
+ * skips expired scratchpad worktrees via fast O(1) stat before slicing `max_scan_per_tick`,
+ * so 1.8k+ shared-repo registrations never exceed loop node timeouts.
+ */
+export function scanAndCleanGitWorktreesPaged(
+  input: {
+    readonly repoPath: string;
+    readonly policy?: MacrophageHygienePolicy;
+    readonly cursorFile?: string;
+    readonly scanCap?: number;
+    readonly apply?: boolean;
+    readonly pruneMissing?: boolean;
+    readonly openHeads?: ReadonlySet<string>;
+    readonly busyPaths?: readonly string[];
+  },
+  deps: GitWorktreeHygieneDeps = DEFAULT_GIT_WT_DEPS,
+): GitWorktreeHygieneResult {
+  const policy = input.policy ?? loadMacrophageHygienePolicy();
+  const now = deps.now();
+  const nowMs = now.getTime();
+
+  let openHeads: ReadonlySet<string> | null = input.openHeads ?? null;
+  let openHeadsVerified = input.openHeads !== undefined;
+  let openHeadsErr = '';
+  if (!openHeadsVerified && deps.resolveOpenHeads) {
+    try {
+      const resolved = deps.resolveOpenHeads();
+      if (resolved) {
+        openHeads = resolved;
+        openHeadsVerified = true;
+      }
+    } catch (e) {
+      openHeadsErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  let busyPaths: readonly string[] | null = input.busyPaths ?? null;
+  let busyPathsVerified = input.busyPaths !== undefined;
+  let busyPathsErr = '';
+  if (!busyPathsVerified && deps.resolveBusyPaths) {
+    try {
+      const resolved = deps.resolveBusyPaths();
+      if (resolved) {
+        busyPaths = resolved;
+        busyPathsVerified = true;
+      }
+    } catch (e) {
+      busyPathsErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  if (input.apply && (!openHeadsVerified || !busyPathsVerified)) {
+    throw new Error(
+      `wt-hygiene --apply refused (fail-closed): protection info unavailable (` +
+        `openHeads=${openHeadsVerified ? 'ok' : openHeadsErr || 'unverified'}, ` +
+        `busyPaths=${busyPathsVerified ? 'ok' : busyPathsErr || 'unverified'})`,
+    );
+  }
+
+  const listed = deps.runGit(['-C', input.repoPath, 'worktree', 'list', '--porcelain']);
+  if (listed.status !== 0) {
+    throw new Error(`wt-hygiene: git worktree list failed (rc=${listed.status}): ${listed.stderr.trim() || listed.stdout.trim()}`);
+  }
+  const allRows = parseGitWorktreePorcelain(listed.stdout);
+  const registered = allRows.slice(1); // Index 0 is always the primary/bare repository checkout.
+
+  let missingDirCount = 0;
+  let recentSkippedCount = 0;
+  let skippedExpiredScratchpads = 0;
+  const skipped: Record<string, number> = {};
+  const bump = (reason: string) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
+
+  const candidates: Array<{ row: ParsedGitWorktreeEntry; ageDays: number }> = [];
+  for (const row of registered) {
+    if (!deps.pathExists(row.path)) {
+      missingDirCount += 1;
+      continue;
+    }
+    const ageDays = worktreeAgeDays(row.path, nowMs, deps);
+    if (ageDays === null) {
+      bump('stat-unreadable');
+      continue;
+    }
+    if (isExpiredScratchpadWorktree(row.path, ageDays, policy)) {
+      skippedExpiredScratchpads += 1;
+      bump('expired-scratchpad');
+      continue;
+    }
+    if (ageDays < policy.wtHygiene.staleDays) {
+      recentSkippedCount += 1;
+      continue;
+    }
+    candidates.push({ row, ageDays });
+  }
+
+  const indexedCandidates = candidates.map((entry, origIdx) => ({ ...entry, origIdx }));
+  const cursorStart = readCursorFile(input.cursorFile);
+  const scanCap = input.scanCap !== undefined && input.scanCap > 0 ? Math.trunc(input.scanCap) : policy.wtHygiene.maxScanPerTick;
+  const { page, cursorStart: resolvedStart, pageCapped } = selectWorktreeScanPage(indexedCandidates, cursorStart, scanCap);
+
+  const safeOpenHeads = openHeads ?? new Set<string>();
+  const safeBusyPaths = busyPaths ?? [];
+  const removed: string[] = [];
+  const removedIndices: number[] = [];
+
+  for (const { row, origIdx } of page) {
+    if (row.locked) { bump('locked'); continue; }
+    if (safeBusyPaths.some((b) => matchesBusyEntry(row.path, b))) { bump('busy'); continue; }
+    if ((row.head && safeOpenHeads.has(row.head)) || (row.branch && safeOpenHeads.has(row.branch))) { bump('open-pr-head'); continue; }
+    if (removed.length >= policy.wtHygiene.maxPrunePerTick) { bump('prune-cap'); continue; }
+
+    if (policy.wtHygiene.requireClean) {
+      const st = deps.runGit(['--no-optional-locks', 'status', '--porcelain', '--ignored=matching'], row.path);
+      if (st.status !== 0 || st.stdout.trim()) { bump('dirty'); continue; }
+    }
+    const unpushed = deps.runGit(['log', '--oneline', '-1', 'HEAD', '--not', '--remotes'], row.path);
+    if (unpushed.status !== 0 || unpushed.stdout.trim()) { bump('unpushed'); continue; }
+
+    if (input.apply) {
+      const rm = deps.runGit(['-C', input.repoPath, 'worktree', 'remove', row.path]);
+      if (rm.status === 0) {
+        removed.push(row.path);
+        removedIndices.push(origIdx);
+      } else {
+        bump('remove-failed');
+      }
+    } else {
+      removed.push(row.path);
+    }
+  }
+
+  if (input.apply && input.pruneMissing) {
+    deps.runGit(['-C', input.repoPath, 'worktree', 'prune']);
+  }
+  const adjustedCursorNext = computeNextWorktreeCursor(
+    candidates.length,
+    resolvedStart,
+    page.length,
+    input.apply ? removedIndices : [],
+    pageCapped,
+  );
+  writeCursorFile(input.cursorFile, adjustedCursorNext, now);
+
+  return {
+    schema: 'wt-hygiene-page-receipt/1',
+    repoPath: input.repoPath,
+    apply: Boolean(input.apply),
+    protection: {
+      openHeadsVerified,
+      busyPathsVerified,
+      openHeadCount: safeOpenHeads.size,
+      busyEntryCount: safeBusyPaths.length,
+    },
+    totalRegistered: registered.length,
+    missingDirCount,
+    recentSkippedCount,
+    skippedExpiredScratchpads,
+    candidateCount: candidates.length,
+    scannedCount: page.length,
+    cursorStart: resolvedStart,
+    cursorNext: adjustedCursorNext,
+    pageCapped,
+    removed,
+    skipped,
   };
 }

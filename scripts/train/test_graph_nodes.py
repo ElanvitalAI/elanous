@@ -150,7 +150,7 @@ class TrainGraphNodeTest(unittest.TestCase):
         manager_spec.loader.exec_module(manager)
         row = SimpleNamespace(pr=123, head=BASE)
         slots = [{'host': 'minim5', 'slot': 1, 'expressOnly': True},
-                 {'host': 'node-c', 'slot': 1, 'expressOnly': False}]
+                 {'host': 'minih', 'slot': 1, 'expressOnly': False}]
         assignments = []
         replacements = {
             'refresh_gate_host_stop': lambda: None,
@@ -193,7 +193,7 @@ class TrainGraphNodeTest(unittest.TestCase):
             rows = [SimpleNamespace(pr=123, head=BASE), SimpleNamespace(pr=124, head=BASE)]
             assignments = []
             slots = [{'host': 'minim5', 'slot': 1, 'expressOnly': True},
-                     {'host': 'node-c', 'slot': 1, 'expressOnly': False}]
+                     {'host': 'minih', 'slot': 1, 'expressOnly': False}]
             replacements = {
                 'refresh_gate_host_stop': lambda: None,
                 'current_base': lambda: BASE,

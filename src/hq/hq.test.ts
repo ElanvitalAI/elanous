@@ -11,7 +11,7 @@ let clock = 1_000_000;
 const opRequests: Array<{ key: string; text: string }> = [];
 // Emergency partial promotions run by a holder heartbeat (never the real runbook in tests).
 const promotions: Array<[string, boolean]> = [];
-const [OLD_HQ, STANDBY] = ['mbp', 'node-b'] as const;
+const [OLD_HQ, STANDBY] = ['mbp', 'msb1'] as const;
 let promoteImpl: (host: string, apply: boolean) => { ok: boolean; apply: boolean; host: string; lines: Array<{ step: string; status: 'ready' | 'done' | 'failed'; measurement: string; command: string }> } = (host, apply) => ({ ok: true, apply, host, lines: [] });
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'hq-lease-')); clock = 1_000_000; opRequests.length = 0; promotions.length = 0; promoteImpl = (host, apply) => ({ ok: true, apply, host, lines: [] }); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -41,7 +41,7 @@ const fakeProbe = (reachable: Set<string>): HostProbe => ({ ping: (h) => reachab
 const logs: Array<[string, string]> = [];
 const log = ((category: string, event: string) => { logs.push([category, event]); }) as never;
 function deps(me: string, store: LeaseStore, ssh: FakeSsh) {
-  return { config: { hostName: me, arbiter: 'cloud-vm', standby: 'node-b', ttlSeconds: 1500 }, store, ssh, probe: fakeProbe(ssh.reachable), hostPath: join(dir, 'host'), localPath: join(dir, `${me}.json`), now: () => clock, log,
+  return { config: { hostName: me, arbiter: 'gcp-dream', standby: 'msb1', ttlSeconds: 1500 }, store, ssh, probe: fakeProbe(ssh.reachable), hostPath: join(dir, 'host'), localPath: join(dir, `${me}.json`), now: () => clock, log,
     opRequest: (request: { key: string; text: string }) => { const created = !opRequests.some((row) => row.key === request.key); if (created) opRequests.push(request); return { key: request.key, created }; },
     promote: (host: string, apply: boolean) => { promotions.push([host, apply]); return promoteImpl(host, apply); }, promotionMarkerDir: join(dir, `${me}-markers`) };
 }
@@ -50,39 +50,39 @@ describe('HQ host-local identity', () => {
   test('host file wins over replicated config in lease and fence; mismatch is observed', () => {
     const store = memStore();
     const d = deps('mbp', store, fakeSsh(new Set()));
-    hqHostSet('node-b', d.hostPath);
+    hqHostSet('msb1', d.hostPath);
     logs.length = 0;
     expect(hqLease('acquire', d).ok).toBe(true);
-    expect(parseLease(store.raw)?.holder).toBe('node-b');
-    expect(hqFenceDecision('cron', d)).toMatchObject({ run: true, holder: 'node-b' });
+    expect(parseLease(store.raw)?.holder).toBe('msb1');
+    expect(hqFenceDecision('cron', d)).toMatchObject({ run: true, holder: 'msb1' });
     expect(logs.filter(([category, event]) => category === 'hq.lease' && event === 'hostname-mismatch')).toHaveLength(2);
   });
 
   test('explicit lease --host wins over host-local identity and replicated config', () => {
     const store = memStore();
     const d = deps('mbp', store, fakeSsh(new Set()));
-    hqHostSet('node-b', d.hostPath);
+    hqHostSet('msb1', d.hostPath);
     expect(hqLease('acquire', d, { host: 'operator-host' }).ok).toBe(true);
     expect(parseLease(store.raw)?.holder).toBe('operator-host');
   });
 
-  test('fence does not treat replicated mbp config as this node-b host', () => {
+  test('fence does not treat replicated mbp config as this msb1 host', () => {
     const store = memStore();
     const mbp = deps('mbp', store, fakeSsh(new Set()));
     expect(hqLease('acquire', mbp).ok).toBe(true);
-    hqHostSet('node-b', mbp.hostPath);
+    hqHostSet('msb1', mbp.hostPath);
     expect(hqFenceDecision('cron', mbp)).toMatchObject({ run: false, reason: 'not-holder', holder: 'mbp' });
   });
 
   test('mismatch carries local and config values in one observation', () => {
     const store = memStore();
     const d = deps('mbp', store, fakeSsh(new Set()));
-    hqHostSet('node-b', d.hostPath);
+    hqHostSet('msb1', d.hostPath);
     const observations: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
     hqLease('status', { ...d, log: ((category: string, event: string, data: Record<string, unknown>) => {
       observations.push({ category, event, data });
     }) as typeof d.log });
-    expect(observations).toEqual([{ category: 'hq.lease', event: 'hostname-mismatch', data: { local: 'node-b', config: 'mbp' } }]);
+    expect(observations).toEqual([{ category: 'hq.lease', event: 'hostname-mismatch', data: { local: 'msb1', config: 'mbp' } }]);
   });
 
   test('matching local and config names cause no mismatch observation', () => {
@@ -98,10 +98,10 @@ describe('HQ host-local identity', () => {
   test('local host wins even when config has no hostName', () => {
     const store = memStore();
     const d = deps('mbp', store, fakeSsh(new Set()));
-    hqHostSet('node-b', d.hostPath);
+    hqHostSet('msb1', d.hostPath);
     logs.length = 0;
     expect(hqLease('acquire', { ...d, config: {}, store }).ok).toBe(true);
-    expect(parseLease(store.raw)?.holder).toBe('node-b');
+    expect(parseLease(store.raw)?.holder).toBe('msb1');
     expect(logs.some(([category, event]) => category === 'hq.lease' && event === 'hostname-mismatch')).toBe(false);
   });
 
@@ -119,8 +119,8 @@ describe('HQ host-local identity', () => {
 
   test('host set writes one line at mode 600, including replacements, and rejects multiline names', () => {
     const path = join(dir, 'identity', 'host');
-    expect(hqHostSet('node-b', path)).toBe(path);
-    expect(readFileSync(path, 'utf8')).toBe('node-b\n');
+    expect(hqHostSet('msb1', path)).toBe(path);
+    expect(readFileSync(path, 'utf8')).toBe('msb1\n');
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(hqHostSet('mbp', path)).toBe(path);
     expect(readFileSync(path, 'utf8')).toBe('mbp\n');
@@ -133,18 +133,18 @@ describe('HQ host-local identity', () => {
     const path = join(dir, 'host');
     const oldTemp = `${path}.${process.pid}.tmp`;
     writeFileSync(oldTemp, 'untouched\n', { mode: 0o644 });
-    expect(hqHostSet('node-b', path)).toBe(path);
-    expect(readFileSync(path, 'utf8')).toBe('node-b\n');
+    expect(hqHostSet('msb1', path)).toBe(path);
+    expect(readFileSync(path, 'utf8')).toBe('msb1\n');
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(readFileSync(oldTemp, 'utf8')).toBe('untouched\n');
   });
 
   test('host set forces mode 600 even when process umask would remove owner bits', () => {
     const path = join(dir, 'host');
-    const child = spawnSync('bun', ['-e', `import { hqHostSet } from ${JSON.stringify(join(import.meta.dir, 'hq.ts'))}; process.umask(0o777); hqHostSet('node-b', ${JSON.stringify(path)});`],
+    const child = spawnSync('bun', ['-e', `import { hqHostSet } from ${JSON.stringify(join(import.meta.dir, 'hq.ts'))}; process.umask(0o777); hqHostSet('msb1', ${JSON.stringify(path)});`],
       { encoding: 'utf8', timeout: 60_000 });
     expect(child.status, child.stderr).toBe(0);
-    expect(readFileSync(path, 'utf8')).toBe('node-b\n');
+    expect(readFileSync(path, 'utf8')).toBe('msb1\n');
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
@@ -153,7 +153,7 @@ describe('HQ host-local identity', () => {
     const configDir = join(dir, 'replicated-config');
     mkdirSync(join(home, '.elanous-hq'), { recursive: true });
     mkdirSync(configDir);
-    writeFileSync(join(home, '.elanous-hq', 'host'), 'node-b\n');
+    writeFileSync(join(home, '.elanous-hq', 'host'), 'msb1\n');
     writeFileSync(join(configDir, 'config.json'), JSON.stringify({ hq: { hostName: 'mbp', arbiter: 'local' } }));
     const child = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--test', '--config-dir', configDir, 'hq', 'lease', 'acquire', '--host', 'operator-host', '--json'],
       { encoding: 'utf8', timeout: 60_000, env: { ...process.env, HOME: home } });
@@ -164,26 +164,26 @@ describe('HQ host-local identity', () => {
   test('CLI hq host set writes the machine-local file, not the config universe', () => {
     const home = join(dir, 'machine');
     const configDir = join(dir, 'replicated-config');
-    const result = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--test', '--config-dir', configDir, 'hq', 'host', 'set', 'node-b'],
+    const result = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--test', '--config-dir', configDir, 'hq', 'host', 'set', 'msb1'],
       { encoding: 'utf8', timeout: 60_000, env: { ...process.env, HOME: home } });
     expect(result.status, result.stderr).toBe(0);
     const path = join(home, '.elanous-hq', 'host');
-    expect(readFileSync(path, 'utf8')).toBe('node-b\n');
+    expect(readFileSync(path, 'utf8')).toBe('msb1\n');
     expect(statSync(path).mode & 0o777).toBe(0o600);
   }, 60_000);
 
   test('a one-line host file without a trailing newline still overrides replicated config', () => {
     const store = memStore();
     const d = deps('mbp', store, fakeSsh(new Set()));
-    writeFileSync(d.hostPath, 'node-b', { mode: 0o600 });
+    writeFileSync(d.hostPath, 'msb1', { mode: 0o600 });
     expect(hqLease('acquire', d).ok).toBe(true);
-    expect(parseLease(store.raw)?.holder).toBe('node-b');
+    expect(parseLease(store.raw)?.holder).toBe('msb1');
   });
 
   test('invalid existing host file fails closed instead of using replicated config', () => {
     const store = memStore();
     const d = deps('mbp', store, fakeSsh(new Set()));
-    for (const text of ['node-b\nmbp\n', '', ' node-b\n', 'node-b\r\n']) {
+    for (const text of ['msb1\nmbp\n', '', ' msb1\n', 'msb1\r\n']) {
       writeFileSync(d.hostPath, text);
       expect(() => hqLease('acquire', d)).toThrow('invalid host file');
       expect(() => hqFenceDecision('cron', d)).toThrow('invalid host file');
@@ -207,10 +207,10 @@ describe('HQ lease (HQ-HB)', () => {
     // Interleave: both read the empty record, then both try to write.
     const a = store.read(); const b = store.read();
     const first = store.cas(a.raw, JSON.stringify({ holder: 'mbp', generation: 1, acquiredAt: clock, renewedAt: clock, ttlSeconds: 1500 }));
-    const second = store.cas(b.raw, JSON.stringify({ holder: 'node-b', generation: 1, acquiredAt: clock, renewedAt: clock, ttlSeconds: 1500 }));
+    const second = store.cas(b.raw, JSON.stringify({ holder: 'msb1', generation: 1, acquiredAt: clock, renewedAt: clock, ttlSeconds: 1500 }));
     expect([first, second]).toEqual([true, false]);
     // Through the operation: the loser re-reads and is refused.
-    const lost = hqLease('acquire', deps('node-b', store, fakeSsh(new Set())));
+    const lost = hqLease('acquire', deps('msb1', store, fakeSsh(new Set())));
     expect(lost.ok).toBe(false);
     expect(parseLease(store.raw)?.holder).toBe('mbp');
   });
@@ -219,18 +219,18 @@ describe('HQ lease (HQ-HB)', () => {
     const store = fileLeaseStore(join(dir, 'lease.json'), () => clock);
     const a = store.read(); const b = store.read();
     expect(store.cas(a.raw, '{"holder":"mbp","generation":1,"acquiredAt":1,"renewedAt":1,"ttlSeconds":1500}\n')).toBe(true);
-    expect(store.cas(b.raw, '{"holder":"node-b","generation":1,"acquiredAt":1,"renewedAt":1,"ttlSeconds":1500}\n')).toBe(false);
+    expect(store.cas(b.raw, '{"holder":"msb1","generation":1,"acquiredAt":1,"renewedAt":1,"ttlSeconds":1500}\n')).toBe(false);
   });
 
   test('expired lease takeover increments generation; non-holder renew is refused', () => {
     const store = memStore();
     expect(hqLease('acquire', deps('mbp', store, fakeSsh(new Set()))).ok).toBe(true);
-    expect(hqLease('renew', deps('node-b', store, fakeSsh(new Set()))).ok).toBe(false);
-    expect(hqLease('acquire', deps('node-b', store, fakeSsh(new Set()))).ok).toBe(false);
+    expect(hqLease('renew', deps('msb1', store, fakeSsh(new Set()))).ok).toBe(false);
+    expect(hqLease('acquire', deps('msb1', store, fakeSsh(new Set()))).ok).toBe(false);
     clock += 1501;
-    const taken = hqLease('acquire', deps('node-b', store, fakeSsh(new Set())));
+    const taken = hqLease('acquire', deps('msb1', store, fakeSsh(new Set())));
     expect(taken.ok).toBe(true);
-    expect(parseLease(store.raw)).toMatchObject({ holder: 'node-b', generation: 2 });
+    expect(parseLease(store.raw)).toMatchObject({ holder: 'msb1', generation: 2 });
   });
 
   test('local cache serialization is separate from and cannot change the lease ledger format', () => {
@@ -276,7 +276,7 @@ describe('HQ lease (HQ-HB)', () => {
     hqHeartbeat(holder);
     const cache = join(dir, 'lease-cache');
     expect(readFileSync(cache, 'utf8')).toContain('mbp 1 ');
-    store.raw = serializeLease({ ...parseLease(store.raw)!, holder: 'node-b', generation: 2, renewedAt: clock });
+    store.raw = serializeLease({ ...parseLease(store.raw)!, holder: 'msb1', generation: 2, renewedAt: clock });
     expect(hqFenceDecision('cron', holder)).toMatchObject({ run: false, reason: 'not-holder' });
     expect(() => readFileSync(cache)).toThrow();
   });
@@ -289,15 +289,15 @@ describe('HQ lease (HQ-HB)', () => {
       read: () => backing.read(),
       cas: (expected, next) => {
         const proposed = parseLease(next);
-        if (proposed?.views?.['node-b']) {
+        if (proposed?.views?.['msb1']) {
           const current = parseLease(backing.raw)!;
-          backing.raw = serializeLease({ ...current, holder: 'node-b', generation: 2, renewedAt: clock });
+          backing.raw = serializeLease({ ...current, holder: 'msb1', generation: 2, renewedAt: clock });
           return false;
         }
         return backing.cas(expected, next);
       },
     };
-    expect(hqHeartbeat(deps('node-b', racing, fakeSsh(new Set()))).outcome).toBe('standby');
+    expect(hqHeartbeat(deps('msb1', racing, fakeSsh(new Set()))).outcome).toBe('standby');
     expect(() => readFileSync(join(dir, 'lease-cache'))).toThrow();
   });
 
@@ -306,10 +306,10 @@ describe('HQ lease (HQ-HB)', () => {
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
     clock += 600;
     expect(hqHeartbeat(deps('mbp', store, fakeSsh(new Set()))).outcome).toBe('renewed');
-    const standby = hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
+    const standby = hqHeartbeat(deps('msb1', store, fakeSsh(new Set())));
     expect(standby).toMatchObject({ outcome: 'standby', holder: 'mbp', holderReachable: false });
     expect(() => readFileSync(join(dir, 'lease-cache'))).toThrow(); // FENCE-LIGHT: a standby never writes the fast-path hint
-    expect(parseLease(store.raw)?.views?.['node-b']).toMatchObject({ target: 'mbp', reachable: false, at: clock });
+    expect(parseLease(store.raw)?.views?.['msb1']).toMatchObject({ target: 'mbp', reachable: false, at: clock });
     expect(logs.some(([c, e]) => c === 'hq.lease' && e === 'standby')).toBe(true);
   });
 });
@@ -320,7 +320,7 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
     store.down = true;
     clock += 3000; // past TTL — the standby link alone keeps quorum
-    const decided = hqFenceDecision('telegram-poller', deps('mbp', store, fakeSsh(new Set(['node-b']), { 'node-b': '{"generation":1}' })));
+    const decided = hqFenceDecision('telegram-poller', deps('mbp', store, fakeSsh(new Set(['msb1']), { 'msb1': '{"generation":1}' })));
     expect(decided).toMatchObject({ run: true, reason: 'quorum-standby', generation: 1 });
   });
 
@@ -334,16 +334,16 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
     expect(hqFenceDecision('cron', deps('mbp', store, fakeSsh(new Set())))).toMatchObject({ run: false, reason: 'no-quorum-expired' });
   });
 
-  test('arbiter promotes node-b only after 2 consecutive dual-unreachable checks', () => {
+  test('arbiter promotes msb1 only after 2 consecutive dual-unreachable checks', () => {
     const store = memStore();
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-    const base = deps('cloud-vm', store, fakeSsh(new Set(['node-b'])));
-    const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: true, streak: 2 } }, promote: () => ({ ok: true, apply: true, host: 'node-b', lines: [] }) };
-    clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set()))); // node-b cannot reach mbp
+    const base = deps('gcp-dream', store, fakeSsh(new Set(['msb1'])));
+    const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: true, streak: 2 } }, promote: () => ({ ok: true, apply: true, host: 'msb1', lines: [] }) };
+    clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set()))); // msb1 cannot reach mbp
     expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: false, streak: 1, holder: 'mbp' });
-    clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
-    expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: true, holder: 'node-b', generation: 2 });
-    expect(parseLease(store.raw)).toMatchObject({ holder: 'node-b', generation: 2, promotedFrom: 'mbp' });
+    clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set())));
+    expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: true, holder: 'msb1', generation: 2 });
+    expect(parseLease(store.raw)).toMatchObject({ holder: 'msb1', generation: 2, promotedFrom: 'mbp' });
   });
 
   test('priority promotion uses the same holder snapshot as candidate selection', () => {
@@ -351,13 +351,13 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
       const store = memStore();
       expect(hqLease('acquire', deps('aws1', store, fakeSsh(new Set()))).ok).toBe(true);
       clock += 600;
-      hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
-      const base = deps('cloud-vm', store, fakeSsh(new Set()));
+      hqHeartbeat(deps('msb1', store, fakeSsh(new Set())));
+      const base = deps('gcp-dream', store, fakeSsh(new Set()));
       const arbiter = {
         ...base,
         config: { ...base.config, autoPromote: { enabled: true, streak: 1 } },
         priorityObservations: () => ({
-          'mshq': { reachable: false, at: clock }, 'node-b': { reachable: true, at: clock },
+          'mshq': { reachable: false, at: clock }, 'msb1': { reachable: true, at: clock },
           ...(holderObservation ? { 'aws1': holderObservation } : {}),
         }),
         promote: () => { throw new Error('live or unknown holder must not move'); },
@@ -370,13 +370,13 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
   test('autoPromote.enabled=false files one OP seat request (not a CEO card) at streak 3 without changing the lease', () => {
     const store = memStore();
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-    const base = deps('cloud-vm', store, fakeSsh(new Set()));
+    const base = deps('gcp-dream', store, fakeSsh(new Set()));
     const proposalLogs: Array<[string, string]> = [];
     const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: false } }, promote: () => { throw new Error('opt-out must not promote'); },
       log: ((category: string, event: string) => { proposalLogs.push([category, event]); }) as typeof base.log };
     for (let i = 1; i <= 4; i++) {
       clock += 600;
-      hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
+      hqHeartbeat(deps('msb1', store, fakeSsh(new Set())));
       expect(hqArbiterCheck(arbiter)).toMatchObject({ ok: true, promoted: false, streak: i, holder: 'mbp', generation: 1 });
       expect(opRequests).toHaveLength(i < 3 ? 0 : 1);
       expect(parseLease(store.raw)).toMatchObject({ holder: 'mbp', generation: 1 });
@@ -388,7 +388,7 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
   test('default (CEO 12-01) moves the lease at streak 3 on dual detection; the arbiter never runs the runbook, the new holder heartbeat runs it once', () => {
     const store = memStore();
     hqLease('acquire', deps(OLD_HQ, store, fakeSsh(new Set())));
-    const arbiter = deps('cloud-vm', store, fakeSsh(new Set()));
+    const arbiter = deps('gcp-dream', store, fakeSsh(new Set()));
     for (let i = 1; i <= 3; i++) {
       clock += 600;
       hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())));
@@ -422,7 +422,7 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
       promotions.length = 0; opRequests.length = 0;
       const store = memStore();
       hqLease('acquire', deps(OLD_HQ, store, fakeSsh(new Set())));
-      const arbiter = { ...deps('cloud-vm', store, fakeSsh(new Set())), config: { hostName: 'cloud-vm', arbiter: 'cloud-vm', standby: STANDBY, ttlSeconds: 1500, autoPromote: { streak: 1 } } };
+      const arbiter = { ...deps('gcp-dream', store, fakeSsh(new Set())), config: { hostName: 'gcp-dream', arbiter: 'gcp-dream', standby: STANDBY, ttlSeconds: 1500, autoPromote: { streak: 1 } } };
       clock += 600;
       hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())));
       expect(hqArbiterCheck(arbiter)).toMatchObject({ ok: true, promoted: true, streak: 1 });
@@ -444,32 +444,32 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
   test('one dual-unreachable check, then the standby sees mbp again → streak resets, no takeover', () => {
     const store = memStore();
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-    const arbiter = deps('cloud-vm', store, fakeSsh(new Set(['node-b'])));
-    clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
+    const arbiter = deps('gcp-dream', store, fakeSsh(new Set(['msb1'])));
+    clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set())));
     expect(hqArbiterCheck(arbiter).streak).toBe(1);
-    clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set(['mbp']))));
+    clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set(['mbp']))));
     expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: false, streak: 0, holder: 'mbp' });
   });
 
   test('arbiter alone cannot promote: the standby still reaches mbp', () => {
-    const r = decideArbiterCheck({ holder: 'mbp', generation: 1, acquiredAt: 0, renewedAt: 0, ttlSeconds: 1500, views: { 'node-b': { target: 'mbp', reachable: true, at: 100 } }, dualUnreachableStreak: 1 },
-      { arbiter: 'cloud-vm', standby: 'node-b', arbiterReachesHolder: false, now: 200 });
+    const r = decideArbiterCheck({ holder: 'mbp', generation: 1, acquiredAt: 0, renewedAt: 0, ttlSeconds: 1500, views: { 'msb1': { target: 'mbp', reachable: true, at: 100 } }, dualUnreachableStreak: 1 },
+      { arbiter: 'gcp-dream', standby: 'msb1', arbiterReachesHolder: false, now: 200 });
     expect(r).toMatchObject({ promoted: false, streak: 0 });
   });
 
   test('old-generation host is blocked after takeover — via the arbiter and via the standby', () => {
     const store = memStore();
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-    const base = deps('cloud-vm', store, fakeSsh(new Set(['node-b'])));
-    const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: true, streak: 2 } }, promote: () => ({ ok: true, apply: true, host: 'node-b', lines: [] }) };
-    for (let i = 0; i < 2; i++) { clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set()))); hqArbiterCheck(arbiter); }
-    expect(hqHeartbeat(deps('node-b', store, fakeSsh(new Set()))).outcome).toBe('renewed');
+    const base = deps('gcp-dream', store, fakeSsh(new Set(['msb1'])));
+    const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: true, streak: 2 } }, promote: () => ({ ok: true, apply: true, host: 'msb1', lines: [] }) };
+    for (let i = 0; i < 2; i++) { clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set()))); hqArbiterCheck(arbiter); }
+    expect(hqHeartbeat(deps('msb1', store, fakeSsh(new Set()))).outcome).toBe('renewed');
     // mbp comes back with arbiter reachable: not the holder any more.
-    expect(hqFenceDecision('conatus', deps('mbp', store, fakeSsh(new Set(['node-b'])))))
-      .toMatchObject({ run: false, reason: 'not-holder', holder: 'node-b', generation: 2 });
-    // mbp comes back with arbiter unreachable but node-b reachable: node-b reports generation 2 > 1.
+    expect(hqFenceDecision('conatus', deps('mbp', store, fakeSsh(new Set(['msb1'])))))
+      .toMatchObject({ run: false, reason: 'not-holder', holder: 'msb1', generation: 2 });
+    // mbp comes back with arbiter unreachable but msb1 reachable: msb1 reports generation 2 > 1.
     store.down = true;
-    expect(hqFenceDecision('git-push', deps('mbp', store, fakeSsh(new Set(['node-b']), { 'node-b': JSON.stringify(readLocal(join(dir, 'node-b.json'))) }))))
+    expect(hqFenceDecision('git-push', deps('mbp', store, fakeSsh(new Set(['msb1']), { 'msb1': JSON.stringify(readLocal(join(dir, 'msb1.json'))) }))))
       .toMatchObject({ run: false, reason: 'stale-generation', generation: 2 });
   });
 
@@ -479,7 +479,7 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
     expect(decideFence({ me: 'mbp', now: 1, local: {}, record })).toMatchObject({ run: true, generation: 3 });
     // CEO 12-01 handback: a released lease (renewedAt 0) still names its last holder but no longer lets it write.
     expect(decideFence({ me: 'mbp', now: 1, local: {}, record: { ...record, renewedAt: 0 } })).toMatchObject({ run: false, reason: 'not-holder', holder: 'mbp' });
-    expect(decideFence({ me: 'node-b', now: 1, local: { holder: 'node-b', generation: 2 }, record })).toMatchObject({ run: false, reason: 'not-holder' });
+    expect(decideFence({ me: 'msb1', now: 1, local: { holder: 'msb1', generation: 2 }, record })).toMatchObject({ run: false, reason: 'not-holder' });
   });
 
   test('fail-open role runs without quorum but never against a newer generation', () => {
@@ -500,24 +500,24 @@ describe('tailnet probe (OP 10-04 09:04 — the arbiter never sshes into home ma
   test('arbiter-check never invokes ssh — it decides from pushed views and its own tailnet probe', () => {
     const store = memStore();
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-    clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set()))); // node-b pushes: mbp unreachable
+    clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set()))); // msb1 pushes: mbp unreachable
     const noSsh: SshRunner = () => { throw new Error('arbiter must not ssh'); };
     let pinged = 0;
     const down: HostProbe = { ping: () => { pinged++; return false; }, health: () => false };
-    const arbiter = { ...deps('cloud-vm', store, fakeSsh(new Set())), ssh: noSsh, probe: down };
+    const arbiter = { ...deps('gcp-dream', store, fakeSsh(new Set())), ssh: noSsh, probe: down };
     expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: false, streak: 1, ping: false, health: false });
     // Health alone answering keeps the holder alive (one probe success = reachable).
     const healthy: HostProbe = { ping: () => false, health: () => true };
-    clock += 600; hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
+    clock += 600; hqHeartbeat(deps('msb1', store, fakeSsh(new Set())));
     expect(hqArbiterCheck({ ...arbiter, probe: healthy })).toMatchObject({ promoted: false, streak: 0, health: true });
     expect(pinged).toBe(1);
   });
 
   test('health URL: pinned per host, else the tailnet MagicDNS name on the nexus port', () => {
     expect(healthUrlFor('mbp', { healthUrls: { 'mbp': 'https://x.example:9/v1/health' } }, () => 'tail.ts.net')).toBe('https://x.example:9/v1/health');
-    expect(healthUrlFor('node-b', {}, () => 'tail.ts.net')).toBe('https://node-b.tail.ts.net:31415/v1/health');
-    expect(healthUrlFor('node-b', { tailnetDomain: 'pinned.ts.net' }, () => 'tail.ts.net')).toBe('https://node-b.pinned.ts.net:31415/v1/health');
-    expect(healthUrlFor('node-b', {}, () => undefined)).toBeUndefined();
+    expect(healthUrlFor('msb1', {}, () => 'tail.ts.net')).toBe('https://msb1.tail.ts.net:31415/v1/health');
+    expect(healthUrlFor('msb1', { tailnetDomain: 'pinned.ts.net' }, () => 'tail.ts.net')).toBe('https://msb1.pinned.ts.net:31415/v1/health');
+    expect(healthUrlFor('msb1', {}, () => undefined)).toBeUndefined();
   });
 });
 
@@ -528,14 +528,14 @@ describe('ssh store remote script (run with local bash in place of ssh)', () => 
       const r = spawnSync('bash', ['-c', script], { input: input ?? '', encoding: 'utf8', env: { ...process.env, HOME: dir } });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
-    const store = sshLeaseStore('cloud-vm', local);
+    const store = sshLeaseStore('gcp-dream', local);
     const first = store.read();
     expect(first.raw).toBeNull();
     expect(Number.isFinite(first.now)).toBe(true);
     const a = '{"holder":"mbp","generation":1,"acquiredAt":1,"renewedAt":1,"ttlSeconds":1500}\n';
     expect(store.cas(null, a)).toBe(true);
     expect(store.read().raw).toBe(a);
-    expect(store.cas(null, a.replace('mbp', 'node-b'))).toBe(false);
+    expect(store.cas(null, a.replace('mbp', 'msb1'))).toBe(false);
     expect(store.read().raw).toBe(a);
   });
 });
@@ -543,7 +543,7 @@ describe('ssh store remote script (run with local bash in place of ssh)', () => 
 describe('seen generation — the pre-drill default source only before any lease was ever seen (TC → MK 10-04 10:12)', () => {
   test('observing a record writes the max generation seen (600) · never lowers it', async () => {
     const store = memStore();
-    const mbp = deps('mbp', store, fakeSsh(new Set(['node-b'])));
+    const mbp = deps('mbp', store, fakeSsh(new Set(['msb1'])));
     expect(hqSeen(mbp).seen).toBe(false);
     hqLease('acquire', mbp);
     expect(readSeenGeneration(`${mbp.localPath}.seen-generation`)).toBe(1);
@@ -575,7 +575,7 @@ describe('seen generation — the pre-drill default source only before any lease
 
   test('fence: a vanished record after a seen generation is «unknown» → skipped as no-lease-after-seen', () => {
     const store = memStore();
-    const mbp = deps('mbp', store, fakeSsh(new Set(['node-b'])));
+    const mbp = deps('mbp', store, fakeSsh(new Set(['msb1'])));
     expect(hqFenceDecision('cron', mbp)).toMatchObject({ run: false, reason: 'no-lease' });
     hqLease('acquire', mbp);
     expect(hqFenceDecision('cron', mbp)).toMatchObject({ run: true, reason: 'holder' });
@@ -609,6 +609,6 @@ test('arbiter «local» runs the same lease script on this host (drill 10-04: gc
     expect(store.read().raw).toBeNull();
     expect(store.cas(null, '{"holder":"mbp","generation":1}')).toBe(true);
     expect(store.read().raw).toContain('"holder":"mbp"');
-    expect(store.cas(null, '{"holder":"node-b","generation":1}')).toBe(false);
+    expect(store.cas(null, '{"holder":"msb1","generation":1}')).toBe(false);
   } finally { process.env.HOME = prev; }
 });

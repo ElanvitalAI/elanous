@@ -13,7 +13,7 @@ const POLICY = loadAutoCellPolicy(); // the shipped graphs/loop-agents/land-stew
 const cell = (id: string, status: 'yellow' | 'green' = 'yellow', o: Partial<ChecklistItem> = {}): ChecklistItem =>
   ({ id, title: id, status, owner: 'TC', evidence: '', updatedAt: '2026-11-27T00:00:00Z', updatedBy: 'OP', ...o } as ChecklistItem);
 const pr = (number: number, mergedAt: string, o: Partial<MergedPr> = {}): MergedPr =>
-  ({ number, head: `${number}`.padEnd(40, 'a'), base: 'main', draft: false, state: 'MERGED', title: `pr ${number}`, author: 'ElanvitalAI', files: [`src/f${number}.ts`], body: '', mergedAt, ...o });
+  ({ number, head: `${number}`.padEnd(40, 'a'), base: 'main', draft: false, state: 'MERGED', title: `pr ${number}`, author: 'joosung80', files: [`src/f${number}.ts`], body: '', mergedAt, ...o });
 
 interface World { items: ChecklistItem[]; merged: MergedPr[]; posts: string[]; attached: string[]; registered: ChecklistAddInput[]; refuse?: Set<string>; others?: Set<string> }
 function deps(s: string, w: World, o: Partial<SweepDeps> = {}): SweepDeps {

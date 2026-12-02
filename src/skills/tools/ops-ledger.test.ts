@@ -463,7 +463,7 @@ describe('ops-ledger checklist tools (판)', () => {
 
   test('채워 넣은 인자 — 실측 10-14 gpt-6-sol 의 넓은 채움이 칸을 덮지 않는다', async () => {
     await dispatchChecklistAdd({ id: 'F1', title: 'fill', version: '9.9.8', owner: 'OP', priority: 'P0' });
-    // The exact live ChecklistSet arguments (node-c · 13:26:18Z) — every property filled.
+    // The exact live ChecklistSet arguments (minih · 13:26:18Z) — every property filled.
     const set = await dispatchChecklistSet({
       id: 'F1', version: '9.9.8', status: 'yellow', evidence: '우편 5통 확인', owner: 'OP', disposition: 'block',
       kind: 'postpub', dispatchKind: 'ops', priority: 'P2', deadlineVersion: '9.9.8', predecessors: [],

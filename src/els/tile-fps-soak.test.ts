@@ -7,7 +7,7 @@
 //      1 MB/s/pane × 10 min soak -> tile fps recorded, RSS delta ≤ 50 MB, CPU avg < 5%, key RTT p99 < 50 ms).
 //   4. Real Unix-socket `startElsServer` 12-pane burst + `tile-frame` + keystroke RTT stress test.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
@@ -222,6 +222,7 @@ describe('ELS-TILE-FPS-SOAK sim world (seeds 1-5 × legacy & graph) and socket s
     });
     if ('exitCode' in started) throw new Error(`startElsServer failed: ${started.message}`);
     const socketPath = elsSocketPath(stateRoot);
+    const ownerToken = readFileSync(join(stateRoot, 'els', 'owner-token'), 'utf8').trim();
     try {
       const panes: string[] = [];
       for (let i = 0; i < 12; i++) {
@@ -236,8 +237,20 @@ describe('ELS-TILE-FPS-SOAK sim world (seeds 1-5 × legacy & graph) and socket s
         const frames = await Promise.all(panes.map((pane) => requestEls(socketPath, { op: 'tile-frame', pane })));
         for (const f of frames) expect(f.exitCode).toBe(0);
         const t0 = performance.now();
-        const inp = await requestEls(socketPath, { op: 'input', pane: panes[0]!, bytes: 'a' });
-        expect(inp.exitCode).toBe(0);
+        const inheritedPaneToken = process.env.ELANOUS_ELS_PANE_TOKEN;
+        const inheritedOwnerToken = process.env.ELANOUS_ELS_OWNER_TOKEN;
+        delete process.env.ELANOUS_ELS_PANE_TOKEN;
+        process.env.ELANOUS_ELS_OWNER_TOKEN = ownerToken;
+        let inp;
+        try {
+          inp = await requestEls(socketPath, { op: 'input', pane: panes[0]!, bytes: 'a' });
+        } finally {
+          if (inheritedPaneToken === undefined) delete process.env.ELANOUS_ELS_PANE_TOKEN;
+          else process.env.ELANOUS_ELS_PANE_TOKEN = inheritedPaneToken;
+          if (inheritedOwnerToken === undefined) delete process.env.ELANOUS_ELS_OWNER_TOKEN;
+          else process.env.ELANOUS_ELS_OWNER_TOKEN = inheritedOwnerToken;
+        }
+        expect(inp.exitCode, inp.message).toBe(0);
         const read = await requestEls(socketPath, { op: 'read', pane: panes[0]! });
         rtts.push(performance.now() - t0);
         expect(read.exitCode).toBe(0);

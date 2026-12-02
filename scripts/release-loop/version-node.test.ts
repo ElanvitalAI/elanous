@@ -371,10 +371,18 @@ if (output.outcome === 'error') process.exitCode = 1;
       allowPaths: [['release'], ['dev-bump']], cwd: root, stateRoot: root,
       env: { PATH: `${bin}:${process.env.PATH}`, VERSION_NODE_TEST_ROOT: root, ELANOUS_GRAPH_CONTEXT: process.env.ELANOUS_GRAPH_CONTEXT },
     });
+    if (!result.stdout.trim()) throw new Error(`version-node failed (${result.exitCode}): ${result.stderr}`);
     return { status: result.exitCode, output: JSON.parse(result.stdout.trim().split('\n').at(-1)!), calls: readFileSync(join(root, 'calls'), 'utf8'), stderr: result.stderr };
   };
   return { root, run, runAt, ghCalls: () => readFileSync(join(root, 'gh-calls'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) };
 }
+
+test('nextDevVersion follows the release line transition and resumes patch bumps', () => {
+  expect(nextDevVersion('0.3.39')).toBe('0.3.40-dev.0');
+  expect(nextDevVersion('0.3.40')).toBe('0.4.1-dev.0');
+  expect(nextDevVersion('0.4.1')).toBe('0.4.2-dev.0');
+  expect(devBumpTarget('0.3.40', [])).toBe('0.4.1-dev.0');
+});
 
 test('nextDevVersion increments patch without changing major/minor', () => {
   expect(nextDevVersion('0.2.3')).toBe('0.2.4-dev.0');
@@ -508,8 +516,13 @@ test('release and dev-bump align package.json, server.json and ACP agent.json wh
       }));
       const { status, output } = run(kind, '--version', '0.2.4', '--json');
       expect(status).toBe(0);
-      expect(output).toMatchObject({ outcome: 'ok', version: target,
-        files: withAgent ? ['package.json', 'server.json', 'agent.json'] : ['package.json', 'server.json'] });
+      const expectedFiles = [
+        'package.json',
+        'server.json',
+        ...(withAgent ? ['agent.json'] : []),
+        ...(kind === 'dev-bump' ? [`release/${target.replace(/-dev\.\d+$/, '')}-draft.md`] : []),
+      ];
+      expect(output).toMatchObject({ outcome: 'ok', version: target, files: expectedFiles });
       const landed = JSON.parse(readFileSync(join(root, 'state.json'), 'utf8'));
       expect(landed.version).toBe(target);
       expect(landed.landedServerJson.version).toBe(target);
@@ -992,21 +1005,23 @@ test('dev-bump preserves explicit branchCut input when main is still on the rele
   }
 });
 
-test('dev-bump computes next patch from graph context, lands, then becomes idempotent', () => {
-  const { root, run } = fixture('0.2.4');
-  const previous = process.env.ELANOUS_GRAPH_CONTEXT;
-  process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: '0.2.4' } });
-  try {
-    const first = run('dev-bump', '--json');
-    expect(first.output).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.2.5-dev.0', commit: 'merged-sha', pr: 42 });
-    expect(first.calls).toContain('pr land --commit-message version: 0.2.5-dev.0');
-    writeFileSync(join(root, 'calls'), '');
-    const second = run('dev-bump', '--json');
-    expect(second.output).toMatchObject({ outcome: 'ok', commit: 'merged-sha', pr: null });
-    expect(second.calls).not.toContain('pr land');
-  } finally {
-    if (previous === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT;
-    else process.env.ELANOUS_GRAPH_CONTEXT = previous;
+test('dev-bump computes next version from graph context, lands, then becomes idempotent', () => {
+  for (const [released, next] of [['0.2.4', '0.2.5-dev.0'], ['0.3.40', '0.4.1-dev.0']] as const) {
+    const { root, run } = fixture(released);
+    const previous = process.env.ELANOUS_GRAPH_CONTEXT;
+    process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: released, previousVersion: released } });
+    try {
+      const first = run('dev-bump', '--json');
+      expect(first.output).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: next, commit: 'merged-sha', pr: 42 });
+      expect(first.calls).toContain(`pr land --commit-message version: ${next}`);
+      writeFileSync(join(root, 'calls'), '');
+      const second = run('dev-bump', '--json');
+      expect(second.output).toMatchObject({ outcome: 'ok', commit: 'merged-sha', pr: null });
+      expect(second.calls).not.toContain('pr land');
+    } finally {
+      if (previous === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT;
+      else process.env.ELANOUS_GRAPH_CONTEXT = previous;
+    }
   }
 });
 

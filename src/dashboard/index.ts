@@ -1273,7 +1273,6 @@ import {
   claudeChannelHook,
   codexChannelHook,
   defaultChannelRouter,
-  geminiChannelHook,
   registerDefaultPatterns,
 } from '../agent/channel-router.js';
 import { initTtySnapshotTools } from '../skills/tools/tty-snapshot.js';
@@ -5078,7 +5077,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
     router: defaultChannelRouter,
     codexChannelHook,
     claudeChannelHook,
-    geminiChannelHook,
     initTtySnapshotTools,
     // H5 P3 · wire the AgentHandoff LLM tool to the live session
     // registry. Observer lookup is deliberately omitted here — the

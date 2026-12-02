@@ -112,10 +112,10 @@ test('cut minus five hours launches one pinned full Pod gate with twelve shards 
   expect(seen[0]).toMatchObject({ version: schedule.version, sha: '1234567890abcdef', ledgerRoot: root });
   expect(h.calls).toEqual([]);
   expect(stamp(root, 'rc-7h')).toMatchObject({ outcome: 'superseded' });
-  expect(stamp(root, 'hard-5h')).toMatchObject({ outcome: 'regression', selection: { remote: 'node-b', shards: 12 },
+  expect(stamp(root, 'hard-5h')).toMatchObject({ outcome: 'regression', selection: { remote: 'msb1', shards: 12 },
     hardGate: { outcome: 'regression', executor: 'pod', introduced: ['test/new.test.ts > new case'] } });
   expect(stamp(root, 'hard-5h')).toMatchObject({ hardGateRunId: runId, hardGateLog: join(root, 'release', schedule.version, 'rehearsal', `${runId}.log`) });
-  expect(h.notifications.some(text => text.includes('hard gate regression') && text.includes('원격 Pod node-b · 12 shards'))).toBe(true);
+  expect(h.notifications.some(text => text.includes('hard gate regression') && text.includes('원격 Pod msb1 · 12 shards'))).toBe(true);
 });
 
 test('RELEASE-REALPATH-PROBE: the hard-5h rehearsal walks the image-prebuild probe and a failed stage turns an ok gate into error', async () => {
@@ -207,7 +207,7 @@ async function runDefaultHardGateFixture(options: {
   const originalVerdict = '{"owner":"release","bytes":"unchanged"}\\n';
   writeFileSync(releaseVerdict, originalVerdict);
   writeFileSync(join(root, 'release', '0.2.22', 'release.json'), JSON.stringify({ version: '0.2.22', publishedAt: '2026-10-09T00:00:00Z' }));
-  writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { loop: { gatePodPool: options.pool ?? 'k3d-elanous-pool@node-b:56,pool-aws2@aws2:12' } } }));
+  writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { loop: { gatePodPool: options.pool ?? 'k3d-elanous-pool@msb1:56,pool-aws2@aws2:12' } } }));
   setElanousConfigDir(root);
   const h = harness(at(300));
   let argv: string[] = [];
@@ -317,7 +317,7 @@ test('default hard rehearsal targets the requested Pod and writes a complete str
 });
 
 test('aws1 hard rehearsal accepts an explicit isolated Pod member outside the release gate pool', async () => {
-  const fixture = await runDefaultHardGateFixture({ pool: 'pool-node-b@node-b:20', remote: 'aws1',
+  const fixture = await runDefaultHardGateFixture({ pool: 'pool-msb1@msb1:20', remote: 'aws1',
     podPool: 'pool-aws1@aws1:12#k3d-elanous-registry:5050' });
   expect(fixture.identityPool).toBe('pool-aws1@aws1:12#k3d-elanous-registry:5050');
   expect(fixture.argv.slice(fixture.argv.indexOf('--pod-pool'), fixture.argv.indexOf('--pod-pool') + 2))
@@ -327,22 +327,22 @@ test('aws1 hard rehearsal accepts an explicit isolated Pod member outside the re
 
 test.each([
   ['empty pool', ''],
-  ['multiple members', 'pool-aws1@aws1:12,pool-node-b@node-b:20'],
+  ['multiple members', 'pool-aws1@aws1:12,pool-msb1@msb1:20'],
 ])('aws1 hard rehearsal refuses an explicit %s without launching gate-node', async (_label, podPool) => {
-  const fixture = await runDefaultHardGateFixture({ pool: 'pool-node-b@node-b:20', remote: 'aws1', podPool });
+  const fixture = await runDefaultHardGateFixture({ pool: 'pool-msb1@msb1:20', remote: 'aws1', podPool });
   expect(fixture.state.outcome).toBe('error');
   expect(fixture.argv).toEqual([]);
 });
 
 test('aws1 hard rehearsal rejects an explicit Pod pool that does not isolate aws1', async () => {
-  const fixture = await runDefaultHardGateFixture({ pool: 'pool-node-b@node-b:20', remote: 'aws1', podPool: 'pool-minim5@minim5:12' });
+  const fixture = await runDefaultHardGateFixture({ pool: 'pool-msb1@msb1:20', remote: 'aws1', podPool: 'pool-minim5@minim5:12' });
   expect(fixture.state.outcome).toBe('error');
   expect(fixture.state.summary).toContain('hard rehearsal --pod-pool must isolate exactly one aws1 Pod member');
   expect(fixture.argv).toEqual([]);
 });
 
 test('an unavailable injected aws1 Pod ends unmeasured without falling back or launching gate-node', async () => {
-  const fixture = await runDefaultHardGateFixture({ pool: 'pool-node-b@node-b:20', remote: 'aws1',
+  const fixture = await runDefaultHardGateFixture({ pool: 'pool-msb1@msb1:20', remote: 'aws1',
     podPool: 'pool-aws1@aws1:12#k3d-elanous-registry:5050', identityUnavailable: true });
   expect(fixture.state).toMatchObject({ outcome: 'unmeasured', selection: { remote: 'aws1' },
     hardGate: { outcome: 'unmeasured', error: 'selected gate execution identity unavailable', receiptRecord: { available: false } } });
@@ -374,7 +374,7 @@ test('hard rehearsal preserves graph preflight and receipt-read failures togethe
 });
 
 test('a hard rehearsal with no requested Pod member refuses before launching gate-node', async () => {
-  const fixture = await runDefaultHardGateFixture({ pool: 'k3d-elanous-pool@node-b:56' });
+  const fixture = await runDefaultHardGateFixture({ pool: 'k3d-elanous-pool@msb1:56' });
   expect(fixture.state.outcome).toBe('error');
   expect(fixture.state.summary).toContain('configured Pod member for --remote aws2');
   expect(fixture.argv).toEqual([]);
@@ -404,7 +404,7 @@ test('a gate launch with no JSON appends its cause to an already created empty e
   const root = newRoot(), checkout = join(root, 'checkout'), bin = join(root, 'bin'), h = harness(at(300)), priorPath = process.env.PATH;
   mkdirSync(checkout); mkdirSync(bin); mkdirSync(join(root, 'release', '0.2.22'), { recursive: true });
   writeFileSync(join(root, 'release', '0.2.22', 'release.json'), JSON.stringify({ version: '0.2.22', publishedAt: '2026-10-09T00:00:00Z' }));
-  writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { loop: { gatePodPool: 'k3d-elanous-pool@node-b:56' } } }));
+  writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { loop: { gatePodPool: 'k3d-elanous-pool@msb1:56' } } }));
   writeFileSync(join(bin, 'bun'), '#!/bin/sh\nprintf "pod checkout failed before verdict\\n"\nexit 2\n'); chmodSync(join(bin, 'bun'), 0o755);
   setElanousConfigDir(root);
   process.env.PATH = `${bin}:${priorPath}`;
@@ -426,7 +426,7 @@ test('stdout-only gate error and ID-less regression leave their verdict in evide
       const root = newRoot(), checkout = join(root, 'checkout'), bin = join(root, 'bin'), h = harness(at(300));
       mkdirSync(checkout); mkdirSync(bin); mkdirSync(join(root, 'release', '0.2.22'), { recursive: true });
       writeFileSync(join(root, 'release', '0.2.22', 'release.json'), JSON.stringify({ version: '0.2.22', publishedAt: '2026-10-09T00:00:00Z' }));
-      writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { loop: { gatePodPool: 'k3d-elanous-pool@node-b:56' } } }));
+      writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { loop: { gatePodPool: 'k3d-elanous-pool@msb1:56' } } }));
       const verdict = { outcome, commit: 'a'.repeat(40), executor: 'pod', introduced: [], preexisting: 0,
         ...(outcome === 'error' ? { error: 'worker died' } : {}) };
       writeFileSync(join(bin, 'bun'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(verdict)}'\nexit ${exitCode}\n`);
@@ -493,7 +493,7 @@ test('default twelve-hour mid-cycle hard gate uses the same pinned Pod path and 
   second.deps.hardIntervalHours = 12;
   await runRehearsalTick(opts, second.deps);
   expect(second.hardCalls).toEqual([schedule.version]);
-  expect(stamp(root, 'hard-5h')).toMatchObject({ outcome: 'ok', selection: { shards: 12, remote: 'node-b' } });
+  expect(stamp(root, 'hard-5h')).toMatchObject({ outcome: 'ok', selection: { shards: 12, remote: 'msb1' } });
   expect(stamp(root, 'rc-7h').outcome).toBe('superseded');
 });
 
@@ -571,7 +571,7 @@ test('rehearsal leak-check diagnostic names the pattern, source file and line', 
     { marker: 'made-up-marker', file: 'src/.env', line: 1 },
   ] }), '')).toBe('1 hit(s) · unknown-marker: made-up-marker src/.env:1');
   expect(rehearsalLeakFailureDetail(JSON.stringify({ leaks: 3, hits: [
-    { marker: 'private-redaction-identifier', file: 'src/ux-sim/warm-pool-reuse-sim.test.ts', line: 65, text: 'node-b' },
+    { marker: 'private-redaction-identifier', file: 'src/ux-sim/warm-pool-reuse-sim.test.ts', line: 65, text: 'msb1' },
   ] }), '')).toBe('3 hit(s) · unknown-marker: private-redaction-identifier src/ux-sim/warm-pool-reuse-sim.test.ts:65');
 });
 
@@ -980,7 +980,7 @@ test('rc-7h keeps its aws1 host pin and measures a full fallback while retaining
   h.deps.shardPlan = () => ({ shards: 3, testFiles: 18, gatePlanShards: 3, resources: { cpus: 8, freeBytes: 4e9, totalBytes: 8e9 }, unmeasured: 'remote capacity not measured' });
   const lightRc = h.deps.lightRc!;
   h.deps.lightRc = async (version, checkout, selection) => { selections.push(selection); return lightRc(version, checkout, selection); };
-  await runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, remote: 'node-c' }, h.deps);
+  await runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, remote: 'minih' }, h.deps);
   expect(selections).toEqual([{ shards: LIGHT_RC_DEFAULT_SHARDS, remote: 'aws1', rehearsalCloudHost: true, fullFallback: { reason: 'planned shard count 3 does not match the aws1 host-gate contract; planned shard count 3 does not match the full host gate', plannedShards: 3 } }]);
   expect(stamp(root, 'rc-7h').shardPlan.unmeasured).toContain('remote capacity not measured');
   expect(stamp(root, 'rc-7h')).toMatchObject({ outcome: 'ok' });
@@ -1035,20 +1035,20 @@ test('rc-7h planned shard mismatch normalizes to four before light-rc and record
 });
 
 test('requested remote must match the RC host before capacity can be verified', async () => {
-  const root = newRoot(), h = harness(at(420), rc({ shards: 3, remote: 'node-b' }));
+  const root = newRoot(), h = harness(at(420), rc({ shards: 3, remote: 'msb1' }));
   h.deps.shardPlan = () => ({ shards: 3, testFiles: 3, gatePlanShards: 3,
     resources: { cpus: 8, freeBytes: 8e9, totalBytes: 16e9 }, remoteCapacityPending: true,
     planningGaps: [], unmeasured: 'remote gate host resources unmeasured before RC' });
-  await runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, remote: 'node-c' }, h.deps);
+  await runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, remote: 'minih' }, h.deps);
   expect(stamp(root, 'rc-7h')).toMatchObject({ outcome: 'unmeasured', shardPlan: { remoteCapacityPending: true } });
-  expect(stamp(root, 'rc-7h').summary).toContain('requested remote aws1 but RC reported node-b');
+  expect(stamp(root, 'rc-7h').summary).toContain('requested remote aws1 but RC reported msb1');
 });
 
 test('failed RC alert preserves a requested-versus-actual remote mismatch', async () => {
-  const root = newRoot(), h = harness(at(420), rc({ shards: 4, remote: 'node-b', ok: false, gateExitCode: 1 }));
-  await runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, shards: 4, remote: 'node-c' }, h.deps);
+  const root = newRoot(), h = harness(at(420), rc({ shards: 4, remote: 'msb1', ok: false, gateExitCode: 1 }));
+  await runRehearsalTick({ ledgerRoot: root, checkout: '/fake/checkout', apply: true, shards: 4, remote: 'minih' }, h.deps);
   expect(stamp(root, 'rc-7h').outcome).toBe('error');
-  expect(h.notifications[0]).toContain('requested remote aws1 but RC reported node-b');
+  expect(h.notifications[0]).toContain('requested remote aws1 but RC reported msb1');
 });
 
 test('runner failure preserves already-stamped planning gap', async () => {

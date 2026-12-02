@@ -17,10 +17,10 @@ describe('explicit remote sidetab registration', () => {
     setPtyManifestDbPathForTesting(join(dir, 'manifest.db'));
 
     expect(registerPtySidetabEntry({
-      ptyId: 'tui:42', host: 'node-b', name: 'research', registeredBy: 'OP', registeredAt: 1234,
+      ptyId: 'tui:42', host: 'msb1', name: 'research', registeredBy: 'OP', registeredAt: 1234,
     })).toBe(true);
     expect(listPtySidetabRegistrations()).toEqual([{
-      ptyId: 'tui:42', host: 'node-b', name: 'research', registeredBy: 'OP', registeredAt: 1234,
+      ptyId: 'tui:42', host: 'msb1', name: 'research', registeredBy: 'OP', registeredAt: 1234,
     }]);
     expect(unregisterPtySidetabEntry('tui:42')).toBe(true);
     expect(unregisterPtySidetabEntry('tui:42')).toBe(false);
@@ -33,7 +33,7 @@ describe('explicit remote sidetab registration', () => {
     setPtyManifestDbPathForTesting(join(dir, 'manifest.db'));
 
     expect(registerPtySidetabEntry({ ptyId: 'tui:42', host: 'bad host', name: 'research', registeredBy: 'OP', registeredAt: 1234 })).toBe(false);
-    expect(registerPtySidetabEntry({ ptyId: 'tui:42', host: 'node-b', name: '', registeredBy: 'OP', registeredAt: 1234 })).toBe(false);
+    expect(registerPtySidetabEntry({ ptyId: 'tui:42', host: 'msb1', name: '', registeredBy: 'OP', registeredAt: 1234 })).toBe(false);
     expect(listPtySidetabRegistrations()).toEqual([]);
   });
 });

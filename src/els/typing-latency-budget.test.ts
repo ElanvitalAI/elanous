@@ -117,7 +117,7 @@ describe('no orphan serve survives the fixture (ELS-SERVER-MAINLOOP-STARVATION)'
         try { if (readlinkSync(join('/proc', name, 'cwd')).startsWith(root)) out.push({ pid: Number(name), kind: 'cwd' }); } catch { /* gone */ }
       }
     }
-    // node-b gate runners PATH lacks /usr/sbin (lsof ENOENT killed r1 focused); absolute fallback first.
+    // msb1 gate runners PATH lacks /usr/sbin (lsof ENOENT killed r1 focused); absolute fallback first.
     const lsofBin = existsSync('/usr/sbin/lsof') ? '/usr/sbin/lsof' : 'lsof';
     const proc = Bun.spawnSync([lsofBin, '-w', '-F', 'pn', `+D`, root], { stdout: 'pipe', stderr: 'pipe' });
     if (proc.exitCode === 0) {

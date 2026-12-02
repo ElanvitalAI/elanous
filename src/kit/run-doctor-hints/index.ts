@@ -476,6 +476,8 @@ export function evaluateDoctorCoachingAndRecovery(
         hands: cluster.hands,
         owner: cluster.owner,
         kinds: cluster.kinds,
+        cells: cluster.cells,
+        prs: cluster.prs,
         by: 'RUN-DOCTOR',
         why: `같은 원인 폭증 ${cluster.count}건/${policy.cluster.windowMin}분 (${cluster.cause})`,
       },

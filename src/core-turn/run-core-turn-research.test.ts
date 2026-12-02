@@ -1510,3 +1510,73 @@ test('a non-seat research turn still drops MsgPost and MsgAck', async () => {
   expect(run.ackResult).toEqual({ error: 'This research turn may only use the research tool allowlist.' });
   expect(run.dispatched).toEqual([]);
 });
+
+// ELN-RESEARCH-REPLY-FORCED-SYNTH-FU — after the research budget the forced-synthesis
+// pass used to drop every tool, so a seat that had to reply could not MsgPost.
+test('a seat forced-synthesis pass keeps MsgPost and MsgAck and drops search tools', async () => {
+  const request = 'Research recent battery policy and reply to MK.';
+  const toolSets: string[][] = [];
+  let postResult: unknown;
+  const dispatched: string[] = [];
+  const mailTool = (name: string): LLMToolSpec => ({ name, description: `${name} seat mail`, parameters: { type: 'object' } });
+  spyOn(llmModule, 'streamLLMWithTools').mockImplementation(async (_messages, handlers, options) => {
+    const names = options?.tools?.map((item) => item.name) ?? [];
+    toolSets.push(names);
+    if (toolSets.length === 1) {
+      for (let i = 0; i < 21; i += 1) await handlers.dispatchTool('OmniSearch', { query: `q-${i}` });
+      return 'provisional';
+    }
+    postResult = await handlers.dispatchTool('MsgPost', { from: 'SIMSEAT', to: 'MK', body: 'policy summary', replyTo: 7 });
+    return 'replied';
+  });
+  const result = await runCoreTurn({
+    sessionId: 'seat-forced-synthesis-reply',
+    messages: [{ role: 'user', content: request }],
+    tools: [
+      { name: 'OmniSearch', description: 'Search', parameters: { type: 'object' } },
+      { name: 'WebSearch', description: 'Web', parameters: { type: 'object' } },
+      mailTool('MsgPost'),
+      mailTool('MsgAck'),
+      mailTool('Bash'),
+    ],
+    dispatchTool: async (name) => { dispatched.push(name); return 'ok'; },
+    signal,
+    userText: request,
+  }, {
+    runResearch: async () => ({ ok: true, output: 'partial research evidence' }),
+    stallSeat: 'SIMSEAT',
+    stallMailer: async () => {},
+  });
+  expect(toolSets[0]).toEqual(expect.arrayContaining(['OmniSearch', 'MsgPost', 'MsgAck']));
+  expect(toolSets[0]).not.toContain('Bash');
+  expect(toolSets[1]).toEqual(['MsgPost', 'MsgAck']);
+  expect(postResult).toBe('ok');
+  expect(dispatched).toContain('MsgPost');
+  expect(result.finalText).toBe('replied');
+});
+
+test('a non-seat forced-synthesis pass still has no tools', async () => {
+  const request = 'Research recent battery policy updates using current sources.';
+  const toolSets: string[][] = [];
+  spyOn(llmModule, 'streamLLMWithTools').mockImplementation(async (_messages, handlers, options) => {
+    toolSets.push(options?.tools?.map((item) => item.name) ?? []);
+    if (toolSets.length === 1) {
+      for (let i = 0; i < 21; i += 1) await handlers.dispatchTool('OmniSearch', { query: `q-${i}` });
+      return 'provisional';
+    }
+    return 'forced synthesis';
+  });
+  await runCoreTurn({
+    sessionId: 'nonseat-forced-synthesis-no-mail',
+    messages: [{ role: 'user', content: request }],
+    tools: [
+      { name: 'OmniSearch', description: 'Search', parameters: { type: 'object' } },
+      { name: 'MsgPost', description: 'post', parameters: { type: 'object' } },
+      { name: 'MsgAck', description: 'ack', parameters: { type: 'object' } },
+    ],
+    dispatchTool: async () => 'ok',
+    signal,
+    userText: request,
+  }, { runResearch: async () => ({ ok: true, output: 'partial research evidence' }) });
+  expect(toolSets[1]).toEqual([]);
+});

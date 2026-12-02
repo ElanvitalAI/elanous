@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-HARNESS-TOOL-CALL-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "HARNESS-TOOL-CALL-REPAIR: normalizes/repairs unique read-only tool calls, blocks destructive/credential auto-repair, returns Did-you-mean on ambiguity, and suggests closest edit snippet on mismatch"
+    }
+  }
+}

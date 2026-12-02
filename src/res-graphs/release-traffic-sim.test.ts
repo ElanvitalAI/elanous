@@ -73,7 +73,7 @@ const publish = (iso: string) => { (releaseState.steps as Record<string, unknown
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'release-traffic-sim-')); mkdirSync(seatState(), { recursive: true });
   db = openTriggerRegistry(stateRoot());
-  config = { 'node-b': 5, 'aws1': 2 }; up = true; capacityAsks = []; updates = 0; cards = []; runs = [];
+  config = { 'msb1': 5, 'aws1': 2 }; up = true; capacityAsks = []; updates = 0; cards = []; runs = [];
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -81,12 +81,12 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
   test('normal night: reserve at rehearsal−15m → hold → publish → restore 5 + update-all once', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T14:00:00Z'), s.shift('2026-11-25T14:40:00Z'), 10));
-    expect(config).toEqual({ 'node-b': 5, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 5, 'aws1': 2 });
     await walk(every(s.shift('2026-11-25T14:45:00Z'), s.shift('2026-11-25T20:55:00Z'), 10));
-    expect(config).toEqual({ 'node-b': 1, 'aws1': 5 });
+    expect(config).toEqual({ 'msb1': 1, 'aws1': 5 });
     publish(s.shift('2026-11-25T21:02:00Z').toISOString());
     await walk(every(s.shift('2026-11-25T21:05:00Z'), s.shift('2026-11-25T23:00:00Z'), 10));
-    expect(config).toEqual({ 'node-b': 5, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 5, 'aws1': 2 });
     expect(updates).toBe(1);
     const fires = listFires(db, 'release-traffic', 100);
     // ≤ 4 traffic edges + 2 reservation-class edges (res-reservation absorbed 11-26: first idle key · reserved@v → idle at publish + 45m)
@@ -95,44 +95,44 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
     expect(readAudit(resRoot()).filter(r => r.to !== undefined).every(r => typeof r.undo === 'string')).toBe(true);
   });
 
-  test('adopts the hand state (node-b=1 · aws1=5) instead of fighting it; restore node-b → 5, aws1 left', async () => {
-    const s = setup(seed); config = { 'node-b': 1, 'aws1': 5 };
+  test('adopts the hand state (msb1=1 · aws1=5) instead of fighting it; restore msb1 → 5, aws1 left', async () => {
+    const s = setup(seed); config = { 'msb1': 1, 'aws1': 5 };
     await walk(every(s.shift('2026-11-25T15:00:00Z'), s.shift('2026-11-25T16:00:00Z'), 20));
     expect(readAudit(resRoot()).filter(r => r.to !== undefined)).toHaveLength(0);
     expect(readAudit(resRoot()).filter(r => r.adopt !== undefined)).toHaveLength(2);
     publish(s.shift('2026-11-25T21:00:00Z').toISOString());
     await walk([s.shift('2026-11-25T21:10:00Z'), s.shift('2026-11-25T21:20:00Z')]);
-    expect(config).toEqual({ 'node-b': 5, 'aws1': 5 });
+    expect(config).toEqual({ 'msb1': 5, 'aws1': 5 });
   });
 
   test('publish slips past 06:00: hold + one slip card; publish at +50m → restore', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T17:00:00Z'), s.shift('2026-11-25T21:45:00Z'), 5));
-    expect(config['node-b']).toBe(1);
+    expect(config['msb1']).toBe(1);
     expect(cards.filter(c => c.includes('slipped'))).toHaveLength(1);
     publish(s.shift('2026-11-25T21:50:00Z').toISOString());
     await walk([s.shift('2026-11-25T21:52:00Z')]);
-    expect(config['node-b']).toBe(5);
+    expect(config['msb1']).toBe(5);
   });
 
   test('never published → timeout path (publishAt+2h) restores once with a card', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T17:00:00Z'), s.shift('2026-11-25T23:30:00Z'), 10));
-    expect(config).toEqual({ 'node-b': 5, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 5, 'aws1': 2 });
     expect(cards.filter(c => c.includes('window closed without publish'))).toHaveLength(1);
     expect(runs.some(r => r.includes('passed → abort-restore'))).toBe(true);
     expect(updates).toBe(0);
   });
 
-  test('rehearsal fails: reservation stays (cut still needs node-b); release hard-stop → restore after 30m + card', async () => {
+  test('rehearsal fails: reservation stays (cut still needs msb1); release hard-stop → restore after 30m + card', async () => {
     const s = setup(seed); rehearsal = { kind: 'rehearsal', hardStop: { at: s.shift('2026-11-25T15:40:00Z').toISOString() }, steps: {} };
     await walk(every(s.shift('2026-11-25T15:00:00Z'), s.shift('2026-11-25T18:00:00Z'), 15));
-    expect(config['node-b']).toBe(1);
+    expect(config['msb1']).toBe(1);
     releaseState.hardStop = { at: s.shift('2026-11-25T19:10:00Z').toISOString(), by: 'REL', reason: 'cut failed' };
     await walk([s.shift('2026-11-25T19:15:00Z')]);
-    expect(config['node-b']).toBe(1);
+    expect(config['msb1']).toBe(1);
     await walk([s.shift('2026-11-25T19:30:00Z'), s.shift('2026-11-25T19:41:00Z'), s.shift('2026-11-25T19:50:00Z')]);
-    expect(config['node-b']).toBe(5);
+    expect(config['msb1']).toBe(5);
     expect(cards.filter(c => c.includes('without publish'))).toHaveLength(1);
   });
 
@@ -143,7 +143,7 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
     leases = [{ host: 'aws1', state: 'stopped' }];
     await walk(every(s.shift('2026-11-25T18:10:00Z'), s.shift('2026-11-25T19:00:00Z'), 10));
     expect(capacityAsks).toHaveLength(1);
-    expect(config).toEqual({ 'node-b': 1, 'aws1': 5 });
+    expect(config).toEqual({ 'msb1': 1, 'aws1': 5 });
   });
 
   test('release host goes down → one card, slots unchanged', async () => {
@@ -151,16 +151,16 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
     await walk(every(s.shift('2026-11-25T17:00:00Z'), s.shift('2026-11-25T18:00:00Z'), 10));
     leases = [{ host: 'aws1', state: 'stopped' }]; await walk([s.shift('2026-11-25T18:10:00Z')]);
     expect(cards.filter(c => c.includes('not reachable'))).toHaveLength(1);
-    expect(config['node-b']).toBe(1);
+    expect(config['msb1']).toBe(1);
   });
 
   test('restore when slots were changed by hand meanwhile → that host is left + carded', async () => {
     const s = setup(seed);
     await walk([s.shift('2026-11-25T17:00:00Z')]);
-    config['node-b'] = 3; // hand
+    config['msb1'] = 3; // hand
     publish(s.shift('2026-11-25T21:00:00Z').toISOString());
     await walk([s.shift('2026-11-25T21:05:00Z')]);
-    expect(config).toEqual({ 'node-b': 3, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 3, 'aws1': 2 });
     expect(cards.filter(c => c.includes('changed by hand'))).toHaveLength(1);
   });
 
@@ -169,7 +169,7 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
     const d: TrafficDeps = { ...fake(), root: resRoot(), live: true, now: () => clock, facts: () => liveFacts(stateRoot(), seatState(), clock) };
     mkdirSync(join(resRoot(), 'release-traffic'), { recursive: true }); writeFileSync(join(resRoot(), 'release-traffic', '.lock'), '');
     expect(trafficTick(d).outcome).toBe('busy');
-    expect(config['node-b']).toBe(5);
+    expect(config['msb1']).toBe(5);
     rmSync(join(resRoot(), 'release-traffic', '.lock'));
     trafficTick(d); trafficTick(d); trafficTick(d);
     expect(readAudit(resRoot()).filter(r => r.to !== undefined)).toHaveLength(2);
@@ -226,11 +226,11 @@ describe('SIM registry: two edges inside one minute window', () => {
   test('the second edge is deferred to the next tick, not lost', async () => {
     const s = setup(1);
     await walk([s.shift('2026-11-25T17:00:10Z')]);
-    expect(config['node-b']).toBe(1);
+    expect(config['msb1']).toBe(1);
     publish(s.shift('2026-11-25T17:00:20Z').toISOString());
     await walk([s.shift('2026-11-25T17:00:40Z')]);
-    expect(config['node-b']).toBe(1);
+    expect(config['msb1']).toBe(1);
     await walk([s.shift('2026-11-25T17:01:05Z')]);
-    expect(config['node-b']).toBe(5);
+    expect(config['msb1']).toBe(5);
   });
 });

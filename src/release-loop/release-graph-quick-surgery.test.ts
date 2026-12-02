@@ -154,7 +154,7 @@ for (const seed of SEEDS) {
       expect(s.steps.go!.warnings![0]).toContain('op-go');
     });
 
-    test('S6 parallel branches, slow node-b prebuild + minim5 pregate → publish does not wait; one stall wake', async () => {
+    test('S6 parallel branches, slow msb1 prebuild + minim5 pregate → publish does not wait; one stall wake', async () => {
       fresh(seed); durMin.prebuild = 200; durMin.pregate = 30 + Math.round(rng() * 60);
       await tickFor(9 * 60 + 30);
       expect(published()).toBe(1);

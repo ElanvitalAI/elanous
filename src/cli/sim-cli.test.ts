@@ -556,4 +556,78 @@ actions:
     expect(JSON.parse(output.pop()!)).toMatchObject({ deviceId: 'fake-github', verdict: 'green' });
     expect(process.exitCode).toBe(0);
   });
+
+  test('SIM-SCENARIO-TARGET-WIRE: sim diff compares receipts and sim stop writes a bounded stop switch inside --test', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sim-target-wire-cli-'));
+    roots.push(root);
+    priorTestRoot = getTestStateRoot();
+    setTestStateRoot(root);
+    const receiptA = join(root, 'a.json');
+    const receiptB = join(root, 'b.json');
+    const receiptC = join(root, 'c.json');
+    writeFileSync(receiptA, JSON.stringify({ pass: true, target: 'sim', steps: [{ id: 's1', outcome: 'ok' }] }));
+    writeFileSync(receiptB, JSON.stringify({ steps: [{ outcome: 'ok', id: 's1' }], target: 'sim', pass: true }));
+    writeFileSync(receiptC, JSON.stringify({ pass: false, target: 'real', steps: [{ id: 's1', outcome: 'fail' }] }));
+
+    const output: string[] = [];
+    const errors: string[] = [];
+    console.log = (...parts: unknown[]) => { output.push(parts.map(String).join(' ')); };
+    console.error = (...parts: unknown[]) => { errors.push(parts.map(String).join(' ')); };
+
+    const program = new Command();
+    registerSimCommands(program);
+
+    process.exitCode = 0;
+    await program.parseAsync(['node', 'test', 'sim', 'diff', receiptA, receiptB]);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(output.pop()!)).toEqual({ equal: true, differences: [] });
+
+    process.exitCode = 0;
+    await program.parseAsync(['node', 'test', 'sim', 'diff', receiptA, receiptC]);
+    expect(process.exitCode).toBe(1);
+    const diffOut = JSON.parse(output.pop()!) as { equal: boolean; differences: Array<{ path: string }> };
+    expect(diffOut.equal).toBe(false);
+    expect(diffOut.differences.map((d) => d.path)).toEqual(['$.pass', '$.steps[0].outcome', '$.target']);
+
+    // sim stop writes stop-switch strictly inside the active --test universe.
+    const stopFile = join(root, 'switches', 'real.stop');
+    process.exitCode = 0;
+    await program.parseAsync(['node', 'test', 'sim', 'stop', stopFile, '--reason', 'manual-halt']);
+    expect(process.exitCode).toBe(0);
+    const stopOut = JSON.parse(output.pop()!) as { stopped: boolean; stopFile: string; reason: string };
+    expect(stopOut.stopped).toBe(true);
+    expect(stopOut.reason).toBe('manual-halt');
+    expect(JSON.parse(readFileSync(stopOut.stopFile, 'utf8'))).toMatchObject({ stopped: true, reason: 'manual-halt' });
+
+    // sim world run --target real fails closed when guards are missing OR stop switch is active.
+    const worldFile = join(root, 'target-world.yaml');
+    writeFileSync(worldFile, 'world: target-world\ndevices: [fake-clock]\nevents: []\n', { mode: 0o600 });
+    const createdWorld = await createWorld(worldFile);
+    const unguardedScenario = join(root, 'unguarded.yaml');
+    writeFileSync(unguardedScenario, 'world: target-world\nsteps: []\n');
+    errors.length = 0;
+    process.exitCode = 0;
+    await program.parseAsync(['node', 'test', 'sim', 'world', 'run', createdWorld.id, unguardedScenario, '--target', 'real']);
+    expect(process.exitCode).toBe(2);
+    expect(errors.join('\n')).toContain('real target requires all four safety guard declarations');
+
+    const stoppedScenario = join(root, 'stopped.yaml');
+    writeFileSync(stoppedScenario, [
+      'world: target-world',
+      'target: real',
+      'real:',
+      '  allowWrites: []',
+      '  budget: { llmCalls: 0, wallClockMs: 0, externalWrites: 0 }',
+      '  syntheticMarker: true',
+      `  stopFile: ${stopOut.stopFile}`,
+      '  targets: []',
+      'steps: []',
+    ].join('\n'));
+    errors.length = 0;
+    process.exitCode = 0;
+    await program.parseAsync(['node', 'test', 'sim', 'world', 'run', createdWorld.id, stoppedScenario]);
+    expect(process.exitCode).toBe(2);
+    expect(errors.join('\n')).toContain('real target stop switch active');
+    await destroyWorldById(createdWorld.id);
+  });
 });

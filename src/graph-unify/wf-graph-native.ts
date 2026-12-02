@@ -25,6 +25,7 @@ import { isIterationNode } from '../workflow-runtime/schema.js';
 import type { DagNode, NodeOutput, RunWorkflowOpts, WorkflowDefinition, WorkflowDeps, WorkflowEvent } from '../workflow-runtime/types.js';
 import { createIterationMapHandlers, lowerIterationToMap, writeIterationItemUnit, type IterationMapIds } from './wf-iteration-map.js';
 import { workflowToGraph } from './wf-to-graph.js';
+import { workflowGraphTriggerPlan, type WorkflowGraphSideTriggers, type WorkflowGraphTriggerPlan } from './wf-graph-trigger-plan.js';
 /** The runner's top-level terminals (runner-routing topLevelTerminalStatus): a projected workflow ends at one of them. */
 const TERMINALS = ['done', 'failed'] as const;
 
@@ -50,6 +51,8 @@ export interface NativeWorkflowGraph {
   /** GRAPH-MAP-GENERAL — workflow `iteration` node → its lowered prep · map · collect graph nodes. An iteration that
    *  shares a fan-out level with other nodes is absent here and keeps the v1 executor body as one branch node. */
   readonly iterationMaps: Readonly<Record<string, IterationMapIds>>;
+  /** Slice 2: the workflow's trigger nodes as graph triggers (also written to template.loop.trigger). */
+  readonly triggers: WorkflowGraphTriggerPlan;
 }
 
 export type NativeWorkflowGraphResult =
@@ -101,7 +104,7 @@ function depthLevels(order: readonly string[], prerequisites: ReadonlyMap<string
 }
 
 /** Lower a validated workflow to a runGraph-executable template. Pure: no YAML is written and nothing runs. */
-export function workflowToNativeGraph(workflow: WorkflowDefinition): NativeWorkflowGraphResult {
+export function workflowToNativeGraph(workflow: WorkflowDefinition, graphSide: WorkflowGraphSideTriggers = {}): NativeWorkflowGraphResult {
   const projection = workflowToGraph(workflow);
   if (!projection.ok) return projection;
   const order = projection.graph.template.nodes.map(node => node.nodeId);
@@ -163,11 +166,15 @@ export function workflowToNativeGraph(workflow: WorkflowDefinition): NativeWorkf
   // 출처: #41138 — 터미널 게이트는 한 번만 닿는다(투영 노드와 같은 max_visits 1)
   for (const nodeId of TERMINALS) nodes.push({ nodeId, kind: 'gate', recipe: 'none', maxVisits: 1 });
   edges.push({ from: SETTLE_NODE, on: 'outcome', map: { ok: 'done', fail: 'failed' } });
+  const triggers = workflowGraphTriggerPlan(workflow, graphSide);
+  const loopTrigger = { ...(triggers.cron === undefined ? {} : { cron: triggers.cron }),
+    ...(triggers.events.length ? { events: triggers.events } : {}) };
   const template: GraphTemplateSpec = {
     graphId: `wf2g-${workflow.name}`, version: 1, entryNode: entryNode!, terminalNodes: [...TERMINALS],
     ...(concurrency > 1 ? { maxParallelNodes: concurrency } : {}), nodes, edges,
+    ...(Object.keys(loopTrigger).length ? { loop: { trigger: loopTrigger } } : {}),
   };
-  return { ok: true, graph: { template, recipes: projection.graph.recipes, levels, joins, iterationMaps } };
+  return { ok: true, graph: { template, recipes: projection.graph.recipes, levels, joins, iterationMaps, triggers } };
 }
 
 /** Serialize the IR to the graph YAML runGraph loads (snake_case keys). */
@@ -185,6 +192,7 @@ export function nativeWorkflowGraphYaml(template: GraphTemplateSpec): string {
       ...(edge.to === undefined ? {} : { to: edge.to }), ...(edge.on === undefined ? {} : { on: edge.on }),
       ...(edge.map === undefined ? {} : { map: edge.map }), ...(edge.branches === undefined ? {} : { branches: edge.branches }),
       ...(edge.join === undefined ? {} : { join: edge.join }) })),
+    ...(template.loop?.trigger ? { loop: { trigger: { ...template.loop.trigger } } } : {}),
   });
 }
 
@@ -335,10 +343,7 @@ export async function runWorkflowGraphNative(options: {
   const root = options.root ?? ownedRoot!;
   try {
     const graphDir = join(root, 'graph-src');
-    mkdirSync(graphDir, { recursive: true });
-    writeFileSync(join(graphDir, 'recipes.yaml'), '{}\n');
-    const graphPath = join(graphDir, `${graph.template.graphId}.yaml`);
-    writeFileSync(graphPath, nativeWorkflowGraphYaml(graph.template));
+    const graphPath = writeNativeWorkflowGraph(graph, graphDir);
     if (Object.keys(graph.iterationMaps).length !== 0) writeIterationItemUnit(graphDir);
     const dispatchOrder: string[] = [];
     const opts: RunWorkflowOpts = { workflow: options.workflow, arguments: options.arguments,
@@ -349,14 +354,7 @@ export async function runWorkflowGraphNative(options: {
       deps: { root, inProcessHandlers: createWorkflowNodeHandlers({ graph, opts, deps: options.deps,
         artifactsDir: options.artifactsDir, onDispatch: id => dispatchOrder.push(id) }) },
     });
-    const ledger: Record<string, unknown> = Object.create(null);
-    for (const record of state.nodes) ledger[record.nodeId] = parseJson(record.output);
-    for (const fanout of Object.values(state.fanOuts ?? {})) for (const [id, branch] of Object.entries(fanout.branches))
-      if (branch.output !== undefined) ledger[id] = parseJson(branch.output);
-    const envelopes = ledgerEnvelopes(ledger);
-    const skipped: Record<string, string> = {};
-    for (const [id, envelope] of envelopes) if (envelope.skipped !== undefined) skipped[id] = envelope.skipped;
-    return { ok: state.status === 'done', state, graph, outputs: settledOutputs(envelopes), skipped, dispatchOrder };
+    return nativeWorkflowRunFromState(state, graph, dispatchOrder);
   } finally {
     if (ownedRoot) rmSync(ownedRoot, { recursive: true, force: true });
   }
@@ -670,6 +668,28 @@ export async function runWorkflowViaGraphToCompletion(
     if (next.value.type === 'workflow_failed') ok = false;
   }
   return { outputs, events, ok };
+}
+
+/** Write the native graph YAML (and the empty recipes file runGraph expects beside it); returns the graph path. */
+export function writeNativeWorkflowGraph(graph: NativeWorkflowGraph, directory: string): string {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'recipes.yaml'), '{}\n');
+  const graphPath = join(directory, `${graph.template.graphId}.yaml`);
+  writeFileSync(graphPath, nativeWorkflowGraphYaml(graph.template));
+  return graphPath;
+}
+
+/** Read the workflow results back out of a native graph run's ledger (main path plus fan-out branches). */
+export function nativeWorkflowRunFromState(state: GraphRunState, graph: NativeWorkflowGraph,
+  dispatchOrder: readonly string[]): NativeWorkflowRun {
+  const ledger: Record<string, unknown> = Object.create(null);
+  for (const record of state.nodes) ledger[record.nodeId] = parseJson(record.output);
+  for (const fanout of Object.values(state.fanOuts ?? {})) for (const [id, branch] of Object.entries(fanout.branches))
+    if (branch.output !== undefined) ledger[id] = parseJson(branch.output);
+  const envelopes = ledgerEnvelopes(ledger);
+  const skipped: Record<string, string> = {};
+  for (const [id, envelope] of envelopes) if (envelope.skipped !== undefined) skipped[id] = envelope.skipped;
+  return { ok: state.status === 'done', state, graph, outputs: settledOutputs(envelopes), skipped, dispatchOrder };
 }
 
 function parseJson(raw: unknown): unknown {

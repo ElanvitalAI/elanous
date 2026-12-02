@@ -51,7 +51,7 @@ test('APP-API-CONTRACT-CHECK rejects a role absent from generated security schem
 });
 
 
-import { checkRecordedAppApiCalls, type RecordedAppApiCall } from './app-api-contract-check.js';
+import { checkRecordedAppApiCalls, createAppApiCallRecorder, type RecordedAppApiCall } from './app-api-contract-check.js';
 import { createFakeAppHost } from '../../ux-sim/fake-app-host.js';
 
 function implementationContract() {
@@ -139,4 +139,45 @@ test('empty capture cannot pass and a changed output contract invalidates an old
   ]);
   expect(checkRecordedAppApiCalls(changed, [{ ...validSummary, response: { ok: true, text: 'summary', revision: 1.5 } }]).ok).toBe(false);
   expect(checkRecordedAppApiCalls(changed, [{ ...validSummary, response: { ok: true, text: 'summary', revision: 2 } }]).ok).toBe(true);
+});
+
+test('APP-API-CONTRACT-CHECK-WIRE: recorder captures handler exchanges and checks them against manifest', async () => {
+  const manifest = implementationContract();
+  const recorder = createAppApiCallRecorder();
+  let brokenOutput = false;
+  const fakeHostHandler = async (req: Request): Promise<Response> => {
+    const pathname = new URL(req.url).pathname;
+    if (pathname === '/rpc/listNotes') {
+      return Response.json({ rows: [{ id: 1 }] }, { status: 200 });
+    }
+    if (pathname === '/actions/summarize') {
+      return Response.json(brokenOutput ? { ok: true } : { ok: true, text: 'done' }, { status: 200 });
+    }
+    if (pathname === '/index.html') {
+      return new Response('<html>ok</html>', { status: 200 });
+    }
+    return Response.json({ error: 'denied' }, { status: 403 });
+  };
+
+  const callAsOwner = recorder.capture(fakeHostHandler, 'owner');
+  const callAsAnon = recorder.capture(fakeHostHandler, 'anon');
+
+  // Non-API static requests are ignored by the contract recorder; RPC/action calls are captured.
+  const staticRes = await callAsAnon(new Request('http://demo.app.localhost/index.html'));
+  expect(await staticRes.text()).toContain('<html>ok</html>');
+
+  const rpcRes = await callAsOwner(new Request('http://demo.app.localhost/rpc/listNotes', { method: 'POST' }));
+  expect(await rpcRes.json()).toEqual({ rows: [{ id: 1 }] });
+
+  await callAsOwner(new Request('http://demo.app.localhost/actions/summarize', { method: 'POST' }));
+  expect(recorder.calls()).toHaveLength(2);
+  expect(recorder.check(manifest).ok).toBe(true);
+
+  // Drifted action output is detected in the same execution with exact rerun index.
+  brokenOutput = true;
+  await callAsOwner(new Request('http://demo.app.localhost/actions/summarize', { method: 'POST' }));
+  const drifted = recorder.check(manifest);
+  expect(drifted.ok).toBe(false);
+  expect(drifted.mismatches).toEqual([{ path: '/calls/2/response/@field:0', reason: 'missing-field' }]);
+  expect(drifted.rerun.callIndexes).toEqual([2]);
 });

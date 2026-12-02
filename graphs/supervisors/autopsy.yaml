@@ -1,0 +1,62 @@
+graph_id: autopsy-subscriber
+loop:
+  title: Autopsy subscriber
+  description: Subscribes to release.failed and release.expired events, runs attributeReleaseFailures, and records read-only attribution evidence without mutating state.
+  trigger:
+    events:
+      - release.failed
+      - release.expired
+version: 1
+entry_node: attribute
+terminal_nodes:
+  - done
+  - failed
+
+nodes:
+  - node_id: attribute
+    kind: observe
+    recipe: none
+    max_visits: 1
+    contract:
+      inputs:
+        - repo
+        - previousTag
+        - cutCommit
+        - failureIds
+      outputs:
+        - attributions
+
+  - node_id: record
+    kind: observe
+    recipe: none
+    max_visits: 1
+    contract:
+      inputs:
+        - eventId
+        - eventType
+        - attributions
+      outputs:
+        - ledgerPath
+        - recordOnly
+
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+
+  - node_id: failed
+    kind: observe
+    recipe: none
+    max_visits: 1
+
+edges:
+  - from: attribute
+    on: outcome
+    map:
+      done: record
+      failed: failed
+  - from: record
+    on: outcome
+    map:
+      done: done
+      failed: failed

@@ -31,9 +31,11 @@ export type AuditEvent =
       ts: string;               // ISO-8601 UTC
       approvalKey: string;
       decision: string;         // ApprovalDecision union — stringified for NDJSON stability
-      source: 'cache' | 'approver' | 'fail-closed' | 'no-approver-non-destructive' | 'relaxed-non-destructive';
+      source: 'cache' | 'approver' | 'fail-closed' | 'no-approver-non-destructive' | 'relaxed-non-destructive' | 'cross-seat-read';
       command: string[];
       cwd: string;
+      callerSeat?: string;
+      targetSeat?: string;
     }
   | {
       type: 'run';
@@ -107,4 +109,25 @@ export { defaultRoot as _auditRootForTesting, todayFile as _auditFileForTesting 
 export function recordRelaxedAudit(command: readonly string[], cwd: string, approvalKey: string): void {
   recordAudit({ type: 'approval', ts: new Date().toISOString(), approvalKey, decision: 'allow-once',
     source: 'relaxed-non-destructive', command: [...command], cwd });
+}
+
+/** RUNSHELL-MSG-OTHER-SEAT-READ (#39782 FU) — audit row for reading another operator seat's mailbox without a grant. */
+export function recordCrossSeatReadAudit(
+  command: readonly string[],
+  cwd: string,
+  approvalKey: string,
+  callerSeat: string,
+  targetSeat: string,
+): void {
+  recordAudit({
+    type: 'approval',
+    ts: new Date().toISOString(),
+    approvalKey,
+    decision: 'allow-once',
+    source: 'cross-seat-read',
+    command: [...command],
+    cwd,
+    callerSeat,
+    targetSeat,
+  });
 }

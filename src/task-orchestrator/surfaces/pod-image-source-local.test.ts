@@ -54,7 +54,7 @@ describe('local pool member pinned image', () => {
   test('mixed pool keeps a remote pinned member while a local registry miss takes the HEAD path', async () => {
     const localCalls: string[] = [];
     const remoteCalls: string[] = [];
-    const sshMember = { context: 'remote', sshHost: 'node-b' };
+    const sshMember = { context: 'remote', sshHost: 'msb1' };
     const lookup = podPoolImageLookup((_host, script) => {
       remoteCalls.push(script);
       return { status: 0, stdout: script.startsWith('curl') ? JSON.stringify({ tags: [commit.slice(0, 12)] }) : '', stderr: '' };
@@ -72,7 +72,7 @@ describe('local pool member pinned image', () => {
 
   test('without a pin both local and remote members take the original HEAD path without registry queries', async () => {
     const lookup = podPoolImageLookup(() => { throw new Error('SSH must not run'); }, () => { throw new Error('local probe must not run'); });
-    const remote = { context: 'remote', sshHost: 'node-b' };
+    const remote = { context: 'remote', sshHost: 'msb1' };
     const calls: unknown[] = [];
     const result = await preparePodImage({ cfg: {}, members: [member, remote], headPath: async (members) => { calls.push(members); return 'head'; }, ...lookup });
     expect(result.outcome).toBe('head');
@@ -85,7 +85,7 @@ describe('local pool member pinned image', () => {
       scripts.push(script);
       return { status: 0, stdout: script.startsWith('curl') ? JSON.stringify({ tags: [] }) : '', stderr: '' };
     };
-    const sshMember = { context: 'remote', sshHost: 'node-b' };
+    const sshMember = { context: 'remote', sshHost: 'msb1' };
     let built = 0;
     const result = await preparePodImage({ cfg: { harness: { imageCommit: commit } }, env: {}, members: [sshMember],
       headPath: async () => { built++; return null; }, ...podPoolImageLookup(remote, () => { throw new Error('local probe on remote'); }), maxWaitMs: 0 });
@@ -105,7 +105,7 @@ describe('local pool member pinned image', () => {
       const local = await localRig(true, [commit.slice(0, 12)]).launch();
       logPinnedImageSource(local, { ref, headCommit: commit });
       const remoteRun: RemoteRun = (_host, script) => ({ status: 0, stdout: script.startsWith('curl') ? JSON.stringify({ tags: [commit.slice(0, 12)] }) : '', stderr: '' });
-      const remote = await preparePodImage({ cfg: { harness: { imageCommit: commit } }, env: {}, members: [{ context: 'remote', sshHost: 'node-b' }],
+      const remote = await preparePodImage({ cfg: { harness: { imageCommit: commit } }, env: {}, members: [{ context: 'remote', sshHost: 'msb1' }],
         headPath: async () => null, ...podPoolImageLookup(remoteRun, () => { throw new Error('local probe on remote'); }) });
       logPinnedImageSource(remote, { ref, headCommit: commit });
       const head = await preparePodImage({ cfg: {}, members: [member], headPath: async () => null, ...podPoolImageLookup() });

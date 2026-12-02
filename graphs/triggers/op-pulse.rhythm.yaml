@@ -5,6 +5,9 @@
 #   내부 문서 `FEATURE-SHIP-ACCELERATION` §10 «국면별 리듬» · §11 «버스트 모드»  (targets from §1a: 착지 10/h · 초록 10/h — 대표 11-26 23:4x)
 #   내부 문서 `JUDGE-LOAD-REDUCTION` «국면별 리듬 — 판정 쪽» · «버스트 모드 — 판정 차선» (판정 대기 중앙값 ≤ 30분 · §지표)
 # OP may PROPOSE edits to this table in a pulse turn as a cell/PR — never edit it live.
+# OP-TURN-KPI-FIRST ③ (대표 12-02 21:5x «고정값 제거 → throughput-targets.yaml 원장에서 읽기»): landed/green targets are NOT written here —
+# a row's target = graphs/policies/throughput-targets.yaml (lands_per_hour · greens_per_hour ⊕ an open OP phase) × `target_scale`
+# (absent = 1). `null` = not a target in that phase (release-window · demo-freeze). The §1a «10/h» numbers above are history.
 
 detection:
   pre_cut_hours: 4             # FEATURE-SHIP-ACCELERATION §10 — T−4h hard rehearsal → cut
@@ -16,15 +19,15 @@ detection:
 
 phases:
   - phase: build
-    cadence_min: 60
-    targets: { landed_per_h: 10, green_per_h: 10, judge_wait_median_min: null, idle_with_work_max: 3, ready_per_hand: 2 }
+    cadence_min: 120            # OP-TURN-KPI-FIRST (대표 12-02 21:5x): build = event-driven — this is only the no-event fallback («사건 없으면 2시간 1회»)
+    targets: { judge_wait_median_min: null, idle_with_work_max: 3, ready_per_hand: 2 }
     levers: [reprioritize, lend-hands, vm-ask, burst-propose]
     new_work: true
     beat: '<리더> — 다음 1시간 <스페이스> 착지 N · 초록 M · 병목 <하나> → 조치 <손잡이> · 기한 <HH:MM>'
     source: 'docs/conductor/FEATURE-SHIP-ACCELERATION.md#10-국면별-리듬'
   - phase: pre-cut
     cadence_min: 30
-    targets: { landed_per_h: 10, green_per_h: 10, judge_wait_median_min: null, idle_with_work_max: 2, ready_per_hand: 1 }
+    targets: { judge_wait_median_min: null, idle_with_work_max: 2, ready_per_hand: 1 }
     levers: [reprioritize, lend-hands, burst-propose]
     new_work: true
     beat: '<리더> — 컷 <HH:MM> 까지 로스터 칸 <목록> 착지·초록 · 새 칸 열지 않음 · 막히면 엣지 FU 로 떼고 핵심만'
@@ -38,7 +41,8 @@ phases:
     source: 'docs/conductor/FEATURE-SHIP-ACCELERATION.md#10-국면별-리듬'
   - phase: post-release
     cadence_min: 30
-    targets: { landed_per_h: 10, green_per_h: 5, judge_wait_median_min: null, idle_with_work_max: 3, ready_per_hand: 2 }
+    target_scale: 0.5           # was 10/5 against 20/10 — 발행 뒤 이주(호스트 갱신·회귀 먼저)
+    targets: { judge_wait_median_min: null, idle_with_work_max: 3, ready_per_hand: 2 }
     levers: [reprioritize, lend-hands]
     new_work: true
     beat: '<리더> — 발행 뒤 이주: 호스트 갱신·회귀 먼저 · 다음 판 로스터 첫 칸 당기기 · 기한 <HH:MM>'
@@ -52,21 +56,23 @@ phases:
     source: 'docs/conductor/JUDGE-LOAD-REDUCTION.md#국면별-리듬--판정-쪽'
   - phase: night
     cadence_min: 90
-    targets: { landed_per_h: 8, green_per_h: 4, judge_wait_median_min: null, idle_with_work_max: 4, ready_per_hand: 1 }
+    target_scale: 0.4           # was 8/4 against 20/10 — 야간 저부하
+    targets: { judge_wait_median_min: null, idle_with_work_max: 4, ready_per_hand: 1 }
     levers: [reprioritize, lend-hands]
     new_work: true
     beat: '<리더> — 야간: 긴 시험·묶음 착지·draft 수확 · 아침 <HH:MM> 까지 N'
     source: 'docs/conductor/FEATURE-SHIP-ACCELERATION.md#10-국면별-리듬'
   - phase: burst
     cadence_min: 15
-    targets: { landed_per_h: 30, green_per_h: 15, judge_wait_median_min: null, idle_with_work_max: 1, ready_per_hand: 2 }
+    target_scale: 1.5           # was 30/15 against 20/10 — 버스트
+    targets: { judge_wait_median_min: null, idle_with_work_max: 1, ready_per_hand: 2 }
     levers: [reprioritize, lend-hands, vm-ask]
     new_work: true
     beat: '<리더> — 버스트 <id>(<계기>) <until> 까지: <스페이스> 손 +k · 칸 <목록> · 15분마다 재예측 · 끝나면 탭 반납'
     source: 'docs/conductor/FEATURE-SHIP-ACCELERATION.md#11-버스트-모드'
 
 # Burst — pressure → per-lane scale (FEATURE-SHIP-ACCELERATION §11 · JUDGE-LOAD-REDUCTION «버스트 모드 — 판정 차선»).
-# Rules: LOCAL FIRST (local tabs → local slots → LAN node-b/minim5/node-c → paid cloud last) · FRONT-TO-BACK one step per
+# Rules: LOCAL FIRST (local tabs → local slots → LAN msb1/minim5/minih → paid cloud last) · FRONT-TO-BACK one step per
 # cooldown, back-pressure aware · ANTICIPATE by lead time. up_at/down_at = pressure ratio (1 = on target), hysteresis.
 burst:
   cloud_budget_usd: 0          # burst.cloudBudget — 0 = every VM step is a CEO card

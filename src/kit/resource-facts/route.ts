@@ -21,6 +21,16 @@ export const PURPOSE_ROLE: Readonly<Record<RoutePurpose, HostRole>> = {
 /** Purposes that are heavy (never on the HQ host whatever its roles say). */
 const HEAVY: ReadonlySet<RoutePurpose> = new Set(['pregate', 'full-gate', 'tsc', 'test-run', 'review', 'burst']);
 
+/** Pure: the hosts the guardian pulse probes — the given local hosts, then every paid VM the facts approve and do not
+ *  reserve (VM-ROLES 12-02 · 대표 «부하 분산을 위해서 vm 에 역할을 나눠주세요»). Before, only the local hosts were probed, so an
+ *  approved VM never got a load row and every lane room counted it «unmeasured → 1 slot» (16 idle cores behind 1 slot).
+ *  A reserved VM (standby HQ · stopped) is not probed: no ssh timeout per pulse, no «unreachable» noise. An unhealthy one
+ *  still is, so it can come back by itself. The HQ host is never added. */
+export function pulseProbeHosts(local: readonly string[], facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'paidApproved' | 'health' | 'hq'>>): string[] {
+  const vms = facts.filter(f => f.paid && f.paidApproved && f.health !== 'reserved' && !f.hq && !local.includes(f.host)).map(f => f.host);
+  return [...local, ...new Set(vms)];
+}
+
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }
 
 /** Pure: is this host routable for the purpose, and why not. */

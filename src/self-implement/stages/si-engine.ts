@@ -16,14 +16,25 @@ import type { SelfImplementResult } from '../orchestrator.js';
 
 export type SelfImplementEngine = 'legacy' | 'graph';
 
+/** H7 (SI-POD-ENGINE-ENV-PIN): single env variable carrying the engine choice into Pod children. */
+export const SELF_IMPLEMENT_ENGINE_ENV = 'ELANOUS_SELF_IMPLEMENT_ENGINE';
+
+export function parseSelfImplementEngine(value: unknown): SelfImplementEngine | undefined {
+  if (value === 'graph' || value === 'legacy') return value;
+  return undefined;
+}
+
 export const SI_PIPELINE_GRAPH_PATH = resolve(import.meta.dir, '../../../graphs/self-implement/si-pipeline.yaml');
 
-/** Select execution engine: explicit per-call option wins over user config, defaulting to `'legacy'`. */
+/** Select execution engine: explicit per-call option wins over env, then user config, defaulting to `'legacy'`. */
 export function resolveSelfImplementEngine(
   explicit?: SelfImplementEngine,
   configured?: SelfImplementEngine,
+  env: NodeJS.ProcessEnv = process.env,
 ): SelfImplementEngine {
   if (explicit === 'graph' || explicit === 'legacy') return explicit;
+  const fromEnv = parseSelfImplementEngine(env[SELF_IMPLEMENT_ENGINE_ENV]);
+  if (fromEnv) return fromEnv;
   if (configured === 'graph' || configured === 'legacy') return configured;
   return 'legacy';
 }

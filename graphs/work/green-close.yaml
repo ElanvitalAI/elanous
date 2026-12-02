@@ -1,6 +1,7 @@
 # GREEN-CLOSE-RECIPE: deterministic evidence walk; no checklist writes.
 graph_id: green-close
 version: 1
+launcher: graph-run
 entry_node: e1
 terminal_nodes: [done, failed]
 nodes:

@@ -12,7 +12,7 @@ import type { SimWorldDeviceDef, SimWorldScenario } from '../types.js';
 
 const API = 'https://members.example.test';
 const SITE = 'https://app.example.test';
-const HANDLE = 'user';
+const HANDLE = 'joosung';
 const FIRST_REPLY = '안녕하세요. 첫 웹채팅 답입니다.';
 const HMAC_KEY = 'fake-member-journey-hmac-key-at-least-32-bytes';
 const SESSION_ID = 'a1a1a1a1-1111-4111-8111-111111111111';
@@ -145,7 +145,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return fail('serving member home lacks the webchat entry');
       const handoff = await member.handoff();
       const location = handoff?.headers.get('location') ?? '';
-      if (handoff?.status !== 303 || !/^https:\/\/user\.elanous\.app\/app\/chat\/handoff\?handoff-token=wch_/.test(location))
+      if (handoff?.status !== 303 || !/^https:\/\/joosung\.elanous\.app\/app\/chat\/handoff\?handoff-token=wch_/.test(location))
         return fail(`member handoff status ${handoff?.status}`);
       const bare = await exchange(member, location);
       const cookie = bare?.headers.getSetCookie().find(value => value.startsWith('__Secure-elanous_webchat_session='))?.split(';', 1)[0] ?? '';

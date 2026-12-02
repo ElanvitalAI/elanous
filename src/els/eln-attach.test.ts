@@ -88,16 +88,16 @@ describe('serveElnAttach', () => {
   });
   test('a remote file is cached under <state>/attach-cache/<host>/ and that path is inserted; over the cap is refused', async () => {
     const ok = deps([row('p', 'eln')], { remote: Buffer.from('remote body') });
-    const result = await serveElnAttach(ok.d, { path: 'node-b:/srv/notes/plan.md', source: 'files' });
+    const result = await serveElnAttach(ok.d, { path: 'msb1:/srv/notes/plan.md', source: 'files' });
     expect(result).toMatchObject({ ok: true, pane: 'p', bytes: 11 });
     const local = (result as { inserted: string }).inserted.replace(/^@/, '').trim();
-    expect(local.startsWith(join(ok.state, 'attach-cache', 'node-b'))).toBe(true);
+    expect(local.startsWith(join(ok.state, 'attach-cache', 'msb1'))).toBe(true);
     expect(local.endsWith('-plan.md')).toBe(true);
     expect(readFileSync(local, 'utf8')).toBe('remote body');
     const big = deps([row('p', 'eln')], { remote: Buffer.alloc(52_428_801) });
-    expect(await serveElnAttach(big.d, { path: 'node-b:/srv/big.bin', source: 'files' })).toEqual({ ok: false, reason: 'too-large', message: 'big.bin is larger than 50 MiB' });
+    expect(await serveElnAttach(big.d, { path: 'msb1:/srv/big.bin', source: 'files' })).toEqual({ ok: false, reason: 'too-large', message: 'big.bin is larger than 50 MiB' });
     const down = deps([row('p', 'eln')], { remote: new Error('ssh exit 255') });
-    expect(await serveElnAttach(down.d, { path: 'node-b:/srv/x.md', source: 'files' })).toEqual({ ok: false, reason: 'not-found', message: 'cannot read node-b:x.md (ssh exit 255)' });
+    expect(await serveElnAttach(down.d, { path: 'msb1:/srv/x.md', source: 'files' })).toEqual({ ok: false, reason: 'not-found', message: 'cannot read msb1:x.md (ssh exit 255)' });
     expect(big.inserted).toEqual([]);
   });
 });

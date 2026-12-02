@@ -279,7 +279,7 @@ export function landExcluded(stateRoot: string, prs: readonly { number: number; 
 }
 
 export interface TargetPr { number: number; head: string; branch: string | null; draft?: boolean; crossRepo?: boolean; base?: string; createdAt?: string }
-export interface LandRow { at: string; pr: number; head: string; event: string; cls?: string; result?: string; synthetic?: boolean }
+export interface LandRow { at: string; pr: number; head: string; event: string; cls?: string; why?: string; result?: string; synthetic?: boolean }
 export interface TriageRow { pr: number; head: string; cls: string; why: string }
 /** ③ pre-sort class (cheap · `git merge-tree` without a worktree): a vanished · b mechanical (fast lane, no focused run) ·
  *  c semantic (straight to the writer's rework case — no repair slot) · d normal repair. */
@@ -309,7 +309,7 @@ export function selectTargets(o: {
   // a repaired head was replaced by the push · an up-to-date head may fall behind again later (not remembered)
   const done = new Set(o.repairRows.filter(r => r.result === 'repaired').map(r => `${r.pr}@${r.head}`));
   // A main merge cannot fix a ratchet refusal on this exact head. A new head may be considered again.
-  const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight').map(r => `${r.pr}@${r.head}`));
+  const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight' && !/STOP preflight rc=2\b/.test(r.why ?? '')).map(r => `${r.pr}@${r.head}`));
   const all: Target[] = [];
   for (const p of o.prs) {
     // only PRs onto main: a stacked / release-branch PR must never get a main merge pushed into it

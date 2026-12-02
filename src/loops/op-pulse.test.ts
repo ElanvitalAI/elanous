@@ -21,7 +21,13 @@ describe('rhythm table', () => {
     const r = loadRhythm(RHYTHM);
     expect([...r.rows.keys()].sort()).toEqual(['build', 'burst', 'demo-freeze', 'night', 'post-release', 'pre-cut', 'release-window']);
     for (const row of r.rows.values()) expect(row.source.startsWith('docs/conductor/')).toBe(true);
-    expect(r.rows.get('build')!.targets.landedPerH).toBe(10);
+    // OP-TURN-KPI-FIRST ③: landed/green come from graphs/policies/throughput-targets.yaml (20 · 10) × the row's target_scale
+    expect(r.rows.get('build')!.targets).toMatchObject({ landedPerH: 20, greenPerH: 10 });
+    expect(r.rows.get('night')!.targets).toMatchObject({ landedPerH: 8, greenPerH: 4 });
+    expect(r.rows.get('post-release')!.targets).toMatchObject({ landedPerH: 10, greenPerH: 5 });
+    expect(r.rows.get('burst')!.targets).toMatchObject({ landedPerH: 30, greenPerH: 15 });
+    expect(r.rows.get('release-window')!.targets).toMatchObject({ landedPerH: null, greenPerH: null });
+    expect(loadRhythm(RHYTHM, { landedPerH: 40, greenPerH: 20 }).rows.get('night')!.targets).toMatchObject({ landedPerH: 16, greenPerH: 8 });
     expect(r.rows.get('release-window')!.newWork).toBe(false);
   });
   test('a bad edit is refused loud', () => {
@@ -64,7 +70,7 @@ describe('gaps', () => {
   test('the brief starts with phase and rhythm and carries the contract', () => {
     const row = loadRhythm(RHYTHM).rows.get('build')!;
     const brief = renderPulseBrief({ window: '2026-11-26T12:00:00.000Z', phase: { phase: 'build', evidence: 'e' }, row, gaps: [{ metric: 'landed/h', space: 'FED', value: 7, target: '≥ 20' }], table: 't', phaseChanged: null, tablePath: '/x' });
-    expect(brief.split('\n')[0]).toBe('[pulse 2026-11-26T12:00:00.000Z] 국면: build · 리듬: 60분 · 착지 10/h · 초록 10/h · 손잡이 reprioritize, lend-hands, vm-ask, burst-propose');
+    expect(brief.split('\n')[0]).toBe('[pulse 2026-11-26T12:00:00.000Z] 국면: build · 리듬: 120분 · 착지 20/h · 초록 10/h · 손잡이 reprioritize, lend-hands, vm-ask, burst-propose');
     expect(brief).toContain('eln pulse verify --window 2026-11-26T12:00:00.000Z');
   });
   // eln OP 11-27 11:0x — «op-pulse 의 beat 우편이 현재 CLI 에서 거부되는 계약 불일치»: the brief says `--kind beat`, the

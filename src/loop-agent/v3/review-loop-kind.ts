@@ -10,7 +10,8 @@
 //    security-finding card · everything else is rejected as over-strict with its reason ⊕ edge = FU class, no cell) · start reviews
 //    inside the cap with the mix reviewer minus overloaded ones · none left → one 판정국 delta-waiver card to the L0.
 //    acts: `review` (slot acquire ⊕ detached `eln self review <PR> --json` with the chosen reviewer's flags) · `settle` (release ⊕
-//    verdict row ⊕ triage file the land graph reads) · `waiver-card` (one mail to the L0 per PR head).
+//    verdict row ⊕ triage file the land graph reads — also a same-head result no run of this loop owns and nothing settled yet,
+//    REVIEW-LOOP-CLEAR-STALE) · `waiver-card` (one mail to the L0 per PR head).
 //
 // 세 얼굴: 관측 = <home>/review-loop.json (runs · overload streaks · retries · verdict rows · picks · KPI review_waiting) ⊕
 //          <home>/verdicts.jsonl ⊕ the tick report / 판단 근거 = review-mix.yaml ⊕ agent.yaml policies / 수복과 인계 = overload ×2 →
@@ -75,15 +76,20 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   let waits: ReviewWait[] = [];
   let authorFamiliesOf: (pr: number) => readonly string[] | undefined = () => undefined;
   const results = new Map<string, ReviewResultView | null>();
+  // REVIEW-LOOP-CLEAR-STALE: a result reader that throws (a corrupt file the reader did not expect) never aborts the tick — the
+  // PR×head is held out (neither settled nor reviewed again over it) with the reason in the facts.
+  const unreadableResults = new Map<string, string>();
   const resultOf = (pr: number, head: string): ReviewResultView | null => {
     const k = runKey(pr, head);
-    if (!results.has(k)) results.set(k, deps.result(pr, head));
+    if (!results.has(k)) {
+      try { results.set(k, deps.result(pr, head)); } catch (e) { results.set(k, null); unreadableResults.set(k, e instanceof Error ? e.message : String(e)); }
+    }
     return results.get(k) ?? null;
   };
 
   const observe = (ctx: { now: Date }): Observation => {
     const policy = reviewLoopPolicy(pn);
-    st = readReviewLoopState(home); results.clear(); steps = [];
+    st = readReviewLoopState(home); results.clear(); unreadableResults.clear(); steps = [];
     const rows = deps.landRows();
     // JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests (landed heads · scope security-4) join the same queue —
     // read on their own: a land-ledger outage does not stop security judgments already in the review ledger
@@ -117,19 +123,22 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       if (f === null) unread.push(w.pr); else familiesOf.set(w.pr, f);
     }
     const families = (pr: number): readonly string[] | undefined => familiesOf.get(pr);
-    const planWaits = waits.filter(w => !unread.includes(w.pr));
+    for (const w of waits) resultOf(w.pr, w.head);
+    const badResult = waits.filter(w => unreadableResults.has(runKey(w.pr, w.head)) && !unread.includes(w.pr));
+    const planWaits = waits.filter(w => !unread.includes(w.pr) && !badResult.includes(w));
     const plan = planReviewTick({ waits: planWaits, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free,
       decide: pr => pickReviewer(deps.decide(pr, families(pr)), overloaded), policy });
     if (unread.length) plan.lines.push(`작성자 계열 조회 실패 → 이번 틱 보류(독립성 fail closed): ${unread.map(n => `#${n}`).join(' ')}`);
+    if (badResult.length) plan.lines.push(`리뷰 결과 읽기 실패 → 정리·재리뷰 보류: ${badResult.map(w => `#${w.pr} @${w.head.slice(0, 12)} (${(unreadableResults.get(runKey(w.pr, w.head)) ?? '').slice(0, 80)})`).join(' · ')}`);
     authorFamiliesOf = families;
     steps = plan.steps;
     const running = [...runStates.values()].filter(s => s === 'running').length;
-    st.kpi = { review_waiting: plan.waiting + unread.length, running, cap: free === null ? null : free + running };
+    st.kpi = { review_waiting: plan.waiting + unread.length + badResult.length, running, cap: free === null ? null : free + running };
     for (const inc of plan.incidents) st.incidents.push(inc.key.replace(/^review-loop:no-result:/u, ''));
     writeReviewLoopState(home, st);
     const subjects: Subject[] = steps.map(s => ({ id: s.target, kind: s.action, summary: s.why.slice(0, 160) }));
     return {
-      kpi: plan.waiting + unread.length, subjects,
+      kpi: plan.waiting + unread.length + badResult.length, subjects,
       facts: [
         `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${plan.waiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         ...plan.lines.slice(0, 8),
@@ -141,6 +150,28 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   const plan: AgentBody['plan'] = (): PlannedAction[] => steps.map(s => ({ action: s.action, target: s.target, why: s.why }));
   const stepOf = <A extends Step['action']>(action: A, target: string): Extract<Step, { action: A }> | undefined =>
     steps.find(s => s.action === action && s.target === target) as Extract<Step, { action: A }> | undefined;
+
+  /** A completed review of pr@head → verdict row ⊕ settle record ⊕ triage file (clear triage of a non-PASS/WARN verdict) ⊕ the ONE
+   *  review stage ledger. Mutates `st` (the caller writes it). `fallbackReviewer` = the run's reviewer when the result names none. */
+  const settleDone = (pr: number, head: string, res: ReviewResultView, fallbackReviewer: string, at: string, now: Date): string => {
+    const t = triageReview(res);
+    const row: VerdictRow = { at, pr, head, reviewer: res.reviewer || fallbackReviewer, verdict: res.verdict, disposition: t.disposition, must: t.must, edge: t.edge, rejected: t.rejected };
+    st.settled[runKey(pr, head)] = row;
+    appendVerdict(home, row);
+    const wrote = t.disposition === 'clear' && !verdictClears(res.verdict) ? deps.writeTriage(pr, head, row) : null;
+    // REVIEW-STAGE-ONE-LEDGER: record completed result in the ONE review stage ledger.
+    try {
+      const rio = liveReviewIo(env.stateRoot);
+      if (rio) {
+        recordReviewResult(rio, {
+          pr, head, actor: env.card.address, via: 'review-loop', reviewer: row.reviewer,
+          reviewed: true, verdict: res.verdict, disposition: t.disposition, must: t.must, edge: t.edge,
+          rejected: t.rejected, securityFindings: res.security,
+        }, now);
+      }
+    } catch { /* fail-soft */ }
+    return `#${pr} ${res.verdict} by ${row.reviewer || '?'} → ${t.disposition === 'clear' ? `종료(보안 지적 없음${t.rejected.length ? ` · 리젝 ${t.rejected.length}` : ''}${t.edge.length ? ` · 엣지 FU ${t.edge.length}` : ''}${wrote === null ? '' : wrote ? ' · 판정 파일' : ' · 판정 파일 실패'})` : `필수 ${t.must.length} → 작성자(착지 그래프 security-finding 카드)`}`;
+  };
 
   const actions: AgentBody['actions'] = {
     review: {
@@ -175,31 +206,27 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         const s = stepOf('settle', target);
         if (!s) return { ok: false, line: `${target}: 방금 판정의 정리가 아니다` };
         st = readReviewLoopState(home);
-        const run = s.run; const at = ctx.now.toISOString();
+        const at = ctx.now.toISOString();
+        // REVIEW-LOOP-CLEAR-STALE: a same-head result no run of this loop owns — settle from the result file alone (idempotent: a
+        // settle record written since the plan wins · no slot · no overload streak · the reviewer is the one the result names)
+        if ('adopted' in s) {
+          if (st.settled[target]) return { ok: true, line: `#${s.pr} @${s.head.slice(0, 12)} 이미 정리됨 — 다시 정리 안 함` };
+          const res = resultOf(s.pr, s.head);
+          if (!res) return { ok: true, line: `#${s.pr} @${s.head.slice(0, 12)} 결과를 다시 읽지 못함 — 정리 보류(다음 틱)${unreadableResults.has(target) ? ` · ${unreadableResults.get(target)!.slice(0, 80)}` : ''}` };
+          const line = settleDone(s.pr, s.head, res, '', at, ctx.now);
+          writeReviewLoopState(home, st);
+          return { ok: true, line: `${line} · 이 루프 실행 아님(같은 head 옛 결과 정리)` };
+        }
+        const run = s.run;
         if (s.state === 'stalled' && run.pid !== null) deps.stop(run.pid);
         deps.release(run.token, { by: `loop:${env.card.id}`, state: s.state, reviewer: run.reviewer });
         st.runs = st.runs.filter(r => runKey(r.pr, r.head) !== target);
         let line: string;
         if (s.state === 'done') {
-          const res = resultOf(run.pr, run.head)!;
-          const t = triageReview(res);
-          const row: VerdictRow = { at, pr: run.pr, head: run.head, reviewer: res.reviewer || run.reviewer, verdict: res.verdict, disposition: t.disposition, must: t.must, edge: t.edge, rejected: t.rejected };
-          st.settled[target] = row;
+          const res = resultOf(run.pr, run.head);
+          if (!res) { writeReviewLoopState(home, st); return { ok: true, line: `#${run.pr} 결과를 다시 읽지 못함 — 슬롯만 반납 · 다음 틱에 같은 head 결과로 정리` }; }
           st.overload[run.reviewer] = { streak: 0, lastAt: at };
-          appendVerdict(home, row);
-          const wrote = t.disposition === 'clear' && !verdictClears(res.verdict) ? deps.writeTriage(run.pr, run.head, row) : null;
-          // REVIEW-STAGE-ONE-LEDGER: record completed result in the ONE review stage ledger.
-          try {
-            const rio = liveReviewIo(env.stateRoot);
-            if (rio) {
-              recordReviewResult(rio, {
-                pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: row.reviewer,
-                reviewed: true, verdict: res.verdict, disposition: t.disposition, must: t.must, edge: t.edge,
-                rejected: t.rejected, securityFindings: res.security,
-              }, ctx.now);
-            }
-          } catch { /* fail-soft */ }
-          line = `#${run.pr} ${res.verdict} by ${row.reviewer} → ${t.disposition === 'clear' ? `종료(보안 지적 없음${t.rejected.length ? ` · 리젝 ${t.rejected.length}` : ''}${t.edge.length ? ` · 엣지 FU ${t.edge.length}` : ''}${wrote === null ? '' : wrote ? ' · 판정 파일' : ' · 판정 파일 실패'})` : `필수 ${t.must.length} → 작성자(착지 그래프 security-finding 카드)`}`;
+          line = settleDone(run.pr, run.head, res, run.reviewer, at, ctx.now);
         } else if (s.state === 'overload') {
           const prev = st.overload[run.reviewer]?.streak ?? 0;
           st.overload[run.reviewer] = { streak: prev + 1, lastAt: at };

@@ -16,10 +16,11 @@ import { createOverviewCache } from '../../ops/overview-cache.js';
 import { resourcesFromOverview } from '../../ops/resources.js';
 import { loopsMapFromCache } from '../../ops/loops-map.js';
 import { parseSince } from '../../ops/overview-collect.js';
-import { handleResourceLedgerApi, handleWorldApi } from './resource-ledger.js';
+import { handleResourceLedgerApi, handleResourceObservationsPost, handleWorldApi } from './resource-ledger.js';
+import { handleWorldGuideApi } from '../world/guide/api.js';
 import { handleResourceGuardianApi } from './resource-guardian.js';
 import { buildTrainThroughput, collectTrainSummaryEvents, isValidTrainDate, parseTrainThroughputLogs, trainIdentityFromBatchDirectory, trainKeysFromManifest, trainRejectionsFromSummary } from './train-throughput.js';
-import type { MetaApiOpts } from './meta-api.js';
+import { checkAuth, ownerCredentialAuth, type MetaApiOpts } from './meta-api.js';
 
 const VERSION = /^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/;
 const IDENTIFIER = /^[A-Za-z0-9-]+$/;
@@ -34,8 +35,25 @@ export function resolveTrainArtifactDirectory(env: NodeJS.ProcessEnv = process.e
 }
 
 let seatsCache: ReturnType<typeof createSeatsCache> | null = null;
+let unsubscribeSeatsBus: (() => void) | null = null;
+function attachSeatsCache(cache: ReturnType<typeof createSeatsCache> | null): ReturnType<typeof createSeatsCache> | null {
+  unsubscribeSeatsBus?.();
+  unsubscribeSeatsBus = null;
+  seatsCache = cache;
+  if (cache) {
+    unsubscribeSeatsBus = subscribeInsideEvent((event) => {
+      const payload = event as Record<string, unknown>;
+      cache.onBusEvent({
+        kind: event.kind,
+        ...(typeof payload.objectId === 'string' ? { objectId: payload.objectId } : {}),
+        ...(typeof payload.scopeId === 'string' ? { scopeId: payload.scopeId } : {}),
+      });
+    });
+  }
+  return cache;
+}
 /** Tests swap the sources; production builds them lazily on first use. */
-export function setSeatsCacheForTest(cache: ReturnType<typeof createSeatsCache> | null): void { seatsCache = cache; }
+export function setSeatsCacheForTest(cache: ReturnType<typeof createSeatsCache> | null): void { attachSeatsCache(cache); }
 let overviewCache: ReturnType<typeof createOverviewCache> | null = null;
 export function setOverviewCacheForTest(cache: ReturnType<typeof createOverviewCache> | null): void {
   overviewCache?.stop();
@@ -349,10 +367,23 @@ function offeredCredential(req: Request): boolean {
   return Boolean(req.headers.get('authorization') || req.headers.get('x-elanous-operator') || req.headers.get('cookie'));
 }
 
-/** The sole data gate for every read-only /v1/ops endpoint. */
+/** The sole data gate for every read-only /v1/ops endpoint (and the owner-only POST /v1/ops/resources/observations). */
 export function handleOpsApi(req: Request, metaApi: MetaApiOpts | undefined): Response | Promise<Response> {
   const url = new URL(req.url);
   const { pathname } = url;
+  // RES-LEDGER-ONE-READ — the one write under /v1/ops: RES's scripts post resource observations. The owner credential
+  // (bearer · short owner token · same-origin PWA) is required — the operator proxy signal is read-only and is not enough.
+  if (pathname === '/v1/ops/resources/observations' && req.method === 'POST') {
+    if (!metaApi || !checkAuth(req, metaApi)) {
+      debug.log('ops.api', 'refused', { path: pathname, source: 'owner-auth' });
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    }
+    if (!ownerCredentialAuth(req)) {
+      debug.log('ops.api', 'refused', { path: pathname, source: 'not-owner' });
+      return jsonResponse({ error: 'forbidden' }, 403);
+    }
+    return handleResourceObservationsPost(req);
+  }
   if (req.method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
 
   const signal = metaApi ? operatorSignal(req, metaApi) : { operator: false, operatorSource: null };
@@ -395,6 +426,8 @@ export function handleOpsApi(req: Request, metaApi: MetaApiOpts | undefined): Re
   if (pathname === '/v1/ops/resources/ledger') return served(handleResourceLedgerApi());
   // WORLD-REGISTRY — every actor (seats · loops · supervisors · launchd · cron · hosts · processes · fuel · credentials).
   if (pathname === '/v1/ops/resources/world') return served(handleWorldApi(url));
+  // WORLD-GUIDE-VIA-NEXUS — the world model an Elan reads at wake (guardian writes · read-only here).
+  if (pathname === '/v1/ops/world/guide') return served(handleWorldGuideApi(url));
   if (pathname === '/v1/ops/resources/guardian') return served(handleResourceGuardianApi());
   if (pathname === '/v1/ops/train-throughput') {
     const date = url.searchParams.get('date') ?? todayKst();
@@ -458,8 +491,8 @@ export function handleOpsApi(req: Request, metaApi: MetaApiOpts | undefined): Re
   if (pathname === '/v1/ops/seats') {
     const date = url.searchParams.get('date') ?? todayKst();
     if (!DATE.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00+09:00`))) return jsonResponse({ error: 'invalid-date' }, 400);
-    seatsCache ??= createSeatsCache(liveSeatsSources());
-    return seatsCache(date).then((board) => served(jsonResponse(board)), () => jsonResponse({ error: 'seats-unavailable' }, 500));
+    const cache = seatsCache ?? attachSeatsCache(createSeatsCache(liveSeatsSources()))!;
+    return cache(date).then((board) => served(jsonResponse(board)), () => jsonResponse({ error: 'seats-unavailable' }, 500));
   }
   const version = url.searchParams.get('version');
   if (pathname === '/v1/ops/checklist') {

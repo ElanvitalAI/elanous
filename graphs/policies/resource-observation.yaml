@@ -1,0 +1,11 @@
+# RES-LEDGER-ONE-READ — the number of `eln resources status` (the one read over the resource ledger's observation events:
+# phase-declared · phase-policy · vm-state-observed · pool-gate-observed · host-util-observed · subscription-observed ·
+# image-pin-observed). Read by name through src/resource-ledger/resource-observation.ts loadResourceObservationPolicy.
+# Change the value here, not in TS. A malformed pack is refused (named field).
+#
+# S: RES's measurements are periodic; a cell that stopped being refreshed must not read as the last value forever.
+# C: «unknown» is not free capacity (GUARDIAN-RESOURCE-LEDGER-SMALLWIN §A3 판단 근거 ④) — how old is too old is a judgement.
+version: 1
+observation:
+  # An observation older than this many minutes reads `unknown` (its age is still shown).
+  stale_after_min: 15

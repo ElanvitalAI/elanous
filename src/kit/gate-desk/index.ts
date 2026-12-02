@@ -38,6 +38,15 @@ export interface JobKind {
   readonly hostRegistry: boolean;
   /** false = a declared seat whose executor has not landed — submit is refused with the reason (never queued to fail). */
   readonly wired: boolean;
+  /** `lane` (default) = the guardian's room for `lane` bounds the launches · `requester` = the requester already holds the
+   *  capacity (the land tick counts open land-run jobs against the guardian's land slot cap) — the desk launches at once on the
+   *  runner host (the job's own heavy steps go remote by themselves) and never asks the guardian to scale for it. */
+  readonly room: 'lane' | 'requester';
+  /** Runs of this kind start at least this many seconds apart on the runner host (a shared checkout's fetch) · 0 = none. */
+  readonly staggerSec: number;
+  /** WORKSPACE-BY-NEED (대표 12-02 13:3x): `none` (default) = the run keeps the runner's cwd and TMPDIR · `scratch` = one temp
+   *  folder for this run (<hands>/_jobs/<key>-XXXXXX · TMPDIR) removed when it ends. The requester's name never makes a folder. */
+  readonly workspace: 'none' | 'scratch';
 }
 export interface DeskPolicy { readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number }
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
@@ -78,7 +87,10 @@ export function parseJobKinds(text: string): JobKinds {
     if (typeof raw.lane !== 'string' || !raw.lane) throw new Error(`job-kinds.yaml: ${id}.lane required`);
     kinds.set(id, { id, dedupe, lane: raw.lane, slots: Math.max(1, posInt(raw.slots, `${id}.slots`)), timeoutMin: posInt(raw.timeout_min, `${id}.timeout_min`),
       priority: posInt(raw.priority, `${id}.priority`), minShare: posInt(raw.min_share, `${id}.min_share`), retryAfterMin: posInt(raw.retry_after_min, `${id}.retry_after_min`),
-      maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false });
+      maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false,
+      staggerSec: raw.stagger_sec === undefined ? 0 : posInt(raw.stagger_sec, `${id}.stagger_sec`),
+      room: raw.room === undefined || raw.room === 'lane' ? 'lane' : raw.room === 'requester' ? 'requester' : (() => { throw new Error(`job-kinds.yaml: ${id}.room must be lane | requester`); })(),
+      workspace: raw.workspace === undefined || raw.workspace === 'none' ? 'none' : raw.workspace === 'scratch' ? 'scratch' : (() => { throw new Error(`job-kinds.yaml: ${id}.workspace must be none | scratch`); })() });
   }
   const d = (doc.desk ?? {}) as Record<string, unknown>;
   return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max') } };
@@ -248,6 +260,12 @@ export interface DeskDeps {
   registryHosts?(): ReadonlySet<string>;
   /** Start the runner for one job (detached · never awaited) → its pid. */
   launch(job: Job): number | null;
+  /** OP-PHASE RECOVERY: why this queued job waits (a kind / cell / PR of the cause in force) · null = it may launch. Absent = none held. */
+  held?(job: Job): string | null;
+  /** STAGE-SLOTS-BY-PRESSURE: optional total concurrent slot cap per lane (null/undefined = host room alone bounds it). */
+  laneCap?(lane: string): number | null;
+  /** STAGE-SLOTS-BY-PRESSURE: optional host priority order per lane for tie-breaking among equally loaded hosts. */
+  laneHostOrder?(lane: string): readonly string[] | null;
 }
 export interface DispatchReport {
   readonly at: string;
@@ -257,6 +275,8 @@ export interface DispatchReport {
   readonly running: number;
   readonly room: Record<string, number>;
   readonly removed: number;
+  /** OP-PHASE RECOVERY: queued jobs left waiting this pass by kind (absent = none held). */
+  readonly held?: Record<string, number>;
 }
 
 /** One desk pass: reap lost runs → plan launches inside the room (priority · min_share · age) → launch detached → gc. */
@@ -285,8 +305,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const all = store.list();
   const running = all.filter((j) => j.status === 'running');
   const queued = all.filter((j) => j.status === 'queued');
-  const lanes = [...new Set(queued.map((j) => kinds.kinds.get(j.kind)?.lane).filter((l): l is string => !!l))];
+  const lanes = [...new Set(queued.map((j) => kinds.kinds.get(j.kind)).filter((k) => !!k && k.room === 'lane').map((k) => k!.lane))];
   const free = new Map<string, Map<string, number>>(); // lane → host → free slots (minus the desk's own running there)
+  const laneBudget = new Map<string, number>();
+  const laneOrder = new Map<string, Map<string, number>>();
   const roomTotal: Record<string, number> = {};
   for (const lane of lanes) {
     const m = new Map<string, number>();
@@ -294,17 +316,39 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       const mine = running.filter((r) => r.host === h.host).reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
       m.set(h.host, Math.max(0, h.free - mine));
     }
-    free.set(lane, m); roomTotal[lane] = [...m.values()].reduce((a, b) => a + b, 0);
+    free.set(lane, m);
+    let total = [...m.values()].reduce((a, b) => a + b, 0);
+    const cap = deps.laneCap?.(lane);
+    if (typeof cap === 'number' && Number.isFinite(cap) && cap >= 0) {
+      const inFlight = running.filter((r) => kinds.kinds.get(r.kind)?.room !== 'requester' && kinds.kinds.get(r.kind)?.lane === lane)
+        .reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
+      const budget = Math.max(0, Math.floor(cap) - inFlight);
+      laneBudget.set(lane, budget);
+      total = Math.min(total, budget);
+    }
+    roomTotal[lane] = total;
+    const orderHosts = deps.laneHostOrder?.(lane);
+    if (orderHosts?.length) {
+      const rank = new Map<string, number>();
+      orderHosts.forEach((host, idx) => { if (!rank.has(host)) rank.set(host, idx); });
+      laneOrder.set(lane, rank);
+    }
   }
   const registry = deps.registryHosts?.() ?? null;
   const take = (job: Job): string | null => {
     const kind = kinds.kinds.get(job.kind)!;
+    if (kind.room === 'requester') return deps.runnerHost; // the requester bounds it (land slots) — no lane room spent
+    const budget = laneBudget.get(kind.lane);
+    if (budget !== undefined && budget < kind.slots) return null;
     const m = free.get(kind.lane);
     if (!m) return null;
     const reg = kind.hostRegistry ? registry : null;
-    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && (!reg || reg.has(h))).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    const rank = laneOrder.get(kind.lane);
+    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && (!reg || reg.has(h)))
+      .sort((a, b) => b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
     if (!best) return null;
     m.set(best[0], best[1] - kind.slots);
+    if (budget !== undefined) laneBudget.set(kind.lane, budget - kind.slots);
     return best[0];
   };
   const byAge = (a: Job, b: Job) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key);
@@ -316,8 +360,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   for (const k of kindsQueued) for (const j of queued.filter((q) => q.kind === k).sort(byAge).slice(0, kinds.kinds.get(k)!.minShare)) { order.push(j); picked.add(j.key); }
   for (const j of [...queued].sort((a, b) => (kinds.kinds.get(a.kind)?.priority ?? 99) - (kinds.kinds.get(b.kind)?.priority ?? 99) || byAge(a, b))) if (!picked.has(j.key)) order.push(j);
   const launched: DispatchReport['launched'] = [];
+  const held: Record<string, number> = {};
   for (const j of order) {
     if (!kinds.kinds.has(j.kind)) continue;
+    if (deps.held?.(j)) { held[j.kind] = (held[j.kind] ?? 0) + 1; continue; } // stays queued · launches once the phase ends
     const host = take(j);
     if (!host) continue;
     const ok = store.withLock(j.key, () => {
@@ -328,11 +374,13 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     });
     if (!ok) continue;
     let pid: number | null = null;
-    try { pid = deps.launch({ ...j, status: 'running', host }); } catch { pid = null; }
+    // WORKSPACE-BY-NEED ④: the cause rides in the record (12-02 07:03 — 81 «launch failed» with no reason hid a spawn ENOENT).
+    let launchWhy = 'launch failed: runner gave no pid';
+    try { pid = deps.launch({ ...j, status: 'running', host }); } catch (e) { pid = null; launchWhy = `launch failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`; }
     store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
-      if (pid === null) { store.write({ ...cur, status: 'failed', result: { rc: null, why: 'launch failed' }, updatedAt: iso(now), endedAt: iso(now) }); store.event({ ev: 'failed', key: j.key, why: 'launch failed' }); return; }
+      if (pid === null) { store.write({ ...cur, status: 'failed', result: { rc: null, why: launchWhy }, updatedAt: iso(now), endedAt: iso(now) }); store.event({ ev: 'failed', key: j.key, why: launchWhy }); return; }
       store.write({ ...cur, runner: { host: deps.runnerHost, pid } });
     });
     store.event({ ev: 'launched', key: j.key, kind: j.kind, host, pid, attempt: j.attempt });
@@ -355,5 +403,33 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
     q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
   }
-  return { at: iso(now), reaped, launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed };
+  return { at: iso(now), reaped, launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}) };
+}
+
+// ── WORKSPACE-BY-NEED ④: the same failure reason, repeated (the run doctor's incident) ─────────────────────────────────
+export interface RepeatedWhy { readonly why: string; readonly count: number; readonly kinds: readonly string[]; readonly lastAt: string }
+/** The reason with its volatile parts folded (hex ids · numbers · temp suffixes) — two ENOENTs on two jobs read as one. */
+export const foldWhy = (why: string): string => why.replace(/[0-9a-f]{8,}/giu, '<id>').replace(/-[A-Za-z0-9]{6}(?=\b|\/)/gu, '-<tmp>').replace(/\d+/gu, '<n>').trim();
+/** Failed / lost jobs ended at or after `sinceMs`, grouped by folded reason · groups of `minRepeat` or more, most first. Pure. */
+export function repeatedFailureWhys(jobs: readonly Job[], sinceMs: number, minRepeat: number): RepeatedWhy[] {
+  const groups = new Map<string, { count: number; kinds: Set<string>; lastAt: string }>();
+  for (const j of jobs) {
+    if ((j.status !== 'failed' && j.status !== 'lost') || !j.result?.why) continue;
+    const at = j.endedAt ?? j.updatedAt;
+    if (Date.parse(at) < sinceMs) continue;
+    const key = foldWhy(j.result.why);
+    const g = groups.get(key) ?? { count: 0, kinds: new Set<string>(), lastAt: at };
+    g.count++; g.kinds.add(j.kind); if (at > g.lastAt) g.lastAt = at;
+    groups.set(key, g);
+  }
+  return [...groups].filter(([, g]) => g.count >= Math.max(1, minRepeat))
+    .map(([why, g]) => ({ why, count: g.count, kinds: [...g.kinds].sort(), lastAt: g.lastAt }))
+    .sort((a, b) => b.count - a.count || a.why.localeCompare(b.why));
+}
+
+/** The run doctor's diagnosis card for one repeating reason (shape = run-doctor Diagnosis): a missing folder / spawn error is
+ *  infra (fix who makes the path — the workspace declaration), anything else is read from the reason itself. */
+export function deskRepeatDiagnosis(r: Pick<RepeatedWhy, 'why' | 'count'>): { cls: string; kind: 'infra' | 'unknown'; rx: string } {
+  if (/ENOENT|no such file|gave no pid|missing/iu.test(r.why)) return { cls: 'desk-launch-enoent', kind: 'infra', rx: `발사 경로(cwd·TMPDIR·작업 폴더)가 없다 ×${r.count} — 그 폴더를 누가 만드는지(작업 공간 선언) 고친다` };
+  return { cls: 'desk-repeat', kind: 'unknown', rx: `같은 이유 ×${r.count} — 원문 확인 뒤 뿌리 수리` };
 }

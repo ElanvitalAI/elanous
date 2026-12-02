@@ -411,3 +411,25 @@ test('APP-BUILD-SESSION-REFRESH: explicit disconnect removes a valid or expired 
   expect(() => disconnectMemberSession(input.configDir, now)).toThrow('안전하게 확인하지 못했습니다');
   expect(readdirSync(input.configDir)).toEqual(['member-session.json']);
 });
+
+test('APP-BUILD-SESSION-REFRESH: concurrent disconnect of an expired file during exchange still publishes atomically', async () => {
+  const clock = Date.parse('2026-11-14T00:00:00.000Z');
+  let configDir = '';
+  const fetchImpl = (async (url: RequestInfo | URL) => {
+    if (String(url).endsWith('/exchange')) return Response.json({ sessionToken: token, expiresAt, appSlot: { appSlug: 'demo-app' } });
+    if (String(url).includes('/v1/members/owner')) {
+      expect(disconnectMemberSession(configDir, clock)).toEqual({ removed: true, appSlug: 'demo-app' });
+      return Response.json({ memberId: 'member-server-verified' });
+    }
+    return Response.json({ error: 'relay-unavailable' }, { status: 503 });
+  }) as typeof fetch;
+  const input = handoff(fetchImpl);
+  configDir = input.configDir;
+  const file = join(configDir, 'member-session.json');
+  writeFileSync(file, JSON.stringify({ nexusUrl: input.nexusUrl, sessionToken: 'aps_abSessionExpired',
+    expiresAt: new Date(clock - 1).toISOString(), appSlug: 'demo-app' }), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  expect(await connectApprovedMemberSession(input)).toEqual({ expiresAt, relayKeyUnavailable: true });
+  expect(readTuiMemberSession(file, clock)?.sessionToken).toBe(token);
+  expect(readdirSync(configDir)).toEqual(['member-session.json']);
+});

@@ -6,7 +6,7 @@ card:
   role: primary
   extensions: [elanous.dev/arg]
 triggers:
-  events: [gate.verdict, release.incident, run.failed]
+  events: [gate.failed, gate.verdict, release.incident, run.failed]
 # Source: RLA ARG RFC §2d — proposal authority only; D2/D3 actions require their separate board/human decisions.
 authority: [reroute, add-node, repair, hitl, skip-node, gate-waiver, regression-response, emergency-release]
 policy:
@@ -37,6 +37,7 @@ supervisor:
   role: primary
   supervises: [release-loop]
   signals:
+    - { signal: gate.failed, actor: final }
     - { signal: gate.verdict, actor: final }
     - { signal: release.incident, actor: final }
     - { signal: run.failed, actor: observer }

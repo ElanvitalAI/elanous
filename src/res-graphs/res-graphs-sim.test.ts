@@ -208,7 +208,7 @@ describe('release reservation', () => {
     clock = new Date('2026-11-25T17:30:00Z'); // cut − 90m
     expect(await key()).toBe('res-phase:reserved@0.3.36');
     expect(sync()).toMatchObject({ change: 'reserved', phase: 'pre-cut' });
-    expect(loadReservation(root())).toMatchObject({ active: true, nonReleaseSlots: 1, host: 'node-b' });
+    expect(loadReservation(root())).toMatchObject({ active: true, nonReleaseSlots: 1, host: 'msb1' });
     clock = new Date('2026-11-25T19:30:00Z');
     expect(await key()).toBe('res-phase:reserved@0.3.36'); // pre-cut → window keeps one key (no re-fire)
     expect(sync()).toMatchObject({ change: 'unchanged', phase: 'window' });

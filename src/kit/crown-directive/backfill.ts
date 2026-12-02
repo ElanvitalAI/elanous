@@ -7,7 +7,8 @@
  * 5/5 isolated test-universe recall, and writes the MEMORY-BACKFILL.md ledger.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   CROWN_CARD_PREFIX,
@@ -71,11 +72,35 @@ export interface BackfillRawSourceItem {
   readonly recallQuery?: string;
 }
 
+export interface BackfillSourceReadFailure {
+  readonly sourceKind: BackfillSourceKind;
+  readonly sourceRef: string;
+  readonly error: string;
+}
+
+export interface BackfillWriteFailure {
+  readonly cardName: string;
+  readonly sourceKind: BackfillSourceKind;
+  readonly sourceRef: string;
+  readonly error: string;
+}
+
+export interface BackfillRerunComparison {
+  readonly existingBefore: number;
+  readonly duplicateSkipped: number;
+  readonly newRecorded: number;
+  readonly existingAfter: number;
+  readonly zeroDuplicates: boolean;
+}
+
+export type BackfillSourceReaders = Partial<Record<BackfillSourceKind, () => readonly Omit<BackfillRawSourceItem, 'sourceKind'>[]>>;
+
 export interface BackfillSourcesInput {
   readonly contextBus?: readonly Omit<BackfillRawSourceItem, 'sourceKind'>[];
   readonly crownBus?: readonly Omit<BackfillRawSourceItem, 'sourceKind'>[];
   readonly crownDirectiveMail?: readonly Omit<BackfillRawSourceItem, 'sourceKind'>[];
   readonly claudeOpMemory?: readonly Omit<BackfillRawSourceItem, 'sourceKind'>[];
+  readonly sourceFailures?: readonly BackfillSourceReadFailure[];
 }
 
 export interface NormalizedBackfillCandidate extends BackfillRawSourceItem {
@@ -127,6 +152,9 @@ export interface BackfillRecallReport {
 export interface BackfillRunResult {
   readonly gaps: readonly SeatMemoryGapRow[];
   readonly sourceCounts: Readonly<Record<BackfillSourceKind, number>>;
+  readonly unreadSources: readonly BackfillSourceReadFailure[];
+  readonly failedWrites: readonly BackfillWriteFailure[];
+  readonly rerunComparison: BackfillRerunComparison;
   readonly plan: BackfillPlan;
   readonly recordedNames: readonly string[];
   readonly pinnedNames: readonly string[];
@@ -343,12 +371,14 @@ function queryForCandidate(c: NormalizedBackfillCandidate): string {
  * (zero ambient `~/.claude` leakage), and verifies superseded cards do not leak into turn recall.
  */
 export function verifyBackfillRecall(opts: {
+  readonly seat?: string;
   readonly opSeatDir: string;
   readonly commonDir?: string;
   readonly recordedCandidates: readonly NormalizedBackfillCandidate[];
   readonly supersededNames?: readonly string[];
   readonly sampleSize?: number;
   readonly seed?: number;
+  readonly now?: Date;
 }): BackfillRecallReport {
   const count = opts.sampleSize ?? 5; // Source: #41252 MEMORY-BACKFILL-CROWN doneCriterion samples 5 cards for 5/5 recall.
   const seed = opts.seed ?? 1128;
@@ -363,9 +393,10 @@ export function verifyBackfillRecall(opts: {
     const searchHits = searchSeatAndCommonMemories(query, opts.opSeatDir, opts.commonDir, opts.recordedCandidates.length);
     const searchHit = searchHits.some((h) => h.entry.name === cand.cardName);
     const recalled = recallSeatMemoriesForTurn({
-      seat: 'OP',
+      seat: opts.seat ?? 'OP',
       dir: opts.opSeatDir,
       text: query,
+      ...(opts.now ? { now: opts.now } : {}),
     });
     const turnNames = recalled?.names ?? [];
     const turnRecallHit = turnNames.includes(cand.cardName);
@@ -392,10 +423,50 @@ export function verifyBackfillRecall(opts: {
   };
 }
 
+function resolveBackfillSources(
+  sources: BackfillSourcesInput,
+  readers?: BackfillSourceReaders,
+): { readonly resolved: BackfillSourcesInput; readonly unreadSources: BackfillSourceReadFailure[] } {
+  const unreadSources: BackfillSourceReadFailure[] = [...(sources.sourceFailures ?? [])];
+  if (!readers) return { resolved: sources, unreadSources };
+
+  const sourceMap: { kind: BackfillSourceKind; key: 'contextBus' | 'crownBus' | 'crownDirectiveMail' | 'claudeOpMemory' }[] = [
+    { kind: 'context-bus', key: 'contextBus' },
+    { kind: 'crown-bus', key: 'crownBus' },
+    { kind: 'crown-directive-mail', key: 'crownDirectiveMail' },
+    { kind: 'claude-op-memory', key: 'claudeOpMemory' },
+  ];
+  const merged: Record<'contextBus' | 'crownBus' | 'crownDirectiveMail' | 'claudeOpMemory', readonly Omit<BackfillRawSourceItem, 'sourceKind'>[] | undefined> = {
+    contextBus: sources.contextBus,
+    crownBus: sources.crownBus,
+    crownDirectiveMail: sources.crownDirectiveMail,
+    claudeOpMemory: sources.claudeOpMemory,
+  };
+
+  for (const { kind, key } of sourceMap) {
+    const reader = readers[kind];
+    if (!reader) continue;
+    try {
+      const readItems = reader();
+      merged[key] = [...(merged[key] ?? []), ...readItems];
+    } catch (error) {
+      unreadSources.push({
+        sourceKind: kind,
+        sourceRef: kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { resolved: merged, unreadSources };
+}
+
 export function renderBackfillLedgerMarkdown(opts: {
   readonly dateLabel: string;
   readonly gaps: readonly SeatMemoryGapRow[];
   readonly sourceCounts: Readonly<Record<BackfillSourceKind, number>>;
+  readonly unreadSources?: readonly BackfillSourceReadFailure[];
+  readonly failedWrites?: readonly BackfillWriteFailure[];
+  readonly rerunComparison?: BackfillRerunComparison;
   readonly plan: BackfillPlan;
   readonly recordedNames: readonly string[];
   readonly pinnedNames: readonly string[];
@@ -403,6 +474,24 @@ export function renderBackfillLedgerMarkdown(opts: {
   readonly promotedToCommonNames: readonly string[];
   readonly recall: BackfillRecallReport;
 }): string {
+  const unreadSources = opts.unreadSources ?? [];
+  const failedWrites = opts.failedWrites ?? [];
+  const unreadByKind = new Map<BackfillSourceKind, BackfillSourceReadFailure[]>();
+  for (const u of unreadSources) {
+    const arr = unreadByKind.get(u.sourceKind) ?? [];
+    arr.push(u);
+    unreadByKind.set(u.sourceKind, arr);
+  }
+  const failedWriteByCard = new Map(failedWrites.map((f) => [f.cardName, f]));
+  const sourceKinds: BackfillSourceKind[] = ['context-bus', 'crown-bus', 'crown-directive-mail', 'claude-op-memory'];
+  const comparison = opts.rerunComparison ?? {
+    existingBefore: 0,
+    duplicateSkipped: opts.plan.duplicates.length,
+    newRecorded: opts.recordedNames.length,
+    existingAfter: opts.recordedNames.length,
+    zeroDuplicates: true,
+  };
+
   const lines: string[] = [
     `# MEMORY-BACKFILL — ${CROWN} 지시 소급 기록 (${opts.dateLabel})`,
     '',
@@ -412,38 +501,59 @@ export function renderBackfillLedgerMarkdown(opts: {
     ...opts.gaps.map((g) => `| ${g.seat} | ${g.cardCount} | ${g.lastRecordedAt ?? '없음'} | ${g.lastCardName ?? '-'} |`),
     '',
     '## 2. 원천 전수 건수',
-    '| 원천 | 건수 |',
-    '|---|---|',
-    `| context-bus | ${opts.sourceCounts['context-bus']} |`,
-    `| crown-bus | ${opts.sourceCounts['crown-bus']} |`,
-    `| crown-directive-mail | ${opts.sourceCounts['crown-directive-mail']} |`,
-    `| claude-op-memory | ${opts.sourceCounts['claude-op-memory']} |`,
+    '| 원천 | 건수 | 열람 상태 |',
+    '|---|---|---|',
+    ...sourceKinds.map((kind) => {
+      const failures = unreadByKind.get(kind);
+      const status = failures?.length
+        ? `미열람 (${failures.map((f) => f.error.replace(/\|/gu, '/')).join('; ')})`
+        : '열람 완료';
+      return `| ${kind} | ${opts.sourceCounts[kind]} | ${status} |`;
+    }),
     '',
     '## 3. 후보 표 (원문 · 시각 · 출처 · 대상 자리 · 상태)',
     '| 카드 | 원문 | 시각 | 출처 | 대상 자리 | 상태 |',
     '|---|---|---|---|---|---|',
     ...opts.plan.candidates.map((p) => {
-      const status = p.disposition === 'record-pin'
-        ? '기록+고정'
-        : p.disposition === 'record-unpinned'
-          ? '기록'
-          : p.disposition === 'superseded'
-            ? `대체됨(${p.supersededBy ?? ''})`
-            : p.disposition === 'duplicate'
-              ? '중복제거'
-              : '만료';
+      const failedWrite = failedWriteByCard.get(p.candidate.cardName);
+      const status = failedWrite
+        ? `쓰기 실패 (${failedWrite.error.replace(/\|/gu, '/')})`
+        : p.disposition === 'record-pin'
+          ? '기록+고정'
+          : p.disposition === 'record-unpinned'
+            ? '기록'
+            : p.disposition === 'superseded'
+              ? `대체됨(${p.supersededBy ?? ''})`
+              : p.disposition === 'duplicate'
+                ? '중복제거'
+                : '만료';
       return `| ${p.candidate.cardName} | ${p.candidate.quote.replace(/\|/gu, '/')} | ${p.candidate.recordedAt} | ${p.candidate.sourceKind}:${p.candidate.sourceRef} | ${p.candidate.targetSeats.join(',')} | ${status} |`;
     }),
     '',
     '## 4. 대체됨 표시 및 기록/고정 요약',
     `- OP 신규 기록: ${opts.recordedNames.length}건`,
     `- OP 고정(현재 유효분만): ${opts.pinnedNames.length}건`,
+    `- 쓰기 실패(성공 미집계): ${failedWrites.length}건`,
+    `- 미열람 출처: ${unreadSources.length}건`,
     `- 기존 카드 대체됨 표시: ${opts.supersededExistingNames.length}건 (${opts.supersededExistingNames.join(', ') || '없음'})`,
     `- 공통 승격: ${opts.promotedToCommonNames.length}건`,
     '',
     '## 5. 시험 우주 회상 시험',
     `- 결과: ${opts.recall.hits}/${opts.recall.sampled} (${opts.recall.passed ? 'PASS' : 'FAIL'} · 대체됨 누출 ${opts.recall.supersededLeakCount})`,
     ...opts.recall.rows.map((r) => `- ${r.cardName}: search=${r.searchHit ? 'hit' : 'miss'} · turnRecall=${r.turnRecallHit ? 'hit' : 'miss'}`),
+    '',
+    '## 6. 미열람 출처 및 원천 읽기 실패',
+    ...(unreadSources.length
+      ? unreadSources.map((u) => `- 미열람 · ${u.sourceKind} (${u.sourceRef}): ${u.error}`)
+      : ['- 없음']),
+    '',
+    '## 7. 쓰기 실패 후보 (성공 미집계)',
+    ...(failedWrites.length
+      ? failedWrites.map((f) => `- 실패 후보 · ${f.cardName} (${f.sourceKind}:${f.sourceRef}): ${f.error}`)
+      : ['- 없음']),
+    '',
+    '## 8. 재실행 및 기존 카드 대조',
+    `- 기존 카드와 대조: 실행 전 ${comparison.existingBefore}건 · 중복 제외 ${comparison.duplicateSkipped}건 · 신규 기록 ${comparison.newRecorded}건 · 실행 후 ${comparison.existingAfter}건 · 중복 ${comparison.zeroDuplicates ? 0 : '감지'}`,
     '',
   ];
   return lines.join('\n');
@@ -455,7 +565,10 @@ export function renderBackfillLedgerMarkdown(opts: {
 export function runCrownMemoryBackfill(opts: {
   readonly stateRoot: string;
   readonly memoryBase?: string;
+  readonly targetSeat?: string;
   readonly sources: BackfillSourcesInput;
+  readonly sourceReaders?: BackfillSourceReaders;
+  readonly writeCard?: typeof saveSeatMemory;
   readonly seats?: readonly string[];
   readonly now?: Date;
   readonly policy?: CrownDirectivePolicy;
@@ -466,20 +579,25 @@ export function runCrownMemoryBackfill(opts: {
   const now = opts.now ?? new Date();
   const nowMs = now.getTime();
   const policy = opts.policy ?? loadCrownDirectivePolicy();
+  const targetSeat = normalizeBackfillSeat(opts.targetSeat ?? policy.memorySeat);
   const memoryBase = opts.memoryBase ?? join(opts.stateRoot, 'elanous', 'memory');
-  const opSeatDir = seatMemoryDir(policy.memorySeat, memoryBase);
+  const opSeatDir = seatMemoryDir(targetSeat, memoryBase);
   const commonDir = join(memoryBase, '_common');
   mkdirSync(opSeatDir, { recursive: true });
   mkdirSync(commonDir, { recursive: true });
 
+  const { resolved, unreadSources } = resolveBackfillSources(opts.sources, opts.sourceReaders);
   const gaps = measureSeatMemoryGaps({ memoryBase, seats: opts.seats, nowMs });
-  const { candidates, sourceCounts } = collectCrownBackfillCandidates(opts.sources, nowMs, policy.defaultExpiryH);
+  const { candidates, sourceCounts } = collectCrownBackfillCandidates(resolved, nowMs, policy.defaultExpiryH);
   const existingSeatCards = listSeatMemories(opSeatDir);
+  const existingBefore = existingSeatCards.length;
   const existingDirectiveCards = readDirectiveCards(opts.stateRoot);
 
   const plan = planCrownBackfill({ candidates, existingSeatCards, existingDirectiveCards });
+  const writeCard = opts.writeCard ?? saveSeatMemory;
   const recordedNames: string[] = [];
   const pinnedNames: string[] = [];
+  const failedWrites: BackfillWriteFailure[] = [];
   const supersededExistingNames: string[] = [];
   const promotedToCommonNames: string[] = [];
   const recordedCandidates: NormalizedBackfillCandidate[] = [];
@@ -496,36 +614,57 @@ export function runCrownMemoryBackfill(opts: {
       },
       policy,
     );
-    if (isActive(card, nowMs)) {
-      recordDirectiveCard(opts.stateRoot, card);
-    }
     const supersedesLines = (c.supersedes ?? []).map((s) => `supersedes: ${s}`);
     const body = [
       directiveMemoryBody(card),
       `출처 구분: ${c.sourceKind} (${c.sourceRef})`,
       ...supersedesLines,
     ].join('\n');
-    const saved = saveSeatMemory(
-      {
-        name: c.cardName,
-        description: directiveMemoryDescription(card),
-        type: 'feedback',
-        body,
-      },
-      opSeatDir,
-      policy.memorySeat,
-      {
-        origin: 'crown-backfill',
-        now,
-        meta: {
-          kind: policy.memoryKind as never,
-          scope: policy.memoryScope as never,
-          sourceEventId: c.sourceRef,
-          reason: `${CROWN} 소급 기록`,
+
+    let saved: ReturnType<typeof saveSeatMemory>;
+    try {
+      saved = writeCard(
+        {
+          name: c.cardName,
+          description: directiveMemoryDescription(card),
+          type: 'feedback',
+          body,
         },
-      },
-    );
-    if (!saved.ok) continue;
+        opSeatDir,
+        targetSeat,
+        {
+          origin: 'crown-backfill',
+          now,
+          meta: {
+            kind: policy.memoryKind as never,
+            scope: policy.memoryScope as never,
+            sourceEventId: c.sourceRef,
+            reason: `${CROWN} 소급 기록`,
+          },
+        },
+      );
+    } catch (error) {
+      failedWrites.push({
+        cardName: c.cardName,
+        sourceKind: c.sourceKind,
+        sourceRef: c.sourceRef,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
+    if (!saved.ok) {
+      failedWrites.push({
+        cardName: c.cardName,
+        sourceKind: c.sourceKind,
+        sourceRef: c.sourceRef,
+        error: saved.error,
+      });
+      continue;
+    }
+
+    if (isActive(card, nowMs)) {
+      recordDirectiveCard(opts.stateRoot, card);
+    }
     recordedNames.push(c.cardName);
     recordedCandidates.push(c);
     if (planned.disposition === 'record-pin') {
@@ -545,19 +684,34 @@ export function runCrownMemoryBackfill(opts: {
   }
 
   const recall = verifyBackfillRecall({
+    seat: targetSeat,
     opSeatDir,
     commonDir,
     recordedCandidates,
     supersededNames: supersededExistingNames,
     sampleSize: opts.sampleSize ?? 5,
     seed: opts.seed ?? 1128,
+    now,
   });
+
+  const existingAfter = listSeatMemories(opSeatDir).length;
+  const rerunComparison: BackfillRerunComparison = {
+    existingBefore,
+    duplicateSkipped: plan.duplicates.length,
+    newRecorded: recordedNames.length,
+    existingAfter,
+    zeroDuplicates: recordedNames.every((n) => !existingSeatCards.some((e) => e.name === n))
+      && existingAfter === existingBefore + recordedNames.length,
+  };
 
   const dateLabel = now.toISOString().slice(0, 10);
   const ledgerMarkdown = renderBackfillLedgerMarkdown({
     dateLabel,
     gaps,
     sourceCounts,
+    unreadSources,
+    failedWrites,
+    rerunComparison,
     plan,
     recordedNames,
     pinnedNames,
@@ -576,6 +730,9 @@ export function runCrownMemoryBackfill(opts: {
   return {
     gaps,
     sourceCounts,
+    unreadSources,
+    failedWrites,
+    rerunComparison,
     plan,
     recordedNames,
     pinnedNames,
@@ -584,5 +741,127 @@ export function runCrownMemoryBackfill(opts: {
     recall,
     ledgerMarkdown,
     ledgerPath: writtenLedgerPath,
+  };
+}
+
+/** Normalize CLI seat flag (accepts `eln-OP` or `OP`). */
+export function normalizeBackfillSeat(raw?: string): string {
+  const cleaned = String(raw ?? 'OP').trim().replace(/^eln[-:]/iu, '').toUpperCase();
+  return cleaned || 'OP';
+}
+
+/** Load 4 backfill sources from a JSON bundle or per-source JSON files under `stateRoot/backfill-sources/`, capturing read failures as unread sources. */
+export function loadCrownBackfillSourcesFromRoot(opts: {
+  readonly stateRoot: string;
+  readonly sourcesJsonPath?: string;
+}): BackfillSourcesInput {
+  if (opts.sourcesJsonPath) {
+    try {
+      const parsed = JSON.parse(readFileSync(opts.sourcesJsonPath, 'utf8')) as BackfillSourcesInput;
+      return {
+        ...(parsed.contextBus ? { contextBus: parsed.contextBus } : {}),
+        ...(parsed.crownBus ? { crownBus: parsed.crownBus } : {}),
+        ...(parsed.crownDirectiveMail ? { crownDirectiveMail: parsed.crownDirectiveMail } : {}),
+        ...(parsed.claudeOpMemory ? { claudeOpMemory: parsed.claudeOpMemory } : {}),
+        ...(parsed.sourceFailures ? { sourceFailures: parsed.sourceFailures } : {}),
+      };
+    } catch (error) {
+      return {
+        sourceFailures: [{
+          sourceKind: 'context-bus',
+          sourceRef: opts.sourcesJsonPath,
+          error: error instanceof Error ? error.message : String(error),
+        }],
+      };
+    }
+  }
+
+  const sourceFiles: { kind: BackfillSourceKind; key: 'contextBus' | 'crownBus' | 'crownDirectiveMail' | 'claudeOpMemory'; file: string }[] = [
+    { kind: 'context-bus', key: 'contextBus', file: 'context-bus.json' },
+    { kind: 'crown-bus', key: 'crownBus', file: 'crown-bus.json' },
+    { kind: 'crown-directive-mail', key: 'crownDirectiveMail', file: 'crown-directive-mail.json' },
+    { kind: 'claude-op-memory', key: 'claudeOpMemory', file: 'claude-op-memory.json' },
+  ];
+  const baseDir = join(opts.stateRoot, 'backfill-sources');
+  const loaded: Record<'contextBus' | 'crownBus' | 'crownDirectiveMail' | 'claudeOpMemory', readonly Omit<BackfillRawSourceItem, 'sourceKind'>[] | undefined> = {
+    contextBus: undefined,
+    crownBus: undefined,
+    crownDirectiveMail: undefined,
+    claudeOpMemory: undefined,
+  };
+  const failures: BackfillSourceReadFailure[] = [];
+
+  for (const spec of sourceFiles) {
+    const filePath = join(baseDir, spec.file);
+    if (!existsSync(filePath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+      if (!Array.isArray(parsed)) throw new Error(`${spec.file} must contain a JSON array`);
+      loaded[spec.key] = parsed as Omit<BackfillRawSourceItem, 'sourceKind'>[];
+    } catch (error) {
+      failures.push({
+        sourceKind: spec.kind,
+        sourceRef: filePath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { ...loaded, ...(failures.length ? { sourceFailures: failures } : {}) };
+}
+
+/** CLI runner for `memory-backfill --seat eln-OP --universe test` (isolated by default in `test` universe). */
+export function runCrownMemoryBackfillCli(opts: {
+  readonly seat?: string;
+  readonly universe?: string;
+  readonly stateRoot?: string;
+  readonly memoryBase?: string;
+  readonly sourcesJsonPath?: string;
+  readonly ledgerPath?: string;
+  readonly sampleSize?: number;
+  readonly seed?: number;
+  readonly failSource?: BackfillSourceKind;
+  readonly failWrite?: boolean;
+  readonly now?: Date;
+}): BackfillRunResult & { readonly universe: 'test' | 'ops'; readonly seat: string; readonly stateRoot: string } {
+  const universe: 'test' | 'ops' = opts.universe === 'ops' ? 'ops' : 'test';
+  const seat = normalizeBackfillSeat(opts.seat);
+  if (universe === 'ops' && !opts.stateRoot) {
+    throw new Error('memory-backfill --universe ops requires an explicit --state-root path');
+  }
+  const now = opts.now ?? new Date();
+  const stateRoot = opts.stateRoot ?? mkdtempSync(join(tmpdir(), 'elanous-backfill-test-'));
+  const dateCompact = now.toISOString().slice(0, 10).replace(/-/gu, '');
+  const ledgerPath = opts.ledgerPath ?? join(stateRoot, 'seat-state', seat, 'evidence', dateCompact, 'MEMORY-BACKFILL.md');
+  const sources = loadCrownBackfillSourcesFromRoot({ stateRoot, ...(opts.sourcesJsonPath ? { sourcesJsonPath: opts.sourcesJsonPath } : {}) });
+
+  const sourceReaders: BackfillSourceReaders | undefined = universe === 'test' && opts.failSource
+    ? {
+        [opts.failSource]: () => {
+          throw new Error(`injected read failure for ${opts.failSource}`);
+        },
+      }
+    : undefined;
+  const writeCard: typeof saveSeatMemory | undefined = universe === 'test' && opts.failWrite
+    ? () => ({ ok: false, error: 'injected card write failure' })
+    : undefined;
+
+  const result = runCrownMemoryBackfill({
+    stateRoot,
+    ...(opts.memoryBase ? { memoryBase: opts.memoryBase } : {}),
+    targetSeat: seat,
+    sources,
+    ...(sourceReaders ? { sourceReaders } : {}),
+    ...(writeCard ? { writeCard } : {}),
+    now,
+    ledgerPath,
+    ...(opts.sampleSize !== undefined ? { sampleSize: opts.sampleSize } : {}),
+    ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+  });
+
+  return {
+    ...result,
+    universe,
+    seat,
+    stateRoot,
   };
 }

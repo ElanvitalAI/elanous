@@ -19,7 +19,7 @@ export const OPS_WORK_POLICY_PATH = join(OPS_WORK_REPO, 'graphs', 'policies', 'o
 /** Where ops graphs are declared (repo). Trigger graphs under graphs/triggers may carry the same header. */
 export const OPS_GRAPH_DIRS = ['graphs/ops', 'graphs/triggers'] as const;
 
-export type ArgChangeKind = 'retry-edge' | 'bypass-edge' | 'param' | 'add-node' | 'remove-node';
+export type ArgChangeKind = 'retry-edge' | 'bypass-edge' | 'param' | 'add-node' | 'remove-node' | 'replan';
 export interface ArgChangeRule { readonly level: 0 | 1 | 2 | 3; readonly disposition: 'apply' | 'propose' }
 export interface OpsWorkPolicy {
   readonly header: { readonly required: readonly string[]; readonly supervisorKinds: readonly string[] };
@@ -50,7 +50,7 @@ export function parseOpsWorkPolicy(text: string): OpsWorkPolicy {
   const patterns: Record<string, RegExp> = {};
   for (const [k, v] of Object.entries(rec(s.input_patterns))) if (typeof v === 'string') patterns[k] = new RegExp(v, 'u');
   const changes = {} as Record<ArgChangeKind, ArgChangeRule>;
-  for (const kind of ['retry-edge', 'bypass-edge', 'param', 'add-node', 'remove-node'] as const) {
+  for (const kind of ['retry-edge', 'bypass-edge', 'param', 'add-node', 'remove-node', 'replan'] as const) {
     const r = rec(rec(a.changes)[kind]);
     const level = r.level; const disposition = r.disposition;
     if (![0, 1, 2, 3].includes(level as number) || (disposition !== 'apply' && disposition !== 'propose')) throw new Error(`ops-work policy: arg.changes.${kind} needs level 0–3 and disposition apply|propose`);
@@ -237,6 +237,8 @@ export interface ArgChange {
   /** retry-edge: = node · bypass-edge: an existing node to route the failure to. */
   readonly to?: string;
   readonly param?: { readonly key: string; readonly value: number };
+  /** add-node: the node to add after `node` — its recipe decides «in the vocabulary» (a recipe the graph already uses) or not. */
+  readonly newNode?: { readonly id: string; readonly kind: string; readonly recipe: string };
   readonly by: string;
   readonly reason: string;
 }
@@ -247,7 +249,10 @@ export type ArgVerdict =
 
 /** Decide one supervisor change against the header: effectiveCap = min(parent, graph cap, node cap) · frozen nodes and graphs
  *  without a supervisor change nothing · only the declared supervisor may change it · L3 kinds are proposals (owner approves). */
-export function opsArgDecision(header: OpsHeader | null, change: ArgChange, policy: OpsWorkPolicy, parentCap = 3): ArgVerdict {
+export function opsArgDecision(header: OpsHeader | null, change: ArgChange, policy: OpsWorkPolicy, parentCap = 3, vocabulary: readonly string[] | null = null): ArgVerdict {
+  // an add-node whose recipe the graph does not use yet is outside the vocabulary — a replan (L3 · proposal), not an L2 change
+  if (change.kind === 'add-node' && change.newNode && vocabulary && !vocabulary.includes(change.newNode.recipe))
+    return opsArgDecision(header, { ...change, kind: 'replan' }, policy, parentCap, null);
   if (!header?.supervisor || !header.arg) return { disposition: 'refuse', why: '감독자 선언이 없는 고정 그래프 — 구조 변경 0(실행만)' };
   if (change.by.trim().toUpperCase() !== header.supervisor) return { disposition: 'refuse', why: `${change.by} 는 이 그래프의 감독자(${header.supervisor})가 아니다` };
   const touched = [change.node, ...(change.to ? [change.to] : [])];

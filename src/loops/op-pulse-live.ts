@@ -33,7 +33,7 @@ export function livePulseProbesWithPlanner(roots: { stateRoot: string; seatState
     ...livePulseProbes(),
     nextActionState: async (now: Date) => (await import('./op-next-action-live.js')).liveNextActionState(roots, now),
     nextActuators: () => (require('./op-next-action-live.js') as typeof import('./op-next-action-live.js')).liveNextActuators(roots),
-    throughput: async (now: Date, stage: string) => (await (await import('./throughput-controller-live.js')).runThroughputLive(roots, now, stage)).block,
+    throughput: async (now: Date, stage: string) => { const r = await (await import('./throughput-controller-live.js')).runThroughputLive(roots, now, stage); return { block: r.block, head: r.head }; },
     // OP-WORLD-LENS — the world card rides the brief (computed fresh · cache refreshed · Δ against OP's last turn, not advanced).
     worldCard: async (now: Date) => (await import('../op-world/world-lens.js')).freshLensLines('OP', now),
     // BURST-ACTUATOR-WIRED — the lane doors a live burst launches through (els new · eln hosts start · els close).
@@ -215,6 +215,13 @@ export function livePulseProbes(): PulseProbes {
         finally { store.close(); }
       } catch { return []; }
     },
+    // OP-TURN-KPI-FIRST — the event-driven pulse: a KPI-drop incident opened since the last pulse (kit/kpi-drop · fail-open null).
+    kpiEvent(lastPulseAt) {
+      try {
+        const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+        return (require('../kit/kpi-drop/live.js') as typeof import('../kit/kpi-drop/live.js')).kpiDropEventSince(effectiveInstanceRoot(), lastPulseAt);
+      } catch { return null; }
+    },
     async measure(now) {
       const unmeasured: string[] = [];
       const nowMs = now.getTime();
@@ -262,13 +269,15 @@ export function livePulseProbes(): PulseProbes {
         const report = await collectUnifiedUsage();
         for (const r of report.rows) if (r.provider === 'codex' || r.provider === 'openrouter') budget.push(`${r.provider}:${r.accountName} ${JSON.stringify(r.subscription).slice(0, 60)}`);
       } catch (e) { unmeasured.push(`budget(${short(e)})`); }
+      const { isSupplyReadyCell } = await import('../kit/supply-ready/index.js');
+      const closedIds = new Set((items ?? []).filter(i => i.status === 'green' || i.status === 'done').map(i => i.id));
       const landedPrsBySpace = new Map<string, number>(); const greenBySpace = new Map<string, number>();
       const readyBySpace = new Map<string, number>(); const p0New: number[] = [];
       for (const i of items ?? []) {
         const s = spaceOf(i.owner) ?? 'POOL';
         const t = Date.parse(i.updatedAt);
         if (i.status === 'green' && nowMs - t <= HOUR) greenBySpace.set(s, (greenBySpace.get(s) ?? 0) + 1);
-        if (i.status === 'yellow') readyBySpace.set(s, (readyBySpace.get(s) ?? 0) + 1);
+        if (isSupplyReadyCell({ ...i, coordinatorHeld: true }, { closed: closedIds })) readyBySpace.set(s, (readyBySpace.get(s) ?? 0) + 1);
         if (i.priority === 'P0' && nowMs - t <= HOUR) p0New.push(t);
         for (const m of (i.evidence ?? '').matchAll(/#(\d{3,6})\b/g)) if (landed1h?.has(Number(m[1]))) landedPrsBySpace.set(s, (landedPrsBySpace.get(s) ?? 0) + 1);
       }

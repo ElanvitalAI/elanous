@@ -8,7 +8,7 @@
 // Label format:
 //
 //   ● mba     MacBook Air            2m ago
-//   ○ node-b    Mac Studio B1          never
+//   ○ msb1    Mac Studio B1          never
 //
 // Foreground marker (●) flags the host we're currently connected
 // to (matches workingDir.remote.host.name). Relative timestamp

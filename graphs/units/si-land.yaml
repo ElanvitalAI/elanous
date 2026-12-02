@@ -1,0 +1,68 @@
+# SI-LAND-UNIT (0.4.12 P1 · W3 3f · LAND-AS-EXECUTE):
+# Reusable landing subgraph unit composing `main-sync` -> `regate` -> `open-pr` -> `merge`
+# using in-process stage handlers (`handler:si-main-sync`, `handler:si-regate`,
+# `handler:si-open-pr`, `handler:si-merge`) for make-code v1.
+graph_id: si-land
+version: 1
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, rework, needs-human, failed]
+entry_node: main-sync
+terminal_nodes: [done, rework, needs-human, failed]
+nodes:
+  - node_id: main-sync
+    kind: git
+    recipe: 'handler:si-main-sync'
+    max_visits: 4
+    contract: { inputs: [ask, context, prior], tools: external-write, outputs: [outcome, result, evidence] }
+  - node_id: regate
+    kind: gate
+    recipe: 'handler:si-regate'
+    max_visits: 4
+    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [outcome, result, evidence] }
+  - node_id: open-pr
+    kind: git
+    recipe: 'handler:si-open-pr'
+    max_visits: 4
+    contract: { inputs: [ask, context, prior], tools: external-write, outputs: [outcome, result, evidence] }
+  - node_id: merge
+    kind: git
+    recipe: 'handler:si-merge'
+    max_visits: 4
+    contract: { inputs: [ask, context, prior], tools: external-write, outputs: [outcome, result, evidence] }
+  - { node_id: done, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: rework, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - from: main-sync
+    on: outcome
+    map:
+      regate: regate
+      open-pr: open-pr
+      merge-conflict: needs-human
+      failed: failed
+  - from: regate
+    on: outcome
+    map:
+      open-pr: open-pr
+      needs-human: needs-human
+      rework: rework
+      gate-failed: failed
+  - from: open-pr
+    on: outcome
+    map:
+      merge: merge
+      pr-opened: done
+      worktree-completed: done
+      pr-declined: needs-human
+      open-pr-failed: failed
+  - from: merge
+    on: outcome
+    map:
+      merged: done
+      merge-ready: done
+      hold: needs-human
+      pr-opened: needs-human
+      merge-error: failed

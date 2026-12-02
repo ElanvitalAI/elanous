@@ -1,0 +1,9 @@
+# SUPERVISOR-LIVENESS-BOARD declarative policy (0.4.12)
+# Read-only liveness board over registered supervisor loops (last tick, heartbeat, stale/dead judgment).
+schema: 1
+defaultExpectedIntervalMs: 60000
+staleMultiplier: 2
+deadMultiplier: 5
+minDeadThresholdMs: 300000
+failClosedOnMissingTimestamps: true
+msPerSecond: 1000

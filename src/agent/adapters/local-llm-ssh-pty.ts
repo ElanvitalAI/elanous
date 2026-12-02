@@ -2,7 +2,7 @@
 // (PTY-over-SSH via `ssh -t <node> lms chat <model>`).
 //
 // Bundle 2 A landed the local-only adapter (`local-llm-pty`). A2
-// extends to Tailscale fleet nodes (node-b · mbp · …). Instead of
+// extends to Tailscale fleet nodes (msb1 · mbp · …). Instead of
 // generalizing the existing adapter (which would force resolveCommand
 // hook additions on the shared pty-adapter-factory recipe and touch
 // codex/claude/gemini indirectly), we register a sibling factory

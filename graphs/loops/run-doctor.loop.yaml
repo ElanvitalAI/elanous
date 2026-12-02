@@ -1,0 +1,42 @@
+apiVersion: elanous.dev/loop/v1
+id: 'loop:run-doctor@1'
+card:
+  title: Run Doctor Loop
+  supervises: [run-doctor-agent, autopsy-agent, run-supervisor-agent, ta-land-rate]
+  role: primary
+  extensions: [elanous.dev/arg]
+trigger:
+  cron: '*/10 * * * *'
+  events: [run.zombie, run.stalled, seat.question-stalled, run.failed]
+authority: [diagnose, handoff-autopsy, repair, wake-seat, hitl]
+policy:
+  scope: run
+  d1: [diagnose, handoff-autopsy, repair]
+  d2: [wake-seat]
+  d3: [hitl]
+  proposal: validate-before-apply
+  verificationFailure: rollback
+  approval: { resultType: input_required, requestState: required }
+knowledgePacks:
+  - ../loop-agents/_shared/knowhow.md
+  - ../loop-agents/run-doctor/knowhow.md
+supervisionGraph: ../triggers/run-doctor-agent.yaml
+supervisor:
+  apiVersion: elanous.dev/supervisor/v1
+  kind: supervisor
+  ref: 'loop:run-doctor@1'
+  role: primary
+  supervises: [run-doctor-agent, autopsy-agent, run-supervisor-agent, ta-land-rate]
+  signals:
+    - { signal: run.zombie, actor: final }
+    - { signal: run.stalled, actor: final }
+    - { signal: seat.question-stalled, actor: final }
+    - { signal: run.failed, actor: observer }
+  authority: [diagnose, handoff-autopsy, repair, wake-seat, hitl]
+  reportsTo: 'loop:coordinator@1'
+  escalation: { to: 'loop:coordinator@1', silenceAfter: PT15M }
+  memory:
+    instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+    template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+    global: { read: card-bound-only, write: none, promote: none }
+    provenance: required

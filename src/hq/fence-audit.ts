@@ -117,16 +117,28 @@ const READ_ONLY = /^(?:hq (?:heartbeat|arbiter-check|seen|lease status|fence-aud
 function isFenceRole(role: string | undefined): boolean {
   return !!role && (FENCE_ROLES as readonly string[]).includes(role);
 }
+/** Strip leading global elanous CLI flags (`--config-dir`, `--state-dir`, `--state-root`, `--test`) before matching subcommands. */
+function stripLeadingElanousOpts(args: readonly string[]): string[] {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i]!;
+    if (arg === '--test' || arg.startsWith('--test=')) { i += 1; continue; }
+    if (arg === '--config-dir' || arg === '--state-dir' || arg === '--state-root') { i += 2; continue; }
+    if (arg.startsWith('--config-dir=') || arg.startsWith('--state-dir=') || arg.startsWith('--state-root=')) { i += 1; continue; }
+    break;
+  }
+  return args.slice(i);
+}
 /** HOST-SCHEDULE-INTERNAL: the registry tick fences itself — it asks the HQ lease once and runs the `scope: hq` share only on
  *  the holder (src/hq/tick-gate.ts). Wrapping it in `hq fence` would also stop the host share on a standby. */
 const SELF_FENCED = /^loop trigger tick(?: |$)/;
 function isSelfFenced(script: string, args: string[]): boolean {
-  return /^(?:elanous|elanous\.mjs|eln)$/.test(script.split('/').pop() ?? '') && SELF_FENCED.test(args.slice(0, 3).join(' '));
+  return /^(?:elanous|elanous\.mjs|eln)$/.test(script.split('/').pop() ?? '') && SELF_FENCED.test(stripLeadingElanousOpts(args).slice(0, 3).join(' '));
 }
 function isReadOnly(script: string, args: string[]): boolean {
   if (/^(?:cd|echo|printf|date|true)$/.test(script.split('/').pop() ?? '')) return true;
   if (!/^(?:elanous|elanous\.mjs|eln)$/.test(script.split('/').pop() ?? '')) return false;
-  return READ_ONLY.test(args.slice(0, 3).join(' '));
+  return READ_ONLY.test(stripLeadingElanousOpts(args).slice(0, 3).join(' '));
 }
 const quote = (command: string) => `'${command.replaceAll("'", "'\"'\"'")}'`;
 

@@ -1,7 +1,7 @@
 // GATE-HOST-EXECUTOR (0.2.24): the release `gate` node has two executors for the SAME verdict.
 // `pod` (default) sweeps in k8s shard Pods; `host` sweeps in a clean clone on an SSH host (`gateRemote`).
 // The host executor is not a waiver: attribution (introduced/preexisting/baseline) and blocking stay identical —
-// it only lets an operator measure when the Pod infrastructure cannot (10-10: node-b containerd DeadlineExceeded × 4).
+// it only lets an operator measure when the Pod infrastructure cannot (10-10: msb1 containerd DeadlineExceeded × 4).
 
 export type GateExecutor = 'pod' | 'host';
 

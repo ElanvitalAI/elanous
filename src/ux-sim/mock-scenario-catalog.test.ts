@@ -422,14 +422,14 @@ test('MS-04 distinguishes missing credentials, temporary overload and rejected c
 }, 40_000);
 
 test('MS-07 distinguishes a full pool from a failed pool query', () => {
-  const pool = simPoolCap({ spec: 'pool-node-b@node-b', running: { 'pool-node-b': 2 } });
+  const pool = simPoolCap({ spec: 'pool-msb1@msb1', running: { 'pool-msb1': 2 } });
   expect(pool.recommendation).toMatchObject({ recommended: 0, limitedBy: 'pool-cap' });
-  const failedPoolQuery = simPoolCap({ spec: 'pool-node-b@node-b', running: {}, queryFailures: { 'pool-node-b': 'kubectl query failed' } });
+  const failedPoolQuery = simPoolCap({ spec: 'pool-msb1@msb1', running: {}, queryFailures: { 'pool-msb1': 'kubectl query failed' } });
   expect(failedPoolQuery.members[0]?.running).toBeUndefined();
   expect(failedPoolQuery.members[0]?.queryError).toBe('kubectl query failed');
   expect(failedPoolQuery.recommendation).toBeNull();
-  const queryFailureDevice = createFakeKubectl({ context: 'pool-node-b', node: 'node-1', failGetPods: 'connection refused' });
-  const measuredFailure = measurePoolLease(parsePodPool('pool-node-b@node-b'), { kubectl: queryFailureDevice.kubectl, skipDnsProbe: true });
+  const queryFailureDevice = createFakeKubectl({ context: 'pool-msb1', node: 'node-1', failGetPods: 'connection refused' });
+  const measuredFailure = measurePoolLease(parsePodPool('pool-msb1@msb1'), { kubectl: queryFailureDevice.kubectl, skipDnsProbe: true });
   const consumerDecision = recommendConcurrency(measuredFailure, { capacity: 2, accounts: -1, perAccount: -1 });
   expect(queryFailureDevice.calls.some((args) => args.includes('get') && args.includes('pods'))).toBe(true);
   expect(measuredFailure.members[0]).toMatchObject({ running: null, reason: expect.stringContaining('connection refused') });

@@ -54,8 +54,8 @@ export const APP_BUILD_OWNER_APPROVAL_WINDOW_MS = 15 * 60_000;
 /** 창 마감 뒤 승인 노드가 실패를 기록하고 도구가 돌아올 여유. 출처: 승인 transport 1회 상한 5s(capability-providers/app-build-publish-approval.ts) 의 12배. */
 export const SEAT_CAP_APPROVAL_DEFER_GRACE_MS = 60_000;
 
-/** 상한이 승인 도구 때문에 미룰 수 있는 최장 시간 — 상한 시각부터 승인 창 한 벌 ⊕ 여유. 이 뒤엔 미룸 없이 턴을 끊는다. */
-export const SEAT_CAP_APPROVAL_DEFER_MAX_MS = APP_BUILD_OWNER_APPROVAL_WINDOW_MS + SEAT_CAP_APPROVAL_DEFER_GRACE_MS;
+/** 상한이 승인 도구 때문에 미룰 수 있는 최장 시간 — 기본 벽시계(45분) 이후에도 2시간 빌드 봉인 수명(출처: src/nexus/apps/app-build-run-authority.ts TTL_MS = 2 * 60 * 60 * 1_000) 잔여 ⊕ 여유까지 버티고, 예산 밖의 무한 실행은 끊는다. */
+export const SEAT_CAP_APPROVAL_DEFER_MAX_MS = Math.max(APP_BUILD_OWNER_APPROVAL_WINDOW_MS, 2 * 60 * 60 * 1_000 - SEAT_TURN_CAP_DEFAULTS.maxWallMs) + SEAT_CAP_APPROVAL_DEFER_GRACE_MS;
 
 /** 미룬 상한에서 승인 도구가 돌아온 뒤 모델이 결과를 읽고 한 줄 요약으로 마감할 여유. 출처: 상한 안내(SEAT_TURN_CAP_TOOL_NOTICE) 뒤 요약 1회 응답 — 기본 벽시계 상한(45분) 안의 여유(2분 고정값). */
 export const SEAT_CAP_DEFERRED_WRAPUP_MS = 2 * 60_000;

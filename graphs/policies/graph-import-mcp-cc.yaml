@@ -1,0 +1,27 @@
+# GRAPH-IMPORT-MCP-CC (0.4.12 P2 · GAP row 39 · src/graph-v2/mcp-import.ts)
+# Declarative import policy for Claude Code plugin manifests and MCP server configs -> graph-v2 YAML.
+version: 1
+api_version: elanous.dev/graph/v2
+graph_version: 1.0.0
+layer: flow
+# Maximum number of MCP servers imported into a single flow graph.
+max_servers_per_graph: 16
+# Allowed MCP transports; anything outside this allowlist fails closed.
+allowed_transports:
+  - stdio
+  - sse
+  - streamable-http
+default_transport: stdio
+# Allowed graph-v2 contract tool scopes.
+allowed_tool_modes:
+  - read-only
+  - workspace-write
+default_tool_mode: read-only
+default_inputs:
+  - ask
+default_outputs:
+  - result
+  - evidence
+reserved_terminals:
+  - done
+  - failed

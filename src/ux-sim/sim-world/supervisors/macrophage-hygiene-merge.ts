@@ -57,6 +57,7 @@ async function runMacrophageHygieneMerge(ctx: SimWorldScenarioContext): Promise<
         { path: cleanWt, branch: `feat/old-${ctx.seed}`, clean: true, ageDays: policy.wtHygiene.staleDays + ctx.seed, underAllowedRoot: true },
         { path: dirtyWt, branch: `feat/wip-${ctx.seed}`, clean: false, ageDays: policy.wtHygiene.staleDays + ctx.seed, underAllowedRoot: true },
       ],
+      worktreeCursorFile: join(ctx.universeRoot, 'wt-hygiene-cursor.json'),
       ptyCandidates: [
         { pid: 50000 + ctx.seed, ppid: 1, state: 'S', executable: 'zsh', ageHours: policy.hostOrphanPty.orphanShellMinAgeHours + ctx.seed, command: 'zsh' },
       ],

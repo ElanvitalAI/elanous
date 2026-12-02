@@ -21,20 +21,20 @@ import { setTestStateRoot } from '../paths.js';
 const FIXTURE = {
   version: 1,
   hosts: {
-    'node-b': {
-      ssh: { alias: 'node-b', hostName: 'node-b.tailnet-example.ts.net' },
+    'msb1': {
+      ssh: { alias: 'msb1', hostName: 'msb1.tail42c899.ts.net' },
       vault: 'mshq-eln-secret',
       relay: 'tailscale',
       tailnet: '100.64.0.1',
     },
     mbp: {
-      ssh: { alias: 'mbp', hostName: '100.64.0.2', user: 'user' },
+      ssh: { alias: 'mbp', hostName: '100.112.83.2', user: 'joosung' },
       vault: 'mshq-eln-secret',
       relay: 'tailscale',
-      tailnet: '100.64.0.2',
+      tailnet: '100.112.83.2',
     },
     minim5: {
-      ssh: { alias: 'minim5', hostName: '100.101.68.67', user: 'user' },
+      ssh: { alias: 'minim5', hostName: '100.101.68.67', user: 'joosung' },
       vault: 'mshq-eln-secret',
       relay: 'tailscale',
       tailnet: '100.101.68.67',
@@ -55,9 +55,9 @@ describe('NEXUS-REMOTE-HOST-REGISTRY: 원격 머신 정본 로더', () => {
     const path = join(dir, 'remote-hosts.json');
     writeFileSync(path, JSON.stringify(FIXTURE), 'utf8');
     const hosts = readRemoteHosts(path);
-    expect(Object.keys(hosts).sort()).toEqual(['mbp', 'minim5', 'node-b']);
-    expect(hosts['node-b'].relay).toBe('tailscale');
-    expect(hosts['node-b'].ssh.hostName).toBe('node-b.tailnet-example.ts.net');
+    expect(Object.keys(hosts).sort()).toEqual(['mbp', 'minim5', 'msb1']);
+    expect(hosts['msb1'].relay).toBe('tailscale');
+    expect(hosts['msb1'].ssh.hostName).toBe('msb1.tail42c899.ts.net');
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -71,21 +71,21 @@ describe('NEXUS-REMOTE-HOST-REGISTRY: 원격 머신 정본 로더', () => {
   test('스키마 위반(필수 필드 누락·빈 값)은 항목 키를 밝힌 채 throw', () => {
     const dir = fixtureDir('malformed');
     const path = join(dir, 'remote-hosts.json');
-    const bad = { version: 1, hosts: { 'node-b': { ssh: { alias: '' }, tailnet: '100.64.0.1' } } };
+    const bad = { version: 1, hosts: { 'msb1': { ssh: { alias: '' }, tailnet: '100.64.0.1' } } };
     writeFileSync(path, JSON.stringify(bad), 'utf8');
-    expect(() => readRemoteHosts(path)).toThrow(/node-b/);
+    expect(() => readRemoteHosts(path)).toThrow(/msb1/);
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('실제 머신명 별칭으로 레지스트리 키를 찾는다 (MacStudioB1 → node-b)', () => {
+  test('실제 머신명 별칭으로 레지스트리 키를 찾는다 (MacStudioB1 → msb1)', () => {
     const dir = fixtureDir('alias');
     const path = join(dir, 'remote-hosts.json');
-    // 출처: PREGATE-RED/39735-24115a6a867d-node-b-114051 — TS2339(.aliases 없음): FIXTURE 추론 타입 대신 정본 RemoteHostsFile 타입으로 캐스트(aliases?: string[]).
+    // 출처: PREGATE-RED/39735-24115a6a867d-msb1-114051 — TS2339(.aliases 없음): FIXTURE 추론 타입 대신 정본 RemoteHostsFile 타입으로 캐스트(aliases?: string[]).
     const aliased = JSON.parse(JSON.stringify(FIXTURE)) as RemoteHostsFile;
-    aliased.hosts['node-b'].aliases = ['MacStudioB1'];
+    aliased.hosts['msb1'].aliases = ['MacStudioB1'];
     writeFileSync(path, JSON.stringify(aliased), 'utf8');
-    expect(resolveRemoteHost(path, 'MacStudioB1')?.host).toBe('node-b');
-    expect(resolveRemoteHost(path, 'node-b')?.host).toBe('node-b');
+    expect(resolveRemoteHost(path, 'MacStudioB1')?.host).toBe('msb1');
+    expect(resolveRemoteHost(path, 'msb1')?.host).toBe('msb1');
     rmSync(dir, { recursive: true, force: true });
   });
 

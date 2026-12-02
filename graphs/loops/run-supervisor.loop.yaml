@@ -1,0 +1,42 @@
+apiVersion: elanous.dev/loop/v1
+id: 'loop:run-supervisor@1'
+card:
+  title: Run Supervisor Loop
+  supervises: [default-loop, implement-loop, run-supervisor-agent]
+  role: primary
+  extensions: [elanous.dev/arg]
+trigger:
+  cron: '*/5 * * * *'
+  events: [run.stalled, run.failed, scope.escape, goal.revision-requested]
+authority: [checkpoint, halt-run, reroute, repair, scope-revert, hitl]
+policy:
+  scope: run
+  d1: [checkpoint, repair, reroute]
+  d2: [halt-run, scope-revert]
+  d3: [hitl]
+  proposal: validate-before-apply
+  verificationFailure: rollback
+  approval: { resultType: input_required, requestState: required }
+knowledgePacks:
+  - ../loop-agents/_shared/knowhow.md
+  - ../loop-agents/run-doctor/knowhow.md
+supervisionGraph: ../triggers/run-supervisor-agent.yaml
+supervisor:
+  apiVersion: elanous.dev/supervisor/v1
+  kind: supervisor
+  ref: 'loop:run-supervisor@1'
+  role: primary
+  supervises: [default-loop, implement-loop, run-supervisor-agent]
+  signals:
+    - { signal: run.stalled, actor: final }
+    - { signal: run.failed, actor: final }
+    - { signal: scope.escape, actor: final }
+    - { signal: goal.revision-requested, actor: observer }
+  authority: [checkpoint, halt-run, reroute, repair, scope-revert, hitl]
+  reportsTo: 'loop:coordinator@1'
+  escalation: { to: 'loop:coordinator@1', silenceAfter: PT10M }
+  memory:
+    instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+    template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+    global: { read: card-bound-only, write: none, promote: none }
+    provenance: required

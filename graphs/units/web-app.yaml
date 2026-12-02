@@ -1,0 +1,75 @@
+# WORK-WEBAPP-GRAPH-RUN: web-app@1 unit composing the six app-delivery verbs.
+graph_id: web-app
+version: 1
+entry_node: research
+terminal_nodes: [done, rework, needs-human, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, rework, needs-human, failed]
+nodes:
+  - node_id: research
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-research@1
+    budget: { inner_steps: 4 } # Source: graphs/work/research-report.yaml research step budget
+    contract: { inputs: [ask], tools: omni-crawl-research-write-edit-denied, outputs: [result, evidence] }
+  - node_id: decide
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-decide@1
+    budget: { inner_steps: 4 } # Source: graphs/work/research-report.yaml bounded step budget
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: make
+    kind: subgraph
+    recipe: none
+    max_visits: 3
+    call: verb-make@1
+    budget: { inner_steps: 16 } # Source: graphs/work/research-report.yaml make step budget
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: verify
+    kind: subgraph
+    recipe: none
+    max_visits: 3
+    call: verb-verify@1
+    budget: { inner_steps: 16 } # Source: graphs/work/research-report.yaml verify step budget
+    contract: { inputs: [ask, context, prior], tools: read-and-run-tests, outputs: [result, evidence] }
+  - node_id: execute
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-execute@1
+    budget: { inner_steps: 4 } # Source: graphs/work/research-report.yaml bounded step budget
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence, undo] }
+  - node_id: remember
+    kind: subgraph
+    recipe: none
+    max_visits: 1
+    call: verb-remember@1
+    budget: { inner_steps: 4 } # Source: graphs/work/research-report.yaml bounded step budget
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: rework, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - from: research
+    on: outcome
+    map: { done: decide, failed: failed }
+  - from: decide
+    on: outcome
+    map: { done: make, rework: rework, needs-human: needs-human, failed: failed }
+  - from: make
+    on: outcome
+    map: { done: verify, rework: rework, needs-human: needs-human, failed: failed }
+  - from: verify
+    on: outcome
+    map: { done: execute, rework: make, needs-human: needs-human, failed: failed }
+  - from: execute
+    on: outcome
+    map: { done: remember, rework: rework, needs-human: needs-human, failed: failed }
+  - from: remember
+    on: outcome
+    map: { done: done, rework: rework, needs-human: needs-human, failed: failed }

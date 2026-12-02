@@ -22,8 +22,8 @@ run_timeout:
   # Any trigger not listed below (= the default goal_deadline_min 20 × 60).
   default_sec: 1200
   per_graph:
-    # land-graph goal_deadline_min 45 — a land pass may run long; past 30 min it is stuck, not slow.
-    land-graph: 1800
+    # land-graph goal_deadline_min 45 — matches goal_deadline_min (45 min = 2700 s; TRIGGER-TIMEOUT-KILL-REACH: 1800 s tripped mid-pass at 31–46 min while tick was still finishing).
+    land-graph: 2700
     # gate-desk goal_deadline_min 5 — one desk pass is seconds; 5 min is a hung desk.
     gate-desk: 300
   # A first-attempt launch later than this after its window is shown «late» in the watchers roll-up (tick beat 60 s + one miss).

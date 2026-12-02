@@ -1,5 +1,14 @@
 schemaVersion: 1
 
+# The transition is keyed by the published version, not the wall clock: late
+# publishing or recovery must make exactly the same dev bump and board flip.
+releaseLine:
+  effectiveDate: '2026-12-01'
+  line: '0.4.x'
+  transitions:
+    - published: '0.3.40'
+      next: '0.4.1'
+
 gate:
   default:
     executor: pod

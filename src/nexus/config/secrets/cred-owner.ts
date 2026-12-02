@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { acquireLockSync, withFileLockSync } from '../../../storage/file-lock.js';
 import { elanousConfigDir, userConfigPath } from '../paths.js';
@@ -39,9 +39,18 @@ export function credentialOwnerLedgerPath(root = elanousConfigDir()): string {
 }
 
 function readLedger(path: string): OwnerLedger {
-  if (!existsSync(path)) return { version: 1, slots: [] };
+  let rawText: string;
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('CREDENTIAL_OWNER_LEDGER_UNREADABLE');
+    rawText = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { version: 1, slots: [] };
+    if (error instanceof Error && error.message === 'CREDENTIAL_OWNER_LEDGER_UNREADABLE') throw error;
+    throw new Error('CREDENTIAL_OWNER_LEDGER_UNREADABLE');
+  }
   let parsed: unknown;
-  try { parsed = JSON.parse(readFileSync(path, 'utf8')); }
+  try { parsed = JSON.parse(rawText); }
   catch { throw new Error('CREDENTIAL_OWNER_LEDGER_CORRUPT'); }
   const ledger = parsed as Partial<OwnerLedger>;
   if (ledger?.version !== 1 || !Array.isArray(ledger.slots)) throw new Error('CREDENTIAL_OWNER_LEDGER_CORRUPT');

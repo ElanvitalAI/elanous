@@ -41,7 +41,7 @@ describe('guardian doctor shadow production entry', () => {
       const path = join(dir, `${runId}.jsonl`);
       writeFileSync(path, [
         { timestamp: '2026-10-22T00:00:00.000Z', runId, event: 'start', data: {} },
-        { timestamp: '2026-10-22T00:01:00.000Z', runId, event: 'doctor-visit', data: { from: 'supervisor', symptom: 'admit-starved', evidence: 'slot wait 90s on node-c' } },
+        { timestamp: '2026-10-22T00:01:00.000Z', runId, event: 'doctor-visit', data: { from: 'supervisor', symptom: 'admit-starved', evidence: 'slot wait 90s on minih' } },
       ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
       const invoke = () => Bun.spawnSync({
         cmd: [process.execPath, cli, `--test=${root}`, 'guardian', 'doctor-shadow', '--run', runId, '--json'], cwd,
@@ -58,7 +58,7 @@ describe('guardian doctor shadow production entry', () => {
       expect(entries[2].data).toMatchObject({
         shadow: true, visitIndex: 1, diagnosis: 'admit-starved-reported', rx: 're-evaluate-member',
         outcome: 'shadow-recorded', execution: 'none', cost: { estimatedTokens: 0, usedTokens: 0 },
-        visit: { evidence: 'slot wait 90s on node-c', symptom: 'admit-starved' },
+        visit: { evidence: 'slot wait 90s on minih', symptom: 'admit-starved' },
       });
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 20_000);

@@ -1,0 +1,155 @@
+apiVersion: elanous.dev/graph-schema/v2
+targetApiVersion: elanous.dev/graph/v2
+description: Canonical Graph YAML v2 schema absorbing release-graph.schema.yaml as a strict superset (GRAPH-YAML-SCHEMA · GAP row 21).
+topLevelFields:
+  required:
+    - apiVersion
+    - graph
+    - entry
+    - nodes
+    - edges
+  optional:
+    - cap
+    - loop
+    - terminal
+    - policy
+    - allow
+    - observe
+    - packs
+    - sims
+    - supervisors
+    - ext
+graphFields:
+  required:
+    - id
+    - version
+    - layer
+    - purpose
+  optional:
+    - ext
+  layers:
+    - flow
+    - unit
+capLevels:
+  - L0
+  - L1
+  - L2
+  - L3
+loopFields:
+  - root
+  - parent
+  - stage
+  - trigger
+  - scope
+  - authority
+  - budget
+  - stop_when
+  - ext
+loopBudgetFields:
+  - runs_per_day
+  - llm_calls
+  - wall
+nodeFields:
+  required:
+    - id
+  optional:
+    - type
+    - call
+    - call_entry
+    - cap
+    - requires
+    - skill
+    - uses
+    - with
+    - memory
+    - packs
+    - map
+    - post
+    - contract
+    - budget
+    - max_visits
+    - hitl
+    - secrets
+    - input
+    - ext
+edgeFields:
+  required:
+    - from
+  optional:
+    - to
+    - on
+    - map
+    - ext
+  triggers:
+    - outcome
+nodeKinds:
+  - agent
+  - gate
+  - git
+  - judge
+  - observe
+  - hitl
+  - subgraph
+  - prompt
+  - classify
+  - capability
+  - memory
+builtinVerbs:
+  - research
+  - watch
+  - decide
+  - make
+  - execute
+  - remember
+  - verify
+builtinCapabilities:
+  - store
+  - extract
+  - stt
+  - ocr
+  - market-data
+  - notify
+  - app-publish
+  - cloud-resource
+  - llm-judge
+  - hand-mission
+  - hand-handoff
+builtinOutcomes:
+  - done
+  - ok
+  - failed
+  - fail
+  - rework
+  - retry
+  - usage_limit
+  - needs-human
+  - approved
+  - rejected
+  - skip
+memoryActions:
+  - read
+  - write
+  - promote
+releaseCompat:
+  requiredGraphFields:
+    - graph_id
+    - version
+    - entry_node
+    - terminal_nodes
+    - nodes
+    - edges
+  nodeKinds:
+    - git
+    - gate
+    - judge
+    - agent
+    - hitl
+    - subgraph
+  edgeTriggers:
+    - outcome
+  terminalStates:
+    - done
+    - failed
+  recipePrefixes:
+    - cmd
+    - approval

@@ -40,7 +40,7 @@ test('the Els section draws ws → tab → pane as an indented tree; a remote ho
   const remoteBody = { host: 'minim5', panes: [
     { ws: 'w9', tab: 't9', pane: 'p9', title: 'remote-parent', cwd: '/', state: 'working' },
     { ws: 'w9', tab: 't10', pane: 'p10', title: 'remote-child', cwd: '/', state: 'blocked' }] };
-  const rows = await fetchElsSidetabRows({ localHost: 'node-b', list: () => createFederation({ localHost: 'node-b', askLocal,
+  const rows = await fetchElsSidetabRows({ localHost: 'msb1', list: () => createFederation({ localHost: 'msb1', askLocal,
     registry: { hosts: [{ name: 'minim5', baseUrl: 'http://100.64.0.2:8790' }, { name: 'aws1', baseUrl: 'http://100.64.0.3:8790' }], rejected: [] },
     fetchJson: async (host) => { if (host.name === 'aws1') throw new Error('timeout'); return { status: 200, body: remoteBody }; } }).list() });
 
@@ -95,7 +95,7 @@ test('a tree header over a stalled descendant shows stalled; blocked outranks st
   const remoteBody = { host: 'minim5', panes: [
     { ws: 'w9', tab: 't1', pane: 'p1', title: 'remote-blocked', cwd: '/', state: 'blocked' },
     { ws: 'w9', tab: 't2', pane: 'p2', title: 'remote-quiet', cwd: '/', state: 'working', stalled: true, lastEventAtMs: T0 }] };
-  const rows = await fetchElsSidetabRows({ localHost: 'node-b', list: () => createFederation({ localHost: 'node-b', askLocal,
+  const rows = await fetchElsSidetabRows({ localHost: 'msb1', list: () => createFederation({ localHost: 'msb1', askLocal,
     registry: { hosts: [{ name: 'minim5', baseUrl: 'http://100.64.0.2:8790' }], rejected: [] },
     fetchJson: async () => ({ status: 200, body: remoteBody }) }).list() });
 

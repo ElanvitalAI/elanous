@@ -102,6 +102,9 @@ export interface HandReleaseDeps {
   readonly coordinatorOf: (seat: string, claim: HandClaim | null) => string;
   /** ① borrowed coordinator tags on the hand's registry row → dropped (returns what was dropped). Absent = no tag store yet. */
   readonly dropTags?: (seat: string) => readonly string[];
+  /** WORK-NEXT-ALL-ACTIVE-VERSIONS ③ — one seat under its other names (registry aliases · msg-store canonicalSeatId): a claim
+   *  held as TC-H-CX-5 is HAND-11's. Absent = names compare as written. */
+  readonly canonSeat?: (seat: string) => string;
   /** ② the hand's seat folder (its worktrees live under it). */
   readonly seatDir: (seat: string) => string;
   /** ② every git worktree under `dir`. */
@@ -176,10 +179,15 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   let coordinator = '';
   try { coordinator = deps.coordinatorOf(seat, claim).toUpperCase(); } catch (e) { errors.push(`coordinator: ${err(e)}`); }
   let writer = 'not-held'; let owner = 'not-held';
+  const same = (v: string | null): boolean => {
+    const raw = firstSeat(v);
+    if (!raw || raw === seat) return raw === seat;
+    try { return !!deps.canonSeat && deps.canonSeat(raw) === deps.canonSeat(seat); } catch { return false; }
+  };
   if (claim && claim.status === 'yellow') {
-    if (firstSeat(claim.writer) === seat) { try { writer = deps.clearWriter(claim, seat); } catch (e) { writer = 'error'; errors.push(`writer: ${err(e)}`); } }
+    if (same(claim.writer)) { try { writer = deps.clearWriter(claim, seat); } catch (e) { writer = 'error'; errors.push(`writer: ${err(e)}`); } }
     const now = writer === 'swapped' ? { ...claim, writer: null } : claim;
-    if (firstSeat(now.owner) === seat) {
+    if (same(now.owner)) {
       if (!coordinator || coordinator === seat) { owner = 'no-coordinator'; errors.push('owner: no coordinator to return the cell to'); }
       else { try { owner = deps.returnOwner(now, coordinator, seat); } catch (e) { owner = 'error'; errors.push(`owner: ${err(e)}`); } }
     }

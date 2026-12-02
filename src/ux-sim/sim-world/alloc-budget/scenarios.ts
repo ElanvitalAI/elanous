@@ -105,11 +105,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, d.deps('REL', CUT, s));
       const day = grantLlm({ provider: 'codex', purpose: 'work' }, d.deps('TC', T0, s));
       const cap = between(ctx.random, 8, 12);
-      d.writePolicy({ hostSlots: { 'node-b': cap }, hostOrder: ['node-b'] });
+      d.writePolicy({ hostSlots: { 'msb1': cap }, hostOrder: ['msb1'] });
       const limit = Math.floor(cap * 0.7 + 1e-9);
-      grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'node-b', cpuSlots: limit } }, d.deps('REL', CUT, s));
-      const hostWork = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'node-b', cpuSlots: 1 } }, d.deps('TC', CUT, s));
-      const hostCut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'node-b', cpuSlots: cap - limit } }, d.deps('REL', CUT, s));
+      grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: limit } }, d.deps('REL', CUT, s));
+      const hostWork = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'msb1', cpuSlots: 1 } }, d.deps('TC', CUT, s));
+      const hostCut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: cap - limit } }, d.deps('REL', CUT, s));
       ctx.recorder.event('alloc:cut-reserve', { used, work: work.mode, cut: cut.mode, day: day.mode, cap, limit, hostWork: hostWork.status, hostCut: hostCut.status });
       if (work.mode !== 'stepped-down') return fail('reserve-ignored', `work in the cut window ${work.status}/${work.mode} at ${used}%`);
       if (cut.mode !== 'granted' || llmProvider(cut) !== 'codex') return fail('cut-starved', `cut ${cut.status}/${cut.mode}`);
@@ -181,16 +181,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const toMaint = adviseBudget({ ...view(tight), hosts: [], queues: null }).map(p => p.id);
       const toBuild = adviseBudget({ ...view(free, { ...policy, mode: 'maintenance' }), hosts: [], queues: { ...backlog, landQueue: 1, judgeQueue: 0, handsIdle: 2 } }).map(p => p.id);
       const idleLoad = between(ctx.random, 1, 9);
-      const idle = adviseBudget({ ...view(free), hosts: [host('minim5', idleLoad, 18), host('node-b', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues: backlog }).map(p => p.id);
-      const sat = adviseBudget({ ...view(free), hosts: [host('minim5', 18 + idleLoad, 18), host('node-b', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues: backlog });
-      const broken = adviseBudget({ ...view(free), hosts: [host('node-c', 0, 0, { reachable: false, why: 'ssh timeout' })], routes: [{ id: 'judge-butler', healthy: false, owner: 'JUD', why: 'supervisor dead' }], queues: null }).map(p => p.id);
+      const idle = adviseBudget({ ...view(free), hosts: [host('minim5', idleLoad, 18), host('msb1', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues: backlog }).map(p => p.id);
+      const sat = adviseBudget({ ...view(free), hosts: [host('minim5', 18 + idleLoad, 18), host('msb1', 40, 32), host('aws1', 0, 0, { reachable: false, paid: true })], queues: backlog });
+      const broken = adviseBudget({ ...view(free), hosts: [host('minih', 0, 0, { reachable: false, why: 'ssh timeout' })], routes: [{ id: 'judge-butler', healthy: false, owner: 'JUD', why: 'supervisor dead' }], queues: null }).map(p => p.id);
       ctx.recorder.event('alloc:advisor', { toMaint, toBuild, idle, sat: sat.map(p => `${p.id}:${p.route}`), broken });
       if (!toMaint.includes('mode:maintenance')) return fail('no-maintenance', toMaint.join(','));
       if (!toBuild.includes('mode:build')) return fail('no-build', toBuild.join(','));
       if (idle.some(id => id.startsWith('vm:'))) return fail('vm-while-idle', idle.join(','));
       const vm = sat.find(p => p.kind === 'vm');
       if (!vm || vm.route !== 'ceo') return fail('no-vm-when-saturated', sat.map(p => p.id).join(','));
-      if (!broken.includes('repair:host:node-c') || !broken.includes('repair:route:judge-butler')) return fail('no-repair', broken.join(','));
+      if (!broken.includes('repair:host:minih') || !broken.includes('repair:route:judge-butler')) return fail('no-repair', broken.join(','));
       return { ok: true };
     },
   },
@@ -204,7 +204,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const t = grantLlm({ provider: 'openrouter' }, d.deps('OP', T0, s, { ELANOUS_PARENT_RUN_ID: 'run-7', ELANOUS_TASK_CARD_ID: 'CELL-9' }));
       const calls = between(ctx.random, 1, 5);
       for (let i = 0; i < calls; i++) appendFileSync(d.path, `${JSON.stringify({ event: 'llm-proxy-call', at: min(T0, i + 1).toISOString(), host: 'mshq', seat: 'OP', purpose: 'hand', model: 'z-ai/glm', inputTokens: 100, outputTokens: 10, costUsd: 0.01, costBasis: 'reported', status: 'ok' })}\n`);
-      const h = meterHost({ host: 'node-b', cpuSlots: 2, consumer: 'pregate', ref: 'self-gate' }, d.deps('TC', T0, s));
+      const h = meterHost({ host: 'msb1', cpuSlots: 2, consumer: 'pregate', ref: 'self-gate' }, d.deps('TC', T0, s));
       const dur = between(ctx.random, 5, 40);
       release(t.id, null, d.deps('OP', min(T0, dur), s));
       release(h.id, null, d.deps('TC', min(T0, dur), s));

@@ -9,6 +9,7 @@ import type { GrowthDecisionDeps, GrowthProposer, GrowthRecipeEffect, GraphGrowt
 import type { DecisionEntry } from '../decisions/decision-ledger.js';
 import type { InProcessHandlerRegistry } from './in-process-registry.js';
 import type { GraphCapabilityProviders } from './capabilities.js';
+import type { LoopRelationsRegistryContext } from './loop-relations.js';
 import type { ReleaseStageState } from '../release-loop/stage-mail.js';
 import type { AcceptedRegression, GateExecutorOverride, GatePodPoolOverride, GateShardRerouteOverride } from '../../scripts/release-loop/resume-types.js';
 import type { AdaptiveGateHealAppendNodeRequest, AdaptiveGateHealRerunGateRequest } from '../../scripts/release-loop/adaptive-gate-heal-adapter.js';
@@ -238,6 +239,10 @@ export interface GraphRunOptions {
   releaseGateExecutor?: { executor: string; host?: string };
   /** Release-only (RESUME-GATE-POOL-OVERRIDE): replace the saved gate pool for this resumed gate. */
   releaseGatePodPool?: string;
+  /** CAPSULE-A1-GRAPH-AXIS-FU: optional session correlation id bound onto the graph-axis turn-life:capsule-policy row. */
+  capsulePolicySessionId?: string;
+  /** CAPSULE-A1-GRAPH-AXIS-FU: optional scenario-scoped turn config ({ syncCapMs }) matching runCoreTurn injection. */
+  capsulePolicyTurnConfig?: Record<string, unknown>;
   /** Release-only: remeasure a shard after the same-commit resume preflight. */
   releaseGateShardReroute?: { shard: string; host?: string; os?: 'darwin' | 'linux' };
   /** Release-only: explicit, reasoned restart after the graph's execution budget stopped the run. */
@@ -321,6 +326,8 @@ export interface GraphRunOptions {
     memoryIdentity?: GraphMemoryIdentity;
     /** Storage port + authenticated tenant for handler-requested memory (GRAPH-MEMORY-SCOPES port). */
     memory?: GraphMemoryBinding;
+    /** Registry/ledger snapshot for pre-start loop.relations and loop.trigger.from validation (LOOP-RELATIONS-REGISTER-CHECK). */
+    loopRelationsRegistry?: LoopRelationsRegistryContext;
     /** GRAPH-KGS-PACK-RUNNER-BINDING-FU: KGS pack loader & allowlist for decision/judge nodes. */
     kgsPackBinding?: KgsPackBindingDeps;
     /** Host UI data callback; never serves as owner identity or human approval. */

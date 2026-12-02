@@ -49,7 +49,7 @@ const badPolicy = (y: string): string => y.replace(/^  stale_record_min: 90/mu, 
 function world(seed: number) {
   const jobs: PregateJob[] = [];
   const kills: number[] = []; const closed: string[] = [];
-  const add = (id: string, pid: number) => jobs.push({ id, pid, host: seed % 2 ? 'node-b' : 'minim5', ageMin: 100, alive: true });
+  const add = (id: string, pid: number) => jobs.push({ id, pid, host: seed % 2 ? 'msb1' : 'minim5', ageMin: 100, alive: true });
   const deps: RunSupervisorDeps = {
     pregateJobs: () => jobs.filter(j => !closed.includes(j.id)),
     closeRecord: id => { closed.push(id); return { ok: true, line: `${id} closed`, undo: 'mv back' }; },

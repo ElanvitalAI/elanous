@@ -1,0 +1,14 @@
+schema: 1
+policyId: entity-name-did-you-mean
+cellId: ENTITY-NAME-DID-YOU-MEAN
+maxSuggestions: 3
+maxEditDistance: 3
+maxDistanceRatio: 0.45
+minPrefixMatchLength: 3
+autoExecuteOnTypo: false
+supportedEntityKinds:
+  - seat
+  - cell
+  - model
+  - plugin
+  - pr

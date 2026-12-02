@@ -60,15 +60,27 @@ export interface WorkPullKnockDeps {
   /** PULL-KNOCK-HAND-GATE — 있으면 personTurnStarted 대신 이 판정으로 연다(pullGateOpen). */
   readonly gate?: () => PullGateVerdict;
   /** 주기 스케줄러(주입형 — 시험 우주가 결정성을 준다). 기본 = 60 s setInterval. */
-  readonly schedule?: (fire: () => void, intervalMs: number) => () => void;
+  readonly schedule?: (fire: () => void, intervalMs: number, phaseMs?: number) => () => void;
   readonly intervalMs?: number;
+  /** WORK-NEXT-GIT-SINGLE-FLIGHT — the seat id: its knocks start at a fixed per-seat phase inside the interval
+   *  ({@link seatPhaseMs}) so N hands rebooted together (rail · update-all) do not poll in the same second. */
+  readonly seat?: string;
   /** 관측 로그(주입형). 기본 = emitTurnLife(fail-open). */
   readonly log?: (event: string, data?: Record<string, unknown>) => void;
 }
 
-function defaultSchedule(fire: () => void, intervalMs: number): () => void {
-  const timer = setInterval(fire, intervalMs);
-  return () => { clearInterval(timer); };
+/** A seat's fixed phase in [0, intervalMs): FNV-1a of the seat id — the same seat keeps its slot, different seats spread. */
+export function seatPhaseMs(seat: string, intervalMs: number): number {
+  if (!(intervalMs > 0)) return 0;
+  let h = 0x811c9dc5;
+  for (const ch of seat.trim().toUpperCase()) { h ^= ch.codePointAt(0)!; h = Math.imul(h, 0x01000193) >>> 0; }
+  return h % Math.floor(intervalMs);
+}
+
+function defaultSchedule(fire: () => void, intervalMs: number, phaseMs = 0): () => void {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const start = setTimeout(() => { timer = setInterval(fire, intervalMs); }, phaseMs);
+  return () => { clearTimeout(start); if (timer) clearInterval(timer); };
 }
 
 /** Returns the stop. */
@@ -88,6 +100,6 @@ export function wireWorkPullKnock(deps: WorkPullKnockDeps): () => void {
     else log('turn-life:work-pull-knock', { noWork: out.noWork });
   };
   const intervalMs = deps.intervalMs ?? 60_000;
-  const stop = (deps.schedule ?? defaultSchedule)(fire, intervalMs);
+  const stop = (deps.schedule ?? defaultSchedule)(fire, intervalMs, deps.seat ? seatPhaseMs(deps.seat, intervalMs) : 0);
   return () => { stop(); };
 }

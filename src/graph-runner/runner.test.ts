@@ -686,7 +686,7 @@ test('runGraph publishes release.gate.failed only with complete triage evidence'
         const progressPath = opts.env?.ELANOUS_GATE_PROGRESS_FILE;
         if (progressPath) {
           const rows = ['shard-planning', 'collection', 'classification', 'verdict']
-            .map((phase) => JSON.stringify({ phase, shardIndex: 1, shardTotal: 1, host: index === 0 ? 'node-c-호스트' : 'sim-host',
+            .map((phase) => JSON.stringify({ phase, shardIndex: 1, shardTotal: 1, host: index === 0 ? 'minih-호스트' : 'sim-host',
               reason: 'token=progress-secret', rerunReasons: { 'api_key=progress-key': 1 }, durationMs: 10,
               failureCount: 0, introduced: 0, preexisting: 0, unmeasured: 0 }));
           const payload = Buffer.from(`${rows.join('\n')}\n`);
@@ -710,7 +710,7 @@ test('runGraph publishes release.gate.failed only with complete triage evidence'
     expect(JSON.stringify(relayedGateEvents)).not.toContain('progress-secret');
     expect(JSON.stringify(relayedGateEvents)).not.toContain('progress-key');
     expect(relayedGateEvents.every((event) => event.runId === `triage-evidence-${index}`)).toBe(true);
-    if (index === 0) expect(progressHosts).toContain('node-c-호스트');
+    if (index === 0) expect(progressHosts).toContain('minih-호스트');
   }
 
   const staleGateBus = createGraphEventBus();

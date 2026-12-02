@@ -9,6 +9,7 @@ import { bashRuntime } from './bash-runtime.js';
 import { apiCallRuntime } from './api-call-runtime.js';
 import { runShellRuntime } from './run-shell-runtime.js';
 import { elsControlRuntime } from './els-control-runtime.js';
+import { sideShellRuntime } from './side-shell-runtime.js';
 import { runTestsRuntime } from './run-tests-runtime.js';
 import { dashboardStateRuntime } from './dashboard-state-runtime.js';
 import { ALL_CONTEXT_RUNTIMES } from './context-runtime.js';
@@ -98,6 +99,8 @@ export function registerAllDefaultToolRuntimes(opts: RegisterAllDefaultToolRunti
   registerToolRuntime(apiCallRuntime);
   registerToolRuntime(runShellRuntime);
   registerToolRuntime(elsControlRuntime);
+  // ELS-SIDE-SHELL-PTY-LOOP: the els right panel's shell (advertised only inside els — repl/index.ts · daemon-tools gate it).
+  registerToolRuntime(sideShellRuntime);
   // OH8 follow-up (PR-1) — multi-filter run_tests: reports unmatchedFilters so a
   // typo filter (0 files, exit 0) can no longer false-pass as a clean test run.
   registerToolRuntime(runTestsRuntime);

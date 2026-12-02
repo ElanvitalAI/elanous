@@ -340,8 +340,8 @@ describe("Bun encrypted-frame relay", () => {
       trustedHostKeys: new Map([[key.id, key.publicKey]]),
       publicDomain: "elanous.app",
       publicServerId: key.id,
-      publicUserId: "user",
-      publicReadableApps: new Set(["user/notes"]),
+      publicUserId: "joosung",
+      publicReadableApps: new Set(["joosung/notes"]),
       // Without a member requirement every request passes the gate, so the write
       // route would only ever reach the offline-host 503. Requiring membership
       // makes the member gate answer 401 for anonymous writes, as on the app host.
@@ -354,7 +354,7 @@ describe("Bun encrypted-frame relay", () => {
     // Read routes now proxy into the single pinned app path: with no room connected
     // the answer is the app host's 503, not a redirect. 출처: #38981
     const good = await fetch(base, {
-      headers: { host: "user.elanous.app" },
+      headers: { host: "joosung.elanous.app" },
     });
     expect(good.status).toBe(503);
     // Write routes flow through the app path's member gate: 401, not route-closed 404.
@@ -362,7 +362,7 @@ describe("Bun encrypted-frame relay", () => {
       (
         await fetch(base, {
           method: "POST",
-          headers: { host: "user.elanous.app" },
+          headers: { host: "joosung.elanous.app" },
         })
       ).status,
     ).toBe(401);
@@ -373,14 +373,14 @@ describe("Bun encrypted-frame relay", () => {
       trustedHostKeys: new Map([[key.id, key.publicKey]]),
       publicDomain: "elanous.app",
       publicServerId: key.id,
-      publicUserId: "user",
-      publicReadableApps: new Set(["user/notes", "user/tasks"]),
+      publicUserId: "joosung",
+      publicReadableApps: new Set(["joosung/notes", "joosung/tasks"]),
     });
     servers.push(ambiguous);
     expect(
       (
         await fetch(`http://127.0.0.1:${ambiguous.port}/`, {
-          headers: { host: "user.elanous.app" },
+          headers: { host: "joosung.elanous.app" },
         })
       ).status,
     ).toBe(404);
@@ -418,8 +418,8 @@ describe("Bun encrypted-frame relay", () => {
       trustedHostKeys: new Map([[key.id, key.publicKey]]),
       publicDomain: "elanous.app",
       publicServerId: key.id,
-      publicUserId: "user",
-      publicReadableApps: new Set(["user/webchat"]),
+      publicUserId: "joosung",
+      publicReadableApps: new Set(["joosung/webchat"]),
       publicListedApps: new Set(["webchat"]),
       memberRequired: true,
       validateMemberToken: async () => null,
@@ -428,21 +428,21 @@ describe("Bun encrypted-frame relay", () => {
     servers.push(server);
     const listed = await fetch(
       `http://127.0.0.1:${server.port}/.well-known/elanous/apps`,
-      { headers: { host: "user.elanous.app" } },
+      { headers: { host: "joosung.elanous.app" } },
     );
     expect(listed.status).toBe(200); // 출처: #38994
     expect(listed.headers.get("content-type")).toBe("application/json");
     expect(listed.headers.get("cache-control")).toBe("no-store");
     expect(listed.headers.get("x-robots-tag")).toBe("noindex");
     expect(await listed.json()).toEqual({
-      apps: ["https://webchat--user.elanous.app"],
+      apps: ["https://webchat--joosung.elanous.app"],
     });
     const unlisted = startRelayServer({
       trustedHostKeys: new Map([[key.id, key.publicKey]]),
       publicDomain: "elanous.app",
       publicServerId: key.id,
-      publicUserId: "user",
-      publicReadableApps: new Set(["user/webchat"]),
+      publicUserId: "joosung",
+      publicReadableApps: new Set(["joosung/webchat"]),
       memberRequired: true,
       validateMemberToken: async () => null,
       hostOwnerMemberIds: new Map([[key.id, "member-1"]]),
@@ -450,13 +450,13 @@ describe("Bun encrypted-frame relay", () => {
     servers.push(unlisted);
     const empty = await fetch(
       `http://127.0.0.1:${unlisted.port}/.well-known/elanous/apps`,
-      { headers: { host: "user.elanous.app" } },
+      { headers: { host: "joosung.elanous.app" } },
     );
     expect(empty.status).toBe(200); // 출처: #38994
     expect(await empty.json()).toEqual({ apps: [] });
     const post = await fetch(
       `http://127.0.0.1:${unlisted.port}/.well-known/elanous/apps`,
-      { method: "POST", headers: { host: "user.elanous.app" } },
+      { method: "POST", headers: { host: "joosung.elanous.app" } },
     );
     expect(post.status).toBe(405); // 출처: #38994
   });
@@ -480,8 +480,8 @@ describe("Bun encrypted-frame relay", () => {
       trustedHostKeys: new Map([[serverId, signingPublicKey]]),
       publicDomain: "elanous.app",
       publicServerId: serverId,
-      publicUserId: "user",
-      publicReadableApps: new Set(["user/webchat"]),
+      publicUserId: "joosung",
+      publicReadableApps: new Set(["joosung/webchat"]),
       // 출처: #38994 — memberRequired 서버는 host WS 를 멤버 자격증명 없이 거부한다
       // (relay-server.ts memberAuthorized). 이 시험의 본체는 쿠키 오리진 결속이고
       // 도메인 속성 제거는 무조건 적용이므로 회원 게이트 옵션을 끄고 잰다.
@@ -589,7 +589,7 @@ describe("Bun encrypted-frame relay", () => {
       return response;
     };
     const bareResponsePromise = fetch(`http://127.0.0.1:${server.port}/session`, {
-      headers: { host: "user.elanous.app" },
+      headers: { host: "joosung.elanous.app" },
     });
     const bareResponse = await answerSessionCookie(bareResponsePromise);
     expect(bareResponse.status).toBe(200); // 출처: #38994
@@ -597,7 +597,7 @@ describe("Bun encrypted-frame relay", () => {
       "member-session=stub-member-session-1; Path=/; HttpOnly; SameSite=Lax",
     ); // 실측(JUD FU 3): Domain=elanous.app 확장이 제거됐다 — 세션 쿠키는 bare 호스트에만 결속
     const appResponsePromise = fetch(`http://127.0.0.1:${server.port}/session`, {
-      headers: { host: "webchat--user.elanous.app" },
+      headers: { host: "webchat--joosung.elanous.app" },
     });
     const appResponse = await answerSessionCookie(appResponsePromise);
     expect(appResponse.status).toBe(200); // 출처: #38994
@@ -607,10 +607,10 @@ describe("Bun encrypted-frame relay", () => {
   });
 
   test("bare member host forwards to the member Nexus default route with the path intact", async () => {
-    const { server, daemonKeys, hostSocket } = await bareHostFixture("user");
+    const { server, daemonKeys, hostSocket } = await bareHostFixture("joosung");
     const responsePromise = fetch(
       `http://127.0.0.1:${server.port}/app/chat/?room=1`,
-      { headers: { host: "user.elanous.app" } },
+      { headers: { host: "joosung.elanous.app" } },
     );
     const taggedPhoneKey = (await next(hostSocket)) as Uint8Array;
     const clientId = new DataView(
@@ -635,7 +635,7 @@ describe("Bun encrypted-frame relay", () => {
     // HANDLE-BARE-HOST-WEBCCHAT-PROXY: the bare handle host forwards under the
     // member's own public host (the member Nexus default route), never a
     // synthesized <app>.app.localhost origin the member Nexus would 404.
-    expect(openFrame.value.headers.host).toBe("user.elanous.app");
+    expect(openFrame.value.headers.host).toBe("joosung.elanous.app");
     expect(openFrame.value.headers.host).not.toMatch(/\.app\.localhost$/);
     expect(openFrame.value.path).toBe("/app/chat/?room=1");
     const requestEnd = await next(hostSocket);
@@ -650,7 +650,7 @@ describe("Bun encrypted-frame relay", () => {
         status: 200, // 출처: #39003
         headers: {
           "content-type": "text/plain",
-          location: "http://user.elanous.app/next",
+          location: "http://joosung.elanous.app/next",
         },
         body: Buffer.from("bare host ok").toString("base64"),
       }),
@@ -678,7 +678,7 @@ describe("Bun encrypted-frame relay", () => {
     expect(response.status).toBe(200); // 출처: #39003
     // The daemon's same-origin redirect surfaces as the public https bare origin.
     expect(response.headers.get("location")).toBe(
-      "https://user.elanous.app/next",
+      "https://joosung.elanous.app/next",
     );
     expect(await response.text()).toBe("bare host ok");
     expect(JSON.parse((await next(hostSocket)) as string)).toMatchObject({
@@ -692,11 +692,11 @@ describe("Bun encrypted-frame relay", () => {
     // "정확히 1개" 선택보다 앞에서 회원 Nexus 로 흘러, 회원 측 303 `/app/chat/`
     // 리디렉션이 공개 응답에 그대로 드러난다.
     const { server, daemonKeys, hostSocket } = await bareHostFixture(
-      "user",
+      "joosung",
       () => ({ publicReadableApps: new Set<string>() }),
     );
     const responsePromise = fetch(`http://127.0.0.1:${server.port}/`, {
-      headers: { host: "user.elanous.app" },
+      headers: { host: "joosung.elanous.app" },
       redirect: "manual",
     });
     const taggedPhoneKey = (await next(hostSocket)) as Uint8Array;
@@ -720,7 +720,7 @@ describe("Bun encrypted-frame relay", () => {
     if (!openFrame.ok || openFrame.value.kind !== "open")
       throw new Error("expected public HTTP open frame");
     // 출처: #39024 — 공개 앱 0개여도 bare 진입 경로는 회원 Nexus 오리진으로.
-    expect(openFrame.value.headers.host).toBe("user.elanous.app");
+    expect(openFrame.value.headers.host).toBe("joosung.elanous.app");
     expect(openFrame.value.path).toBe("/");
     const requestEnd = await next(hostSocket);
     if (!(requestEnd instanceof Uint8Array))
@@ -733,7 +733,7 @@ describe("Bun encrypted-frame relay", () => {
         status: 303, // 출처: #39024 — 회원 Nexus 진입 리디렉션
         headers: {
           "content-type": "text/plain",
-          location: "http://user.elanous.app/app/chat/",
+          location: "http://joosung.elanous.app/app/chat/",
         },
         body: Buffer.from("").toString("base64"),
       }),
@@ -760,7 +760,7 @@ describe("Bun encrypted-frame relay", () => {
     await response.text();
     expect(response.status).toBe(303); // 출처: #39024
     expect(response.headers.get("location")).toBe(
-      "https://user.elanous.app/app/chat/",
+      "https://joosung.elanous.app/app/chat/",
     );
     expect(JSON.parse((await next(hostSocket)) as string)).toMatchObject({
       type: "client-disconnected",
@@ -772,7 +772,7 @@ describe("Bun encrypted-frame relay", () => {
     // 출처: #39024 — 허용된 회원 채팅 API 2경로의 POST 는 회원 게이트가 소비한
     // Authorization 을 지우지 않고 회원 Nexus 로 그대로 전달된다.
     const { server, daemonKeys, hostSocket } = await bareHostFixture(
-      "user",
+      "joosung",
       (serverId) => ({
         memberRequired: true,
         validateMemberToken: async () => ({ memberId: "member-1" }),
@@ -786,7 +786,7 @@ describe("Bun encrypted-frame relay", () => {
       {
         method: "POST",
         headers: {
-          host: "user.elanous.app",
+          host: "joosung.elanous.app",
           authorization: "Bearer emt_member_bare_chat",
         },
       },
@@ -812,7 +812,7 @@ describe("Bun encrypted-frame relay", () => {
     if (!openFrame.ok || openFrame.value.kind !== "open")
       throw new Error("expected public HTTP open frame");
     // 출처: #39024 — 채팅 API 도 bare 오리진 회원 Nexus 로 흐른다.
-    expect(openFrame.value.headers.host).toBe("user.elanous.app");
+    expect(openFrame.value.headers.host).toBe("joosung.elanous.app");
     expect(openFrame.value.headers.authorization).toBe(
       "Bearer emt_member_bare_chat",
     );
@@ -859,7 +859,7 @@ describe("Bun encrypted-frame relay", () => {
     // 출처: #39024 — 허용 채팅 API 2경로 밖의 경로는 회원 게이트가 소비한
     // Authorization 을 이전과 같이 지운다(앱 백엔드로의 bearer 재생 방지).
     const { server, daemonKeys, hostSocket } = await bareHostFixture(
-      "user",
+      "joosung",
       (serverId) => ({
         memberRequired: true,
         validateMemberToken: async () => ({ memberId: "member-1" }),
@@ -870,7 +870,7 @@ describe("Bun encrypted-frame relay", () => {
     );
     const responsePromise = fetch(`http://127.0.0.1:${server.port}/notes`, {
       headers: {
-        host: "user.elanous.app",
+        host: "joosung.elanous.app",
         authorization: "Bearer emt_member_bare_chat",
       },
     });
@@ -937,7 +937,7 @@ describe("Bun encrypted-frame relay", () => {
   });
 
   test("bare host reserved labels never proxy to the pinned host", async () => {
-    const { server, serverId } = await bareHostFixture("user");
+    const { server, serverId } = await bareHostFixture("joosung");
     const www = await fetch(`http://127.0.0.1:${server.port}/app/chat/`, {
       headers: { host: "www.elanous.app" },
     });
@@ -946,7 +946,7 @@ describe("Bun encrypted-frame relay", () => {
   });
 
   test("an unpinned bare handle never reaches a connected host", async () => {
-    const { server, serverId } = await bareHostFixture("user");
+    const { server, serverId } = await bareHostFixture("joosung");
     const leaked = await fetch(`http://127.0.0.1:${server.port}/app/chat/`, {
       headers: { host: "eve.elanous.app" },
     });
@@ -960,8 +960,8 @@ describe("Bun encrypted-frame relay", () => {
       trustedHostKeys: new Map([[key.id, key.publicKey]]),
       publicDomain: "elanous.app",
       publicServerId: key.id,
-      publicUserId: "user",
-      publicReadableApps: new Set(["user/chat"]),
+      publicUserId: "joosung",
+      publicReadableApps: new Set(["joosung/chat"]),
       memberRequired: true,
       validateMemberToken: async () => null,
       hostOwnerMemberIds: new Map([[key.id, "member-1"]]),
@@ -971,7 +971,7 @@ describe("Bun encrypted-frame relay", () => {
       `http://127.0.0.1:${server.port}/app/chat/api/messages`,
       {
         method: "POST",
-        headers: { host: "user.elanous.app" },
+        headers: { host: "joosung.elanous.app" },
         body: "hello",
       },
     );

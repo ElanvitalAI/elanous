@@ -141,17 +141,17 @@ omni-crawl/specs/tavily/*.md ×5   api_key = tvly-YOUR_API_KEY ← Tavily 문서
 
 📏 실측(2026-09-17 · 이름·개수만 · 값 안 찍음):
 ```
-/Users/user 절대경로가 든 파일     27      (⛔ 이 README 를 «빼고» — 아래 명령이 그렇게 센다)
+/Users/joosung 절대경로가 든 파일     27      (⛔ 이 README 를 «빼고» — 아래 명령이 그렇게 센다)
 개인 호스트명(ts.net·tailscale)이 든 파일  7      (같음)
 과거 프리셋 백업 (*.bak)               16
-launchd plist                          1   (com.user.… 크론)
+launchd plist                          1   (com.joosung.… 크론)
 ```
 ⛔ **익명화하지 «않았다»** — 원본을 그대로 보존하는 것이 이 판의 결정이다(고치면 원본과 갈라진다).
 ⇒ 그러므로 ***새 기계에서 받으면 경로·호스트·크론을 «손으로» 맞춰야 한다.***
 📏 재는 명령:
 ```bash
 # ⛔ 이 README 자신이 그 문자열을 «설명으로» 담고 있다 ⇒ 자기 참조를 뺀다. 안 빼면 수가 하나씩 늘어난다.
-rg -l --hidden --no-ignore '/Users/user' skills/ | grep -v '^skills/README.md$' | wc -l
+rg -l --hidden --no-ignore '/Users/joosung' skills/ | grep -v '^skills/README.md$' | wc -l
 rg -l --hidden --no-ignore 'ts\.net|tailscale' skills/ | grep -v '^skills/README.md$' | wc -l
 find skills -name '*.bak' | wc -l
 find skills -name '*.plist'

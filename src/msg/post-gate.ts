@@ -16,6 +16,7 @@ import { floodExempt } from '../tui/seat-mail-flood.js';
 import { cancelProxyLane, commitProxyLane, proxyDedupeKey, proxyLaneBatches, proxyLaneLine, proxyLaneVerdict, reserveProxyLane, PROXY_LANE_REF, type ProxyLaneVerdict } from './proxy-lane.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isFirstClassMail } from '../kit/first-class-lane/index.js';
 
 export interface PostGateDeps {
   /** Receiver's unacked passive mail ⊕ unread folded entries. */
@@ -100,7 +101,11 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   let lane: { refs: string[]; line: string; cancel: () => void; commit: () => void } | null = null;
   if (dest === 'mailbox' && isSeatAddress(env.to) && !env.crownDirective && proxyLaneEligible(shapeIn)) {
     const hash = proxyDedupeKey(env.body, env.refs ?? null);
-    const batch = proxyLaneBatches({ kind: shape.kind, priority: env.priority ?? null, answer: answersAsk });
+    // OP-FIRST-CLASS-DECISION-LANE (대표 12-02 «proxy lane: batched into next-…») — a decision card · P0 · a decision with a deadline
+    // is never batched into the next-turn digest (kit/first-class-lane · structured fields only).
+    const firstClass = isFirstClassMail({ kind: shape.kind, intent: env.intent ?? null, priority: env.priority ?? null,
+      crownDirective: env.crownDirective ?? null, origin: env.origin ?? null, refs: env.refs ?? null, deadlineAt: env.deadlineAt ?? null });
+    const batch = proxyLaneBatches({ kind: shape.kind, priority: env.priority ?? null, answer: answersAsk, firstClass });
     let reserved: { verdict: ProxyLaneVerdict; token?: string };
     try { reserved = deps.proxyLane ? deps.proxyLane.reserve(env.to, { hash, batch }, now.getTime()) : { verdict: proxyLaneVerdict([], { hash, batch }, now.getTime()) }; }
     catch (error) {

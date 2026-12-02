@@ -1,0 +1,36 @@
+# OP 앞 발신 예산 — COS-LOOP-V4 PR-3 «발신 정리(B)» (0.4.4 P0 · owner COS · 우산 = 내부 문서 `DECISION-TIERS` §10 «우편 원칙 —
+# 우편 = 행동 필요 예외만 · 상태는 원장»). Read by src/kit/mail-door/op-inbound-budget.ts.
+#
+# S: 12-02 00:00~14:50 `--to OP` 2153 행 — LAND-GRAPH 395(기록 299 · «no cell» 295) · SUPERVISOR-JOURNAL 315(전부 기록) · ORCHESTRATOR
+#    172(상태 131 · BOARD 알림 · 30분 숫자) · GRAPH-TRIGGER 140(루프 예외 — 주인 TC/RUN-DOCTOR) · RLA 69(«정체 P0 → OP 재배정» — 주인 DSP).
+#    상태·기록이 전체의 68% — COS 문이 접어도 COS 함·SIGNAL-DIGEST·OP 깨움을 먹었다.
+# C: 보내는 쪽이 «OP 에게 알리기» 를 기본으로 했다. 상태·기록은 이미 원장(land-graph rows · 감독 저널 · 행정관 rows · 트리거 원장)에 있다.
+# Q: 상태·기록은 우편 0, 예외는 결정 등급 표의 주인에게, OP 앞은 일급만 — 발신자마다 하루 몇 통까지를 한 장에 두려면?
+# A: senders.<발신자>.per_day = OP 앞 하루 예산(0 = 우편 없음 · 원장만) · exceptions = 그 발신자의 예외가 가는 결정 종류(decision-routing.yaml
+#    kinds — 주인은 그 표가 정한다) · state = 상태·기록이 사는 원장. 발신부(코드)는 opMailAllowed() 로 묻고, 0 이면 우편을 쓰지 않는다.
+#    guard = 임시 가드(만료 expires): 아직 안 바뀐 발신부의 OP 행이 예산을 넘으면(일급 제외) 문에서 COS 로 돌린다(door-tier:budget).
+#    만료가 지나면 가드는 꺼지고 lint 가 error — 그 전까지 발신부 전환을 끝낸다.
+version: 1
+seat: OP
+window_h: 24
+senders:
+  LAND-GRAPH:
+    per_day: 0
+    state: "land-graph rows ({stateRoot}/land-graph/…/rows.jsonl · «no cell» · auto-cell) — eln release checklist"
+  SUPERVISOR-JOURNAL:
+    per_day: 0
+    state: "감독 저널 — eln loop agent journal <id> · ws:supervisors 한 줄"
+  ORCHESTRATOR:
+    per_day: 0
+    state: "행정관 rows ⊕ fed-state — BOARD 알림 · 30분 숫자(예외 카드는 #42011 라우터가 주인에게)"
+  GRAPH-TRIGGER:
+    per_day: 0
+    exceptions: loop-exception
+    state: "트리거 원장 — eln loop trigger watch"
+  RLA:
+    per_day: 0
+    exceptions: hand-assign
+    state: "p0-stall-alerts.json (release 원장)"
+guard:
+  expires: 2026-12-09          # 임시 가드의 만료(정책 값 · 자원 사실 아님) — 지나면 가드 off ⊕ eln federation lint error
+  reroute_to: COS

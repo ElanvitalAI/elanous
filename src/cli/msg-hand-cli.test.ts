@@ -34,10 +34,10 @@ function fixture() {
 
 test('msg hand <id> reject "<reason>" → one reply to the blocked seat; a second outcome fails rc 1', async () => {
   const f = fixture();
-  await f.run('hand', String(f.raised.id), 'reject', 'Rerun', 'on', 'node-b', 'first.');
+  await f.run('hand', String(f.raised.id), 'reject', 'Rerun', 'on', 'msb1', 'first.');
   expect(f.stdout).toEqual([`✋ #${f.raised.id} rejected → TC-H-CX-4 #${f.raised.id + 1}`]);
   const store = new MsgStore(f.path);
-  try { expect(store.getMessage(f.raised.id + 1)!.body).toBe('[✋ REJECTED · TC] reason: Rerun on node-b first.'); } finally { store.close(); }
+  try { expect(store.getMessage(f.raised.id + 1)!.body).toBe('[✋ REJECTED · TC] reason: Rerun on msb1 first.'); } finally { store.close(); }
   await f.run('hand', String(f.raised.id), 'resolve', 'go');
   expect(f.stderr).toEqual([`msg hand: #${f.raised.id} is already rejected`]);
   expect(f.exits).toEqual([1]);

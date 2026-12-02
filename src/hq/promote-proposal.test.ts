@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { proposeHqPromotion, type HqOpRequest } from './promote.js';
 
-const input = { holder: 'mbp', standby: 'node-b', generation: 7, streak: 3 };
+const input = { holder: 'mbp', standby: 'msb1', generation: 7, streak: 3 };
 
 test('a promotion proposal is one OP seat request per lease generation, never a promotion', () => {
   const rows: HqOpRequest[] = [];
@@ -13,7 +13,7 @@ test('a promotion proposal is one OP seat request per lease generation, never a 
   expect(first).toEqual({ promoted: false, requestKey: 'hq:promote:mbp:7', created: true });
   expect(again).toEqual({ promoted: false, requestKey: 'hq:promote:mbp:7', created: false });
   expect(rows).toHaveLength(1);
-  expect(rows[0]!.text).toContain('node-b');
+  expect(rows[0]!.text).toContain('msb1');
   expect(events[0]).toMatchObject({ category: 'hq.arbiter', event: 'promote-proposed', data: { mode: 'op-request', created: true } });
   expect(proposeHqPromotion({ ...input, generation: 8 }, { request, log }).created).toBe(true);
   expect(rows).toHaveLength(2);

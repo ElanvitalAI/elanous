@@ -58,7 +58,7 @@ export function buildLlmRequestInstallTool(): LLMToolSpec {
         nodeId: {
           type: 'string',
           description:
-            "Target node id (e.g. 'local', 'mbp', 'node-b'). Must be in the fleet and currently reachable; run /llm nodes to list.",
+            "Target node id (e.g. 'local', 'mbp', 'msb1'). Must be in the fleet and currently reachable; run /llm nodes to list.",
         },
         runtime: {
           type: 'string',

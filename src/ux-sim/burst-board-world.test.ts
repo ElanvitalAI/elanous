@@ -96,7 +96,7 @@ describe('shared widget-sim: other widgets', () => {
         greenPerHour: Math.floor(rnd() * 30), greenTarget: 10,
         seats: { working: Math.floor(rnd() * 20), idle: Math.floor(rnd() * 5), blocked: Math.floor(rnd() * 3) },
         handsOpen: Math.floor(rnd() * 60),
-        hostLoad: { host: 'node-b', value: Math.floor(rnd() * 200), max: 64, threshold: 40 },
+        hostLoad: { host: 'msb1', value: Math.floor(rnd() * 200), max: 64, threshold: 40 },
         releaseSteps: [{ label: 'Rehearse', state: 'done' }, { label: 'Cut', state: i % 2 ? 'active' : 'todo', note: 'n'.repeat(i * 3) }],
       };
       return { label: `s${i}`, model };

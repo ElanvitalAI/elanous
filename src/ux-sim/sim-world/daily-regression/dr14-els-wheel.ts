@@ -52,7 +52,7 @@ export const dr14: DailyRegressionScenario = {
     const shellWasMissing = process.env.SHELL === undefined;
     if (shellWasMissing) process.env.SHELL = '/bin/zsh';
     // 0.3.35 칸 DR14-SOCKET-PATH-LEN: 시험 우주 상태 디렉터리가 깊으면 <stateRoot>/els/els.sock 경로가
-    // 유닉스 소켓 상한 103바이트를 넘어(node-b 실측 112바이트) listen 이 실패한다. 시나리오의 els 서버 상태
+    // 유닉스 소켓 상한 103바이트를 넘어(msb1 실측 112바이트) listen 이 실패한다. 시나리오의 els 서버 상태
     // 루트를 짧은 tmp 경로로 옮긴다 — 아티팩트·저널도 그 안에 함께 들어가고, 종료 시 지운다.
     const stateRoot = join(tmpdir(), `els-dr14-${process.pid}`);
     const started = await startElsServer({ stateRoot });

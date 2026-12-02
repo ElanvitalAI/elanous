@@ -24,9 +24,9 @@ describe('warm-pool profile', () => {
   });
 
   test('applies measured phase shares within host caps and keeps unmeasured phases closed', () => {
-    expect(resolveWarmPoolQuota('fixed', 'node-b', 'standard')).toBe(16);
-    expect(resolveWarmPoolQuota('gate', 'node-c', 'standard')).toBe(4);
-    expect(resolveWarmPoolQuota('landing', 'host-e-wsl', 'standard')).toBe(0);
+    expect(resolveWarmPoolQuota('fixed', 'msb1', 'standard')).toBe(16);
+    expect(resolveWarmPoolQuota('gate', 'minih', 'standard')).toBe(4);
+    expect(resolveWarmPoolQuota('landing', 'elanainuc-wsl', 'standard')).toBe(0);
     for (const host of ['gcp1', 'aws1', 'aws2']) {
       expect(resolveWarmPoolQuota('fixed', host, 'standard')).toBe(2);
       expect(resolveWarmPoolQuota('gate', host, 'standard')).toBe(2);
@@ -35,19 +35,19 @@ describe('warm-pool profile', () => {
     }
     expect(resolveWarmPoolQuota('fixed', 'mbp', 'lite')).toBe(7);
     expect(resolveWarmPoolQuota('fixed', 'mbp', 'standard')).toBe(0);
-    expect(resolveWarmPoolQuota('fixed', 'node-c', 'lite')).toBe(0);
+    expect(resolveWarmPoolQuota('fixed', 'minih', 'lite')).toBe(0);
     expect(resolveWarmPoolQuota('fixed', 'unknown-host', 'standard')).toBe(0);
   });
 
   test('uses resource policy quotas and refuses HQ even when a quota is configured', () => {
     const facts = resolveFacts({ actors: null, policy: { warmPoolQuotas: {
-      'node-b': { standard: 3 }, 'mshq': { standard: 99 }, 'bad': { standard: -1 },
+      'msb1': { standard: 3 }, 'mshq': { standard: 99 }, 'bad': { standard: -1 },
     } } });
     const ratios = { gate: 1, landing: 0, feature: 0 };
-    expect(resolveWarmPoolQuota('fixed', 'node-b', 'standard', ratios, facts)).toBe(3);
+    expect(resolveWarmPoolQuota('fixed', 'msb1', 'standard', ratios, facts)).toBe(3);
     expect(resolveWarmPoolQuota('fixed', 'mshq', 'standard', ratios, facts)).toBe(0);
     expect(resolveWarmPoolQuota('fixed', 'bad', 'standard', ratios, facts)).toBe(0);
-    expect(resolveWarmPoolQuota('fixed', 'node-c', 'standard', ratios, facts)).toBe(4);
+    expect(resolveWarmPoolQuota('fixed', 'minih', 'standard', ratios, facts)).toBe(4);
     expect(resolveWarmPoolQuota('fixed', 'elangram-wsl', 'standard', ratios, facts)).toBe(5);
     expect(resolveWarmPoolQuota('fixed', 'unregistered', 'standard', ratios, facts)).toBe(0);
   });
@@ -83,9 +83,9 @@ describe('warm-pool profile', () => {
       const simulatedRatios = deriveWarmPoolPhaseRatios(samples);
       expect(samples.map(sample => sample.shardSeconds)).toEqual([10, 30, 60]);
       expect(simulatedRatios).toEqual({ gate: 0.1, landing: 0.3, feature: 0.6 });
-      expect(resolveWarmPoolQuota('gate', 'node-b', 'standard', simulatedRatios)).toBe(1);
-      expect(resolveWarmPoolQuota('landing', 'node-b', 'standard', simulatedRatios)).toBe(4);
-      expect(resolveWarmPoolQuota('feature', 'node-b', 'standard', simulatedRatios)).toBe(9);
+      expect(resolveWarmPoolQuota('gate', 'msb1', 'standard', simulatedRatios)).toBe(1);
+      expect(resolveWarmPoolQuota('landing', 'msb1', 'standard', simulatedRatios)).toBe(4);
+      expect(resolveWarmPoolQuota('feature', 'msb1', 'standard', simulatedRatios)).toBe(9);
       expect(clock.now() - Date.parse('2026-11-04T15:00:00.000Z')).toBe(100_000);
     });
   });

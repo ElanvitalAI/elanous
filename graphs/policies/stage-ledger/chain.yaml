@@ -1,0 +1,23 @@
+# STAGE-LEDGER-1TO1 (대표 11-30 20:4x · 내부 문서 `FEDERATION-SHARED-STATE` §3a) — the stage chain: the eight stages that each
+# keep ONE ledger · ONE door · ONE owner. Read by src/kit/stage-ledger/lint.ts only (`eln federation lint` «단계 ↔ 원장 ↔ 주인»).
+#
+# S: three stages declare a ledger here (assign · review · rail) in English slugs; the liaison map names stages in Korean and
+#    its kpi_tree mixes the eight with sub-stages (배정-전환 · op-* · 자원-* …) — no machine list says «these eight».
+# C: without that list the lint cannot tell a stage with no ledger yet (원장 미선언) from a sub-stage that never needs one.
+# Q: which stages must have a ledger, and which liaison-map stage is each?
+# A: this list — slug ↔ liaison-map stage name, nothing else. The OWNER is never written here: it is the liaison map's rnr A of
+#    that stage (graphs/policies/liaison-map.yaml rnr.domains.<liaison>.A). A stage policy is <id>.yaml next to this file.
+#
+# 세 얼굴: 관측 = `eln federation lint` (stage-ledger-* findings ⊕ the «단계 원장 1:1:1» summary line) / 판단 근거 = this list ⊕
+#          the liaison map rnr A ⊕ each stage YAML head / 수복과 인계 = an owner mismatch is red at lint → the stage YAML's owner
+#          follows the liaison map (or the map changes by an R&R decision) · a missing ledger is a warning until that stage's cell lands.
+version: 1
+stages:
+  - { id: supply,    liaison: 공급 }
+  - { id: assign,    liaison: 배정 }
+  - { id: implement, liaison: 구현 }
+  - { id: pregate,   liaison: pregate }
+  - { id: review,    liaison: 리뷰 }
+  - { id: judge,     liaison: 판정 }
+  - { id: land,      liaison: 착지 }
+  - { id: rail,      liaison: 레일 }

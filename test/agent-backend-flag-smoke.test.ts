@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { codexBackend, claudeBackend, geminiBackend, grokBackend, type AgentBackend } from '../src/agent-mission/driver.js';
+import { agyBackend, codexBackend, claudeBackend, grokBackend, type AgentBackend } from '../src/agent-mission/driver.js';
 
 function binOnPath(cmd: string): boolean {
   return spawnSync('command', ['-v', cmd], { shell: true, encoding: 'utf-8' }).status === 0;
@@ -34,7 +34,7 @@ function flagIsValid(cmd: string, flag: string): boolean {
 }
 
 describe('agent backend auto-approve 플래그 drift smoke', () => {
-  const backends: AgentBackend[] = [codexBackend, claudeBackend, geminiBackend, grokBackend];
+  const backends: AgentBackend[] = [codexBackend, claudeBackend, agyBackend, grokBackend];
   for (const b of backends) {
     const flag = b.args.find((a) => a.startsWith('--')) ?? b.args[0]!;
     const available = binOnPath(b.cmd);

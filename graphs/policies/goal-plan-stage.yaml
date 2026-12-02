@@ -1,0 +1,5 @@
+# GOAL-PLAN-STAGE (0.4.12 P1 · src/self-implement/stages/plan.ts)
+# Declarative bounds for the W1 1b plan stage.
+version: 1
+max_open_questions_for_done: 0
+min_markdown_chars: 20

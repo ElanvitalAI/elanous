@@ -76,3 +76,15 @@ export const MORNING_SHOWROOM_PATH = '/v1/morning-digest/showroom';
 
 /** `POST /v1/next-fluent/dispatch` — 칩 1-클릭 액션 실행. */
 export const NEXT_FLUENT_DISPATCH_PATH = '/v1/next-fluent/dispatch';
+
+/** `GET /v1/els/agents` — DESKTOP-AGENTS-ROUTE: the desktop Agents list (agentsListView over the federated els ls). */
+export const ELS_AGENTS_PATH = '/v1/els/agents';
+
+/** `POST /v1/els/agents/stop` — {pane|seat, mode}: one stop through the ElsControl door (control-audit.jsonl). Operator only. */
+export const ELS_AGENTS_STOP_PATH = '/v1/els/agents/stop';
+
+/** `POST /v1/els/agents/answer` — {pane, approvalId, decision}: one answer to that pane's approval card (single answer door). Operator only. */
+export const ELS_AGENTS_ANSWER_PATH = '/v1/els/agents/answer';
+
+/** `GET/POST /v1/space/goals` — MARKET-CORE-GOAL-TAB: Member Space Goal tab runs, evidence cards, and approvals. */
+export const SPACE_GOALS_PATH = '/v1/space/goals';

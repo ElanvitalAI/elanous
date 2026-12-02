@@ -6,7 +6,7 @@ import {
 
 // 📏 북극성 런 run-ecd7cf73 조각 ③의 «실물» 에러(logs.db 원문).
 const REAL_LOCK_RACE =
-  "git worktree base sync failed — origin/main exists but fetch failed: From https://github.com/ElanvitalAI/northstar-113\n"
+  "git worktree base sync failed — origin/main exists but fetch failed: From https://github.com/joosung80/northstar-113\n"
   + " * branch            main       -> FETCH_HEAD\n"
   + "error: cannot lock ref 'refs/remotes/origin/main': is at c33b79d993931760bf209954030d4bddab2";
 

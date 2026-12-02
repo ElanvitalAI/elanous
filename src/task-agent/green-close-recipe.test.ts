@@ -120,7 +120,8 @@ describe('GREEN-CLOSE-RECIPE graph contract', () => {
     const parsed = parseGraphTemplateYaml(source, graphPath);
     expect(parsed.errors).toEqual([]);
     expect(parsed.template).toMatchObject({ graphId: 'green-close', entryNode: 'e1', terminalNodes: ['done', 'failed'] });
-    const doc = parseYaml(source) as { nodes: Array<{ node_id: string; recipe: string }>; edges: Array<{ from: string; map?: Record<string, string> }> };
+    const doc = parseYaml(source) as { launcher?: string; nodes: Array<{ node_id: string; recipe: string }>; edges: Array<{ from: string; map?: Record<string, string> }> };
+    expect(doc.launcher).toBe('graph-run');
     const recipes = parseYaml(readFileSync(sidecarPath, 'utf8')) as Record<string, { command?: string }>;
     for (const node of ['e1', 'e2', 'e3', 'produce', 'boundary', 'make-test', 'result']) {
       const entry = doc.nodes.find((candidate) => candidate.node_id === node);

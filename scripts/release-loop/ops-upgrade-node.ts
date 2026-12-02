@@ -13,7 +13,7 @@ export interface FeedSource { checkout: string; commit: string; deps: 'linked' |
 interface OpsUpgradeDeps { exists?: (path: string) => boolean; installSource?: () => string | null; installCommit?: () => string | null; feedSource?: (version: string) => FeedSource }
 
 /** Detached worktree at refs/tags/v<version> with the PWA built — the feed ships what was released (10-04 0.2.11:
- *  packing process.cwd() shipped main HEAD ee689ad2 as «0.2.11» to node-b·cloud-vm instead of the cut 31129c91). */
+ *  packing process.cwd() shipped main HEAD ee689ad2 as «0.2.11» to msb1·gcp-dream instead of the cut 31129c91). */
 export function tagFeedSource(run: CommandRunner, repo: string = process.cwd()): (version: string) => FeedSource {
   return (version) => {
     const tag = run('git', ['rev-parse', '--verify', `refs/tags/v${version}^{commit}`], repo);

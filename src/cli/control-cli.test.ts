@@ -297,25 +297,25 @@ test('control token issue preserves one-time stdout behavior; list and revoke ne
 
 test('control token issue --token-file writes one private credential without stdout or overwrite', async () => {
   const dir = root();
-  const tokenFile = join(dir, 'host', 'tokens', 'node-b-member.token');
-  const issued = await command(dir, 'control', 'token', 'issue', 'node-b', '--token-file', tokenFile);
+  const tokenFile = join(dir, 'host', 'tokens', 'msb1-member.token');
+  const issued = await command(dir, 'control', 'token', 'issue', 'msb1', '--token-file', tokenFile);
   expect(issued).toEqual({ code: 0, stdout: '', stderr: '' });
   const token = readFileSync(tokenFile, 'utf8').trim();
   expect(token).toMatch(/^[a-f0-9]{64}$/);
   expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
   expect(statSync(join(dir, 'host', 'tokens')).mode & 0o077).toBe(0);
-  expect(machineForToken(token, dir)).toBe('node-b');
+  expect(machineForToken(token, dir)).toBe('msb1');
 
-  const duplicate = await command(dir, 'control', 'token', 'issue', 'node-b', '--token-file', tokenFile);
+  const duplicate = await command(dir, 'control', 'token', 'issue', 'msb1', '--token-file', tokenFile);
   expect(duplicate.code).toBe(2);
   expect(duplicate.stdout).toBe('');
   expect(readFileSync(tokenFile, 'utf8').trim()).toBe(token);
-  expect(machineForToken(token, dir)).toBe('node-b');
+  expect(machineForToken(token, dir)).toBe('msb1');
 
-  const relative = await command(dir, 'control', 'token', 'issue', 'node-c', '--token-file', 'relative.token');
+  const relative = await command(dir, 'control', 'token', 'issue', 'minih', '--token-file', 'relative.token');
   expect(relative.code).toBe(2);
   expect(relative.stdout).toBe('');
-  expect((await command(dir, 'control', 'token', 'list')).stdout).toMatch(/^node-b · /);
+  expect((await command(dir, 'control', 'token', 'list')).stdout).toMatch(/^msb1 · /);
 }, 20_000);
 
 test('real CLI serves in foreground, stops on SIGTERM, and query token is required', async () => {
@@ -581,7 +581,7 @@ test('control serve follows the advertised HQ holder across a move and fences wh
   delete process.env.ELANOUS_BACKUP_BUCKET;
   const candidates = [
     { machine: 'mbp', url: 'https://mbp.example:8413', token: 'a'.repeat(64) },
-    { machine: 'node-b', url: 'https://node-b.example:8413', token: 'b'.repeat(64) },
+    { machine: 'msb1', url: 'https://msb1.example:8413', token: 'b'.repeat(64) },
   ];
   const candidatesFile = join(dir, 'primary-candidates.json');
   writeFileSync(candidatesFile, JSON.stringify(candidates), { mode: 0o600 });
@@ -590,9 +590,9 @@ test('control serve follows the advertised HQ holder across a move and fences wh
   let oldOffline = false;
   let newOffline = false;
   const fetchPrimary: typeof fetch = async (input, init) => {
-    const machine = String(input).includes('node-b') ? 'node-b' : 'mbp';
+    const machine = String(input).includes('msb1') ? 'msb1' : 'mbp';
     expect((init?.headers as Record<string, string>).authorization).toBe(`Bearer ${machine === 'mbp' ? candidates[0]!.token : candidates[1]!.token}`);
-    if (machine === 'mbp' && oldOffline || machine === 'node-b' && newOffline) throw new Error('offline');
+    if (machine === 'mbp' && oldOffline || machine === 'msb1' && newOffline) throw new Error('offline');
     return Response.json({ holder, generation, known: true, serving: holder === machine });
   };
   const logs: string[] = [];
@@ -608,7 +608,7 @@ test('control serve follows the advertised HQ holder across a move and fences wh
       body: JSON.stringify({ id: 'moving', kind: 'instance', machine: 'aws1', name: 'moving', attrs: {}, ttlMs: 30_000 }),
     });
     expect((await register()).status).toBe(200);
-    holder = 'node-b'; generation = 8;
+    holder = 'msb1'; generation = 8;
     expect((await register()).status).toBe(200);
     oldOffline = true;
     expect((await register()).status).toBe(200);
@@ -635,14 +635,14 @@ test('concurrent registration cannot accept an older HQ generation after the new
   const file = join(dir, 'candidates.json');
   writeFileSync(file, JSON.stringify([
     { machine: 'mbp', url: 'https://mbp.example:8413', token: 'a'.repeat(64) },
-    { machine: 'node-b', url: 'https://node-b.example:8413', token: 'b'.repeat(64) },
+    { machine: 'msb1', url: 'https://msb1.example:8413', token: 'b'.repeat(64) },
   ]), { mode: 0o600 });
   const delayed: Array<(response: Response) => void> = [];
   let calls = 0;
   const fetchPrimary: typeof fetch = async input => {
     const index = calls++;
     if (index < 2) return new Promise<Response>(resolve => { delayed.push(resolve); });
-    return Response.json({ holder: 'node-b', generation: 8, known: true, serving: String(input).includes('node-b') });
+    return Response.json({ holder: 'msb1', generation: 8, known: true, serving: String(input).includes('msb1') });
   };
   const logs: string[] = [];
   const log = spyOn(console, 'log').mockImplementation(line => { logs.push(String(line)); });
@@ -822,10 +822,10 @@ test('control serve fences a non-worker write on the first request after HQ leas
       body: JSON.stringify({ id: 'hq-handoff', kind: 'instance', machine: 'mbp', name: 'hq-handoff', attrs: {}, ttlMs: 30_000 }),
     });
     expect((await register()).status).toBe(200);
-    holder = 'node-b';
+    holder = 'msb1';
     const denied = await register();
     expect(denied.status).toBe(409);
-    expect(await denied.json()).toEqual({ error: 'not-primary', holder: 'node-b', generation: 4 });
+    expect(await denied.json()).toEqual({ error: 'not-primary', holder: 'msb1', generation: 4 });
   });
 });
 

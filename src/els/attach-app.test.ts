@@ -662,12 +662,12 @@ test('remote rows: only panes of other hosts that answered, grouped «⇄host la
     fedRow('Mac', 'w9', 't1', 'p1', 'local one', 'idle', 'local'),
     fedRow('herdr', 'w1', 't2', 'p2', 'OP · mshq 주 OP', 'idle'),
     fedRow('herdr', 'w1', 't2', 'p3', 'OP · zsh', 'working'),
-    fedRow('node-b', 'wa', 'tb', 'pc', 'review', 'blocked'),
+    fedRow('msb1', 'wa', 'tb', 'pc', 'review', 'blocked'),
     fedRow('down1', 'wz', 'tz', 'pz', 'gone', 'idle', 'down')));
   expect(rows.map((r) => `${r.pane} | ${r.wsId} | ${r.workspace} | ${r.title} | ${r.state} | ${r.remote}`)).toEqual([
     'herdr:w1/t2/p2 | herdr:w1 | ⇄herdr OP | mshq 주 OP [build unknown] | idle | herdr',
     'herdr:w1/t2/p3 | herdr:w1 | ⇄herdr OP | zsh [build unknown] | working | herdr',
-    'node-b:wa/tb/pc | node-b:wa | ⇄node-b wa | review [build unknown] | blocked | node-b',
+    'msb1:wa/tb/pc | msb1:wa | ⇄msb1 wa | review [build unknown] | blocked | msb1',
   ]);
   for (const body of ['null', '7', '[]', '{"panes":3}', 'nope']) expect(parseRemoteRows(body)).toEqual([]);
 });
@@ -795,63 +795,63 @@ test('app: two reads of the same pane that finish out of order — the older ans
 test('federation status shows unreachable host and clears it after reconnection', async () => {
   let down = true;
   const { app, screens, tick } = remoteApp({
-    list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'node-b', reach: down ? 'down' : 'up' }], panes: [] }) }),
+    list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'msb1', reach: down ? 'down' : 'up' }], panes: [] }) }),
     read: async () => ({ exitCode: 1, message: 'unreachable' }),
   });
   await app.start(); await Bun.sleep(20);
-  expect(screens.at(-1)!).toContain('⇄node-b ✕');
+  expect(screens.at(-1)!).toContain('⇄msb1 ✕');
   down = false; tick(); await Bun.sleep(30);
-  expect(screens.at(-1)!).not.toContain('⇄node-b ✕');
+  expect(screens.at(-1)!).not.toContain('⇄msb1 ✕');
 });
 
 test('unreachable host stays visible in a narrow terminal', async () => {
   const { app, screens } = remoteApp({
-    list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'node-b', reach: 'down' }], panes: [] }) }),
+    list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'msb1', reach: 'down' }], panes: [] }) }),
     read: async () => ({ exitCode: 1, message: 'unreachable' }),
   }, 40);
   await app.start(); await Bun.sleep(20);
-  expect(screens.at(-1)!).toContain('⇄node-b ✕');
+  expect(screens.at(-1)!).toContain('⇄msb1 ✕');
 });
 
 // ---- ELS-REMOTE-MARKER: a host reported down keeps its last known panes, marked «✕» (they no longer vanish) ------------
 test('app: a host reported down keeps its space and tab marked «✕»; they come back live when it answers again', async () => {
   let reach: 'up' | 'down' = 'up';
-  const answer = (): ElsResult => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'node-b', reach }], workspaces: [], tabs: [],
-    panes: reach === 'up' ? [fedRow('node-b', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) });
+  const answer = (): ElsResult => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'msb1', reach }], workspaces: [], tabs: [],
+    panes: reach === 'up' ? [fedRow('msb1', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) });
   const { app, screens, tick } = remoteApp({ list: async () => answer(), read: async () => ({ exitCode: 1, message: 'unreachable' }) });
   await app.start(); await Bun.sleep(20);
   expect(screens.at(-1)!).toContain(' ⇄MSB1 WA');
-  app.key('\u0002w'); await Bun.sleep(20);                         // the node-b space: its pane is the tab
-  expect(screens.at(-1)!).toContain('│  ⇄node-b REVIEW 🟡    +');
+  app.key('\u0002w'); await Bun.sleep(20);                         // the msb1 space: its pane is the tab
+  expect(screens.at(-1)!).toContain('│  ⇄msb1 REVIEW 🟡    +');
   reach = 'down'; tick(); await Bun.sleep(30);
   expect(screens.at(-1)!).toContain('✕ ⇄MSB1 WA');             // the space stays, marked unreachable
-  expect(screens.at(-1)!).toContain('│  ⇄node-b REVIEW ✕    +');                            // and so does its last known tab
-  expect(screens.at(-1)!).toContain('⇄node-b ✕');                    // the status line says so too (#38616)
+  expect(screens.at(-1)!).toContain('│  ⇄msb1 REVIEW ✕    +');                            // and so does its last known tab
+  expect(screens.at(-1)!).toContain('⇄msb1 ✕');                    // the status line says so too (#38616)
   reach = 'up'; tick(); await Bun.sleep(30);
-  expect(screens.at(-1)!).toContain('│  ⇄node-b REVIEW 🟡    +');
-  expect(screens.at(-1)!).not.toContain('⇄node-b REVIEW ✕');
+  expect(screens.at(-1)!).toContain('│  ⇄msb1 REVIEW 🟡    +');
+  expect(screens.at(-1)!).not.toContain('⇄msb1 REVIEW ✕');
 });
 
 // ELS-REMOTE-MARKER: every surface (list · tab title · status line) × wide / narrow shows ⇄host, and a down host shows ✕ (not «?»).
 for (const [cols, name] of [[120, 'wide'], [40, 'narrow']] as const) {
-  test(`app (${name} ${cols} cols): remote pane is ⇄node-b on list/tab/status; after the host goes down the marker is ✕, never «?»`, async () => {
+  test(`app (${name} ${cols} cols): remote pane is ⇄msb1 on list/tab/status; after the host goes down the marker is ✕, never «?»`, async () => {
     let reach: 'up' | 'down' = 'up';
     const { app, screens, tick } = remoteApp({ read: async () => ({ exitCode: 0, message: 'remote screen' }),
-      list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'node-b', reach }], workspaces: [], tabs: [],
-        panes: reach === 'up' ? [fedRow('node-b', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) }) }, cols);
+      list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'msb1', reach }], workspaces: [], tabs: [],
+        panes: reach === 'up' ? [fedRow('msb1', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) }) }, cols);
     await app.start(); await Bun.sleep(20);
     app.key('\u0002w'); await Bun.sleep(20);
     const up = screens.at(-1)!;
-    expect(up).toContain('⇄node-b wa');                    // list (wide: side list · narrow: dropdown line)
-    expect(up).toContain(cols >= 60 ? '│  ⇄node-b REVIEW' : '⇄node-b REVIEW');   // tab title
-    expect(up).toContain('⇄node-b wa ▸ review');            // status line
-    expect(up).not.toContain('⇄node-b ✕');
-    expect(up).not.toContain('✕ ⇄node-b');
+    expect(up).toContain('⇄msb1 wa');                    // list (wide: side list · narrow: dropdown line)
+    expect(up).toContain(cols >= 60 ? '│  ⇄msb1 REVIEW' : '⇄msb1 REVIEW');   // tab title
+    expect(up).toContain('⇄msb1 wa ▸ review');            // status line
+    expect(up).not.toContain('⇄msb1 ✕');
+    expect(up).not.toContain('✕ ⇄msb1');
     reach = 'down'; tick(); await Bun.sleep(30);
     const down = screens.at(-1)!;
-    expect(down).toContain('⇄node-b ✕');  // status line host chip
-    expect(down).not.toContain('⇄node-b ?');
-    if (cols >= 60) { expect(down).toContain('✕ ⇄MSB1 WA'); expect(down).toContain('│  ⇄node-b REVIEW ✕'); }
+    expect(down).toContain('⇄msb1 ✕');  // status line host chip
+    expect(down).not.toContain('⇄msb1 ?');
+    if (cols >= 60) { expect(down).toContain('✕ ⇄MSB1 WA'); expect(down).toContain('│  ⇄msb1 REVIEW ✕'); }
   });
 }
 

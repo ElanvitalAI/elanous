@@ -3,7 +3,7 @@
 // Callers: land-graph retry rotation (red-receipt · land-graph-cli retryHosts incl. a configured list) · throughput
 // controller pregate hosts · RES policy pre-approved test hosts · seat hand-pool default · ops dashboard probe list ·
 // placement shadow candidates · steward/guardian read hostsFor directly (covered by the kit sim).
-// Seeds: ① node-b unhealthy → gone everywhere → healthy → back · ② minim5 declared off → gone everywhere ·
+// Seeds: ① msb1 unhealthy → gone everywhere → healthy → back · ② minim5 declared off → gone everywhere ·
 // ③ a new host registered with roles joins every caller without code change.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -50,24 +50,24 @@ const CALLERS: Record<string, () => readonly string[]> = {
   'red-receipt defaultRetryHosts': () => defaultRetryHosts(),
   'red-receipt nextHost': () => [nextHost(undefined), nextHost(undefined, undefined, 1), nextHost(undefined, undefined, 2)],
   'red-receipt tscHostsFor': () => tscHostsFor(0).split(' '),
-  'land-graph-cli retryHosts (configured list)': () => retryHosts({ retryHosts: ['node-b', 'minim5', 'mbp'] }),
+  'land-graph-cli retryHosts (configured list)': () => retryHosts({ retryHosts: ['msb1', 'minim5', 'mbp'] }),
   'land-graph-cli retryHosts (default)': () => retryHosts({}),
   'throughput pregateHosts': () => pregateHosts(),
   'res-policy default preApprovedTestHosts': () => DEFAULT_RES_POLICY.preApprovedTestHosts,
   'res-policy resolved preApprovedTestHosts': () => resolveResPolicy(undefined).preApprovedTestHosts,
   'seat hand pool (code default)': () => preapprovedPool(join(dir, 'no-seat-state')).hosts,
   'ops dashboard probe list': () => dashboardHosts(),
-  'placement shadow candidates': () => placement(['node-b', 'minim5', 'mbp', 'mshq', 'studio9']),
+  'placement shadow candidates': () => placement(['msb1', 'minim5', 'mbp', 'mshq', 'studio9']),
 };
 const seen = (host: string) => Object.fromEntries(Object.entries(CALLERS).map(([k, f]) => [k, f().includes(host)]));
 const none = (o: Record<string, boolean>) => Object.entries(o).filter(([, v]) => v).map(([k]) => k);
 
-test('seed ① node-b unhealthy in the registry → every migrated caller drops it; healthy again → every caller has it', () => {
-  expect(none(seen('node-b')).sort()).toEqual(Object.keys(CALLERS).sort());
-  write('node-b', { meta: { health: 'unhealthy', healthNote: 'load 135/32' } });
-  expect(none(seen('node-b'))).toEqual([]);
-  write('node-b', { meta: { health: 'healthy' } });
-  expect(none(seen('node-b')).sort()).toEqual(Object.keys(CALLERS).sort());
+test('seed ① msb1 unhealthy in the registry → every migrated caller drops it; healthy again → every caller has it', () => {
+  expect(none(seen('msb1')).sort()).toEqual(Object.keys(CALLERS).sort());
+  write('msb1', { meta: { health: 'unhealthy', healthNote: 'load 135/32' } });
+  expect(none(seen('msb1'))).toEqual([]);
+  write('msb1', { meta: { health: 'healthy' } });
+  expect(none(seen('msb1')).sort()).toEqual(Object.keys(CALLERS).sort());
 });
 
 test('seed ② minim5 declared off by its owner → every migrated caller drops it', () => {
@@ -85,8 +85,8 @@ test('seed ③ a new host registered with roles joins the registry-driven caller
 });
 
 test('seed ④ every tsc host out in the registry → the retry rotation names no host (never the blocked one it avoids)', () => {
-  for (const h of ['minim5', 'mbp', 'node-b', 'node-c']) write(h, { meta: { health: 'unhealthy' } });
+  for (const h of ['minim5', 'mbp', 'msb1', 'minih']) write(h, { meta: { health: 'unhealthy' } });
   expect(defaultRetryHosts()).toEqual([]);
-  expect(nextHost('node-b')).toBe('');
+  expect(nextHost('msb1')).toBe('');
   expect(tscHostsFor(0)).toBe('');
 });

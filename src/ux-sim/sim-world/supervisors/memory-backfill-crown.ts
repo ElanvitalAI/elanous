@@ -178,7 +178,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return fail('ledger-missing', `seed ${ctx.seed}: ledger missing or missing 5/5 PASS`);
       }
 
-      // Idempotent re-run must write 0 new cards.
+      // Idempotent re-run (simulated restart) must write 0 new cards.
       const rerun = runCrownMemoryBackfill({
         stateRoot,
         memoryBase,
@@ -186,8 +186,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         now,
         policy: loadCrownDirectivePolicy(),
       });
-      if (rerun.recordedNames.length !== 0) {
+      if (rerun.recordedNames.length !== 0 || !rerun.rerunComparison.zeroDuplicates) {
         return fail('not-idempotent', `seed ${ctx.seed}: rerun wrote ${JSON.stringify(rerun.recordedNames)}`);
+      }
+
+      // Fault injection check: source read failure + card write failure in an isolated failRoot.
+      const failRoot = join(ctx.universeRoot, `state-fault-s${ctx.seed}`);
+      const failLedgerPath = join(ctx.universeRoot, 'seat-state', 'OP', 'evidence', `fault-s${ctx.seed}`, 'MEMORY-BACKFILL.md');
+      const faultRun = runCrownMemoryBackfill({
+        stateRoot: failRoot,
+        sources: { contextBus: sources.contextBus },
+        sourceReaders: {
+          'crown-bus': () => {
+            throw new Error('sim-injected-read-failure');
+          },
+        },
+        writeCard: () => ({ ok: false, error: 'sim-injected-write-failure' }),
+        now,
+        policy: loadCrownDirectivePolicy(),
+        ledgerPath: failLedgerPath,
+      });
+      if (faultRun.unreadSources.length !== 1 || faultRun.recordedNames.length !== 0 || faultRun.failedWrites.length !== 2) {
+        return fail('fault-path-mismatch', `seed ${ctx.seed}: unread=${faultRun.unreadSources.length} recorded=${faultRun.recordedNames.length} failedWrites=${faultRun.failedWrites.length}`);
+      }
+      const faultLedger = readFileSync(failLedgerPath, 'utf8');
+      if (!faultLedger.includes('미열람') || !faultLedger.includes('쓰기 실패')) {
+        return fail('fault-ledger-missing', `seed ${ctx.seed}: fault ledger missing unread/write failure entries`);
       }
 
       ctx.recorder.event('sup:memory-backfill-crown', {

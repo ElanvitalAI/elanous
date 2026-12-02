@@ -15,8 +15,8 @@ const receipt = (): GateShardReceipt => {
   const lockfileHash = '9'.repeat(64);
   const imageDigest = `sha256:${'c'.repeat(64)}`;
   return ({ version: '1.0.1', graphSha: 'e'.repeat(64), recipeSha: 'f'.repeat(64), graphEntry: 'gate-entry-v1', recipeCommand: 'bun scripts/release-loop/gate-node.ts --json', recipeTimeoutMs: 14400000, id: 'pod-0', files: ['src/a.test.ts'], head40: 'a'.repeat(40), base40: 'b'.repeat(40),
-  host: 'node-b', envKey: gateShardRuntimeIdentityKey(runtimeIdentity, lockfileHash)!, envFingerprint: 'd'.repeat(64), imageDigest, lockfileHash,
-  runtimeIdentity, runtimeSourceFingerprint: '8'.repeat(64), testedFileHashes: { 'src/a.test.ts': 'a'.repeat(64) }, executions: [{ branch: '', attemptId: 'attempt-1', host: 'node-b', imageDigest, runtimeIdentity }], status: 'complete', failureIds: [], errorIds: [], evidencePath: 'pending',
+  host: 'msb1', envKey: gateShardRuntimeIdentityKey(runtimeIdentity, lockfileHash)!, envFingerprint: 'd'.repeat(64), imageDigest, lockfileHash,
+  runtimeIdentity, runtimeSourceFingerprint: '8'.repeat(64), testedFileHashes: { 'src/a.test.ts': 'a'.repeat(64) }, executions: [{ branch: '', attemptId: 'attempt-1', host: 'msb1', imageDigest, runtimeIdentity }], status: 'complete', failureIds: [], errorIds: [], evidencePath: 'pending',
   evidenceSha256: '0'.repeat(64), measuredAt: '2026-10-27T00:00:00.000Z', attempt: 1 });
 };
 

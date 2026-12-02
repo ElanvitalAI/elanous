@@ -121,7 +121,7 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
 
   test('self review flags per engine', () => {
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['claude-acp']!)).toEqual(['--acp', '--acp-backend', 'claude', '--acp-model', 'opus']);
-    expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['gemini-acp']!)).toEqual(['--acp', '--acp-backend', 'agy', '--acp-model', 'gemini-4-neon-high']);
+    expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['gemini-acp']!)).toEqual(['--acp', '--acp-backend', 'agy', '--acp-model', 'gemini-4-hydrogen-high']);
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['terra-team']!)).toEqual(['--model', 'gpt-6.1-terra']);
   });
 

@@ -1,0 +1,58 @@
+# SI-VERIFY-LOOP-YAML (0.4.12 P1 · W2 2e · MVP-B):
+# Composes the self-implement verification loop (`gate@1` -> `review@1` -> `rework-decide`)
+# using the `units/{gate,review}` `handler:si-gate` / `handler:si-review` subgraphs and
+# `handler:si-rework-decide`.
+graph_id: verify-loop
+version: 1
+unit:
+  inputs: [goal, context, feedback, budget, checkpoint]
+  outputs: [result, evidence]
+  exits: [done, rework, needs-human, failed]
+entry_node: gate
+terminal_nodes: [done, rework, needs-human, failed]
+nodes:
+  - node_id: gate
+    kind: subgraph
+    recipe: none
+    call: gate@1
+    max_visits: 8
+    budget: { inner_steps: 10 }
+    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [result, evidence] }
+  - node_id: review
+    kind: subgraph
+    recipe: none
+    call: review@1
+    max_visits: 8
+    budget: { inner_steps: 10 }
+    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [result, evidence] }
+  - node_id: rework-decide
+    kind: judge
+    recipe: 'handler:si-rework-decide'
+    max_visits: 8
+    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [outcome, result, evidence] }
+  - { node_id: done, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: rework, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - from: gate
+    on: outcome
+    map:
+      pass: review
+      fail: rework-decide
+      sync: done
+      open: done
+  - from: review
+    on: outcome
+    map:
+      pass: done
+      fail: rework-decide
+      sync: done
+      open: done
+  - from: rework-decide
+    on: outcome
+    map:
+      rework: rework
+      proceed: done
+      needs-human: needs-human
+      failed: failed

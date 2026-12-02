@@ -922,6 +922,36 @@ describe('doctor --fix --yes --sudo (RFC #20265 P5)', () => {
     expect(calls).toEqual(['sudo -n true']);
   });
 
+  test('on a terminal it says what needs sudo and why, asks once, then runs the lines', () => {
+    const calls: string[] = [];
+    const said: string[] = [];
+    let authenticated = 0;
+    const result = applySudoFixes(manual, {
+      interactive: true,
+      say: (line) => { said.push(line); },
+      authenticate: () => { authenticated += 1; return 0; },
+      run: (command, args) => {
+        calls.push([command, ...args].join(' '));
+        if (command === 'sudo' && authenticated === 0) return { status: 1, stderr: 'a password is required' };
+        return { status: 0, stderr: '' };
+      },
+    });
+    expect(authenticated).toBe(1);
+    expect(said[0]).toStartWith('Needs sudo — ');
+    expect(said[0]).toContain('sudo dnf install -y gcc-c++ make');
+    expect(said.at(-1)).toBe('Asking for your sudo password once to run the lines above.');
+    expect(calls).toEqual(['sudo -n true', 'sudo -n true', 'sh -n -c sudo dnf install -y gcc-c++ make', 'sh -c sudo dnf install -y gcc-c++ make']);
+    expect(result).toMatchObject({ sudoAvailable: true, exitCode: 0 });
+  });
+
+  test('a refused password on a terminal still runs nothing', () => {
+    const result = applySudoFixes(manual, {
+      interactive: true, say: () => undefined, authenticate: () => 1,
+      run: () => ({ status: 1, stderr: 'a password is required' }),
+    });
+    expect(result).toMatchObject({ sudoAvailable: false, runs: [], exitCode: 1 });
+  });
+
   test('with passwordless sudo the lines run through sh, and a failed line is reported without stopping the others', () => {
     const calls: string[] = [];
     const lines = [...manual, { id: 'gh-auth', status: 'manual' as const, evidence: 'x', remedy: 'sudo apt-get install -y gh' }];

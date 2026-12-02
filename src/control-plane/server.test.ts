@@ -86,14 +86,14 @@ test('warm worker lease API fences attempts and keeps the shared ledger authorit
 
 test('machine token may acquire only its own warm worker lease; unrelated paths stay forbidden', async () => {
   const { root, tokens, call } = setup(heldPrimary);
-  const msb1Token = issueMemberToken('node-b', root);
+  const msb1Token = issueMemberToken('msb1', root);
   const otherHostToken = issueMemberToken('mbp', root);
-  const key = { context: 'k3d-pool', imageDigest: 'sha256:image', lockHash: 'lock-node-b', architecture: 'arm64' };
-  const worker = { workerId: 'warm-node-b-1', machine: 'node-b', podUid: 'pod-uid-node-b', key, ttlMs: 30_000 };
+  const key = { context: 'k3d-pool', imageDigest: 'sha256:image', lockHash: 'lock-msb1', architecture: 'arm64' };
+  const worker = { workerId: 'warm-msb1-1', machine: 'msb1', podUid: 'pod-uid-msb1', key, ttlMs: 30_000 };
   const otherWorker = { workerId: 'warm-mbp-1', machine: 'mbp', podUid: 'pod-uid-mbp', key, ttlMs: 30_000 };
   expect((await call('/v1/workers/pod', msb1Token, 'POST', worker)).status).toBe(200);
   expect((await call('/v1/workers/pod', otherHostToken, 'POST', otherWorker)).status).toBe(200);
-  const lease = { machine: 'node-b', key, runId: 'gate-run', attemptId: 'gate-attempt', ttlMs: 10_000 };
+  const lease = { machine: 'msb1', key, runId: 'gate-run', attemptId: 'gate-attempt', ttlMs: 10_000 };
   const crossHost = await call('/v1/leases/pod-worker', msb1Token, 'POST', { ...lease, machine: 'mbp' });
   expect(crossHost.status).toBe(403);
   expect(await crossHost.json()).toEqual({ error: 'machine-scope' });
@@ -106,19 +106,19 @@ test('machine token may acquire only its own warm worker lease; unrelated paths 
   const queryDenied = await call('/v1/leases/pod-worker', tokens.query, 'POST', lease);
   expect(queryDenied.status).toBe(403);
   expect(await queryDenied.json()).toEqual({ error: 'forbidden' });
-  const unrelatedWriteDenied = await call('/v1/leases/pod-worker/warm-node-b-1/release', msb1Token, 'POST');
+  const unrelatedWriteDenied = await call('/v1/leases/pod-worker/warm-msb1-1/release', msb1Token, 'POST');
   expect(unrelatedWriteDenied.status).toBe(403);
   expect(await unrelatedWriteDenied.json()).toEqual({ error: 'worker-scope' });
   const acquired = await call('/v1/leases/pod-worker', msb1Token, 'POST', lease);
   expect(acquired.status).toBe(200);
-  expect(await acquired.json()).toMatchObject({ machine: 'node-b', name: worker.workerId,
+  expect(await acquired.json()).toMatchObject({ machine: 'msb1', name: worker.workerId,
     attrs: { state: 'leased', runId: 'gate-run', attemptId: 'gate-attempt' } });
 });
 
 test('only the host token can atomically expire its exact idle Pod after TTL', async () => {
   const { root, tokens, call } = setup(heldPrimary);
   const hostToken = issueMemberToken('local', root);
-  const otherHostToken = issueMemberToken('node-b', root);
+  const otherHostToken = issueMemberToken('msb1', root);
   const key = { context: 'local', imageDigest: 'sha256:image', lockHash: 'lock-expire', architecture: 'arm64' };
   const worker = { workerId: 'worker-expire', machine: 'local', podUid: 'pod-expire', key, ttlMs: 10_000 };
   expect((await call('/v1/workers/pod', hostToken, 'POST', worker)).status).toBe(200);
@@ -150,10 +150,10 @@ test('only the host token can atomically expire its exact idle Pod after TTL', a
 test('idle Pod expiry rechecks primary after waiting for the ledger lock', async () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-expire-primary-lock-'));
   roots.push(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock-expire', architecture: 'arm64' };
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock-expire', architecture: 'arm64' };
   const ledger = new ResourceLedger(root);
   const observedAt = Date.now() - 100;
-  const row = ledger.registerPodWorker({ workerId: 'worker-expire-race', machine: 'node-c', podUid: 'pod-expire-race',
+  const row = ledger.registerPodWorker({ workerId: 'worker-expire-race', machine: 'minih', podUid: 'pod-expire-race',
     key, owner: 'host', ttlMs: 10 }, observedAt);
   let currentGeneration = 1;
   let freshReads = 0;
@@ -169,7 +169,7 @@ test('idle Pod expiry rechecks primary after waiting for the ledger lock', async
   let response: Response;
   try {
     const pending = fetch(`${control.url}/v1/leases/pod-worker/worker-expire-race/expire`, {
-      method: 'POST', headers: { authorization: `Bearer ${issueMemberToken('node-c', root)}`, 'content-type': 'application/json' },
+      method: 'POST', headers: { authorization: `Bearer ${issueMemberToken('minih', root)}`, 'content-type': 'application/json' },
       body: JSON.stringify({ podUid: 'pod-expire-race', expectedObservedAt: observedAt,
         expectedExpiresAtMs: observedAt + row.ttlMs }),
     });
@@ -238,9 +238,9 @@ test('same worker ID cannot register a different or missing Pod UID and leaves t
 test('warm allocation rechecks primary after the request body instead of writing with an old generation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-primary-'));
   roots.push(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' };
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' };
   const ledger = new ResourceLedger(root);
-  ledger.registerPodWorker({ workerId: 'worker-1', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 30_000 });
+  ledger.registerPodWorker({ workerId: 'worker-1', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 30_000 });
   const control = startControlServer({ root, port: 0, requireKnownLeaseForWrites: true,
     leaseView: { async get(options) { return options?.fresh
       ? { holder: 'other', generation: 2, iAmHolder: false, known: true }
@@ -249,7 +249,7 @@ test('warm allocation rechecks primary after the request body instead of writing
   const token = ensureControlTokens(root).member;
   const response = await fetch(`${control.url}/v1/leases/pod-worker`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ machine: 'node-c', key, runId: 'run', attemptId: 'attempt', ttlMs: 10_000 }),
+    body: JSON.stringify({ machine: 'minih', key, runId: 'run', attemptId: 'attempt', ttlMs: 10_000 }),
   });
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: 'not-primary', holder: 'other', generation: 2 });
@@ -260,9 +260,9 @@ test('warm allocation rechecks primary after the request body instead of writing
 test('warm allocation rejects a primary change while waiting for the ledger lock', async () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-worker-primary-lock-'));
   roots.push(root);
-  const key = { context: 'node-c', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' };
+  const key = { context: 'minih', imageDigest: 'sha256:image', lockHash: 'lock', architecture: 'arm64' };
   const ledger = new ResourceLedger(root);
-  ledger.registerPodWorker({ workerId: 'worker-1', machine: 'node-c', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 30_000 });
+  ledger.registerPodWorker({ workerId: 'worker-1', machine: 'minih', podUid: 'pod-uid-1', key, owner: 'host', ttlMs: 30_000 });
   let currentGeneration = 1;
   let freshReads = 0;
   const control = startControlServer({ root, port: 0, requireKnownLeaseForWrites: true,
@@ -278,7 +278,7 @@ test('warm allocation rejects a primary change while waiting for the ledger lock
   try {
     const pending = fetch(`${control.url}/v1/leases/pod-worker`, {
       method: 'POST', headers: { authorization: `Bearer ${ensureControlTokens(root).member}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ machine: 'node-c', key, runId: 'run', attemptId: 'attempt', ttlMs: 10_000 }),
+      body: JSON.stringify({ machine: 'minih', key, runId: 'run', attemptId: 'attempt', ttlMs: 10_000 }),
     });
     for (let i = 0; i < 100 && freshReads === 0; i++) await Bun.sleep(10);
     expect(freshReads).toBe(1);
@@ -570,11 +570,11 @@ test('binding rejects public and wildcard hosts before startup and accepts only 
 
 test('machine tokens only write their machine and keep ownership after reissue', async () => {
   const { root, tokens, call } = setup();
-  const gateMember = issueMemberToken('node-b', root);
+  const gateMember = issueMemberToken('msb1', root);
   const mbp = issueMemberToken('mbp', root);
-  const own = { ...record, machine: 'node-b' };
+  const own = { ...record, machine: 'msb1' };
   expect((await call('/v1/resources/register', gateMember, 'POST', own)).status).toBe(200);
-  const owner = createHash('sha256').update('machine:node-b').digest('hex');
+  const owner = createHash('sha256').update('machine:msb1').digest('hex');
   const listed = await call('/v1/resources', gateMember);
   expect(listed.status).toBe(200);
   expect((await listed.json() as { resources: Array<{ owner: string }> }).resources[0]?.owner).toBe(owner);
@@ -582,7 +582,7 @@ test('machine tokens only write their machine and keep ownership after reissue',
   expect((await call('/v1/resources/register', tokens.member, 'POST', other)).status).toBe(200);
   for (const [path, method, body] of [
     ['/v1/resources/register', 'POST', { ...own, machine: 'mbp', id: 'new' }],
-    ['/v1/resources/register', 'POST', { ...own, machine: 'node-b', id: 'mbp1' }],
+    ['/v1/resources/register', 'POST', { ...own, machine: 'msb1', id: 'mbp1' }],
     ['/v1/resources/mbp1/heartbeat', 'POST', {}],
     ['/v1/resources/mbp1', 'DELETE', undefined],
     ['/v1/resources/i1/heartbeat', 'POST', { machine: 'mbp' }],
@@ -592,7 +592,7 @@ test('machine tokens only write their machine and keep ownership after reissue',
     expect(await response.json()).toEqual({ error: 'machine-scope' });
   }
   expect((await call('/v1/resources/i1/heartbeat', gateMember, 'POST', {})).status).toBe(200);
-  const next = issueMemberToken('node-b', root);
+  const next = issueMemberToken('msb1', root);
   expect((await call('/v1/resources', gateMember)).status).toBe(401);
   const updated = await call('/v1/resources/register', next, 'POST', { ...own, name: 'new-name' });
   expect(updated.status).toBe(200);
@@ -603,23 +603,23 @@ test('machine tokens only write their machine and keep ownership after reissue',
 
 test('machine-scoped port leases reject other machines on allocation and target operations', async () => {
   const { root, call } = setup();
-  const gateMember = issueMemberToken('node-b', root);
+  const gateMember = issueMemberToken('msb1', root);
   const mbp = issueMemberToken('mbp', root);
-  const request = { machine: 'node-b', purpose: 'test', ttlMs: 30_000 };
+  const request = { machine: 'msb1', purpose: 'test', ttlMs: 30_000 };
   const rejected = await call('/v1/leases/port', gateMember, 'POST', { ...request, machine: 'mbp' });
   expect(rejected.status).toBe(403);
   expect(await rejected.json()).toEqual({ error: 'machine-scope' });
   const allocated = await call('/v1/leases/port', gateMember, 'POST', request);
   expect(allocated.status).toBe(200);
   const { port, lease } = await allocated.json() as { port: number; lease: { owner: string; attrs: { leaseId: string } } };
-  expect(lease.owner).toBe(createHash('sha256').update('machine:node-b').digest('hex'));
+  expect(lease.owner).toBe(createHash('sha256').update('machine:msb1').digest('hex'));
   const url = `/v1/leases/port/${port}`;
   for (const path of [url, `${url}/heartbeat`]) {
     const response = await call(path, mbp, path === url ? 'DELETE' : 'POST', undefined, lease.attrs.leaseId);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'machine-scope' });
   }
-  const next = issueMemberToken('node-b', root);
+  const next = issueMemberToken('msb1', root);
   expect((await call(`${url}/heartbeat`, next, 'POST', undefined, lease.attrs.leaseId)).status).toBe(200);
   expect((await call(url, next, 'DELETE', undefined, lease.attrs.leaseId)).status).toBe(204);
 });
@@ -627,7 +627,7 @@ test('machine-scoped port leases reject other machines on allocation and target 
 test('lease holder gates every write, keeps queries and scopes, and stamps every response with generation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'elanous-control-holder-'));
   roots.push(root);
-  let reading: RoleLeaseRead = { kind: 'present', doc: { holder: 'node-b', generation: 7, state: 'held', renewedAt: 1 } };
+  let reading: RoleLeaseRead = { kind: 'present', doc: { holder: 'msb1', generation: 7, state: 'held', renewedAt: 1 } };
   let time = 0;
   const leaseView = createLeaseHolderView({ machine: 'mbp', read: () => reading, ttlMs: 10, now: () => time });
   const server = startControlServer({ root, port: 0, leaseView });
@@ -647,11 +647,11 @@ test('lease holder gates every write, keeps queries and scopes, and stamps every
   expect(noLeaseWrite.headers.get('x-primary-generation')).toBeNull();
   const primary = await call('/v1/primary');
   expect(primary.status).toBe(200);
-  expect(await primary.json()).toEqual({ holder: 'node-b', generation: 7, known: true });
+  expect(await primary.json()).toEqual({ holder: 'msb1', generation: 7, known: true });
   expect(primary.headers.get('x-primary-generation')).toBe('7');
   const rejected = await call('/v1/resources/register', 'POST', tokens.member, record);
   expect(rejected.status).toBe(409);
-  expect(await rejected.json()).toEqual({ error: 'not-primary', holder: 'node-b', generation: 7 });
+  expect(await rejected.json()).toEqual({ error: 'not-primary', holder: 'msb1', generation: 7 });
   expect(rejected.headers.get('x-primary-generation')).toBe('7');
   const query = await call('/v1/resources', 'GET', tokens.query);
   expect(query.status).toBe(200);

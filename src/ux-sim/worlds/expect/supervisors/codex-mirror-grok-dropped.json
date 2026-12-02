@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CODEX-MIRROR-GROK-DROPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "CODEX-MIRROR-GROK-DROPPED: verifies live Grok token inclusion in providers=grok, one-shot owner refresh for near-expiry tokens, and zero refresh_token leakage across 5 seeds."
+    }
+  }
+}

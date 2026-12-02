@@ -1,0 +1,100 @@
+// kit/kpi-drop live ports — the throughput run feeds the KPI-drop incident; the bulletin and the pulse read the same rows.
+// Fail-open everywhere: a broken policy / ledger read leaves the previous incident state and prints «?» (never invents a number).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { dropDetail, KPI_DROP_KEY, kpiDropVerdict, kpiHeadLine, parseKpiDropPolicy, type CauseFacts, type KpiDropPolicy, type Targets, type TpRow } from './index.js';
+
+const readJsonl = <T>(path: string): T[] => {
+  try { return readFileSync(path, 'utf8').split('\n').flatMap((l) => { if (!l.trim()) return []; try { return [JSON.parse(l) as T]; } catch { return []; } }); } catch { return []; }
+};
+
+const targetsPath = (): string => (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).throughputTargetsPath();
+export function liveKpiDropPolicy(path: string = targetsPath()): KpiDropPolicy { return parseKpiDropPolicy(parse(readFileSync(path, 'utf8'))); }
+/** The targets in force (the shipped file ⊕ an open OP phase) · null = unreadable. */
+export function liveTargets(): Targets | null {
+  try { const t = (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets(); return { landsPerH: t.landsPerHour, greensPerH: t.greensPerHour }; } catch { return null; }
+}
+
+/** The newest `n` rows of {stateRoot}/loops/throughput-controller.jsonl. */
+export function readTpRows(stateRoot: string, n: number): TpRow[] {
+  return readJsonl<TpRow>(join(stateRoot, 'loops', 'throughput-controller.jsonl')).filter((r) => typeof r.at === 'string').slice(-n);
+}
+
+/** Land-graph refusals in the window (cls) · null = ledger unreadable. */
+export function readRefusals(stateRoot: string, nowMs: number, windowMin: number): { cls: string }[] | null {
+  try {
+    const text = readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8');
+    const since = nowMs - windowMin * 60_000;
+    return text.split('\n').flatMap((l) => {
+      if (!l.trim()) return [];
+      try { const r = JSON.parse(l) as { event?: string; cls?: string; at?: string; synthetic?: boolean };
+        return r.event === 'refused' && !r.synthetic && typeof r.cls === 'string' && typeof r.at === 'string' && Date.parse(r.at) >= since ? [{ cls: r.cls }] : []; } catch { return []; }
+    });
+  } catch { return null; }
+}
+
+type IncidentMailPort = (key: string, to: string, body: string, meta?: import('../incident/live.js').IncidentMailMeta) => unknown;
+/** The live incident io whose every ladder mail carries ledger priority `priority` (drop.mail_priority) — so the owner's door and
+ *  queue treat it as first-class `incident`. `mail` = the msg-store port (absent = the live store, from THROUGHPUT). */
+export function kpiDropIncidentIo(stateRoot: string, priority: number, mail?: IncidentMailPort): import('../incident/index.js').IncidentIo | null {
+  const live = require('../incident/live.js') as typeof import('../incident/live.js');
+  const port: IncidentMailPort = mail ?? live.msgStoreMail('THROUGHPUT');
+  return live.liveIncidentIo(stateRoot, (key, to, body, meta) => port(key, to, body, { ...(meta ?? {}), priority }));
+}
+
+/** Is the KPI-drop incident open now (and since when)? null = unreadable. */
+export function kpiDropOpen(stateRoot: string): { open: boolean; since: string | null } | null {
+  try {
+    const k = require('../incident/index.js') as typeof import('../incident/index.js');
+    const { policy } = k.loadIncidentPolicy();
+    if (!policy) return null;
+    const cur = k.readIncidents({ stateRoot, policy }).find((i) => i.key === KPI_DROP_KEY && i.state !== 'resolved');
+    return { open: Boolean(cur), since: cur?.detectedAt ?? null };
+  } catch { return null; }
+}
+
+/**
+ * After a live throughput run (its row already appended): open / merge / resolve the KPI-drop incident.
+ * `facts` = the run's own readings (slots · idle hands) — refusals are read here from the land ledger.
+ */
+export function syncKpiDrop(stateRoot: string, facts: { slots: number | null; idleHands: number | null }, now: Date,
+  deps: { policy?: KpiDropPolicy; targets?: Targets | null; rows?: TpRow[]; refusals?: { cls: string }[] | null;
+    /** Test seam: the incident io (absent = the live ledger ⊕ msg store mail stamped with drop.mail_priority). */
+    io?: import('../incident/index.js').IncidentIo | null } = {}): 'opened' | 'merged' | 'resolved' | 'none' {
+  try {
+    const policy = deps.policy ?? liveKpiDropPolicy();
+    const targets = deps.targets === undefined ? liveTargets() : deps.targets;
+    if (!targets) return 'none';
+    const rows = deps.rows ?? readTpRows(stateRoot, Math.max(policy.consecutive * 4, 8));
+    const v = kpiDropVerdict(rows, targets, policy);
+    const k = require('../incident/index.js') as typeof import('../incident/index.js');
+    const io = deps.io === undefined ? kpiDropIncidentIo(stateRoot, policy.mailPriority) : deps.io;
+    if (!io) return 'none';
+    if (!v.open) return k.resolve(io, KPI_DROP_KEY, { by: 'THROUGHPUT', why: `KPI 회복 — 착지·초록 모두 목표 × ${policy.belowRatio} 이상(또는 ${policy.consecutive}회 연속 아님)` }, now) ? 'resolved' : 'none';
+    const cause: CauseFacts = { refusals: deps.refusals === undefined ? readRefusals(stateRoot, now.getTime(), policy.causeWindowMin) : deps.refusals,
+      slots: facts.slots, idleHands: facts.idleHands, windowMin: policy.causeWindowMin };
+    const { loadLiaisonMap, eventOf } = require('../liaison/index.js') as typeof import('../liaison/index.js');
+    const map = loadLiaisonMap();
+    const owner = (map && eventOf(map, KPI_DROP_KEY)?.owner) || 'OP';
+    const r = k.raise(io, { key: KPI_DROP_KEY, owner, by: 'THROUGHPUT', severity: policy.severity, detail: dropDetail(v, policy, cause), refs: [`incident:${KPI_DROP_KEY}`] }, now);
+    return r.outcome === 'opened' ? 'opened' : r.outcome === 'merged' ? 'merged' : 'none';
+  } catch { return 'none'; }
+}
+
+/** The bulletin's first line from the live rows (fail-open: «?» numbers). */
+export function liveKpiHeadLine(stateRoot: string): string {
+  const open = kpiDropOpen(stateRoot);
+  return kpiHeadLine(readTpRows(stateRoot, 2), liveTargets(), open?.open === true);
+}
+
+/**
+ * OP-PULSE event-driven: the KPI-drop event the pulse fires on — the incident opened after the last pulse (one fire per
+ * episode; a merge of the same episode does not fire again). null = no event / unreadable.
+ */
+export function kpiDropEventSince(stateRoot: string, lastPulseAt: string | null): { key: string; evidence: string } | null {
+  const o = kpiDropOpen(stateRoot);
+  if (!o?.open || !o.since) return null;
+  if (lastPulseAt && Date.parse(o.since) <= Date.parse(lastPulseAt)) return null;
+  return { key: `kpi-drop:${o.since}`, evidence: `KPI 하락 사건 열림 ${o.since}` };
+}

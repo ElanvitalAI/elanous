@@ -9,7 +9,7 @@
 //
 // Call it BEFORE the `mock.module(...)` lines, passing the same specifiers and an importer
 // written in the test file itself (`(s) => import(s)`).
-// ⛔ Only bare or alias specifiers (`@xterm/xterm`, `@/components/terminal/XtermView`). A relative one
+// ⛔ Only bare or alias specifiers (`@/components/terminal/ghostty/terminal`, `@/components/terminal/XtermView`). A relative one
 // (`./XtermView`) would load correctly through the test file's importer, but the restoring
 // `mock.module` call below runs HERE and would resolve it against this helper — the fake was
 // never put back (2026-09-27: `XtermView.test.tsx` and `TerminalPanel.test.tsx` broke 23 later tests).
@@ -18,7 +18,7 @@ import { afterAll, mock } from 'bun:test';
 export type ModuleLoader = (specifier: string) => Promise<Record<string, unknown>>;
 
 /** Snapshot each module's real exports now and put them back in `afterAll`.
- *  A module that cannot be imported outside a browser (e.g. xterm) has no snapshot and is skipped. */
+ *  A module that cannot be imported outside a browser (e.g. a canvas-only module) has no snapshot and is skipped. */
 export async function restoreModuleMocksAfterAll(
   specifiers: readonly string[],
   load: ModuleLoader,

@@ -1,10 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DaemonToolSurface } from '../../boot/daemon-tools/types.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
+import { effectiveStateRoot } from '../../instance/resolve.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
+import { getTestStateRoot, nexusRootDir } from '../paths.js';
+import { withPrivateFileLock } from './private-file-lock.js';
 
 const MAX_PDF_BYTES = 2 * 1024 * 1024;
 const MAX_REPORT_BYTES = 128 * 1024;
@@ -19,8 +23,108 @@ const REPORT_SPEC: LLMToolSpec = {
   },
 };
 
-const reportsBySession = new Map<string, number>();
 const NON_PRINTING = /[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f]/gu;
+
+interface ReportPdfSessionLedger {
+  schema: 1;
+  counts: Record<string, number>;
+}
+
+function resolveNexusDir(stateRoot?: string): string {
+  if (stateRoot) return join(stateRoot, 'nexus');
+  if (getTestStateRoot() !== undefined || process.env.ELANOUS_NEXUS_DIR?.trim()) return nexusRootDir();
+  return join(effectiveStateRoot(), 'nexus');
+}
+
+function sessionLedgerPath(nexusDir: string): string {
+  return join(nexusDir, 'report-pdf-sessions.json');
+}
+
+/** Reject symlinked or non-directory shared `nexus/` roots without breaking standard `0o755` `ensureNexusRootDir()` permissions. */
+function ensureNexusDirectory(directory: string): void {
+  try {
+    if (!lstatSync(directory).isDirectory()) {
+      throw new Error('report-pdf nexus directory must be a non-symlink directory');
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (!lstatSync(directory).isDirectory()) {
+      throw new Error('report-pdf nexus directory must be a non-symlink directory');
+    }
+  }
+}
+
+function assertPrivateRegularFile(path: string): boolean {
+  try {
+    const fileStat = lstatSync(path);
+    if (!fileStat.isFile() || (fileStat.mode & 0o077) !== 0) {
+      throw new Error('report-pdf session ledger must be a private regular file');
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function readSessionLedger(nexusDir: string): ReportPdfSessionLedger {
+  const path = sessionLedgerPath(nexusDir);
+  if (!assertPrivateRegularFile(path)) return { schema: 1, counts: {} };
+  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('invalid report-pdf session ledger');
+  }
+  const candidate = parsed as Record<string, unknown>;
+  if (candidate.schema !== 1 || !candidate.counts || typeof candidate.counts !== 'object' || Array.isArray(candidate.counts)) {
+    throw new Error('invalid report-pdf session ledger schema');
+  }
+  const counts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(candidate.counts)) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      throw new Error('invalid report-pdf session ledger count');
+    }
+    counts[key] = value;
+  }
+  return { schema: 1, counts };
+}
+
+function writeSessionLedger(nexusDir: string, ledger: ReportPdfSessionLedger): void {
+  ensureNexusDirectory(nexusDir);
+  const path = sessionLedgerPath(nexusDir);
+  assertPrivateRegularFile(path);
+  const temporary = join(nexusDir, `.report-pdf-sessions-${randomBytes(16).toString('hex')}.tmp`);
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, `${JSON.stringify(ledger, null, 2)}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* already moved or uncreated */ }
+    throw error;
+  }
+}
+
+/**
+ * Persist and enforce the per-session ReportPdf attempt quota under an advisory lock
+ * so caps survive daemon restarts and concurrent calls cannot overshoot.
+ */
+function reserveSessionPdfAttempt(sessionKey: string, stateRoot?: string): boolean {
+  const nexusDir = resolveNexusDir(stateRoot);
+  ensureNexusDirectory(nexusDir);
+  const lockPath = join(nexusDir, '.report-pdf-sessions.lock');
+  return withPrivateFileLock(lockPath, () => {
+    const ledger = readSessionLedger(nexusDir);
+    const used = ledger.counts[sessionKey] ?? 0;
+    if (used >= 3) return false;
+    ledger.counts[sessionKey] = used + 1;
+    writeSessionLedger(nexusDir, ledger);
+    return true;
+  }, 'nexus.report-pdf', true);
+}
 const INTERNAL_PATH = /\bfile:\/\/|(?:^|[\s(`"'=:])(?:[A-Z]:[\\/]|\\\\[^\\\s]+\\|~\/|\/(?:Users|home|root|private|tmp|var|etc|proc|sys|run|mnt|opt|Volumes|workspace|workspaces)(?=\/|[\s`"')]|$))|(?:^|[\s/\\(`"'=:])(?:seat-state|elanous-hq|\.ssh|\.aws|\.config|\.codex|\.elanous(?:-[\w-]+)?)(?=[/\\]|$)/i;
 const CREDENTIAL_MARKER = /-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|\b(?:sk-[A-Za-z0-9_-]{16,}|ya29\.[\w.-]{12,}|(?:wcs|emt|elsb|elt)_[\w-]{12,})\b/i;
 
@@ -112,6 +216,7 @@ export function reportPdfSurface(
   sessionId: string,
   userText: string,
   publish = publishReport,
+  stateRoot?: string,
 ): DaemonToolSurface | undefined {
   const bucket = process.env.ELANOUS_REPORT_PDF_GCS_BUCKET;
   const credentials = process.env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -140,9 +245,15 @@ export function reportPdfSurface(
         return { error: 'PDF was blocked because it contains a credential or internal path. Remove it before retrying.' };
       }
       if (ctx.signal.aborted) return { error: 'PDF generation was cancelled.' };
-      const used = reportsBySession.get(sessionKey) ?? 0;
-      if (used >= 3) return { error: 'This demo session has reached its limit of three PDF attempts.' };
-      reportsBySession.set(sessionKey, used + 1);
+      let allowed: boolean;
+      try {
+        allowed = reserveSessionPdfAttempt(sessionKey, stateRoot);
+      } catch {
+        return { error: 'PDF session quota ledger is unavailable.' };
+      }
+      if (!allowed) {
+        return { error: 'This demo session has reached its limit of three PDF attempts.' };
+      }
       try {
         const url = await publish(title.trim(), markdown, bucket, member.handle, credentials, ctx.signal);
         return { url, markdownLink: `[PDF 다운로드](${url})` };

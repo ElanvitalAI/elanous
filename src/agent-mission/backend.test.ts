@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import '../acp/client.js';
-import { asideBackend, codexBackend, claudeBackend, geminiBackend, grokBackend, refuseNestedElanousOnBackend, resolveBackend, resolveBackendSpawn, prepareClaudeChildSpawn, agentBackendNames, type AgentBackend } from './driver.js';
+import { asideBackend, agyBackend, codexBackend, claudeBackend, grokBackend, refuseNestedElanousOnBackend, resolveBackend, resolveBackendSpawn, prepareClaudeChildSpawn, agentBackendNames, type AgentBackend } from './driver.js';
 import { CODEX_NESTED_DEPTH_CONFIG_KEY } from '../harness/nested-elanous-policy.js';
 
 describe('Claude nested deny child args', () => {
@@ -80,7 +80,7 @@ describe('AgentBackend — agent-agnostic PTY 추상화', () => {
   });
 
   it('codex 가 아닌 백엔드는 깊이 표지 인자를 싣지 않는다', () => {
-    for (const backend of [claudeBackend, geminiBackend, grokBackend, asideBackend]) {
+    for (const backend of [claudeBackend, agyBackend, grokBackend, asideBackend]) {
       const spawn = resolveBackendSpawn(backend, { PATH: '/usr/bin' });
       expect(spawn.args.some((arg) => arg.includes('ELANOUS_NESTED_DEPTH'))).toBe(false);
     }
@@ -88,7 +88,7 @@ describe('AgentBackend — agent-agnostic PTY 추상화', () => {
 
   it('표지를 못 싣는 백엔드는 중첩 발사를 요청했을 때만 거부하고 일반 스폰은 막지 않는다', () => {
     const unset = {};
-    for (const backend of [claudeBackend, geminiBackend, grokBackend, asideBackend]) {
+    for (const backend of [claudeBackend, agyBackend, grokBackend, asideBackend]) {
       const ordinary = refuseNestedElanousOnBackend({
         backendName: backend.name,
         nestedLaunchRequested: false,
@@ -129,16 +129,14 @@ describe('AgentBackend — agent-agnostic PTY 추상화', () => {
     expect(claudeBackend.scrubEnv).toContain('ANTHROPIC_API_KEY');
   });
 
-  // ⭐ 2026-08-18(대표 결정) — 이름은 `gemini` 로 두고 «실행체»만 Antigravity CLI(`agy`) 로 바꿨다.
+  // ⭐ HAND-GEMINI-RETIRE — 죽은 `gemini` CLI 의 이름을 지우고 backend 이름 = 실행체 = `agy`.
   //   ⛔ `gemini` CLI 는 라이브에서 «죽었다» — IneligibleTierError · free-tier UNSUPPORTED_CLIENT.
-  //     그래서 이 단언은 「이름 ≠ 실행체」를 «고정»한다. 둘이 다시 같아지면 죽은 CLI 로 돌아간 것이다.
-  it('U3: geminiBackend — 이름은 gemini, 실행체는 agy · GEMINI/GOOGLE 키 스크럽', () => {
-    expect(geminiBackend.name).toBe('gemini');
-    expect(geminiBackend.cmd).toBe('agy');
-    expect(geminiBackend.cmd).not.toBe('gemini');
-    expect(geminiBackend.args).toEqual(['--dangerously-skip-permissions']);
+  it('U3: agyBackend — 이름도 실행체도 agy · GEMINI/GOOGLE 키 스크럽', () => {
+    expect(agyBackend.name).toBe('agy');
+    expect(agyBackend.cmd).toBe('agy');
+    expect(agyBackend.args).toEqual(['--dangerously-skip-permissions']);
     // ⚠️ agy 도 GEMINI_API_KEY 를 «본다»(CHANGELOG 1.1.13) ⇒ 스크럽 목록이 여전히 필요하다.
-    expect(geminiBackend.scrubEnv).toEqual(expect.arrayContaining(['GEMINI_API_KEY', 'GOOGLE_API_KEY']));
+    expect(agyBackend.scrubEnv).toEqual(expect.arrayContaining(['GEMINI_API_KEY', 'GOOGLE_API_KEY']));
   });
 
   it('U3: grokBackend = grok --always-approve·XAI/GROK 키 스크럽', () => {
@@ -202,13 +200,9 @@ describe('AgentBackend — agent-agnostic PTY 추상화', () => {
     expect(resolveBackend('codex').name).toBe('codex');
   });
 
-  it('U3: resolveBackend — claude/grok/aside 명시 지정 시 backend 반환, Gemini 거부', () => {
+  it('U3: resolveBackend — claude/agy/grok/aside 명시 지정 시 각 backend 반환(더 이상 에러 아님)', () => {
     expect(resolveBackend('claude').name).toBe('claude');
-    const agy = resolveBackend('agy');
-    expect(agy.name).toBe('agy');
-    expect(agy.cmd).toBe('agy');
-    expect(agy.scrubEnv).toEqual(geminiBackend.scrubEnv);
-    expect(() => resolveBackend('gemini')).toThrow();
+    expect(resolveBackend('agy').name).toBe('agy');
     expect(resolveBackend('grok').name).toBe('grok');
     expect(resolveBackend('aside').name).toBe('aside');
   });
@@ -248,7 +242,7 @@ describe('resolveBackendSpawn — 선택→PTY spawn 파라미터 실행경로(U
     const cases: Array<[AgentBackend, string, string[]]> = [
       [codexBackend, 'codex', ['--yolo', '-c', 'check_for_update_on_startup=false', '-c', `${CODEX_NESTED_DEPTH_CONFIG_KEY}="${(Number(process.env.ELANOUS_NEST_DEPTH) || 0) + 1}"`]],
       [claudeBackend, 'claude', ['--dangerously-skip-permissions']],
-      [geminiBackend, 'agy', ['--dangerously-skip-permissions']],
+      [agyBackend, 'agy', ['--dangerously-skip-permissions']],
       [grokBackend, 'grok', ['--always-approve']],
       [asideBackend, 'aside', ['exec', '--effort', 'low']],
     ];
@@ -273,8 +267,8 @@ describe('resolveBackendSpawn — 선택→PTY spawn 파라미터 실행경로(U
     expect(claudeEnv.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined(); // 부모 Claude Code 세션 토큰은 자식에 안 간다
     expect(claudeEnv.FOO).toBe('keep');
 
-    // gemini: API 키 + Vertex/ADC 트리거
-    const geminiEnv = resolveBackendSpawn(geminiBackend, {
+    // agy: API 키 + Vertex/ADC 트리거
+    const geminiEnv = resolveBackendSpawn(agyBackend, {
       ...base, GEMINI_API_KEY: 'g', GOOGLE_API_KEY: 'g2',
       GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_APPLICATION_CREDENTIALS: '/adc.json',
     }).env;
@@ -313,7 +307,7 @@ describe('resolveBackendSpawn — 선택→PTY spawn 파라미터 실행경로(U
   });
 
   it('다른 backend 는 grok 인증 차단 env를 추가하지 않음', () => {
-    for (const backend of [claudeBackend, codexBackend, geminiBackend]) {
+    for (const backend of [claudeBackend, codexBackend, agyBackend]) {
       const spawn = resolveBackendSpawn(backend, base);
       expect(spawn.env.GROK_DISABLE_API_KEY_AUTH).toBeUndefined();
       expect(spawn.forcedEnv).toEqual([]);
@@ -348,6 +342,8 @@ describe('resolveBackendSpawn — 선택→PTY spawn 파라미터 실행경로(U
     const expected: Record<string, [string, string[]]> = {
       codex: ['codex', ['--yolo', '-c', 'check_for_update_on_startup=false', '-c', `${CODEX_NESTED_DEPTH_CONFIG_KEY}="${(Number(process.env.ELANOUS_NEST_DEPTH) || 0) + 1}"`]],
       claude: ['claude', ['--dangerously-skip-permissions']],
+      // ⭐ agy (HAND-GEMINI-RETIRE · 죽은 gemini CLI 로 되돌아가면 여기서 잡힌다)
+      agy: ['agy', ['--dangerously-skip-permissions']],
       grok: ['grok', ['--always-approve']],
       aside: ['aside', ['exec', '--effort', 'low']],
     };

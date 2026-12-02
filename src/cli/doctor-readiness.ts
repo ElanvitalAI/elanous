@@ -286,17 +286,16 @@ function harnessTools(deps: ReadinessDeps): ReadinessItem {
   const remedies = remediesFor(deps.distro ?? 'unknown');
   const commands = [
     rgOnPath === false ? remedies?.rg : undefined,
-    nodeMissing && deps.distro !== 'debian' ? remedies?.node : undefined,
-    // On Debian, Node installation is an instruction, not a shell command: npm cannot run until Node is installed.
-    codexOnPath === false && nodeOnPath != null && (!nodeMissing || (deps.distro !== 'debian' && remedies?.node)) ? remedies?.codex : undefined,
+    nodeMissing ? remedies?.node : undefined,
+    // Debian/Ubuntu install the latest Node LTS from the NodeSource apt repository (setup_lts.x) (12-02 Windows onboarding), so npm follows in the same chain.
+    codexOnPath === false && nodeOnPath != null && (!nodeMissing || remedies?.node) ? remedies?.codex : undefined,
   ].filter((command): command is string => command !== undefined);
-  const nodeInstruction = nodeMissing && deps.distro === 'debian' ? remedies?.node : undefined;
   const nodeEvidence = nodeMissing ? ' (node missing)' : codexOnPath === false && nodeOnPath == null ? ' (node not measured)' : '';
   // 계열에 설치 줄이 없는 도구는 «추측하지 않고» 이름을 댄다(예: Amazon Linux 2 의 rg·node).
   const noLine = [rgOnPath === false && !remedies?.rg ? 'rg' : '', nodeMissing && !remedies?.node ? 'node' : ''].filter(Boolean);
   const manualNote = noLine.length ? ` — no install line for this distro: install ${noLine.join(', ')} manually` : '';
   const unmeasured = rgOnPath == null || codexOnPath == null ? ' (other harness tool not measured)' : '';
-  return item('harness-tools', 'manual', `${missing.length ? `${missing.join(' and ')} missing from harness tools` : 'codex requires node'}${nodeEvidence}${unmeasured}${manualNote}${nodeInstruction && commands.length ? ` — ${nodeInstruction}` : ''}`, commands.join(' && ') || nodeInstruction);
+  return item('harness-tools', 'manual', `${missing.length ? `${missing.join(' and ')} missing from harness tools` : 'codex requires node'}${nodeEvidence}${unmeasured}${manualNote}`, commands.join(' && ') || undefined);
 }
 
 function normalizeDir(value: string): string {

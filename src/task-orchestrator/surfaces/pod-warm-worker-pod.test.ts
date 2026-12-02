@@ -10,8 +10,8 @@ import { gateLockfileHash } from '../../self-implement/gate-receipt-registry.js'
 import { WarmPodTransport, probeWarmPodContext, probeWarmPodRuntimeContract, warmWorkerPodManifest, WARM_POD_ACK, WARM_POD_EXEC, WARM_POD_INSTALL, WARM_POD_ISOLATION_PROBE, WARM_POD_PREPARE, WARM_POD_READ, WARM_POD_RUNTIME_PROBE, type WarmPodSpec } from './pod-warm-worker-pod.js';
 
 const cutSha = 'a'.repeat(40);
-const key = { context: 'pool-node-b', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' };
-const spec: WarmPodSpec = { name: 'warm-worker-1', namespace: 'elanous-test', kubectlContext: 'node-b',
+const key = { context: 'pool-msb1', imageDigest: `sha256:${'b'.repeat(64)}`, lockHash: 'c'.repeat(64), architecture: 'amd64' };
+const spec: WarmPodSpec = { name: 'warm-worker-1', namespace: 'elanous-test', kubectlContext: 'msb1',
   workerId: 'worker-1', image: `registry.example/elanous@${key.imageDigest}`,
   sourceUrl: 'https://github.com/ElanvitalAI/elanous.git', cutSha, key,
   hostProbeUrl: 'http://host.orb.internal:10001/health', prodProbeUrl: 'http://core.elanous-prod:10002/' };
@@ -31,7 +31,7 @@ test('a missing remote-internal context retains the original kubectl error', () 
     status: 'fallback', reason: 'context-unavailable', reply: null, kubectlStderr: stderr,
   });
   expect(calls).toEqual([['config', 'get-contexts', 'k3d-elanous-pool', '-o', 'name']]);
-  expect(probeWarmPodContext('node-b', kubectl)).toBeNull();
+  expect(probeWarmPodContext('msb1', kubectl)).toBeNull();
   expect(calls).toHaveLength(1);
   expect(probeWarmPodContext('k3d-elanous-pool', () => ({
     status: 0, stdout: 'k3d-elanous-pool\n', stderr: '',
@@ -64,7 +64,7 @@ const pod = (uid = 'pod-uid-1') => {
   const manifest = warmWorkerPodManifest(spec) as any;
   const admittedDefaults = (container: any) => ({ ...container,
     terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File' });
-  // These defaults were observed in pool-node-b server-side dry-run on 2026-10-16; no Pod was created.
+  // These defaults were observed in pool-msb1 server-side dry-run on 2026-10-16; no Pod was created.
   return { metadata: { name: spec.name, namespace: spec.namespace, uid, annotations: manifest.metadata.annotations },
     spec: { ...manifest.spec, nodeName: 'node-1', containers: manifest.spec.containers.map(admittedDefaults),
       initContainers: manifest.spec.initContainers.map(admittedDefaults),
@@ -131,14 +131,14 @@ test('manifest pins image, source SHA and lock hash; worker stays Running for la
   expect(() => warmWorkerPodManifest({ ...spec, key: { ...key, lockHash: 'wrong' } })).toThrow();
   expect(() => warmWorkerPodManifest({ ...spec, hostProbeUrl: 'http://example.test:10001/health' })).toThrow();
   expect(warmWorkerPodManifest({ ...spec, hostProbeUrl: 'http://10.43.195.1:10001/health' })).toBeTruthy();
-  const mirrorSpec = { ...spec, sourceUrl: undefined, sourceMirrorHostPath: '/srv/elanous-mirror', nodeName: 'k3d-node-b-agent-0' };
+  const mirrorSpec = { ...spec, sourceUrl: undefined, sourceMirrorHostPath: '/srv/elanous-mirror', nodeName: 'k3d-msb1-agent-0' };
   const mirrored = warmWorkerPodManifest(mirrorSpec) as any;
-  expect(mirrored.spec.nodeName).toBe('k3d-node-b-agent-0');
+  expect(mirrored.spec.nodeName).toBe('k3d-msb1-agent-0');
   expect(mirrored.spec.initContainers[1].env[0]).toEqual({ name: 'WARM_SOURCE_URL', value: '/source-mirror' });
   expect(mirrored.spec.initContainers[1].volumeMounts).toContainEqual({ name: 'source-mirror', mountPath: '/source-mirror', readOnly: true });
   expect(mirrored.spec.initContainers[2].volumeMounts).not.toContainEqual({ name: 'source-mirror', mountPath: '/source-mirror', readOnly: true });
   expect(mirrored.spec.volumes).toContainEqual({ name: 'source-mirror', hostPath: { path: '/srv/elanous-mirror', type: 'Directory' } });
-  expect(() => warmWorkerPodManifest({ ...spec, sourceMirrorHostPath: '/srv/elanous-mirror', nodeName: 'k3d-node-b-agent-0' })).toThrow();
+  expect(() => warmWorkerPodManifest({ ...spec, sourceMirrorHostPath: '/srv/elanous-mirror', nodeName: 'k3d-msb1-agent-0' })).toThrow();
   expect(() => warmWorkerPodManifest({ ...spec, sourceUrl: undefined, sourceMirrorHostPath: '/srv/elanous-mirror' })).toThrow();
   expect(() => warmWorkerPodManifest({ ...spec, sourceUrl: 'https://user:secret@github.com/example/repo.git' })).toThrow();
   expect(() => warmWorkerPodManifest({ ...spec, sourceUrl: 'https://github.com/example/repo.git?token=secret' })).toThrow();
@@ -170,7 +170,7 @@ test('two requests use kubectl exec in the same Pod, pass JSON by stdin, and kee
   expect(requests).toHaveLength(2);
   expect(execs.filter(call => call.args.includes(WARM_POD_ACK))).toHaveLength(2);
   for (const call of requests) {
-    expect(call.args).toEqual(['--context', 'node-b', '-n', spec.namespace, 'exec', '-i', spec.name, '-c', 'worker', '--',
+    expect(call.args).toEqual(['--context', 'msb1', '-n', spec.namespace, 'exec', '-i', spec.name, '-c', 'worker', '--',
       'env', ...call.args.filter(arg => arg.startsWith('ELANOUS_POD_')), 'bun', '-e', WARM_POD_EXEC]);
     expect(call.args).toContain('ELANOUS_POD_RUN=run-1');
     expect(call.args).toContain('ELANOUS_POD_LEASE=lease-1');

@@ -1,0 +1,8 @@
+version: 1
+description: Declarative policy for AUTOPSY-SUBSCRIBER (0.4.12 P0) — subscribes to release/expired events, runs attributeReleaseFailures, and records read-only ledger entries.
+subscribed_events:
+  - release.failed
+  - release.expired
+record_only: true
+ledger_relative_path: autopsy/records.jsonl
+max_failures_per_event: 200

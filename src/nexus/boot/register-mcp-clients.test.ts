@@ -98,7 +98,7 @@ describe('ASIDE-REMOTE-TARGET MCP routing', () => {
       servers: [],
       aside: { strictRedactMode: true, targets: [
         { id: 'mac-a', host: 'minim5', command: ['aside', 'mcp'], capabilities: ['selection', 'repl'] },
-        { id: 'mac-b', host: 'node-b', command: ['aside', 'mcp'], capabilities: ['selection', 'repl'] },
+        { id: 'mac-b', host: 'msb1', command: ['aside', 'mcp'], capabilities: ['selection', 'repl'] },
       ] },
       createClient: (spec) => {
         spawned.push(spec.transport === 'stdio' ? spec.command : []);
@@ -116,7 +116,7 @@ describe('ASIDE-REMOTE-TARGET MCP routing', () => {
     });
     expect(spawned).toEqual([
       ['ssh', '-T', 'minim5', "'aside' 'mcp'"],
-      ['ssh', '-T', 'node-b', "'aside' 'mcp'"],
+      ['ssh', '-T', 'msb1', "'aside' 'mcp'"],
     ]);
     const strictResult = await handle.asideRouter!.call('aside.repl', { code: 'safe-code' }, { targetId: 'mac-b', capability: 'selection' });
     expect(JSON.stringify(strictResult)).not.toContain('aZ9bC8dE7fGhJ2kL4mN6pQ8rT0vX5sW');
@@ -144,7 +144,7 @@ describe('ASIDE-REMOTE-TARGET MCP routing', () => {
       servers: [stdioServer('aside')],
       aside: { targets: [
         { id: 'mac-a', host: 'minim5', command: ['aside', 'mcp'], capabilities: ['repl'] },
-        { id: 'mac-b', host: 'node-b', command: ['aside', 'mcp'], capabilities: ['repl'] },
+        { id: 'mac-b', host: 'msb1', command: ['aside', 'mcp'], capabilities: ['repl'] },
       ], contextDefaults: { research: 'mac-a' } },
       createClient: (spec) => ({
         start: async () => {},

@@ -39,7 +39,7 @@ export const GOLDEN_STEPS: readonly QuickpassStep[] = [
   { id: 'cut', command: "git worktree add --detach <W> origin/main && perl -pi -e 's/<v>-dev\\.0/<v>/g' package.json server.json integrations/acp-registry/elanous/agent.json && git commit -qam 'release: <v>'", deps: [], policy: 'build', minutes: 2, host: 'mshq', receipt: /cut=[0-9a-f]{40}/u },
   { id: 'cut-push', command: 'git push -q origin HEAD:refs/heads/release/<v>', deps: ['cut'], policy: 'advisory', minutes: 0.5, receipt: /release\/\S+ pushed/u },
   { id: 'pregate', command: '~/elanous-hq/seat-state/RES/tools/pregate --host minim5 <cut>', deps: ['cut'], policy: 'advisory', minutes: 20, host: 'minim5', receipt: /GATES_PASS/u },
-  { id: 'prebuild', command: 'gate-image-prebuild (node-b registry push)', deps: ['cut'], policy: 'advisory', minutes: 10, host: 'node-b', receipt: /elanous-harness:[0-9a-f]{12}/u },
+  { id: 'prebuild', command: 'gate-image-prebuild (msb1 registry push)', deps: ['cut'], policy: 'advisory', minutes: 10, host: 'msb1', receipt: /elanous-harness:[0-9a-f]{12}/u },
   { id: 'prepare', command: 'bun bin/elanous.mjs --config-dir ~/.elanous release critpath --version <v> --cut-commit <SHA> --notes-file notes-<v>-final.md --dry-run', deps: ['cut', 'notes'], policy: 'build', minutes: 3, host: 'mshq', receipt: /A158 .*PASS/u },
   { id: 'rehearsal', command: '(same critpath --dry-run) → ✓ publish · dry-run · ✓ npm · dry-run', deps: ['prepare'], policy: 'advisory', minutes: 1, host: 'mshq', receipt: /nothing was published/u },
   { id: 'go', command: 'OP GO decision bound to version · cut SHA · notes sha', deps: ['prepare', 'roster'], policy: 'decision', minutes: 2, receipt: /GO/u },
@@ -48,7 +48,7 @@ export const GOLDEN_STEPS: readonly QuickpassStep[] = [
   { id: 'npm', command: 'npm view elanous@<v> version', deps: ['publish'], policy: 'publish', minutes: 1, receipt: /\d+\.\d+\.\d+/u },
   { id: 'verify', command: 'bun bin/elanous.mjs --config-dir ~/.elanous release verify --version <v> --public-repo ElanvitalAI/elanous', deps: ['publish'], policy: 'advisory', minutes: 1, receipt: /설치 rc=0/u },
   { id: 'docs', command: 'bun website/scripts/deploy-pages.ts --remote <host> --yes', deps: ['publish'], policy: 'advisory', minutes: 15, receipt: /200/u },
-  { id: 'rail', command: 'RAIL_HOSTS="local mbp node-b minim5" zsh ~/elanous-hq/seat-state/OP/tools/rail-now.sh', deps: ['publish'], policy: 'advisory', minutes: 2.5, host: 'mshq', receipt: /installed=/u },
+  { id: 'rail', command: 'RAIL_HOSTS="local mbp msb1 minim5" zsh ~/elanous-hq/seat-state/OP/tools/rail-now.sh', deps: ['publish'], policy: 'advisory', minutes: 2.5, host: 'mshq', receipt: /installed=/u },
   { id: 'els-restart', command: 'launchctl kickstart -k gui/$(id -u)/dev.elanous.els', deps: ['rail'], policy: 'advisory', minutes: 0.5, receipt: /pid=\d+/u },
   { id: 'update-all', command: 'els update-all', deps: ['els-restart'], policy: 'advisory', minutes: 15, receipt: /\| eln \| updated \|/u },
   { id: 'dev-bump', command: 'PR: package.json → <v+1>-dev.0 · empty release/next.md', deps: ['publish'], policy: 'advisory', minutes: 15, receipt: /merged/u },
@@ -56,7 +56,7 @@ export const GOLDEN_STEPS: readonly QuickpassStep[] = [
 ];
 
 /** Hosts whose steps run one at a time (mshq heavy work, the pod gate hosts, the single public publish). */
-export const HOST_CAPS: Readonly<Record<string, number>> = { mshq: 1, minim5: 1, 'node-b': 1, publish: 1 };
+export const HOST_CAPS: Readonly<Record<string, number>> = { mshq: 1, minim5: 1, 'msb1': 1, publish: 1 };
 export const STALL_WAKE_MINUTES = 15;
 
 /** What a runner reports for one step. */
@@ -416,7 +416,7 @@ export function renderTable(executorName: string, table: Awaited<ReturnType<type
     '|---|---|---|---|---|',
     ...table.walls.map((w) => `| ${w.seed} | ${fmt(w.serial)} | ${fmt(w.dag)} | ${fmt(w.serial - w.dag)} (${Math.round(100 * (1 - w.dag / w.serial))}%) | T+${fmt(w.publishAt)} |`),
     '',
-    'Manual serial = the sum of step durations in the order walked on 0.3.35 (the 83-minute wait for 06:00 excluded). The DAG respects real deps and host caps (mshq 1 · minim5 1 · node-b 1 · publish 1).',
+    'Manual serial = the sum of step durations in the order walked on 0.3.35 (the 83-minute wait for 06:00 excluded). The DAG respects real deps and host caps (mshq 1 · minim5 1 · msb1 1 · publish 1).',
     '',
     '## Race check: a slow or failed parallel branch (prebuild 120 min timeout + pregate RED)',
     '| seed | publish start (baseline) | publish start (slow branch) | unrelated branches unchanged | publish before deps? | ok |',

@@ -7,7 +7,11 @@ unit:
   outputs: [result, evidence]
   exits: [done, rework, needs-human, failed]
 nodes:
-  - { node_id: watch, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] } }
+  - node_id: watch
+    kind: observe
+    recipe: 'cmd:watch'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
   - { node_id: rework, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
   - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
@@ -16,3 +20,4 @@ edges:
   - from: watch
     on: outcome
     map: { done: done, rework: rework, needs-human: needs-human, failed: failed }
+    fallback: [{ node: failed, requires: [] }]

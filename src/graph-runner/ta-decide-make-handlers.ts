@@ -1,0 +1,91 @@
+// ELAN-V5 S9.c · S9.d (#42091 판정표 «빠진 동사 둘») — production `handler:ta-decide` (graphs/units/verbs/decide.yaml) and
+// `handler:ta-make` (graphs/units/verbs/make.yaml). Same shape as ta-execute: the verb is a fixed in-process step and the work is
+// done by a capability provider the host injects (a policy table · a voice turn · a harness child · a doc writer) — never a bare
+// prompt with no owner, never raw shell.
+//
+// decide: context.options (≥1 · { key, requires?: [prior keys] }) · context.decider (provider name · default `policy`).
+//   built-in `policy` = deterministic: the first option whose `requires` keys are all truthy in `prior` · none fits → needs-human.
+//   Another decider name must be injected (`deciders`) — unknown = failed (fail-closed). context.requiresApproval → needs-human.
+// make: context.kind (what is made: doc · code · card …) → an injected maker (`makers`) · unknown kind = failed (fail-closed) ·
+//   context.doneWhen (≥1) is required — a made thing without its check is never «done» (the maker's `checks` must cover it).
+import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const envelopeOf = (c: InProcessHandlerContext): { ask: string; ctx: Obj; prior: unknown } => {
+  const env = isObj(c.input) ? c.input : {};
+  return { ask: typeof env.ask === 'string' ? env.ask.trim() : '', ctx: isObj(env.context) ? env.context : {}, prior: env.prior };
+};
+
+// ── decide ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+export interface DecideOption { readonly key: string; readonly requires: readonly string[] }
+export interface DecideRequest { readonly ask: string; readonly options: readonly DecideOption[]; readonly prior: unknown; readonly graphId: string; readonly runId: string; readonly nodeId: string }
+/** A decider answers one option key (or null = it cannot decide → needs-human) with a reason. */
+export type Decider = (req: DecideRequest) => { readonly choice: string | null; readonly why: string; readonly costUsd?: number } | Promise<{ readonly choice: string | null; readonly why: string; readonly costUsd?: number }>;
+
+/** Built-in `policy` decider — the first option whose required prior keys are all truthy. */
+export const policyDecider: Decider = (req) => {
+  const prior = isObj(req.prior) ? req.prior : {};
+  const hit = req.options.find(o => o.requires.every(k => !!prior[k]));
+  return hit ? { choice: hit.key, why: hit.requires.length ? `requires ${hit.requires.join(' · ')} met` : 'unconditional option' } : { choice: null, why: 'no option has its requirements met' };
+};
+
+export function createTaDecideHandler(deps: { readonly deciders?: Readonly<Record<string, Decider>>; readonly now?: () => string } = {}): InProcessHandler {
+  const clock = deps.now ?? (() => new Date().toISOString());
+  const deciders: Readonly<Record<string, Decider>> = { policy: policyDecider, ...(deps.deciders ?? {}) };
+  return async (context): Promise<InProcessHandlerResult> => {
+    const at = clock();
+    const { ask, ctx, prior } = envelopeOf(context);
+    const options: DecideOption[] = (Array.isArray(ctx.options) ? ctx.options : []).flatMap((o): DecideOption[] => {
+      if (typeof o === 'string' && o.trim()) return [{ key: o.trim(), requires: [] }];
+      if (isObj(o) && typeof o.key === 'string' && o.key.trim()) return [{ key: o.key.trim(), requires: Array.isArray(o.requires) ? o.requires.filter((x): x is string => typeof x === 'string') : [] }];
+      return [];
+    });
+    const name = typeof ctx.decider === 'string' && ctx.decider.trim() ? ctx.decider.trim() : 'policy';
+    const fail = (error: string, code: string): InProcessHandlerResult => ({ ok: false, outcome: 'failed', error, result: { decided: false }, evidence: { handler: 'ta-decide', decider: name, at, error: code } });
+    if (!options.length) return fail('ta-decide requires context.options (at least one)', 'missing-options');
+    const decider = Object.hasOwn(deciders, name) ? deciders[name] : undefined;
+    if (typeof decider !== 'function') return fail(`ta-decide has no decider named ${name}`, 'unregistered-decider');
+    try {
+      const r = await decider({ ask, options, prior, graphId: context.graphId, runId: context.runId, nodeId: context.nodeId });
+      const cost = typeof r.costUsd === 'number' ? { costUsd: r.costUsd } : {};
+      if (r.choice === null) return { ok: true, outcome: 'needs-human', result: { decided: false, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, why: r.why }, ...cost };
+      if (!options.some(o => o.key === r.choice)) return { ...fail(`decider ${name} chose ${r.choice}, which is not an option`, 'off-menu-choice'), ...cost };
+      if (ctx.requiresApproval === true && !(typeof ctx.approvedBy === 'string' && ctx.approvedBy.trim()))
+        return { ok: true, outcome: 'needs-human', result: { decided: false, proposed: r.choice, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, approvalRequired: true }, ...cost };
+      return { ok: true, outcome: 'done', result: { decided: true, choice: r.choice, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, choice: r.choice }, ...cost };
+    } catch (e) { return fail(e instanceof Error ? e.message : String(e), 'decider-threw'); }
+  };
+}
+
+// ── make ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+export interface MakeRequest { readonly ask: string; readonly kind: string; readonly doneWhen: readonly string[]; readonly params: Obj; readonly prior: unknown; readonly graphId: string; readonly runId: string; readonly nodeId: string }
+export interface MakeOutcome { readonly ok: boolean; readonly ref: string | null; readonly checks: Readonly<Record<string, boolean>>; readonly costUsd?: number; readonly note?: string }
+export type Maker = (req: MakeRequest) => MakeOutcome | Promise<MakeOutcome>;
+
+export function createTaMakeHandler(deps: { readonly makers?: Readonly<Record<string, Maker>>; readonly now?: () => string } = {}): InProcessHandler {
+  const clock = deps.now ?? (() => new Date().toISOString());
+  return async (context): Promise<InProcessHandlerResult> => {
+    const at = clock();
+    const { ask, ctx, prior } = envelopeOf(context);
+    const kind = typeof ctx.kind === 'string' ? ctx.kind.trim() : '';
+    const doneWhen = Array.isArray(ctx.doneWhen) ? ctx.doneWhen.filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+    const fail = (error: string, code: string, extra: Obj = {}): InProcessHandlerResult => ({ ok: false, outcome: 'failed', error, result: { made: false, ...extra }, evidence: { handler: 'ta-make', kind, at, error: code } });
+    if (!ask) return fail('ta-make requires an ask (what to make)', 'missing-ask');
+    if (!kind) return fail('ta-make requires context.kind (doc · code · card …)', 'missing-kind');
+    if (!doneWhen.length) return fail('ta-make requires context.doneWhen — a made thing without its check is never done', 'missing-done-when');
+    const maker = deps.makers && Object.hasOwn(deps.makers, kind) ? deps.makers[kind] : undefined;
+    if (typeof maker !== 'function') return fail(`ta-make has no maker for kind ${kind}`, 'unregistered-maker');
+    try {
+      const r = await maker({ ask, kind, doneWhen, params: isObj(ctx.params) ? ctx.params : {}, prior, graphId: context.graphId, runId: context.runId, nodeId: context.nodeId });
+      const cost = typeof r.costUsd === 'number' ? { costUsd: r.costUsd } : {};
+      const missing = doneWhen.filter(c => r.checks[c] !== true);
+      if (!r.ok || !r.ref) return { ...fail(r.note ?? `maker ${kind} did not make it`, 'maker-failed', { ref: r.ref }), ...cost };
+      if (missing.length) return { ok: true, outcome: 'rework', result: { made: true, ref: r.ref, failedChecks: missing }, evidence: { handler: 'ta-make', kind, at, ref: r.ref, failedChecks: missing }, ...cost };
+      return { ok: true, outcome: 'done', result: { made: true, ref: r.ref }, evidence: { handler: 'ta-make', kind, at, ref: r.ref, checks: doneWhen }, ...cost };
+    } catch (e) { return fail(e instanceof Error ? e.message : String(e), 'maker-threw'); }
+  };
+}
+
+export const taDecideHandler = createTaDecideHandler();
+export const taMakeHandler = createTaMakeHandler();

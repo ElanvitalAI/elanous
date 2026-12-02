@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-SMART-MERGE-V2, module: src/ux-sim/sim-world/supervisors/smart-merge-v2.ts }

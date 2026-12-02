@@ -43,14 +43,14 @@ test('a working pane stalls in the list, `els ls` and sidetab while the space li
   const fresh = await list();
   expect((JSON.parse(fresh) as { panes: { badge: string; stalled: boolean }[] }).panes.map((row) => [row.badge, row.stalled])).toEqual([['working', false]]);
   expect(paneListLines(fresh, clock.at)[0]).toContain('[▶ working]');
-  expect(elsRowsFromList(fresh, 'node-c')[0]!.agentState).toBe('working');
+  expect(elsRowsFromList(fresh, 'minih')[0]!.agentState).toBe('working');
 
   clock.at = T0 + STALL_WINDOW_MS + 1;
   const quiet = await list();
   expect((JSON.parse(quiet) as { panes: { badge: string; stalled: boolean; lastEventAtMs: number }[] }).panes.map((row) => [row.badge, row.stalled, row.lastEventAtMs])).toEqual([['stalled', true, T0]]);
   expect(paneListLines(quiet, clock.at)[0]).toContain('[⏸ stalled]');
   // The tree (workspace → tab → pane) carries the stalled state on the pane and on both headers above it.
-  expect(elsRowsFromList(quiet, 'node-c').map((row) => [row.badge, row.agentState])).toEqual([['busy', 'stalled'], ['busy', 'stalled'], ['busy', 'stalled']]);
+  expect(elsRowsFromList(quiet, 'minih').map((row) => [row.badge, row.agentState])).toEqual([['busy', 'stalled'], ['busy', 'stalled'], ['busy', 'stalled']]);
   // OP #134199/#134203: the space line has no pane-state mark; the coordinator star remains.
   const spaceLine = buildSpaceList(withCommands(parsePaneRows(quiet), quiet), undefined, 40, 4)[1]!;
   expect(spaceLine).toContain(' ⭐ OP');

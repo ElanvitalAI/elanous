@@ -11,8 +11,9 @@
 //      (the shared wake ledger refuses: one supervisor per hand per window) — the hand holds exactly one cell
 //   W6 judge wait — GREEN same-head receipt, no verdict 30 min+ → steward:JUD gives the PRs to idle judge hands (R3) · a PASS
 //      on the current head is handed to the poller (R4 row) · no maker cell ever goes to a judge hand
-//   W7 exceptions only to the scope's coordinator — a door that throws for one hand → one incident owned by OP (HQ scope) ·
-//      every incident notice goes to the coordinator of the scope that raised it
+//   W7 exceptions to the decision's owner — a door that throws for one hand → one HQ incident owned by DSP (DECISION-TIERS ·
+//      대표 12-02: claim-for-failed = hand-assign → DSP in graphs/policies/decision-routing.yaml) · a sub-scope's incident notice
+//      goes to the coordinator of the scope that raised it
 //   W8 OP wakes ≤ 20 in the hour (every mail addressed to OP: digests · exception incidents · pool line · degrade alert)
 //   W9 a steward restart mid-hour (a run that did r0 → r1 and died before x) — the next run keeps W2/W3 and sends no
 //      degrade alert for a single failed tick
@@ -223,8 +224,10 @@ function scene(ctx: SimWorldScenarioContext, seed: number): SimWorldScenarioOutc
   const rejects = rows.filter((r) => r.action === 'reject' && r.seat === BROKEN);
   if (!rejects.length) return fail('broken-door-not-rejected', `seed ${seed} ${ctx.engine}`);
   const incs = w.io ? readIncidents(w.io) : [];
-  if (!incs.some((i) => i.key.startsWith('steward-x:OP:') && i.owner === 'OP')) return fail('no-incident', `seed ${seed} ${ctx.engine}: ${incs.map((i) => `${i.key}@${i.owner}`).join(' ')}`);
-  const strayCard = incs.find((i) => i.owner !== i.key.split(':')[1]);
+  if (!incs.some((i) => i.key.startsWith('steward-x:OP:') && i.owner === 'DSP')) return fail('no-incident', `seed ${seed} ${ctx.engine}: ${incs.map((i) => `${i.key}@${i.owner}`).join(' ')}`);
+  // HQ (OP) rows may go to a decision owner (DSP · TRAIN-MANAGER · RUN-DOCTOR · RELEASE-ROCKET · GUARDIAN) · a sub-scope keeps its own
+  const HQ_ROUTED = new Set(['OP', 'DSP', 'TRAIN-MANAGER', 'RUN-DOCTOR', 'RELEASE-ROCKET', 'GUARDIAN']);
+  const strayCard = incs.find((i) => (i.key.split(':')[1] === 'OP' ? !HQ_ROUTED.has(i.owner) : i.owner !== i.key.split(':')[1]));
   if (strayCard) return fail('card-to-other-coordinator', `seed ${seed} ${ctx.engine}: ${strayCard.key}@${strayCard.owner}`);
   // W8 — OP wakes in the hour
   const toOp = w.mails.filter((m) => m.to === 'OP');

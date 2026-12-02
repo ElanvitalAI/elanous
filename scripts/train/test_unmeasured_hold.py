@@ -45,13 +45,13 @@ class UnmeasuredHoldTest(unittest.TestCase):
         self.manager.REFUSAL_EVENTS.write_text(''.join(json.dumps(event) + '\n' for event in events))
 
     def test_run_without_verdict_gets_an_explicit_log_line_once(self):
-        self.write_events(refusal(self.root, '111', 'gcp1', BASE), refusal(self.root, '222', 'node-c', BASE, gate_rc=''))
+        self.write_events(refusal(self.root, '111', 'gcp1', BASE), refusal(self.root, '222', 'minih', BASE, gate_rc=''))
         with patch.object(self.manager, 'log', self.lines.append):
             self.assertEqual(self.manager.log_unmeasured_refusals(), 2)
             self.assertEqual(self.manager.log_unmeasured_refusals(), 0)
         self.assertEqual(len(self.lines), 2)
         self.assertIn('preflight no-result run=111 pr=#38980 host=gcp1 cause=gate-timeout gateRc=124 elapsed=1826s', self.lines[0])
-        self.assertIn('run=222 pr=#38980 host=node-c cause=no-result gateRc=- elapsed=1826s', self.lines[1])
+        self.assertIn('run=222 pr=#38980 host=minih cause=no-result gateRc=- elapsed=1826s', self.lines[1])
         self.assertIn('disposition=unmeasured-infra strikes=0', self.lines[1])
 
     def test_line_already_in_log_is_not_repeated_after_restart(self):
@@ -76,7 +76,7 @@ class UnmeasuredHoldTest(unittest.TestCase):
             'auto_park_repeated_refusals': lambda rows, busy: set(),
             'light_land_docs_only': lambda rows, base: False, 'light_land_gate_tier_t0': lambda rows, base: False,
             'typecheck_author_holds': lambda rows: set(),
-            'worker_slots': lambda: [{'host': 'node-c', 'slot': 1, 'expressOnly': False, 'pid': 1}],
+            'worker_slots': lambda: [{'host': 'minih', 'slot': 1, 'expressOnly': False, 'pid': 1}],
             'memory_rows': lambda *a: [], 'seen_solo': lambda row, base: None, 'reused_solo': lambda row, base: None,
             'main_merge': lambda row, base: True,
             'repeated_unattributed_bundle_members': lambda rows: set(),
@@ -96,12 +96,12 @@ class UnmeasuredHoldTest(unittest.TestCase):
 
     def test_one_unmeasured_run_still_gets_a_second_host(self):
         assignments, exclusions = self.tick_assignments([refusal(self.root, '111', 'gcp1', 'c' * 40)])
-        self.assertEqual(assignments, [('node-c', 'preflight')])
+        self.assertEqual(assignments, [('minih', 'preflight')])
         self.assertEqual(exclusions, [])
 
     def test_two_unmeasured_runs_on_older_bases_stop_hourly_reassignment(self):
         assignments, exclusions = self.tick_assignments([
-            refusal(self.root, '111', 'gcp1', 'c' * 40), refusal(self.root, '222', 'node-c', 'd' * 40)])
+            refusal(self.root, '111', 'gcp1', 'c' * 40), refusal(self.root, '222', 'minih', 'd' * 40)])
         self.assertEqual(assignments, [])
         self.assertEqual(exclusions, ['unmeasured-infra-hold'])
 
@@ -109,14 +109,14 @@ class UnmeasuredHoldTest(unittest.TestCase):
         assignments, exclusions = self.tick_assignments([
             refusal(self.root, '111', 'gcp1', 'c' * 40), refusal(self.root, '222', 'gcp1', 'd' * 40)])
         self.assertNotIn('unmeasured-infra-hold', exclusions)
-        self.assertEqual(assignments, [('node-c', 'preflight')])
+        self.assertEqual(assignments, [('minih', 'preflight')])
 
     def test_must_pr_is_never_held_and_assigned_at_once(self):
         assignments, exclusions = self.tick_assignments([
-            refusal(self.root, '111', 'gcp1', 'c' * 40), refusal(self.root, '222', 'node-c', 'd' * 40)],
+            refusal(self.root, '111', 'gcp1', 'c' * 40), refusal(self.root, '222', 'minih', 'd' * 40)],
             must=('38980',))
         self.assertNotIn('unmeasured-infra-hold', exclusions)
-        self.assertEqual(assignments, [('node-c', 'group')])
+        self.assertEqual(assignments, [('minih', 'group')])
 
 
 if __name__ == '__main__':

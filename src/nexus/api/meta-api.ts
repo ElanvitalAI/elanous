@@ -1168,29 +1168,29 @@ export async function handlePromptStreamPost(
   // hooks (image / tool-result) — once aborted, write() becomes a
   // no-op via the controller-closed catch below.
   const turnAbortController = new AbortController();
-  // Phase B-4 (2026-05-06) — publish every event we emit on the
-  // single-receiver POST stream to the process chat-event bus too.
-  // Observers subscribed via `GET /v1/chat/events?sessionId=…` then
-  // receive the same wire shape — the foundation for multi-tab
-  // consistency. `publishedSessionId` captures the daemon-resolved
-  // sessionId (which may have been minted by parseDaemonPromptBody
-  // when the caller submitted with no id).
+  // WEBCHAT-REENTRY-RESUME — passive SSE disconnect (page refresh / network
+  // drop) detaches the HTTP stream without aborting the in-flight turn; only
+  // explicit cancellation (`abortActiveChatTurns`) aborts `turnAbortController`.
+  let streamDetached = false;
   const bus = defaultChatEventBus();
   const publishedSessionId = parsed.value.sessionId;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const write = (event: string, data: unknown): void => {
         if (turnAbortController.signal.aborted) return;
-        try {
-          controller.enqueue(
-            enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-          );
-        } catch {
-          // controller already closed by abort — swallow.
+        if (!streamDetached) {
+          try {
+            controller.enqueue(
+              enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+            );
+          } catch {
+            // Consumer stream detached/closed — keep publishing to the bus.
+            streamDetached = true;
+          }
         }
-        // Phase B-4 — fanout. Errors are isolated by the bus so a
-        // bad listener can't break the POST consumer; we still
-        // double-guard here to keep the SSE writer robust.
+        // Phase B-4 + WEBCHAT-REENTRY-RESUME — fanout + replay buffer.
+        // Continues even when the original POST reader detached so a
+        // reconnecting tab receives both replayed and remaining live events.
         try {
           bus.publish(publishedSessionId, { event, data });
         } catch {
@@ -1533,18 +1533,17 @@ export async function handlePromptStreamPost(
       } finally {
         unregisterActiveTurn();
         releaseTurn(sessionId, key);
-        try { controller.close(); } catch { /* already closed */ }
+        if (!streamDetached) {
+          try { controller.close(); } catch { /* already closed */ }
+        }
       }
     },
     cancel(): void {
-      // Client disconnected mid-turn (Stop button / navigation /
-      // network drop). Fire abort so the LLM stream and any pending
-      // tool dispatch unwind. The catch around the runDaemonPrompt
-      // call maps the AbortError to a `turn_failed` SSE event, but
-      // the controller is already closed at that point so write() is
-      // a no-op — the user just sees the bubble freeze, which is
-      // the expected UX for a deliberate Stop.
-      turnAbortController.abort();
+      // WEBCHAT-REENTRY-RESUME — stream disconnect (page refresh / network
+      // drop) detaches this HTTP response stream without aborting the in-flight
+      // turn. Reconnecting clients reattach via GET /v1/chat/events?sessionId=...
+      // and explicit cancellation aborts via abortActiveChatTurns(sessionId).
+      streamDetached = true;
     },
   });
   return new Response(stream, {
@@ -1627,14 +1626,15 @@ export function handleChatEventsGet(
       // events flow. Mirrors the `turn-begin` shape expected by the
       // existing `parsePromptSseStream` — observers can reuse the
       // same parser, treating this as a no-op marker.
+      const inFlight = bus.isTurnActive?.(sessionId) ?? false;
       try {
         controller.enqueue(
           enc.encode(
-            `event: subscribed\ndata: ${JSON.stringify({ sessionId })}\n\n`,
+            `event: subscribed\ndata: ${JSON.stringify({ sessionId, inFlight })}\n\n`,
           ),
         );
       } catch { /* already closed */ }
-      unsubscribe = bus.subscribe(sessionId, (e) => {
+      const onEvent = (e: { event: string; data: unknown }) => {
         try {
           controller.enqueue(
             enc.encode(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`),
@@ -1642,10 +1642,14 @@ export function handleChatEventsGet(
         } catch {
           // Controller closed — unsubscribe via cancel callback below.
         }
-      }, () => {
+      };
+      const onClose = () => {
         unsubscribe = null;
         try { controller.close(); } catch { /* already closed */ }
-      });
+      };
+      unsubscribe = bus.subscribeWithReplay
+        ? bus.subscribeWithReplay(sessionId, onEvent, onClose)
+        : bus.subscribe(sessionId, onEvent, onClose);
     },
     cancel(): void {
       if (unsubscribe) {

@@ -1,7 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { isAbsolute, relative, resolve, sep, posix } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
 import ts from 'typescript';
+import { parse as parseYaml } from 'yaml';
+import { debug } from '../debug/log.js';
+import type { GraphEventBus } from '../graph-runner/graph-events.js';
 
 export interface ReleaseFailureAttribution {
   readonly failureId: string;
@@ -406,5 +410,232 @@ export function attributeReleaseFailures(input: AttributeReleaseFailuresInput, r
       : causePrs.length === 1 ? 'high' : 'ambiguous';
     return { failureId, testFile, sourceFiles, causePrs, unresolvedImports: closure.unresolved, confidence,
       method: confidence === 'unmeasured' ? 'unmeasured' : 'first-parent-source-overlap', evidence };
+  });
+}
+
+// ── AUTOPSY-SUBSCRIBER (0.4.12 P0) ──────────────────────────────────────────
+
+export const AUTOPSY_SUPERVISOR_GRAPH_PATH = resolve(
+  import.meta.dir,
+  '../../graphs/supervisors/autopsy.yaml',
+);
+
+const DEFAULT_AUTOPSY_POLICY_PATH = resolve(
+  import.meta.dir,
+  '../../graphs/policies/autopsy-subscriber.yaml',
+);
+
+export interface AutopsySubscriberPolicy {
+  readonly version: number;
+  readonly subscribedEvents: readonly string[];
+  readonly recordOnly: boolean;
+  readonly ledgerRelativePath: string;
+  readonly maxFailuresPerEvent: number;
+}
+
+export interface AutopsyTriggerEvent {
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly repo: string;
+  readonly previousTag: string;
+  readonly cutCommit: string;
+  readonly failureIds: readonly string[];
+  readonly at?: string;
+}
+
+export interface AutopsyLedgerRecord {
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly recordedAt: string;
+  readonly previousTag: string;
+  readonly cutCommit: string;
+  readonly recordOnly: true;
+  readonly attributions: readonly ReleaseFailureAttribution[];
+}
+
+export interface AutopsyHandleResult {
+  readonly handled: boolean;
+  readonly duplicate: boolean;
+  readonly recordOnly: true;
+  readonly reason: string;
+  readonly record?: AutopsyLedgerRecord;
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export function parseAutopsySubscriberPolicy(raw: unknown): AutopsySubscriberPolicy {
+  const doc = asPlainRecord(raw);
+  if (
+    !doc
+    || typeof doc.version !== 'number' || !Number.isInteger(doc.version) || doc.version <= 0
+    || !Array.isArray(doc.subscribed_events) || doc.subscribed_events.length === 0
+    || !doc.subscribed_events.every((e) => typeof e === 'string' && e.trim().length > 0)
+    || doc.record_only !== true
+    || typeof doc.ledger_relative_path !== 'string' || !doc.ledger_relative_path.trim()
+    || typeof doc.max_failures_per_event !== 'number' || !Number.isInteger(doc.max_failures_per_event) || doc.max_failures_per_event <= 0
+  ) {
+    throw new Error('autopsy-subscriber policy invalid (record_only must be true)');
+  }
+  return Object.freeze({
+    version: doc.version,
+    subscribedEvents: Object.freeze((doc.subscribed_events as string[]).map((e) => e.trim())),
+    recordOnly: true,
+    ledgerRelativePath: doc.ledger_relative_path.trim(),
+    maxFailuresPerEvent: doc.max_failures_per_event,
+  });
+}
+
+let cachedAutopsyPolicy: AutopsySubscriberPolicy | undefined;
+
+export function loadAutopsySubscriberPolicy(
+  policyPath: string = DEFAULT_AUTOPSY_POLICY_PATH,
+): AutopsySubscriberPolicy {
+  if (policyPath === DEFAULT_AUTOPSY_POLICY_PATH && cachedAutopsyPolicy) return cachedAutopsyPolicy;
+  const parsed = parseAutopsySubscriberPolicy(parseYaml(readFileSync(policyPath, 'utf8')));
+  if (policyPath === DEFAULT_AUTOPSY_POLICY_PATH) cachedAutopsyPolicy = parsed;
+  return parsed;
+}
+
+export function autopsyLedgerPath(
+  stateRoot: string,
+  policy: AutopsySubscriberPolicy = loadAutopsySubscriberPolicy(),
+): string {
+  return join(stateRoot, policy.ledgerRelativePath);
+}
+
+export function readAutopsyLedger(
+  stateRoot: string,
+  policy: AutopsySubscriberPolicy = loadAutopsySubscriberPolicy(),
+): AutopsyLedgerRecord[] {
+  const path = autopsyLedgerPath(stateRoot, policy);
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as AutopsyLedgerRecord);
+}
+
+/**
+ * Handle one `release.failed` or `release.expired` event by running
+ * `attributeReleaseFailures` and appending an idempotent, record-only autopsy entry.
+ */
+export function handleAutopsyReleaseEvent(
+  event: AutopsyTriggerEvent,
+  options: {
+    readonly stateRoot: string;
+    readonly runGit?: Git;
+    readonly policy?: AutopsySubscriberPolicy;
+  },
+): AutopsyHandleResult {
+  const policy = options.policy ?? loadAutopsySubscriberPolicy();
+  if (!policy.subscribedEvents.includes(event.eventType)) {
+    return {
+      handled: false,
+      duplicate: false,
+      recordOnly: true,
+      reason: `unsubscribed event type '${event.eventType}'`,
+    };
+  }
+  if (!event.eventId?.trim()) {
+    return {
+      handled: false,
+      duplicate: false,
+      recordOnly: true,
+      reason: 'eventId is required',
+    };
+  }
+
+  const existing = readAutopsyLedger(options.stateRoot, policy);
+  const dup = existing.find((rec) => rec.eventId === event.eventId);
+  if (dup) {
+    return {
+      handled: true,
+      duplicate: true,
+      recordOnly: true,
+      reason: 'already-recorded',
+      record: dup,
+    };
+  }
+
+  const boundedFailureIds = event.failureIds.slice(0, policy.maxFailuresPerEvent);
+  const attributions = attributeReleaseFailures(
+    {
+      repo: event.repo,
+      previousTag: event.previousTag,
+      cutCommit: event.cutCommit,
+      failureIds: boundedFailureIds,
+    },
+    options.runGit,
+  );
+
+  const record: AutopsyLedgerRecord = {
+    eventId: event.eventId,
+    eventType: event.eventType,
+    recordedAt: event.at ?? new Date().toISOString(),
+    previousTag: event.previousTag,
+    cutCommit: event.cutCommit,
+    recordOnly: true,
+    attributions,
+  };
+
+  const ledgerFile = autopsyLedgerPath(options.stateRoot, policy);
+  mkdirSync(dirname(ledgerFile), { recursive: true, mode: 0o700 });
+  appendFileSync(ledgerFile, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  debug.log('autopsy.subscriber', 'recorded', {
+    eventId: record.eventId,
+    eventType: record.eventType,
+    attributionCount: attributions.length,
+    recordOnly: true,
+  });
+
+  return {
+    handled: true,
+    duplicate: false,
+    recordOnly: true,
+    reason: 'recorded',
+    record,
+  };
+}
+
+/** Wire the record-only autopsy subscriber onto a live GraphEventBus. */
+export function subscribeAutopsyToGraphBus(
+  bus: GraphEventBus,
+  options: {
+    readonly stateRoot: string;
+    readonly runGit?: Git;
+    readonly policy?: AutopsySubscriberPolicy;
+  },
+): () => void {
+  const policy = options.policy ?? loadAutopsySubscriberPolicy();
+  return bus.subscribe((event) => {
+    if (!policy.subscribedEvents.includes(event.type)) return;
+    const data = asPlainRecord(event.data);
+    if (
+      !data
+      || typeof data.repo !== 'string'
+      || typeof data.previousTag !== 'string'
+      || typeof data.cutCommit !== 'string'
+      || !Array.isArray(data.failureIds)
+    ) {
+      debug.log('autopsy.subscriber', 'skipped-incomplete-payload', { eventId: event.eventId, type: event.type }, { level: 'warn' });
+      return;
+    }
+    const failureIds = data.failureIds.filter((item): item is string => typeof item === 'string');
+    handleAutopsyReleaseEvent(
+      {
+        eventId: event.eventId,
+        eventType: event.type,
+        repo: data.repo,
+        previousTag: data.previousTag,
+        cutCommit: data.cutCommit,
+        failureIds,
+        at: event.emittedAt,
+      },
+      { ...options, policy },
+    );
   });
 }

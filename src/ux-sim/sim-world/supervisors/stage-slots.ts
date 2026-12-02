@@ -10,7 +10,7 @@
 //                C   same-file conflict refusals 50 % → cap × (1 − 0.5) each period → floor 1
 //                Q147 the 10:02 queue 147 on three big hosts (room 30 each) → 4 → 74 in two ticks · conflicts 50 % → 37 at once ·
 //                    the GitHub budget at 10 % → the jump never happens (gh-budget)
-//                H   the first lane host's leases fill (the old node-b pile-up) → the lane closes it, the checks spread to the
+//                H   the first lane host's leases fill (the old msb1 pile-up) → the lane closes it, the checks spread to the
 //                    next host, the cap drops to the room left, one dropped row (incident) · leases free → reopens, no drop
 //                D   an open lane host dies (unhealthy) → closed at once, cap bound to the rest, one dropped row
 //                R   every lane host gone → cap 0 (no land without a host to check it) · no ratchet host
@@ -26,13 +26,17 @@
 //                G   the graph names the guardian primary · the registry parses it · no legacy · the guardian supervises it
 //                    with land_slot_wait_p50 · stages release/impl/test parse «미배선» · land target 20 (throughput-targets.yaml)
 // Literal expectations (OPS-RULES 11) · placeholder hosts only · LLM 0 · no ssh · no mail.
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { ratchetEnv } from '../../../cli/land-graph-cli.js';
+import { dispatchOnce, fileDeskStore, parseJobKinds, submit } from '../../../kit/gate-desk/index.js';
+import { parseHandPoolScalePolicy, tickFrom } from '../../../kit/hand-pool-scale/index.js';
 import { parseThroughputTargets, withGuardianHeadroom } from '../../../kit/stage-slots/live.js';
 import { carriedSignalOf, implSignalOf, implSlotsFrom, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSlotsTick, stageWaitP50Map, testSignalOf, testSlotsFrom, type LaneHost, type StageSlotsSnapshot, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from '../../../kit/stage-slots/index.js';
 import { readTriggerDecl } from '../../../loops/trigger-registry.js';
+import { createRun, partitionReleaseRuns } from '../../../release-loop/release-graph-exec.js';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -265,6 +269,42 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   const relGhRows = [0, 5, 10].map((m) => mkRelRow(new Date(T0 + m * MIN), 4, 1, 1));
   const relGh = stageSlotsTick({ now: T0 + 10 * MIN, policy, signalRows: relGhRows, prev: null, hosts: gateHosts, ghShareLeft: 0.05 }).snapshot.stages.release as StageSlotsSnapshotStage;
   if (relGh.cap !== 1 || relGh.blocked !== 'gh-budget') return fail('ALL5-rel-gh-budget', relGh);
+
+  // ALL5-CONSUMERS — live consumers (test desk · impl hand-pool · release trains) enforce the downAll snapshot caps.
+  const downTest = testSlotsFrom(downAll, T0 + 31 * MIN, policy.snapshotMaxAgeMin);
+  const downImpl = implSlotsFrom(downAll, T0 + 31 * MIN, policy.snapshotMaxAgeMin);
+  const downRel = releaseSlotsFrom(downAll, T0 + 31 * MIN, policy.snapshotMaxAgeMin);
+  if (!downTest || !downImpl || !downRel) return fail('ALL5-consumers-null', { downTest, downImpl, downRel });
+  const simTmp = mkdtempSync(join(tmpdir(), 'stage-slots-consumers-'));
+  try {
+    const kinds = parseJobKinds(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8'));
+    const deskStore = fileDeskStore(join(simTmp, 'desk'), () => T0);
+    for (let i = 0; i < downTest.cap + 1; i++) {
+      submit(deskStore, kinds, { kind: 'pregate-light', by: `HAND-${i + 1}`, params: { pr: String(42000 + i), head: String(i + 1).repeat(40) } }, T0 + i);
+    }
+    const disp = dispatchOnce(deskStore, kinds, {
+      nowMs: T0 + 31 * MIN, runnerHost: 'hq0', alive: () => true, kill: () => {}, launch: () => 9001,
+      room: (lane) => (lane === 'pregate' ? [{ host: 'gate-a', free: 6 }, { host: 'gate-b', free: 6 }] : []),
+      laneCap: (lane) => (lane === 'pregate' ? downTest.cap : null),
+      laneHostOrder: (lane) => (lane === 'pregate' ? downTest.hostOrder : null),
+    });
+    if (disp.launched.length !== downTest.cap || disp.queued['pregate-light']?.count !== 1) return fail('ALL5-test-consumer', disp);
+
+    const hpPolicy = parseHandPoolScalePolicy(parse(readFileSync(join(repo, 'graphs/policies/burst-actuators.yaml'), 'utf8')));
+    const hpNow = T0 + 31 * MIN;
+    const hpPool = [1, 2, 3].map((i) => ({ seat: `HAND-0${i}`, home: 'TC', state: 'idle' as const, since: hpNow - 30 * MIN }));
+    const hpFacts = [0, 5, 10, 15].map((m) => ({ ts: iso(hpNow - m * MIN), type: 'hand' as const, state: 'demand' as const, ready: 20, idle: 3, hands: 3, source: 'dsp' }));
+    const hpTick = tickFrom({ now: hpNow, policy: hpPolicy, costPerHandHourUsd: 1.5, facts: hpFacts, events: [], pool: hpPool, implCap: downImpl.cap });
+    if (hpTick.plan.up !== downImpl.cap - hpPool.length) return fail('ALL5-impl-consumer', hpTick.plan);
+
+    const relRoot = join(simTmp, 'rel');
+    const rA = createRun(relRoot, { version: '0.4.5', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 60 * MIN), publishAt: iso(T0 + 120 * MIN) } }, new Date(T0));
+    const rB = createRun(relRoot, { version: '0.4.6', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 90 * MIN), publishAt: iso(T0 + 150 * MIN) } }, new Date(T0 + MIN));
+    const relPart = partitionReleaseRuns([{ version: '0.4.5', state: rA }, { version: '0.4.6', state: rB }], downRel.cap, T0 + 31 * MIN);
+    if (relPart.admitted.length !== downRel.cap || relPart.waiting.length !== 1) return fail('ALL5-release-consumer', relPart);
+  } finally {
+    rmSync(simTmp, { recursive: true, force: true });
+  }
 
   // SM — SLOTS-SMART-MERGE-AWARE (CEO 12-01 16:3x): the land graph's own ledger rows for 3 ticks at cap 8 — 8 landed · 10 post-slot
   // overlaps handed to smart-merge (9 auto-merged · 1 semantic-conflict) → 1 loss in 9 attempts (11 %) · the cap holds at 8.

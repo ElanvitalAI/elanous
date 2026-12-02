@@ -25,7 +25,7 @@ describe('classifyDelegationOverride', () => {
   test('explicit backend switch', () => {
     expect(classifyDelegationOverride('claude로 이거 리팩터해줘')).toBe('claude');
     expect(classifyDelegationOverride('cdx로 계속')).toBe('codex');
-    expect(classifyDelegationOverride('gemini로 봐줘')).toBe('gemini');
+    expect(classifyDelegationOverride('gemini로 봐줘')).toBeNull();
   });
 
   test('no signal → null (continue active backend)', () => {

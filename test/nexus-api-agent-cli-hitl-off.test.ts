@@ -87,7 +87,7 @@ describe('handleAgentCliCreateSession — ?hitl=off branch', () => {
     try {
       const req = new Request('http://x/v1/agent-cli/sessions?hitl=off', {
         method: 'POST',
-        body: JSON.stringify({ backend: 'gemini', cwd: '/Users/x/proj' }),
+        body: JSON.stringify({ backend: 'grok', cwd: '/Users/x/proj' }),
         headers: { 'content-type': 'application/json' },
       });
       const res = await handleAgentCliCreateSession(req, { noAuth: true } as never);

@@ -63,7 +63,7 @@ export function registerReviewLoopOptions(cmd: Command): Command {
     .option('--judge-rounds <n>', '심판 rework 최대 라운드 (기본 3)', '3')
     .option('--judge-backend <id>', '심판 ACP 백엔드 (기본: 설정 acp.reviewBackend, 없으면 공유 기본값)')
     .option('--judge-model <alias>', '⭐ 심판 모델 tier (opus|sonnet|haiku·기본=백엔드 기본). ACP session/set_model 로 고정')
-    .option('--rework-backend <id>', '⭐ rework 에이전트 백엔드 codex|claude|gemini|grok (--judge-backend 의 짝·기본: 지금까지와 같은 codex). claude 는 PTY 구독이라 API 과금이 없다')
+    .option('--rework-backend <id>', '⭐ rework 에이전트 백엔드 codex|claude|agy|grok (--judge-backend 의 짝·기본: 지금까지와 같은 codex). claude 는 PTY 구독이라 API 과금이 없다')
     .option('--reuse-worktree', '⭐ rework 미션이 그 브랜치를 이미 쥔 «소유» 워크트리를 지우지 말고 재사용(수리 라운드를 같은 브랜치에 이어 붙일 때). 안 주면 지금 그대로 — 커밋되지 않은 변경이 있으면 재사용은 거부된다')
     .option('--screens <dir>', '스크린 캡처 디렉토리')
     .option('--context <path>', '리뷰어에게 추가할 저장소 내부 참고 자료 경로(반복 가능)', (value: string, previous: string[] = []) => [...previous, value])

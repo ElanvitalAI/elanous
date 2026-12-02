@@ -40,10 +40,6 @@ export const ELANOUS_SLASH_COMMANDS: readonly SlashCommandSchema[] = [
     { name: 'prompt', description: '지시문', type: 3, required: true },
     { name: 'file', description: '첨부 (이미지/문서 — 백엔드가 봄)', type: 11, required: false },
   ] },
-  { name: 'gem', description: 'Gemini에 위임 (ACP 코딩 세션)', options: [
-    { name: 'prompt', description: '지시문', type: 3, required: true },
-    { name: 'file', description: '첨부 (이미지/문서 — 백엔드가 봄)', type: 11, required: false },
-  ] },
   { name: 'brain', description: '브레인 모드로 복귀 (위임 해제)' },
   { name: 'now', description: '지금 판·칸·결정·자리·최근 맥락 보기', options: [
     { name: 'topic', description: '좁혀 볼 주제 (선택)', type: 3, required: false },
@@ -102,7 +98,7 @@ export function synthesizeCommandText(
     case 'new': return '!new';
     case 'attach': return `!attach ${String(options.get('prefix') ?? '').trim()}`;
     case 'brain': return '!brain';
-    case 'cc': case 'cdx': case 'gem':
+    case 'cc': case 'cdx':
       return `!${commandName} ${String(options.get('prompt') ?? '').trim()}`;
     default:
       return `!${commandName}`;

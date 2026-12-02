@@ -29,6 +29,14 @@
 #           A ✋ goes to the ladder parent; a claim's lease is work-pull.yaml writer.lease_min (no per-seat override).
 #   home_workspace — optional (DSP-DISPATCHER · 대표 11-30 10:1x). The els workspace the seat's own tab sits in when it is not
 #           named after the seat (TC → OP: the HQ space). Absent = its own name (a coordinator) · hands = hands.home_workspace.
+#   use   — optional (MODEL-PICK-USE-FROM-ROLE · Terra #40656 r2 ② FU). Model use passed to pickHandModel
+#           (implementation | review | judge | chat). Absent = kind judge → judge, else implementation. Never guessed from seat name.
+#   workspace — optional (WORKSPACE-BY-NEED · 대표 12-02 13:3x «작업 공간이 반드시 다들 있어야 하는가»). The work folder the seat
+#           needs: worktree = a lasting hand folder <hands>/<SEAT> (graphs/policies/hand-workspace.yaml · made by the kit) and a
+#           child with no safe cwd starts there · none = no folder · its cwd and TMPDIR are never moved. Absent = none — an
+#           identity (ELANOUS_TRACK · ELANOUS_SEAT · a loop or job name) is attribution only and never makes a folder (12-02:
+#           three ENOENT incidents — GATE-DESK 81 launches · VM hands' first turn · land-run — came from TRACK moving the cwd).
+#           A GATE-DESK job's folder is its job kind's (graphs/policies/job-kinds.yaml workspace: none | scratch).
 # runtime (eln | codex | claude-code), host and the pane binding stay in the live registry <seat-state>/seat-registry.json
 # (written by `els seat` / `els up` / els tab and pane close from the live els panes · read by `els seat` to launch) — the seat contract (kit/seat-area/contract.ts) joins that row
 # with the rule here; `eln seat boot <seat>` renders it and `eln seat contract` lists every bound seat ⊕ anomalies.
@@ -77,6 +85,7 @@ display:
 default:
   kind: hand
   pool: true
+  workspace: none   # an unknown name (loop · job requester · CLI) never gets a folder — hands declare worktree below
   bus_subscriptions:
     topics: []
     types: [handoff, commitment]
@@ -150,27 +159,33 @@ seats:
     kind: judge
     pool: false
     scope: JUD
+    use: judge
   REVIEW*:
     kind: judge
     pool: false
     scope: JUD
+    use: review
   # Shared hands (HAND-NAME-GENERAL): HAND-<nn> · no scope = the shared pool — `eln work next` pulls from every coordinator's
   # board (the working board first · board walk), areas / skills decide fit, a ✋ goes to the owner of the cell.
   HAND-*:
     kind: hand
     pool: true
+    workspace: worktree
   # Legacy hand tabs (HAND-TAB-ONE-CONTRACT) until `eln seat rename` moves them to HAND-<nn>. DSP-DISPATCHER (대표 11-30 10:0x):
   # no longer TC's own hands — the shared HND pool like every HAND-<nn> (no scope · DSP assigns · a technical ✋ still reaches TC
   # through hand-routes.yaml). TUI hands and MVP-B likewise.
   TC-H-*:
     kind: hand
     pool: true
+    workspace: worktree
   HAND-TUI-*:
     kind: hand
     pool: true
+    workspace: worktree
   MVP-B:
     kind: hand
     pool: true
+    workspace: worktree
   # ADMIN (seat-state/ADMIN/ROLE.md): company administration under OP — deadlines, filings, renewals. Never a pool hand
   # (11-29: 113 steward assigns refused, KPI counted it «idle with work»); its ✋ and reports go to OP.
   ADMIN:

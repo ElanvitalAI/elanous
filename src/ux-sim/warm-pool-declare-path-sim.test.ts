@@ -18,7 +18,7 @@ import type { MachinePoolDeclaration } from '../resource-ledger/machine-pool-inv
 
 const pool: MachinePoolDeclaration = {
   purpose: 'gate',
-  members: [{ host: 'node-c', count: 2, digest: 'sha256:' + 'a'.repeat(64), role: 'both' }],
+  members: [{ host: 'minih', count: 2, digest: 'sha256:' + 'a'.repeat(64), role: 'both' }],
   fanoutGroupId: 'gate-shards-0.3.8',
   fanoutGroup: { shard: { kind: 'gate', input: 'gate-input', result: 'gate-result', fingerprint: 'gate-fp' } },
   fingerprint: { runtime: 'bun-linux', environment: 'gate-env', skillPacks: [{ name: 'gate', version: '1' }] },
@@ -29,7 +29,7 @@ test('owner-auth declaration posts through Nexus and machine-auth GET reads the 
   const root = mkdtempSync(join(tmpdir(), 'warm-pool-declare-route-'));
   setElanousConfigDir(root);
   const ownerToken = 'owner-test-token';
-  const machineToken = issueMemberToken('node-c');
+  const machineToken = issueMemberToken('minih');
   const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
   const eventBus = new NexusEventBus();
   state.bus = eventBus;
@@ -69,12 +69,12 @@ test('invalid and conflicting declarations fail closed without adding another ev
   const root = mkdtempSync(join(tmpdir(), 'warm-pool-declare-invalid-'));
   const ledgerPath = join(root, 'events.jsonl');
   try {
-    expect(() => simulateWarmPoolDeclaration({ ...pool, members: [] }, 'node-c', ledgerPath)).toThrow();
-    const first = simulateWarmPoolDeclaration(pool, 'node-c', ledgerPath);
+    expect(() => simulateWarmPoolDeclaration({ ...pool, members: [] }, 'minih', ledgerPath)).toThrow();
+    const first = simulateWarmPoolDeclaration(pool, 'minih', ledgerPath);
     expect(first.events.filter(event => event.event === 'pool-declared')).toHaveLength(1);
     const conflict = { ...pool, members: [{ ...pool.members[0], count: 3 }] };
-    expect(() => simulateWarmPoolDeclaration(conflict, 'node-c', ledgerPath)).toThrow('conflicting resource pool declaration');
-    expect(simulateWarmPoolDeclaration(pool, 'node-c', ledgerPath).events.filter(event => event.event === 'pool-declared')).toHaveLength(1);
+    expect(() => simulateWarmPoolDeclaration(conflict, 'minih', ledgerPath)).toThrow('conflicting resource pool declaration');
+    expect(simulateWarmPoolDeclaration(pool, 'minih', ledgerPath).events.filter(event => event.event === 'pool-declared')).toHaveLength(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -82,7 +82,7 @@ test('host probe permits OrbStack, private ClusterIP and node IP while rejecting
   expect(validateWarmHostProbeUrl('http://host.orb.internal:10001/health')).toBe('http://host.orb.internal:10001/health');
   expect(validateWarmHostProbeUrl('http://10.43.195.1:80/health')).toBe('http://10.43.195.1/health');
   expect(validateWarmHostProbeUrl('http://10.43.195.1:10001/health')).toBe('http://10.43.195.1:10001/health');
-  expect(validateWarmHostProbeUrl('http://100.64.0.4:10001/health')).toBe('http://100.64.0.4:10001/health');
+  expect(validateWarmHostProbeUrl('http://100.122.2.14:10001/health')).toBe('http://100.122.2.14:10001/health');
   expect(validateWarmHostProbeUrl('http://[fd00::1]:10001/health')).toBe('http://[fd00::1]:10001/health');
   for (const value of ['http://example.com:10001/health', 'http://user:pass@10.43.0.1:10001/health',
     'http://10.43.0.1:10001/health?token=x', 'https://10.43.0.1:10001/health'])

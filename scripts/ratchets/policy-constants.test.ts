@@ -20,7 +20,7 @@ test('threshold: a knob-named UPPER const holding a number expression (or env nu
 });
 
 test('place: a host / absolute-path literal in a HOST · DIR · PATH const', () => {
-  expect(kindOfLine("export const REVIEW_HOSTS = ['node-b', 'node-c'] as const;")).toBe('place');
+  expect(kindOfLine("export const REVIEW_HOSTS = ['msb1', 'minih'] as const;")).toBe('place');
   expect(kindOfLine("const SEAT_STATE_DIR = '/Users/someone/elanous-hq/seat-state';")).toBe('place');
   expect(kindOfLine("const LEDGER_FILE = '~/x/ledger.tsv';")).toBe('place');
   expect(kindOfLine("const POLICY_PATH = join(root, 'graphs', 'policies', 'x.yaml');")).toBeNull();

@@ -24,7 +24,7 @@ test('passing child tool output is transcribed into tdd-green ledger evidence', 
   writeFileSync(goalFile, goal);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'base'], { cwd: root });
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/ElanvitalAI/elanous.git'], { cwd: root });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/joosung80/elanous-agent.git'], { cwd: root });
 
   let implementCalls = 0;
   const events: Array<{ event: string; data: Record<string, unknown> }> = [];

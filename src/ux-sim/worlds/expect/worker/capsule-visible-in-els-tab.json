@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/W-CAPSULE-VISIBLE-IN-ELS-TAB": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "CAPSULE-VISIBLE-IN-ELS-TAB: headless child harness projects under its parent in the els sidebar with state/tier/elapsed and 0 tab-bar tabs, opens a live read-only spectator tab (eln agent --json, tools, stage, worktree diff, logs), applies worker steer, keeps running when closed, and displays result envelope + receipt summary with zero debris (seeds 1-5, legacy + graph)."
+    }
+  }
+}

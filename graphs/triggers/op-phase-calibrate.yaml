@@ -11,7 +11,7 @@ supervisors:
 loop:
   title: COS · OP 국면 보정 기안 (v4 — 의뢰·거둠만)
   managed_by: trigger-registry
-  description: "10분마다 LLM 0: 끝난 phase-dryrun job 거둠 → 보정 기안 행 + OP 카드 · 감독자 수렴 관찰(어긋남 N틱 → 사건) · 때가 되면 새 dry-run 의뢰(fire & forget)"
+  description: "10분마다 LLM 0: 끝난 phase-dryrun job 거둠 → 보정 기안 행(길: 서명 상한 안 = 20분 기각 창 뒤 COS 위임 적용 ⊕ 정보 카드 · 밖 = OP 일급 결정 우편 → 30분 → CEO 카드) · 위임 적용 30분 뒤 KPI 검증 → 하한 밑이면 자동 되돌림 · 감독자 수렴 관찰(어긋남 N틱 → 사건) · 때가 되면 새 dry-run 의뢰(fire & forget)"
   owner: OP
   trigger:
     cron: '*/10 * * * *'

@@ -12,7 +12,7 @@ test('TLS edge proof loads only from an owner-only file', () => {
   const path = join(dir, 'edge-secret');
   // Source: #36294 uses a private TLS edge proof; this fixture matches its minimum entropy length.
   writeFileSync(path, 'test-only-edge-secret-0123456789abcdef', { mode: 0o600 });
-  const env = { ELANOUS_NEXUS_TLS_EDGE_SECRET_FILE: path, ELANOUS_NEXUS_TLS_EDGE_ORIGIN: 'https://mbp.tailnet-example.ts.net:31415' };
+  const env = { ELANOUS_NEXUS_TLS_EDGE_SECRET_FILE: path, ELANOUS_NEXUS_TLS_EDGE_ORIGIN: 'https://mbp.tail42c899.ts.net:31415' };
   try {
     expect(trustedTlsEdgeFromEnv(env)?.origin).toBe(env.ELANOUS_NEXUS_TLS_EDGE_ORIGIN);
     chmodSync(path, 0o644);
@@ -27,7 +27,7 @@ test('local HTTP TLS-edge hop authenticates relay introspection and rejects untr
   const audience = 'a'.repeat(64);
   // Source: #36200 defaults access tokens to one hour.
   const token = store.mintMemberAccessToken(member.initialKey!.id, member.id, ['relay.connect'], 3600, audience).token;
-  const edge = { origin: 'https://mbp.tailnet-example.ts.net:31415', secret: 'test-only-edge-secret-0123456789abcdef' };
+  const edge = { origin: 'https://mbp.tail42c899.ts.net:31415', secret: 'test-only-edge-secret-0123456789abcdef' };
   const backend = Bun.serve({ hostname: '127.0.0.1', port: 0,
     fetch: async (request, server) => await routeRequest(request, { trustedTlsEdge: edge,
       membersApi: { memberForScope: (candidate: Request, scope: string, bound?: string) =>

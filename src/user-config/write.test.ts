@@ -65,3 +65,24 @@ describe('serializeUserConfig: chat.factQuestion.maxToolTurns round-trip (11-25 
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+describe('serializeUserConfig: ui.graphView round-trip (GRAPH-VIEW-TRIGGER)', () => {
+  test('hint|auto|off survives save and re-read while invalid or omitted values stay sparse', () => {
+    const root = mkdtempSync(join(tmpdir(), 'eln-ui-graph-view-'));
+    try {
+      const path = join(root, 'config.json');
+      for (const setting of ['hint', 'auto', 'off', 'inline', 'inline+hint'] as const) {
+        writeFileSync(path, JSON.stringify({ ui: { graphView: setting } }));
+        const cfg = buildUserConfig(path);
+        expect(cfg.ui?.graphView).toBe(setting);
+        cfg.guardian = { mode: 'live' };
+        saveUserConfig(cfg, path);
+        const onDisk = JSON.parse(readFileSync(path, 'utf8')) as { ui?: { graphView?: unknown } };
+        expect(onDisk.ui?.graphView).toBe(setting);
+        expect(buildUserConfig(path).ui?.graphView).toBe(setting);
+      }
+      writeFileSync(path, JSON.stringify({ ui: { graphView: 'invalid-mode' } }));
+      expect(buildUserConfig(path).ui).toBeUndefined();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

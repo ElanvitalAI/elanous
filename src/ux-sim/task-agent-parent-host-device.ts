@@ -52,18 +52,18 @@ export interface ScriptedSshDevice {
 /** 부모-호스트 고정 사건 넷 — E4(launch-remote-parent)는 로컬 sh 실제 spawn 으로 돈다. */
 export const PARENT_HOST_DEVICE_EVENTS: readonly ParentHostDeviceEvent[] = [
   {
-    kind: 'resolve-parent-hosts', host: 'node-b', cwd: '/Users/me/source/elanous',
-    config: [{ host: 'node-b', cwd: '/Users/me/source/elanous', approvalCapacity: 2 }, { host: 'node-c', cwd: '/srv/elanous' }], env: {},
+    kind: 'resolve-parent-hosts', host: 'msb1', cwd: '/Users/me/source/elanous',
+    config: [{ host: 'msb1', cwd: '/Users/me/source/elanous', approvalCapacity: 2 }, { host: 'minih', cwd: '/srv/elanous' }], env: {},
   },
   {
-    kind: 'preflight-gap-clear', host: 'node-b', cwd: '/Users/me/source/elanous', localVersion: '0.2.20-dev.0',
+    kind: 'preflight-gap-clear', host: 'msb1', cwd: '/Users/me/source/elanous', localVersion: '0.2.20-dev.0',
     facts: 'version=0.2.20-dev.0\nconfig=1\npodPool=1\nrepo=1\nkubectl=1\ncodexAccounts=3\ngrok=1\nopenrouter=1\n',
   },
   {
-    kind: 'preflight-gap-blocked', host: 'node-c', cwd: '/srv/elanous', localVersion: '0.2.20-dev.0', launchHoldActive: true,
+    kind: 'preflight-gap-blocked', host: 'minih', cwd: '/srv/elanous', localVersion: '0.2.20-dev.0', launchHoldActive: true,
     facts: 'version=0.2.19\n',
   },
-  { kind: 'launch-remote-parent', host: 'node-b', cwd: '/Users/me/source/elanous' },
+  { kind: 'launch-remote-parent', host: 'msb1', cwd: '/Users/me/source/elanous' },
 ];
 
 export function makeScriptedSshDevice(events: readonly ParentHostDeviceEvent[]): ScriptedSshDevice {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GOAL-PLAN-STAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GOAL-PLAN-STAGE: verifies executable W1 1b plan stage (done, rework on short RFC, needs-human on open questions or collision) across 5 seeds"
+    }
+  }
+}

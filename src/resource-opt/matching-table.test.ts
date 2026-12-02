@@ -39,7 +39,7 @@ const fixture = (): MatchingInput => ({
     { number: 40062, branch: 'tc/wait-cycle', headSha: '99b0dbd9a500cccccccccccccccccccccccccccccc', isDraft: false, title: 'old-head receipt only' },
     { number: 40039, branch: 'cx1/els', headSha: '1f889769f62adddddddddddddddddddddddddddddd', isDraft: true, title: 'draft' },
   ],
-  greenLanes: ['40064-8ed1dc075cc1-minim5', '40062-000000000000-node-b', 'x-e4ac0b80da9c-minim5'],
+  greenLanes: ['40064-8ed1dc075cc1-minim5', '40062-000000000000-msb1', 'x-e4ac0b80da9c-minim5'],
   judgeQueue: [
     { id: 'CELL-J-OLD', owner: 'JUD', sinceMs: min(74), pr: 40001 },
     { id: 'CELL-J-NEW', owner: 'JUD', sinceMs: min(10) },

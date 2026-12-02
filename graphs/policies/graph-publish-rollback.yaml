@@ -1,0 +1,9 @@
+# GRAPH-PUBLISH-ROLLBACK (0.4.12 P1 · GAP row 15 · src/graph-runner/graph-publish.ts)
+# Declarative policy for graph version publishing, active pointer, and rollback ledger.
+version: 1
+ledger_subdir: graph-publish
+ledger_file: ledger.jsonl
+active_file: active.json
+snapshots_subdir: snapshots
+max_history_entries: 500
+require_lowering_clean: true

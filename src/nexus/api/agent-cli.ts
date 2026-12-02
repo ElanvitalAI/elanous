@@ -53,7 +53,7 @@ import type { InputSourceKind } from '../../input/input-source-kind.js';
  *  in `src/nexus/chat/backend-mapping.ts` — they're independent lists
  *  by design (this one is the runtime allowlist, that one is the type
  *  literal). */
-const SUPPORTED_BACKENDS = new Set(['codex-app-server', 'claude', 'gemini', 'grok']);
+const SUPPORTED_BACKENDS = new Set(['codex-app-server', 'claude', 'grok']);
 
 /** W8-A multimodal marker — user turn 의 text 끝에 붙어 "이미지 첨부됐었음"
  *  을 cross-backend prefix 으로 carry. raw base64 안 들어감. 같은 marker 가

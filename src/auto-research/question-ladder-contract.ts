@@ -1,3 +1,4 @@
+import { isSearchTopic, type SearchTopic } from '../web-search/routing.js';
 import { isNonEmptyString, isRecord } from '../primitives/guards.js';
 /** Neutral data contract for associating a research request, questions, and returned evidence. */
 export interface ResearchQuestion {
@@ -13,6 +14,8 @@ export interface BloomResearchQuestion extends ResearchQuestion {
   level: BloomLevel;
   searchTerms: string[];
   sectionId?: string;
+  /** Optional model-selected search intent; unknown values fall back to default. */
+  searchTopic?: SearchTopic;
 }
 
 export interface SixLevelResearchQuestionLadder {
@@ -59,12 +62,12 @@ export function buildResearchQuestionLadderPrompt(request: string, sectionIds?: 
     ? [
       `Assign every question to exactly one output section using sectionId from: ${sectionIds.join(', ')}.`,
       'Use each sectionId exactly as listed; do not infer section membership from question order.',
-      '{"questions":[{"id":"q1","level":1,"prompt":"...","searchTerms":["..."],"sectionId":"<listed id>"}]}; include all six levels exactly once.',
+      '{"questions":[{"id":"q1","level":1,"prompt":"...","searchTerms":["..."],"searchTopic":"<default|web-news|dev-docs|semantic|market-outlook|current-affairs|corporate-ir|korean-local|academic>","sectionId":"<listed id>"}]}; include all six levels exactly once.',
     ]
-    : ['{"questions":[{"id":"q1","level":1,"prompt":"...","searchTerms":["..."]}]}; include all six levels exactly once.'];
+    : ['{"questions":[{"id":"q1","level":1,"prompt":"...","searchTerms":["..."],"searchTopic":"<default|web-news|dev-docs|semantic|market-outlook|current-affairs|corporate-ir|korean-local|academic>"}]}; include all six levels exactly once.'];
   return [
     'Generate six research subquestions, one for each Bloom level from 1 through 6.',
-    'For each question, provide searchTerms tailored to that question.',
+    'For each question, provide searchTerms tailored to that question and optional searchTopic: web-news/current-affairs for news, market-outlook for market outlook, corporate-ir for company IR/filings, dev-docs for developer documentation, korean-local for Korean local queries, semantic/academic for conceptual or scholarly research, otherwise default.',
     ...(sectionIds?.length ? sectionAssignment.slice(0, 2) : []),
     'Return only a JSON object with this shape:',
     sectionAssignment.at(-1)!,
@@ -98,6 +101,7 @@ export function parseSixLevelResearchQuestionLadder(
     const question: BloomResearchQuestion = {
       ...parsed.value.questions[index]!, level: raw.level, searchTerms: [...raw.searchTerms],
     };
+    if (isSearchTopic(raw.searchTopic)) question.searchTopic = raw.searchTopic;
     if (sectionIds?.length) {
       if (!isNonEmptyString(raw.sectionId) || !sectionIds.includes(raw.sectionId)) {
         return { ok: false, reason: `questions[${index}] requires sectionId from the output contract` };

@@ -117,7 +117,10 @@ export function registerFederationCommands(program: Command): void {
     .option('--dry-run', 'print the plan only')
     .option('--file <path>', 'the declaration (default: the federation.yaml els reads)')
     .option('--host <host>', 'retarget HQ onto a standby or cloud host (HQ-STANDBY-MSB1)')
-    .action(async (opts: { dryRun?: boolean; file?: string; host?: string }) => {
+    .option('--lazy-hands', 'open coordinators & loops immediately and defer hand tabs until assignment (HQ-SEAT-REOPEN-LAZY)')
+    .option('--eager-seat <seat>', 'eagerly open a hand seat even when --lazy-hands is set (repeatable)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--after-restart', 'record a process restart checkpoint when updating persisted lazy-reopen state')
+    .action(async (opts: { dryRun?: boolean; file?: string; host?: string; lazyHands?: boolean; eagerSeat?: string[]; afterRestart?: boolean }) => {
       try {
         const decl = readDeclaration(opts.file);
         for (const w of decl.warnings) console.error(w);
@@ -133,12 +136,15 @@ export function registerFederationCommands(program: Command): void {
         const { elsFederationDoors } = await import('./els-cli.js');
         const { requestEls } = await import('../els/client.js');
         const { elsSocketPath } = await import('../els/server.js');
+        const { lazyReopenStatePath } = await import('../els/core.js');
         if (!opts.dryRun) elsFederationDoors.adoptOwner();
         const ask = async (r: import('../els/server.js').ElsRequest) => { const x = await requestEls(elsSocketPath(), r); return x.exitCode ? x.message : null; };
         const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
         const self = (args: string[]) => { const r = spawnElanousSync(args, { stateDir: stateRoot, encoding: 'utf8', timeout: 120_000 }); return r.status === 0 ? null : (String(r.stderr || r.stdout || '') || `exit ${r.status}`).trim().split('\n').pop()!; };
         const opened = new Set<string>();
         const { federationUp, upLedgerPath } = await import('../federation/up.js');
+        const eagerSeats = opts.eagerSeat ?? [];
+        const lazyPath = lazyReopenStatePath(stateRoot);
         const result = await federationUp(config, {
           observe: () => observeLive(config, stateRoot),
           registerLoop: async (agent) => {
@@ -171,7 +177,17 @@ export function registerFederationCommands(program: Command): void {
             const sec = loadavg()[1]! > policy.loadThreshold ? policy.openGapHighLoadSec : policy.openGapSec;
             await new Promise(r => setTimeout(r, sec * 1000));
           },
-        }, { ...(opts.dryRun ? { dryRun: true } : {}), policy: { keepSpaces: policy.keepSpaces }, ledger: upLedgerPath(stateRoot) });
+        }, {
+          ...(opts.dryRun ? { dryRun: true } : {}),
+          policy: {
+            keepSpaces: policy.keepSpaces,
+            ...(opts.lazyHands ? { lazyHands: true } : {}),
+            ...(eagerSeats.length ? { eagerSeats } : {}),
+          },
+          ledger: upLedgerPath(stateRoot),
+          ...(opts.lazyHands ? { lazyStatePath: lazyPath } : {}),
+          ...(opts.afterRestart ? { recordRestart: true } : {}),
+        });
         if (opened.size) await elsFederationDoors.syncSeatRegistry(opened);
         process.exitCode = result.exitCode;
       } catch (e) { console.error(`federation up: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
@@ -183,7 +199,7 @@ export function registerFederationCommands(program: Command): void {
     .action(async (opts: { file?: string; json?: boolean }) => {
       const findings = await federationLintLive(opts.file);
       if (opts.json) console.log(JSON.stringify(findings, null, 2));
-      else { for (const f of findings) console.log(`${f.level === 'error' ? '✗' : '⚠'} ${f.code} · ${f.message}`); console.log(`federation lint: ${findings.filter(f => f.level === 'error').length} error · ${findings.filter(f => f.level === 'warning').length} warning`); }
+      else { for (const f of findings) console.log(`${f.level === 'error' ? '✗' : '⚠'} ${f.code} · ${f.message}`); const stages = stageLedgerSummaryLine(); if (stages) console.log(stages); console.log(`federation lint: ${findings.filter(f => f.level === 'error').length} error · ${findings.filter(f => f.level === 'warning').length} warning`); }
       if (findings.some(f => f.level === 'error')) process.exitCode = 1;
     });
 }
@@ -218,7 +234,19 @@ export async function federationLintLive(file?: string): Promise<import('../fede
       loopAgents: readAgents(REPO).map(a => ({ id: a.id, address: a.address, ...(a.voices ? { voices: a.voices } : {}) })),
     }),
     ...liaisonLint(org, book),
+    ...opInboundBudgetLint(),
   ];
+}
+
+/** COS-LOOP-V4 PR-3: graphs/policies/op-inbound-budget.yaml — refused table · expired guard · an exceptions kind decision-routing lacks. */
+function opInboundBudgetLint(nowMs = Date.now()): import('../federation/lint.js').LintFinding[] {
+  const ob = require('../kit/mail-door/op-inbound-budget.js') as typeof import('../kit/mail-door/op-inbound-budget.js');
+  const dr = require('../kit/decision-routing/index.js') as typeof import('../kit/decision-routing/index.js');
+  let text: string;
+  try { text = readFileSync(ob.OP_INBOUND_BUDGET_FILE, 'utf8'); } catch { return [{ level: 'warning', code: 'op-inbound-budget', message: `${ob.OP_INBOUND_BUDGET_FILE} unreadable — senders mail OP as before` }]; }
+  const routing = dr.loadDecisionRouting();
+  return ob.lintOpInboundBudget(text, nowMs, routing ? new Set(routing.kinds.keys()) : null)
+    .map(f => ({ level: f.level === 'error' ? 'error' as const : 'warning' as const, code: f.code, message: f.line }));
 }
 
 /** LIAISON-MAP (E): graphs/policies/liaison-map.yaml against addresses.yaml · org-map · graphs/loop-agents · throughput-targets.yaml. */
@@ -240,5 +268,26 @@ function liaisonLint(org: import('../org/org-map.js').OrgMap, book: import('../k
     }),
     // RNR-MAP-ONE-SOURCE: the R&R map against the KPI tree · events · federation.yaml duties/spaces · the org-map defaults
     ...k.lintRnr({ map, loopKpis: new Map(loopAgents.map(l => [l.address.toUpperCase(), Object.keys(l.kpis)])), org, defaultOrg: DEFAULT_ORG }),
+    // STAGE-LEDGER-1TO1: 단계 ↔ 원장 ↔ 주인 1:1:1 — graphs/policies/stage-ledger/*.yaml against the map's rnr A per stage
+    ...stageLedgerLint(map).findings,
+    // PIPELINE-RNR-ONE-STREAM: graphs/contracts/pipeline.yaml against the map (A · KPI measure · up) · decision-routing · agent.yaml · stage-slots
+    ...(require('../kit/pipeline/live.js') as typeof import('../kit/pipeline/live.js')).pipelineLintFindings(map, REPO),
   ];
+}
+
+/** STAGE-LEDGER-1TO1 (§3a): the stage-ledger YAMLs ⊕ chain.yaml against the liaison map (findings ⊕ one row per stage). */
+function stageLedgerLint(map: import('../kit/liaison/index.js').LiaisonMap): import('../kit/stage-ledger/lint.js').StageLedgerLintResult {
+  const s = require('../kit/stage-ledger/lint.js') as typeof import('../kit/stage-ledger/lint.js');
+  return s.lintStageLedgers(s.readStageLedgerLintInput(s.liaisonStageFacts(map.rnr.domains.values()), s.stagePolicyDir(REPO)));
+}
+
+/** The «단계 원장 1:1:1 n/8 …» footer of `eln federation lint` (null = the liaison map does not parse — its lint already says so). */
+function stageLedgerSummaryLine(): string | null {
+  const k = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+  let text: string;
+  try { text = readFileSync(k.LIAISON_MAP_PATH, 'utf8'); } catch { return null; }
+  const { map } = k.parseLiaisonMap(text);
+  if (!map) return null;
+  const s = require('../kit/stage-ledger/lint.js') as typeof import('../kit/stage-ledger/lint.js');
+  return s.stageLedgerSummary(stageLedgerLint(map).rows);
 }

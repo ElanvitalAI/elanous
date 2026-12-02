@@ -115,3 +115,22 @@ export function gateAutohealCause(result: GateResultForAutoheal): GateAutohealCa
   if (result.stalledShards?.some((shard) => /pod.*(?:deleted|evicted|terminated|lost|not found)|(?:pod-dead|pod-evicted|pod-deleted)/i.test(`${shard.reason} ${shard.detail ?? ''}`))) return 'shard-pod-death';
   return 'environment';
 }
+
+export interface GateAutohealRlaRecipeResult {
+  readonly recipe: 'gate-autoheal';
+  readonly executedBy: 'loop:rla@1';
+  readonly signalType: 'gate.failed';
+  readonly prescriptionOnly: true;
+  readonly decision: GateAutohealDecision;
+}
+
+/** RLA-SIGNAL-WIRE: pure RLA prescription recipe — computes gate recovery disposition without executing side effects. */
+export function gateAutohealAsRlaRecipe(input: GateAutohealInput): GateAutohealRlaRecipeResult {
+  return {
+    recipe: 'gate-autoheal',
+    executedBy: 'loop:rla@1',
+    signalType: 'gate.failed',
+    prescriptionOnly: true,
+    decision: decideGateAutoheal(input),
+  };
+}

@@ -40,13 +40,56 @@ test('denied/forged issuance, unsafe config and existing credentials never silen
       const config = join(root, 'config.json');
       if (mode === 'existing') writeFileSync(config, '{"nexus":{"relay":{"memberKeyFile":"existing-private-file"}}}');
       if (mode === 'symlink') symlinkSync(join(root, 'missing'), config);
-      const fetchImpl = (async () => mode === 'denied' ? Response.json({}, { status: 401 })
-        : Response.json(mode === 'forged' ? { ...synthetic, key: 'not-issued' } : synthetic, { status: 201 })) as unknown as typeof fetch;
+      let networkCalls = 0;
+      const fetchImpl = (async () => {
+        networkCalls += 1;
+        return mode === 'denied' ? Response.json({}, { status: 401 })
+          : Response.json(mode === 'forged' ? { ...synthetic, key: 'not-issued' } : synthetic, { status: 201 });
+      }) as unknown as typeof fetch;
       await expect(connectMemberRelay({ configDir: root, sessionToken: 'aps_synthetic', fetchImpl })).rejects.toThrow('안전하게 연결');
       expect(readdirSync(root).some(name => name.endsWith('.key'))).toBe(false);
       expect(readdirSync(root).some(name => name.endsWith('.binding.json'))).toBe(false);
+      if (mode === 'existing' || mode === 'symlink') {
+        // MEMBER-KEY-RETRY-ORDER: pre-check refuses before calling POST /v1/member/keys (zero orphan keys).
+        expect(networkCalls).toBe(0);
+      }
       if (mode === 'existing') expect(readFileSync(config, 'utf8')).toContain('existing-private-file');
       if (mode === 'symlink') expect(existsSync(join(root, 'missing'))).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+test('MEMBER-KEY-RETRY-ORDER: concurrent race after fake 201 revokes the orphan server key and preserves winner', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'connect-relay-race-')));
+  const requests: Array<{ method: string; url: string; auth: string | null }> = [];
+  try {
+    const configPath = join(root, 'config.json');
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      requests.push({
+        method,
+        url: String(url),
+        auth: new Headers(init?.headers).get('authorization'),
+      });
+      if (method === 'POST' && String(url) === 'https://api.elanous.ai/v1/member/keys') {
+        // Simulate a rival retry completing enrollment while our POST is in flight.
+        writeFileSync(configPath, JSON.stringify({ nexus: { relay: { memberKeyFile: '/winner.key', memberNexusUrl: 'https://api.elanous.ai' } } }), { mode: 0o600 });
+        return Response.json(synthetic, { status: 201 });
+      }
+      if (method === 'DELETE' && String(url) === `https://api.elanous.ai/v1/member/keys/${synthetic.id}`) {
+        return Response.json({ revoked: true }, { status: 200 });
+      }
+      throw new Error(`unexpected request ${method} ${String(url)}`);
+    }) as typeof fetch;
+
+    await expect(connectMemberRelay({ configDir: root, sessionToken: 'aps_syntheticRace', fetchImpl })).rejects.toThrow('안전하게 연결');
+
+    expect(requests).toEqual([
+      { method: 'POST', url: 'https://api.elanous.ai/v1/member/keys', auth: 'Bearer aps_syntheticRace' },
+      { method: 'DELETE', url: `https://api.elanous.ai/v1/member/keys/${synthetic.id}`, auth: 'Bearer aps_syntheticRace' },
+    ]);
+    expect(readdirSync(root).some(name => name.endsWith('.key'))).toBe(false);
+    expect(readdirSync(root).some(name => name.endsWith('.binding.json'))).toBe(false);
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).nexus.relay.memberKeyFile).toBe('/winner.key');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

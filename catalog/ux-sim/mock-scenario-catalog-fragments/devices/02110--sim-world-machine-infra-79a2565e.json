@@ -4,9 +4,12 @@
   "audience": "internal",
   "implementation": [
     "src/ux-sim/sim-world/machine-infra/scenarios.ts",
-    "src/ux-sim/sim-world/machine-infra/worker.ts"
+    "src/ux-sim/sim-world/machine-infra/worker.ts",
+    "src/ux-sim/sim-world/machine-infra/cloud-vm-remote-tab.ts",
+    "src/fleet/cloud-vm-remote-tab.ts",
+    "src/nexus/host-registry/store.ts"
   ],
-  "tests": ["src/ux-sim/sim-world/kernel.test.ts"],
+  "tests": ["src/ux-sim/sim-world/kernel.test.ts", "src/els/cloud-vm-route.test.ts", "src/ux-sim/sim-world/expect-load.test.ts"],
   "target": "replays machine/host infrastructure scenarios where every call gets fresh dependencies (as after a CLI restart) and only the ledger carries state",
   "inputs": [
     "machine-infra scenario rows",

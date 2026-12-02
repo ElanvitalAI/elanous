@@ -1,0 +1,8 @@
+# RES-LOOP-ALERT-BATCH declarative policy (0.4.12)
+# Consolidates repeated RES loop RED alerts into 30-minute digest batches while passing first-occurrence and P0 immediately.
+schema: 1
+batchWindowMs: 1800000
+emitFirstOccurrenceImmediately: true
+p0ImmediateBypass: true
+maxBufferedSamplesPerKey: 10
+msPerMinute: 60000

@@ -70,7 +70,7 @@ function assertRemoteBase(repoUrl: string, base: string): void {
 /** Job 스크립트의 원천 단계. 성공 갈래는 `ELANOUS_POD_SOURCE <kind> <HEAD>` 로 끝난다.
  *  `stageMarkers` — si-task Job 만: 호스트 미러 `clone --shared` 시도의 시작·성공을 `ELANOUS_POD_STAGE mirror start|end` 로 찍는다
  *  (건너뛰거나 실패하면 끝 표지가 없다 → 호스트가 missing 으로 읽는다). 기본은 꺼짐 — gate·pod-command Job 의 바이트는 그대로다. */
-export function podSourceScript(source: PodSource, repoUrl: string, mirrorPath = '/host-mirror', options: { stageMarkers?: boolean; requireMirror?: boolean; imageSourceDir?: string; imageCommitFile?: string; imageGitDir?: string; /** min-sync 만: 스크립트가 다루는 체크아웃 경로(기본 `repo` — Job 스크립트 관례). 상주 런타임은 절대 경로를 준다. */ checkoutDir?: string } = {}): string {
+export function podSourceScript(source: PodSource, repoUrl: string, mirrorPath = '/host-mirror', options: { stageMarkers?: boolean; requireMirror?: boolean; imageSourceDir?: string; imageCommitFile?: string; imageGitDir?: string; /** TA-POD-MEMORY-DIET — shallow git clone/fetch depth (default 50; 1 for diet mode). */ shallowDepth?: 1 | 50; /** min-sync 만: 스크립트가 다루는 체크아웃 경로(기본 `repo` — Job 스크립트 관례). 상주 런타임은 절대 경로를 준다. */ checkoutDir?: string } = {}): string {
   // 검증 우선 — 부모 resolver 가 준 baseSha 는 셸 스크립트 문자열에 삽입되기 전에 형식 검사를 통과해야 한다.
   const sourceBaseSha = source.kind === 'default' ? source.baseSha : undefined;
   const baseSha = sourceBaseSha ? assertSha(sourceBaseSha, 'base sha') : undefined;
@@ -82,7 +82,8 @@ export function podSourceScript(source: PodSource, repoUrl: string, mirrorPath =
   const quotedImageDir = `'${(options.imageSourceDir ?? '/opt/elanous-source').replace(/'/g, `'\\''`)}'`;
   const quotedCommitFile = `'${(options.imageCommitFile ?? '/opt/elanous-source-commit').replace(/'/g, `'\\''`)}'`;
   const quotedImageGitDir = `'${(options.imageGitDir ?? '/opt/elanous-pin.git').replace(/'/g, `'\\''`)}'`;
-  const clone = `git clone -q --depth 50 ${quotedUrl} repo`;
+  const cloneDepth = options.shallowDepth === 1 ? 1 : 50;
+  const clone = `git clone -q --depth ${cloneDepth} ${quotedUrl} repo`;
   const sourceRecordSha = source.kind === 'default' ? (baseSha ?? '')
     : source.kind === 'commit' ? assertSha(source.sha, 'commit sha')
     : source.kind === 'bundle' ? assertSha(source.headCommit, 'headCommit')
@@ -258,7 +259,7 @@ export function podSourceScript(source: PodSource, repoUrl: string, mirrorPath =
         ...ioStart,
         ...start,
         'pod_source_io_origin_calls=$((pod_source_io_origin_calls + 1))',
-        `git fetch --depth 50 origin ${quote(`+refs/heads/${base}:refs/remotes/origin/${base}`)} || exit 5`,
+        `git fetch --depth ${cloneDepth} origin ${quote(`+refs/heads/${base}:refs/remotes/origin/${base}`)} || exit 5`,
         `git checkout -q -B ${quote(base)} ${quotedTrackingRef} || exit 5`,
         'head=$(git rev-parse HEAD)',
         'pod_source_io_measure',
@@ -281,7 +282,7 @@ export function podSourceScript(source: PodSource, repoUrl: string, mirrorPath =
       "      printf 'ELANOUS_POD_SOURCE_DELTA mirror\\n'",
       '    else',
       '      pod_source_io_origin_calls=$((pod_source_io_origin_calls + 1))',
-      '      git fetch --depth 50 origin HEAD && git reset --hard FETCH_HEAD || exit 5',
+      `      git fetch --depth ${cloneDepth} origin HEAD && git reset --hard FETCH_HEAD || exit 5`,
       "      printf 'ELANOUS_POD_SOURCE_DELTA origin\\n'",
       '    fi',
       '  fi',

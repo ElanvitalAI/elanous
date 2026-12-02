@@ -270,3 +270,91 @@ describe('POOL-PULL-NEEDS-SPEC — pull.requireDoneWhen', () => {
     expect(workNext('TC-2', deps()).code).toBe(0);
   });
 });
+
+describe('SEAT-WORK-PULL-SKIP-COORDINATOR — mine/held WIP-1 exclusions', () => {
+  test('own yellow cell with unfinished or missing predecessors never returns code=4 wip-continue; becomes WIP-1 once predecessors are green', () => {
+    ledger();
+    addItem(V, { id: 'PRE-YELLOW', title: 'still open', priority: 'P1', owner: 'TC-2' });
+    addItem(V, { id: 'MINE-UNMET', title: 'waits on yellow pred', priority: 'P0', owner: 'TC-1', predecessors: ['PRE-YELLOW'] });
+    addItem(V, { id: 'READY-NEXT', title: 'claimable now', priority: 'P1' });
+
+    const r = workNext('TC-1', deps());
+    expect(r).toMatchObject({ code: 0, line: 'READY-NEXT · claimable now · done-when: claimable now' });
+    expect(listChecklist(V).items.find((i) => i.id === 'READY-NEXT')?.owner).toBe('TC-1');
+
+    // Missing predecessor on an in-memory board cell also never returns code=4 wip-continue -> code=3 (empty)
+    const missingPreBoard: BoardCell[] = [
+      { id: 'MINE-MISSING-PRE', title: 'waits on missing pred', status: 'yellow', owner: 'TC-1', predecessors: ['ABSENT-PRE'], priority: 'P0', updatedAt: '2026-11-25T00:00:00Z' },
+    ];
+    expect(workNext('TC-1', deps({ cells: () => missingPreBoard })).code).toBe(3);
+
+    // When predecessor becomes green (and no other READY cell), MINE-UNMET IS active WIP-1 -> code=4
+    const greenBoard: BoardCell[] = [
+      { id: 'PRE-YELLOW', title: 'done now', status: 'green', owner: 'TC-2', priority: 'P1', updatedAt: '2026-11-25T00:00:00Z' },
+      { id: 'MINE-UNMET', title: 'waits on yellow pred', status: 'yellow', owner: 'TC-1', predecessors: ['PRE-YELLOW'], priority: 'P0', updatedAt: '2026-11-25T00:00:00Z' },
+    ];
+    const afterGreen = workNext('TC-1', deps({ cells: () => greenBoard }));
+    expect(afterGreen.code).toBe(4);
+    expect(afterGreen.code === 4 && afterGreen.cell.id).toBe('MINE-UNMET');
+  });
+
+  test('coordinator board owner cells without self-writer never return code=4 wip-continue; explicit self-writer still returns code=4', () => {
+    const boardCells: BoardCell[] = [
+      { id: 'BOARD-1', title: 'queued for hands', status: 'yellow', owner: 'TC', priority: 'P0', updatedAt: '2026-11-25T00:00:00Z' },
+      { id: 'BOARD-2', title: 'expired hand writer', status: 'yellow', owner: 'TC', writer: { seat: 'TC-1', at: '2026-11-25T00:00:00Z' }, priority: 'P1', updatedAt: '2026-11-25T00:00:00Z' },
+    ];
+    const coordDeps = deps({
+      cells: () => boardCells,
+      scopeOf: (s) => (s === 'TC' ? 'OP' : 'TC'),
+      isCoordinator: (s) => s === 'TC' || s === 'OP',
+      lastActiveMs: () => Date.parse('2026-11-25T00:00:00Z'),
+    });
+    const r = workNext('TC', coordDeps);
+    expect(r.code).toBe(3);
+
+    // Explicit self-writer on a coordinator-owned cell STILL returns code=4 WIP-1
+    const selfWritten: BoardCell[] = [
+      ...boardCells,
+      { id: 'TC-SELF', title: 'coordinator actively writing', status: 'yellow', owner: 'TC', writer: { seat: 'TC', at: '2026-11-25T07:50:00Z' }, priority: 'P1', updatedAt: '2026-11-25T07:50:00Z' },
+    ];
+    const selfRes = workNext('TC', deps({
+      cells: () => selfWritten,
+      scopeOf: (s) => (s === 'TC' ? 'OP' : 'TC'),
+      isCoordinator: (s) => s === 'TC' || s === 'OP',
+      lastActiveMs: () => NOW,
+    }));
+    expect(selfRes.code).toBe(4);
+    expect(selfRes.code === 4 && selfRes.cell.id).toBe('TC-SELF');
+  });
+
+  test('board read failure propagates cleanly without swaps, empty board returns code=3, and sequential predecessor transition updates next query', () => {
+    ledger();
+    let swaps = 0;
+    const records: unknown[] = [];
+    expect(() => workNext('TC-1', deps({
+      cells: () => { throw new Error('board read failed: sqlite busy'); },
+      swap: () => { swaps += 1; return { outcome: 'swapped' }; },
+      record: (row) => { records.push(row); },
+    }))).toThrow('board read failed: sqlite busy');
+    expect(swaps).toBe(0);
+    expect(records).toEqual([]);
+
+    // Empty board returns code=3 cleanly.
+    expect(workNext('TC-1', deps({ cells: () => [] })).code).toBe(3);
+
+    // Predecessor transitioning from yellow to green across two sequential queries reflects each observed board state.
+    let predStatus: 'yellow' | 'green' = 'yellow';
+    const dynamicDeps = deps({
+      lastActiveMs: () => NOW,
+      cells: () => [
+        { id: 'PRED-1', title: 'pred', status: predStatus, owner: 'TC-2', priority: 'P1', updatedAt: '2026-11-25T07:50:00Z' },
+        { id: 'MINE-1', title: 'mine', status: 'yellow', owner: 'TC-1', predecessors: ['PRED-1'], priority: 'P0', updatedAt: '2026-11-25T07:50:00Z' },
+      ],
+    });
+    expect(workNext('TC-1', dynamicDeps).code).toBe(3);
+    predStatus = 'green';
+    const afterTransition = workNext('TC-1', dynamicDeps);
+    expect(afterTransition.code).toBe(4);
+    expect(afterTransition.code === 4 && afterTransition.cell.id).toBe('MINE-1');
+  });
+});

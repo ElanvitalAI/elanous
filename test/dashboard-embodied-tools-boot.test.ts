@@ -25,7 +25,6 @@ describe('bootDashboardEmbodiedTools', () => {
       },
       codexChannelHook: () => 'codex-hook',
       claudeChannelHook: () => 'claude-hook',
-      geminiChannelHook: () => 'gemini-hook',
       initTtySnapshotTools: (lookup) => { snapshotLookup = lookup; },
       initAgentHandoffTool: (lookup) => { handoffLookup = lookup; },
       findSessionById: (id) => id === 'alpha' ? { session: alphaSession } : null,
@@ -35,7 +34,6 @@ describe('bootDashboardEmbodiedTools', () => {
     expect(hooks).toEqual([
       { name: 'codex-pty', hook: 'codex-hook' },
       { name: 'claude-pty', hook: 'claude-hook' },
-      { name: 'gemini-pty', hook: 'gemini-hook' },
     ]);
     expect(handoffLookup?.findSession('alpha')).toBe(alphaSession);
     const alphaLookup = snapshotLookup?.findSession('alpha');

@@ -26,21 +26,94 @@ import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
 import { nextScheduledVersion } from '../release-loop/working-version.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
-  compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
-  releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock,
+  compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
+  releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
 } from '../release-loop/release-graph-exec.js';
+import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
+import { liveReleaseSlots, readStageSignals, recordStageSignal, stageSignalsPath } from '../kit/stage-slots/live.js';
+import { readStage } from '../kit/stage-ledger/index.js';
 
 function readConfig(): Record<string, unknown> | null {
   const path = getElanousConfigDirOverride() ? join(effectiveInstanceRoot(), 'config.json') : userConfigPath();
   try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : null; } catch { return null; }
 }
 
-function graphConfig(): { cli?: string; cwd?: string } {
-  const g = (readConfig() as { release?: { graph?: { cli?: unknown; cwd?: unknown } } } | null)?.release?.graph;
-  return { ...(typeof g?.cli === 'string' ? { cli: g.cli } : {}), ...(typeof g?.cwd === 'string' ? { cwd: g.cwd } : {}) };
+/** RELEASE-GRAPH-TAIL-STEPS-FIX: the tail hosts come from config (`release.graph.{pregateHost,pagesHost,railHosts}`), never flags. */
+const GRAPH_STRING_KEYS = ['cli', 'cwd', 'pregateHost', 'pagesHost', 'railHosts'] as const;
+export type ReleaseGraphConfig = Partial<Record<(typeof GRAPH_STRING_KEYS)[number], string>>;
+
+/** Pure reader of `release.graph` (blank or non-string values are ignored = the step default). */
+export function readGraphConfig(config: Record<string, unknown> | null): ReleaseGraphConfig {
+  const g = (config as { release?: { graph?: Record<string, unknown> } } | null)?.release?.graph;
+  const out: ReleaseGraphConfig = {};
+  for (const key of GRAPH_STRING_KEYS) {
+    const value = g?.[key];
+    if (typeof value === 'string' && value.trim()) out[key] = value.trim();
+  }
+  return out;
 }
 
+function graphConfig(): ReleaseGraphConfig { return readGraphConfig(readConfig()); }
+
 function seatState(): string { return process.env.ELANOUS_SEAT_STATE ?? join(homedir(), 'elanous-hq', 'seat-state'); }
+
+/** Partition active run entries into live (checked against `state.version`, so `<v>-rehearsal` inherits its release version's live mode) vs shadow. */
+export function splitLiveReleaseRuns(
+  entries: ReadonlyArray<{ version: string; state: RunState }>,
+  modeOf: (version: string) => 'live' | 'shadow',
+): { liveEntries: Array<{ version: string; state: RunState }>; shadowVersions: string[] } {
+  const liveEntries: Array<{ version: string; state: RunState }> = [];
+  const shadowVersions: string[] = [];
+  for (const entry of entries) {
+    if (modeOf(entry.state.version) === 'live') liveEntries.push(entry);
+    else shadowVersions.push(entry.version);
+  }
+  return { liveEntries, shadowVersions };
+}
+
+/** STAGE-SLOTS-BY-PRESSURE (`release` stage): emit one `release` signal row per real tick pass (fail-open). */
+export function recordReleaseStageSignal(
+  stateRoot: string,
+  runs: ReadonlyArray<{ version: string; state: RunState }>,
+  waiting: number,
+  capOverride: number | null,
+  nowMs: number,
+): boolean {
+  try {
+    const sigPath = stageSignalsPath(stateRoot);
+    const sinceMs = stageSignals(readStageSignals(sigPath), 'release').at(-1)?.at ?? nowMs - 5 * 60_000;
+    let done = 0;
+    let rehearsalRed = 0;
+    let rollback = 0;
+    for (const { version, state } of runs) {
+      const ledgerRows = readLedger(stateRoot, version);
+      const hasHardStop = ledgerRows.some((e) => e.kind === 'hard-stop');
+      for (const ev of ledgerRows) {
+        const atMs = Date.parse(ev.at);
+        if (!Number.isFinite(atMs) || atMs <= sinceMs || atMs > nowMs) continue;
+        if (ev.kind === 'finished' && ev.hardStop === null && state.kind !== 'rehearsal') done++;
+        else if (ev.kind === 'rehearsal-receipt') {
+          if (ev.ok === true) done++;
+          else if (ev.ok === false && !hasHardStop) rehearsalRed++;
+        } else if (ev.kind === 'hard-stop') {
+          if (state.kind === 'rehearsal') rehearsalRed++;
+          else rollback++;
+        }
+      }
+    }
+    try {
+      for (const r of readStage(stateRoot, 'rail')) {
+        const atMs = Date.parse(r.at);
+        if (r.phase === 'result' && (r.path === 'rollback' || r.meta?.kind === 'rollback') && r.outcome !== 'refused' && Number.isFinite(atMs) && atMs > sinceMs && atMs <= nowMs) rollback++;
+      }
+    } catch { /* no rail ledger */ }
+    const refused: Record<string, number> = {};
+    if (rehearsalRed > 0) refused['rehearsal-red'] = rehearsalRed;
+    if (rollback > 0) refused.rollback = rollback;
+    const cap = capOverride ?? 1;
+    return recordStageSignal(releaseSignalOf({ waiting, cap, done, refused }, new Date(nowMs)), { path: sigPath });
+  } catch { return false; }
+}
 
 export interface ReleaseGraphCliDeps {
   exec?: (stateRoot: string) => Partial<ExecDeps>; stateRoot?: string;
@@ -84,7 +157,8 @@ export async function scheduleGraphTick(input: {
 export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {}): ExecDeps {
   const cfg = graphConfig();
   const repo = cfg.cwd ?? join(homedir(), 'elanous-hq', 'repo.git');
-  const planOptions: PlanOptions & PlanPaths = { seatState: seatState(), repo, instanceRoot: effectiveInstanceRoot(), ...(cfg.cli ? { cli: cfg.cli } : {}) };
+  const planOptions: PlanOptions & PlanPaths = { seatState: seatState(), repo, instanceRoot: effectiveInstanceRoot(), ...(cfg.cli ? { cli: cfg.cli } : {}),
+    ...(cfg.pregateHost ? { pregateHost: cfg.pregateHost } : {}), ...(cfg.pagesHost ? { pagesHost: cfg.pagesHost } : {}), ...(cfg.railHosts ? { railHosts: cfg.railHosts } : {}) };
   return {
     now: () => new Date(),
     stateRoot,
@@ -375,13 +449,33 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
             scheduleOutcome = 'red';
           } else scheduleOutcome = await scheduleGraphTick({ stateRoot, version: config.version, d, schedule: deps.schedule ?? (v => readSchedule(v)) });
         }
-        const results = [];
+        const nowMs = d.now().getTime();
+        const activeEntries: Array<{ version: string; state: RunState }> = [];
         for (const v of listRuns(stateRoot)) {
           const s = loadRun(stateRoot, v);
           const vd = virtualClock(d, v, o.at);
           // A finished run keeps ticking until publish + 4h so REL's later hand steps still land in the comparison table.
           if (!s || (s.done && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000)) continue;
-          results.push(await tickRelease(v, vd));
+          activeEntries.push({ version: v, state: s });
+        }
+        const liveMode = !o.at && config?.mode === 'live';
+        const { liveEntries, shadowVersions } = liveMode
+          ? splitLiveReleaseRuns(activeEntries, (v) => d.mode(v))
+          : { liveEntries: [], shadowVersions: [] as string[] };
+        const releaseSlots = !o.at ? liveReleaseSlots({ now: nowMs, stateRoot }) : null;
+        const part = liveMode
+          ? partitionReleaseRuns(liveEntries, releaseSlots?.cap ?? null, nowMs, d.planOptions)
+          : { alwaysTick: [], admitted: activeEntries.map((e) => e.version), waiting: [] as string[] };
+        const toTick = [...shadowVersions, ...part.alwaysTick, ...part.admitted];
+        const results = [];
+        for (const v of toTick) {
+          results.push(await tickRelease(v, virtualClock(d, v, o.at)));
+        }
+        if (!o.at) {
+          const signalNowMs = Math.max(nowMs, d.now().getTime());
+          const signalEntries = liveMode ? liveEntries : activeEntries;
+          const refreshed = signalEntries.map(({ version }) => ({ version, state: loadRun(stateRoot, version) })).filter((x): x is { version: string; state: RunState } => !!x.state);
+          recordReleaseStageSignal(stateRoot, refreshed, part.waiting.length, releaseSlots?.cap ?? null, signalNowMs);
         }
         mkdirSync(join(stateRoot, 'release-graph'), { recursive: true });
         // Goal file for the trigger registry (file-mtime): proves the tick ran this window.

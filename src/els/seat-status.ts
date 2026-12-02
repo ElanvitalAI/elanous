@@ -86,7 +86,26 @@ export function parseStateFilter(text: string): { ok: true; states: SeatState[] 
   return { ok: true, states: words as SeatState[] };
 }
 
-interface ListedPane { readonly workspace?: unknown; readonly ws?: unknown; readonly status?: unknown }
+interface ListedPane { readonly workspace?: unknown; readonly ws?: unknown; readonly status?: unknown; readonly seat?: unknown; readonly host?: unknown; readonly address?: unknown }
+
+/** HND-ONE-SPACE (대표 12-02 12:5x): the hand pool's rule — which seats are pool hands and the one space they belong to (HND). */
+export interface HandsSpace { readonly isHand: (seat: string) => boolean; readonly home: string }
+
+/** The space a listed pane belongs to: a pool hand → the hands' home (HND) on whichever host its pane runs; any other pane → its
+ *  workspace name (else its workspace id). The host is never a space — it is the pane's `host` (boardHostOf). */
+export function boardSpaceOf(pane: ListedPane, hands?: HandsSpace): string {
+  const seat = typeof pane.seat === 'string' ? pane.seat : '';
+  if (seat && hands) { try { if (hands.isHand(seat)) return hands.home; } catch { /* unreadable rule: the workspace name */ } }
+  return typeof pane.workspace === 'string' && pane.workspace ? pane.workspace : typeof pane.ws === 'string' ? pane.ws : '';
+}
+
+/** The host a listed pane runs on: the federation's `host` field, else the address head («msb1:w…/t…/p…» → msb1). */
+export function boardHostOf(pane: ListedPane): string {
+  if (typeof pane.host === 'string' && pane.host) return pane.host;
+  const address = typeof pane.address === 'string' ? pane.address : '';
+  const at = address.indexOf(':');
+  return at > 0 ? address.slice(0, at) : '';
+}
 interface ListedWorkspace { readonly id?: unknown; readonly name?: unknown; readonly coordinatorSeat?: unknown }
 
 /**
@@ -101,11 +120,12 @@ export function viewerSpaces(viewer: string | null | undefined, listed: { readon
 }
 
 /** Keep panes whose status is one of `states` (when given) and whose space is `ws` (when given) and inside `scope`. */
-export function filterPanesBySeatState<P extends ListedPane>(panes: readonly P[], opts: { states?: readonly SeatState[]; ws?: string; scope?: readonly string[] }): P[] {
+export function filterPanesBySeatState<P extends ListedPane>(panes: readonly P[], opts: { states?: readonly SeatState[]; ws?: string; scope?: readonly string[]; hands?: HandsSpace; host?: string }): P[] {
   return panes.filter((pane) => {
-    const space = typeof pane.workspace === 'string' ? pane.workspace : typeof pane.ws === 'string' ? pane.ws : '';
+    const space = boardSpaceOf(pane, opts.hands);
     if (opts.ws !== undefined && space !== opts.ws) return false;
     if (opts.scope && !opts.scope.includes(space)) return false;
+    if (opts.host !== undefined && boardHostOf(pane).toLowerCase() !== opts.host.toLowerCase()) return false;
     if (!opts.states) return true;
     const status = parsePaneSeatStatus(pane.status);
     return status !== undefined && opts.states.includes(status.state);
@@ -114,15 +134,21 @@ export function filterPanesBySeatState<P extends ListedPane>(panes: readonly P[]
 
 interface BoardPane extends ListedPane { readonly address?: unknown; readonly seat?: unknown; readonly title?: unknown; readonly model?: unknown }
 
-/** `els status-board` rows: seat · state · reason · since (age) · model · address. Codes only; a pane without a status reads «?». */
-export function statusBoardLines(panes: readonly BoardPane[], nowMs: number): string[] {
+/** `els status-board` rows: seat · state · reason · since (age) · model · address. Codes only; a pane without a status reads «?».
+ *  With `spaces` (HND-ONE-SPACE): a SPACE column first and a HOST column after the seat — rows grouped by space (first-seen order,
+ *  each space's rows in listing order), so every host's hands read as one HND block with the host as a column, not a space. */
+export function statusBoardLines(panes: readonly BoardPane[], nowMs: number, spaces?: { readonly hands?: HandsSpace }): string[] {
   const age = (since: number): string => { const s = Math.max(0, Math.floor((nowMs - since) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`; };
+  const order: string[] = [];
+  const spaceOf = (pane: BoardPane): string => { const sp = boardSpaceOf(pane, spaces?.hands) || '-'; if (!order.includes(sp)) order.push(sp); return sp; };
   const rows = panes.map((pane) => {
     const status = parsePaneSeatStatus(pane.status);
     const who = typeof pane.seat === 'string' && pane.seat ? pane.seat : typeof pane.title === 'string' ? pane.title : '?';
-    return [who, status?.state ?? '?', status?.reason ?? '-', status ? age(status.since) : '-', typeof pane.model === 'string' && pane.model ? pane.model : '-', typeof pane.address === 'string' ? pane.address : ''];
+    const cells = [who, status?.state ?? '?', status?.reason ?? '-', status ? age(status.since) : '-', typeof pane.model === 'string' && pane.model ? pane.model : '-', typeof pane.address === 'string' ? pane.address : ''];
+    return spaces ? [spaceOf(pane), who, boardHostOf(pane) || '-', ...cells.slice(1)] : cells;
   });
-  const head = ['SEAT', 'STATE', 'REASON', 'SINCE', 'MODEL', 'ADDRESS'];
+  if (spaces) rows.sort((a, b) => order.indexOf(a[0]!) - order.indexOf(b[0]!));
+  const head = spaces ? ['SPACE', 'SEAT', 'HOST', 'STATE', 'REASON', 'SINCE', 'MODEL', 'ADDRESS'] : ['SEAT', 'STATE', 'REASON', 'SINCE', 'MODEL', 'ADDRESS'];
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
   const line = (cells: readonly string[]): string => cells.map((c, i) => i === cells.length - 1 ? c : c.padEnd(widths[i]!)).join('  ').trimEnd();
   return [line(head), ...rows.map(line)];

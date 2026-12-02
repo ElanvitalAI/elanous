@@ -61,6 +61,9 @@ export interface PullPolicy {
   readonly reofferAfterReblock: boolean;
   /** WORK-STIMULUS-PULL — Bonabeau·Theraulaz stimulus-threshold pull & supply-hole policy (`stimulus:` · null = off). */
   readonly stimulus: StimulusPolicy | null;
+  /** WORK-NEXT-ALL-ACTIVE-VERSIONS ② — a coordinator-held cell the coordinator ITSELF changed last stays with it this many
+   *  minutes before a pool hand may take it as writer (`coordinator_hold_min` · absent/0 = no hold: lent at once). */
+  readonly coordinatorHoldMin?: number;
 }
 
 /** WORK-BLOCK-CLOCK — minutes from the block row's `at` (graphs/policies/work-pull.yaml `block.clock`). */
@@ -110,7 +113,7 @@ export const legacyPullPolicy = (): PullPolicy => ({
   writerLeaseMin: LEASE_MINUTES, progress: ['claim', 'cell-change', 'activity'], blockResolve: ['reply-to', 'addressed-mail'],
   doorPrHoldMin: LEASE_MINUTES, fallthroughBoards: 0,
   blockClock: null, blockKinds: [], blockRefuseKinds: [], blockDefaultKind: 'question', blockMaxOpenPerHand: null, reofferAfterReblock: true,
-  stimulus: null,
+  stimulus: null, coordinatorHoldMin: 0,
 });
 
 export const pullPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'work-pull.yaml');
@@ -167,6 +170,8 @@ export function parsePullPolicy(text: string): PullPolicy {
   if (cap !== null && (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1)) throw new Error('work-pull policy: block.open_blocks_per_hand must be an integer ≥ 1');
   const reoffer = block.reoffer_after_reblock ?? true;
   if (typeof reoffer !== 'boolean') throw new Error('work-pull policy: block.reoffer_after_reblock must be true or false');
+  const hold = raw.coordinator_hold_min ?? 0;
+  if (typeof hold !== 'number' || !Number.isFinite(hold) || hold < 0) throw new Error('work-pull policy: coordinator_hold_min must be a number ≥ 0');
   const stimulus = raw.stimulus === undefined || raw.stimulus === null ? null : parseStimulusPolicy(raw.stimulus);
   return {
     coordinatorDepths: depths as number[],
@@ -179,7 +184,7 @@ export function parsePullPolicy(text: string): PullPolicy {
     doorPrHoldMin: prHold,
     fallthroughBoards: nextBoards,
     blockClock, blockKinds, blockRefuseKinds, blockDefaultKind, blockMaxOpenPerHand: cap as number | null, reofferAfterReblock: reoffer,
-    stimulus,
+    stimulus, coordinatorHoldMin: hold,
   };
 }
 
@@ -205,6 +210,25 @@ export function pullBoards(working: string, scheduled: readonly string[], nextBo
   const later = [...new Set(scheduled.map((v) => v.trim()))].filter((v) => isBoardVersion(v) && (!isBoardVersion(working) || compareBoardVersions(v, working) > 0))
     .sort(compareBoardVersions);
   return [working, ...(isBoardVersion(working) ? later.slice(0, Math.max(0, Math.floor(nextBoards))) : [])];
+}
+
+/**
+ * WORK-NEXT-ALL-ACTIVE-VERSIONS ② (0.4.3 · OP quick-surgery 12-01 policy a «조율자 몫 칸은 손이 붙지 않은 채 N분이면 풀로 ·
+ * 설계·정책 칸만 조율자가 쥔다») — is a coordinator-held cell still inside the coordinator's own hold? Only when the
+ * coordinator itself made the cell's last change (`updatedBy` = the owner, compared through `canon` — registry aliases)
+ * less than `coordinator_hold_min` ago. A cell a hand released, an old cell, or a hold of 0 = not held: the pool may lend
+ * it (writer · the coordinator stays owner). Design / policy cells (dispatchKind decision · umbrella) never reach the pool
+ * at all — the door's never_dispatch_kinds, not this rule.
+ */
+export function inCoordinatorHold(cell: { readonly updatedAt: string; readonly updatedBy?: string }, owner: string, nowMs: number, p: Pick<PullPolicy, 'coordinatorHoldMin'>,
+  canon: (seat: string) => string = (s) => s.trim().toUpperCase()): boolean {
+  const min = p.coordinatorHoldMin ?? 0;
+  if (!(min > 0) || !cell.updatedBy?.trim()) return false;
+  let by: string;
+  try { by = canon(cell.updatedBy.split('/')[0]!); } catch { return false; }
+  if (by !== owner) return false;
+  const at = Date.parse(cell.updatedAt);
+  return Number.isFinite(at) && nowMs < at + min * 60_000;
 }
 
 /** A seat at one of these ladder depths holds cells as the board (HQ ⊕ space coordinators by default). */

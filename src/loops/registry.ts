@@ -19,6 +19,17 @@ import { dueBefore } from './schedule-due.js';
 import type { CheckEntry } from './checker-contract.js';
 import type { LoopEntry, LoopRoot, LoopRun, LoopStage } from './registry-contract.js';
 export type { LoopEntry, LoopRoot, LoopRun, LoopStage } from './registry-contract.js';
+export {
+  findSupervisorLoopByRef,
+  loadSupervisorLoopYamls,
+  parseSupervisorLoopYaml,
+  simulateSupervisorLoopTick,
+  type SupervisorDecisionTier,
+  type SupervisorLoopManifest,
+  type SupervisorLoopPolicy,
+  type SupervisorLoopTickInput,
+  type SupervisorLoopTickResult,
+} from './supervisor-loop-registry.js';
 import { readUnreadCount } from '../msg/msg-store.js';
 import { loopMessageRoute, SEAT_MESSAGE_ROUTES, type LoopReplyBody, type MessageWake } from './msg-address.js';
 import { resolveWake, type WakeDeps, type WakeResolution } from './msg-wake.js';
@@ -344,8 +355,8 @@ function elanousActionStart(args: LaunchWord[]): number {
   while (args[start] && !args[start]!.quoted) {
     const option = args[start]!.text;
     if (option === '--test' || option.startsWith('--test=')) { start++; continue; }
-    if (option === '--config-dir' || option === '--state-dir') { start += 2; continue; }
-    if (option.startsWith('--config-dir=') || option.startsWith('--state-dir=')) { start++; continue; }
+    if (option === '--config-dir' || option === '--state-dir' || option === '--state-root') { start += 2; continue; }
+    if (option.startsWith('--config-dir=') || option.startsWith('--state-dir=') || option.startsWith('--state-root=')) { start++; continue; }
     break;
   }
   return start;
@@ -377,6 +388,10 @@ function launchedCommand(command: string, onFence?: (role: string) => void,
   };
   let offset = 0;
   while (offset < words.length) {
+    if (!words[offset]!.quoted && /^[A-Za-z_][A-Za-z_0-9]*=/.test(words[offset]!.text)) {
+      offset++;
+      continue;
+    }
     if (/(?:^|\/)(?:bun|node)$/.test(words[offset]?.text ?? '')
       && /(?:^|\/)cron-run\.ts$/.test(words[offset + 1]?.text ?? '')
       && words[offset + 2]?.text === '--schedule-id' && words[offset + 4]?.text === '--shell') {
@@ -387,15 +402,17 @@ function launchedCommand(command: string, onFence?: (role: string) => void,
     const spec = wrappers[name];
     if (!spec || words[offset]!.quoted) {
       const { script, args } = launchedScript(words.slice(offset));
-      if (!isElanousExecutable(script) || args[0]?.text !== 'hq' || args[1]?.text !== 'fence') break;
-      const separator = args.findIndex(word => word.text === '--' && !word.quoted);
+      const actionStart = isElanousExecutable(script) ? elanousActionStart(args) : 0;
+      const actionArgs = args.slice(actionStart);
+      if (!isElanousExecutable(script) || actionArgs[0]?.text !== 'hq' || actionArgs[1]?.text !== 'fence') break;
+      const separator = actionArgs.findIndex(word => word.text === '--' && !word.quoted);
       if (separator < 0) break;
       for (let i = 2; i < separator; i++) {
-        const role = args[i]?.text === '--role' && i + 1 < separator ? args[i + 1]?.text
-          : args[i]?.text.startsWith('--role=') ? args[i]!.text.slice('--role='.length) : undefined;
+        const role = actionArgs[i]?.text === '--role' && i + 1 < separator ? actionArgs[i + 1]?.text
+          : actionArgs[i]?.text.startsWith('--role=') ? actionArgs[i]!.text.slice('--role='.length) : undefined;
         if (role) { markFence(role); break; }
       }
-      offset = words.length - args.length + separator + 1;
+      offset = words.length - actionArgs.length + separator + 1;
       continue;
     }
     if (name === 'hq-fence') {

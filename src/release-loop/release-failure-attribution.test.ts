@@ -359,7 +359,7 @@ test('gate repair consumes source-to-PR attribution and writes the source file a
       startRepairChild: async (featureFile, baseBranch) => {
         expect(baseBranch).toBe('main');
         featureBody = readFileSync(featureFile, 'utf8');
-        return { ok: true, prNumber: 90001, prUrl: 'https://github.com/ElanvitalAI/elanous/pull/90001' };
+        return { ok: true, prNumber: 90001, prUrl: 'https://github.com/joosung80/elanous-agent/pull/90001' };
       },
       inspectRepairPr: async (prNumber) => {
         expect(prNumber).toBe(90001);

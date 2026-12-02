@@ -11,7 +11,7 @@ import { parseAppManifest } from '../nexus/apps/app-contract.js';
 import { validateAppSimulation } from '../nexus/apps/app-simulate.js';
 import { runScenarioFile } from '../ux-sim/scenario.js';
 import { buildMockScenarioUserPackage, loadMockScenarioCatalog, renderMockScenarioDevices } from '../ux-sim/mock-scenario-catalog.js';
-import { createWorld, createWorldRegressionTargetRunner, destroyWorldById, loadWorld, parseSimWorld, runWorldScenario } from '../ux-sim/world.js';
+import { createWorld, createWorldRegressionTargetRunner, destroyWorldById, diffScenarioReceipts, loadWorld, parseSimWorld, runWorldScenario, writeScenarioStopSwitch } from '../ux-sim/world.js';
 import { createSimWorld, destroySimWorld, listSimWorlds } from '../ux-sim/world-store.js';
 import { restoreSimWorld, snapshotSimWorld } from '../ux-sim/world-snapshot.js';
 import { listMockDeviceRequests, renderMockDeviceRequests, requestMockDevice } from '../ux-sim/mock-device-requests.js';
@@ -19,8 +19,9 @@ import { compareDeviceRecording, deviceFidelityStatus } from '../ux-sim/device-f
 import { readSimCoverage } from '../ux-sim/sim-coverage.js';
 import { readSimWorldWatchEvents, renderSimWorldWatchEvent } from '../ux-sim/world-watch.js';
 import { assertNetworkZeroSandboxAvailable } from '../ux-sim/network-sandbox.js';
-import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTarget, type ScenarioTargetDeclaration } from '../ux-sim/scenario-target.js';
+import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTarget, type ScenarioTarget, type ScenarioTargetDeclaration } from '../ux-sim/scenario-target.js';
 import { registerSimSuggestCommand } from './sim-suggest-cli.js';
+import { registerSimBusReplayCommands } from './sim-bus-replay-cli.js';
 import { SIM_WORLD_PACK_ROOT, isReservedSimWorldId, runSimWorlds, simWorldReplayOptions } from '../ux-sim/sim-world/kernel.js';
 import { prepareSimWorldApproval } from '../ux-sim/sim-world/expect-approve.js';
 import { publishSimReceipt } from '../kit/requirement-judge/sim-evidence.js';
@@ -51,7 +52,7 @@ export function createUserSimulationEnvironment(
 // Reserved-world options take OPTIONAL values so Commander never fails on a bare `--seed` before dispatch: a
 // non-reserved world id must keep its old errors byte-for-byte (`error: unknown option '--seed'`), and a reserved id
 // gets an explicit "requires a value" refusal here instead.
-type SimWorldKernelCliOptions = { seed?: string | true; engine?: string | true; only?: string | true; expectBase?: string | true; runId?: string | true; replay?: string | true; approve?: boolean };
+type SimWorldKernelCliOptions = { seed?: string | true; engine?: string | true; only?: string | true; expectBase?: string | true; runId?: string | true; replay?: string | true; approve?: boolean; target?: string };
 const SIM_WORLD_KERNEL_FLAGS = new Set(['--seed', '--engine', '--only', '--expect-base', '--run-id', '--replay', '--approve']);
 function kernelOptionValues(opts: SimWorldKernelCliOptions): { seed?: string; engine?: string; only?: string; expectBase?: string; runId?: string; replay?: string } {
   const flags = { seed: '--seed', engine: '--engine', only: '--only', expectBase: '--expect-base', runId: '--run-id', replay: '--replay' } as const;
@@ -451,6 +452,32 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         process.exitCode = 2;
       }
     });
+  sim.command('diff <baseline-receipt> <actual-receipt>')
+    .description('두 시나리오 영수증 JSON 파일의 구조적 차이를 결정론적으로 비교한다 (SIM-SCENARIO-TARGET-WIRE)')
+    .action((baselineReceipt: string, actualReceipt: string) => {
+      try {
+        const left = JSON.parse(readFileSync(resolve(baselineReceipt), 'utf8')) as unknown;
+        const right = JSON.parse(readFileSync(resolve(actualReceipt), 'utf8')) as unknown;
+        const result = diffScenarioReceipts(left, right);
+        console.log(JSON.stringify(result));
+        if (!result.equal) process.exitCode = 1;
+      } catch (error) {
+        console.error(`sim diff: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
+  sim.command('stop <stop-file>')
+    .description('real target 시나리오 중단 스위치 파일을 test 우주 안에 기록한다 (SIM-SCENARIO-TARGET-WIRE)')
+    .option('--reason <reason>', '중단 사유')
+    .action((stopFile: string, opts: { reason?: string }) => {
+      try {
+        const written = writeScenarioStopSwitch(stopFile, opts.reason);
+        console.log(JSON.stringify({ stopped: true, ...written }));
+      } catch (error) {
+        console.error(`sim stop: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
   const world = sim.command('world').description('test 우주 안에서 독립 시뮬레이션 작업공간과 선언형 세계를 다룬다');
   sim.command('watch <world-id>')
     .description('시뮬 월드의 실행 중 관측 사건을 실시간으로 읽는다(test 우주 전용)')
@@ -546,6 +573,7 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
     .option('--run-id [id]', '예약 id: 산출 디렉터리 이름')
     .option('--replay [run-id]', '예약 id: 기록된 런을 같은 seed·engine·only 로 다시 돌려 다섯 파일을 바이트 대조')
     .option('--approve', '예약 id: 결과를 검토하고 기대값 승인')
+    .option('--target <target>', '시나리오 실행 대상: sim 또는 real (SIM-SCENARIO-TARGET-WIRE)')
     .action(async (worldId: string, scenarioFile: string | undefined, opts: SimWorldKernelCliOptions, command: Command) => {
       if (isReservedSimWorldId(worldId)) return runReservedSimWorld(worldId, scenarioFile, opts);
       // Non-reserved ids never had these options: report the first one in argv exactly as Commander did before.
@@ -559,7 +587,11 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
       if (scenarioFile === undefined) return command.error("error: missing required argument 'scenario-file'", { code: 'commander.missingArgument', exitCode: 1 });
       try {
         const current = loadWorld(worldId);
-        const result = await runWorldScenario(current, scenarioFile);
+        const result = await runWorldScenario(
+          current,
+          scenarioFile,
+          opts.target !== undefined ? { target: opts.target as ScenarioTarget } : undefined,
+        );
         console.log(JSON.stringify(result));
         if (!result.pass) process.exitCode = 1;
       } catch (error) {
@@ -609,6 +641,7 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         process.exitCode = 2;
       }
     });
+  registerSimBusReplayCommands(sim);
 
   const llm = sim.command('llm').description('LLM 녹음·결정적 재생 카세트(SIM-LLM-RECORD · 토큰 비용 0)');
   llm.command('inspect <cassette-file>')

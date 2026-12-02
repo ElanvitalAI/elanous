@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-ARG-KNOWHOW-PACK-WIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 ARG-KNOWHOW-PACK-WIRE",
+      "reason": "RLA arg-supervisor queries buildKnowhowPack, alters prescription when verified clause matches, and records knowhowClauseIds in actions.jsonl"
+    }
+  }
+}

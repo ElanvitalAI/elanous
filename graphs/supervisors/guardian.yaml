@@ -1,0 +1,87 @@
+graph_id: guardian-supervisor
+loop:
+  title: Guardian supervisor
+  description: Unified supervisor/v1 cleanup recipe consolidating resource lease, dead PTY, and idle VM reapers behind one observe -> reap -> report graph.
+  trigger:
+    cron: '*/5 * * * *'
+    events:
+      - resource.lease.expired
+      - resource.pty.orphaned
+      - resource.vm.idle
+supervisors:
+  - ref: 'loop:guardian@1'
+    role: primary
+    scope: run
+    authority:
+      - repair
+      - hitl
+version: 1
+entry_node: observe
+terminal_nodes:
+  - done
+  - failed
+
+nodes:
+  - node_id: observe
+    kind: observe
+    recipe: handler:guardian-observe
+    max_visits: 1
+    contract:
+      inputs:
+        - hosts
+        - dryRun
+      outputs:
+        - result
+        - evidence
+
+  - node_id: reap
+    kind: agent
+    recipe: handler:guardian-reap
+    max_visits: 1
+    contract:
+      inputs:
+        - findings
+        - dryRun
+      outputs:
+        - result
+        - evidence
+
+  - node_id: report
+    kind: observe
+    recipe: handler:guardian-report
+    max_visits: 1
+    contract:
+      inputs:
+        - reaped
+        - reportOnly
+      outputs:
+        - result
+        - evidence
+
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+
+  - node_id: failed
+    kind: observe
+    recipe: none
+    max_visits: 1
+
+edges:
+  - from: observe
+    on: outcome
+    map:
+      clean: done
+      findings: reap
+      failed: failed
+  - from: reap
+    on: outcome
+    map:
+      ok: report
+      failed: failed
+  - from: report
+    on: outcome
+    map:
+      ok: done
+      failed: failed

@@ -39,6 +39,7 @@ export interface ObjectCacheKpi {
   readonly coalesced: number;
   readonly misses: number;
   readonly sourceLoads: number;
+  readonly sourceLoadErrors?: number;
   readonly invalidations: number;
   readonly hitRate: number;
   readonly size: number;
@@ -109,6 +110,7 @@ export function createBusInvalidatedObjectCache(deps: {
   let coalesced = 0;
   let misses = 0;
   let sourceLoads = 0;
+  let sourceLoadErrors = 0;
   let invalidations = 0;
 
   const bumpGeneration = (key: string): number => {
@@ -182,6 +184,9 @@ export function createBusInvalidatedObjectCache(deps: {
           store.set(key, { key, value, storedAt: ts, expiresAt: ts + ttlMs });
         }
         return value;
+      } catch (error) {
+        sourceLoadErrors += 1;
+        throw error;
       } finally {
         const cur = inFlight.get(key);
         if (cur && cur.generation === gen) inFlight.delete(key);
@@ -197,17 +202,17 @@ export function createBusInvalidatedObjectCache(deps: {
     if (!targets || targets.length === 0) return [];
     const removed: string[] = [];
     for (const target of targets) {
-      if (target.id === '*') {
-        const count = invalidateByPrefix(`${target.kind}:`);
-        if (count > 0) removed.push(`${target.kind}:*`);
-        continue;
-      }
       const resolvedId = target.id === '$objectId'
         ? event.objectId?.trim()
         : target.id === '$scopeId'
           ? event.scopeId?.trim()
           : target.id;
       if (!resolvedId) continue;
+      if (resolvedId === '*') {
+        const count = invalidateByPrefix(`${target.kind}:`);
+        if (count > 0) removed.push(`${target.kind}:*`);
+        continue;
+      }
       const key = objectCacheKey(target.kind, resolvedId);
       if (invalidateKey(key)) removed.push(key);
     }
@@ -225,16 +230,25 @@ export function createBusInvalidatedObjectCache(deps: {
     return entry.value as T;
   };
 
+  /** Reset in-memory cache (models daemon restart without leaking pre-restart entries). */
+  const reset = (): void => {
+    for (const key of [...store.keys()]) bumpGeneration(key);
+    for (const key of [...inFlight.keys()]) bumpGeneration(key);
+    store.clear();
+    inFlight.clear();
+  };
+
   const kpi = (): ObjectCacheKpi => ({
     totalReads,
     hits,
     coalesced,
     misses,
     sourceLoads,
+    sourceLoadErrors,
     invalidations,
     hitRate: totalReads > 0 ? (hits + coalesced) / totalReads : 0,
     size: store.size,
   });
 
-  return { getOrLoad, onBusEvent, invalidateKey, peek, kpi };
+  return { getOrLoad, onBusEvent, invalidateKey, reset, peek, kpi };
 }

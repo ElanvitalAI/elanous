@@ -23,7 +23,7 @@ test('C6 boot backlog race holds the person first, no loss, no simultaneous turn
     rmSync(root, { recursive: true, force: true });
   }
 }, { timeout: 180_000 }); // 출처: #38542 실 TUI 부팅 시험 예산.
-// 출처: 2026-11-20 node-b `sim world run capsule-events` 실측 — 세계 우주가 소스 트리의 .elanous-test 아래에
+// 출처: 2026-11-20 msb1 `sim world run capsule-events` 실측 — 세계 우주가 소스 트리의 .elanous-test 아래에
 // 놓이면 debug/log.ts resolveLogDir 이 소스 경계 안쪽 cwd 를 `<cwd>/log` 로 보내, 판독기가 .elanous/debug 만
 // 보던 C6 이 «turn timeline unreadable»(원장 0행)로 회귀 판정했다. 위 시험은 tmpdir 우주라 이 갈래를 못 덮었다.
 test('C6 reads the turn timeline when the universe sits inside the source tree (log/ ledger)', async () => {

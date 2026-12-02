@@ -4,12 +4,14 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  buildOf, decide, emptyCanaryState, expandArgv, extractValue, isRegression, judgeReading, kpiOf, noteBuild, noteRollback, parseCanaryPack,
-  readCanaryState, versionDirSha, writeCanaryState, type CanaryPolicy, type ProbeSpec, type Reading,
+  buildOf, decide, emptyCanaryState, expandArgv, extractValue, healthyBuild, isRegression, judgeReading, kpiOf, lastHealthyBuild, noteBuild, noteRollback, parseCanaryPack,
+  parseProbeOverrides, preInstallStall, readCanaryState, rollbackCard, unmeasuredOf, versionDirSha, writeCanaryState, type CanaryPolicy, type CanaryState, type ProbeSpec, type Reading,
 } from './index.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
-const P: CanaryPolicy = { windowMin: 30, confirmReads: 2, confirmGapSec: 60, rollbacksPerShaMax: 1, verifyMin: 15, stepTimeoutSec: 120, suspectsMax: 12, falseRollbackWindowH: 168 };
+const P: CanaryPolicy = { windowMin: 30, confirmReads: 2, confirmGapSec: 60, rollbacksPerShaMax: 1, verifyMin: 15, stepTimeoutSec: 120, suspectsMax: 12, falseRollbackWindowH: 168, unmeasuredRetries: 1, restartSettleMin: 5 };
+/** RAIL-CANARY-ATTRIBUTION: the previous build was seen healthy and the restart rung already ran on the new one (→ a rollback is judged). */
+const ready = (s: CanaryState, prev: string, sha: string): void => { s.readings[prev] = { 'seat-panes': ok(24), 'fed-hands': ok(16) }; s.restarted[sha] = T(0).toISOString(); };
 const T = (min: number) => new Date(Date.parse('2026-11-28T14:00:00Z') + min * 60_000);
 const ok = (v: number): Reading => ({ ok: true, value: v, detail: String(v), at: T(0).toISOString() });
 const bad = (v: number): Reading => ({ ok: false, value: v, detail: `bad ${v}`, at: T(0).toISOString() });
@@ -19,8 +21,9 @@ describe('the shipped pack graphs/policies/rail-canary.yaml', () => {
   test('parses clean · five probes in order · the doors are argv lists', () => {
     const r = parseCanaryPack(readFileSync(join(REPO, 'graphs', 'policies', 'rail-canary.yaml'), 'utf8'));
     expect(r.errors).toEqual([]);
-    expect(r.pack!.probes.map(p => `${p.id}:${p.read.kind}`)).toEqual(['seat-panes:cmd', 'origin-slug:cmd', 'land-tick-age:file', 'op-gh-budget:sensor', 'fed-hands:file']);
-    expect(r.pack!.probes.map(p => JSON.stringify(p.failIf))).toEqual(['{"dropPctOver":50}', '{"notMatch":"github\\\\.com[:/][^/\\\\s]+/[^/\\\\s]+"}', '{"over":25}', '{"over":95}', '{"under":1}']);
+    expect(r.pack!.probes.map(p => `${p.id}:${p.read.kind}`)).toEqual(['seat-panes:cmd', 'origin-slug:cmd', 'land-tick-age:file', 'op-gh-budget:sensor', 'fed-hands:file', 'guardian-lint:cmd']);
+    expect(r.pack!.probes.map(p => JSON.stringify(p.failIf))).toEqual(['{"dropPctOver":50}', '{"notMatch":"github\\\\.com[:/][^/\\\\s]+/[^/\\\\s]+"}', '{"over":25}', '{"over":95}', '{"under":1}', '{"exitNonzero":true}']);
+    expect(r.pack!.probes.map(p => p.onFail)).toEqual(['rollback', 'rollback', 'rollback', 'rollback', 'rollback', 'rollback']);
     expect(r.pack!.rollback).toEqual(['{eln}', 'self-update', '--rollback', '--json']);
     expect(r.pack!.undo).toEqual(['{eln}', 'self-update', '--rollback', '--json']);
     expect(r.pack!.restart.map(s => `${s.id}:${s.optional}:${s.argv.join(' ')}`)).toEqual(['els:false:launchctl kickstart -k gui/{uid}/dev.elanous.els', 'nexus:true:launchctl kickstart -k gui/{uid}/com.elanous.nexus']);
@@ -69,12 +72,13 @@ describe('one probe judgment', () => {
     expect(judgeReading(drop, { value: 0 }, ok(24), at)).toEqual({ ok: false, value: 0, detail: '24→0 (−100% > 50%)', at });
     expect(judgeReading(drop, { value: 13 }, ok(24), at)).toEqual({ ok: true, value: 13, detail: '24→13', at });
     expect(judgeReading(drop, { value: 0 }, undefined, at)).toEqual({ ok: true, value: 0, detail: '0', at });
-    expect(judgeReading(drop, { value: null, error: 'els: exit 1' }, ok(24), at)).toEqual({ ok: false, value: null, detail: 'els: exit 1', at });
-    expect(judgeReading(origin, { value: null, error: 'git: exit 128' }, ok(1), at)).toEqual({ ok: null, value: null, detail: 'git: exit 128', at });
+    // a read that failed is «측정 못 함» (ok null) even with error_is_fail — never a fail (12-02 09:41 false rollback)
+    expect(judgeReading(drop, { value: null, error: 'els: exit 1' }, ok(24), at)).toEqual({ ok: null, value: null, detail: '측정 못 함 · els: exit 1', at, unmeasured: true });
+    expect(judgeReading(origin, { value: null, error: 'git: exit 128' }, ok(1), at)).toEqual({ ok: null, value: null, detail: '측정 못 함 · git: exit 128', at, unmeasured: true });
   });
   test('origin text: a GitHub slug passes · a mirror path fails', () => {
-    expect(judgeReading(origin, { value: 1, text: 'git@github.com:ElanvitalAI/elanous.git\n' }, undefined, at).ok).toBe(true);
-    expect(judgeReading(origin, { value: 1, text: 'https://github.com/ElanvitalAI/elanous\n' }, undefined, at).ok).toBe(true);
+    expect(judgeReading(origin, { value: 1, text: 'git@github.com:joosung80/elanous-agent.git\n' }, undefined, at).ok).toBe(true);
+    expect(judgeReading(origin, { value: 1, text: 'https://github.com/joosung80/elanous-agent\n' }, undefined, at).ok).toBe(true);
     expect(judgeReading(origin, { value: 1, text: '/Users/x/hq/mirror/elanous-agent.git\n' }, undefined, at))
       .toEqual({ ok: false, value: 0, detail: '«/Users/x/hq/mirror/elanous-agent.git» ≠ /github\\.com[:/][^/\\s]+/[^/\\s]+/', at });
   });
@@ -86,6 +90,49 @@ describe('one probe judgment', () => {
   });
 });
 
+describe('측정 못 함 ≠ 회귀 (12-02 09:41 RAIL-CANARY 933fb8729365 → 27090cd7766d on `els side ls: timeout 20s`)', () => {
+  const panes: ProbeSpec = { id: 'seat-panes', what: '', read: { kind: 'cmd', argv: ['els'], timeoutSec: 20, json: null }, failIf: { dropPctOver: 25 }, errorIsFail: true };
+  const at = '2026-12-02T00:40:00.000Z';
+  const base = { 'seat-panes': { ok: true, value: 28, detail: '28', at } } as const;
+  const swapped = () => { const s = emptyCanaryState(); noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1)); ready(s, 'aaaaaaaaaaaa', 'bbbbbbbbbbbb'); return s; };
+  test('a timeout read → ok null · not a regression · no rollback inside the window', () => {
+    const r = judgeReading(panes, { value: null, error: 'bun elanous.mjs side ls: timeout 20s' }, base['seat-panes'], at);
+    expect(r).toEqual({ ok: null, value: null, detail: '측정 못 함 · bun elanous.mjs side ls: timeout 20s', at, unmeasured: true });
+    expect(isRegression(r, base['seat-panes'])).toBe(false);
+    expect(unmeasuredOf([panes], { 'seat-panes': r }, base)).toEqual(['seat-panes']);
+    const s = swapped();
+    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], { 'seat-panes': r }, P, T(6), ['seat-panes'])).toEqual({ kind: 'none', why: 'no measured regression (측정 못 함: seat-panes)' });
+    expect(s.unmeasured).toEqual({ 'seat-panes': '2026-11-28T14:06:00.000Z' });
+    expect(s.rollbacks).toEqual([]);
+  });
+  test('a real drop 28 → 20 (−29% > 25%) → rollback 1', () => {
+    const r = judgeReading(panes, { value: 20 }, base['seat-panes'], at);
+    expect(r).toEqual({ ok: false, value: 20, detail: '28→20 (−29% > 25%)', at });
+    expect(isRegression(r, base['seat-panes'])).toBe(true);
+    const s = swapped();
+    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], { 'seat-panes': r }, P, T(6), [])).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] });
+  });
+  test('timeout then a measured re-read → cleared · no card when the window closes', () => {
+    const s = swapped();
+    decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(6), ['seat-panes']);
+    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], { 'seat-panes': { ok: true, value: 27, detail: '28→27', at } }, P, T(11), [])).toEqual({ kind: 'none', why: 'no regression' });
+    expect(s.unmeasured).toEqual({});
+    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(31), [])).toEqual({ kind: 'none', why: 'outside the watch window — baseline only' });
+  });
+  test('unmeasured to the end of the window → one «측정 불가» decision (a card), never a rollback', () => {
+    const s = swapped();
+    for (const m of [6, 11, 16, 21, 26]) decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(m), ['seat-panes']);
+    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(31), [])).toEqual({ kind: 'unmeasured', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'],
+      why: '감시 창 30분 동안 seat-panes 를 재지 못했다 (처음 2026-11-28T14:06:00.000Z) — 되돌리지 않음' });
+    expect(s.rollbacks).toEqual([]);
+  });
+  test('a probe without error_is_fail · or one the previous build never passed → not tracked', () => {
+    const r = judgeReading(panes, { value: null, error: 'x: timeout 20s' }, undefined, at);
+    expect(unmeasuredOf([{ ...panes, errorIsFail: false }], { 'seat-panes': r }, base)).toEqual([]);
+    expect(unmeasuredOf([panes], { 'seat-panes': r }, {})).toEqual([]);
+  });
+});
+
 describe('the swap state machine', () => {
   test('first sight = baseline · a swap opens the window · regression → rollback to the watched build · landed → verify fixed', () => {
     const s = emptyCanaryState();
@@ -94,6 +141,7 @@ describe('the swap state machine', () => {
     expect(noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1))).toBe('swap');
     expect([s.sha, s.prevSha, s.swapAt, s.origin]).toEqual(['bbbbbbbbbbbb', 'aaaaaaaaaaaa', '2026-11-28T14:00:00.000Z', 'swap']);
     expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(1))).toEqual({ kind: 'none', why: 'no regression' });
+    ready(s, 'aaaaaaaaaaaa', 'bbbbbbbbbbbb');
     const d = decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes', 'fed-hands'], {}, P, T(6));
     expect(d).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes', 'fed-hands'] });
     expect(kpiOf(s, P, T(8))).toEqual({ canary_fail_to_rollback_minutes: 2, false_rollbacks: 0 });
@@ -106,7 +154,7 @@ describe('the swap state machine', () => {
   });
   test('the same sha re-installed and regressing again → limit (no second rollback) · an unwatched previous → no-target', () => {
     const s = emptyCanaryState();
-    noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('cccccccccccc', 'aaaaaaaaaaaa', 0), T(1));
+    noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('cccccccccccc', 'aaaaaaaaaaaa', 0), T(1)); ready(s, 'aaaaaaaaaaaa', 'cccccccccccc');
     const d = decide(s, B('cccccccccccc', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(6));
     noteRollback(s, d as Extract<typeof d, { kind: 'rollback' }>, T(6));
     noteBuild(s, B('cccccccccccc', 'aaaaaaaaaaaa', 120), T(121));
@@ -121,7 +169,7 @@ describe('the swap state machine', () => {
     noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1));
     expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(31))).toEqual({ kind: 'none', why: 'outside the watch window — baseline only' });
     const f = emptyCanaryState();
-    noteBuild(f, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(f, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1));
+    noteBuild(f, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(f, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1)); ready(f, 'aaaaaaaaaaaa', 'bbbbbbbbbbbb');
     const d = decide(f, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['op-gh-budget'], {}, P, T(6));
     noteRollback(f, d as Extract<typeof d, { kind: 'rollback' }>, T(6));
     expect(decide(f, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 6), [], { 'op-gh-budget': bad(99) }, P, T(11))).toEqual({ kind: 'none', why: 'verifying rollback (op-gh-budget still failing)' });
@@ -135,5 +183,61 @@ describe('the swap state machine', () => {
     writeCanaryState(home, s, { canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
     expect(readCanaryState(home).readings).toEqual({ aaaaaaaaaaaa: { 'seat-panes': { ok: true, value: 24, detail: '24', at: '2026-11-28T14:00:00.000Z' } } });
     expect((JSON.parse(readFileSync(join(home, 'canary.json'), 'utf8')) as { kpi: unknown }).kpi).toEqual({ canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
+  });
+});
+
+describe('RAIL-CANARY-ATTRIBUTION (12-02 16:04: land-tick-age 31 min rolled healthy 2e256d71 back onto guardian-lint-refused 38525dd4)', () => {
+  const readSec = 20; // the probe read bound of the shipped pack (graphs/policies/rail-canary.yaml)
+  const swapped = () => { const s = emptyCanaryState(); noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1)); return s; };
+  const land: ProbeSpec = { id: 'land-tick-age', what: '', read: { kind: 'file', path: 'x', json: { path: null, countPresent: null, sum: null, ageOf: 'progressAt' }, maxAgeMin: null }, failIf: { over: 25 }, errorIsFail: false };
+  test('① a stall that began before the install is not the new build\'s · one that began after it is', () => {
+    // 16:04 read: 31 min old at +26 after the install → began at −5 (before) → not attributable
+    expect(preInstallStall(land, bad(31), T(0).toISOString(), T(26).getTime())).toEqual({ since: '2026-11-28T13:55:00.000Z', swapAt: '2026-11-28T14:00:00.000Z' });
+    expect(preInstallStall(land, bad(26), T(0).toISOString(), T(30).getTime())).toBeNull();
+    expect(preInstallStall(land, ok(3), T(0).toISOString(), T(30).getTime())).toBeNull();
+    const panes: ProbeSpec = { id: 'seat-panes', what: '', read: { kind: 'cmd', argv: ['els'], timeoutSec: readSec, json: null }, failIf: { under: 1 }, errorIsFail: false };
+    expect(preInstallStall(panes, bad(0), T(0).toISOString(), T(30).getTime())).toBeNull();
+  });
+  test('② the ladder: a confirmed regression → restart first · re-probe after restart_settle_min · only then rollback', () => {
+    const s = swapped(); s.readings.aaaaaaaaaaaa = { 'seat-panes': ok(24) };
+    const b = B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0);
+    expect(decide(s, b, ['seat-panes'], {}, P, T(6))).toEqual({ kind: 'restart', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'] });
+    s.restarted.bbbbbbbbbbbb = T(6).toISOString();
+    expect(decide(s, b, ['seat-panes'], {}, P, T(9))).toEqual({ kind: 'none', why: '재기동(14:06Z) 뒤 재탐침 대기 5분 — seat-panes' });
+    expect(decide(s, b, ['seat-panes'], {}, P, T(11))).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] });
+    // a regression confirmed at minute 28 still gets its re-probe after the window closes (the episode stays open)
+    const late = swapped(); late.readings.aaaaaaaaaaaa = { 'seat-panes': ok(24) };
+    expect(decide(late, b, ['seat-panes'], {}, P, T(28)).kind).toBe('restart');
+    late.restarted.bbbbbbbbbbbb = T(28).toISOString();
+    expect(decide(late, b, ['seat-panes'], {}, P, T(33)).kind).toBe('rollback');
+  });
+  test('③ never onto a build not seen healthy — a failing probe on it · rolled back from it before → no-target naming the last healthy', () => {
+    const s = swapped(); s.readings.aaaaaaaaaaaa = { 'seat-panes': ok(24), 'guardian-lint': bad(0) }; s.restarted.bbbbbbbbbbbb = T(0).toISOString();
+    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(6))).toEqual({ kind: 'no-target', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'],
+      why: '이전 빌드 aaaaaaaaaaaa 는 캐너리가 건강하게 본 적 없는 판(실패 탐침 guardian-lint) — 마지막 건강한 판 모름' });
+    const h = emptyCanaryState(); h.readings = { zzzzzzzzzzzz: { 'seat-panes': ok(24) }, aaaaaaaaaaaa: { 'seat-panes': ok(24) }, bbbbbbbbbbbb: { 'seat-panes': bad(0) } }; h.bad = ['aaaaaaaaaaaa'];
+    expect([healthyBuild(h, 'zzzzzzzzzzzz'), healthyBuild(h, 'aaaaaaaaaaaa'), healthyBuild(h, 'bbbbbbbbbbbb'), healthyBuild(h, null)]).toEqual([true, false, false, false]);
+    expect(lastHealthyBuild(h, ['bbbbbbbbbbbb'])).toBe('zzzzzzzzzzzz');
+  });
+  test('④ card-only probes never move the host · expiring overrides (expired / malformed rows ignored and listed)', () => {
+    const s = swapped(); s.readings.aaaaaaaaaaaa = { 'land-tick-age': ok(3), 'seat-panes': ok(24) };
+    const b = B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0);
+    expect(decide(s, b, ['land-tick-age'], {}, P, T(6), [], new Set(['land-tick-age']))).toEqual({ kind: 'card-only', sha: 'bbbbbbbbbbbb', probes: ['land-tick-age'], why: 'land-tick-age 은(는) 카드만(on_fail: card) — 되돌리지 않음' });
+    expect(decide(s, b, ['land-tick-age', 'seat-panes'], {}, P, T(6), [], new Set(['land-tick-age']))).toEqual({ kind: 'restart', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'] });
+    const text = "probes:\n  land-tick-age: { on_fail: card, until: '2026-11-29T07:00:00+09:00', why: 'HQ move' }\n  seat-panes: { on_fail: card, until: '2026-11-28T13:00:00Z' }\n  fed-hands: { on_fail: maybe, until: x }\n";
+    expect(parseProbeOverrides(text, T(0))).toEqual({ active: { 'land-tick-age': { onFail: 'card', until: '2026-11-29T07:00:00+09:00', why: 'HQ move' } },
+      ignored: ['seat-panes: expired 2026-11-28T13:00:00Z', 'fed-hands: needs on_fail (card|rollback) and until'] });
+    expect(parseProbeOverrides(null, T(0))).toEqual({ active: {}, ignored: [] });
+    expect(parseCanaryPack('schema: 1\nbuild: { file: x }\nprobes:\n  - { id: a, read: { cmd: [x], timeout_sec: 5 }, fail_if: { exit_nonzero: true }, on_fail: card }\nrollback: { cmd: [r], undo: [u] }\nsuspects: { repo: r }\n').pack!.probes[0])
+      .toMatchObject({ id: 'a', failIf: { exitNonzero: true }, onFail: 'card' });
+  });
+  test('exit_nonzero: the exit status is the verdict · ⑤ the rollback card names its attribution', () => {
+    const lint: ProbeSpec = { id: 'guardian-lint', what: '', read: { kind: 'cmd', argv: ['eln'], timeoutSec: readSec, json: null }, failIf: { exitNonzero: true }, errorIsFail: false };
+    expect(judgeReading(lint, { value: 1, text: 'guardian\tok' }, undefined, 'a')).toEqual({ ok: true, value: 1, detail: 'exit 0', at: 'a' });
+    expect(judgeReading(lint, { value: 0, text: 'guardian\tREFUSED\n  ✘ supervises: gate-desk twice' }, undefined, 'a')).toEqual({ ok: false, value: 0, detail: 'exit ≠ 0 · guardian\tREFUSED', at: 'a' });
+    const rolledAfter = 5; // failSince +6 → rollback +11
+    const card = rollbackCard({ name: '레일 캐너리', row: { from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', at: T(11).toISOString(), failSince: T(6).toISOString(), probes: ['seat-panes'], minutes: rolledAfter, verdict: 'pending' },
+      swapAt: T(0).toISOString(), failed: [{ id: 'seat-panes', base: ok(24), now: bad(0) }], restarts: ['els ok'], suspects: [], suspectsMax: 12, undo: 'eln self-update --rollback', holdHint: 'h', restartedAt: T(6).toISOString() });
+    expect(card).toContain('  귀속: 교체 14:00Z 전 이전 빌드에서 통과 · 교체 뒤 시작한 실패 · 재기동(14:06Z) 뒤 재탐침에도 빨강');
   });
 });

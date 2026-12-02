@@ -489,7 +489,7 @@ describe('runReleaseUpdate — release installer', () => {
 
   test('internal revision tag accepts package.json version only on a tailnet install source', async () => {
     const f = setup();
-    const internal = 'https://mbp.tailnet-example.ts.net/elanous-internal';
+    const internal = 'https://mbp.tail42c899.ts.net/elanous-internal';
     writeFileSync(join(f.prefix, 'install.json'), JSON.stringify({ version: '0.1.0', source: `${internal}/latest/download/elanous.tgz` }));
     f.setInstalledVersion('0.2.0');
     try {
@@ -709,7 +709,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
   });
 
   test('release base follows install source, preserves public source and refuses tailnet to public env', async () => {
-    const tailBase = 'https://mbp.tailnet-example.ts.net/elanous-internal';
+    const tailBase = 'https://mbp.tail42c899.ts.net/elanous-internal';
     const publicBase = 'https://github.com/ElanvitalAI/elanous/releases';
     const inst = installed(`${tailBase}/latest/download/elanous.tgz`);
     const lines: string[] = [];

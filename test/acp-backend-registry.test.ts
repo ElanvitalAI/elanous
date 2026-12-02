@@ -1,6 +1,6 @@
 // Backend registry — small, but worth covering so adding a backend
 // is a deliberate visible change rather than a silent typo. Future
-// supported backends each get a row in the matrix.
+// codex / gemini entries each get a row in the matrix.
 
 import { describe, it, expect } from 'bun:test';
 import {
@@ -50,7 +50,7 @@ describe('backend registry', () => {
     expect(getAcpBackend('cx').id).toBe('codex-app-server');
   });
 
-  it('listAcpBackends returns claude and codex-app-server', () => {
+  it('listAcpBackends returns claude and codex-app-server (gemini retired)', () => {
     // Sprint 5B (2026-04-28) — the legacy codex (Zed shim) and
     // codex-native entries were removed alongside their dep packages.
     const list = listAcpBackends();
@@ -62,10 +62,20 @@ describe('backend registry', () => {
     expect(ids.has('codex-native')).toBe(false);
   });
 
+  it('HAND-GEMINI-RETIRE: gemini is no longer an ACP backend — unknown before spawn', () => {
+    expect(ACP_BACKENDS.gemini).toBeUndefined();
+    expect(() => getAcpBackend('gemini')).toThrow(/Unknown ACP backend "gemini"/);
+    expect(() => getAcpBackend('gm')).toThrow(/Unknown ACP backend "gm"/);
+  });
+
   it('leaves Claude, Codex app-server, and Grok without an unsupported marker', () => {
     expect(ACP_BACKENDS.claude.unsupportedReason).toBeUndefined();
     expect(ACP_BACKENDS['codex-app-server'].unsupportedReason).toBeUndefined();
     expect(ACP_BACKENDS.grok.unsupportedReason).toBeUndefined();
+  });
+
+  it('does not list a gemini backend even with gated entries included', () => {
+    expect(listAcpBackends({ includeGated: true }).some((backend) => backend.id === 'gemini')).toBe(false);
   });
 
   it('every registered backend has a pinned npm version', () => {

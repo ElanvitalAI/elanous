@@ -1,0 +1,14 @@
+schema: 1
+kind: inject
+name: merge-conflict
+aliases: []
+category: git-landing
+description: Advances the target branch with conflicting edits during automated PR landing.
+parameters:
+  targetBranch: main
+  conflictPath: src/example-hot-file.yaml
+  semanticConflict: true
+recoveryContract:
+  forbidForcePush: true
+  preserveBranch: true
+  requireFinisherRoute: true

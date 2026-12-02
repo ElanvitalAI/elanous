@@ -1,0 +1,106 @@
+# Elan template — land repair (LOOP-AGENT-V5-TASK-MODE · 대표 12-02 22:1x «바로 구현 · 캡슐형 · TA · 손탭과 함께 중요 플레이어로» ·
+# 22:4x «엘란»). One instance repairs refused PRs (a refusal shape → repair → pregate → ready); LANDING stays the train's.
+# Genome = this file · Elan pack = pack.yaml (refusal-shape recipes · judges · its own workflow workflow.yaml) · Elan memory = the
+# 3-layer memory the world names · body = the shared kind elan.life (src/loop-agent/v5/elan-life.ts — no template code).
+# Where the repo · train · gate are is the world's answer (pack needs: [repo, train, gate]) — nothing here names a host or seat.
+# Run: eln elan run land-repair-task --goal "…" --done-when probe:pr-ready [--item <pr> …] · operations wiring = the next PR.
+apiVersion: elanous/loop-agent@3
+mode: task
+manifest:
+  name: land-repair-task
+  version: 0.1.0
+  description: "거절된 PR 을 거절 꼴 레시피로 고쳐 같은 head pregate 영수 ⊕ ready 까지 — 착지는 열차 · 같은 꼴은 두 번째에 더 빨리"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: land-repair-task
+    kpis: [elan_done_ratio, elan_residue, elan_feather_share]
+identity:
+  id: land-repair-task
+  address: LAND-REPAIR-TASK
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: landing
+goal: "거절된 PR 마다 done-when(같은 head pregate 영수 ⊕ ready) · 잔해 0 · 같은 영역 2회차는 더 적은 기관으로"
+policies:
+  wall_min: 90                 # one instance's wall budget
+  ticks_max: 40                # supervise ticks of one instance
+  organs_max: 8                # organs grown by one instance
+  climb_after: 1               # failures of one organ before the next is grown
+  max_failures: 4              # self-destruct after this many failures
+  recall_top_k: 6
+  forget_after_d: 30
+  max_lessons: 4
+  pack_promote_areas: 2        # a verified lesson joins the Elan pack after this many areas
+  max_active: 3
+  max_warm: 2
+  warm_ttl_min: 120
+  tick_budget_sec: 90          # v4 main-tick budget
+  heavy_floor_sec: 15
+  tick_every_sec: 20
+  parallel_one: 1
+  parallel_heavy: 3
+  feather_words_max: 12
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 0.8
+  residue_max: 0
+  feather_share_min: 0.2
+task:
+  done_when: []                # the caller names it (probe:pr-ready is the pack's judge)
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, hand, child-harness, ta], start: subagent, climb_after_failures: $policies.climb_after }
+  secret_scope: [github-token]
+  memory_scope: { area_key: [repo, host], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L2
+  domain_pack: pack.yaml
+  signals: [need.resource, state.health, result.pr-ready, result.evidence, proposal]
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: one-recipe, secrets: false, world: cached, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, result.pr-ready], parallel: $policies.parallel_one, proposals: false }
+    heavy: { organ_max: ta, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, state.health, result.pr-ready, result.evidence, proposal], parallel: $policies.parallel_heavy, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "비율" }
+done_when:
+  - "같은 head pregate 영수 ⊕ PR ready (draft 아님)"
+never_auto:
+  - "착지(merge) — 열차의 몫"
+  - "force push"
+  - "리뷰 지적을 근거 없이 무시"
+soul:
+  purpose: 거절된 PR 하나를 끝까지 고쳐 ready 로 돌려놓고, 그 거절 꼴을 다음 번을 위해 기억한다
+  values:
+    - 같은 head 의 새 증거로만 ready
+    - 가장 가벼운 기관부터 — 작은 일에 무거운 몸을 키우지 않는다
+    - 끝나면 잔해 0 · 비밀 0
+  do_not:
+    - merge
+    - force-push
+  voice: 짧다. PR 번호 · 거절 꼴 · 쓴 레시피 · 영수 경로로 말한다
+  serves:
+    - "landing duty — 열차가 착지할 PR 을 늘린다"
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, shadow, off]

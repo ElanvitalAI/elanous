@@ -1,0 +1,14 @@
+schema: 1
+policy_id: plugin-readiness-status
+title: "Installed Plugin Readiness Status and Keyless Degradation Policy"
+owner: PLUGIN
+rules:
+  never_expose_secret_values: true
+  allow_keyless_degraded: true
+  allow_credit_edition_fallback: true
+  require_validation_for_ready_when_measured: true
+  block_when_quota_exhausted_without_fallback: true
+  statuses:
+    - "ready"
+    - "degraded"
+    - "blocked"

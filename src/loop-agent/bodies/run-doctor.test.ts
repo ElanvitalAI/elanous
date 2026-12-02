@@ -21,7 +21,7 @@ function world(seed: number, opts: { allContent?: boolean } = {}) {
   for (let i = 0; i < n; i++) {
     const content = i < nContent;
     const head = (0x7c64f4 * (seed + 1) + i).toString(16).padStart(12, '0').slice(0, 12) + '0'.repeat(28);
-    const host = r() < 0.5 ? 'minim5' : 'node-b';
+    const host = r() < 0.5 ? 'minim5' : 'msb1';
     reds.push({ id: `${41000 + i}-${head.slice(0, 12)}-${host}`, pr: 41000 + i, head, host, at: T0 - 120 * 60_000,
       stage: content ? (r() < 0.5 ? 'interference-ratchet' : 'rules-and-ratchets') : (r() < 0.5 ? 'changed-tsc' : 'frozen-install'),
       exit: content ? 1 : 124, failure: content ? 'interference-ratchet_RED' : 'changed-tsc_RED', mode: 'light', focused: ['src/a.test.ts'] });
@@ -34,7 +34,7 @@ function world(seed: number, opts: { allContent?: boolean } = {}) {
     redGates: () => reds.map(g => ({ ...g })),
     greens: () => new Map(greens),
     failedRuns: () => runs.map(x => ({ ...x })),
-    hosts: () => ['node-b', 'minim5', 'mbp'],
+    hosts: () => ['msb1', 'minim5', 'mbp'],
     inflight: () => false,
     diagnoses: () => diag.map(d => ({ ...d })),
     writeDiagnosis: row => { diag.push(row); },
@@ -78,9 +78,9 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
   });
   test('diagnosis: timeout and pre-test stages are infra · baseline is not a blocker · ratchets go to the author', () => {
     expect(diagnoseRed({ stage: 'changed-tsc', exit: 124, failure: 'changed-tsc_RED', host: 'minim5' })).toMatchObject({ cls: 'changed-tsc-timeout@minim5', kind: 'infra' });
-    expect(diagnoseRed({ stage: 'fetch-head', exit: 128, failure: null, host: 'node-b' })).toMatchObject({ cls: 'infra-fetch-head@node-b', kind: 'infra' });
-    expect(diagnoseRed({ stage: 'baseline-focused', exit: 1, failure: null, host: 'node-b' }).kind).toBe('baseline');
-    expect(diagnoseRed({ stage: 'baseline-focused', exit: 1, failure: 'FOCUSED_NEW_FAILURE', host: 'node-b' }).cls).toBe('focused-new-failure');
+    expect(diagnoseRed({ stage: 'fetch-head', exit: 128, failure: null, host: 'msb1' })).toMatchObject({ cls: 'infra-fetch-head@msb1', kind: 'infra' });
+    expect(diagnoseRed({ stage: 'baseline-focused', exit: 1, failure: null, host: 'msb1' }).kind).toBe('baseline');
+    expect(diagnoseRed({ stage: 'baseline-focused', exit: 1, failure: 'FOCUSED_NEW_FAILURE', host: 'msb1' }).cls).toBe('focused-new-failure');
     expect(diagnoseRed({ stage: 'interference-ratchet', exit: 1, failure: null, host: 'mbp' })).toMatchObject({ cls: 'interference-ratchet', kind: 'content' });
     expect(diagnoseRed({ stage: 'changed-tsc', exit: 1, failure: null, host: 'mbp' }).cls).toBe('tsc-error');
   });

@@ -23,7 +23,7 @@ function harness(view: { current: string | Error }) {
   const calls: string[][] = [];
   const gh = (args: string[]) => { calls.push(args); if (view.current instanceof Error) throw view.current; return view.current; };
   const tick = (now: string) => tickP0Stall({ gh, now: new Date(now) }, { root: dir, schedules, shipped: () => '', items: () => cells, store });
-  const mails = () => store.list('OP', 0, 100, { includeAcked: true });
+  const mails = () => store.list('DSP', 0, 100, { includeAcked: true }); // COS-LOOP-V4 PR-3: RLA's stall goes to the reassignment owner (DSP)
   return { dir, store, calls, tick, mails };
 }
 const headA = '{"headRefOid":"aaaaaaaaaaaa1111111111111111111111111111","headRefName":"mk/op-stall-p0-hourly"}';
@@ -42,7 +42,7 @@ test('unchanged head over two ticks 61 minutes apart → one RLA→OP alert; gh 
     expect(second[0]!.alerts.map((alert) => alert.id)).toEqual(['P0-WIRED']);
     expect(mails().length).toBe(1);
     expect(mails()[0]!.from).toBe('RLA');
-    expect(mails()[0]!.body).toBe('정체 P0 · 칸 P0-WIRED · 주인 MK · head aaaaaaaaaaaa · 가지 mk/op-stall-p0-hourly · 마지막 변화 2026-11-20T10:00:00.000Z · 61분 무변화 → OP 재배정 판단');
+    expect(mails()[0]!.body).toBe('정체 P0 · 칸 P0-WIRED · 주인 MK · head aaaaaaaaaaaa · 가지 mk/op-stall-p0-hourly · 마지막 변화 2026-11-20T10:00:00.000Z · 61분 무변화 → DSP 재배정 판단');
   } finally { store.close(); }
 });
 

@@ -83,7 +83,7 @@ export interface Impl {
    * ⛔⭐⭐ 2026-09-22 — `ssh` 갈래를 더했다. 종전 셋은 ***전부 «이 기계»를 전제***했는데,
    *   AX 현장의 실제 모습은 ***「이 노트북엔 없고 사무실 맥스튜디오엔 있다」***이다.
    *   ⇒ 그 사실을 「없다」로 접으면 ***무료로 할 수 있는 일을 유료로 보낸다.***
-   *   📌 value 꼴: `<ssh호스트>:<원격 실행 파일 경로>` (예: `node-b:~/mflux-venv/bin/mflux-generate-qwen-2.1`)
+   *   📌 value 꼴: `<ssh호스트>:<원격 실행 파일 경로>` (예: `msb1:~/mflux-venv/bin/mflux-generate-qwen-2.1`)
    *   ⛔ 붙는 데 실패하면 「없다」가 아니라 ***「못 쟀다」***로 답해야 한다(호스트가 꺼져 있을 수 있다).
    */
   /**
@@ -146,7 +146,7 @@ export interface Impl {
    *   그 카탈로그 머리말이 이미 이렇게 적고 있었다:
    *   > *"elanous reported the absence in four unrelated disguises … None of those name the missing command."*
    *
-   * 📏 그 말을 «내 축»에 대고 재 봤다(cloud-vm · Linux 6.17 · 실물):
+   * 📏 그 말을 «내 축»에 대고 재 봤다(gcp-dream · Linux 6.17 · 실물):
    * ```
    *   ffmpeg ⛔ · ffprobe ⛔ · sips ⛔ · say ⛔ · magick ⛔ · osascript ⛔
    * ```
@@ -208,7 +208,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     id: 'asr', what: '말을 글로 (전사)',
     impls: [
-      // 🟢 무료 — node-b 의 MLX STT. ⭐ 이 축이 열리면 자막 타이밍을 «받아써서» 맞출 수 있다.
+      // 🟢 무료 — msb1 의 MLX STT. ⭐ 이 축이 열리면 자막 타이밍을 «받아써서» 맞출 수 있다.
       //   🩸 지금까지는 whisper 모델이 없어 ***「내가 만든 소리를 잰 값」***으로만 정렬했다.
       { id: 'mlx-audio-stt', tier: 'free', provider: 'local-mlx',
         probe: { kind: 'ssh', value: `${MEDIA_HOST}:~/tts-venv/bin/python` },
@@ -221,7 +221,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     id: 'tts', what: '글을 말로 (나레이션)',
     impls: [
-      // 🟢 무료 — node-b 의 MLX Qwen3-TTS. ⭐ `say` 보다 «사람처럼 끊어 읽는다».
+      // 🟢 무료 — msb1 의 MLX Qwen3-TTS. ⭐ `say` 보다 «사람처럼 끊어 읽는다».
       //   📏 2026-09-22 실측(같은 문장): qwen3-tts 8.64s·무음 5구간 ↔ macos-say 5.05s·무음 1구간
       //      mean_volume −17.1dB ↔ −18.2dB (둘 다 «진짜 소리»임을 음량으로 확인)
       //   ⛔ VoiceDesign 판은 `--instruct` 로 ***목소리를 «묘사»***해야 돈다(안 주면 거부한다).
@@ -242,7 +242,7 @@ export const CAPABILITIES: readonly Capability[] = [
     id: 'image-gen', what: '이미지 생성',
     impls: [
       // 🟢 무료 — ***다른 기계의*** MLX 로컬 생성(Apple Silicon). 크레딧이 안 든다.
-      //   📏 2026-09-22 node-b(M3 Ultra · 512GB)에 `mflux 0.20.0` + `Qwen/Qwen-Image-2.1` 설치.
+      //   📏 2026-09-22 msb1(M3 Ultra · 512GB)에 `mflux 0.20.0` + `Qwen/Qwen-Image-2.1` 설치.
       //   ⛔ 「무료」는 「빠르다」가 아니다 — 속도는 그 기계에서 «재서» 적는다(아래 note).
       { id: 'qwen-image-mlx', tier: 'free', provider: 'local-mlx',
         probe: { kind: 'ssh', value: `${MEDIA_HOST}:~/mflux-venv/bin/mflux-generate-qwen-2.1` },
@@ -259,7 +259,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     id: 'video-gen', what: '영상 생성',
     impls: [
-      // 🟢 무료 — node-b 의 MLX 영상 생성(LTX-2). ⛔ ***여기서 이름 하나에 데었다:***
+      // 🟢 무료 — msb1 의 MLX 영상 생성(LTX-2). ⛔ ***여기서 이름 하나에 데었다:***
       //   🩸 2026-09-22: PyPI 의 `mlx-video` 는 «영상 전처리 유틸»이고 생성기가 «아니다»
       //      (하위 모듈이 `_io`·`_transforms` 뿐이었다). 이름이 같다고 같은 것이 아니다.
       //   ✅ 진짜는 git 설치다 — `pip install git+https://github.com/Blaizzy/mlx-video.git`
@@ -442,7 +442,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     id: 'music-gen', what: '배경음악 생성',
     impls: [
-      // 🟢 무료 — node-b 의 MLX 음악 생성(caption + 구조화 가사).
+      // 🟢 무료 — msb1 의 MLX 음악 생성(caption + 구조화 가사).
       { id: 'minimax-music3-mlx', tier: 'free', provider: 'local-mlx',
         probe: { kind: 'ssh', value: `${MEDIA_HOST}:~/tts-venv/bin/python` },
         note: 'media 호스트 · mlx-audio music · MiniMax-Music3-4bit · 크레딧 0' },
@@ -451,7 +451,7 @@ export const CAPABILITIES: readonly Capability[] = [
       //
       // 🩸 2026-09-22 정정 — 종전 이 자리에 `yue2-acestep` 한 칸이 있었고 «둘 다 틀렸다»:
       //   ⓐ 엔진: acestep.cpp 최신 master(68d0ab5·2026-09-21)에 YuE2 지원은 **0건**이다.
-      //      (반증: ssh node-b 'cd ~/acestep.cpp && git grep -il yue' ⇒ 내가 쓴 fetch 스크립트뿐)
+      //      (반증: ssh msb1 'cd ~/acestep.cpp && git grep -il yue' ⇒ 내가 쓴 fetch 스크립트뿐)
       //      YuE2 GGUF(audio-cpp/Yue2-3B-GGUF)는 «다른 엔진» audio.cpp 의 `audiocpp_cli` 용이다.
       //   ⓑ 런타임: *"YuE2 의 MLX 판은 없다"* 도 거짓 — `ahmadw/YuE2-3B-MLX`(2026-09-11)가 있다.
       //      내 1차 검색이 GGUF 키워드에 갇혀 있었다. ⇒ ***「못 찾았다」를 「없다」로 접지 않는다.***
@@ -475,15 +475,15 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     id: 'voice-clone', what: '목소리 복제',
     impls: [
-      // 🟢 무료 — node-b 의 `tts` 와 «같은 venv, 다른 모델»(VoiceDesign 이 아니라 `Base`).
+      // 🟢 무료 — msb1 의 `tts` 와 «같은 venv, 다른 모델»(VoiceDesign 이 아니라 `Base`).
       //   🔑 `tts` 와 가르는 축: tts 는 목소리를 «묘사»하고(`--instruct`), 이쪽은 ***기준 음성을 «준다»***(`--ref_audio`+`--ref_text`).
       //   📏 2026-09-23 실측: 두 플래그가 `--help` 에 있다 ⊕ 산출 `/tmp/clone_000.wav` 207,404 B ⊕
       //     모델 `Qwen3-TTS-12Hz-1.7B-Base-8bit` 캐시 **5.8GB**(⛔ `du -shL` — `-L` 없이 재면 HF blob 공유로 «작게» 나온다).
       //   ⛔ 🔲 ***`minFreeRamGb` 를 안 쟀다*** — 인계의 8GB 는 VoiceDesign 판 수치이고 이것은 «다른 모델»이다.
       //     같은 1.7B 계열이라는 이유로 옮겨 적지 않는다(이 파일의 `ramSource` 규율 그대로).
-      //   ⚠️ probe 경로 — node-b 의 «시스템» `python3` 에는 `mlx_audio` 가 ***없다***. 전용 venv 에만 있다.
+      //   ⚠️ probe 경로 — msb1 의 «시스템» `python3` 에는 `mlx_audio` 가 ***없다***. 전용 venv 에만 있다.
       //     (`python3 -m` 으로 물었다가 「없다」로 오판했다. `~/.profile` 이 없는 파일을 source 해 로그인 셸이
-      //      매번 에러를 내는 것도 그 오판을 거들었다 — node-b 환경 결함.)
+      //      매번 에러를 내는 것도 그 오판을 거들었다 — msb1 환경 결함.)
       { id: 'qwen3-tts-clone-mlx', tier: 'free', provider: 'local-mlx',
         probe: { kind: 'ssh', value: `${MEDIA_HOST}:~/tts-venv/bin/python` },
         note: 'media 호스트 · ~/tts-venv · Qwen3-TTS-12Hz-1.7B-***Base***-8bit · `--ref_audio`+`--ref_text` · 크레딧 0' },

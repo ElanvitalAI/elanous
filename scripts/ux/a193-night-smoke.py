@@ -74,7 +74,7 @@ def preflight(m, now=None, hostname=None):
         raise ValueError('BEFORE_PROTECTED_WINDOW_END')
     if type(m.get('timeout_seconds')) is not int or not 30 <= m['timeout_seconds'] <= 3600:
         raise ValueError('BOUNDED_RUN_BUDGET_REQUIRED')
-    if not hostname.startswith('zero-') or any(x in hostname for x in ['aws1', 'node-b']):
+    if not hostname.startswith('zero-') or any(x in hostname for x in ['aws1', 'msb1']):
         raise ValueError('DEDICATED_ZERO_VM_REQUIRED')
     if m.get('host') != hostname or m.get('zero_vm', {}).get('fresh') is not True:
         raise ValueError('FRESH_VM_RECEIPT_REQUIRED')

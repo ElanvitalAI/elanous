@@ -18,7 +18,7 @@ export async function searchRedditPublicPosts(query: string, options: { limit?: 
   url.searchParams.set('limit', String(limit));
   url.searchParams.set('raw_json', '1');
   const response = await (options.fetchFn ?? fetch)(url, {
-    headers: { accept: 'application/json', 'user-agent': 'ElanousCrawl/1.0 (public research; contact via github.com/ElanvitalAI/elanous)' },
+    headers: { accept: 'application/json', 'user-agent': 'ElanousCrawl/1.0 (public research; contact via github.com/joosung80/elanous-agent)' },
     redirect: 'error', signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`reddit public JSON HTTP ${response.status}`);

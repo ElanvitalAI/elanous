@@ -1,0 +1,19 @@
+# fed-observe · single-flight ⊕ cache ⊕ hard deadline (FED-SNAPSHOT-SINGLE-FLIGHT · 대표 12-02 10:3x «부하가 너무 크네요»)
+# The only numbers of `eln fed snapshot` / `eln fed kpi` run control — change them here, not in TypeScript.
+version: 1
+# A saved snapshot (latest.json) / KPI result younger than this is served as is — no new run.
+# 출처: OP's pulse reads every 5 min and the TUI asks a few times a minute; 2 min keeps the answer one pulse-fresh.
+cacheTtlSeconds: 120
+# A second caller waits this long for the running one, then gets the last result with its age.
+# 출처: below the 60–90 s shell timeouts the TUI wraps around `eln fed kpi` (12-02 ps: `timeout 60` · `timeout 90`).
+waitSeconds: 40
+# A lock this old is reclaimed even when its pid is alive (a holder wedged past its own deadline).
+staleLockSeconds: 300
+# The wall-clock cap of one run: TERM at the deadline (process ⊕ its children), KILL after the grace.
+# 출처: a healthy snapshot takes seconds; 12-02 runs lived 2 h 44 m — 2 min is ample and ends a wedged run.
+hardDeadlineSeconds: 120
+killGraceSeconds: 5
+# The light (default) snapshot reads the git-derived values (judge queue · landed/h · idle-with-work · landed PRs) from the
+# last --advanced run while it is younger than this; older → those fields are «unmeasured (--advanced)».
+# 출처: the OP pulse refreshes --advanced at most every 5 min (op-control/pulse-digest FED_REFRESH_MIN_GAP_MS) — 3 refreshes.
+advancedMaxAgeSeconds: 900

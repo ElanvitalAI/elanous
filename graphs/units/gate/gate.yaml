@@ -2,16 +2,16 @@ graph_id: gate
 version: 1
 unit:
   inputs: [goal, context, feedback, budget, checkpoint]
-  outputs: [gate-verdict, evidence]
+  outputs: [result, evidence]
   exits: [pass, fail, sync, open]
 entry_node: gate
 terminal_nodes: [pass, fail, sync, open]
 nodes:
   - node_id: gate
     kind: gate
-    recipe: gate-stage
+    recipe: 'handler:si-gate'
     max_visits: 8
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [gate-verdict, evidence] }
+    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [result, evidence] }
   - { node_id: pass, kind: observe, recipe: none, max_visits: 1 }
   - { node_id: fail, kind: observe, recipe: none, max_visits: 1 }
   - { node_id: sync, kind: observe, recipe: none, max_visits: 1 }

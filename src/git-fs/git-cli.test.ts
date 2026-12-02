@@ -143,7 +143,7 @@ function makePushOwnershipFixture(
   const auditDir = join(binDir, 'state');
   const gitPath = join(binDir, 'git');
   const ghPath = join(binDir, 'gh');
-  const remoteUrls = options.remoteUrls ?? [options.remoteUrl ?? 'https://github.com/ElanvitalAI/elanous.git'];
+  const remoteUrls = options.remoteUrls ?? [options.remoteUrl ?? 'https://github.com/joosung80/elanous-agent.git'];
   const remoteUrl = remoteUrls[0]!;
   const targetBranches = options.targetBranches ?? ['feat/foreign-cell'];
   const defaultRemote = options.defaultRemote ?? '';
@@ -157,7 +157,7 @@ function makePushOwnershipFixture(
     number: pr.number, body: pr.body, labels: pr.labels,
     head: { ref: pr.headRefName, repo: {
       full_name: pr.headRepositoryFullName ?? remoteUrl.match(/(?:github\.com[:/])([^/]+\/[^/.]+)(?:\.git)?$/)?.[1],
-      owner: { login: pr.headRepositoryOwner?.login ?? remoteUrl.match(/(?:github\.com[:/])([^/]+)\//)?.[1] ?? 'ElanvitalAI' },
+      owner: { login: pr.headRepositoryOwner?.login ?? remoteUrl.match(/(?:github\.com[:/])([^/]+)\//)?.[1] ?? 'joosung80' },
     } },
   }]);
   writeFileSync(gitPath, `#!/bin/sh
@@ -220,7 +220,7 @@ function invokeFakeGitBytes(stdout: Buffer, stderr: Buffer, status: number) {
 
 describe('elanous git', () => {
   test('incident simulation: refuses and records a push into another seat\'s open PR branch', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -230,17 +230,17 @@ describe('elanous git', () => {
       expect(result.stderr).toContain('another seat');
       expect(existsSync(fixture.pushLog)).toBe(false);
       expect(JSON.parse(readFileSync(join(fixture.auditDir, 'git', 'push-owner-guard.jsonl'), 'utf8').trim())).toMatchObject({
-        seat: 'OPC', verdict: 'foreign-owner-refused', PR: [{ repository: 'ElanvitalAI/elanous', number: 35704 }],
-        targets: [{ repository: 'ElanvitalAI/elanous', branch: 'feat/foreign-cell' }],
+        seat: 'OPC', verdict: 'foreign-owner-refused', PR: [{ repository: 'joosung80/elanous-agent', number: 35704 }],
+        targets: [{ repository: 'joosung80/elanous-agent', branch: 'feat/foreign-cell' }],
       });
-      expect(readFileSync(fixture.ghLog, 'utf8')).toContain('api --method GET repos/ElanvitalAI/elanous/pulls -f state=open -f head=ElanvitalAI:feat/foreign-cell');
+      expect(readFileSync(fixture.ghLog, 'utf8')).toContain('api --method GET repos/joosung80/elanous-agent/pulls -f state=open -f head=joosung80:feat/foreign-cell');
     } finally {
       rmSync(fixture.binDir, { recursive: true, force: true });
     }
   }, 90_000);
 
   test('--force-owner logs one audit row and is not passed through to git', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push', '--force-owner'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -250,14 +250,14 @@ describe('elanous git', () => {
       expect(readFileSync(fixture.pushLog, 'utf8')).not.toContain('--force-owner');
       const audit = readFileSync(join(fixture.auditDir, 'git', 'push-owner-guard.jsonl'), 'utf8').trim().split('\n');
       expect(audit).toHaveLength(1);
-      expect(JSON.parse(audit[0]!)).toMatchObject({ seat: 'OPC', verdict: 'foreign-owner-forced', forceOwnerRequested: true, PR: [{ repository: 'ElanvitalAI/elanous', number: 35704, seat: 'TC' }], targets: [{ repository: 'ElanvitalAI/elanous', branch: 'feat/foreign-cell' }] });
+      expect(JSON.parse(audit[0]!)).toMatchObject({ seat: 'OPC', verdict: 'foreign-owner-forced', forceOwnerRequested: true, PR: [{ repository: 'joosung80/elanous-agent', number: 35704, seat: 'TC' }], targets: [{ repository: 'joosung80/elanous-agent', branch: 'feat/foreign-cell' }] });
     } finally {
       rmSync(fixture.binDir, { recursive: true, force: true });
     }
   }, 90_000);
 
   test('foreign PR push is refused even when audit storage fails', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       writeFileSync(fixture.auditDir, 'not a directory');
       const result = invokeGitInProcess(['push'], fixture.binDir, { ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir });
@@ -271,7 +271,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('a --force-owner push-option operand does not override the foreign PR push refusal', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push', '-o', '--force-owner', 'origin', 'HEAD'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -286,7 +286,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('foreign push with --force-owner is refused when its audit ledger cannot be written', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       writeFileSync(fixture.auditDir, 'not a directory');
       const result = invokeGitInProcess(['push', '--force-owner'], fixture.binDir, {
@@ -301,7 +301,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('an unlabelled PR on a foreign branch prefix is refused by the seat ownership guard', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -317,7 +317,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('same-seat PR with a different cell marker is not refused by the seat ownership guard', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:OPC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:OPC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -331,7 +331,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('own seat branch prefix is allowed by the seat ownership guard', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } }, { targetBranches: ['opc/own-cell'] });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } }, { targetBranches: ['opc/own-cell'] });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -345,7 +345,7 @@ describe('elanous git', () => {
   }, 90_000); // 출처: #39756 신규 seat 소유 가드 시험 상한(기존 90_000 관례와 동일 결합항)
 
   test('a delegates:<caller> label on a foreign PR authorizes the push', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }, { name: 'delegates:OPC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }, { name: 'delegates:OPC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -359,7 +359,7 @@ describe('elanous git', () => {
   }, 90_000); // 출처: #39756 신규 seat 소유 가드 시험 상한(기존 90_000 관례와 동일 결합항)
 
   test('a foreign seat branch prefix is refused even without an open PR', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } }, { targetBranches: ['tc/foreign-cell'] });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } }, { targetBranches: ['tc/foreign-cell'] });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,
@@ -374,7 +374,7 @@ describe('elanous git', () => {
   }, 90_000); // 출처: #39756 신규 seat 소유 가드 시험 상한(기존 90_000 관례와 동일 결합항)
 
   test('default push settings refuse the actual foreign destination branch', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, { ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir });
       expect(result.status).toBe(1);
@@ -386,7 +386,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('explicit configured upstream remote is ownership-checked', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } }, { defaultRemote: 'upstream' });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } }, { defaultRemote: 'upstream' });
     try {
       const result = invokeGitInProcess(['push', 'upstream'], fixture.binDir, { ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir });
       expect(result.status).toBe(1);
@@ -399,7 +399,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('explicit refspec is refused and recorded', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const result = invokeGitInProcess(['push', 'origin', 'HEAD'], fixture.binDir, { ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir });
       expect(result.status).toBe(1);
@@ -412,7 +412,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('git -C refusal names the calling seat resolved from the target seat path when environment identity is absent', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     const seatPath = join(fixture.binDir, 'seats', 'OPC');
     mkdirSync(seatPath, { recursive: true });
     try {
@@ -429,7 +429,7 @@ describe('elanous git', () => {
   }, 90_000);
 
   test('real Git relative -C bare push to another seat is refused', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/rejected', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/rejected', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
     const remote = join(fixture.binDir, 'remote.git');
     try {
@@ -460,7 +460,7 @@ describe('elanous git', () => {
         const clone = spawnSync(realGit, ['clone', '-q', '--branch', 'feat/rejected', remote, seat], { cwd, encoding: 'utf8' });
         if (clone.status !== 0) throw new Error(`seat git clone failed: ${clone.stderr}`);
         const wrapper = join(fixture.binDir, 'git');
-        const githubRemote = 'https://github.com/ElanvitalAI/elanous.git';
+        const githubRemote = 'https://github.com/joosung80/elanous-agent.git';
         const realPushLog = join(fixture.binDir, 'real-push.log');
         const dryRunStderr = join(fixture.binDir, 'dry-run.stderr');
         writeFileSync(wrapper, `#!/bin/sh
@@ -500,7 +500,7 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('multi-refspec refusal records every destination in one audit row', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/updatable', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } }, {
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/updatable', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } }, {
       targetBranches: ['feat/rejected', 'feat/updatable'],
     });
     try {
@@ -519,7 +519,7 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('push-option operand and --no-dry-run mode are refused and recorded', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     try {
       const variants = [
         ['push', '-o', 'incident-note', '--no-dry-run', 'origin', 'HEAD:refs/heads/feat/foreign-cell'],
@@ -545,19 +545,19 @@ exec '${realGit}' "$@"
 
   test('test-universe CLI entry refuses the simulated push into a foreign-seat PR', () => {
     const currentBranch = 'feat/test-universe-guard';
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: currentBranch, body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: currentBranch, body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } });
     const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
     const gitPath = join(fixture.binDir, 'git');
     writeFileSync(gitPath, `#!/bin/sh
 if [ "$1" = -C ]; then shift; shift; fi
 if [ "$1" = push ]; then
   case " $* " in
-    *" --dry-run "*) printf '%s\\n' 'To https://github.com/ElanvitalAI/elanous.git' '* HEAD:refs/heads/${currentBranch} [up to date]' ;;
+    *" --dry-run "*) printf '%s\\n' 'To https://github.com/joosung80/elanous-agent.git' '* HEAD:refs/heads/${currentBranch} [up to date]' ;;
     *) printf '%s\\n' "$*" >> '${fixture.pushLog}'; printf 'fake git reached\\n' ;;
   esac
   exit 0
 fi
-if [ "$1" = remote ]; then printf '%s\\n' 'https://github.com/ElanvitalAI/elanous.git'; exit 0; fi
+if [ "$1" = remote ]; then printf '%s\\n' 'https://github.com/joosung80/elanous-agent.git'; exit 0; fi
 if [ "$1" = symbolic-ref ]; then printf '%s\\n' '${currentBranch}'; exit 0; fi
 exec '${realGit}' "$@"
 `);
@@ -581,7 +581,7 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('multi-refspec force-owner checks every destination and records foreign PRs', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } }, {
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } }, {
       targetBranches: ['feat/foreign-cell', 'feat/second-destination'],
     });
     try {
@@ -598,9 +598,9 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('multiple pushurl destinations are passed through with one uncertainty row', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' } }, {
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' } }, {
       remoteUrls: [
-        'https://github.com/ElanvitalAI/elanous.git',
+        'https://github.com/joosung80/elanous-agent.git',
         'git@github.com:mirror/elanous-agent.git',
       ],
       targetBranches: ['feat/foreign-cell'],
@@ -622,7 +622,7 @@ exec '${realGit}' "$@"
 
   test('fork remote lookup refuses the matching foreign PR', () => {
     const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'forker' } }, {
-      remoteUrl: 'git@github.com:forker/elanous-agent.git', parentRepository: 'ElanvitalAI/elanous',
+      remoteUrl: 'git@github.com:forker/elanous-agent.git', parentRepository: 'joosung80/elanous-agent',
     });
     try {
       const result = invokeGitInProcess(['push', 'origin'], fixture.binDir, {
@@ -630,7 +630,7 @@ exec '${realGit}' "$@"
       });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('push owner guard refused');
-      expect(readFileSync(fixture.ghLog, 'utf8')).toContain('api --method GET repos/ElanvitalAI/elanous/pulls -f state=open -f head=forker:feat/foreign-cell');
+      expect(readFileSync(fixture.ghLog, 'utf8')).toContain('api --method GET repos/joosung80/elanous-agent/pulls -f state=open -f head=forker:feat/foreign-cell');
       expect(existsSync(fixture.pushLog)).toBe(false);
     } finally {
       rmSync(fixture.binDir, { recursive: true, force: true });
@@ -638,7 +638,7 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('same head owner and branch in a different fork does not match the push target and its foreign prefix is refused', () => {
-    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'ElanvitalAI' }, headRepositoryFullName: 'ElanvitalAI/other-fork' });
+    const fixture = makePushOwnershipFixture({ number: 35704, headRefName: 'feat/foreign-cell', body: '칸: TSC-SCC-SWEEP-6', labels: [{ name: 'seat:TC' }], headRepositoryOwner: { login: 'joosung80' }, headRepositoryFullName: 'joosung80/other-fork' });
     try {
       const result = invokeGitInProcess(['push'], fixture.binDir, {
         ELANOUS_TRACK: 'OPC', ELANOUS_STATE_DIR: fixture.auditDir,

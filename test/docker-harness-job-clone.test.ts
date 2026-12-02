@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
-const githubUrl = 'https://github.com/ElanvitalAI/elanous';
+const githubUrl = 'https://github.com/joosung80/elanous-agent';
 const mirrorUrl = 'git://ref-mirror.elanous-test.svc.cluster.local:9418/elanous-agent.git';
 const manifest = parse(readFileSync(resolve(import.meta.dir, '../docker/harness/job.yaml'), 'utf8'));
 const jobScript: string = manifest.spec.template.spec.containers.find((container: { name: string }) => container.name === 'harness').args[0];

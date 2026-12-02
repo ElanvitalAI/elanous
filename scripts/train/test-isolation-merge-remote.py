@@ -20,7 +20,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(mod.evaluate(1, '  src/a.ts → one', 255, '')[0], 2)
 
     def test_refuses_untrusted_identity_before_any_io(self):
-        for host, head, base in [('evil', 'a'*40, 'b'*40), ('node-b', 'a'*39, 'b'*40), ('node-b', 'a'*40, 'b'*39 + ';')]:
+        for host, head, base in [('evil', 'a'*40, 'b'*40), ('msb1', 'a'*39, 'b'*40), ('msb1', 'a'*40, 'b'*39 + ';')]:
             with self.assertRaises(ValueError): mod.run('/tmp/x', host, head, base)
 
     def test_untrusted_gate_and_symlink_never_reach_ssh(self):
@@ -36,9 +36,9 @@ class DecisionTests(unittest.TestCase):
             git('add', '.'); git('commit', '-qm', 'base'); base = git('rev-parse', 'HEAD')
             git('update-ref', 'refs/remotes/origin/main', base)
             gate.write_text('untrusted\n'); git('add', '.'); git('commit', '-qm', 'gate change'); head = git('rev-parse', 'HEAD')
-            with self.assertRaisesRegex(RuntimeError, 'gate script or baseline changed'): mod.run(d, 'node-b', head, base)
+            with self.assertRaisesRegex(RuntimeError, 'gate script or baseline changed'): mod.run(d, 'msb1', head, base)
             git('reset', '--hard', base); (root/'src'/'link.ts').symlink_to('/tmp/anything')
             git('add', '.'); git('commit', '-qm', 'symlink'); head = git('rev-parse', 'HEAD')
-            with self.assertRaisesRegex(RuntimeError, 'symlink or non-file'): mod.run(d, 'node-b', head, base)
+            with self.assertRaisesRegex(RuntimeError, 'symlink or non-file'): mod.run(d, 'msb1', head, base)
 
 if __name__ == '__main__': unittest.main()

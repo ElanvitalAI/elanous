@@ -47,7 +47,7 @@ export class LandWorld {
   merges = new Map<number, number>();
   /** ctx the land command got per PR (lane · baseline diff) — the extra.json the golden path receives. */
   landCtx = new Map<number, { lane?: string; baselineDiff?: BaselineDiff | null }>();
-  posts: Array<{ to: string; body: string; opts?: { kind: 'request'; deadlineAt: string; correlationId: string } }> = [];
+  posts: Array<{ to: string; body: string; opts?: { kind: 'request' | 'event'; deadlineAt?: string; correlationId: string; threadRef?: string } }> = [];
   records: string[] = [];
   violations: string[] = [];
   clock = Date.parse('2026-11-25T21:00:00Z');

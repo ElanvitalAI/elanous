@@ -56,7 +56,7 @@ describe('self gate --artifact-dir (R2 입력 재료)', () => {
       status: 'pass', output: `${file}:\n(pass) slow\n1 pass\n0 fail`, log: 'base passed',
     });
     let rerunArgs: unknown[] = [];
-    const result = runSelfGateCli('/remote/node-b/repo', { base: 'origin/main', shards: 2, artifactDir: dir }, {
+    const result = runSelfGateCli('/remote/msb1/repo', { base: 'origin/main', shards: 2, artifactDir: dir }, {
       changedFiles: () => ({ files, baseRef: 'origin/main' }), exists: () => true,
       runShards: () => ({ ...sharded, aggregate: { status: 'failed', retryShardIds: [], report } }),
       runTimeoutRecheck: (cwd, target, name, timeoutMs) => {
@@ -65,7 +65,7 @@ describe('self gate --artifact-dir (R2 입력 재료)', () => {
       },
       ...quietGates, ...artifactDeps,
     });
-    expect(rerunArgs).toEqual(['/remote/node-b/repo', file, 'slow', 60_000]);
+    expect(rerunArgs).toEqual(['/remote/msb1/repo', file, 'slow', 60_000]);
     expect(result.exitCode).toBe(0);
     const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8'));
     expect(summary).toMatchObject({ verdict: 'passed', timeoutRechecks: [{ originalDiagnostic: '^ this test timed out after 10000ms', result: 'pass', elapsedMs: 2200 }] });
@@ -313,7 +313,7 @@ describe('self gate --artifact-dir (R2 입력 재료)', () => {
 
   test('the real CLI still refuses an empty --artifact-dir (exit 2) before dispatching anywhere — even with --remote', () => {
     const repo = resolve(import.meta.dir, '../..');
-    const run = spawnSync('bun', ['bin/elanous.mjs', 'self', 'gate', '--changed', '--artifact-dir', ' ', '--remote', 'node-c'],
+    const run = spawnSync('bun', ['bin/elanous.mjs', 'self', 'gate', '--changed', '--artifact-dir', ' ', '--remote', 'minih'],
       { cwd: repo, encoding: 'utf8', timeout: 120_000 });
     expect(run.status).toBe(2);
     expect(`${run.stdout}${run.stderr}`).toContain('--artifact-dir needs a non-empty directory');
@@ -322,7 +322,7 @@ describe('self gate --artifact-dir (R2 입력 재료)', () => {
 
   test('the real CLI rejects an out-of-range shard concurrency before remote dispatch', () => {
     const repo = resolve(import.meta.dir, '../..');
-    const run = spawnSync('bun', ['bin/elanous.mjs', 'self', 'gate', '--changed', '--shards', '2', '--shard-concurrency', '5', '--remote', 'node-b'],
+    const run = spawnSync('bun', ['bin/elanous.mjs', 'self', 'gate', '--changed', '--shards', '2', '--shard-concurrency', '5', '--remote', 'msb1'],
       { cwd: repo, encoding: 'utf8', timeout: 120_000 });
     expect(run.status).toBe(2);
     expect(`${run.stdout}${run.stderr}`).toContain('--shard-concurrency must be 1–4');
@@ -455,8 +455,8 @@ describe('self gate --artifact-dir · 판정 정수 칸 (SIDE-VERIFY ③)', () =
 });
 
 // ── SIDE-VERIFY-GATE-SHARDS ② — 원격 산출 회수 ──────────────────────────────
-const REMOTE_HOST = 'node-c';
-const REMOTE_ENV = 'node-c|bun r9|linux-x64';
+const REMOTE_HOST = 'minih';
+const REMOTE_ENV = 'minih|bun r9|linux-x64';
 function remoteSummary(remoteDir: string) {
   return {
     head40: HEAD, base40: BASE, envKey: REMOTE_ENV, shards: 2, cohort: ['src/a.test.ts', 'src/m.test.ts'],
@@ -521,7 +521,7 @@ describe('self gate --artifact-dir · 원격 산출 회수', () => {
   });
 
   test.each([
-    ['ssh failure', { rc: 255, stdout: '', stderr: 'ssh: connect to host node-c: timed out' }, 'ssh rc=255'],
+    ['ssh failure', { rc: 255, stdout: '', stderr: 'ssh: connect to host minih: timed out' }, 'ssh rc=255'],
     ['remote dir missing (the remote run never wrote it)', { rc: 3, stdout: '', stderr: '__GATE_ARTIFACTS_MISSING__\n' }, 'remote artifact dir missing'],
     ['output cut before the end marker', { rc: 0, stdout: encode({ 'summary.json': '{}' }, false), stderr: '' }, 'cut or malformed'],
     ['no summary.json came back', { rc: 0, stdout: encode({ 'shard-1-1-current.xml': '<x/>' }), stderr: '' }, 'summary.json missing'],

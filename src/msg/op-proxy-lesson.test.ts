@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { retroDraft, unfilledRetroSections } from '../loops/trigger-nodes.js';
 import { MsgStore } from './msg-store.js';
-import { recordProxyLesson, rescanProxyLessons, fillProxyLesson, proxyLessonReport } from './op-proxy-lesson.js';
+import { recordProxyLesson, rescanProxyLessons, fillProxyLesson, partitionProxyLessons, proxyLessonReport } from './op-proxy-lesson.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -132,7 +133,9 @@ describe('proxy lesson draft', () => {
     const db = new Database(join(dir, 'msg.db'));
     try {
       const report = proxyLessonReport(db).join('\n');
-      expect(report).toContain(`msg:${incomplete.id}: 미작성`);
+      expect(report).toContain(`msg:${incomplete.id}: 미완(원문근거부족)`);
+      expect(report).not.toContain(`msg:${incomplete.id}: 미작성`);
+      expect(report).toContain(`msg:${complete.id}: 후속미관측`);
       expect(report).not.toContain(`msg:${complete.id}: 미작성`);
     } finally { db.close(); store.close(); }
   });
@@ -203,6 +206,123 @@ describe('proxy lesson draft', () => {
       expect(proxyLessonReport(db).join('\n')).not.toContain(`관측 msg:${privateMail.id}`);
       const later = store.post({ from: 'B', to: 'ALL', body: 'signal-x observed' }, { dedupe: false });
       expect(proxyLessonReport(db).join('\n')).toContain(`관측 msg:${later.id}`);
+    } finally { db.close(); store.close(); }
+  });
+
+  test('OP-PROXY-LESSON-STATE-PARTITION: partitions 4 states, keeps source-insufficient retro incomplete, preserves after baseline on refill, and keeps existing bytes immutable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-proxy-partition-')); dirs.push(dir);
+    const path = join(dir, 'msg.db');
+    const store = new MsgStore(path);
+    const db = new Database(path);
+    try {
+      // 1) 교훈필드결손: one-line notice missing why/signal/action
+      const fieldMissing = store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] 빈 교훈' }, { dedupe: false });
+      // 2) 원문근거부족: lesson fields filled (no 이전 행동 / 이전 결과 in source mail)
+      const sourceInsufficient = store.post({
+        from: 'CLAUDE-OP', to: 'OP',
+        body: '[Claude OP 대행] 근거 부족 사례\n놓친 이유: 경보 누락\n다음 감지 신호: sig-insufficient\n행동: 점검',
+      }, { dedupe: false });
+      // 3) 후속미관측: lesson fields + prior labels present, no matching subsequent mail
+      const followupUnobserved = store.post({
+        from: 'CLAUDE-OP', to: 'OP',
+        body: '[Claude OP 대행] 후속 대기 사례\n놓친 이유: 큐 지연\n다음 감지 신호: sig-never-arrived\n행동: 감시\n이전 행동: 수동 재시도\n이전 결과: 실패',
+      }, { dedupe: false });
+      // 4) 실제후속: lesson fields + prior labels present, matching signal arrives after baseline
+      const followupObserved = store.post({
+        from: 'CLAUDE-OP', to: 'OP',
+        body: '[Claude OP 대행] 후속 관측 사례\n놓친 이유: 알림 지연\n다음 감지 신호: sig-observed-hit\n행동: 경보 복구\n이전 행동: 수동 점검\n이전 결과: 재발',
+      }, { dedupe: false });
+
+      // Mail arriving after followupObserved establishes real subsequent observation.
+      const hitSignal = store.post({ from: 'TC', to: 'OP', body: 'sig-observed-hit confirmed' }, { dedupe: false });
+      // Subsequent mail for sourceInsufficient does not erase its missing source evidence status.
+      store.post({ from: 'TC', to: 'OP', body: 'sig-insufficient arrived' }, { dedupe: false });
+
+      const snap = (id: number) => db.query('SELECT structural_hypothesis, next_signal, action, outcome FROM op_proxy_lesson_drafts WHERE message_id=?').get(id) as {
+        structural_hypothesis: string | null;
+        next_signal: string | null;
+        action: string | null;
+        outcome: string | null;
+      };
+      const bytesOf = (id: number) => {
+        const r = snap(id);
+        return {
+          why: r.structural_hypothesis === null ? null : Buffer.from(r.structural_hypothesis).toString('hex'),
+          signal: r.next_signal === null ? null : Buffer.from(r.next_signal).toString('hex'),
+          action: r.action === null ? null : Buffer.from(r.action).toString('hex'),
+          outcome: r.outcome === null ? null : Buffer.from(r.outcome).toString('hex'),
+        };
+      };
+      const beforeBytes = [fieldMissing.id, sourceInsufficient.id, followupUnobserved.id, followupObserved.id].map(bytesOf);
+
+      const now = new Date(Date.now() + 1000);
+      const part1 = partitionProxyLessons(db, now);
+      const report1 = proxyLessonReport(db, now).join('\n');
+      const part2 = partitionProxyLessons(db, now);
+      expect(part1.counts).toEqual({
+        '교훈필드결손': 1,
+        '원문근거부족': 1,
+        '후속미관측': 1,
+        '실제후속': 1,
+      });
+      expect(part2).toEqual(part1);
+      expect(part1.entries.map(e => [e.messageId, e.state])).toEqual([
+        [fieldMissing.id, '교훈필드결손'],
+        [sourceInsufficient.id, '원문근거부족'],
+        [followupUnobserved.id, '후속미관측'],
+        [followupObserved.id, '실제후속'],
+      ]);
+      expect(report1).toContain('교훈필드결손 1건 · 원문근거부족 1건 · 후속미관측 1건 · 실제후속 1건');
+      expect(report1).toContain(`msg:${fieldMissing.id}: 미작성(교훈필드결손)`);
+      expect(report1).toContain(`msg:${sourceInsufficient.id}: 미완(원문근거부족)`);
+      expect(report1).not.toContain(`msg:${sourceInsufficient.id}: 미작성`);
+      expect(report1).toContain(`msg:${followupUnobserved.id}: 후속미관측`);
+      expect(report1).toContain(`msg:${followupObserved.id}: 실제후속`);
+      expect(report1).toContain(`관측 msg:${hitSignal.id}`);
+
+      // Byte-for-byte immutability after repeated report/readback + single card per incident.
+      expect([fieldMissing.id, sourceInsufficient.id, followupUnobserved.id, followupObserved.id].map(bytesOf)).toEqual(beforeBytes);
+      for (const id of [fieldMissing.id, sourceInsufficient.id, followupUnobserved.id, followupObserved.id]) {
+        expect((db.query('SELECT count(*) AS n FROM op_proxy_lesson_drafts WHERE message_id=?').get(id) as { n: number }).n).toBe(1);
+      }
+
+      // Re-fill must preserve existing `after:<id>` baseline so hitSignal stays observed.
+      const beforeOutcome = snap(followupObserved.id).outcome;
+      expect(beforeOutcome).toBe(`after:${followupObserved.id}`);
+      fillProxyLesson(db, followupObserved.id, '알림 지연', 'sig-observed-hit', '경보 복구');
+      expect(snap(followupObserved.id).outcome).toBe(beforeOutcome);
+      expect([fieldMissing.id, sourceInsufficient.id, followupUnobserved.id, followupObserved.id].map(bytesOf)).toEqual(beforeBytes);
+
+      // Re-fill on sourceInsufficient preserves its `after` baseline too and still keeps it incomplete (`미완(원문근거부족)`).
+      fillProxyLesson(db, sourceInsufficient.id, '경보 누락 보완', 'sig-insufficient', '점검 보완');
+      expect(snap(sourceInsufficient.id).outcome).toBe(`after:${sourceInsufficient.id}`);
+      const afterRefill = partitionProxyLessons(db, now);
+      expect(afterRefill.entries.find(e => e.messageId === sourceInsufficient.id)?.state).toBe('원문근거부족');
+      expect(afterRefill.entries.find(e => e.messageId === followupObserved.id)?.hitMsgId).toBe(hitSignal.id);
+
+      // An evidence-insufficient retrospective in isolated retroDraft remains incomplete when required evidence is missing.
+      const stateDir = join(dir, 'state');
+      const seatDir = join(dir, 'seat');
+      mkdirSync(join(seatDir, 'OP', 'retro'), { recursive: true });
+      const retroFile = join(seatDir, 'OP', 'retro', 'partition.md');
+      retroDraft(
+        {
+          graphId: 'op-retro',
+          runId: 'partition',
+          input: { stage: 'shadow', window: now.toISOString(), attempt: 1, shadowDir: join(dir, 'shadow'), vars: { stateRoot: stateDir, seatState: seatDir } },
+          nodeInput: { seat: 'OP', file: retroFile, measures: [] },
+        },
+        { now: () => now, proxyReport: n => proxyLessonReport(db, n) },
+      );
+      const retroText = readFileSync(retroFile, 'utf8');
+      expect(retroText).toContain(`msg:${sourceInsufficient.id}: 미완(원문근거부족)`);
+      const withoutPriorResult = retroText
+        .replace('- 원인 가설: ', '- 원인 가설: 경보 누락')
+        .replace('- 다음 손잡이: ', '- 다음 손잡이: 점검')
+        .replace('- 저해 근거 ID: ', `- 저해 근거 ID: msg:${sourceInsufficient.id}`)
+        .replace('- 구조 가설: ', '- 구조 가설: 원문 근거 부족 분리')
+        .replace('- 이번 실행 행동: ', '- 이번 실행 행동: 상태 분리 기록');
+      expect(unfilledRetroSections(withoutPriorResult)).toHaveLength(1);
     } finally { db.close(); store.close(); }
   });
 

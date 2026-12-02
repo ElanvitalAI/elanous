@@ -25,7 +25,7 @@ const CAT: HostSpec[] = [
 ];
 const req = (ramGiB: number, extra: Partial<CapacityRequest> = {}): CapacityRequest =>
   ({ ramGiB, ttlMin: 240, count: 1, reason: 'sim', requester: 'OP', ...extra });
-const reserve = () => writeFileSync(join(root, 'reservation.json'), JSON.stringify({ active: true, host: 'node-b', nonReleaseSlots: 1, phase: 'window', version: '9.9.9', since: now.toISOString() }));
+const reserve = () => writeFileSync(join(root, 'reservation.json'), JSON.stringify({ active: true, host: 'msb1', nonReleaseSlots: 1, phase: 'window', version: '9.9.9', since: now.toISOString() }));
 // 출처: #40170 CapacityPolicy — sim fixture budget (not a product bound)
 const policy = { cloudBudgetUsd: 10, maxLoadPerCpu: 0.8, releaseReservedHosts: ['lan512'] };
 
@@ -145,12 +145,12 @@ describe('catalog discovery', () => {
     const sh = (cmd: string, args: string[]) => {
       if (cmd.endsWith('cloud-vm.sh')) return { status: 0, stdout: '# host\naws1\taws\tx\ty\tr8g.4xlarge\tlinux\t-\naws2\taws\tx\ty\tweird.type\tlinux\t-\n' };
       const host = args[4];
-      if (host === 'node-b') return { status: 0, stdout: `${512 * 2 ** 30} 32 3.5 ${100 * 2 ** 20}\n` };
+      if (host === 'msb1') return { status: 0, stdout: `${512 * 2 ** 30} 32 3.5 ${100 * 2 ** 20}\n` };
       return { status: 255, stdout: '' };
     };
     const { hosts, failed } = discoverCatalog(root, now, { sh, seatState: seat });
     const by = Object.fromEntries(hosts.map(h => [h.host, h]));
-    expect([by['node-b']!.ramGiB, by['node-b']!.cpu, by['node-b']!.load1, by['node-b']!.diskGiB, by['node-b']!.source]).toEqual([512, 32, 3.5, 100, 'discovered']);
+    expect([by['msb1']!.ramGiB, by['msb1']!.cpu, by['msb1']!.load1, by['msb1']!.diskGiB, by['msb1']!.source]).toEqual([512, 32, 3.5, 100, 'discovered']);
     expect([by['aws1']!.ramGiB, by['aws1']!.ratePerHourUsd]).toEqual([128, 1.5]);
     expect(failed).toContainEqual({ host: 'aws2', why: 'unknown instance type weird.type' });
     expect(failed).toContainEqual({ host: 'minim5', why: 'ssh probe failed (exit 255)' });

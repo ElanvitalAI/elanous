@@ -65,6 +65,7 @@ import { requireInProcessHandler, type InProcessHandlerRegistry, type InProcessH
 import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches, isCapabilityRecipe } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
 import { CAP_REQUIREMENT, capChangeAllowed, capRefusalReason, graphRunCap, nodeEffectiveCap } from './cap-inherit.js';
+import { assertLoopRelationsRegistered } from './loop-relations.js';
 import { interpolate } from '../workflow-runtime/variables.js';
 import { assertGraphManifestRecipeAllowed, assertGraphManifestTemplate, loadGraphManifestForFile, type GraphManifestDeclaration } from './graph-manifest-loader.js';
 import type { BashNode, ClassifyNode, NodeExecContext, NodeOutput, WorkflowDeps } from '../workflow-runtime/types.js';
@@ -100,6 +101,9 @@ import { GH_ACTOR_ENV, graphRunActor } from '../kit/gh-governor/index.js';
 import { MAIL_DOOR_ENV } from '../kit/mail-door/index.js';
 import { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
 import type { GraphGrowthScope, GraphLoopBudgetScope, GraphNodeLifecycleEvent, GraphNodeLifecyclePhase, GraphRun, GraphRunOptions, GraphRunState, S2CorrectionBudget } from './runner-types.js';
+import { capsulePolicyKindForTool, capsuleRequestedBackground, createCapsulePolicy } from '../core-turn/capsule-policy.js';
+import { readUserConfigObject } from '../user-config/read.js';
+import { userConfigPath } from '../nexus/config/paths.js';
 
 /** RELEASE-RESUME-AFTER-CUT-PUSHED: cut node ids live in scripts/release-loop/release-node-ids.ts (plugin layer). */
 function findReleaseCutNode<T extends { nodeId: string }>(nodes: readonly T[]): T | undefined {
@@ -883,7 +887,7 @@ export function realRunBash(onSpawn: (pid: number) => boolean, graceMs = NODE_KI
     let hardKill: ReturnType<typeof setTimeout> | undefined;
     let failure: Error | undefined;
     let settled = false;
-    // spawn (not execFile): Bun's execFile ignores `detached` (measured on node-b 11-30 — the child shared the runner's
+    // spawn (not execFile): Bun's execFile ignores `detached` (measured on msb1 11-30 — the child shared the runner's
     // group and kill(-pid) hit ESRCH). detached = the node leads its own process group, so a stop reaches the forked command.
     const child = spawn('/bin/bash', ['-c', body], { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const out: Buffer[] = []; const err: Buffer[] = [];
@@ -1661,6 +1665,8 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   const variant = options.variant ? createGraphVariant({ template: graph, ...options.variant }) : undefined;
   if (variant && !variant.ok) throw new Error(`graph variant rejected: ${JSON.stringify(variant.rejections)}`);
   if (variant?.ok) graph = variant.template;
+  // LOOP-RELATIONS-REGISTER-CHECK: fail-closed pre-start verification of loop.relations & trigger.from.
+  assertLoopRelationsRegistered(graph, options.deps?.loopRelationsRegistry);
   if (graph.nodes.some(node => node.memory)) assertGraphMemoryIdentity(options.deps?.memoryIdentity);
   const memoryBinding = resolveRunnerMemoryBinding(options.deps, root);
   if (graphExtensionLedger) graphExtensionLedger = { ...graphExtensionLedger, graphHash: graphVersionHash(graph) };
@@ -1882,6 +1888,31 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   }
   let launchClaimDir: string | undefined;
   const runId = safeSegment(options.resumeRunId ?? launchRunId ?? options.runId ?? randomUUID());
+  // CAPSULE-A1-GRAPH-AXIS-FU (#39534 / JUD-B #128362): emit the A1 judgment row
+  // (`turn-life:capsule-policy`) on the real graph-runner axis so graph runs share the
+  // exact same policy contract (tool='GraphRun', kind='graph', mode, syncCapMs, reason)
+  // as the core-turn dispatch junction. Observability-only, fail-open.
+  try {
+    const graphKind = capsulePolicyKindForTool('GraphRun');
+    if (graphKind !== null) {
+      const graphCapsulePolicy = createCapsulePolicy({
+        turnConfig: () => {
+          const injected = options.capsulePolicyTurnConfig;
+          if (typeof injected === 'object' && injected !== null) return injected;
+          return readUserConfigObject(userConfigPath())?.turn;
+        },
+        correlation: {
+          turnId: runId,
+          ...(options.capsulePolicySessionId ? { sessionId: options.capsulePolicySessionId } : {}),
+        },
+      });
+      graphCapsulePolicy.decide({
+        tool: 'GraphRun',
+        kind: graphKind,
+        requestedBackground: capsuleRequestedBackground('GraphRun', options.input),
+      });
+    }
+  } catch { /* observability is fail-open */ }
   const suppliedS2Budget = options.s2CorrectionBudget;
   const savedS2Budget = saved?.s2CorrectionBudget;
   // S2-RESUME-CORRECTION-BUDGET-POLICY (#37896 r3 MF): start may omit the budget (zero corrections; the
@@ -4010,7 +4041,10 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
             portMemoryWrites = await applyHandlerMemory(memoryBinding, { graphId, runId, nodeId: current }, result.memory, approverFor);
           }
           reportedNodeOutcome = result.outcome;
-          output = redactSerializedJson({ ...(result.result === undefined ? {} : { result: result.result }),
+          // ELAN-V5 S6.a: an in-process node's spend reaches the USD meter (reportedCostUsd reads the top-level costUsd).
+          const handlerCost = result.costUsd ?? (result.evidence as { costUsd?: unknown } | undefined)?.costUsd;
+          output = redactSerializedJson({ ...(handlerCost === undefined ? {} : { costUsd: handlerCost }),
+            ...(result.result === undefined ? {} : { result: result.result }),
             ...(portMemoryWrites?.length ? { portMemory: { writes: portMemoryWrites } } : {}),
             ...(result.evidence === undefined ? {} : { evidence: result.evidence }), outcome: result.outcome,
             ...(node.contract?.outputs.includes('undo') && result.undo !== undefined ? { undo: result.undo } : {}),

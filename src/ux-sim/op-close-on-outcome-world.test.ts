@@ -60,6 +60,17 @@ describe('OP-CLOSE-ON-OUTCOME sim (fake clock)', () => {
     expect(typeof entry?.checkAt).toBe('string');
   });
 
+  test('edge #40202: waitForPr alone is not the outcome — OP request with waitForPr but no watch is refused before storing', async () => {
+    const w = world();
+    await expect(dispatchMsgPost({ from: 'OP', to: 'TC', body: 'please land #77', intent: 'request', waitForPr: 77 }, { openStore: w.store, followUp: w.followUp }))
+      .rejects.toThrow("OP request needs 'watch' (the done-when outcome: cell-status:<id>=<status> · pr-merged:<n> · pregate-receipt:<n> · seat-idle:<SEAT> · file-exists:<path>) — a sent request or a reply is not the outcome");
+    // waitForPr with an explicit watch (the supported spelling) still passes and records the done-when.
+    const ok = await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'please land #77', intent: 'request', waitForPr: 77, watch: 'pr-merged:77' }, { openStore: w.store, followUp: w.followUp });
+    expect(ok.output).toContain('watch pr-merged:77');
+    const [entry] = w.ledger.list('OP');
+    expect(entry?.doneWhen).toBe('pr-merged:77');
+  });
+
   for (const seed of [3, 11, 29]) {
     test(`seed ${seed}: done only where the predicate holds; fails → refused, then reassigned/blocked; missing → refused`, async () => {
       const w = world();

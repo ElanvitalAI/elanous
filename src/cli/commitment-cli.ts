@@ -47,6 +47,41 @@ export function registerCommitmentCommands(program: Command, deps: CommitmentCli
       }
     });
 
+  // COS-LOOP-V4 PR-2 — commitment hygiene by hand: the plan (dry-run) or one sweep (--apply · the OP pulse digest runs it each read).
+  cmd.command('hygiene').description('Commitment hygiene (graphs/policies/commitment-hygiene.yaml) — owner alias · nudge at the first due · incident ⊕ close at the second · ownerless closed; dry-run unless --apply')
+    .option('--seat <seat>', 'Seat ledger', 'OP')
+    .option('--apply', 'Run the sweep (nudge mails · incidents · closes)')
+    .option('--json')
+    .action(async (opts: { seat: string; apply?: boolean; json?: boolean }) => {
+      try {
+        const h = await import('../commitment/hygiene.js');
+        const policy = h.loadHygienePolicy();
+        if (!policy) throw new Error('graphs/policies/commitment-hygiene.yaml missing or malformed');
+        const ledger = ledgerOf(); const seat = opts.seat.trim().toUpperCase(); const nowMs = Date.now();
+        if (opts.apply) {
+          const facts = h.liveProtectFacts();
+          let r: ReturnType<typeof h.sweepHygiene>;
+          try { r = h.sweepHygiene(seat, { ledger, policy, nowMs, facts, ...h.liveHygienePorts() }); } finally { facts.close(); }
+          if (opts.json) out.log(JSON.stringify(r)); else out.log(`hygiene ${seat}: owner moved ${r.reowned} · nudged ${r.nudged} · closed ${r.closed} (ownerless ${r.ownerless}) · incidents ${r.incidents.length}${r.incidents.length ? ` — ${r.incidents.join(' · ')}` : ''}`);
+          return;
+        }
+        const live = ledger.list(seat, { status: ['open', 'blocked'] });
+        const facts = h.liveProtectFacts();
+        let plan: ReturnType<typeof h.hygienePlan>; let protectedN = 0;
+        try { plan = h.hygienePlan(seat, live, policy, nowMs, facts); protectedN = live.filter(e => h.protectReason(e, policy, nowMs, facts) !== null).length; } finally { facts.close(); }
+        const whose = { mine: 0, 'not-due': 0, delegated: 0 } as Record<string, number>;
+        for (const e of live) whose[h.digestOwnerOf(e, policy, nowMs)] = (whose[h.digestOwnerOf(e, policy, nowMs)] ?? 0) + 1;
+        const n = (k: string) => plan.filter(a => a.kind === k);
+        const summary = { seat, live: live.length, digest: whose, reowner: n('reowner').length, nudge: n('nudge').map(a => a.kind === 'nudge' ? `${a.owner} ${a.ids.length}` : ''),
+          protected: protectedN, close: n('close').length, ownerless: n('close').filter(a => a.kind === 'close' && !a.owner).length, incidents: n('incident').map(a => a.kind === 'incident' ? `${a.owner} ${a.ids.length}` : '') };
+        if (opts.json) out.log(JSON.stringify(summary, null, 2));
+        else out.log(`hygiene ${seat} (dry-run): live ${summary.live} · digest mine ${whose.mine} / not-due ${whose['not-due']} / delegated ${whose.delegated} · owner moves ${summary.reowner} · nudge ${summary.nudge.join(' · ') || 0} · protected ${summary.protected} · close ${summary.close} (ownerless ${summary.ownerless}) · incidents ${summary.incidents.join(' · ') || 0} — --apply to run`);
+      } catch (error) {
+        out.error(`commitment hygiene: ${error instanceof Error ? error.message : String(error)}`);
+        setExitCode(2);
+      }
+    });
+
   // COND-WATCH — the open conditions every seat is waiting on (armed wakers), and one sweep by hand (the trigger runs it every 5 min).
   cmd.command('watches').description('List open conditions (armed watches) — what each seat waits on, oldest horizon first; stale = retired by the next live sweep')
     .option('--seat <seat>', 'Only this seat')

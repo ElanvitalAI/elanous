@@ -6,3 +6,5 @@ apiVersion: elanous.dev/plugin/v2
 loopAgent: ../../graphs/loop-agents/guardian/agent.yaml
 trust: builtin
 capabilities: [proc:elanous]
+scenes:
+  - scenes/guardian-install-smoke.json

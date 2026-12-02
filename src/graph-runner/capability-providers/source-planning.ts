@@ -6,12 +6,26 @@ import { checkArchitectureDocument } from '../app-build/architecture-check.js';
 import { extractMermaidBlocks, parseMermaidBlocks, replaceFailedMermaidBlocks,
   type MermaidReplacement } from '../app-build/mermaid-parse.js';
 import { APP_BUILD_MAX_REPAIRS, ARCHITECTURE_SECTIONS, parsePlanningStage } from '../app-build/contracts.js';
+import {
+  buildBoundedInterviewCard,
+  detectInterviewMode,
+  runBoundedInterview,
+  type BoundedInterviewCard,
+  type BoundedInterviewQuestion,
+  type BoundedInterviewReply,
+} from '../app-build/bounded-interview.js';
 
 type PlanningStage = 'assumptions' | 'architecture' | 'file-plan';
 export interface PlanningModelReply { text: string; provider: string; model: string }
+export interface SourcePlanningInterviewDeps {
+  readonly askUser?: (card: BoundedInterviewCard, signal?: AbortSignal) => Promise<BoundedInterviewReply>;
+  readonly timeoutMs?: number;
+  readonly questions?: readonly BoundedInterviewQuestion[];
+}
 export interface SourcePlanningDeps {
   callLLM?: (prompt: string, signal?: AbortSignal) => Promise<PlanningModelReply>;
   checkArchitecture?: (value: { markdown: string; sections: Record<string, string> }) => { ok: boolean; issues: unknown[] };
+  interview?: SourcePlanningInterviewDeps;
 }
 const stages: PlanningStage[] = ['assumptions', 'architecture', 'file-plan'];
 const contract = (stage: PlanningStage): GraphContractId => `source-planning.${stage}@1`;
@@ -22,14 +36,14 @@ const filePlanRoles = ['architecture', 'frontend', 'backend', 'database', 'test'
 const filePlanRolesText = filePlanRoles.join(', ');
 const architectureMarkdownSkeleton = [
   'Keep these eight required level-two section headings in this order, followed by references. Fill every section with application-specific facts; put each diagram inside its named section, not under a separate diagram heading:',
-  '## context', 'Describe actors, trust boundaries, and containers. Fill this empty Mermaid fence with graph or flowchart syntax.', '```mermaid', '```',
-  '## dataModel', 'Describe entities, keys, and relationships. Fill this empty Mermaid fence with erDiagram syntax.', '```mermaid', '```',
-  '## api', 'Describe methods, paths, schemas, errors, and authorization.',
-  '## sequences', 'Describe the core request and failure flow. Fill this empty Mermaid fence with sequenceDiagram syntax.', '```mermaid', '```',
-  '## deployment', 'Describe the runnable local topology; label unbuilt cloud design as a proposal.',
-  '## security', 'Describe identity, secrets, validation, and data boundaries.',
-  '## tradeOffs', 'Describe assumptions, measured limits, and alternatives.',
-  '## operations', 'Describe health, logs, restart, and undo.',
+  '## context', 'Describe actors, trust boundaries, and containers (FE, BE, DB, relay). Fill this empty Mermaid fence with graph or flowchart syntax.', '```mermaid', '```',
+  '## dataModel', 'Describe entities, primary/foreign keys, constraints, and relationships. Fill this empty Mermaid fence with erDiagram syntax.', '```mermaid', '```',
+  '## api', 'Describe HTTP methods, paths, request/response schemas, status/error codes, and authorization.',
+  '## sequences', 'Describe the core request and concurrency/conflict failure flow (for example 409/lock/rollback). Fill this empty Mermaid fence with sequenceDiagram syntax.', '```mermaid', '```',
+  '## deployment', 'Describe the runnable local topology and an explicit GCP expansion proposal labeled as unbuilt.',
+  '## security', 'Describe identity/auth, input validation, secrets, and data boundaries.',
+  '## tradeOffs', 'Describe scalability/capacity assumptions, measured limits, alternatives, and trade-off decisions.',
+  '## operations', 'Describe /health check, structured logs, restart, and undo.',
   '## references', 'Use a real relative link to a planned artifact, for example [API contract](backend/api.md). Include that target in the file plan.',
 ].join('\n');
 
@@ -119,12 +133,13 @@ export function createSourcePlanningRegistry(deps: SourcePlanningDeps = {}): Gra
   const callLLM = deps.callLLM ?? configuredModelCaller();
   return registerGraphCapabilityProviderDeclaration(registry, {
     id: 'source-planning', provides: stages.map(contract), tier: 'byok',
-    invoke: async context => runStage(context, callLLM, deps.checkArchitecture ?? checkArchitectureDocument),
+    invoke: async context => runStage(context, callLLM, deps.checkArchitecture ?? checkArchitectureDocument, deps.interview),
   });
 }
 
 async function runStage(context: InProcessHandlerContext, callLLM: NonNullable<SourcePlanningDeps['callLLM']>,
-  checkArchitecture: NonNullable<SourcePlanningDeps['checkArchitecture']>): Promise<InProcessHandlerResult> {
+  checkArchitecture: NonNullable<SourcePlanningDeps['checkArchitecture']>,
+  interview?: SourcePlanningInterviewDeps): Promise<InProcessHandlerResult> {
   const stage = object(context.input).stage as PlanningStage;
   if (!stages.includes(stage) || context.requires !== contract(stage)) return { ok: false, outcome: 'failed', error: 'PLANNING_STAGE_MISMATCH' };
   if (!context.verifiedOwnerId) return { ok: false, outcome: 'failed', error: 'VERIFIED_OWNER_REQUIRED' };
@@ -256,13 +271,42 @@ async function runStage(context: InProcessHandlerContext, callLLM: NonNullable<S
           continue;
         }
       }
+      let interviewEvidence: Record<string, unknown> = {};
+      if (stage === 'assumptions' && interview?.askUser) {
+        const mode = detectInterviewMode(input.ask, input.deepInterview === true);
+        const rawAssumptions = Array.isArray(value.assumptions)
+          ? value.assumptions as Array<{ statement: string; source: 'assumed' | 'user' }>
+          : [];
+        const card = buildBoundedInterviewCard({
+          ask: input.ask,
+          assumptions: rawAssumptions,
+          questions: interview.questions,
+          mode,
+        });
+        const resolution = await runBoundedInterview({
+          ask: input.ask,
+          card,
+          askUser: interview.askUser,
+          timeoutMs: interview.timeoutMs,
+          skip: input.skipInterview === true,
+          signal: context.signal,
+        });
+        value.assumptions = resolution.resolvedAssumptions;
+        interviewEvidence = {
+          interviewMode: resolution.mode,
+          interviewRoundsRun: resolution.roundsRun,
+          interviewOutcome: resolution.outcome,
+          interviewCard: resolution.card,
+          assumptionsSealSha256: resolution.assumptionsSealSha256,
+        };
+      }
       const common = { repairUsed: used + repair, stage, buildComplete: false, nextStage: stage === 'file-plan' ? 'files' : stages[stages.indexOf(stage) + 1] };
-      const result = stage === 'assumptions' ? { ...common, ...value }
+      const result = stage === 'assumptions' ? { ...common, ...value, ...interviewEvidence }
         : stage === 'architecture' ? { ...common, architecture: value }
           : { ...common, ...value, assumptions: assumed.assumptions, architecture: architecture.architecture, planningComplete: true };
       return { ok: true, outcome: 'done', result, evidence: { stage, provider: reply.provider, model: reply.model,
         outputSha256: createHash('sha256').update(reply.text).digest('hex'), repairUsed: used + repair, runId: context.runId,
-        ...mermaidEvidence } };
+        ...mermaidEvidence, ...interviewEvidence } };
     } catch {
       lastError = 'PLANNING_OUTPUT_INVALID';
       repairInstruction = stage === 'file-plan' && decoded !== undefined

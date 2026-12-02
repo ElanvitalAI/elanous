@@ -114,13 +114,13 @@ export function registerPhaseCommands(program: Command): void {
 
   ph.command('calibrate').description('COS draft: facts ⊕ effect ⊕ bottleneck ⊕ sim-world dry-run (seeds · mean±sd) → best plan · --adopt/--reject = OP decision')
     .option('--dry-run', 'run the sim-world compare here and print the table (writes nothing)')
-    .option('--adopt <id>', 'OP adopts a recommended calibration → one desired row').option('--reject <id>', 'OP rejects it')
+    .option('--adopt <id>', 'OP adopts a recommended calibration → one desired row').option('--reject <id>', 'OP rejects it (inside the reject window: COS never adopts it · after a delegated adoption: the prior knobs come back)')
     .option('--why <text>', 'reason (reject)', '').option('--by <seat>', 'decider', 'OP').option('--json')
     .action(async (o: { dryRun?: boolean; adopt?: string; reject?: string; why: string; by: string; json?: boolean }) => {
       try {
         const { l, root } = await ctx(); const now = new Date();
         if (o.adopt) { const r = l.adoptCalibration(root, o.adopt, o.by.toUpperCase(), now); console.log(o.json ? JSON.stringify(r) : `채택 ${o.adopt} → ${r.id} · 국면 ${r.phase} · 손잡이 ${JSON.stringify(r.knobs)} · 감독자 다음 틱 수렴`); return; }
-        if (o.reject) { l.rejectCalibration(root, o.reject, o.by.toUpperCase(), o.why || '기각', now); console.log(`기각 ${o.reject}`); return; }
+        if (o.reject) { console.log(l.rejectCalibration(root, o.reject, o.by.toUpperCase(), o.why || '기각', now)); return; }
         const { calibrate } = await import('../kit/op-phase/calibrate.js');
         const { policy, active, rows } = l.liveActive(root, now.getTime(), { write: !o.dryRun });
         const defs = l.liveAgentDefs(policy);
@@ -143,13 +143,13 @@ export function registerPhaseCommands(program: Command): void {
   // RECOVERY — the emergency path (대표 22:1x · the run doctor's rows · RUN-DOCTOR-HINTS detects the cluster)
   ph.command('recover').description('run doctor: same-cause surge → incident ⊕ phase-request rows · auto_enter → RECOVERY now (+ OP card, cancellable)')
     .requiredOption('--cause <key>', 'cause key').requiredOption('--count <n>', 'how many').requiredOption('--owner <seat>', 'the fix owner')
-    .option('--hands <a,b>', 'hands hit', '').option('--kinds <a,b>', 'job kinds to hold', '').option('--by <seat>', 'requester (default recovery.requester)')
+    .option('--hands <a,b>', 'hands hit', '').option('--kinds <a,b>', 'job kinds to hold', '').option('--cells <a,b>', 'the cause\'s cells (DSP stops assigning · the butler holds their signs)', '').option('--prs <n,m>', 'the cause\'s PRs (sign hold · desk hold)', '').option('--by <seat>', 'requester (default recovery.requester)')
     .option('--why <text>', 'one line').option('--json')
-    .action(async (o: { cause: string; count: string; owner: string; hands: string; kinds: string; by?: string; why?: string; json?: boolean }) => {
+    .action(async (o: { cause: string; count: string; owner: string; hands: string; kinds: string; cells: string; prs: string; by?: string; why?: string; json?: boolean }) => {
       try {
         const { l, root } = await ctx(); const n = Number(o.count); if (!Number.isFinite(n) || n < 1) throw new Error(`--count ${o.count}`);
         const split = (x: string): string[] => x.split(',').map(t => t.trim()).filter(Boolean);
-        const r = l.requestRecovery(root, { cause: o.cause, count: n, hands: split(o.hands), owner: o.owner, kinds: split(o.kinds), ...(o.by ? { by: o.by } : {}), ...(o.why ? { why: o.why } : {}) }, new Date());
+        const r = l.requestRecovery(root, { cause: o.cause, count: n, hands: split(o.hands), owner: o.owner, kinds: split(o.kinds), cells: split(o.cells), prs: split(o.prs).map(Number).filter(x => Number.isSafeInteger(x) && x > 0), ...(o.by ? { by: o.by } : {}), ...(o.why ? { why: o.why } : {}) }, new Date());
         console.log(o.json ? JSON.stringify(r) : r.line);
       } catch (e) { fail(e, 2); }
     });

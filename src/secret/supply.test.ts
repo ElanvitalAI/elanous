@@ -36,16 +36,16 @@ describe('parseSupplyTarget', () => {
   test('4 shapes', () => {
     expect(parseSupplyTarget('pod:job-1')).toEqual({ kind: 'pod', name: 'job-1' });
     expect(parseSupplyTarget('ta:card-7')).toEqual({ kind: 'ta', name: 'card-7' });
-    expect(parseSupplyTarget('host:node-b')).toEqual({ kind: 'host', name: 'node-b' });
+    expect(parseSupplyTarget('host:msb1')).toEqual({ kind: 'host', name: 'msb1' });
     expect(parseSupplyTarget('/tmp/x')).toEqual({ kind: 'config-dir', name: '/tmp/x' });
   });
   test('bare name / traversal / bad chars refused', () => {
-    for (const bad of ['node-b', 'pod:', 'pod:a b', '/a/../b', 'host:;rm', '']) expect(parseSupplyTarget(bad)).toBeNull();
+    for (const bad of ['msb1', 'pod:', 'pod:a b', '/a/../b', 'host:;rm', '']) expect(parseSupplyTarget(bad)).toBeNull();
   });
 });
 
 describe('policy schema (비밀 0 · owner 만)', () => {
-  test('valid', () => expect(validateSupplyPolicy({ version: 1, allow: [{ item: 'codex', targets: ['host:node-b', 'config-dir'] }] }).ok).toBe(true));
+  test('valid', () => expect(validateSupplyPolicy({ version: 1, allow: [{ item: 'codex', targets: ['host:msb1', 'config-dir'] }] }).ok).toBe(true));
   test.each([
     ['sk-', 'sk-abcdef'], ['ghp_', 'ghp_abc'], ['ems_', 'ems_abc'], ['emt_', 'emt_abc'], ['eyJ', 'eyJhbGci'],
   ])('rejects key shape %s as item', (_n, item) => expect(validateSupplyPolicy({ version: 1, allow: [{ item, targets: ['host'] }] }).ok).toBe(false));
@@ -87,23 +87,23 @@ describe('checkSupplyAllowed', () => {
 
 describe('supply (default deny · delegate · ledger)', () => {
   test('no policy file = refuse, nothing delegated, ledger row', async () => {
-    const r = await supply({ item: 'codex', to: 'host:node-b' }, deps());
+    const r = await supply({ item: 'codex', to: 'host:msb1' }, deps());
     expect(r).toMatchObject({ ok: false, reason: 'policy-missing' });
     expect(calls).toEqual([]);
     expect(readSupplyLedger(dir)[0]).toMatchObject({ action: 'refused', reason: 'policy-missing', who: 'tester' });
   });
   test('empty allow = refuse', async () => {
     policy({ version: 1, allow: [] });
-    expect(await supply({ item: 'codex', to: 'host:node-b' }, deps())).toMatchObject({ ok: false, reason: 'item-not-allowed' });
+    expect(await supply({ item: 'codex', to: 'host:msb1' }, deps())).toMatchObject({ ok: false, reason: 'item-not-allowed' });
     expect(calls).toEqual([]);
   });
   test('codex to host → oauth delegate; ledger has who/item/target/when, no value', async () => {
-    policy({ version: 1, allow: [{ item: 'codex', targets: ['host:node-b'] }] });
-    const r = await supply({ item: 'codex', to: 'host:node-b', ttlMs: 60_000 }, deps());
-    expect(r).toMatchObject({ ok: true, via: 'oauth-lease', target: 'host:node-b', leaseId: 'lease-oauth-1' });
-    expect(calls).toEqual(['oauth:node-b']);
+    policy({ version: 1, allow: [{ item: 'codex', targets: ['host:msb1'] }] });
+    const r = await supply({ item: 'codex', to: 'host:msb1', ttlMs: 60_000 }, deps());
+    expect(r).toMatchObject({ ok: true, via: 'oauth-lease', target: 'host:msb1', leaseId: 'lease-oauth-1' });
+    expect(calls).toEqual(['oauth:msb1']);
     const rows = readSupplyLedger(dir);
-    expect(rows[0]).toMatchObject({ action: 'supply', who: 'tester', item: 'codex', target: 'host:node-b', at: new Date(NOW).toISOString() });
+    expect(rows[0]).toMatchObject({ action: 'supply', who: 'tester', item: 'codex', target: 'host:msb1', at: new Date(NOW).toISOString() });
     expect(statSync(join(dir, SUPPLY_LEDGER_FILE)).mode & 0o777).toBe(0o600);
   });
   test('static key to config-dir → static delegate', async () => {
@@ -113,7 +113,7 @@ describe('supply (default deny · delegate · ledger)', () => {
     expect(calls).toEqual(['static:zai:/tmp/cfg']);
   });
   test('host not in exact list refused', async () => {
-    policy({ version: 1, allow: [{ item: 'codex', targets: ['host:node-b'] }] });
+    policy({ version: 1, allow: [{ item: 'codex', targets: ['host:msb1'] }] });
     expect(await supply({ item: 'codex', to: 'host:gcp1' }, deps())).toMatchObject({ ok: false, reason: 'target-not-allowed' });
     expect(calls).toEqual([]);
   });
@@ -136,7 +136,7 @@ describe('supply (default deny · delegate · ledger)', () => {
     expect(readFileSync(join(dir, SUPPLY_LEDGER_FILE), 'utf8')).not.toContain(CANARY);
   });
   test('invalid target / item refused before policy', async () => {
-    expect(await supply({ item: 'codex', to: 'node-b' }, deps())).toMatchObject({ ok: false, reason: 'invalid-target' });
+    expect(await supply({ item: 'codex', to: 'msb1' }, deps())).toMatchObject({ ok: false, reason: 'invalid-target' });
     expect(await supply({ item: 'bad item', to: 'host:x' }, deps())).toMatchObject({ ok: false, reason: 'invalid-item' });
   });
   test('revoke: static, oauth, unknown', async () => {
@@ -144,6 +144,18 @@ describe('supply (default deny · delegate · ledger)', () => {
     expect(await revokeSupply('lease-oauth-1', deps())).toEqual({ ok: true });
     expect(await revokeSupply('nope-lease', deps())).toEqual({ ok: false });
     expect(readSupplyLedger(dir).map((x) => x.action)).toEqual(['revoke', 'revoke', 'revoke']);
+  });
+  test('revoke: a Pod/TA lease goes back through the injector pair (podRevoke) — never left to TTL · unwired = not revoked', async () => {
+    policy({ version: 1, allow: [{ item: 'gh-token', targets: ['ta'] }] });
+    const mounted = new Set<string>();
+    const pod = { podSupply: async () => { mounted.add('pod-lease-7'); return { leaseId: 'pod-lease-7', expiresAt: NOW + 1000 }; },
+      podRevoke: async (id: string) => mounted.delete(id), staticRevoke: async () => { calls.push('static-revoke'); return false; } };
+    expect(await supply({ item: 'gh-token', to: 'ta:elan-1' }, deps(pod))).toMatchObject({ ok: true, via: 'pod' });
+    expect(await revokeSupply('pod-lease-7', deps({ podSupply: pod.podSupply, staticRevoke: pod.staticRevoke }))).toEqual({ ok: false });
+    expect(mounted.size).toBe(1);
+    expect(await revokeSupply('pod-lease-7', deps(pod))).toEqual({ ok: true });
+    expect(mounted.size).toBe(0);
+    expect(calls).not.toContain('static-revoke');
   });
 });
 
@@ -162,13 +174,13 @@ describe('CLI', () => {
     const lines: string[] = []; const errs: string[] = []; let code = -1;
     const secret = new Command('secret').exitOverride();
     registerSecretSupplyCommand(secret, { output: { log: (l) => lines.push(l), error: (l) => errs.push(l) }, setExitCode: (c) => { code = c; }, supplyDeps: async () => deps(), now: () => NOW });
-    await secret.parseAsync(['supply', 'codex', '--to', 'host:node-b'], { from: 'user' });
+    await secret.parseAsync(['supply', 'codex', '--to', 'host:msb1'], { from: 'user' });
     expect(code).toBe(1); expect(errs.join('\n')).toContain('policy-missing');
     await secret.parseAsync(['supply'], { from: 'user' });
     expect(code).toBe(2);
     policy({ version: 1, allow: [{ item: 'codex', targets: ['host'] }] });
-    await secret.parseAsync(['supply', 'codex', '--to', 'host:node-b'], { from: 'user' });
-    expect(code).toBe(0); expect(lines.join('\n')).toContain('supply ok · codex → host:node-b');
+    await secret.parseAsync(['supply', 'codex', '--to', 'host:msb1'], { from: 'user' });
+    expect(code).toBe(0); expect(lines.join('\n')).toContain('supply ok · codex → host:msb1');
     expect(lines.join('\n') + errs.join('\n')).not.toContain(CANARY);
   });
 });

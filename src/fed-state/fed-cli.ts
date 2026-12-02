@@ -1,8 +1,9 @@
 // `eln fed record|kpi|show|backfill` — the one CLI over the fed-state ledger.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type Fact, isFactType, readFacts, recordFact } from './ledger.js';
-import { fedKpi, formatFedKpi, liveHasWork, showFed } from './kpi.js';
+import { fedKpi, formatFedKpi, liveHasWork, showFed, type FedKpi } from './kpi.js';
 
 export function runFedRecordCli(type: string, opts: { seat?: string; cell?: string; state?: string; from?: string; to?: string; kind?: string; ref?: string; workReady?: boolean; at?: string; source?: string }): number {
   if (!isFactType(type)) { console.error(`fed record: unknown type ${type}`); return 2; }
@@ -15,16 +16,63 @@ export function runFedRecordCli(type: string, opts: { seat?: string; cell?: stri
   return 0;
 }
 
-export function runFedKpiCli(opts: { window?: string; json?: boolean }): number {
+/**
+ * `eln fed kpi [--advanced]` (FED-SNAPSHOT-SINGLE-FLIGHT · 대표 12-02 10:5x «git 조회는 advanced 에서만»):
+ *   light (default) — fact ledger ⊕ msg store only: no git, no board walk. landed/h ⊕ idle-with-work come from the last
+ *     --advanced run (fed-observe.yaml advancedMaxAgeSeconds) for the 1h window; else the ledger-only numbers, said so.
+ *   --advanced — main's git log ⊕ the live board walk of every seat, through the single flight (one run per state root ·
+ *     the result reused for cacheTtlSeconds · a second caller waits or gets the last result) under the hard deadline.
+ */
+export async function runFedKpiCli(opts: { window?: string; json?: boolean; advanced?: boolean }): Promise<number> {
   const now = new Date();
-  const k = fedKpi({ window: opts.window ?? '1h', now, hasWork: liveHasWork(now) });
+  const window = opts.window ?? '1h';
+  const rc = await import('../fed-observe/run-control.js');
+  const policy = rc.readRunControl();
+  let k: FedKpi; let note: string | null = null;
+  if (opts.advanced) {
+    const sf = await import('../kit/single-flight/index.js');
+    const disarm = sf.armHardDeadline(policy.deadlineMs, policy.graceMs);
+    try {
+      const safe = window.replace(/[^0-9a-z]/giu, '');
+      const dir = rc.fedSnapshotDir();
+      const cachePath = join(dir, `kpi-${safe}.json`);
+      const read = (): { at: number; value: FedKpi } | null => {
+        try { const c = JSON.parse(readFileSync(cachePath, 'utf8')) as { at: number; value: FedKpi }; return typeof c.at === 'number' ? c : null; } catch { return null; }
+      };
+      const r = await sf.singleFlight(join(dir, `kpi-${safe}.lock`), policy, read, () => {
+        const v = fedKpi({ window, now, hasWork: liveHasWork(now) });
+        try { mkdirSync(dir, { recursive: true }); const tmp = `${cachePath}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify({ at: Date.now(), value: v })); renameSync(tmp, cachePath); } catch { /* served once */ }
+        return v;
+      });
+      if (r.value) { k = r.value; if (r.source !== 'computed') note = `(advanced result reused · ${Math.round(r.ageMs / 1000)}s old · ${r.source})`; }
+      else { k = fedKpi({ window, now, gitLands: false }); note = '(advanced run busy · no result yet — ledger-only numbers)'; }
+    } finally { disarm(); }
+  } else {
+    k = fedKpi({ window, now, gitLands: false });
+    const adv = window === '1h' ? rc.readAdvancedValues(now.getTime(), policy.advancedMaxAgeMs) : null;
+    if (adv) {
+      const v = adv.values;
+      if (v.landedPerHour !== null) { k.landedPerHour = v.landedPerHour; k.landed = Math.round(v.landedPerHour * k.hours); }
+      if (v.idleWithWork) { k.idleWithWorkSeats = [...v.idleWithWork]; k.idleWithWorkHands = v.idleWithWork.length; }
+      note = `(light · landed/h ⊕ idle-with-work from --advanced ${Math.round(adv.ageMs / 60_000)}m ago)`;
+    } else {
+      // FED-KPI-LANDED-ZERO (LAND-CAPACITY-AUTOSCALE ⑥ · 12-02 17:02 실측: light «landed/h 0» while main took 19 — lands never write a
+      // fact, and no --advanced run was fresh): the pulse's newest throughput row (`eln pulse throughput` · its lands = main's git log of
+      // the last hour — the same reading the guardian's allocator uses, kit/stage-slots measuredThroughput) · no git here.
+      const pulse = window === '1h' ? (() => { try { const ss = require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js'); const sp = require('../autopilot/state-paths.js') as typeof import('../autopilot/state-paths.js'); return ss.measuredThroughput(sp.elanousStateRoot(), [], now.getTime()); } catch { return null; } })() : null;
+      if (pulse && pulse.lands !== null && pulse.from.startsWith('pulse')) {
+        k.landedPerHour = pulse.lands; k.landed = Math.round(pulse.lands * k.hours);
+        note = `(light · landed/h from the ${pulse.from} throughput row · idle-with-work from facts only — \`eln fed kpi --advanced\` for git ⊕ the board walk)`;
+      } else note = '(light · landed/h from the fact ledger · idle-with-work from facts only — `eln fed kpi --advanced` for git ⊕ the board walk)';
+    }
+  }
   // OP-TURN-STATE-FIRST — the saved snapshot's ranked blocker ⊕ «blockers closed without OP» lead the KPIs (one latest.json).
   let top: string[] = []; let closedWithoutOp: unknown = null;
   try {
     const fo = require('../fed-observe/fed-observe-cli.js') as typeof import('../fed-observe/fed-observe-cli.js');
     top = fo.savedTopBlockerLines({ now }); closedWithoutOp = fo.readLatestSnapshot()?.topKpi ?? null;
   } catch { /* no saved snapshot */ }
-  console.log(opts.json ? JSON.stringify({ ...k, closedWithoutOp }) : [...top, formatFedKpi(k)].join('\n'));
+  console.log(opts.json ? JSON.stringify({ ...k, closedWithoutOp, mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k), ...(note ? [note] : [])].join('\n'));
   return 0;
 }
 

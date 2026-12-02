@@ -52,7 +52,7 @@ export const CODEX_LEASE_TTL_FLOOR_MS = 5 * 60_000;
 export const CODEX_LEASE_RENEW_AT_FRACTION = 0.5;
 // 출처: 내부 문서 `HQ-CREDENTIAL-VAULT` §1 (OP codex-mirror-loop.sh:6-22 하드코딩 호스트 목록)
 /** Host allow-list = today's mirror target list (seat-state/OP/tools/codex-mirror-loop.sh:6 · OP 11-12 · 11-16). */
-export const CODEX_LEASE_HOSTS: readonly string[] = ['node-b', 'gcp1', 'gcp2', 'aws1', 'aws2', 'node-c', 'minim5'];
+export const CODEX_LEASE_HOSTS: readonly string[] = ['msb1', 'gcp1', 'gcp2', 'aws1', 'aws2', 'minih', 'minim5'];
 /** Remote store the non-owner Codex provider reads (`codexOwnerMirrorAuthPath`), relative to the remote $HOME.
  *  Source: REMOTE_CODEX_CLI_MIRROR_DIR in src/task-agent/parent-host.ts. */
 export const CODEX_LEASE_REMOTE_DIR = '.elanous/remote-parent-credentials/cli-mirror';

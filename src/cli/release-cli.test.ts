@@ -22,7 +22,8 @@ import { codeRevision, setCodeRevisionRootForTesting } from '../version/code-rev
 import { enableLandingFreeze } from '../release-loop/landing-freeze.js';
 import { fileLeaseStore, serializeLease } from '../hq/lease.js';
 import type { HqDeps } from '../hq/hq.js';
-import { formatResumeGatePlan, GATE_SHARD_JSON_PAGE_MAX_BYTES, isPrerelease, isReleaseVersion, planPublish, prepareRelease, publishRelease, registerReleaseCommands as registerReleaseCommandsImpl, runReleaseInstaller, tagRelease, verifyChecksums, verifyRelease, releaseNotesPageUrl, type ReleaseManifest, type Runner } from './release-cli.js';
+import { DEFAULT_VERIFY_RAIL_ACTOR, formatResumeGatePlan, GATE_SHARD_JSON_PAGE_MAX_BYTES, isPrerelease, isReleaseVersion, planPublish, prepareRelease, publishRelease, readVerifyDocsResult, registerReleaseCommands as registerReleaseCommandsImpl, runReleaseInstaller, tagRelease, verifyChecksums, verifyRelease, verifySelfUpdateEnv, releaseNotesPageUrl, type ReleaseManifest, type Runner } from './release-cli.js';
+import { liveRailDoor } from '../kit/stage-ledger/rail-live.js';
 import { readActiveForceReleaseRun } from './release-single-flight.js';
 import { appendGateShardLedger, gateShardLedgerPath, readGateShardLedger, type GateShardLedgerRow } from '../release-loop/gate-shard-ledger.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
@@ -264,7 +265,7 @@ test('rehearsal recovery validates its ID and refuses ignored RC selection flags
     const cmd = new Command(); registerReleaseCommands(cmd, { ledgerRoot: root }, {}, {}, {}, deps);
     for (const [args, message] of [
       [['--recovery-run', '../bad'], 'invalid run id'],
-      [['--recovery-run', 'fixture', '--remote', 'node-c'], '--shards, --remote, and --pod-pool are unsupported'],
+      [['--recovery-run', 'fixture', '--remote', 'minih'], '--shards, --remote, and --pod-pool are unsupported'],
       [['--recovery-run', 'fixture', '--shards', '12'], '--shards, --remote, and --pod-pool are unsupported'],
       [['--recovery-run', 'fixture', '--pod-pool', 'pool-aws1@aws1:12'], '--shards, --remote, and --pod-pool are unsupported'],
     ] as const) {
@@ -442,7 +443,7 @@ test('recovery apply write-fence denial does not invoke the resume graph', async
   const output = spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => { lines.push(String(chunk)); return true; }) as typeof process.stdout.write);
   const fixture = await seedFailedReleaseRun(root);
   const store = fileLeaseStore(join(instance, 'hq', 'lease.json'), () => 100);
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'node-b' }, hostPath: join(tmpdir(), 'release-cli-test-no-host-marker-' + process.pid), localPath: join(instance, 'hq', 'local.json'),
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(tmpdir(), 'release-cli-test-no-host-marker-' + process.pid), localPath: join(instance, 'hq', 'local.json'),
     seenPath: join(instance, 'hq', 'seen-generation'), now: () => 100, log: (() => {}) as HqDeps['log'] };
   let runBashCalls = 0;
   const rehearsalDeps: RehearsalDeps = { schedules: () => [], lightRc: async () => { throw new Error('write fence bypassed'); } };
@@ -450,7 +451,7 @@ test('recovery apply write-fence denial does not invoke the resume graph', async
   try {
     setElanousConfigDir(instance);
     process.env.ELANOUS_TRACK = 'OP';
-    expect(store.cas(null, serializeLease({ holder: 'node-b', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+    expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
     const cmd = new Command(); registerReleaseCommands(cmd, { ledgerRoot: ledger }, {}, hq, {}, rehearsalDeps, resumeDeps);
     process.exitCode = 0;
     await cmd.parseAsync(['release', 'rehearsal', 'tick', '--recovery-run', fixture.runId, '--apply', '--checkout', fixture.checkout, '--json'], { from: 'user' });
@@ -1197,7 +1198,7 @@ test('isolated schedule and evidence writes bypass the lease; a schedule targeti
   const dir = mkdtempSync(join(tmpdir(), 'release-hq-other-'));
   setElanousConfigDir(dir);
   const store = fileLeaseStore(join(dir, 'lease.json'), () => 100);
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'node-b' }, hostPath: join(tmpdir(), 'release-cli-test-no-host-marker-' + process.pid), localPath: join(dir, 'local.json'), seenPath: join(dir, 'seen-generation'), now: () => 100, log: (() => {}) as HqDeps['log'] };
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(tmpdir(), 'release-cli-test-no-host-marker-' + process.pid), localPath: join(dir, 'local.json'), seenPath: join(dir, 'seen-generation'), now: () => 100, log: (() => {}) as HqDeps['log'] };
   const lines: string[] = [];
   const log = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
   const error = spyOn(console, 'error').mockImplementation((line: string) => { lines.push(line); });
@@ -1206,7 +1207,7 @@ test('isolated schedule and evidence writes bypass the lease; a schedule targeti
     const cli = new Command();
     registerReleaseCommands(cli, {}, { run: () => ({ status: 0, stdout: '[]', stderr: '' }) }, hq);
     const run = async (...args: string[]) => cli.parseAsync(['release', ...args], { from: 'user' });
-    expect(store.cas(null, serializeLease({ holder: 'node-b', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+    expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
     process.exitCode = 0;
     await run('schedule', 'set', '--version', '9.9.9', '--cut-at', '2026-10-04T12:00+09:00');
     expect(process.exitCode).toBe(0);
@@ -1220,7 +1221,7 @@ test('isolated schedule and evidence writes bypass the lease; a schedule targeti
     registerReleaseCommands(fenced, { ledgerRoot: outside }, {}, hq);
     await fenced.parseAsync(['release', 'schedule', 'set', '--version', '9.9.9', '--cut-at', '2026-10-04T12:00+09:00'], { from: 'user' });
     expect(process.exitCode).toBe(4);
-    expect(lines.at(-1)).toContain('본부는 node-b gen 2');
+    expect(lines.at(-1)).toContain('본부는 msb1 gen 2');
     expect(existsSync(join(outside, 'release', 'features.sqlite'))).toBe(false);
   } finally { process.exitCode = before ?? 0; error.mockRestore(); log.mockRestore(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -1229,7 +1230,7 @@ test('place and rebalance refuse a foreign HQ before writing the schedule ledger
   const dir = mkdtempSync(join(tmpdir(), 'release-placement-fence-'));
   const ledger = join(dir, 'external-ledger');
   const store = fileLeaseStore(join(dir, 'lease.json'), () => 100);
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'node-b' }, hostPath: join(tmpdir(), 'release-cli-test-no-host-marker-' + process.pid), localPath: join(dir, 'local.json'), seenPath: join(dir, 'seen-generation'), now: () => 100, log: (() => {}) as HqDeps['log'] };
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(tmpdir(), 'release-cli-test-no-host-marker-' + process.pid), localPath: join(dir, 'local.json'), seenPath: join(dir, 'seen-generation'), now: () => 100, log: (() => {}) as HqDeps['log'] };
   const errors: string[] = [];
   const error = spyOn(console, 'error').mockImplementation((line: string) => { errors.push(line); });
   const output = spyOn(console, 'log').mockImplementation(() => {});
@@ -1243,11 +1244,11 @@ test('place and rebalance refuse a foreign HQ before writing the schedule ledger
     const run = (...args: string[]) => cli.parseAsync(['release', ...args], { from: 'user' });
     await run('checklist', 'add', 'K1', 'Fixture', '--version', '9.9.9', '--owner', 'OP', '--priority', 'P1', '--deadline-version', '9.9.9');
     setSchedule('9.9.9', { cutAt: '2099-10-04T12:00+09:00', landBy: '2099-10-04T11:00+09:00' }, 'fixture', ledger);
-    expect(store.cas(null, serializeLease({ holder: 'node-b', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+    expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
     process.exitCode = 0;
     await run('place', 'K1');
     expect(process.exitCode).toBe(4);
-    expect(errors.at(-1)).toBe('본부는 node-b gen 2 — 원장 쓰기는 지금 본부로 보내라 (수동 우회: --hq-override, 관측)');
+    expect(errors.at(-1)).toBe('본부는 msb1 gen 2 — 원장 쓰기는 지금 본부로 보내라 (수동 우회: --hq-override, 관측)');
     expect(listChecklist('9.9.9').items).toMatchObject([{ id: 'K1', priority: 'P1' }]);
     process.exitCode = 0;
     await run('rebalance', '--version', '9.9.9');
@@ -1768,7 +1769,7 @@ describe('release run CLI', () => {
     mkdirSync(join(ledger, 'release', '0.2.3'), { recursive: true });
     writeFileSync(join(ledger, 'release', '0.2.3', 'release.json'), JSON.stringify({ version: '0.2.3', publishedAt: 'now' }));
     const loop = { gatePodPool: 'gate-pool', gatePodShards: 4, gatePodShardTimeoutSeconds: 240,
-      gateRemote: 'node-b', gateRemoteMirror: '/mirror/repo.git', opsHosts: ['local', 'node-b'], internalDist: '~/dist', opsRestart: true };
+      gateRemote: 'msb1', gateRemoteMirror: '/mirror/repo.git', opsHosts: ['local', 'msb1'], internalDist: '~/dist', opsRestart: true };
     const configPath = join(dir, 'config.json');
     writeFileSync(configPath, JSON.stringify({ release: { loop } }));
     let checklistCalls = 0;
@@ -1881,7 +1882,7 @@ describe('release run CLI', () => {
     const errors: string[] = [];
     const errorOutput = spyOn(console, 'error').mockImplementation((line: string) => { errors.push(line); });
     const previousExit = process.exitCode;
-    // A partial-clone checkout would lazy-fetch the fake unresolved CLI sha over the network (88s measured on node-b); keep the check local.
+    // A partial-clone checkout would lazy-fetch the fake unresolved CLI sha over the network (88s measured on msb1); keep the check local.
     const previousLazyFetch = process.env.GIT_NO_LAZY_FETCH;
     process.env.GIT_NO_LAZY_FETCH = '1';
     try {
@@ -1945,12 +1946,12 @@ describe('release run CLI', () => {
     const before = process.exitCode;
     try {
       const cli = new Command();
-      registerReleaseCommands(cli, { ledgerRoot: dir, config: { gatePodPool: 'pool', gateRemote: 'node-b' },
+      registerReleaseCommands(cli, { ledgerRoot: dir, config: { gatePodPool: 'pool', gateRemote: 'msb1' },
         graph: async () => { throw new Error('dry-run invoked graph'); } });
       await cli.parseAsync(['release', 'run', '--version', '0.2.4', '--dry-run'], { from: 'user' });
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('드라이런');
-      expect(JSON.parse(lines[0]!.split(' · 입력 ')[1]!)).toEqual({ version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', gateRemote: 'node-b', branchCut: true });
+      expect(JSON.parse(lines[0]!.split(' · 입력 ')[1]!)).toEqual({ version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', gateRemote: 'msb1', branchCut: true });
       expect(process.exitCode ?? 0).toBe(0);
     } finally { process.exitCode = before ?? 0; output.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
   });
@@ -2728,6 +2729,105 @@ describe('release verify — 노트 페이지가 문서 사이트에 있나(🅕
     expect(missing.notesPage).toBe('missing');
     expect(lines.join('\n')).toContain('release/public/docs/releases/0.2.2.md');
     expect(releaseNotesPageUrl('0.3.0-rc.1')).toBeNull();
+  });
+
+  test('RELEASE-TAIL-VERIFY-NOTES: isolated self-update carries rail actor (no rc=2 refusal) and notes page honors docs-result.json (local & remote)', async () => {
+    const saved = { a: process.env.ELANOUS_ACTOR, t: process.env.ELANOUS_TRACK, s: process.env.ELANOUS_SEAT };
+    delete process.env.ELANOUS_ACTOR;
+    delete process.env.ELANOUS_TRACK;
+    delete process.env.ELANOUS_SEAT;
+    const tmp = mkdtempSync(join(tmpdir(), 'verify-tail-notes-'));
+    try {
+      let selfUpdateEnv: NodeJS.ProcessEnv | undefined;
+      let otherEnv: NodeJS.ProcessEnv | undefined;
+      const runWithCode = (code: string): Runner => (c, a, _cwd, o) => {
+        if (a[0] === 'self-update') selfUpdateEnv = o?.env;
+        else if (a[0] === '--version') otherEnv = o?.env;
+        if (c === 'curl' && a.includes('-w')) return { status: 0, stdout: code, stderr: '' };
+        if (c === 'curl') return { status: 0, stdout: 'echo installer', stderr: '' };
+        return a[0] === '--version' ? { status: 0, stdout: `0.4.4 261204_0600 ${'a'.repeat(40)}\n`, stderr: '' } : stateOk(a);
+      };
+
+      // 1. Post-publish on gcp1 (pagesHost=local): docs rc=0, notes not yet landed on origin/main, live 404 → deferred (ok=true)
+      const docsReceiptPath = join(tmp, 'docs-result.json');
+      writeFileSync(docsReceiptPath, JSON.stringify({
+        version: '0.4.4', pagesHost: 'local', rc: 0, notesSourcePresent: false, pagesRegistered: false,
+      }));
+      const deferredLines: string[] = [];
+      const deferred = await verifyRelease({ version: '0.4.4', docsResultPath: docsReceiptPath, log: (l) => deferredLines.push(l) }, runWithCode('404'));
+      expect(deferred.ok).toBe(true);
+      expect(deferred.notesPage).toBe('deferred');
+      expect(deferredLines.join('\n')).toContain('보류(docs rc=0 (local)');
+      expect(deferredLines.join('\n')).toContain('release/public/docs/releases/0.4.4.md');
+
+      // Verify rail actor isolation: only self-update gets ELANOUS_ACTOR, never base first-run calls, and liveRailDoor accepts it non-interactively
+      expect(selfUpdateEnv?.ELANOUS_ACTOR).toBe(DEFAULT_VERIFY_RAIL_ACTOR);
+      expect(selfUpdateEnv?.ELANOUS_WHY).toBe('release verify 0.4.4');
+      expect(selfUpdateEnv?.ELANOUS_STATE_DIR).toBeUndefined();
+      expect(otherEnv?.ELANOUS_ACTOR).toBeUndefined();
+
+      const railStateRoot = join(tmp, 'rail-state');
+      const incidents: string[] = [];
+      const bareRefused = await liveRailDoor(
+        { kind: 'self-update', door: 'self-update' },
+        async () => ({ value: 'ran', rc: 0 }),
+        { stateRoot: railStateRoot, host: 'gcp1', terminal: { tty: false, user: null }, env: otherEnv ?? {}, incident: (i) => incidents.push(i.key) },
+      );
+      expect(bareRefused.refused).toBe(true);
+      expect(incidents.length).toBe(1);
+
+      const accepted = await liveRailDoor(
+        { kind: 'self-update', door: 'self-update' },
+        async () => ({ value: 'ran', rc: 0 }),
+        { stateRoot: railStateRoot, host: 'gcp1', terminal: { tty: false, user: null }, env: selfUpdateEnv ?? {}, incident: (i) => incidents.push(i.key) },
+      );
+      expect(accepted.refused).toBe(false);
+      expect(incidents.length).toBe(1);
+
+      // Caller rail actor (e.g. ELANOUS_TRACK=REL) propagates cleanly into verifySelfUpdateEnv
+      const inherited = verifySelfUpdateEnv({ HOME: '/tmp/h' }, '0.4.4', { ELANOUS_TRACK: 'REL' });
+      expect(inherited.ELANOUS_ACTOR).toBe('REL');
+
+      // 2. Live 200 always wins as 'ok' regardless of docs receipt
+      const liveOk = await verifyRelease({ version: '0.4.4', docsResultPath: docsReceiptPath, log: () => {} }, runWithCode('200'));
+      expect(liveOk.ok).toBe(true);
+      expect(liveOk.notesPage).toBe('ok');
+
+      // 3. Fail-closed: docs rc!=0 + 404 → missing (ok=false)
+      writeFileSync(docsReceiptPath, JSON.stringify({
+        version: '0.4.4', pagesHost: 'local', rc: 1, notesSourcePresent: false, pagesRegistered: false,
+      }));
+      const docsFailed = await verifyRelease({ version: '0.4.4', docsResultPath: docsReceiptPath, log: () => {} }, runWithCode('404'));
+      expect(docsFailed.ok).toBe(false);
+      expect(docsFailed.notesPage).toBe('missing');
+
+      // 4. Fail-closed: source + pages.json WERE on main, docs rc=0, yet live 404 → broken deploy (ok=false)
+      writeFileSync(docsReceiptPath, JSON.stringify({
+        version: '0.4.4', pagesHost: 'local', rc: 0, notesSourcePresent: true, pagesRegistered: true,
+      }));
+      const brokenDeploy = await verifyRelease({ version: '0.4.4', docsResultPath: docsReceiptPath, log: () => {} }, runWithCode('404'));
+      expect(brokenDeploy.ok).toBe(false);
+      expect(brokenDeploy.notesPage).toBe('missing');
+
+      // 5. Fail-closed: version mismatch or corrupt receipt + 404 → missing (ok=false)
+      writeFileSync(docsReceiptPath, JSON.stringify({
+        version: '0.4.3', pagesHost: 'minim5', rc: 0, notesSourcePresent: false, pagesRegistered: false,
+      }));
+      const staleReceipt = await verifyRelease({ version: '0.4.4', docsResultPath: docsReceiptPath, log: () => {} }, runWithCode('404'));
+      expect(staleReceipt.ok).toBe(false);
+      expect(staleReceipt.notesPage).toBe('missing');
+
+      writeFileSync(docsReceiptPath, '{bad json');
+      expect(readVerifyDocsResult(docsReceiptPath)).toBeNull();
+      const corruptReceipt = await verifyRelease({ version: '0.4.4', docsResultPath: docsReceiptPath, log: () => {} }, runWithCode('404'));
+      expect(corruptReceipt.ok).toBe(false);
+      expect(corruptReceipt.notesPage).toBe('missing');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      if (saved.a === undefined) delete process.env.ELANOUS_ACTOR; else process.env.ELANOUS_ACTOR = saved.a;
+      if (saved.t === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = saved.t;
+      if (saved.s === undefined) delete process.env.ELANOUS_SEAT; else process.env.ELANOUS_SEAT = saved.s;
+    }
   });
 
   test('publish persists identical 0600 release metadata in the machine ledger and worktree universe', async () => {

@@ -12,7 +12,7 @@
 //     surfaced during C2+C3 dogfood.)
 //   - The CLI-only approach meant any node running LM Studio through
 //     the GUI without the `lms` CLI installed (common across the
-//     user's Tailscale fleet — e.g. node-b had HTTP :1234 working but
+//     user's Tailscale fleet — e.g. msb1 had HTTP :1234 working but
 //     no CLI) reported `cli-missing` and was treated as offline.
 //
 // Switching to HTTP mirrors the Ollama / MLX pattern: one curl, no

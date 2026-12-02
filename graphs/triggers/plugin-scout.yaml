@@ -1,0 +1,35 @@
+# HAND-PLUGIN-SCOUT (0.4.5 P0 · TC):
+# Periodic plugin scout trigger graph (collect -> inspect -> recommend -> auto-install handoff).
+graph_id: plugin-scout
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+loop:
+  title: 플러그인 정찰 — Claude Code·codex·agy 후보 수집·점검·추천·자동 설치 연결
+  root: 플러그인정책
+  managed_by: trigger-registry
+  description: >-
+    Weekly plugin scout across Claude Code, codex, and agy official catalogs, MCP registries, and GitHub.
+    Inspects license, permissions, maintenance health, and security posture using graphs/policies/plugin-scout.yaml,
+    persists candidate tables with rejection reasons to the ledger, and hands off approved matches to HAND-PLUGIN-AUTOINSTALL.
+  owner: TC
+  trigger:
+    cron: '0 4 * * 1'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/plugin-scout/latest.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 2
+    backoff_sec: [300]
+entry_node: scout
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: scout
+    kind: agent
+    recipe: 'cmd:plugin-scout-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: scout, on: outcome, map: { ok: done, fail: failed, error: failed } }

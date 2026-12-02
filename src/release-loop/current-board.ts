@@ -26,6 +26,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { dirname, join } from 'node:path';
 import { releaseLedgerRoot } from '../instance/resolve.js';
 import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
+import { policyNextReleaseVersion } from './release-line-policy.js';
 
 export interface BoardRecord {
   /** The board every reader works on (x.y.z). */
@@ -61,11 +62,12 @@ export function compareBoardVersions(a: string, b: string): number {
   return (Number(pa[1]) - Number(pb[1])) || (Number(pa[2]) - Number(pb[2])) || (Number(pa[3]) - Number(pb[3]));
 }
 
-/** The board after a publish of <v>: the next patch (the same rule as the dev-bump node: 0.3.38 → 0.3.39). */
+/** The board after a publish of <v>: policy release-line transition first (0.3.40 → 0.4.1), else next patch. */
 export function nextBoardVersion(published: string): string {
   const m = BARE.exec(published);
   if (!m) throw new Error(`current board: not an x.y.z version: ${published}`);
-  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+  const policyNext = policyNextReleaseVersion(published);
+  return policyNext ?? `${m[1]}.${m[2]}.${BigInt(m[3]!) + 1n}`;
 }
 
 export function boardRecordPath(ledgerRoot: string = releaseLedgerRoot()): string { return join(ledgerRoot, 'release', 'current-board.json'); }

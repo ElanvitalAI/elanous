@@ -16,15 +16,15 @@ describe('runs tree', () => {
     const pods = parseLiveRunPods(JSON.stringify({ items: [{
       metadata: {
         name: 'ta-child', namespace: 'harness',
-        labels: { 'elanous.ai/parent': 'run-123', 'elanous.ai/launch-host': 'node-b', 'job-name': 'ta-job' },
+        labels: { 'elanous.ai/parent': 'run-123', 'elanous.ai/launch-host': 'msb1', 'job-name': 'ta-job' },
         annotations: { 'elanous.ai/fp': 'fp_child', 'elanous.ai/parent': 'run-123' },
       },
       spec: { nodeName: 'worker-1' }, status: { phase: 'Running' },
-    }] }), 'node-b');
+    }] }), 'msb1');
     const tree = buildRunTree(records, pods);
     expect(tree).toHaveLength(2);
-    expect(tree[0]?.children).toEqual(['pod:node-b:harness/ta-child']);
-    expect(tree[1]).toMatchObject({ kind: 'pod', fp: 'fp_child', parentFp: 'fp_parent', host: 'node-b', status: 'running' });
+    expect(tree[0]?.children).toEqual(['pod:msb1:harness/ta-child']);
+    expect(tree[1]).toMatchObject({ kind: 'pod', fp: 'fp_child', parentFp: 'fp_parent', host: 'msb1', status: 'running' });
   });
 
   test('marks a Pod with unresolved parent as orphan and queries live Pods only when requested', async () => {
@@ -37,7 +37,7 @@ describe('runs tree', () => {
     expect(buildRunTree([{ fp: 'fp_child', runId: 'child-run', parentRunId: 'missing' }], [{ ...pod!, parentRunId: undefined, parentLabel: undefined }])[0]).toMatchObject({ orphan: true, fp: 'fp_child' });
     const [metadataLessPod] = parseLiveRunPods(JSON.stringify({ items: [{
       metadata: { name: 'child', namespace: 'harness', annotations: { 'elanous.ai/fp': 'fp_child' } }, status: { phase: 'Running' },
-    }] }), 'node-b');
+    }] }), 'msb1');
     expect(metadataLessPod).toBeDefined();
     expect(buildRunTree([
       { fp: 'fp_parent', runId: 'parent-run' },
@@ -50,15 +50,15 @@ describe('runs tree', () => {
     let output = '';
     registerRunsTreeCommands(program, {
       readRows: () => [row('begin', { fp: 'fp_parent', runId: 'run-123', entrance: 'ta', host: 'mbp' }, 1)],
-      kubectl: (nextArgs) => { args = nextArgs; return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'ta-child', namespace: 'harness', labels: { 'elanous.ai/parent': 'run-123', 'elanous.ai/launch-host': 'node-b' }, annotations: { 'elanous.ai/fp': 'fp_child', 'elanous.ai/run': 'child-run', 'elanous.ai/parent': 'run-123' } }, spec: { nodeName: 'worker-1' }, status: { phase: 'Running' } }] }), stderr: '' }; },
+      kubectl: (nextArgs) => { args = nextArgs; return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'ta-child', namespace: 'harness', labels: { 'elanous.ai/parent': 'run-123', 'elanous.ai/launch-host': 'msb1' }, annotations: { 'elanous.ai/fp': 'fp_child', 'elanous.ai/run': 'child-run', 'elanous.ai/parent': 'run-123' } }, spec: { nodeName: 'worker-1' }, status: { phase: 'Running' } }] }), stderr: '' }; },
       out: (text) => { output = text; },
     });
-    await program.parseAsync(['runs', 'tree', 'fp_parent', '--host', 'node-b', '--json'], { from: 'user' });
-    expect(args).toEqual(['--context', 'node-b', 'get', 'pods', '--all-namespaces', '-l', 'elanous.ai/parent', '-o', 'json']);
+    await program.parseAsync(['runs', 'tree', 'fp_parent', '--host', 'msb1', '--json'], { from: 'user' });
+    expect(args).toEqual(['--context', 'msb1', 'get', 'pods', '--all-namespaces', '-l', 'elanous.ai/parent', '-o', 'json']);
     const result = JSON.parse(output) as { nodes: Array<{ fp?: string; node?: string; children: string[] }> };
     expect(result.nodes.map((node) => node.fp)).toEqual(['fp_parent', 'fp_child']);
     expect(result.nodes[1]).toMatchObject({ fp: 'fp_child', node: 'worker-1' });
-    expect(result.nodes.flatMap((node) => node.children).every((id) => result.nodes.some((node) => `run:${node.fp}` === id || id === 'pod:node-b:harness/ta-child'))).toBe(true);
+    expect(result.nodes.flatMap((node) => node.children).every((id) => result.nodes.some((node) => `run:${node.fp}` === id || id === 'pod:msb1:harness/ta-child'))).toBe(true);
 
     const basic = new Command();
     let basicOutput = '';

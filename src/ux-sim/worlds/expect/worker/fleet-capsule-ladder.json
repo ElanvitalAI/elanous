@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/W-FLEET-CAPSULE-LADDER": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "CAPSULE-LADDER-RAM-PER-RESULT: the selector offers candidates and the ladder + measured cost table pick (lookup → subagent · code change → child-harness); a subagent is steered then collected; a child harness commits in its own worktree on a real git repo with a bare origin → 1 patch salvaged and the worktree removed; a second one stopped mid-run → uncommitted.diff salvaged and removed; KPI 3 ended · 0 worktrees left (seeds 1-5, legacy + graph)."
+    }
+  }
+}

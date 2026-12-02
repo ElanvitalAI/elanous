@@ -1,5 +1,5 @@
 // RELEASE-PWA-NODE-RESILIENCE ① (0.2.36 · 대표 10-20 «PWA 단계도 원격에서»): the release `pwa` node can run its
-// scenario suite on an SSH host (`release.loop.pwaRemote`, e.g. node-b) instead of the busy release machine.
+// scenario suite on an SSH host (`release.loop.pwaRemote`, e.g. msb1) instead of the busy release machine.
 // 0.2.34 (10-20 18:50~19:13): at 1-min load 100+ on mbp the CDP attach went past 5s and T1b failed twice on reruns,
 // while the same commit alone passed — the release machine's load, not the PWA, decided the verdict.
 //
@@ -97,7 +97,7 @@ function remotePath(path: string): string {
 }
 
 /**
- * The single remote script for step ③ — `sh -c` so the remote login shell (zsh on node-b) does not change its meaning.
+ * The single remote script for step ③ — `sh -c` so the remote login shell (zsh on msb1) does not change its meaning.
  * - Limit: Perl supervises a separate process group at PWA_REMOTE_LIMIT_SECONDS.
  *   On timeout it kills the group, including the shell's children, then exits 124.
  * - Cleanup: traps on EXIT · HUP · INT · TERM remove the temp clone and this run's mirror ref `refs/elanous/pwa/<sha>`

@@ -12,7 +12,7 @@ setDefaultTimeout(60_000);
 const fixture = () => ({ title: 'Machine ledger', policy: ['YAML only'], machines: [{ id: 'mbp', name: 'mbp', specs: 'M5', locationStatus: 'office', role: 'work', duties: 'build' }], devices: [{ id: 'phone', name: 'Phone', status: 'active', purpose: 'demo' }], rules: ['no secrets'], changes: ['initial'] });
 
 test('fleet intent validates role, platform, capacity, unique ssh name, and secret-free fields', () => {
-  const fleet = { sshName: 'node-b', role: 'worker', platform: 'darwin', podPool: 'k3d-elanous-pool:8', cap: 8 } as const;
+  const fleet = { sshName: 'msb1', role: 'worker', platform: 'darwin', podPool: 'k3d-elanous-pool:8', cap: 8 } as const;
   const withFleet = (overrides: Record<string, unknown>) => ({ ...fixture(), machines: [{ ...fixture().machines[0], fleet: { ...fleet, ...overrides } }] });
   expect(validateMachineLedger(withFleet({})).machines[0]?.fleet).toEqual(fleet);
   for (const override of [
@@ -28,19 +28,19 @@ test('repository fleet intent agrees with duties and dated decision for each par
   const ledger = loadMachineLedger(join(import.meta.dir, '../..'));
   const fleet = (id: string) => ledger.machines.find((machine) => machine.id === id)!;
   const expected = [
-    ['node-b', 'k3d-elanous-pool:56', 20],
-    ['node-c', 'pool-node-c@node-c:6', 6],
-    ['host-e', 'k3d-elanous-pool:4', 4],
+    ['msb1', 'k3d-elanous-pool:56', 20],
+    ['minih', 'pool-minih@minih:6', 6],
+    ['elanainuc', 'k3d-elanous-pool:4', 4],
   ] as const;
   for (const [id, pool, cap] of expected) {
     expect(fleet(id).fleet?.podPool).toBe(pool);
     expect(fleet(id).fleet?.cap).toBe(cap);
     expect(ledger.changes.at(-1)).toContain(`\`${pool}\`/approvalCapacity ${cap}`);
   }
-  expect(fleet('node-b').duties).toContain(String.fromCharCode(96) + 'pool-node-b@node-b:8' + String.fromCharCode(96));
-  expect(fleet('node-b').duties).toContain('`k3d-elanous-pool:56`(approvalCapacity 20)');
-  expect(fleet('node-c').duties).toContain(String.fromCharCode(96) + 'pool-node-c@node-c:6' + String.fromCharCode(96) + '(approvalCapacity 6');
-  expect(fleet('host-e').fleet?.sshName).toBe('host-e-wsl');
+  expect(fleet('msb1').duties).toContain(String.fromCharCode(96) + 'pool-msb1@msb1:8' + String.fromCharCode(96));
+  expect(fleet('msb1').duties).toContain('`k3d-elanous-pool:56`(approvalCapacity 20)');
+  expect(fleet('minih').duties).toContain(String.fromCharCode(96) + 'pool-minih@minih:6' + String.fromCharCode(96) + '(approvalCapacity 6');
+  expect(fleet('elanainuc').fleet?.sshName).toBe('elanainuc-wsl');
 });
 
 test('ledger rejects malformed fields, ids and secret-like values on load and edit', () => {
@@ -96,7 +96,7 @@ test('accounts, tokens, pipes and line breaks are rejected without changing YAML
       expect(readFileSync(machineMarkdownPath(root), 'utf8')).toBe(markdownBefore);
     }
     // A pod pool spec carries «@» without being an account.
-    expect(() => setMachineField(root, 'mbp', 'duties', 'pods on ' + String.fromCharCode(96) + 'pool-node-b@node-b:8' + String.fromCharCode(96))).not.toThrow();
+    expect(() => setMachineField(root, 'mbp', 'duties', 'pods on ' + String.fromCharCode(96) + 'pool-msb1@msb1:8' + String.fromCharCode(96))).not.toThrow();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

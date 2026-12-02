@@ -193,7 +193,7 @@ describe('renderer-independent sidetab model and actions', () => {
       label: `run-${String(index).padStart(2, '0')}`,
       status: index === 17 ? 'stuck' : index === 18 ? 'asking' : 'running',
       attention: index === 17 || index === 18,
-      seat: index % 2 ? 'TC' : 'OPC', host: 'node-b', cardId: `card-${index}`, version: '0.2.42',
+      seat: index % 2 ? 'TC' : 'OPC', host: 'msb1', cardId: `card-${index}`, version: '0.2.42',
     }));
     for (const run of harnessRuns) {
       for (let child = 0; child < 3; child++) manifest.push(manifestRow({
@@ -201,7 +201,7 @@ describe('renderer-independent sidetab model and actions', () => {
         nickname: `child-${child}`, instance: 'project',
       }));
     }
-    const pods = harnessRuns.map((run, index) => ({ id: `pod-${index}`, runId: run.runId, label: `pod-${index}`, host: 'node-b', seat: 'TC', cardId: `card-${index}`, version: '0.2.42' }));
+    const pods = harnessRuns.map((run, index) => ({ id: `pod-${index}`, runId: run.runId, label: `pod-${index}`, host: 'msb1', seat: 'TC', cardId: `card-${index}`, version: '0.2.42' }));
     const runs = sidetabRowsFromManifest(manifest, 'project', () => ({ turn: 'busy', stale: false }), {
       mode: 'runs', harnessRuns, podRows: pods, maxTabs: 8,
     });
@@ -211,7 +211,7 @@ describe('renderer-independent sidetab model and actions', () => {
     expect(runs.at(-1)).toMatchObject({ kind: 'overflow', label: '+43 more' });
 
     const filtered = sidetabRowsFromManifest(manifest, 'project', () => ({ turn: 'busy', stale: false }), {
-      mode: 'runs', harnessRuns, filters: ['seat:TC', 'status:asking|stuck|failed', 'host:node-b', 'card:card-17', 'version:0.2.42'],
+      mode: 'runs', harnessRuns, filters: ['seat:TC', 'status:asking|stuck|failed', 'host:msb1', 'card:card-17', 'version:0.2.42'],
     });
     expect(filtered.map(({ runId }) => runId)).toEqual(['run-17']);
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemberStore } from './member-store.js';
@@ -119,14 +119,104 @@ test('account deletion before approval prevents stale browser approval and code 
   } finally { box.close(); }
 });
 
+type RaceOrderingEvent =
+  | 'decision-lock-entered'
+  | 'delete-attempt'
+  | 'decision-response-committed'
+  | 'delete-committed';
+
+/**
+ * Deterministic commit-ordering verifier (MEMBER-DELETION-COMMIT-MARKER-PROOF):
+ * proves real SQLite commit serialization from explicit commit-complete markers and event order,
+ * never passing on attempt-marker / sleep / child.exitCode heuristics alone.
+ */
+function verifyDeletionCommitOrdering(
+  events: readonly string[],
+  mode: 'delete-first' | 'decision-first',
+  commitMarkerPresent: boolean,
+): { ok: true } | { ok: false; reason: string } {
+  if (!commitMarkerPresent) {
+    return { ok: false, reason: 'missing child DELETE commit-complete marker' };
+  }
+  const pos = (event: RaceOrderingEvent): number | undefined =>
+    events.includes(event) ? events.indexOf(event) : undefined;
+  const deleteAttempt = pos('delete-attempt');
+  const deleteCommitted = pos('delete-committed');
+  const decisionEntered = pos('decision-lock-entered');
+  const decisionCommitted = pos('decision-response-committed');
+
+  if (deleteAttempt === undefined || deleteCommitted === undefined) {
+    return { ok: false, reason: 'missing delete-attempt or delete-committed event' };
+  }
+  if (deleteAttempt >= deleteCommitted) {
+    return { ok: false, reason: 'delete-committed occurred before delete-attempt' };
+  }
+
+  if (mode === 'delete-first') {
+    if (decisionEntered !== undefined && decisionEntered < deleteCommitted) {
+      return { ok: false, reason: 'decision entered before delete-committed in delete-first mode' };
+    }
+    if (decisionCommitted !== undefined) {
+      return { ok: false, reason: 'decision-response-committed must not occur in delete-first mode' };
+    }
+    return { ok: true };
+  }
+
+  if (decisionEntered === undefined || decisionCommitted === undefined) {
+    return { ok: false, reason: 'missing decision-lock-entered or decision-response-committed event' };
+  }
+  if (!(decisionEntered < deleteAttempt && deleteAttempt < decisionCommitted && decisionCommitted < deleteCommitted)) {
+    return {
+      ok: false,
+      reason: `decision-first causal order violated: ${events.join(' -> ')}`,
+    };
+  }
+  return { ok: true };
+}
+
+test('MEMBER-DELETION-COMMIT-MARKER-PROOF: ordering verifier rejects missing commit marker and ordering violations', () => {
+  // Attempt-only without commit-complete marker MUST fail.
+  expect(verifyDeletionCommitOrdering(
+    ['decision-lock-entered', 'delete-attempt', 'decision-response-committed'],
+    'decision-first',
+    false,
+  ).ok).toBe(false);
+
+  // Child committing DELETE before parent finishes decision MUST fail in decision-first mode.
+  expect(verifyDeletionCommitOrdering(
+    ['decision-lock-entered', 'delete-attempt', 'delete-committed', 'decision-response-committed'],
+    'decision-first',
+    true,
+  ).ok).toBe(false);
+
+  // Decision executing before DELETE commits MUST fail in delete-first mode.
+  expect(verifyDeletionCommitOrdering(
+    ['decision-lock-entered', 'delete-attempt', 'delete-committed'],
+    'delete-first',
+    true,
+  ).ok).toBe(false);
+
+  // Strict serialized causal order passes.
+  expect(verifyDeletionCommitOrdering(
+    ['decision-lock-entered', 'delete-attempt', 'decision-response-committed', 'delete-committed'],
+    'decision-first',
+    true,
+  )).toEqual({ ok: true });
+});
+
 test('poll code decision and deletion serialize across separate SQLite processes', async () => {
   const childPath = join(import.meta.dir, 'member-connect-deletion-child.ts');
   const at = Date.parse('2026-11-14T09:00:00.000Z');
-  const setup = async (box: ReturnType<typeof fixture>, beforeDecision?: () => void) => {
+  const setup = async (
+    box: ReturnType<typeof fixture>,
+    hooks?: { beforeDecision?: () => void; afterDecisionInsideLock?: () => void },
+  ) => {
     const guardedStore = { ...box.store,
       withActiveForAuth: <T>(memberId: string, effect: () => T) => box.store.withActiveForAuth(memberId, () => {
-        beforeDecision?.();
-        return effect();
+        hooks?.beforeDecision?.();
+        const result = effect();
+        hooks?.afterDecisionInsideLock?.();
+        return result;
       }),
     };
     const entry = createMemberConnectEntry({ origin: apiOrigin, now: () => at,
@@ -146,51 +236,89 @@ test('poll code decision and deletion serialize across separate SQLite processes
     }));
     return { poll };
   };
-  const spawnDeletion = (box: ReturnType<typeof fixture>, ready: string, go: string, attempting: string) => Bun.spawn({
-    cmd: [process.execPath, childPath, box.path, box.member.session.token, ready, go, attempting],
+  const spawnDeletion = (
+    box: ReturnType<typeof fixture>,
+    ready: string,
+    go: string,
+    attempting: string,
+    committed: string,
+    eventLog: string,
+  ) => Bun.spawn({
+    cmd: [process.execPath, childPath, box.path, box.member.session.token, ready, go, attempting, committed, eventLog],
     stdout: 'ignore', stderr: 'pipe',
   });
   const awaitMarker = async (marker: string) => {
-    const deadline = Date.now() + 3_000;
-    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(5);
+    const deadline = Date.now() + 3_000; // 출처: #37816 existing SQLite child marker wait bound
+    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(5); // 출처: #37816 poll interval
     expect(existsSync(marker)).toBe(true);
   };
+  const readEvents = (eventLog: string): string[] =>
+    existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n').filter(Boolean) : [];
 
   const deletedFirst = fixture('poll-delete-first');
   try {
-    const { poll } = await setup(deletedFirst);
+    const eventLog = join(deletedFirst.dir, 'delete-first.events');
+    const committed = join(deletedFirst.dir, 'delete-first.committed');
+    const { poll } = await setup(deletedFirst, {
+      beforeDecision: () => appendFileSync(eventLog, 'decision-lock-entered\n'),
+      afterDecisionInsideLock: () => appendFileSync(eventLog, 'decision-response-committed\n'),
+    });
     const ready = join(deletedFirst.dir, 'delete-first.ready');
     const go = join(deletedFirst.dir, 'delete-first.go');
     writeFileSync(go, 'go');
-    const child = spawnDeletion(deletedFirst, ready, go, join(deletedFirst.dir, 'delete-first.attempting'));
+    const child = spawnDeletion(
+      deletedFirst,
+      ready,
+      go,
+      join(deletedFirst.dir, 'delete-first.attempting'),
+      committed,
+      eventLog,
+    );
     expect(await child.exited).toBe(0);
+    await awaitMarker(committed);
+    const commitPayload = JSON.parse(readFileSync(committed, 'utf8')) as { committed: boolean; deleted: boolean };
+    expect(commitPayload.committed).toBe(true);
+    expect(commitPayload.deleted).toBe(true);
     expect((await poll())?.status).toBe(401);
+    expect(verifyDeletionCommitOrdering(readEvents(eventLog), 'delete-first', existsSync(committed))).toEqual({ ok: true });
   } finally { deletedFirst.close(); }
 
   const decisionFirst = fixture('poll-decision-first');
   try {
-    let childPendingAtDecision = false;
+    let commitMarkerAbsentDuringDecision = false;
     const ready = join(decisionFirst.dir, 'decision-first.ready');
     const go = join(decisionFirst.dir, 'decision-first.go');
     const attempting = join(decisionFirst.dir, 'decision-first.attempting');
-    let child: ReturnType<typeof Bun.spawn> | undefined;
-    const { poll } = await setup(decisionFirst, () => {
-      writeFileSync(go, 'go');
-      const deadline = Date.now() + 3_000;
-      while (!existsSync(attempting) && Date.now() < deadline)
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-      if (!existsSync(attempting)) throw new Error('deletion child did not attempt');
-      // Give the independent process time to attempt the locked DELETE.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      childPendingAtDecision = child?.exitCode === null;
+    const committed = join(decisionFirst.dir, 'decision-first.committed');
+    const eventLog = join(decisionFirst.dir, 'decision-first.events');
+    const { poll } = await setup(decisionFirst, {
+      beforeDecision: () => {
+        appendFileSync(eventLog, 'decision-lock-entered\n');
+        writeFileSync(go, 'go');
+        const deadline = Date.now() + 3_000; // 출처: #37816 existing SQLite lock wait bound
+        while (!existsSync(attempting) && Date.now() < deadline)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // 출처: #37816 spin interval
+        if (!existsSync(attempting)) throw new Error('deletion child did not attempt');
+      },
+      afterDecisionInsideLock: () => {
+        // While parent still holds the SQLite write lock, the child's DELETE cannot have committed.
+        commitMarkerAbsentDuringDecision = !existsSync(committed);
+        appendFileSync(eventLog, 'decision-response-committed\n');
+      },
     });
-    child = spawnDeletion(decisionFirst, ready, go, attempting);
+    const child = spawnDeletion(decisionFirst, ready, go, attempting, committed, eventLog);
     await awaitMarker(ready);
     const delivered = await poll();
     expect(delivered?.status).toBe(200);
-    expect(childPendingAtDecision).toBe(true);
-    expect(child).toBeDefined();
-    expect(await child!.exited).toBe(0);
+    const deliveredBody = await delivered?.json() as { code?: string };
+    expect(typeof deliveredBody.code).toBe('string');
+    expect(commitMarkerAbsentDuringDecision).toBe(true);
+    expect(await child.exited).toBe(0);
+    await awaitMarker(committed);
+    const commitPayload = JSON.parse(readFileSync(committed, 'utf8')) as { committed: boolean; deleted: boolean };
+    expect(commitPayload.committed).toBe(true);
+    expect(commitPayload.deleted).toBe(true);
+    expect(verifyDeletionCommitOrdering(readEvents(eventLog), 'decision-first', existsSync(committed))).toEqual({ ok: true });
     expect(decisionFirst.store.activeForAuth(decisionFirst.member.id)).toBe(false);
     expect((await poll())?.status).toBe(404);
   } finally { decisionFirst.close(); }

@@ -51,7 +51,7 @@ const CONATUS = CONATUS_DIR;  // 단일 출처(conatus-env·dated-path landmine 
  *  CONATUS_DATA_DIR로 읽는다(data.py/db.py env 지원). 없으면 스크립트가 자기 위치 fallback. */
 const ELANOUS_CONATUS = conatusDataDir();  // 2026-07-24 — 하드코딩 제거(#5262 리뷰): backtest/backfill 이 cwd 로 쓰므로 테스트 격리 대상이다.
 /** ⛔ 절대경로를 박지 않는다 — 이 상수는 ***꾸러미에 실려서 남의 기계에서 돌아간다.***
- *  📏 2026-09-21 실측: `bun pm pack` 한 tgz 의 4,378 파일 중 94개가 `/Users/user` 을 담았고,
+ *  📏 2026-09-21 실측: `bun pm pack` 한 tgz 의 4,378 파일 중 94개가 `/Users/joosung` 을 담았고,
  *     `src/` 의 여섯 중 ***이 한 줄만 «살아 있는 코드»***였다(나머지 다섯은 참조 경로 주석).
  *  ⭐ 이 파일의 이웃은 전부 `join(HOME, …)` 이다 — 이것만 예외였다.
  *     그리고 선례도 같은 파일에 있다: `ELANOUS_CONATUS = conatusDataDir()` (2026-07-24 하드코딩 제거 `#5262`).

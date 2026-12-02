@@ -55,10 +55,11 @@ describe('statusline.yaml contract v1', () => {
   // #38316 REVIEW-2: the schema and the loader refuse the same keys — top level and inside every row kind.
   test('a key the JSON Schema refuses is refused by the loader too, with its line (every row kind)', () => {
     const rows = STATUSLINE_JSON_SCHEMA.properties;
-    expect(Object.keys(rows.segments.items.properties).sort()).toEqual(['field', 'format', 'id', 'label', 'source', 'when']);
+    expect(Object.keys(rows.compute.items.properties).sort()).toEqual(['cases', 'default', 'denominator', 'fields', 'id', 'numerator', 'op']);
+    expect(Object.keys(rows.segments.items.properties).sort()).toEqual(['field', 'format', 'id', 'label', 'priority', 'source', 'when']);
     expect(Object.keys(rows.rules.items.properties).sort()).toEqual(['bands', 'color', 'glyph', 'hide', 'id', 'segments', 'when']);
     expect(Object.keys(rows.layouts.items.properties).sort()).toEqual(['band', 'drop', 'lines', 'secondLine', 'segments', 'shorten']);
-    for (const kind of [rows.segments, rows.rules, rows.layouts]) expect(kind.items.additionalProperties).toBe(false);
+    for (const kind of [rows.compute, rows.segments, rows.rules, rows.layouts]) expect(kind.items.additionalProperties).toBe(false);
     const source = [
       'segments:',              // 1
       '  - id: a',              // 2
@@ -87,7 +88,7 @@ describe('statusline.yaml contract v1', () => {
   });
 
   test('the JSON Schema names exactly the keys the loader reads', () => {
-    expect(Object.keys(STATUSLINE_JSON_SCHEMA.properties).sort()).toEqual(['$schema', 'bands', 'layouts', 'position', 'rules', 'segments', 'version']);
+    expect(Object.keys(STATUSLINE_JSON_SCHEMA.properties).sort()).toEqual(['$schema', 'bands', 'compute', 'layouts', 'position', 'rules', 'segments', 'version']);
     expect(STATUSLINE_JSON_SCHEMA.properties.version.const).toBe(STATUSLINE_CONTRACT_VERSION);
     // A key the schema does not list is one the loader refuses too.
     expect(parseStatuslineYaml('colour: red\n', { partial: true }).ok).toBe(false);
@@ -275,4 +276,148 @@ test('position: bottom by default, above-input by choice, anything else refused 
   if (!seat.ok || !user.ok) throw new Error('fixture');
   expect(mergeStatuslineLayers(defaultStatuslineDefinition(), seat.definition).position).toBe('above-input');
   expect(mergeStatuslineLayers(defaultStatuslineDefinition(), seat.definition, user.definition).position).toBe('bottom');
+});
+
+// STATUSLINE-COMPUTE-PRIORITY (0.4.12 · P1): compute (sum / ratio / threshold grade) + continuous priority folding.
+describe('compute: and segments[].priority (STATUSLINE-COMPUTE-PRIORITY)', () => {
+  test('compute evaluates sum, ratio, and threshold grade with the shared condition evaluator', () => {
+    const yaml = [
+      'version: 1',
+      'compute:',
+      '  - id: pending_total',
+      '    op: sum',
+      '    fields: [session.queued, session.steering]',
+      '  - id: load_ratio',
+      '    op: ratio',
+      '    numerator: provider.used',
+      '    denominator: provider.limit',
+      '  - id: load_grade',
+      '    op: grade',
+      '    cases:',
+      '      - { when: "computed_load_ratio >= 0.9", value: red }',
+      '      - { when: "computed_load_ratio >= 0.7", value: yellow }',
+      '    default: green',
+      'segments:',
+      '  - { id: pending, source: computed, field: pending_total, label: "pending", format: count }',
+      '  - { id: ratio, source: computed, field: load_ratio, label: "load", format: ratio }',
+      '  - { id: grade, source: computed, field: load_grade, format: dot }',
+      'layouts:',
+      '  - { band: lg, lines: 1, segments: [pending, ratio, grade] }',
+    ].join('\n');
+    const parsed = parseStatuslineYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const high = renderStatusline(parsed.definition, {
+      session: { queued: 3, steering: 2 },
+      provider: { used: 95, limit: 100 },
+    }, 160);
+    expect(high.text).toBe('pending 5 · load 0.95 · red');
+
+    const mid = renderStatusline(parsed.definition, {
+      session: { queued: 1, steering: 0 },
+      provider: { used: 75, limit: 100 },
+    }, 160);
+    expect(mid.text).toBe('pending 1 · load 0.75 · yellow');
+
+    const zeroDen = renderStatusline(parsed.definition, {
+      session: { queued: 0, steering: 0 },
+      provider: { used: 10, limit: 0 },
+    }, 160);
+    expect(zeroDen.text).toBe('pending 0 · load ? · green');
+  });
+
+  test('segments[].priority folds lowest-priority segments continuously on width overflow', () => {
+    const yaml = [
+      'version: 1',
+      'segments:',
+      '  - { id: core, source: session, field: core, priority: 100 }',
+      '  - { id: mid, source: session, field: mid, priority: 50 }',
+      '  - { id: low, source: session, field: low, priority: 10 }',
+      '  - { id: extra, source: session, field: extra, priority: 5 }',
+      'layouts:',
+      '  - { band: xs, lines: 1, segments: [core, mid, low, extra] }',
+      '  - { band: sm, lines: 1, segments: [core, mid, low, extra] }',
+      '  - { band: md, lines: 1, segments: [core, mid, low, extra] }',
+      '  - { band: lg, lines: 1, segments: [core, mid, low, extra] }',
+    ].join('\n');
+    const parsed = parseStatuslineYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const snap = {
+      session: {
+        core: 'CORE-STATUS',
+        mid: 'MID-INFO-BLOCK',
+        low: 'LOW-DETAIL-TEXT',
+        extra: 'EXTRA-FOOTER-NOTE',
+      },
+    };
+    const w200 = renderStatusline(parsed.definition, snap, 200).lines[0]!.map((s) => s.id);
+    const w55 = renderStatusline(parsed.definition, snap, 55).lines[0]!.map((s) => s.id);
+    const w32 = renderStatusline(parsed.definition, snap, 32).lines[0]!.map((s) => s.id);
+    const w15 = renderStatusline(parsed.definition, snap, 15).lines[0]!.map((s) => s.id);
+
+    expect(w200).toEqual(['core', 'mid', 'low', 'extra']);
+    expect(w55).toEqual(['core', 'mid', 'low']);
+    expect(w32).toEqual(['core', 'mid']);
+    expect(w15).toEqual(['core']);
+  });
+
+  test('validate reports exact line numbers for invalid compute ops, bad conditions, and non-integer priority; preview folds across 40,80,140,200', async () => {
+    const badYaml = [
+      'version: 1',                    // 1
+      'compute:',                      // 2
+      '  - id: bad_op',                // 3
+      '    op: multiply',              // 4
+      '  - id: bad_when',              // 5
+      '    op: grade',                 // 6
+      '    cases:',                    // 7
+      '      - when: "(((broken"',     // 8
+      '        value: red',            // 9
+      'segments:',                     // 10
+      '  - id: s1',                    // 11
+      '    source: session',           // 12
+      '    field: a',                  // 13
+      '    priority: 1.5',             // 14
+    ].join('\n');
+    const parsed = parseStatuslineYaml(badYaml, { partial: true });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.issues).toContainEqual({ path: 'compute[0].op', message: 'unknown compute op: multiply', line: 4 });
+      expect(parsed.issues.some((i) => i.path === 'compute[1].cases[0].when' && i.line === 8)).toBe(true);
+      expect(parsed.issues).toContainEqual({ path: 'segments[0].priority', message: 'priority must be an integer', line: 14 });
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'slc-cp-'));
+    try {
+      const file = join(dir, 'statusline.yaml');
+      writeFileSync(file, [
+        'version: 1',
+        'compute:',
+        '  - id: pending_total',
+        '    op: sum',
+        '    fields: [session.queued, session.steering]',
+        'segments:',
+        '  - { id: pending_sum, source: computed, field: pending_total, label: "pending", format: count, priority: 90 }',
+        '  - { id: model_hi, source: session, field: model, priority: 100 }',
+        '  - { id: dir_lo, source: session, field: cwd, priority: 10 }',
+        'layouts:',
+        '  - { band: xs, lines: 1, segments: [model_hi, pending_sum, dir_lo] }',
+        '  - { band: sm, lines: 1, segments: [model_hi, pending_sum, dir_lo] }',
+        '  - { band: md, lines: 1, segments: [model_hi, pending_sum, dir_lo] }',
+        '  - { band: lg, lines: 1, segments: [model_hi, pending_sum, dir_lo] }',
+      ].join('\n'));
+      expect(validateStatuslineFile(file)).toEqual([]);
+      const preview = previewStatusline({ path: file, widths: [40, 80, 140, 200], build: BUILD, cwd: '/workspace/very/long/project/path/for/folding' });
+      expect(preview.warning).toBeUndefined();
+      expect(preview.lines).toHaveLength(4);
+      for (const row of preview.lines) {
+        expect(Bun.stringWidth(row.line)).toBeLessThanOrEqual(row.width);
+      }
+      expect(preview.lines[3]!.line).toContain('pending 3');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

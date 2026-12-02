@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-REPLAY-SCENE-1": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-REPLAY-SCENE-1",
+      "reason": "2022 Fed-KRW fake-clock replay end-to-end: byte-identical repeatability, 0 lookahead, event->outcome memory, scene score, and L3 pending-approval-only gate on both engines"
+    }
+  }
+}

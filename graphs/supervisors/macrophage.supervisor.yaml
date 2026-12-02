@@ -1,0 +1,17 @@
+# SUPERVISOR-DEF-V1: loop:macrophage@1 supervisor/v1 definition (cleanup healer under RLA).
+apiVersion: elanous.dev/supervisor/v1
+kind: supervisor
+ref: 'loop:macrophage@1'
+role: healer
+supervises: [release-loop, landing-heal]
+signals:
+  - { signal: residue.found, actor: final }
+  - { signal: release.incident, actor: observer }
+authority: [cleanup]
+reportsTo: 'loop:rla@1'
+escalation: { to: 'loop:rla@1', silenceAfter: PT15M }
+memory:
+  instance: { read: true, write: true, promote: template-candidate, retention: P7D }
+  template: { read: true, write: gated-promotion, promote: none, retention: P90D }
+  global: { read: card-bound-only, write: none, promote: none }
+  provenance: required

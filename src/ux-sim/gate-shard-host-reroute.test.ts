@@ -7,9 +7,9 @@ const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const SHA = 'c'.repeat(64);
 const hosts = [
-  { id: 'node-b', platform: 'darwin' as const, available: true, reserved: false },
+  { id: 'msb1', platform: 'darwin' as const, available: true, reserved: false },
   { id: 'wsl', platform: 'linux' as const, available: true, reserved: false },
-  { id: 'node-c', platform: 'darwin' as const, available: true, reserved: false },
+  { id: 'minih', platform: 'darwin' as const, available: true, reserved: false },
 ];
 const shards = [
   { id: 'pod-0', files: ['src/a.test.ts'] },
@@ -32,21 +32,21 @@ describe('gate shard host reroute S1 device', () => {
     const required = { id: 'pod-0', files: ['src/a.test.ts'], requiredOs: 'darwin' as const };
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards: [required], hosts,
       receipts: [receipt('pod-0', required.files, 'wsl')] }, [
-      { shardId: 'pod-0', host: 'node-b', status: 'complete', failureIds: [], errorIds: [] },
+      { shardId: 'pod-0', host: 'msb1', status: 'complete', failureIds: [], errorIds: [] },
     ]);
     const observed = simGateShardHostReroute(scenario);
-    expect(observed.actions[0]).toMatchObject({ kind: 'run', host: 'node-b' });
+    expect(observed.actions[0]).toMatchObject({ kind: 'run', host: 'msb1' });
     expect(observed.reduction.status).toBe('complete');
   });
   test('map distributes three missing shards across fake hosts and reduce reads only their receipts', () => {
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards, hosts, receipts: [] }, [
-      { shardId: 'pod-0', host: 'node-b', status: 'complete', failureIds: [], errorIds: [] },
+      { shardId: 'pod-0', host: 'msb1', status: 'complete', failureIds: [], errorIds: [] },
       { shardId: 'pod-1', host: 'wsl', status: 'complete', failureIds: ['src/b.test.ts > known'], errorIds: [] },
-      { shardId: 'pod-2', host: 'node-c', status: 'complete', failureIds: [], errorIds: [] },
+      { shardId: 'pod-2', host: 'minih', status: 'complete', failureIds: [], errorIds: [] },
     ]);
     const observed = simGateShardHostReroute(scenario);
     expect(observed.actions.map((a) => [a.shardId, a.kind, a.kind === 'run' ? a.host : null]))
-      .toEqual([['pod-0', 'run', 'node-b'], ['pod-1', 'run', 'wsl'], ['pod-2', 'run', 'node-c']]);
+      .toEqual([['pod-0', 'run', 'msb1'], ['pod-1', 'run', 'wsl'], ['pod-2', 'run', 'minih']]);
     expect(observed.hostCalls.map((c) => [c.shardId, c.host, c.head40, c.base40, c.files]))
       .toEqual(shards.map((s, i) => [s.id, hosts[i]!.id, HEAD, BASE, s.files]));
     expect(observed.reduction).toMatchObject({ status: 'complete', failureIds: ['src/b.test.ts > known'], errorIds: [] });
@@ -56,23 +56,23 @@ describe('gate shard host reroute S1 device', () => {
     const prior = [
       receipt('pod-0', shards[0]!.files, 'wsl'),
       receipt('pod-1', shards[1]!.files, 'wsl', { status: 'unmeasured' }),
-      receipt('pod-2', shards[2]!.files, 'node-c', { failureIds: ['src/c.test.ts > existing'] }),
+      receipt('pod-2', shards[2]!.files, 'minih', { failureIds: ['src/c.test.ts > existing'] }),
     ];
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards, hosts, receipts: prior,
       rerouteShard: 'auto', macPassShardIds: ['pod-1'] }, [
-      { shardId: 'pod-1', host: 'node-b', status: 'complete', failureIds: [], errorIds: [] },
+      { shardId: 'pod-1', host: 'msb1', status: 'complete', failureIds: [], errorIds: [] },
     ]);
     const observed = simGateShardHostReroute(scenario);
     expect(observed.actions.map((a) => a.kind)).toEqual(['reuse', 'run', 'run']);
     expect(observed.hostCalls.map((c) => [c.shardId, c.host, c.files])).toEqual([
-      ['pod-1', 'node-b', shards[1]!.files], ['pod-2', 'wsl', shards[2]!.files],
+      ['pod-1', 'msb1', shards[1]!.files], ['pod-2', 'wsl', shards[2]!.files],
     ]);
     expect(observed.reduction).toMatchObject({ status: 'unmeasured', reason: 'pod-2: expected one complete receipt, found 0' });
-    expect(observed.receipts.map((r) => r.host)).toEqual(['wsl', 'node-b']);
+    expect(observed.receipts.map((r) => r.host)).toEqual(['wsl', 'msb1']);
   });
 
   test('auto does not remeasure a complete macOS shard just because it has a mac-pass policy tag', () => {
-    const complete = receipt('pod-0', shards[0]!.files, 'node-b');
+    const complete = receipt('pod-0', shards[0]!.files, 'msb1');
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards: [shards[0]!], hosts,
       receipts: [complete], rerouteShard: 'auto', macPassShardIds: ['pod-0'] }, []);
     const observed = simGateShardHostReroute(scenario);
@@ -88,7 +88,7 @@ describe('gate shard host reroute S1 device', () => {
   ])('a stale %s receipt is not inherited', (_label, override) => {
     const prior = receipt('pod-0', shards[0]!.files, 'wsl', override);
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards: [shards[0]!], hosts,
-      receipts: [prior] }, [{ shardId: 'pod-0', host: 'node-b', status: 'complete', failureIds: [], errorIds: [] }]);
+      receipts: [prior] }, [{ shardId: 'pod-0', host: 'msb1', status: 'complete', failureIds: [], errorIds: [] }]);
     const observed = simGateShardHostReroute(scenario);
     expect(observed.actions[0]).toMatchObject({ kind: 'run' });
     expect(observed.hostCalls).toHaveLength(1);
@@ -107,11 +107,11 @@ describe('gate shard host reroute S1 device', () => {
   test('forced reroute replaces one complete receipt; failed fake remeasurement cannot be hidden by its predecessor', () => {
     const prior = receipt('pod-0', shards[0]!.files, 'wsl');
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards: [shards[0]!], hosts,
-      receipts: [prior], rerouteShard: 'pod-0', shardHost: 'node-b' }, [
-      { shardId: 'pod-0', host: 'node-b', status: 'unmeasured', failureIds: [], errorIds: [] },
+      receipts: [prior], rerouteShard: 'pod-0', shardHost: 'msb1' }, [
+      { shardId: 'pod-0', host: 'msb1', status: 'unmeasured', failureIds: [], errorIds: [] },
     ]);
     const observed = simGateShardHostReroute(scenario);
-    expect(observed.actions[0]).toMatchObject({ kind: 'run', host: 'node-b', replacing: prior });
+    expect(observed.actions[0]).toMatchObject({ kind: 'run', host: 'msb1', replacing: prior });
     expect(observed.hostCalls).toHaveLength(1);
     expect(observed.reduction.status).toBe('unmeasured');
   });
@@ -119,7 +119,7 @@ describe('gate shard host reroute S1 device', () => {
   test('a host call without a scripted result remains unmeasured instead of inventing a pass', () => {
     const scenario = gateShardRerouteScenario({ head40: HEAD, base40: BASE, shards: [shards[0]!], hosts, receipts: [] }, []);
     const observed = simGateShardHostReroute(scenario);
-    expect(observed.actions[0]).toMatchObject({ kind: 'run', host: 'node-b' });
+    expect(observed.actions[0]).toMatchObject({ kind: 'run', host: 'msb1' });
     expect(observed.hostCalls).toHaveLength(1);
     expect(observed.receipts).toEqual([]);
     expect(observed.reduction.status).toBe('unmeasured');

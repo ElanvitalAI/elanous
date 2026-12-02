@@ -58,6 +58,10 @@ uses:
     # missing or its gemini group out (accounts.yaml agy · block_min when the error states no reset).
     blocked:
       terra: { codex_level_at_or_above: L3 }
+      # LAND-CAPACITY-AUTOSCALE ⑤ (12-02 실측: gemini-acp 1 done of 22 since 04:00 · «failed=failed» = neither quota nor login, so it
+      # stayed half of the mix): the last `runs` results of a reviewer (stage-ledger/review.jsonl) all failed, none an overload → out
+      # for block_min after the last → its PRs go to the other half · then one run probes it again (kit/review-mix reviewFailureStreaks).
+      failure_streak: { runs: 3, block_min: 60 }
     # Claude account pool (accounts from accounts.yaml claude · no second list): reset-nearest first · a sample older than
     # probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding.
     claude_pool:
@@ -162,6 +166,14 @@ uses:
 
 # Never a reviewer or an author, in any slot or fallback (CEO 11-01 22:4x).
 forbid: [glm, zai, z-ai, zhipu]
+
+# Where terra may run — a policy value, not a code rule (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기» lifts the 12-01 11:3x
+# TERRA-OP-ONLY of the codex-out days). allowed_uses = uses that may always name terra · hands_when = when terra may sit in a hand
+# tier / the active hand pool: subscription = only while the codex subscription phase is open (roles.yaml phase · never in the
+# no-subscription column) · never = eln OP only (the 12-01 rule — set it back here when codex runs out). Lint reads these two.
+terra:
+  allowed_uses: [op-seat, loop-voice]
+  hands_when: subscription
 
 # OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter balance alert policy read by guardian 연료관 (kit/or-balance · guardian-agent/pulse.ts).
 alerts:

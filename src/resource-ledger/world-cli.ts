@@ -217,4 +217,6 @@ export function registerWorldCommands(program: Command): void {
   // ACTOR-DESIRED-STATE-CONTROL (0.4.3) — `eln world desired|observed|converge|receipt|diff|events|actor|key`
   // — 넥서스 desired ↔ observed 수렴 원장(서명 주체만 desired 를 쓴다: nexus/world).
   (require('../nexus/world/world-subcommands.js') as typeof import('../nexus/world/world-subcommands.js')).registerWorldDesiredCommands(world);
+  // WORLD-GUIDE-VIA-NEXUS — `eln world guide [--kind] | refresh | history` (the world model an Elan reads at wake · guardian writes).
+  (require('../nexus/world/guide/cli.js') as typeof import('../nexus/world/guide/cli.js')).registerWorldGuideCommands(world);
 }

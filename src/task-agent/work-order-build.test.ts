@@ -23,9 +23,9 @@ test('TA-WO-FIELDS: work-order build copies owner, card and merge policy from th
     }] }) });
   try {
     await program.parseAsync(['node', 'eln', 'tasks', 'work-order', 'build', '--checklist', 'CELL', '--version', '0.3.30',
-      '--card', 'ta-test-card', '--budget', 'time=3600s usd=3 tier=low pod=node-c rework=1', '--out', out]);
+      '--card', 'ta-test-card', '--budget', 'time=3600s usd=3 tier=low pod=minih rework=1', '--out', out]);
     expect(JSON.parse(readFileSync(out, 'utf8'))).toMatchObject({ owner: 'TC', card: 'ta-test-card', noAutoMerge: true,
-      budget: 'time=3600s usd=3 tier=low pod=node-c rework=1', budgetLimits: { timeSec: 3600, usdCap: 3 } }); // 출처: #97932 독립 지시서 예산 픽스처.
+      budget: 'time=3600s usd=3 tier=low pod=minih rework=1', budgetLimits: { timeSec: 3600, usdCap: 3 } }); // 출처: #97932 독립 지시서 예산 픽스처.
     expect(JSON.parse(readFileSync(statePath, 'utf8')).tasks['ta-test-card'].budgetLimits)
       .toEqual({ timeSec: 3600, usdCap: 3 }); // 출처: #97791 위 카드와 지시서의 동일 예산.
     const parsed = parseWorkOrder(readFileSync(out, 'utf8'));
@@ -210,7 +210,7 @@ test('budget grammar: duplicates, extra keys, malformed declarations, whitespace
     'time= usd=1', 'time=60s usd=', 'time = 60s usd=1', 'time=60s usd=1 extra', '시간 4h usd=1 time=60s', 'time=60s usd=1 =5',
     'TIME=60s usd=1', 'time=60s USD=1', 'Time=60s usd=1', 'time=60s', 'usd=1', '', '모름'];
   for (const budget of rejected) expect([budget, ok(budget)]).toEqual([budget, false]);
-  expect(parseWorkOrderBudget('time=60s usd=1 tier=low pod=node-c rework=1')).toMatchObject({ ok: true, timeSec: 60 }); // 출처: #97932 허용 발사 설정 픽스처.
+  expect(parseWorkOrderBudget('time=60s usd=1 tier=low pod=minih rework=1')).toMatchObject({ ok: true, timeSec: 60 }); // 출처: #97932 허용 발사 설정 픽스처.
   expect(parseWorkOrderBudget('time=60s usd=1 unknown=value')).toMatchObject({ ok: false, reason: 'budget-key-not-allowed' });
   expect(parseWorkOrderBudget('time=7200s time=60s usd=1')).toMatchObject({ ok: false, reason: 'budget-duplicate-key' });
 });

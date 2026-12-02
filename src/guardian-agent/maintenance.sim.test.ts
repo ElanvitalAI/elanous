@@ -38,18 +38,18 @@ const fleet = (names: string[], o: Partial<SimHost> = {}): SimHost[] => names.ma
 
 describe('maintenance rotation sim (3 days · 2-min pulses)', () => {
   test('4 local hosts, need 2: one out at a time · pool ≥ need · no cut overlap · every host serviced ≥ 2× · nothing forced', () => {
-    const log = simulate(fleet(['node-b', 'minim5', 'mbp', 'node-c']), DEFAULT_MAINTENANCE_POLICY, 3, 7);
+    const log = simulate(fleet(['msb1', 'minim5', 'mbp', 'minih']), DEFAULT_MAINTENANCE_POLICY, 3, 7);
     expect(log.mostOut).toBe(1);
     expect(log.leastPool).not.toBe(Number.POSITIVE_INFINITY);
     expect([2, 3, 4].includes(log.leastPool)).toBe(true); // need = 2 local hosts
     expect(log.cutHits).toBe(0);
-    expect([...log.windows.keys()].sort()).toEqual(['mbp', 'node-c', 'minim5', 'node-b']);
+    expect([...log.windows.keys()].sort()).toEqual(['mbp', 'minih', 'minim5', 'msb1']);
     expect([...log.windows.values()].every(n => n >= 2)).toBe(true); // ≥ 2 windows per host in 3 days
     expect(log.forced).toBe(0);
   });
 
   test('tight capacity (2 healthy of 3, need 2): defers stop at 2, then the window is forced — still one at a time, no cut overlap', () => {
-    const hosts = fleet(['node-b', 'minim5', 'mbp']);
+    const hosts = fleet(['msb1', 'minim5', 'mbp']);
     hosts[2]!.healthy = false;
     const log = simulate(hosts, DEFAULT_MAINTENANCE_POLICY, 3, 11);
     expect(log.defersPeak).toBe(2);
@@ -59,10 +59,10 @@ describe('maintenance rotation sim (3 days · 2-min pulses)', () => {
   });
 
   test('a host holding the only gate lease is never drained', () => {
-    const hosts = fleet(['node-b', 'minim5', 'mbp', 'node-c']);
+    const hosts = fleet(['msb1', 'minim5', 'mbp', 'minih']);
     hosts[0]!.gate = true;
     const log = simulate(hosts, DEFAULT_MAINTENANCE_POLICY, 2, 3);
-    expect(log.windows.get('node-b') ?? 0).toBe(0);
+    expect(log.windows.get('msb1') ?? 0).toBe(0);
     expect(log.windows.get('minim5') ?? 0).not.toBe(0);
   });
 });

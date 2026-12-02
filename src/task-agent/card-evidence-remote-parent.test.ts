@@ -13,13 +13,13 @@ const CHILD = 'run-0199ffff-bbbb-7ccc-8ddd-eeeeeeeeeeee';
 const START = '2026-10-07T01:00:00.000Z';
 const LATE = '2026-10-07T01:11:00.000Z';
 const FAILURE = 'failed/needs-relaunch — card-run-bound 뒤 10분 동안 Pod 발사 근거 없음';
-const parentHost = { host: 'node-b', pid: 18175, runId: RUN };
+const parentHost = { host: 'msb1', pid: 18175, runId: RUN };
 const sshResult = (stdout: string, status: number | null = 0, stderr = ''): SshRunner => () => ({ stdout, status, stderr });
 
 function fixture() {
   const path = join(mkdtempSync(join(tmpdir(), 'ta-remote-parent-')), 'cards.json');
   return handTask({ text: 'ship it', live: true, statePath: path, now: () => new Date(START),
-    launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'node-b', pid: 18175 } }) })
+    launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 18175 } }) })
     .then(({ card }) => ({ path, id: card.id, runId: readTaskCard(card.id, path)!.runId! }));
 }
 
@@ -36,22 +36,22 @@ test('remoteParentAlive: one SSH ps with 10s timeout; matching runId prevents PI
   const calls: Array<[string, string, number]> = [];
   const ssh: SshRunner = (host, script, timeout) => { calls.push([host, script, timeout]); return { status: 0, stdout: `bun elanous harness say ELANOUS_RUN_ID=${RUN}`, stderr: '' }; };
   expect(remoteParentAlive(parentHost, ssh)).toBe('alive');
-  expect(calls).toEqual([['node-b', 'ps eww -p 18175 -o command=', 10_000]]);
+  expect(calls).toEqual([['msb1', 'ps eww -p 18175 -o command=', 10_000]]);
   expect(remoteParentAlive(parentHost, sshResult('bun harness say run-other1234'))).toBe('dead');
   expect(remoteParentAlive(parentHost, sshResult(`${RUN}-different`))).toBe('dead');
   expect(remoteParentAlive(parentHost, sshResult(''))).toBe('dead');
   expect(remoteParentAlive(parentHost, sshResult('', 1))).toBe('dead');
 });
 
-test('selected node-c parent is the only host probed by the card evidence path', async () => {
+test('selected minih parent is the only host probed by the card evidence path', async () => {
   const { path, id, runId } = await fixture();
-  updateTaskCard(path, id, (card) => card && ({ ...card, parentHost: { host: 'node-c', pid: 918 } }));
+  updateTaskCard(path, id, (card) => card && ({ ...card, parentHost: { host: 'minih', pid: 918 } }));
   const hosts: string[] = [];
   await refreshCardRunBinding(id, path, deps(runId, (host) => {
     hosts.push(host);
     return { status: 0, stdout: `bun elanous ELANOUS_RUN_ID=${runId}`, stderr: '' };
   }));
-  expect(hosts).toEqual(['node-c']);
+  expect(hosts).toEqual(['minih']);
   expect(readTaskCard(id, path)?.status).toBe('launched');
 });
 
@@ -79,7 +79,7 @@ test('remote card at 11 minutes: alive and unknown keep launched and log state o
       await refreshCardRunBinding(id, path, deps(runId, (host, script, timeout) => { calls++; return ssh(runId)(host, script, timeout); }));
       expect(calls).toBe(1);
       expect(readTaskCard(id, path)?.status).toBe(state === 'dead' ? 'failed' : 'launched');
-      expect(logs.filter(({ event }) => event === 'card-remote-parent-alive')).toEqual(state === 'dead' ? [] : [{ event: 'card-remote-parent-alive', data: { card: id, runId, host: 'node-b', pid: 18175, state } }]);
+      expect(logs.filter(({ event }) => event === 'card-remote-parent-alive')).toEqual(state === 'dead' ? [] : [{ event: 'card-remote-parent-alive', data: { card: id, runId, host: 'msb1', pid: 18175, state } }]);
       if (state === 'dead') expect(readTaskCard(id, path)?.history.at(-1)).toMatchObject({ event: 'failed', detail: FAILURE });
     } finally { (debug as { log: typeof debug.log }).log = original; }
   }

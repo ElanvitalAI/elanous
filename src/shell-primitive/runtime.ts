@@ -27,7 +27,9 @@ import {
   getCachedDecision,
   rememberDecision,
 } from './approval-cache.js';
-import { recordAudit, recordRelaxedAudit } from './audit-log.js';
+import { recordAudit, recordCrossSeatReadAudit, recordRelaxedAudit } from './audit-log.js';
+import { detectCrossSeatMailRead } from './relax-hold.js';
+import { unwrapSandboxArgv } from './runshell-invocation-hold.js';
 import { terminateTree } from './terminate-tree.js';
 import { registerOwnedChildPid } from '../tui/defunct-reaper.js';
 import { applySandbox, SandboxUnavailableError } from './sandbox.js';
@@ -207,7 +209,16 @@ export async function runShell(req: ShellRequest, priorHumanApproval = false): P
   const grantRoute = runShellGrantRouteAvailable();
   const relaxed = !localRead && (req.approval !== 'always' || !grantRoute)
     && isRelaxedNonDestructive(sandboxedCommand[0]!, sandboxedCommand.slice(1), cwd);
-  if (relaxed && grantRoute) recordRelaxedAudit(req.command, cwd, key);
+  const activeCallerSeat = process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT;
+  const unwrappedArgv = unwrapSandboxArgv(sandboxedCommand[0]!, sandboxedCommand.slice(1), cwd) ?? req.command;
+  // RUNSHELL-MSG-OTHER-SEAT-READ (#39782 FU): reading another operator seat's mailbox runs without a grant
+  // and emits 1 audit row (`source: 'cross-seat-read'`). Member/other-user mailboxes are held by relaxHold.
+  const crossSeatRead = (localRead || relaxed) ? detectCrossSeatMailRead(unwrappedArgv, activeCallerSeat) : null;
+  if (crossSeatRead) {
+    recordCrossSeatReadAudit(req.command, cwd, key, crossSeatRead.callerSeat, crossSeatRead.targetSeat);
+  } else if (relaxed && grantRoute) {
+    recordRelaxedAudit(req.command, cwd, key);
+  }
   // Local reads retain the ordinary approval policy (including explicit
   // 'always'); non-local executions still require the signed spawn grant.
   if (localRead || relaxed) {

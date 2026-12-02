@@ -43,8 +43,17 @@ describe('classifyRecord · default rules', () => {
     expect(d.reason).toBe('unknown-backend');
   });
 
-  test('drops ephemeral backends (gemini · loadSession=false at runtime)', () => {
+  test('drops a persisted gemini record — the ACP backend is retired (HAND-GEMINI-RETIRE)', () => {
     const d = classifyRecord(rec({ backendId: 'gemini' }));
+    expect(d.drop).toBe(true);
+    expect(d.reason).toBe('unknown-backend');
+  });
+
+  test('drops ephemeral backends (loadSession=false at runtime)', () => {
+    const d = classifyRecord(rec({ backendId: 'phantom' }), {
+      knownBackends: new Set(['phantom']),
+      ephemeralBackends: new Set(['phantom']),
+    });
     expect(d.drop).toBe(true);
     expect(d.reason).toBe('ephemeral-backend');
   });
@@ -115,14 +124,14 @@ describe('pruneStaleRecords · aggregation', () => {
     const result = pruneStaleRecords([
       rec({ backendId: 'claude', sessionId: 's1' }),                 // kept
       rec({ backendId: 'codex-native', sessionId: 's2' }),           // unknown
-      rec({ backendId: 'gemini', sessionId: 's3' }),                 // ephemeral
+      rec({ backendId: 'gemini', sessionId: 's3' }),                 // unknown (retired)
       rec({ backendId: 'codex-app-server', sessionId: 's4' }),       // kept
       rec({ backendId: 'codex', sessionId: 's5' }),                  // unknown
     ]);
     expect(result.kept.map(r => r.sessionId)).toEqual(['s1', 's4']);
     expect(result.dropped.length).toBe(3);
-    expect(result.countsByReason['unknown-backend']).toBe(2);
-    expect(result.countsByReason['ephemeral-backend']).toBe(1);
+    expect(result.countsByReason['unknown-backend']).toBe(3);
+    expect(result.countsByReason['ephemeral-backend']).toBe(0);
     expect(result.countsByReason['missing-cwd']).toBe(0);
     expect(result.countsByReason['older-than-threshold']).toBe(0);
   });
@@ -154,8 +163,8 @@ describe('defaultKnownBackends', () => {
     const known = defaultKnownBackends();
     expect(known.has('claude')).toBe(true);
     expect(known.has('codex-app-server')).toBe(true);
-    expect(known.has('gemini')).toBe(true);
     // Removed legacy ids must not be present.
+    expect(known.has('gemini')).toBe(false);
     expect(known.has('codex-native')).toBe(false);
     expect(known.has('codex')).toBe(false);
   });

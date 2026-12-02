@@ -6,36 +6,46 @@
 # unhealthy hand tabs (working hands excluded) → restart on the SAME session (live TUI = seat-control migrate · exited =
 # --resume in the same workspace/folder · no work-release ritual) ≤ tab_restarts_per_tick → the one «eln work next» wake →
 # tab_restarts_before_incident restarts that did not heal → one incident (owner GUARDIAN · coordinator OP).
+#
+# HAND-LLM-ERROR-AUTO-RESUME (대표 12-02 14:0x «전체 새너타이징은 누구 책임? 손들 정상화를 왜 책임 안 지고 있었고 디텍이 제대로
+# 안 됐나»): owner = loop:run-doctor (decidedBy RUN-DOCTOR · A) — the hand pool's ASSIGNER (dsp) is not its HEALER. 12-02 the
+# KPI read 22~25 every tick with 0~1 actions: 30 of 37 episodes sat «escalated» since 11-30 (the ladder skips an escalated
+# tab forever) and the screen state (9 hands stopped on «Could not process the request» waiting for a human Enter) was in no
+# reason. Now: screen tail → class (graphs/policies/hand-tab-screen.yaml: llm-error-stopped · waiting-hq · no-work ·
+# credits-mode · stale-build · healthy) → llm-error-stopped gets a resume line (els send · remote = els do path) ≤
+# tab_llm_resume_per_tick, backoff tab_llm_resume_backoff_min, tab_llm_fail_max in tab_llm_fail_window_min → provider switch
+# proposal (incident RUN-DOCTOR · OP) · credits-mode = no action, one OP card per changed set · KPI breach
+# tab_kpi_breach_ticks_incident ticks running → one incident + one OP card (deduped).
 graph_id: hand-tab-health
 version: 1
 supervisors:
-  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  title: "손탭 건강 (hand-tab-health) — 그래프 몸 · 주인 dsp"
+  title: "손탭 건강 (hand-tab-health) — 그래프 몸 · 주인 run-doctor"
   managed_by: trigger-registry
-  description: "건강하지 않은 손탭 0 · 15분 넘게 아픈 손탭 0 — 같은 세션 재기동 → work next 깨움 → 2회 실패면 사건"
-  owner: OP   # exception cards (no tick · goal missed) and the KPI breach card — OP is dsp's L0
+  description: "건강하지 않은 손탭 0 · 15분 넘게 아픈 손탭 0 — 화면 분류 → LLM 오류 멈춤 이어가기 · 같은 세션 재기동 → work next 깨움 → 2회 실패면 사건 · 유료 크레딧 손은 OP 카드만"
+  owner: OP   # exception cards (no tick · goal missed) and the KPI breach card — OP is run-doctor's coordinator for hand tabs
   trigger: { cron: '*/5 * * * *' }
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/hand-tab-health/last-tick.json' }
   failure: { goal_deadline_min: 8, max_attempts: 2, backoff_sec: [60] }
 body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
   id: hand-tab-health   # state home <stateRoot>/loop-agents/hand-tab-health/
   kind: tab-health.observe
-  address: DSP   # mail «from» = the owner supervisor (DSP)
+  address: RUN-DOCTOR   # mail «from» · decidedBy = the owner supervisor (RUN-DOCTOR · 12-02 손 정상화 A)
   subject: "HND 손탭(fed snapshot 손 역할 · pane 있는 손) — seat-state·manifest 미등록 · 옛 build · 우편 감시 · 입력 대기열 · 마지막 턴 · 탭 종료 · bg 이주 지연"
   goal: "건강하지 않은 손탭 0 · tab_sustain_min 넘게 아픈 손탭 0"
-  kpi: {"name":"hand_tab_healthy","at_most":0,"unit":"15분+ 아픈 손탭"}   # kept by loop:dsp (its agent.yaml supervises:)
-  done_when: ["15분 넘게 아픈 손탭 0","재기동한 손탭마다 work next 깨움 1회 또는 사건 1건"]
+  kpi: {"name":"hand_tab_healthy","at_most":0,"unit":"15분+ 아픈 손탭"}   # kept by loop:run-doctor (its agent.yaml supervises:)
+  done_when: ["15분 넘게 아픈 손탭 0","재기동한 손탭마다 work next 깨움 1회 또는 사건 1건","LLM 오류로 멈춘 손탭마다 이어가기 또는 공급자 전환 제안 1건"]
   rights:
-    actions: ["restart-resume","wake-work-next","incident","recover"]
-    never_auto: ["일하는 손·진행 중 bg 작업 강제 중단","칸 반납·주인 변경(반납 의식)","pkill·패턴 kill","새 손 열기(손 풀 크기는 수호자)","HANDOFF 없이 세션 새로 시작"]
-    max_per_tick: 12
+    actions: ["restart-resume","wake-work-next","incident","recover","resume-llm","propose-provider-switch","kpi-incident","credits-card"]
+    never_auto: ["일하는 손·진행 중 bg 작업 강제 중단","칸 반납·주인 변경(반납 의식)","pkill·패턴 kill","새 손 열기(손 풀 크기는 수호자)","HANDOFF 없이 세션 새로 시작","유료 크레딧 손 깨우기·이어가기(대표 결정)"]
+    max_per_tick: 16
     cooldown_min: 5
   heartbeat_every_min: 5
   escalate_after_min: 30
   policies:
     hand_tab_healthy_max: 0
-    max_per_tick: 12
+    max_per_tick: 16
     cooldown_min: 5
     escalate_after_min: 30
     heartbeat_every_min: 5
@@ -48,6 +58,12 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     tab_restarts_before_incident: 2    # 재기동 2회 실패 = 사건
     tab_restart_settle_min: 5          # 재기동 뒤 다음 사다리까지
     tab_bg_defer_deadline_min: 60      # bg 실행 중 이주 지연 기한(넘으면 HITL · 강제 종료 없음)
+    tab_llm_resume_per_tick: 6         # 12-02 LLM 오류 멈춤 손 9 — 한 틱에 6까지 이어가기(옛 상한 1/틱)
+    tab_llm_resume_backoff_min: 5      # 같은 손 이어가기 사이(첫 번째는 바로 — 화면에 이미 멈춤)
+    tab_llm_fail_window_min: 30        # 이 창 안에서
+    tab_llm_fail_max: 3                # 이어가기 3회에도 다시 멈춤 = 공급자 문제 → 전환 제안 사건 1건(이어가기 멈춤)
+    tab_kpi_breach_ticks_incident: 3   # hand_tab_healthy 위반 3틱 연속 = 사건 1건 + OP 카드 1장
+    tab_escalated_retry_min: 120       # 사건으로 올린 탭도 2시간마다 같은 세션 재기동 1회(12-02 escalated 30건이 이틀 행동 0)
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:

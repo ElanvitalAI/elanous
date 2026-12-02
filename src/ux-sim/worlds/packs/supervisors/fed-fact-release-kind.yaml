@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-FED-FACT-RELEASE-KIND
+    module: src/ux-sim/sim-world/supervisors/fed-fact-release-kind.ts

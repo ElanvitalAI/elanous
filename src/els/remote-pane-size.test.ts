@@ -24,28 +24,28 @@ function owner() {
 
 test('POST /els/new with cols/rows starts the remote PTY at the viewer pane area, and ls shows it', async () => {
   const { core, resizes, policy } = owner();
-  const made = await routeElsHttp(core, 'node-b', 'POST', '/els/new', { source: '100.64.0.7', policy,
+  const made = await routeElsHttp(core, 'msb1', 'POST', '/els/new', { source: '100.64.0.7', policy,
     body: JSON.stringify({ ws: 'T', cwd: '/w', command: ['sh'], from: 'mshq/OP', cols: 177, rows: 48 }) });
   expect(made.status).toBe(200);
   expect(resizes).toEqual(['177x48']);
-  const ls = JSON.parse((await routeElsHttp(core, 'node-b', 'GET', '/els/ls')).body) as { panes: { size?: unknown }[] };
+  const ls = JSON.parse((await routeElsHttp(core, 'msb1', 'GET', '/els/ls')).body) as { panes: { size?: unknown }[] };
   expect(ls.panes[0]!.size).toEqual({ cols: 177, rows: 48 });
 });
 
 test('POST /els/resize resizes an allowed remote pane, refuses a stranger, and audits both', async () => {
   const { core, resizes, root, policy } = owner();
   const address = (JSON.parse(core.newPane({ ws: 'T', cwd: '/w', command: ['sh'] }).message) as { address: string }).address;
-  const stranger = await routeElsHttp(core, 'node-b', 'POST', '/els/resize', { source: '100.64.9.9', policy,
+  const stranger = await routeElsHttp(core, 'msb1', 'POST', '/els/resize', { source: '100.64.9.9', policy,
     body: JSON.stringify({ address, cols: 120, rows: 36, from: 'mshq/OP' }) });
   expect(stranger.status).toBe(403);
-  const ok = await routeElsHttp(core, 'node-b', 'POST', '/els/resize', { source: '100.64.0.7', policy,
-    body: JSON.stringify({ address: `node-b:${address}`, cols: 200, rows: 50, from: 'mshq/OP' }) });
+  const ok = await routeElsHttp(core, 'msb1', 'POST', '/els/resize', { source: '100.64.0.7', policy,
+    body: JSON.stringify({ address: `msb1:${address}`, cols: 200, rows: 50, from: 'mshq/OP' }) });
   expect(ok).toEqual({ status: 200, body: JSON.stringify({ message: '200x50' }) });
   expect(resizes).toEqual(['200x50']);
-  const tiny = await routeElsHttp(core, 'node-b', 'POST', '/els/resize', { source: '100.64.0.7', policy,
+  const tiny = await routeElsHttp(core, 'msb1', 'POST', '/els/resize', { source: '100.64.0.7', policy,
     body: JSON.stringify({ address, cols: 0, rows: 0, from: 'mshq/OP' }) });
   expect(tiny.status).toBe(400);
-  const missing = await routeElsHttp(core, 'node-b', 'POST', '/els/resize', { source: '100.64.0.7', policy,
+  const missing = await routeElsHttp(core, 'msb1', 'POST', '/els/resize', { source: '100.64.0.7', policy,
     body: JSON.stringify({ address: 'w_x/t_x/p_x', cols: 120, rows: 36, from: 'mshq/OP' }) });
   expect(missing.status).toBe(404);
   const audit = readFileSync(join(root, 'els', 'do-audit.jsonl'), 'utf8');
@@ -57,14 +57,14 @@ test('federation: new --host carries the size and resize posts to the owning hos
   const posts: { path: string; payload: unknown }[] = [];
   const fed = createFederation({
     localHost: 'mshq',
-    registry: { hosts: [{ name: 'node-b', baseUrl: 'http://100.64.0.2:8790' }], rejected: [] },
+    registry: { hosts: [{ name: 'msb1', baseUrl: 'http://100.64.0.2:8790' }], rejected: [] },
     askLocal: async () => ({ exitCode: 0, message: JSON.stringify({ panes: [], workspaces: [], tabs: [] }) }),
     fetchJson: async () => ({ status: 200, body: {} }),
     postJson: async (_host: unknown, path: string, payload: unknown) => { posts.push({ path, payload }); return { status: 200, body: path === '/els/new' ? { address: 'w1/t1/p1', pane: 'p1' } : { message: '120x36' } }; },
   } as unknown as Parameters<typeof createFederation>[0]);
-  const target = fed.newTarget('node-b');
+  const target = fed.newTarget('msb1');
   await fed.new(target, { ws: 'T', cwd: '/w', command: ['sh'], size: { cols: 120, rows: 36 } }, 'OP');
-  const resized = await fed.resize('node-b:w1/t1/p1', 200, 50, 'OP');
+  const resized = await fed.resize('msb1:w1/t1/p1', 200, 50, 'OP');
   expect(resized.exitCode).toBe(0);
   expect(posts).toEqual([
     { path: '/els/new', payload: { ws: 'T', cwd: '/w', command: ['sh'], cols: 120, rows: 36, from: 'mshq/OP' } },

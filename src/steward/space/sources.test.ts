@@ -29,9 +29,9 @@ test('no config, installed copy (no .git anywhere) → --repo from package.json 
 });
 
 test('githubSlug reads https · ssh · git+https · rejects others', () => {
-  expect(githubSlug('https://github.com/ElanvitalAI/elanous.git')).toBe('ElanvitalAI/elanous');
-  expect(githubSlug('git@github.com:ElanvitalAI/elanous.git')).toBe('ElanvitalAI/elanous');
-  expect(githubSlug('git+https://github.com/ElanvitalAI/elanous.git')).toBe('ElanvitalAI/elanous');
+  expect(githubSlug('https://github.com/joosung80/elanous-agent.git')).toBe('joosung80/elanous-agent');
+  expect(githubSlug('git@github.com:joosung80/elanous-agent.git')).toBe('joosung80/elanous-agent');
+  expect(githubSlug('git+https://github.com/joosung80/elanous-agent.git')).toBe('joosung80/elanous-agent');
   expect(githubSlug('https://gitlab.com/a/b.git')).toBeNull();
   expect(githubSlug(null)).toBeNull();
 });

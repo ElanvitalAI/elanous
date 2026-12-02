@@ -9,7 +9,8 @@
 //    level sample · min hold · a change = one debug log ⊕ one bus status line) ⊕ `modelFor(actor, phase)` (public — the
 //    GUARDIAN-LLM-SUPPLY / ACTOR-DESIRED-STATE-CONTROL cells read it) ⊕ the derivations llm-pack.ts composes into its views.
 // 세 얼굴: 관측 = `eln llm policy show` role table ⊕ debug llm-phase/phase-changed ⊕ bus · 판단 근거 = roles.yaml ⊕ llm-state
-//          levels · 수복과 인계 = no / stale sample → no-subscription (never a silent subscription spend) · lint names file/key.
+//          levels · 수복과 인계 = no sample → no-subscription · a STALE sample = unknown → subscription first (credits only on a
+//          confirmed exhaustion · GUARDIAN-STATE-STALE-CREDITS 대표 12-02) · lint names file/key.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -49,13 +50,18 @@ export function phasePolicyOf(p: RolesPackRaw): PhasePolicy {
 export interface PhaseSample { readonly at: string | null; readonly levels: Readonly<Record<string, { readonly level: string }>> }
 
 /** Pure: the phase the sample wants. subscription = a fresh sample with at least one subscription account of the provider
- *  under full_at · else no-subscription (no sample · stale · no account sampled · every account full). */
+ *  under full_at · no-subscription = a FRESH sample whose every account is full (a confirmed exhaustion) · no sample at all /
+ *  no account of the provider sampled = no-subscription (nothing says there is one).
+ *  GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): a STALE sample is unknown, not «exhausted» — the guardian stopped measuring
+ *  (12-02: its llm-state froze at «all L3» for 5 h after the codex windows reset, and this judge kept the hands and the review
+ *  mix on the paid «no-subscription» column). Unknown → subscription first; credits only on a confirmed exhaustion.
+ *  Only the subscription accounts count — `<p>:<a>:credits` and its `:credits:pace` trend are credit rows, never a window. */
 export function judgePhase(pol: PhasePolicy, sample: PhaseSample | null, nowMs: number): { want: SubscriptionPhase; why: string } {
   if (!sample?.at) return { want: 'no-subscription', why: 'no guardian level sample' };
-  const age = (nowMs - Date.parse(sample.at)) / 60_000;
-  if (!(age <= pol.sampleMaxAgeMin)) return { want: 'no-subscription', why: `guardian sample ${Number.isFinite(age) ? Math.round(age) : '?'} min old (> ${pol.sampleMaxAgeMin})` };
-  const rows = Object.entries(sample.levels).filter(([id]) => id.startsWith(`${pol.provider}:`) && !id.endsWith(':credits'));
+  const rows = Object.entries(sample.levels).filter(([id]) => id.startsWith(`${pol.provider}:`) && !id.includes(':credits'));
   if (!rows.length) return { want: 'no-subscription', why: `no ${pol.provider} account in the sample` };
+  const age = (nowMs - Date.parse(sample.at)) / 60_000;
+  if (!(age <= pol.sampleMaxAgeMin)) return { want: 'subscription', why: `guardian sample ${Number.isFinite(age) ? Math.round(age) : '?'} min old (> ${pol.sampleMaxAgeMin}) — unknown: subscription first (credits only on a confirmed exhaustion)` };
   const full = LEVEL_ORDER.indexOf(pol.fullAt as typeof LEVEL_ORDER[number]);
   const open = rows.filter(([, l]) => { const i = LEVEL_ORDER.indexOf(l.level as typeof LEVEL_ORDER[number]); return i >= 0 && i < full; });
   const list = rows.map(([id, l]) => `${id.slice(pol.provider.length + 1)} ${l.level}`).join(' · ');

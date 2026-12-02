@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemberStore } from '../nexus/members/member-store.js';
@@ -7,7 +7,7 @@ import { issueToPrivateFile, registerMemberKeyTokenCommands } from './member-key
 import { Command } from 'commander';
 
 test('member key issue retries through the official API and rejects expired sessions without network', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'member-key-retry-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'member-key-retry-')));
   const output: string[] = []; const exits: number[] = []; let calls = 0;
   const path = join(root, 'member-session.json');
   const session = { nexusUrl: 'https://api.elanous.ai', sessionToken: 'aps_syntheticRetry', appSlug: 'demo-app', expiresAt: '2000-01-01T00:00:00Z' };
@@ -32,6 +32,9 @@ test('member key issue retries through the official API and rejects expired sess
     expect(exits).toEqual([1, 0]); expect(calls).toBe(1); expect(readFileSync(path, 'utf8')).toBe(before);
     const config = JSON.parse(readFileSync(join(root, 'config.json'), 'utf8'));
     expect(readFileSync(config.nexus.relay.memberKeyFile, 'utf8').trim()).toBe('emk_syntheticRetry');
+    // MEMBER-KEY-RETRY-ORDER: second retry sees existing relay enrollment BEFORE hitting POST /v1/member/keys.
+    await program().parseAsync(['member', 'key', 'issue'], { from: 'user' });
+    expect(exits).toEqual([1, 0, 1]); expect(calls).toBe(1);
     expect(output.join(' ')).not.toContain('emk_'); expect(output.join(' ')).not.toContain('aps_');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -100,7 +100,7 @@ describe('round trip through the real hub: @loop:<id> in ws:supervisors → the 
       const llm: VoiceLlm = { async complete(_s, user) {
         prompts.push(user);
         const said = user.slice(user.lastIndexOf('## 받은 말'));
-        if (/초점/u.test(said)) return { model: 'fake', text: JSON.stringify({ reply: '초점을 바꾼다.', actions: [{ cmd: 'set-policy', key: 'focus', value: 'node-b 먼저' }] }) };
+        if (/초점/u.test(said)) return { model: 'fake', text: JSON.stringify({ reply: '초점을 바꾼다.', actions: [{ cmd: 'set-policy', key: 'focus', value: 'msb1 먼저' }] }) };
         return { model: 'fake', text: JSON.stringify({ reply: `결손 ${/missing (\d+)/u.exec(user)?.[1]} — w-0 이 12분째 맥박이 없다.`, actions: [] }) };
       } };
       const a = agent(4, llm);
@@ -109,9 +109,9 @@ describe('round trip through the real hub: @loop:<id> in ws:supervisors → the 
       const ws: ChannelCaller = { role: 'hand', pane: 'p1', seat: 'OPC', workspaces: ['supervisors'] };
       await hub.apply({ action: 'post', channel: SUPERVISORS_CHANNEL, type: 'ask', body: '왜 KPI 가 떨어졌어?', to: ['loop:toy-watch'] }, ws);
       await hub.idle();
-      await hub.apply({ action: 'post', channel: SUPERVISORS_CHANNEL, type: 'ask', body: '초점을 node-b 로', to: ['loop:toy-watch'] }, ws);
+      await hub.apply({ action: 'post', channel: SUPERVISORS_CHANNEL, type: 'ask', body: '초점을 msb1 로', to: ['loop:toy-watch'] }, ws);
       await hub.idle();
-      await hub.apply({ action: 'post', channel: SUPERVISORS_CHANNEL, type: 'ask', body: '초점을 node-b 로', to: ['loop:toy-watch'] }, { role: 'op', seat: 'OP', pane: 'p0' });
+      await hub.apply({ action: 'post', channel: SUPERVISORS_CHANNEL, type: 'ask', body: '초점을 msb1 로', to: ['loop:toy-watch'] }, { role: 'op', seat: 'OP', pane: 'p0' });
       await hub.idle();
       const answers = (await read(hub, SUPERVISORS_CHANNEL)).filter(m => m.type === 'answer');
       expect(answers).toHaveLength(3);
@@ -121,7 +121,7 @@ describe('round trip through the real hub: @loop:<id> in ws:supervisors → the 
       expect(prompts[1]).toContain('왜 KPI 가 떨어졌어?'); // the second turn sees the first (thread = channel)
       expect(answers[1]!.refs).toContain('action:set-policy-refused:focus'); // OPC is not L0
       expect(answers[2]!.refs).toContain('action:set-policy:focus');          // OP is
-      expect(a.memory.policy().focus).toBe('node-b 먼저');
+      expect(a.memory.policy().focus).toBe('msb1 먼저');
       hub.dispose();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

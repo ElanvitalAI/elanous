@@ -372,7 +372,7 @@ describe('ledger and card draft', () => {
     const root = mkdtempSync(join(tmpdir(), 'nightly-audit-'));
     try {
       const context = JSON.stringify({ graphId: 'nightly-audit', input: {}, outputs: { audit: {
-        outcome: 'error', summary: 'measured 1/5 on node-b', commit: 'abc',
+        outcome: 'error', summary: 'measured 1/5 on msb1', commit: 'abc',
         measurements: [{ file: GATE_NIGHTLY_AUDITS[0], secs: 1, rssMb: 1, rc: 0, pass: 1, fail: 0 }],
       } } });
       const run = spawnSync('bun', [join(import.meta.dir, 'node.ts'), 'record'], {

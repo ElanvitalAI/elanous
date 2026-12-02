@@ -136,12 +136,12 @@ test('site-source display candidates are the only performance figures; the daily
 
 test('one site action and one allowed contact close the deck without banned language', () => {
   const emails = html.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
-  expect(emails).toEqual(['user@elanvital.ai', 'user@elanvital.ai']);
+  expect(emails).toEqual(['joosung@elanvital.ai', 'joosung@elanvital.ai']);
   expect(html).not.toMatch(/곧|완전 자율|에이전트가 쓴/);
   expect(slides.map(slide => visibleText(slide[2])).join(' ')).not.toMatch(/\b(?:OpenAI|Anthropic|Google|Microsoft|Apple|Meta|Amazon)\b|삼성|네이버|카카오/i);
   const last = slides.at(-1)?.[0] ?? '';
   expect(last).toContain('href="https://elanous.ai"');
-  expect(last).toContain('href="mailto:user@elanvital.ai"');
+  expect(last).toContain('href="mailto:joosung@elanvital.ai"');
   expect(last).not.toMatch(/href="https?:\/\/(?!elanous\.ai)/);
   expect(html.slice(0, html.indexOf(last))).not.toContain('mailto:');
 });

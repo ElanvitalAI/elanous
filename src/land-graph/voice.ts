@@ -2,13 +2,37 @@
 // agent.ts answer): «왜 #N 안 들어가?» · «지금 막힌 것?» · «다음 1시간 몇 건?» · «노하우?». No LLM: every word comes from
 // the records. The agent's names come from its own package (soul card · id · L0), never from this file.
 import type { LedgerRow, PrInfo, TickResult } from './land-graph.js';
-import type { LandMetrics } from './metrics.js';
+import { landedTimestamp, type LandMetrics } from './metrics.js';
 
 export interface LandVoiceInput { now: Date; plan: TickResult; prs: readonly PrInfo[]; rows: readonly LedgerRow[]; kpi: LandMetrics; slots: number }
 /** The agent answering: package id (card paths) · L0 seat (fallback «who») · soul / knowhow text. */
 export interface LandVoiceCards { id: string; l0: string; soulText?: string; knowhowText?: string }
 
 export interface VoiceAnswer { text: string; evidence: string[]; kind: 'why' | 'blocked' | 'next-hour' | 'knowhow' | 'help' }
+
+/**
+ * Extract a positive PR number (1..7 digits) from a natural-language question.
+ * Explicit PR markers (`#123`, `/pull/123`, `PR 123`, `pr:123`) always take precedence over bare numbers;
+ * bare 4–7 digit numbers ignore ISO dates, Korean years (`2026년`), and dotted semver strings so dates never steal matches.
+ */
+export function extractPrNumber(text: string): number | null {
+  const explicit =
+    /(?:^|[^\w#])#(\d{1,7})(?!\d)/u.exec(text)
+    ?? /\/pull\/(\d{1,7})(?!\d)/iu.exec(text)
+    ?? /\bpr[\s:#-]+(\d{1,7})(?!\d)/iu.exec(text);
+  if (explicit?.[1]) {
+    const n = Number(explicit[1]);
+    return Number.isSafeInteger(n) && n >= 1 ? n : null;
+  }
+  const stripped = text
+    .replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?:T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?/gu, ' ')
+    .replace(/\b20\d{2}년/gu, ' ')
+    .replace(/\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/gu, ' ');
+  const bare = /(?<!\d)(\d{4,7})(?!\d)/u.exec(stripped);
+  if (!bare?.[1]) return null;
+  const n = Number(bare[1]);
+  return Number.isSafeInteger(n) && n >= 1 ? n : null;
+}
 
 const fmt = (d: TickResult['decisions'][number]) => `#${d.pr} @${d.head.slice(0, 12)} ${d.action}${d.cls ? ` ${d.cls}` : ''} — ${d.why.slice(0, 140)}${d.next ? ` · 다음: ${d.next.owner} (${d.next.action})` : ''}`;
 
@@ -19,19 +43,19 @@ export function answer(text: string, v: LandVoiceInput, cards: LandVoiceCards): 
     const rows = cards.knowhowText.split('\n').filter(l => /^\| T\d+ \|/u.test(l)).map(l => l.split('|').map(x => x.trim()));
     return { kind: 'knowhow', evidence: [`card:graphs/loop-agents/${cards.id}/knowhow.md`], text: ['기차 매니저 노하우(knowhow.md):', ...rows.map(r => `${r[1]} ${r[2]} → ${r[4]}`)].join('\n') };
   }
-  const m = /#(\d{1,7})\b|\b(\d{4,7})\b/u.exec(t); const pr = m?.[1] ?? m?.[2]; // «#12» or a bare 4–7 digit number
-  if (pr && /왜|why|안 ?들어|안 ?가|막혀|blocked|stuck|상태/iu.test(t)) {
-    const n = Number(pr);
+  const prNum = extractPrNumber(t);
+  if (prNum !== null && /왜|why|안 ?들어|안 ?가|막혀|blocked|stuck|상태/iu.test(t)) {
+    const n = prNum;
     const d = v.plan.decisions.find(x => x.pr === n);
     const hist = v.rows.filter(r => r.pr === n && !r.synthetic).slice(-4);
-    const ev = [`pr:#${n}`, ...hist.map(r => `ledger:${r.at}:${r.event}${r.cls ? `:${r.cls}` : ''}`)];
+    const ev = [`pr:#${n}`, ...hist.map(r => `ledger:${landedTimestamp(r)}:${r.event}${r.cls ? `:${r.cls}` : ''}`)];
     if (!d) {
       const p = v.prs.find(x => x.number === n);
       if (!p) {
         const last = hist[hist.length - 1];
-        const landed = hist.some(r => r.event === 'landed');
-        return { kind: 'why', evidence: ev, text: landed ? `#${n} 은 원장상 착지됨(${hist.find(r => r.event === 'landed')!.at.slice(5, 16)}) — 열린 목록에 없다.`
-          : `#${n} 은 열린 PR 목록에 없다 — 상태 미확인(닫힘·병합·없는 번호 중 하나 · gh pr view ${n}).${last ? ` 마지막 기록: ${last.at.slice(5, 16)} ${last.event}${last.cls ? ` ${last.cls}` : ''}` : ''}` };
+        const landedRow = hist.find(r => r.event === 'landed');
+        return { kind: 'why', evidence: ev, text: landedRow ? `#${n} 은 원장상 착지됨(${landedTimestamp(landedRow).slice(5, 16)}) — 열린 목록에 없다.`
+          : `#${n} 은 열린 PR 목록에 없다 — 상태 미확인(닫힘·병합·없는 번호 중 하나 · gh pr view ${n}).${last ? ` 마지막 기록: ${landedTimestamp(last).slice(5, 16)} ${last.event}${last.cls ? ` ${last.cls}` : ''}` : ''}` };
       }
       return { kind: 'why', evidence: ev, text: `#${n} 은 판단 대상이 아니다: ${p.draft ? 'draft — 작성자가 ready 로 바꾸면 다음 틱에 본다' : 'skip'}` };
     }

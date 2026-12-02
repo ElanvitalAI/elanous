@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-DECISION-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-DECISION-NODE: verifies rule decision, LLM decision (with retry/fail-closed), and low-confidence HITL edge routing across 5 seeds"
+    }
+  }
+}

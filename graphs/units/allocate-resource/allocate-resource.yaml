@@ -1,0 +1,38 @@
+graph_id: allocate-resource
+version: 1
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, rework, needs-human, failed]
+entry_node: probe-substrate
+terminal_nodes: [done, rework, needs-human, failed]
+nodes:
+  - node_id: probe-substrate
+    group: allocate-resource
+    journey_stage: allocate
+    kind: observe
+    recipe: 'cmd:allocator-resource-probe'
+    max_visits: 2
+    terminal_stages: []
+    contract:
+      inputs: [ask, context, brain_lease]
+      tools: read-only
+      outputs: [substrate_signals, host_candidates, result, evidence]
+  - node_id: admit-pool
+    group: allocate-resource
+    journey_stage: allocate
+    kind: gate
+    recipe: 'cmd:allocator-resource-admit'
+    max_visits: 2
+    terminal_stages: []
+    contract:
+      inputs: [substrate_signals, host_candidates]
+      tools: read-only
+      outputs: [resource_lease, pool_member, result, evidence]
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - { from: probe-substrate, on: outcome, map: { done: admit-pool, rework: rework, needs-human: needs-human, failed: failed } }
+  - { from: admit-pool, on: outcome, map: { done: done, rework: rework, needs-human: needs-human, failed: failed } }

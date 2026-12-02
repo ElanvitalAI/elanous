@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asideBackend, claudeTrustChoice, submitSeparately, geminiBackend, buildMissionWorktreeProvenance, buildScreenLogPayload, checkEvidence, claudeBackend, codexBackend, collectTscDiagnostics, createMissionControlBrain, createMissionSearch, createMissionVerifyDone, grokBackend, recordMissionWorktreeProvenance, runAgentMission, runTsc, setAgentMissionTimingForTest, SCREEN_LOG_TAIL_MAX_LINE_LENGTH, SCREEN_LOG_TAIL_MAX_LINES, type EvidenceMode } from './driver.js';
+import { asideBackend, claudeTrustChoice, submitSeparately, agyBackend, buildMissionWorktreeProvenance, buildScreenLogPayload, checkEvidence, claudeBackend, codexBackend, collectTscDiagnostics, createMissionControlBrain, createMissionSearch, createMissionVerifyDone, grokBackend, recordMissionWorktreeProvenance, runAgentMission, runTsc, setAgentMissionTimingForTest, SCREEN_LOG_TAIL_MAX_LINE_LENGTH, SCREEN_LOG_TAIL_MAX_LINES, type EvidenceMode } from './driver.js';
 import { emitPtyEvent } from '../pty-shell/registry.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import { createWorktree, gateWorktreeReuse } from '../git-fs/worktree.js';
@@ -810,7 +810,7 @@ describe('createMissionControlBrain', () => {
     const user = messages.find((message) => message.role === 'user')!.content;
     expect(system).toContain(backend.name);
     expect(user).toContain(`=== ${backend.name} 화면 ===`);
-    for (const name of ['codex', 'claude', 'gemini', 'grok', 'aside', 'openclaw', 'hermes']) {
+    for (const name of ['codex', 'claude', 'agy', 'grok', 'aside', 'openclaw', 'hermes']) {
       if (name !== backend.name) {
         expect(system).not.toContain(name);
         expect(user).not.toContain(name);
@@ -1163,16 +1163,16 @@ describe('checkEvidence doc — only a document this mission wrote counts', () =
   });
 });
 
-describe('gemini(agy) backend answers the folder-trust menu', () => {
+describe('agy backend answers the folder-trust menu', () => {
   const trustScreen = 'Accessing workspace:\n/tmp/wt\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm';
   test('the trust menu is confirmed with Enter (default = trust) and reported as handled', () => {
     const writes: string[] = [];
-    expect(geminiBackend.handleTrust?.(trustScreen, (s) => writes.push(s))).toBe(true);
+    expect(agyBackend.handleTrust?.(trustScreen, (s) => writes.push(s))).toBe(true);
     expect(writes).toEqual(['\r']);
   });
   test('a normal prompt screen is left alone', () => {
     const writes: string[] = [];
-    expect(geminiBackend.handleTrust?.('Antigravity CLI 1.2.12\n> \n? for shortcuts', (s) => writes.push(s))).toBe(false);
+    expect(agyBackend.handleTrust?.('Antigravity CLI 1.2.12\n> \n? for shortcuts', (s) => writes.push(s))).toBe(false);
     expect(writes).toEqual([]);
   });
 });

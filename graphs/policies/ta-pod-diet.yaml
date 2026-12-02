@@ -1,0 +1,20 @@
+# TA-POD-MEMORY-DIET (0.4.4 · WORKER-UNIFY.md):
+# Cold TA Pods reserved 3Gi/16Gi (depth 50) versus live hand tabs
+# (codex ~100MB · eln ~350MB reference baseline). Opt-in ELANOUS_TA_POD_DIET=1 applies
+# 512Mi/2Gi, --depth 1 non-mirror clone, and shared host /bun-cache (via podBunCacheVolume).
+version: 1
+
+baseline:
+  measured_on: reference-hand-tab-2026-12-02
+  codex_mb: 100
+  eln_mb: 350
+  cold_request: 3Gi
+  cold_limit_default: 16Gi
+  cold_clone_depth: 50
+
+diet:
+  memory_request: 512Mi
+  memory_limit: 2Gi
+  shallow_depth: 1
+  use_shared_bun_cache: true
+  bun_cache_host_path: /var/lib/elanous/bun-cache

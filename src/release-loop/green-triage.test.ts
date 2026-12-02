@@ -16,7 +16,7 @@ function cell(id: string, evidence: string, status: ChecklistItem['status'] = 'y
 }
 
 const FIXTURE: ChecklistItem[] = [
-  cell('JUDGE-BY-EVIDENCE', '#39933 f6feaa55f3b7 착지(merged) · receipt seat-state/RES/evidence/PREGATE-GREEN/39933-0123456789ab-node-b/receipt.json'),
+  cell('JUDGE-BY-EVIDENCE', '#39933 f6feaa55f3b7 착지(merged) · receipt seat-state/RES/evidence/PREGATE-GREEN/39933-0123456789ab-msb1/receipt.json'),
   cell('JUDGE-BY-LANE', 'PR #39905 merged · 실측 영수증 따로'),
   cell('EVIDENCE-ONLY', '#39933 착지(merged) · 실측 영수증 따로 ⏎ RES #113009 우편'),
   cell('SUPPLY-OPEN-PR', '진행: PR #39999 · head 53e9139fc002'),
@@ -35,11 +35,11 @@ test('evidence refs: #N · PR #N · (#N) · pull/N; html entities and path segme
 });
 
 test('fixture checklist + fake git log → three buckets', () => {
-  const result = triageGreen('0.3.35', FIXTURE, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: ['39905-fedcba987654-node-b', 'x-0123456789ab-node-b'] });
+  const result = triageGreen('0.3.35', FIXTURE, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: ['39905-fedcba987654-msb1', 'x-0123456789ab-msb1'] });
   expect(result.counts).toEqual({ judge: 2, evidence: 1, supply: 3 });
   expect(result.rows.judge.map((row) => [row.id, row.receipt])).toEqual([
-    ['JUDGE-BY-EVIDENCE', 'seat-state/RES/evidence/PREGATE-GREEN/39933-0123456789ab-node-b/receipt.json'],
-    ['JUDGE-BY-LANE', 'PREGATE-GREEN/39905-fedcba987654-node-b'],
+    ['JUDGE-BY-EVIDENCE', 'seat-state/RES/evidence/PREGATE-GREEN/39933-0123456789ab-msb1/receipt.json'],
+    ['JUDGE-BY-LANE', 'PREGATE-GREEN/39905-fedcba987654-msb1'],
   ]);
   expect(result.rows.evidence.map((row) => [row.id, row.mergedPrs])).toEqual([['EVIDENCE-ONLY', [39933]]]);
   expect(result.rows.supply.map((row) => [row.id, row.reason])).toEqual([
@@ -51,7 +51,7 @@ test('fixture checklist + fake git log → three buckets', () => {
   expect(text.split('\n')).toEqual([
     '0.3.35 green-triage · judge 2 · evidence 1 · supply 3',
     '(a) judge now — merged + receipt: 2',
-    '  JUDGE-BY-EVIDENCE · #39933 · #39933 merged aaaaaaaaaaaa · receipt seat-state/RES/evidence/PREGATE-GREEN/39933-0123456789ab-node-b/receipt.json · TC',
+    '  JUDGE-BY-EVIDENCE · #39933 · #39933 merged aaaaaaaaaaaa · receipt seat-state/RES/evidence/PREGATE-GREEN/39933-0123456789ab-msb1/receipt.json · TC',
     '  … 1 more (--json for all)',
     '(b) produce evidence — merged, no receipt: 1',
     '  EVIDENCE-ONLY · #39933 · #39933 merged · no receipt — produce evidence (sim/test/ops world + synthetic events) · TC',
@@ -62,7 +62,7 @@ test('fixture checklist + fake git log → three buckets', () => {
 });
 
 test('a receipt path bound to another PR does not count', () => {
-  const result = triageGreen('0.3.35', [cell('OTHER', '#39933 merged · PREGATE-GREEN/39905-0123456789ab-node-b')], { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [] });
+  const result = triageGreen('0.3.35', [cell('OTHER', '#39933 merged · PREGATE-GREEN/39905-0123456789ab-msb1')], { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [] });
   expect(result.counts).toEqual({ judge: 0, evidence: 1, supply: 0 });
 });
 

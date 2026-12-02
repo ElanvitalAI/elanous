@@ -36,6 +36,73 @@ export interface SocialEvidence {
   platforms: { id: string; hits: number; error?: string }[];
 }
 
+function normalizeNoteKey(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * WEBCHAT-SOCIAL-NOTE-MERGE-FU:
+ * Deduplicates exact `(url, title, snippet)` repeats while preserving EVERY distinct Grok/search note
+ * that references the same URL (never overwrites an earlier note in a URL-keyed Map/Set).
+ * Bounds by unique URL count so multiple notes on one URL neither overwrite each other nor crowd out other URLs.
+ */
+export function mergeSocialHitsPreservingNotes(
+  hits: readonly SocialHit[],
+  domains: readonly string[],
+  maxUniqueUrls = SOCIAL_HITS_PER_PLATFORM,
+): SocialHit[] {
+  const byUrl = new Map<string, SocialHit[]>();
+  const seenNoteKeys = new Map<string, Set<string>>();
+
+  for (const hit of hits) {
+    if (!hostMatches(hit.url, domains)) continue;
+    const isNewUrl = !byUrl.has(hit.url);
+    if (isNewUrl && byUrl.size >= maxUniqueUrls) continue;
+
+    const noteKey = normalizeNoteKey(`${hit.title}\0${hit.snippet}`);
+    let urlNotes = seenNoteKeys.get(hit.url);
+    if (!urlNotes) {
+      urlNotes = new Set<string>();
+      seenNoteKeys.set(hit.url, urlNotes);
+      byUrl.set(hit.url, []);
+    }
+    if (urlNotes.has(noteKey)) continue;
+    urlNotes.add(noteKey);
+    byUrl.get(hit.url)!.push(hit);
+  }
+
+  return [...byUrl.values()].flat();
+}
+
+/**
+ * WEBCHAT-SOCIAL-NOTE-MERGE-FU:
+ * Merges multiple deadline/platform batches of social evidence envelopes while preserving
+ * all distinct notes for the same source URL (deduplicating only identical `(source, content)` pairs).
+ */
+export function mergeSocialEvidencePreservingNotes(
+  batches: readonly (readonly ResearchEvidenceEnvelope[])[],
+): ResearchEvidenceEnvelope[] {
+  const byUrl = new Map<string, ResearchEvidenceEnvelope[]>();
+  const seenContent = new Map<string, Set<string>>();
+
+  for (const batch of batches) {
+    for (const env of batch) {
+      const contentKey = normalizeNoteKey(env.content);
+      let urlSeen = seenContent.get(env.source);
+      if (!urlSeen) {
+        urlSeen = new Set<string>();
+        seenContent.set(env.source, urlSeen);
+        byUrl.set(env.source, []);
+      }
+      if (urlSeen.has(contentKey)) continue;
+      urlSeen.add(contentKey);
+      byUrl.get(env.source)!.push(env);
+    }
+  }
+
+  return [...byUrl.values()].flat();
+}
+
 async function defaultSocialSearch(args: { query: string; allow_domains: string[]; limit: number }, signal?: AbortSignal) {
   const { dispatchResearchOmniSearch } = await import('../skills/tools/omni-search.js');
   const hits: SocialHit[] = [];
@@ -84,10 +151,8 @@ export async function socialEvidence(query: string, questionId: string, deps: So
   const settled = await Promise.all(SOCIAL_PLATFORMS.map(async (platform) => {
     try {
       const result = await search({ query, allow_domains: [...platform.domains], limit: SOCIAL_HITS_PER_PLATFORM }, deps.signal);
-      // Keep only the platform's own pages: a web fallback may ignore the domain filter.
-      const seen = new Set<string>();
-      const hits = result.hits.filter((hit) => hostMatches(hit.url, platform.domains) && !seen.has(hit.url) && seen.add(hit.url))
-        .slice(0, SOCIAL_HITS_PER_PLATFORM);
+      // Keep only the platform's own pages while preserving all distinct notes sharing a URL.
+      const hits = mergeSocialHitsPreservingNotes(result.hits, platform.domains, SOCIAL_HITS_PER_PLATFORM);
       if (hits.length > 0) {
         try { deps.onPlatformEvidence?.(hits.map(hit => envelopeForHit(platform, hit)), platform.id); }
         catch { /* observation must not discard the completed platform */ }

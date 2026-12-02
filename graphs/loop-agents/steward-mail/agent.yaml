@@ -13,8 +13,8 @@
 apiVersion: elanous/loop-agent@3
 manifest:
   name: steward-mail
-  version: 2.0.0
-  description: "OP 대기열에는 OP 만 정할 일만 — 정해진 답은 답하고 닫고 · 소식은 카드 1장 · 결정은 한 장 요약 1통 · CEO 원문은 그대로"
+  version: 2.2.0
+  description: "OP 대기열에는 OP 만 정할 일만 — 정해진 답은 답하고 닫고 · 소식은 카드 1장 · 주인 있는 결정은 주인에게 · OP 결정은 한 장 요약 1통 · CEO 원문은 그대로 · 연방 용량 결정(v4 쓰레드 3 · 국면 보정 ⊕ 파이프라인 단계 상한)"
   requires:
     executor: loop-agent@3
     kits: [kpi]
@@ -22,7 +22,7 @@ manifest:
     facts: []
   provides:
     agent: steward-mail
-    kpis: [op_queue_depth, op_inbound_decision_ratio, auto_closed_share, op_wakes_per_hour, block_auto_answer_share, op_inbound_from_cos_per_hour]
+    kpis: [op_queue_depth, op_inbound_decision_ratio, auto_closed_share, op_wakes_per_hour, block_auto_answer_share, op_inbound_from_cos_per_hour, queue_oldest_age_min, op_inbound_total_per_day, thread_delegate_lag_min, thread_calibrate_lag_min, stage_balance_breaches]
     nodes: []   # tier ② is the shared kind mail-queue.observe — nothing agent-specific
 identity:
   id: steward-mail
@@ -39,6 +39,9 @@ supervisor:
 # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
 # its view tab (`els loop open steward-mail`) live there · absent = the space of the L0 seat. COS = OP 비서실장 — OP 공간의 탭.
 space: OP
+# PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): COS = the pipeline's capacity owner (graphs/contracts/pipeline.yaml capacity_owner) —
+# the calibrate thread folds the pipeline board and moves a saturated stage's knob inside the guardian-signed cap (kit/pipeline).
+contract: { file: graphs/contracts/pipeline.yaml, stage: capacity }
 mail_queue:
   pack: steward-mail-queue   # graphs/policies/steward-mail-queue.yaml
 # v2 card fields that live only here — graphs/loop-agents/steward-mail/goal.yaml is GENERATED from this file
@@ -54,6 +57,7 @@ card:
   subject: OP 대기열 — 미확인 우편 원장(OP 커서 뒤 · ack 없음) ⊕ OP 가 받는 열린 ✋ ⊕ OP 공간 버스의 CEO 원문(ceo-request)
   actions:
     - answer
+    - delegate
     - brief
     - fold
     - close
@@ -70,11 +74,13 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   op_queue_depth_max: 10              # KPI: OP's unacked depth at most this (11-30 06:00: 55)
   op_inbound_decision_ratio_min: 0.5  # KPI: of what reached OP (briefs ⊕ crown ⊕ cards ⊕ digest drafts) at least half are decisions
   auto_closed_share_min: 0.6          # KPI: of the queue items it handled, answered ⊕ closed ⊕ folded share
-  op_wakes_per_hour_max: 20           # KPI (moved from the guardian · BLOCK-AUTO-ANSWER): OP wakes/h — wake-now ⊕ one per digest window
+  op_wakes_per_hour_max: 6            # KPI (moved from the guardian · BLOCK-AUTO-ANSWER): OP wakes/h — wake-now ⊕ one per digest window · COS-LOOP-V4 (DECISION-TIERS §11): 20 → 6 (일급 p95 ≤ 30분 ⊕ 15분 묶음 시간당 4 ⊕ 대표 원문)
   block_auto_answer_share_min: 50     # KPI (moved from the guardian): blocks on OP answered by the A–D table, %
   brief_window_min: 15               # COS 문 ② 중요: rows the door moved to COS go to the seat as ONE card per this window (from the oldest)
   brief_overdue_min: 30              # COS 문 ②: a family with a row older than this heads the card
-  op_inbound_from_cos_per_hour_max: 6 # KPI ⊕ cap (COS-BATCH-OP-INBOUND · 대표 11-30 08:0x): mails from this agent to a recipient per rolling hour — decision card ⊕ CEO digest card ⊕ fold card; over it the batch waits for the next tick
+  op_inbound_from_cos_per_hour_max: 6 # KPI ⊕ cap (COS-BATCH-OP-INBOUND · COS-CARD-CAP-STARVE): mails from this agent to a recipient per rolling hour — caps duplicate bundle re-emission; 1 bundle card per bundle_guarantee_min is guaranteed regardless of hourly cap
+  bundle_guarantee_min: 30            # COS-CARD-CAP-STARVE: 묶음 카드(brief/fold/crown-draft) 1장은 시간당 상한과 무관하게 이 간격(분)마다 보장 · 상한은 같은 묶음 재발행에만
+  fold_guarantee_min: 60              # COS-LOOP-V4 S13 (OP 함 ≤ 100/일): 소식 카드(fold)는 이 간격에 한 장 — 시간당 상한의 남는 칸을 쓰지 않는다(결정 카드 = 30분 보장 그대로)
   steward_tick_every_min: 10          # the inherited sorting tick (block table sweep ⊕ verdict rows ⊕ KPI file) runs at most this often
   jev_calls_per_tick: 12              # Jev closed choices per tick (cost · time bound: ≤ 8 s each · the rest waits for the next tick)
   brief_llm_per_hour: 6               # upper-model lines per hour (brief recommendation ⊕ crown digest draft) — over it the pack's template
@@ -82,7 +88,25 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   outcome_after_min: 15               # OUTCOME: an answer / brief is probed (seen? closed?) this long after it went out
   kpi_window_h: 24                    # the file KPIs' window
   state_keep_h: 48                    # handled rows ⊕ drafted crown ids kept this long (a re-raise inside it is recognised)
-  max_per_tick: 40
+  max_per_tick: 40                    # ACTIONS per tick (answer · brief · fold · close · crown cards) — the shell's act cap
+  # COS-MAIL-TICK-V4 (LOOP-AGENT-V4 · 대표 12-01 «COS 도 v4»): the main tick = classify ⊕ route only, inside a wall-clock budget
+  tick_budget_sec: 90                 # the whole tick (observe ⊕ act) ends inside this — a heavy call is raced against what is left
+  heavy_floor_sec: 15                 # a heavy call (steward tick · Jev · upper model) starts only with this much budget left
+  items_per_tick_max: 40              # NEW queue ITEMS classified per tick (≠ max_per_tick = actions) — the rest wait for the next tick
+  queue_age_target_min: 15            # KPI: the oldest item left for the next tick waits at most this
+  info_consume_after_min: 120         # an info mail (not a ✋) that waited this long is consumed without a card (handled-by · reopen)
+  # COS-LOOP-V4 (0.4.4 P0 · 대표 12-02 16:4x «COS 를 루프 에이전트 v4 로 · 메시지 처리 + 연방 용량 결정 동시에» · «합침 + v4 쓰레드») —
+  # three threads (threads: below · kit/loop-threads): 분류(classify) ⊕ 주인 위임(delegate) = slices of the main tick · 용량 보정
+  # (calibrate) = its own trigger tick (op-phase-calibrate) the main tick only watches
+  thread_classify_budget_sec: 75      # the classify slice of tick_budget_sec (= tick_budget_sec − heavy_floor_sec: classify keeps today's room) — new items stop when it is spent
+  thread_delegate_budget_sec: 15      # the delegate slice — routing table lookups ⊕ owner choice (the owner mail itself is an act)
+  thread_delegate_items_max: 40       # decisions handed to owners per tick (the rest wait — never fall through to OP's card)
+  thread_delegate_lag_target_min: 15  # KPI: a decision with an owner other than OP waits at most this before it is handed over
+  thread_calibrate_lag_target_min: 70 # KPI: calibration thread lag (oldest outstanding dry-run job · newest calibration past every_min 60)
+  thread_backlog_ticks: 3             # a thread over its lag target this many ticks in a row → one incident to threads.incident_owner
+  cos_stall_after_min: 15             # no main tick this long = COS stopped → RUN-DOCTOR incident (kit/loop-threads stalledLoopAgents) · = cos-door stale_after_min
+  op_inbound_total_per_day_max: 100   # KPI (DECISION-TIERS §11 맹점): OP's whole box per day (stored recipient OP · COS-forwarded rows excluded) · 12-02 ≈ 440
+  stage_balance_breaches_max: 0        # KPI (PIPELINE-RNR-ONE-STREAM): pipeline stages whose wait ÷ slot stayed over the contract balance for its sustain window
   cooldown_min: 2                     # one card / one close batch per recipient per this window (answers · briefs are per mail)
   escalate_after_min: 30              # its own KPI breach (queue over the max) lasting this → one L0 card
   heartbeat_every_min: 5
@@ -105,7 +129,16 @@ kpis:
   - { name: auto_closed_share, at_least: $policies.auto_closed_share_min, unit: "비율", from: { file: mail-queue.json, path: kpi.autoClosedShare } }
   - { name: op_wakes_per_hour, at_most: $policies.op_wakes_per_hour_max, unit: "깨움/h", from: { file: steward-mail.json, path: opWakesPerHour } }
   - { name: block_auto_answer_share, at_least: $policies.block_auto_answer_share_min, unit: "%", from: { file: steward-mail.json, path: blockAutoAnswerShare } }
+  - { name: queue_oldest_age_min, at_most: $policies.queue_age_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.queueOldestAgeMin } }
   - { name: op_inbound_from_cos_per_hour, at_most: $policies.op_inbound_from_cos_per_hour_max, unit: "통/h", from: { file: mail-queue.json, path: kpi.opInboundFromCosPerHour } }
+  - { name: op_inbound_total_per_day, at_most: $policies.op_inbound_total_per_day_max, unit: "통/일", from: { file: mail-queue.json, path: kpi.opInboundTotalPerDay } }
+  - { name: stage_balance_breaches, at_most: $policies.stage_balance_breaches_max, unit: "단계" }   # 측정 = 상황판 pipelineBalanceBreaches(kit/pipeline 단계판)
+  - { name: thread_delegate_lag_min, at_most: $policies.thread_delegate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.delegate } }
+  - { name: thread_calibrate_lag_min, at_most: $policies.thread_calibrate_lag_target_min, unit: "분", from: { file: mail-queue.json, path: kpi.threadLagMin.calibrate } }
+# LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
+# 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
+# «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (capacity.decided · result.ack(부모 없는 결과)).
+receptors: [need.capacity, result.done]
 done_when:
   - "OP 미확인 대기열 ≤ op_queue_depth_max"
   - "답한 통마다 OUTCOME(답 받은 자리가 봤는가) · 올린 통마다 OP 가 닫았는가"
@@ -130,7 +163,22 @@ supervises:
   - { graph: qa-retro, kpis: [questions_per_land] }
   # OP-PHASE-LEDGER (대표 12-01 21:2x «calibrator = COS» · 21:4x «v4»): the phase calibration draft — its own tick (not the mail tick) ·
   # the sim-world dry-run is a job (submit → next tick collect) · OP decides (graphs/triggers/op-phase-calibrate.yaml)
+  # RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «위험 국면엔 드라이런 · 일괄 보고 · 정밀 스냅샷 · 한 번에 진단» · R&R A = COS): opens on the
+  # KPI-drop incident · one snapshot · one report fan-out · one dry-run job (GUARDIAN's room) · one OP decision card (graphs/triggers/risk-phase.yaml)
+  - { graph: risk-phase, kpis: [] }
   - { graph: op-phase-calibrate, kpis: [] }   # 질문/착지 (kind qa-retro.observe · graphs/triggers/qa-retro.yaml · graphs/policies/qa-retro.yaml)
+# COS-LOOP-V4 — the threads (kit/loop-threads · plugin: any agent.yaml with `threads:` gets the same watch). The main tick decides
+# only; each thread has its budget slice and lag KPI (mail-queue.json threads · kpi.threadLagMin); over its lag target
+# backlog_ticks ticks in a row → one incident to incident_owner; no main tick for stall_after_min → the run doctor's incident
+# `loop-stalled:steward-mail` ⊕ the COS door sends only first-class ⊕ crown mail to OP (the rest waits in COS's box · lost 0).
+threads:
+  incident_owner: RUN-DOCTOR
+  stall_after_min: $policies.cos_stall_after_min
+  backlog_ticks: $policies.thread_backlog_ticks
+  list:
+    - { id: classify, mode: in-tick, budget_sec: $policies.thread_classify_budget_sec, lag_target_min: $policies.queue_age_target_min, what: "우편 분류 — 구조 필드 ⊕ Jev · 답·닫기·접기·올림" }
+    - { id: delegate, mode: in-tick, budget_sec: $policies.thread_delegate_budget_sec, lag_target_min: $policies.thread_delegate_lag_target_min, what: "주인 위임 — decision-routing.yaml 주인이 OP 아닌 결정은 주인에게" }
+    - { id: calibrate, mode: trigger, trigger: op-phase-calibrate, budget_sec: 0, lag_target_min: $policies.thread_calibrate_lag_target_min, what: "연방 용량 결정 — phase-dryrun 의뢰·거둠·서명 상한 안 위임 적용(#42005) ⊕ 파이프라인 단계판 포화 → 단계 상한 손잡이(PIPELINE-RNR)" }
 wake:
   registered_as: steward-mail
   trigger:
@@ -162,15 +210,16 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: finish, on: outcome, map: { ok: done } }
 actions:   # v3 plan: the card rights as plan choices
   - { id: answer, channel: mail, target: receiver, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act, default: true }
+  - { id: delegate, channel: mail, target: receiver, serves: [op_queue_depth, op_inbound_decision_ratio, op_inbound_total_per_day], cost: $policies.cost_act }
   - { id: brief, channel: mail, target: l0, serves: [op_queue_depth, op_inbound_decision_ratio], cost: $policies.cost_act }
   - { id: fold, channel: mail, target: l0, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
   - { id: close, channel: self, target: self, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
   - { id: crown-draft, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }
   - { id: reopen, channel: self, target: self, serves: [op_queue_depth], cost: $policies.cost_act }
 authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
-  executes: [answer, brief, fold, close, crown-draft]
-  undo: { answer: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only }
-  limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, brief_window_min, brief_overdue_min]
+  executes: [answer, delegate, brief, fold, close, crown-draft]
+  undo: { answer: reopen, delegate: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only }
+  limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, bundle_guarantee_min, brief_window_min, brief_overdue_min, fold_guarantee_min, tick_budget_sec, heavy_floor_sec, items_per_tick_max, info_consume_after_min, thread_classify_budget_sec, thread_delegate_budget_sec, thread_delegate_items_max, thread_backlog_ticks, cos_stall_after_min]
   respect_hold: true
 voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router · coordinator) · facts = the queue lines
   channel: loop:steward-mail

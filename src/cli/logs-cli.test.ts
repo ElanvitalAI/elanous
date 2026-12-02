@@ -35,7 +35,7 @@ setDefaultTimeout(60_000);
 // spawns, so a test that only calls the helper cannot hide it) carries an options object with `timeout` ≥ 60s, and a file
 // that spawns sets `setDefaultTimeout(≥ 60s)` so the test itself outlives its child (bun's 5 s default under Pod cold start).
 const SPAWN_TIMEOUT_LINT_FILES = ['src/cli/logs-cli.test.ts', 'src/seat-loop/seat-loop.test.ts',
-  'src/loops/registry-all.test.ts', 'src/loops/orchestrator/grid-place.test.ts', 'scripts/hq/standby-role.test.ts'];
+  'src/loops/registry-all.test.ts', 'src/loops/orchestrator/grid-place.test.ts'];
 const SPAWN_CALLEES = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync']);
 const SPAWN_TIMEOUT_MIN_MS = 60_000;
 

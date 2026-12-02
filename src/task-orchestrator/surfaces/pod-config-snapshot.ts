@@ -1,19 +1,23 @@
 import { createHash } from 'node:crypto';
 import type { UserConfig } from '../../user-config/types.js';
+import type { DecidedPodAccountPolicy } from '../../kit/resource-facts/llm-decide.js';
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = { [key: string]: JsonValue };
 /** `host-resource-facts` / `host-read-error` — CODEX-CREDIT-ACCOUNTS: the host's effective credit list came from its
  *  resource facts (or failed closed), not from its config — the Pod has no policy file, so the value is carried here. */
 type SnapshotSource = 'host-effective' | 'runtime' | 'host-resource-facts' | 'host-read-error';
-type Allowlist = { readonly [key: string]: true | Allowlist };
+type Allowlist = { readonly [key: string]: true | 'numeric-record' | Allowlist };
 
 const ROLE = { provider: true, tier: true, model: true, effort: true } as const;
 /** Adding a setting requires naming its path here. Arbitrary host config never reaches a Pod. */
 const POD_CONFIG_ALLOWLIST = {
   llm: {
     provider: true, model: true, streamIdleTimeoutMs: true,
-    codexAccountRotation: true, codexQuotaPolicy: true, codexCreditReserve: true, codexCreditAccounts: true,
+    codexAccountRotation: true, codexAccountOrder: true,
+    codexAccountRotationThresholdPercent: true,
+    codexAccountRotationThresholdPercentByAccount: 'numeric-record',
+    codexQuotaPolicy: true, codexCreditReserve: true, codexCreditAccounts: true,
     grokWeeklyCapPct: true, fallbackChain: true,
     zaiCodingPlan: { overage: true, maxConcurrent: true },
     openrouter: { fallbackModel: true },
@@ -38,8 +42,19 @@ function scalar(value: unknown): JsonValue | undefined {
   return undefined;
 }
 
-function allowed(value: unknown, schema: true | Allowlist): JsonValue | undefined {
+function numericRecord(value: unknown): JsonObject | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: JsonObject = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const num = (value as Record<string, unknown>)[key];
+    if (typeof num === 'number' && Number.isFinite(num)) out[key] = num;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function allowed(value: unknown, schema: true | 'numeric-record' | Allowlist): JsonValue | undefined {
   if (schema === true) return scalar(value);
+  if (schema === 'numeric-record') return numericRecord(value);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const out: JsonObject = {};
   for (const key of Object.keys(schema).sort()) {
@@ -84,10 +99,14 @@ export function buildPodConfigSnapshot(config: UserConfig, runtime: {
   /** LLM-ACCOUNT-POLICY-YAML — the policy revision and phase the host decided with (evidence in the envelope; the Pod
    *  applies the effective values carried in `keys`, never a pack of its own). */
   policyStamp?: { readonly revision: string | null; readonly phase: string };
+  /** LLM-POLICY-POD-SNAPSHOT — full decided host account policy (route order · rotateAtPercent · skipped · credits ·
+   *  quotaPolicy + revision/phase). Applied directly into `keys.llm` and stamped into the envelope's `policy` section. */
+  accountPolicy?: DecidedPodAccountPolicy;
 }): {
   version: 1;
   keys: JsonObject & { llm: JsonObject; harness: JsonObject };
   sources: Record<string, SnapshotSource>;
+  policy?: JsonObject;
   hash: string;
   envelopeJson: string;
   configJson: string;
@@ -122,6 +141,23 @@ export function buildPodConfigSnapshot(config: UserConfig, runtime: {
     if (runtime.creditAccounts.names === undefined) delete keys.llm.codexCreditAccounts;
     else keys.llm.codexCreditAccounts = [...runtime.creditAccounts.names];
   }
+  const ap = runtime.accountPolicy;
+  let sortedThresholds: JsonObject | undefined;
+  if (ap) {
+    keys.llm.codexAccountOrder = [...ap.routeOrder];
+    sortedThresholds = {};
+    for (const acct of Object.keys(ap.rotateAtPercent).sort()) {
+      const pct = ap.rotateAtPercent[acct];
+      if (typeof pct === 'number' && Number.isFinite(pct)) sortedThresholds[acct] = pct;
+    }
+    if (Object.keys(sortedThresholds).length > 0) {
+      keys.llm.codexAccountRotationThresholdPercentByAccount = sortedThresholds;
+    }
+    keys.llm.codexQuotaPolicy = ap.quotaPolicy;
+    if (!runtime.creditAccounts || runtime.creditAccounts.source !== 'read-error') {
+      keys.llm.codexCreditAccounts = [...ap.creditAccounts];
+    }
+  }
   const canonicalKeys = canonical(keys) as JsonObject & { llm: JsonObject; harness: JsonObject };
   const sources: Record<string, SnapshotSource> = {};
   sourcesOf(canonicalKeys, '', sources);
@@ -132,8 +168,52 @@ export function buildPodConfigSnapshot(config: UserConfig, runtime: {
     sources['llm.codexCreditAccounts'] = runtime.creditAccounts.source === 'resource-facts' || runtime.creditAccounts.source === 'policy-pack' ? 'host-resource-facts'
       : runtime.creditAccounts.source === 'read-error' ? 'host-read-error' : 'host-effective';
   }
+  if (ap) {
+    sources['llm.codexAccountOrder'] = 'host-resource-facts';
+    sources['llm.codexQuotaPolicy'] = 'host-resource-facts';
+    if (!runtime.creditAccounts || runtime.creditAccounts.source !== 'read-error') {
+      sources['llm.codexCreditAccounts'] = 'host-resource-facts';
+    }
+    if (sortedThresholds) {
+      for (const acct of Object.keys(sortedThresholds)) {
+        sources[`llm.codexAccountRotationThresholdPercentByAccount.${acct}`] = 'host-resource-facts';
+      }
+    }
+  }
   const version = 1 as const;
-  const body = { version, keys: canonicalKeys, sources, ...(runtime.policyStamp ? { policy: { pack: 'llm-accounts', ...runtime.policyStamp } } : {}) };
+  const policyBlock: JsonObject | undefined = ap
+    ? {
+      pack: 'llm-accounts',
+      revision: ap.revision,
+      phase: ap.phase,
+      routeOrder: [...ap.routeOrder],
+      rotateAtPercent: sortedThresholds ?? {},
+      skipped: [...ap.skipped],
+      creditAccounts: [...ap.creditAccounts],
+      quotaPolicy: ap.quotaPolicy,
+    }
+    : runtime.policyStamp
+      ? { pack: 'llm-accounts', revision: runtime.policyStamp.revision, phase: runtime.policyStamp.phase }
+      : undefined;
+  const body = { version, keys: canonicalKeys, sources, ...(policyBlock ? { policy: policyBlock } : {}) };
   const hash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
   return { ...body, hash, envelopeJson: JSON.stringify({ ...body, hash }), configJson: JSON.stringify(canonicalKeys), keyCount: Object.keys(sources).length };
+}
+
+/** Verify a Pod config snapshot envelope's SHA-256 digest and parity with `llm-fallback-config.json`. */
+export function verifyPodConfigSnapshotEnvelope(
+  envelopeJson: string,
+  configJson: string,
+): { readonly ok: boolean; readonly reason?: string; readonly policy?: JsonObject } {
+  try {
+    const e = JSON.parse(envelopeJson) as { version?: unknown; keys?: unknown; sources?: unknown; policy?: JsonObject; hash?: unknown };
+    const c = JSON.parse(configJson) as unknown;
+    const body = { version: e.version, keys: e.keys, sources: e.sources, ...(e.policy ? { policy: e.policy } : {}) };
+    const computed = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    if (computed !== e.hash) return { ok: false, reason: 'snapshot-hash-mismatch' };
+    if (JSON.stringify(c) !== JSON.stringify(e.keys)) return { ok: false, reason: 'snapshot-config-keys-mismatch' };
+    return { ok: true, ...(e.policy ? { policy: e.policy } : {}) };
+  } catch (err) {
+    return { ok: false, reason: `snapshot-parse-error:${String(err)}` };
+  }
 }

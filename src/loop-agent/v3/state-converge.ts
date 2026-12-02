@@ -3,8 +3,8 @@
 //
 // S: a loop agent's hands were its agent.yaml `actions:` — a fixed list of ports written in TS. Anything outside it went up as
 //    a card (GUARDIAN: three remote-host requests 12-01 #255109·#255136·#255157 → «허용 명령 밖 → OP»). Remote hosts drifted
-//    (node-b pinned ELANOUS_CODEX_ACCOUNT=third · minim5 without ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 · els plist without COLORTERM ·
-//    node-c without an els server) and only a person noticed.
+//    (msb1 pinned ELANOUS_CODEX_ACCOUNT=third · minim5 without ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 · els plist without COLORTERM ·
+//    minih without an els server) and only a person noticed.
 // C: every new «this should be so on every host» was a code change, and the right to act was an allow-list nobody could widen
 //    without a PR.
 // Q: how does any loop agent plugin declare a desired state, how to see it and how to converge it — in YAML only — with a wide
@@ -14,7 +14,8 @@
 //    rights profile (`rights:` — default allow ⊕ deny {money · security · irreversible} regexes ⊕ who decides each). The
 //    engine below knows only a generic vocabulary:
 //      sense  file-env (an `export VAR=…` line in a file) · launchctl-env · plist-key · file-exists · run (argv → stdout /
-//             a line count / exit 0)
+//             a line count / exit 0) · dirs (the top-level dirs of a root outside an allow list, touched within window_h →
+//             0 | «N: names» — the names ride the drift card; a dir is never auto-moved: live work stays put)
 //      when   {sense · expect} — the item applies to a target only while it holds (not applicable ≠ drift)
 //      expect equals · absent · present · contains · at_least · equals_on {target · sense} (the same reading on another target)
 //      fix    file-env (set / unset — old lines commented, never deleted) · launchctl-env (setenv / unsetenv) · plist-key (set /
@@ -36,14 +37,16 @@ import type { CheckObs } from './resource-check.js';
 
 // ── vocabulary ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const SENSE_KINDS = ['file-env', 'launchctl-env', 'plist-key', 'file-exists', 'run'] as const;
+export const SENSE_KINDS = ['file-env', 'launchctl-env', 'plist-key', 'file-exists', 'run', 'dirs'] as const;
 export const FIX_KINDS = ['file-env', 'launchctl-env', 'plist-key', 'run'] as const;
 export const DENY_CATEGORIES = ['money', 'security', 'irreversible'] as const;
 export type SenseKind = typeof SENSE_KINDS[number];
 export type FixKind = typeof FIX_KINDS[number];
 export type DenyCategory = typeof DENY_CATEGORIES[number];
 
-export interface Sense { readonly kind: SenseKind; readonly file?: string; readonly var?: string; readonly key?: string; readonly argv?: readonly string[]; readonly count?: string; readonly read?: 'stdout' | 'ok' | 'count' }
+export interface Sense { readonly kind: SenseKind; readonly file?: string; readonly var?: string; readonly key?: string; readonly argv?: readonly string[]; readonly count?: string; readonly read?: 'stdout' | 'ok' | 'count';
+  /** dirs: the top-level DIRECTORIES of a root (default ~) whose name is outside `allow` and whose mtime is inside `window_h` (touched = new) → 0 | «N: names» */
+  readonly root?: string; readonly allow?: readonly string[]; readonly window_h?: number }
 export interface Expect { readonly equals?: string | number | boolean; readonly absent?: boolean; readonly present?: boolean; readonly contains?: string; readonly atLeast?: number; readonly equalsOn?: { readonly target: string; readonly sense: Sense } }
 export interface Fix {
   readonly kind: FixKind; readonly file?: string; readonly var?: string; readonly key?: string; readonly value?: string; readonly unset?: boolean;
@@ -104,9 +107,14 @@ function parseSense(raw: unknown, at: string, errors: string[]): Sense | null {
   if (k.kind === 'plist-key') { need('file'); need('key'); }
   if (k.kind === 'file-exists') need('file');
   if (k.kind === 'run') { if (!argvOf(o.argv)?.length) errors.push(`${at}.run.argv (a list) is required`); if (o.count !== undefined) { try { new RegExp(s(o.count)); } catch { errors.push(`${at}.run.count is not a regex`); } } }
+  if (k.kind === 'dirs') {   // HOST-DIR-POLICY-YAML — 허용 뿌리 밖 새 디렉터리(폴더·심볼릭 아닌 것만) 0
+    if (!Array.isArray(o.allow) || !o.allow.length || !o.allow.every(x => typeof x === 'string' && s(x))) errors.push(`${at}.dirs.allow (a list of allowed top-level names) is required`);
+    if (typeof o.window_h !== 'number' || !(o.window_h > 0)) errors.push(`${at}.dirs.window_h (hours, > 0 — the «new dir» window) is required`);
+  }
   const read = o.count !== undefined ? 'count' : o.read === 'ok' ? 'ok' : 'stdout';
   return { kind: k.kind, ...(s(o.file) ? { file: s(o.file) } : {}), ...(s(o.var) ? { var: s(o.var) } : {}), ...(s(o.key) ? { key: s(o.key) } : {}),
-    ...(argvOf(o.argv) ? { argv: argvOf(o.argv)! } : {}), ...(o.count !== undefined ? { count: s(o.count) } : {}), ...(k.kind === 'run' ? { read } : {}) };
+    ...(argvOf(o.argv) ? { argv: argvOf(o.argv)! } : {}), ...(o.count !== undefined ? { count: s(o.count) } : {}), ...(k.kind === 'run' ? { read } : {}),
+    ...(k.kind === 'dirs' ? { root: s(o.root) || '~', allow: (Array.isArray(o.allow) ? o.allow : []).map(x => s(x)).filter(Boolean), window_h: typeof o.window_h === 'number' ? o.window_h : 24 } : {}) };
 }
 function parseExpect(raw: unknown, at: string, errors: string[]): Expect | null {
   if (!isObj(raw)) { errors.push(`${at} (equals · absent · present · contains · at_least · equals_on) is required`); return null; }
@@ -254,12 +262,29 @@ def run_argv(argv, timeout=60):
         r = subprocess.run([X(argv[0])] + argv[1:], capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout, r.stderr
     except Exception as e: return 127, '', str(e)
+def dirs_outside(sn):
+    root = X(sn.get('root') or '~')
+    allow = set(str(x) for x in sn.get('allow', []))
+    win = float(sn.get('window_h') or 24) * 3600.0   # parse enforces > 0 — the 24 is only a fail-soft floor
+    now = time.time(); bad = []
+    try: names = os.listdir(root)
+    except Exception: return None                      # unreadable root = not measured (never drift)
+    for n in names:
+        if n.startswith('.') or n in allow: continue   # dot entries = tool state · allow = 허용 뿌리
+        p = os.path.join(root, n)
+        try:
+            if os.path.islink(p) or not os.path.isdir(p): continue   # files·links are not created dirs
+            st = os.stat(p)
+        except Exception: continue
+        if now - st.st_mtime <= win: bad.append(n)   # mtime = 창 안 손질(생성 포함) — 낡은 얼룩은 카드 없다(사람의 정리)
+    return len(bad) if not bad else str(len(bad)) + ': ' + ', '.join(sorted(bad))
 def sense(sn):
     k = sn['kind']
     if k == 'file-env': return file_env(sn['file'], sn['var'])
     if k == 'launchctl-env': return lc_get(sn['var'])
     if k == 'plist-key': return pl_get(sn['file'], sn['key'])
     if k == 'file-exists': return os.path.exists(X(sn['file']))
+    if k == 'dirs': return dirs_outside(sn)
     if k == 'run':
         rc, out, _ = run_argv(sn['argv'])
         if sn.get('read') == 'ok': return rc == 0

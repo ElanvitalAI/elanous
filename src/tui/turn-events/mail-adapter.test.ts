@@ -243,7 +243,9 @@ describe('createSeatMailBusBridge — 자리 우편 → bus → 턴 종단 (INBO
     const acked = logs.filter(([name]) => name === 'turn-life:event-acked');
     expect(acked[acked.length - 1][1]).toMatchObject({ eventId: 'mail-701', outcome: 'failed' });
     expect(bus.pending()).toEqual([]); // 즉시 재주입 아님 — 백오프
-    advance(600_000);
+    advance(999);
+    expect(bus.pending()).toEqual([]);
+    advance(1);
     expect(bus.pending().map((event) => event.id)).toEqual(['mail-701']); // 백오프 지나면 다시 대기
     bridge.turnStarted([701]); // 재시도 턴이 다시 take
     expect(bus.pending()).toEqual([]);

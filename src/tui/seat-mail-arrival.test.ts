@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createNextTuiQueue } from './core/queue.js';
 import { seatMailNotice } from './core/notice-producers.js';
-import { createSeatMailArrivalWatcher, DEFAULT_SEAT_MAIL_POLL_MS } from './seat-mail-arrival.js';
+import { createSeatMailArrivalWatcher, DEFAULT_SEAT_MAIL_POLL_MS, resolveSeatMailQueueCap, SEAT_MAIL_QUEUE_CAP } from './seat-mail-arrival.js';
 import type { SeatMailSnapshot } from './seat-mail-boot.js';
 
 const SEAT = 'OP';
@@ -281,4 +281,19 @@ test('a nested read failure is not overwritten by the older successful poll', ()
   expect(watcher.poll().kind).toBe('quiet');
   expect(watcher.getStatus()).toBe('running');
   watcher.stop();
+});
+
+test('INBOX-9 리터럴: the retired ELANOUS_SEAT_MAIL_QUEUE_CAP env is ignored — the cap is the code constant 100', () => {
+  expect(SEAT_MAIL_QUEUE_CAP).toBe(100);
+  const saved = process.env.ELANOUS_SEAT_MAIL_QUEUE_CAP;
+  try {
+    for (const envValue of ['1', '7', '500']) {
+      process.env.ELANOUS_SEAT_MAIL_QUEUE_CAP = envValue;
+      expect(resolveSeatMailQueueCap()).toBe(SEAT_MAIL_QUEUE_CAP);
+      // the watcher option (deps injection) is the one remaining override
+      expect(resolveSeatMailQueueCap(3)).toBe(3);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.ELANOUS_SEAT_MAIL_QUEUE_CAP; else process.env.ELANOUS_SEAT_MAIL_QUEUE_CAP = saved;
+  }
 });

@@ -23,3 +23,31 @@ export {
   type WorktreeMergeStatus,
 } from './worktree-merge.js';
 export { detectStaleBaseRevert, type StaleRevertResult } from '../../land-guard/stale-base-revert.js';
+export {
+  buildBundleTrailers,
+  classifyConflict,
+  computeDeltaPatchId,
+  gitAssembleBundleCandidate,
+  isSecurity4Delta,
+  loadSmartMergeV2Policy,
+  loadSmartMergeV2State,
+  parseSmartMergeV2Policy,
+  runSmartMergeV2,
+  type BundlePrRecord,
+  type ConflictKind,
+  type ConflictResolutionOutcome,
+  type SmartMergeV2Delta,
+  type SmartMergeV2Event,
+  type SmartMergeV2Metrics,
+  type SmartMergeV2PersistedState,
+  type SmartMergeV2Policy,
+  type SmartMergeV2Ports,
+  type SmartMergeV2RunResult,
+  type StructuralRepairCell,
+} from './v2.js';
+export {
+  defaultLsRemoteRunner, parseLsRemoteRefs, resolvePrViaLsRemote, resolveSmartMergePrTarget, isPrStillOpenWithLsRemoteFallback,
+  type LsRemoteRun, type LsRemoteRunner, type ParsedLsRemote, type PrRefResolveFailureReason, type PrRefResolveFail,
+  type PrRefResolveOk, type PrRefResolveResult, type PrRefResolveSource, type ResolvePrViaLsRemoteOpts,
+  type ResolveSmartMergeTargetOpts, type SnapshotPrSummary, type StillOpenFallbackOpts,
+} from './pr-ref-resolve.js';

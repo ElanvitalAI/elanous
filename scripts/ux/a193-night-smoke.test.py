@@ -49,7 +49,7 @@ class SmokeTests(unittest.TestCase):
     def test_protected_window_reserved_hosts_and_0327_never_launch(self):
         with self.assertRaisesRegex(ValueError, 'PROTECTED_WINDOW'):
             a193.preflight(self.m, now=a193.NOT_BEFORE - 1, hostname='zero-a193-test')
-        for host in ['node-b', 'aws1', 'zero-node-b', 'ordinary-laptop']:
+        for host in ['msb1', 'aws1', 'zero-msb1', 'ordinary-laptop']:
             with self.assertRaises(ValueError):
                 a193.preflight(self.m, now=a193.NOT_BEFORE + 1, hostname=host)
         m = copy.deepcopy(self.m)

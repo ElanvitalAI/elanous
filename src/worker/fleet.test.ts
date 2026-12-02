@@ -1,0 +1,166 @@
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import type { WorkerOwnEvent } from './contract.js';
+import { createWorkerFleet, loadWorkerFleetPolicy, parseWorkerFleetPolicy, pickByCost, type FleetDriver } from './fleet.js';
+import { screenTail } from './fleet-hand.js';
+
+const dirs: string[] = [];
+const stores: WorkerRegistryStore[] = [];
+afterEach(() => {
+  for (const s of stores.splice(0)) s.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+function freshStore(): WorkerRegistryStore {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-unit-'));
+  dirs.push(dir);
+  const store = new WorkerRegistryStore(join(dir, 'reg.sqlite'), () => new Date('2026-12-02T12:00:00.000Z'));
+  stores.push(store);
+  return store;
+}
+
+test('the repo policy declares hand and TA with these operations, bindings and refusals', () => {
+  const p = loadWorkerFleetPolicy();
+  expect(Object.keys(p.drivers).sort()).toEqual(['child-harness', 'elan', 'hand', 'subagent', 'ta']);
+  expect(p.ladder).toEqual(['subagent', 'hand', 'child-harness', 'ta', 'elan']);
+  expect(p.drivers.elan!.operations).toEqual(['spawn', 'observe', 'send', 'steer', 'collect', 'stop']);
+  expect(p.drivers.elan!.contractKind).toBe('elan');
+  expect(p.drivers.subagent!.operations).toEqual(['spawn', 'observe', 'steer', 'collect', 'stop']);
+  expect(p.drivers['child-harness']!.operations).toEqual(['spawn', 'observe', 'collect', 'stop']);
+  expect(p.drivers['child-harness']!.runtimes.eln).toEqual(['eln', 'agent', '--json', '{goal}']);
+  expect(p.drivers['child-harness']!.workspaceDir).toBe('.worktrees/capsule');
+  expect(p.drivers['child-harness']!.salvageDir).toBe('.worktrees/capsule-salvage');
+  expect([p.drivers.subagent!.cost.rssMb, p.drivers.hand!.cost.rssMb, p.drivers['child-harness']!.cost.rssMb, p.drivers.ta!.cost.rssMb]).toEqual([0, 350, null, 32768]);
+  expect(p.drivers.hand!.operations).toEqual(['spawn', 'observe', 'send', 'steer', 'collect', 'stop']);
+  expect(p.drivers.ta!.operations).toEqual(['spawn', 'observe', 'collect', 'stop']);
+  expect(p.drivers.hand!.receives).toEqual(['els-control', 'msg-store', 'pty']);
+  expect(p.drivers.ta!.receives).toEqual(['msg-store']);
+  expect(p.drivers.hand!.contractKind).toBe('pane-agent');
+  expect(p.drivers.hand!.defaultRuntime).toBe('eln');
+  expect(p.drivers.hand!.runtimes.codex).toEqual(['codex', '-p', 'seat']);
+  expect(p.refusals['ta-steer']).toBe('a TA graph run takes no mid-run input — stop it and spawn again with the corrected goal');
+});
+
+test('an invalid policy names every problem and yields no policy', () => {
+  const r = parseWorkerFleetPolicy([
+    'drivers:',
+    '  x: { contract_kind: robot, receives: [fax], operations: [spawn, dance], collect_tail_lines: 0, default_runtime: zsh }',
+    'refusals: {}',
+  ].join('\n'));
+  expect(r.policy).toBeNull();
+  expect(r.errors).toEqual([
+    'drivers.x.contract_kind: robot is not a registry kind',
+    'drivers.x.receives: unknown binding fax',
+    'drivers.x.operations: unknown operation dance',
+    'drivers.x.operations: spawn and stop are required',
+    'drivers.x.collect_tail_lines: a positive integer is required',
+    'drivers.x.default_runtime: zsh is not in runtimes',
+    'drivers.x.cost.rss_mb: a number ≥ 0 or null is required',
+    'drivers.x.cost.minutes: a number ≥ 0 or null is required',
+    'drivers.x.cost.source: required (where the number came from)',
+    'ladder: a list of driver ids is required',
+    'ladder: driver x is missing',
+    'refusals.unsupported: required',
+    'refusals.auto-without-selector: required',
+    'refusals.unknown-driver: required',
+    'refusals.unknown-worker: required',
+    'refusals.terminal: required',
+    'refusals.no-candidate: required',
+    'observe.max_events: a positive integer is required',
+  ]);
+});
+
+function fakeTa(log: string[]): FleetDriver & { finish(ok: boolean): void } {
+  let emit: ((e: WorkerOwnEvent) => void) | null = null;
+  return {
+    id: 'ta',
+    async spawn(_input, _policy, e) { emit = e; e({ kind: 'tool', name: 'n1', phase: 'start' }); return { ref: 'r1', registryId: 'ta:r1', adopt: false }; },
+    async collect() { return {}; },
+    async stop(ref, reason) { log.push(`stop ${ref} ${reason}`); return 'aborted'; },
+    finish(ok) { emit!({ kind: 'result', ok, summary: ok ? 'green' : 'red' }); },
+  };
+}
+
+test('a driver without steer is refused with the policy line; a result moves the owned row to done', async () => {
+  const store = freshStore();
+  const log: string[] = [];
+  const ta = fakeTa(log);
+  const fleet = createWorkerFleet({ store, drivers: [ta] });
+  const s = await fleet.spawn({ target: 'ta', owner: 'OP', cellId: 'C1', params: {} });
+  expect(s).toEqual({ ok: true, workerId: 'ta:r1', driver: 'ta', selection: null });
+  expect(store.getWorker('ta:r1')?.owner).toBe('OP');
+  const steer = await fleet.steer('ta:r1', 'x');
+  expect(steer).toEqual({ ok: false, refused: 'ta worker does not take steer — declared operations: spawn · observe · collect · stop (a TA graph run takes no mid-run input — stop it and spawn again with the corrected goal)' });
+  ta.finish(true);
+  const o = fleet.observe('ta:r1');
+  expect('events' in o && o.events.map((r) => r.event.kind)).toEqual(['state', 'tool', 'result', 'state']);
+  expect(store.getWorker('ta:r1')?.actualState).toBe('done');
+  expect(await fleet.stop('ta:r1', 'late')).toEqual({ ok: false, refused: 'worker ta:r1 already ended (done) — stop refused' });
+  expect(log).toEqual([]);
+});
+
+test('a worker the registry refuses is stopped, not left running unseen', async () => {
+  const store = freshStore();
+  store.registerWorker({ id: 'ta:r1', kind: 'cli', owner: 'SOMEONE-ELSE' });
+  const log: string[] = [];
+  const fleet = createWorkerFleet({ store, drivers: [fakeTa(log)] });
+  const s = await fleet.spawn({ target: 'ta', owner: 'OP', params: {} });
+  expect(s.ok).toBe(false);
+  expect(!s.ok && s.refused.startsWith('ta spawn: registry refused ta:r1: worker ta:r1 already registered by SOMEONE-ELSE')).toBe(true);
+  expect(log).toEqual(['stop r1 registry refused the worker']);
+});
+
+test('auto without a selector, an unknown driver and an unknown worker are refused by line', async () => {
+  const store = freshStore();
+  const fleet = createWorkerFleet({ store, drivers: [] });
+  expect(await fleet.spawn({ target: 'auto', owner: 'OP' })).toEqual({ ok: false, refused: 'kind:auto needs the worker selector (WORKER-SELECTOR-TA-VS-HAND) — none is bound to this fleet', selection: null });
+  expect(await fleet.spawn({ target: 'grid', owner: 'OP' })).toEqual({ ok: false, refused: 'no driver grid in graphs/policies/worker-fleet.yaml', selection: null });
+  expect(fleet.observe('nope')).toEqual({ refused: 'worker nope was not spawned or adopted by this fleet' });
+});
+
+test('screenTail keeps the last non-empty lines', () => {
+  expect(screenTail('a\nb\nc\n\n\n', 2)).toBe('b\nc');
+});
+
+test('pickByCost: first allowed on the ladder unless a later one is measured cheaper; unmeasured never counts as cheap', () => {
+  const p = loadWorkerFleetPolicy();
+  expect(pickByCost(p, ['ta', 'hand'])).toEqual({ target: 'hand', reason: 'ladder pick hand of [hand · ta] (rss 350MB)' });
+  expect(pickByCost(p, ['ta', 'child-harness'])).toEqual({ target: 'child-harness', reason: 'ladder pick child-harness of [child-harness · ta] (rss unmeasured)' });
+  expect(pickByCost(p, ['subagent', 'hand', 'child-harness', 'ta'])?.target).toBe('subagent');
+  expect(pickByCost(p, ['grid'])).toBeNull();
+  const cheaperLater = { ...p, drivers: { ...p.drivers, ta: { ...p.drivers.ta!, cost: { rssMb: 100, minutes: null, source: 'literal' } } } };
+  expect(pickByCost(cheaperLater, ['hand', 'ta'])?.target).toBe('ta');
+});
+
+test('a selector answering with candidates goes through the ladder; an empty offer is refused by line', async () => {
+  const store = freshStore();
+  const log: string[] = [];
+  const fleet = createWorkerFleet({ store, drivers: [fakeTa(log)], select: (r) => ({ candidates: r.cellId === 'none' ? [] : ['ta'], reason: 'isolated' }) });
+  const s = await fleet.spawn({ target: 'auto', owner: 'OP', cellId: 'C9', params: {} });
+  expect(s.ok && s.selection).toEqual({ target: 'ta', reason: 'isolated · ladder pick ta of [ta] (rss 32768MB)' });
+  expect(await fleet.spawn({ target: 'auto', owner: 'OP', cellId: 'none', params: {} })).toEqual({ ok: false, refused: 'the selector offered no driver on the ladder ((none))', selection: null });
+});
+
+test('kpi: GB·hours from sampled peak rss × lifetime, worktrees left from cleanup, unmeasured counted not guessed', async () => {
+  const store = freshStore();
+  let t = Date.parse('2026-12-02T12:00:00.000Z');
+  let emit: ((e: WorkerOwnEvent) => void) | null = null;
+  const capsule: FleetDriver = {
+    id: 'ta',
+    async spawn(_i, _p, e) { emit = e; return { ref: 'k1', registryId: 'ta:k1', adopt: false }; },
+    async collect() { return {}; },
+    async stop() { return 'x'; },
+    async rss() { return 2 * 1024 ** 3; },
+    async cleanup() { return { salvaged: ['p.patch'], removed: [], left: [{ path: '/w/k1', reason: 'locked' }] }; },
+  };
+  const fleet = createWorkerFleet({ store, drivers: [capsule], now: () => new Date(t) });
+  await fleet.spawn({ target: 'ta', owner: 'OP', params: {} });
+  await fleet.collect('ta:k1');
+  t += 30 * 60_000;
+  emit!({ kind: 'result', ok: true, summary: 'ok' });
+  const out = await fleet.collect('ta:k1');
+  expect('cleanup' in out && out.cleanup).toEqual({ salvaged: ['p.patch'], removed: [], left: [{ path: '/w/k1', reason: 'locked' }] });
+  expect(fleet.kpi({ landings: 2 })).toEqual({ capsulesEnded: 1, worktreesLeft: 1, idleRssBytes: 0, gbHours: 1, gbHoursPerLanding: 0.5, unmeasured: 0 });
+});

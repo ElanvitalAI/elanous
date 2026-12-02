@@ -1,0 +1,5 @@
+# DORMANT-GUARDIAN policy SSOT (PR #40502 rework · YAML-FIRST-RATCHET).
+# 읽는 곳 = src/msg/dormant-guardian-policy.ts — reply_timeout_min 을 이름으로 읽어 DORMANT_REPLY_TIMEOUT_MS 로 내보낸다(잘못된 팩은 조용한 기본값이 아니라 오류).
+# 응답 없는 휴면 요청을 이 시간(분) 지나면 승격(escalate)으로 바꾼다 — 묵묵히 무한 대기하지 않는다.
+version: 1
+reply_timeout_min: 10

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "product": "elanous-sim",
+  "policy": "deny-unlisted-and-unresolved",
+  "pricingStatus": "undecided",
+  "pricingDecisionId": null,
+  "tiers": ["free", "pro", "advanced"],
+  "retentionDays": {
+    "free": 7,
+    "pro": 30,
+    "advanced": null
+  },
+  "features": [
+    {
+      "key": "sim.local_engine",
+      "description": "로컬 시뮬레이션 엔진(legacy + graph 2엔진 실행 · 단일 호스트)",
+      "grant": { "free": true, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.cookbook_recipes",
+      "description": "내장 요리책·시작 장면·기본 월드 YAML 템플릿",
+      "grant": { "free": true, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.init_from_agent",
+      "description": "루프 에이전트 자동 시뮬 월드 생성(eln sim init --from)",
+      "grant": { "free": true, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.basic_timeline_view",
+      "description": "로컬 타임라인·엔진/시드 차이 비교 뷰",
+      "grant": { "free": true, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.ci_pr_check",
+      "description": "PR CI 회귀 체크(eln sim ci-check · 변경 스코프 게이트)",
+      "grant": { "free": false, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.incident_record_replay",
+      "description": "사고→장면 비식별 녹음·회귀 재생(eln sim record/replay)",
+      "grant": { "free": false, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.llm_cassette_replay",
+      "description": "LLM 응답 카세트 녹음·결정론 오프라인 재생",
+      "grant": { "free": false, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.bus_replay_engine",
+      "description": "실가동 버스 구간 비식별 재생 엔진(제3 엔진 bus-replay)",
+      "grant": { "free": false, "pro": true, "advanced": true }
+    },
+    {
+      "key": "sim.chaos_fault_library_extended",
+      "description": "고장 라이브러리 확장(네트워크 분단·디스크 고갈·시계 역행·프로세스 고아 복합 주입)",
+      "grant": { "free": false, "pro": false, "advanced": true }
+    },
+    {
+      "key": "sim.multi_host_regression_pack",
+      "description": "다중 호스트 일일 회귀 팩·분산 시드 병렬 실행",
+      "grant": { "free": false, "pro": false, "advanced": true }
+    },
+    {
+      "key": "sim.custom_fault_policy_packs",
+      "description": "팀·조직 맞춤 고장 정책 팩 및 정책 상속",
+      "grant": { "free": false, "pro": false, "advanced": true }
+    },
+    {
+      "key": "sim.compliance_audit_export",
+      "description": "시뮬레이션 영수증·감사 번들 서명 내보내기",
+      "grant": { "free": false, "pro": false, "advanced": true }
+    }
+  ]
+}
