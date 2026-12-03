@@ -1,9 +1,17 @@
-# QUESTION-TO-POLICY-GATE (0.4.3 · P0 · accelerator · CROWN 11-28 «질문 안 생기는 구조»)
-# Before a hand, subagent, supervisor, or coordinator asks OP / CROWN a question or raises ✋,
-# evaluate this policy YAML first.
-#   - Rule hit  → suppress the mail (0건 발신) and convert to «정책 집행» (enforce_door · owner).
-#   - Rule miss → allow the question through AND emit a «정책 구멍» (policy-gap) event
-#                 so an upstream policy cell can be opened to close the gap.
+# QUESTION-TO-POLICY-GATE (0.4.3 · P0 · CROWN 11-28 «질문 안 생기는 구조»)
+# ⊕ QUESTION-GATE-NO-DROP (CROWN 12-03 13:3x «COS 가 잘 필터링해서 전달 · 나머지도 30분 단위로 · 긴급 제외 · 무작정 수 제한 금지»)
+# Before a hand, subagent, supervisor, or coordinator asks OP / CROWN a question or raises ✋, evaluate this policy.
+#   - Bypass    → straight as addressed (pass_senders · the CEO's proxy lane · crown directive / bypass.ref_prefixes ·
+#                 human origin · priority ≥ bypass.priority_min · kind / intent on bypass lists).
+#   - Rule hit  → NEVER dropped: delivered to the COS doorkeeper's batch (batch.to · door-tier:<batch.tier> ·
+#                 forwarded-from:<addressed> · policy-answer:<rule>) with the rule's answer + door appended; the sender
+#                 reads the same answer. COS folds it into its brief card (steward-mail agent.yaml brief_window_min = 30).
+#   - Rule miss → the question goes through as addressed AND a «정책 구멍» (policy-gap) event is logged.
+# Classification is STRUCTURED ONLY (CROWN 11-20 «정규식·키워드로 때우지 말 것»): kind · intent · refs. No regex reads the body.
+# On the «정책 구멍» path (a question no ref names) Jev — the decision model — gets ONE closed choice {rule id | not-a-policy-question}
+# (graphs/policies/jev-sites.yaml question-gate.classify · timeout · threshold · params). Jev picks a rule → the COS batch; none /
+# below threshold / unavailable / timeout → delivered as addressed + the gap event. The bypass list never reaches Jev.
+# A rule fires only on its refs_any — the producer that knows the shape sets the ref (`policy-shape:<rule id>` or `cause:<…>`).
 #
 # Five canonical shapes (#263051):
 #   auto_rule (3):           coordinator-cell-pool-release · closed-hand-wip-release · stale-broken-hand-retire
@@ -16,44 +24,39 @@ schema: question-routing/1
 # Guarded recipients: questions / ✋ aimed here are checked before sending.
 targets: [OP, CROWN, CEO, HUMAN]  # the crown mark is not an address; CROWN is
 
-# Senders that bypass the gate (human / crown).
+# Senders that bypass the gate (human / crown). The CEO's proxy lane (CLAUDE-OP · msg/proxy-lane.ts) bypasses too.
 pass_senders: [CROWN, CEO, HUMAN]
 
 # Rule owners meaning «the asker runs the door itself» (TC #264886 ① 주인=조회자 · ③ 주인=손): the receipt's
 # executor resolves to the asking seat.
 asker_owners: [ASKER, HAND]
 
-# Message kinds and intents treated as a question / ask when targeting `targets`.
-question_kinds: [question, decision, request, consult, hand-raise, hand_raise]
-question_intents: [request, decision]
+# Message kinds / intents treated as a question when targeting `targets` (decision · request · consult are NOT questions:
+# a decision someone waits on bypasses — see `bypass`). No intent is a question by itself (the ledger intents are
+# request · decision · info · alert).
+question_kinds: [question, hand-raise, hand_raise]
+question_intents: []
+# A ref with one of these prefixes marks a question shape even without kind (the producer named the policy shape).
+question_ref_prefixes: ["policy-shape:"]
 
-# Explicit ✋ hand-raise markers (counted for ✋/착지 KPI and always evaluated even on replies).
+# Explicit ✋ markers — matched against kind and refs only (counted for the ✋/착지 KPI · evaluated even on replies).
 hand_raise_markers:
-  - "✋"
-  - "NEED HUMAN"
+  - "hand-raise"
   - "need-human"
-  - "hand-raise:"
 
-# Body / ref markers that signal a question or ask even when kind/intent is omitted.
-question_markers:
-  - "?"
-  - "？"
-  - "질문"
-  - "할까요"
-  - "될까요"
-  - "어떻게"
-  - "해 주세요"
-  - "해주세요"
-  - "열어주세요"
-  - "풀어주세요"
-  - "올릴까요"
-  - "미룰까요"
-  - "승계"
-  - "은퇴"
-  - "should we"
-  - "can you"
-  - "please open"
-  - "please release"
+# Never batched — straight as addressed (urgent excluded from the 30-min batch · CROWN 12-03).
+bypass:
+  kinds: [decision, alert, incident, urgent]
+  intents: [decision, alert]
+  priority_min: 1            # ledger scale: p0 = 1 · urgent = 2
+  ref_prefixes: ["crown-directive:", "crown-bus:", "crown:", "urgency:"]
+
+# Where a rule hit goes instead of being dropped: the COS doorkeeper's box, ② important tier (one brief card per
+# steward-mail brief_window_min), the ref that names the rule that answered it.
+batch:
+  to: COS
+  tier: important
+  answer_ref_prefix: "policy-answer:"
 
 # «정책 구멍» (policy-gap) event emitted when a question to `targets` matches NO rule.
 policy_gap:
@@ -74,8 +77,7 @@ kpi:
 #   id, category (auto_rule | delegated_authority | human_only), title,
 #   rule, enforce_door, owner, optional secondary_owner, optional bypass_targets,
 #   match:
-#     refs_any: structured refs that match immediately
-#     any_groups: list of groups; a group matches when ALL regexes in `all` match (case-insensitive)
+#     refs_any: the structured refs that fire the rule (the ONLY match — no body text, no regex)
 rules:
   - id: coordinator-cell-pool-release
     category: auto_rule
@@ -88,16 +90,6 @@ rules:
       refs_any:
         - "policy-shape:coordinator-cell-pool-release"
         - "cause:coordinator-owned-pool-empty"
-      any_groups:
-        - all:
-            - "(조율자|OP|TC).*(소유|묶|잡고|점유)"
-            - "(풀|POOL|READY\\s*0|공개|풀어|풀지|풀까)"
-        - all:
-            - "(노랑|yellow|code|코드)\\s*(칸|cell)"
-            - "(풀|POOL).*(공개|풀지|풀어|풀까|READY\\s*0)"
-        - all:
-            - "(coordinator|OP|TC)[ -]*(owned|held)"
-            - "(pool|READY\\s*0|release)"
 
   - id: closed-hand-wip-release
     category: auto_rule
@@ -112,16 +104,6 @@ rules:
         - "policy-shape:closed-hand-wip-release"
         - "cause:closed-hand-wip"
         - "cause:writer-handover"
-      any_groups:
-        - all:
-            - "(닫힌|죽은|종료된|stopped|closed|dead|dormant).*(손|hand|세션|탭)"
-            - "(WIP|반납|승계|배정|release|reassign|handover)"
-        - all:
-            - "(WIP\\s*반납|반납\\s*승계|칸\\s*승계)"
-        - all:
-            - "(원격\\s*손|remote\\s*hand).*(배정|승계|반납)"
-        - all:
-            - "(별칭|alias).*(owner|소유|정정|불일치)"
 
   - id: stale-broken-hand-retire
     category: auto_rule
@@ -135,13 +117,6 @@ rules:
         - "policy-shape:stale-broken-hand-retire"
         - "cause:stale-build-hand"
         - "cause:pane-identity-mismatch"
-      any_groups:
-        - all:
-            - "(옛\\s*빌드|옛\\s*build|구\\s*빌드|stale\\s*build|old\\s*build|pane\\s*신원|신원\\s*불일치|읽기\\s*전용|read[- ]?only|고장\\s*손|갇힌\\s*손|갇힘)"
-            - "(은퇴|재기동|retire|restart|교체|정리|손)"
-        - all:
-            - "(pane\\s*identity|identity\\s*mismatch|read[- ]?only\\s*stuck)"
-            - "(retire|restart|hand|seat)"
 
   - id: subcell-open-delegated
     category: delegated_authority
@@ -155,13 +130,6 @@ rules:
         - "policy-shape:subcell-open-delegated"
         - "cause:missing-subcell"
         - "cause:missing-prereq-cell"
-      any_groups:
-        - all:
-            - "(하위\\s*칸|선행\\s*칸|서브\\s*칸|자식\\s*칸|sub[- ]?cell|prereq(uisite)?\\s*cell|child\\s*cell)"
-            - "(개설|열어|추가|만들|없어서|막힘|open|create|add|missing|blocked)"
-        - all:
-            - "(칸|cell).*(개설|만들어|열어\\s*달|추가해\\s*달)"
-            - "(요청|부탁|할까요|될까요|주세요|please|can you|should)"
 
   - id: human-only-crown-card-direct
     category: human_only
@@ -176,10 +144,3 @@ rules:
         - "policy-shape:human-only-crown-card-direct"
         - "cause:human-only"
         - "cause:human-decision"
-      any_groups:
-        - all:
-            - "(사람\\s*몫|\\u{1F451}\\s*몫|\\u{1F451}\\s*카드|CROWN\\s*카드|human[- ]?only|crown\\s*card)"
-            - "(올릴지|미룰지|올릴까|미룰까|직행|카드|raise|defer|escalate|경유|물어|묻|문의|OP)"
-        - all:
-            - "(SSH\\s*키|SSH\\s*key|Windows\\s*SSH|개인\\s*키|외부\\s*계정|결제|2FA|사람\\s*승인|human\\s*credential)"
-            - "(설정|올릴|미룰|승인|카드|\\u{1F451}|CROWN|OP|묻|요청|필요|setup|configure|raise|defer)"

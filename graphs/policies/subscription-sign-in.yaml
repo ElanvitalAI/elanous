@@ -1,0 +1,68 @@
+# SUB-ONBOARDING-ZERO-FRICTION (대표 12-03 17:0x «제로 프릭션 · Claude/Codex/Gemini 구독으로 온보딩») — what `eln onboarding sign-in`
+# and `eln login claude|google|chatgpt` do for a person who has only a subscription (no API key).
+# S: a new user with only a Claude Pro/Max, ChatGPT or Google AI plan hit API-key prompts, a «Claude API» console login, a missing
+#    Node, or an `agy` they had to find and sign in to by hand.
+# A: one sign-in per vendor, driven through the vendor's own official CLI (it keeps the credentials — elanous never reads or copies
+#    a token), then one real tiny turn, then the brain is saved. The values a person tunes live here.
+# ONE reader: src/onboarding/subscription-sign-in.ts (loadSubscriptionSignInPolicy · an unreadable file → the code defaults).
+version: 1
+
+# 대표 12-03 17:3x/18:0x/18:1x priority: codex → claude → agy → grok (the four subscriptions) → glm (Z.ai GLM Coding Plan key) →
+# openrouter (pay-as-you-go key, last, only when chosen). Order of the choices and of the brain picked when several are found.
+order: [codex, claude, agy, grok, glm, openrouter]
+
+timeouts_ms:
+  # A vendor status command (`claude auth status --json` · `agy -p /usage`) answers in ~1-3 s (12-03); a stuck CLI must not hang.
+  status: 20000
+  # The official installers download one binary (~100-400 MB) — a slow line needs minutes.
+  install: 900000
+  # A person signing in in a browser (and pasting a code back on SSH/WSL).
+  login: 900000
+  # The first ACP turn includes the adapter cold start (~5-20 s measured 12-03).
+  verify: 120000
+
+vendors:
+  # codex: ChatGPT sign-in is elanous's own OAuth (`eln login openai-codex`) — no separate CLI to install, nothing to declare.
+  claude:
+    # The Claude Code binary ships inside elanous (claude-agent-acp → @anthropic-ai/claude-agent-sdk-<os>-<arch>), so a turn and
+    # the sign-in both work without installing the `claude` CLI. The installer is only for a platform with no bundled binary.
+    install: "curl -fsSL https://claude.ai/install.sh | bash"
+    login_args: [auth, login, --claudeai]
+  agy:
+    # Google's own binary; the only subscription path for Gemini (Gemini CLI personal service ended 2026-06-18). ToS: unmodified.
+    install: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    # Platforms the official installer ships a build for (os-arch). Linux ARM has no build (12-03).
+    platforms: [darwin-arm64, darwin-x64, linux-x64]
+  grok:
+    # xAI's official Grok Build installer (docs.grok.com/build/overview · the «unified» CLI, grok 2.x · verified gcp3/aws1/aws2 12-03). Sign-in = the X account that has
+    # SuperGrok or X Premium+ (~/.grok/auth.json); the brain is the native grok path. XAI_API_KEY is never used for it.
+    install: "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
+    login_args: [login]
+    # SSH / no screen: a link + code to finish on any device.
+    device_login_args: [login, --device-auth]
+  glm:
+    # Z.ai GLM Coding Plan: a plan key (not metered) pasted once; stored where the GLM path reads it (~/.cache/zai_api_key, 0600).
+    key_url: https://z.ai/manage-apikey/apikey-list
+    # The plan's models are the GLM path's own list (src/llm/zai-coding-plan.ts ZAI_CODING_MODELS); asked when there are several.
+  openrouter:
+    # Pay-as-you-go. Last option, only when the person chooses it; never a silent fallback. Ends with a model picker (live list,
+    # price per 1M tokens, context) — recommended first; nothing is picked for the person.
+    key_url: https://openrouter.ai/keys
+    models_url: https://openrouter.ai/api/v1/models
+    # «Recommended» = the curated picks in catalog/models/openrouter/onboarding-picks.json (the one model list), shown first.
+    # How many models one list shows (recommended, or search matches).
+    list_max: 20
+
+# «Which of these do you have?» — the plans that qualify for each way in, and the cheapest one with its official page.
+plans:
+  codex: { hint: "ChatGPT Plus, Pro, Business or Enterprise", cheapest: "ChatGPT Plus", url: "https://chatgpt.com/pricing" }
+  claude: { hint: "Claude Pro or Max", cheapest: "Claude Pro", url: "https://claude.com/pricing" }
+  agy: { hint: "Google AI Pro or Ultra", cheapest: "Google AI Pro", url: "https://one.google.com/about/google-ai-plans" }
+  grok: { hint: "SuperGrok or X Premium+", cheapest: "SuperGrok", url: "https://x.ai/grok" }
+  glm: { hint: "Z.ai GLM Coding Plan (Lite, Pro or Max)", cheapest: "GLM Coding Lite", url: "https://z.ai/subscribe" }
+  openrouter: { hint: "pay-as-you-go: an API key with credits, billed per use", cheapest: "credits you top up", url: "https://openrouter.ai/keys" }
+
+# Node.js for the tools around the brain (vendor installers, MCP servers). The newest LTS is read live from the official index.
+node:
+  index_url: https://nodejs.org/dist/index.json
+  minimum_major: 22

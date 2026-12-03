@@ -27,6 +27,7 @@ import { emptyJournal, paneAddress, type Pane, type PaneState, type SpaceJournal
 import { paneStatus } from './pane-status.js';
 import { tabBadge } from './tab-badge.js';
 import { kindOfCommand, type Foreground } from './foreground.js';
+import { commandModel } from './agent-entry.js';
 import type { AgentEventFrame } from '../agent-events/protocol.js';
 import { resolveHandWorkRoots } from '../instance/work-root.js';
 import type { SpawnParent } from './server-auth.js';
@@ -72,7 +73,7 @@ export interface ElsPty {
   writeAll?(text: string): Promise<void>;
   bracketedPasteEnabled?(): boolean;
   /** The visible screen; `ansi: true` keeps colours/attributes as SGR sequences (the attach view paints them). */
-  renderScreen(options?: { readonly ansi?: boolean; readonly scrollBack?: number }): Promise<string>;
+  renderScreen(options?: { readonly ansi?: boolean; readonly scrollBack?: number; readonly anchor?: number }): Promise<string>;
   onExit(cb: () => void): void;
   /** DEMO-PANE-EXIT-VISIBLE: after exit — the exit code (null = signal/unknown) and a one-line reason. */
   exitInfo?(): { readonly code: number | null; readonly reason: string };
@@ -96,6 +97,9 @@ export interface ElsPty {
   wheelPassthrough?(): boolean;
   /** ELS-WHEEL-HISTORY: where a wheel over this pane goes (the pane's own mouse report · ↑/↓ · els scrollback). Absent = host. */
   wheelRoute?(): WheelRoute;
+  /** ELS-SCROLLUP-NO-SNAP: the emulator's history line address (lines ever scrolled off the top); undefined = not known
+   *  (an older holder) — a scrolled view then keeps its offset from the bottom instead of its text. */
+  historyLines?(): number | undefined;
   /** The shell's process id (ELS-PANE-AGENT-DETECT reads its terminal's foreground group); absent = not known. */
   readonly pid?: number;
   /** OS identity captured when the holder's PTY generation was bound. */
@@ -1142,10 +1146,14 @@ export function createElsCore(deps: ElsCoreDeps) {
         const badge = tabBadge({ state: listedState, lastEventAtMs }, now());
         // SEAT-STATE-ENUM: the pane status as codes — the eln's own report when it is the foreground, else the server's facts.
         const elnReport = live && fg?.kind === 'eln' ? reported : undefined;
+        // WORKER-UNIFY-V2 profile (§19): the OBSERVED model — the eln's own meta report, else the --model of the live
+        // foreground command line (an ACP-brained eln `--model claude:…` that has not reported yet). Decided here, at the origin,
+        // so a federated reader (the hand pool · DSP · the guardian) reads the same brain for a remote hand as for a local one.
+        const observedModel = elnReport?.model ?? (live && fg ? commandModel(fg.command) : undefined);
         const status = seatClock.stamp(pane.id, seatStatusOf({ exited: pane.state === 'exited', activityState, stalled: badge.stalled,
           ...(elnReport?.seat ? { reported: elnReport.seat } : {}), ...(elnReport?.waitingInput ? { legacyWaitingInput: true } : {}),
           ...(unavailableReason ? { unavailable: true } : {}) }));
-        return [{ build, lastEventAtMs, badge: badge.state, badgeLabel: badge.label, stalled: badge.stalled, status, ...(elnReport?.model ? { model: elnReport.model } : {}), address: paneAddress(ws, tab, pane), workspace: ws.name, tab: tab.id, pane: pane.id, title: pane.title, kind: pane.kind,
+        return [{ build, lastEventAtMs, badge: badge.state, badgeLabel: badge.label, stalled: badge.stalled, status, ...(observedModel ? { model: observedModel } : {}), address: paneAddress(ws, tab, pane), workspace: ws.name, tab: tab.id, pane: pane.id, title: pane.title, kind: pane.kind,
           cwd, ...(git ? { git } : {}), command: pane.command, state: listedState, activityState, ...(unavailableReason ? { unavailableReason } : {}),
           size: sizes.get(pane.id) ?? { cols: DEFAULT_PANE_COLS, rows: DEFAULT_PANE_ROWS },
           ptyId: live ? pane.ptyId : '', ...(live?.pid ? { pid: live.pid } : {}), restore: pane.restore, seat, unreadMail,
@@ -1317,12 +1325,12 @@ export function createElsCore(deps: ElsCoreDeps) {
 
     /** The pane's screen for an attached view: ANSI-coloured while the PTY runs, the saved text otherwise. Unlike `read` it
      *  never writes the journal — an attach asks ten times a second. */
-    async frame(ref: string, scrollBack = 0): Promise<ElsResult> {
+    async frame(ref: string, scrollBack = 0, anchor?: number): Promise<ElsResult> {
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els attach: unknown pane ${ref}` };
       const pty = livePty(hit.pane);
       if (!pty) return { exitCode: 0, message: unavailableScreen(hit.pane) };
-      try { return { exitCode: 0, message: await pty.renderScreen({ ansi: true, ...(scrollBack > 0 ? { scrollBack } : {}) }) }; }
+      try { return { exitCode: 0, message: await pty.renderScreen({ ansi: true, ...(scrollBack > 0 ? { scrollBack } : {}), ...(anchor !== undefined ? { anchor } : {}) }) }; }
       catch (error) { return { exitCode: 1, message: `els attach: cannot render ${hit.pane.id}: ${message(error)}` }; }
     },
 
@@ -1390,6 +1398,13 @@ export function createElsCore(deps: ElsCoreDeps) {
       const hit = resolve(ref);
       const pty = hit ? livePty(hit.pane) : undefined;
       try { return pty?.wheelPassthrough?.() === true; } catch { return false; }
+    },
+
+    /** ELS-SCROLLUP-NO-SNAP: the live PTY's history line address (undefined = not known — no live PTY or an older holder). */
+    historyLines(ref: string): number | undefined {
+      const hit = resolve(ref);
+      const pty = hit ? livePty(hit.pane) : undefined;
+      try { return pty?.historyLines?.(); } catch { return undefined; }
     },
 
     /** ELS-WHEEL-HISTORY: the pane's wheel route from its live PTY's current modes ('host' when not known). */

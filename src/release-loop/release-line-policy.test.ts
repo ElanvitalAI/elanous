@@ -3,10 +3,12 @@
 // 2. Current-board flip after publishing 0.3.40 lands on 0.4.1.
 // 3. Dedicated archive board names (`archive-0412`) are valid checklist boards while staying outside semver release/walk.
 // 4. Release notes URL for 0.4.1 resolves to `/releases/0-4-1/`.
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { debug } from '../debug/log.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import {
   checklistVersion,
@@ -88,5 +90,72 @@ describe('RELEASE-LINE-0-4 policy, board flip, archive-0412 board, and 0-4-1 not
     expect(listChecklist('0.4.12').items).toEqual([]);
     expect(listChecklist('archive-0412').items.map((item) => item.id)).toEqual(['OLD-ARCHIVE-1', 'OLD-ARCHIVE-2']);
     expect(pullBoards('0.4.11', ['0.4.11', '0.4.12', '0.4.13', 'archive-0412'], 2)).toEqual(['0.4.11', '0.4.12', '0.4.13']);
+  });
+
+type CapturedDebugEvent = { category: string; event: string; data?: unknown };
+
+function withCapturedDebugEvents(fn: (events: CapturedDebugEvent[]) => void): void {
+  const events: CapturedDebugEvent[] = [];
+  const origLog = debug.log;
+  debug.log = (category, event, data) => { events.push({ category, event, data }); };
+  try {
+    fn(events);
+  } finally {
+    debug.log = origLog;
+  }
+}
+
+  test('failure path: policy YAML read failure stops next-version calculation and logs error', () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-line-missing-'));
+    dirs.push(root);
+    const missingPath = join(root, 'missing-policy.yaml');
+    withCapturedDebugEvents((events) => {
+      expect(() => policyNextReleaseVersion('0.3.40', missingPath)).toThrow();
+      expect(events).toContainEqual({
+        category: 'release.release-line-policy',
+        event: 'read-failed',
+        data: expect.objectContaining({ policyPath: missingPath, error: expect.any(String) }),
+      });
+    });
+  });
+
+  test('failure path: archive board rename write failure preserves 0.4.12 cells and logs error', () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-line-write-fail-'));
+    dirs.push(root);
+    setElanousConfigDir(root, 'programmatic');
+
+    addItem('0.4.12', { id: 'OLD-ARCHIVE-1', title: 'legacy backlog item 1', priority: 'P2' });
+    addItem('0.4.12', { id: 'OLD-ARCHIVE-2', title: 'legacy backlog item 2', priority: 'P2' });
+
+    const db = new Database(join(root, 'release', 'features.sqlite'));
+    db.run("CREATE TRIGGER reject_archive_rename BEFORE UPDATE OF version ON assignments WHEN NEW.version = 'archive-0412' AND OLD.feature_id = 'OLD-ARCHIVE-2' BEGIN SELECT RAISE(ABORT, 'injected archive rename failure'); END");
+    db.close();
+
+    withCapturedDebugEvents((events) => {
+      expect(() =>
+        features.moveMany(
+          ['OLD-ARCHIVE-1', 'OLD-ARCHIVE-2'],
+          '0.4.12',
+          'archive-0412',
+          'OP',
+          '0.4.1',
+          '0.4.2-dev.0',
+          'RELEASE-LINE-0-4: inject archive write failure',
+        ),
+      ).toThrow('injected archive rename failure');
+      expect(listChecklist('0.4.12').items.map((item) => item.id).sort()).toEqual(['OLD-ARCHIVE-1', 'OLD-ARCHIVE-2']);
+      expect(listChecklist('archive-0412').items).toEqual([]);
+      expect(events).toContainEqual({
+        category: 'release.features',
+        event: 'move-failed',
+        data: expect.objectContaining({
+          from: '0.4.12',
+          to: 'archive-0412',
+          count: 2,
+          by: 'OP',
+          error: expect.stringContaining('injected archive rename failure'),
+        }),
+      });
+    });
   });
 });

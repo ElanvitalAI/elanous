@@ -23,6 +23,7 @@
 // createMissionRouter({ config }) at boot.
 
 import { judge } from './judge-layer.js';
+import { catalogModelId } from '../kit/resource-facts/llm-catalog.js';
 
 export type MissionKind = 'plan' | 'build' | 'review' | 'research' | 'quick' | 'vision';
 
@@ -79,11 +80,11 @@ export const DEFAULT_PROVIDER: Record<MissionKind, string> = {
 };
 
 export const DEFAULT_MODEL: Partial<Record<MissionKind, string>> = {
-  plan: 'claude-opus-4-7',
+  plan: catalogModelId('claude.flagship'),   // LLM-CATALOG-ONE: catalog.yaml defaults
   build: 'gpt-5',                    // build=codex-app-server 라우팅(catalog/openai 아님·codex SKU)
   review: 'gemini-3.1-pro-preview',  // 2026-07-15 정정: gemini-3-pro(미확정 id) → catalog canonical
   research: 'gemini-3.7-flash',
-  quick: 'claude-haiku-4-5',
+  quick: catalogModelId('claude.cheap'),
   vision: 'gemini-3.1-pro-preview',
 };
 
@@ -100,7 +101,7 @@ export const DEFAULT_MODEL: Partial<Record<MissionKind, string>> = {
 //   /g gemini      (provider=gemini · gemini-3.1-pro-preview)
 //   /o codex       (provider=codex-app-server · gpt-5)
 //   /l local       (provider=local · model from user-config)
-//   /h haiku       (provider=claude · claude-haiku-4-5)
+//   /h haiku       (provider=claude · catalog.yaml defaults claude.cheap)
 
 interface SlashRule {
   provider: string;
@@ -108,11 +109,11 @@ interface SlashRule {
 }
 
 const SLASH_OVERRIDES: Record<string, SlashRule> = {
-  c: { provider: 'claude', model: 'claude-opus-4-7' },
+  c: { provider: 'claude', model: catalogModelId('claude.flagship') },
   g: { provider: 'gemini', model: 'gemini-3.1-pro-preview' },
   o: { provider: 'codex-app-server', model: 'gpt-5' },
   l: { provider: 'local' },
-  h: { provider: 'claude', model: 'claude-haiku-4-5' },
+  h: { provider: 'claude', model: catalogModelId('claude.cheap') },
 };
 
 const SLASH_PATTERN = /^\/([cgolh])(?:\s|$)/i;

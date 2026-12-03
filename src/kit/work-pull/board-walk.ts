@@ -60,8 +60,12 @@ export function fenceHeldIds(seatRaw: string, cells: readonly BoardCell[]): stri
   return cells.filter((c) => c.status === 'yellow' && canon(c.writer?.seat ?? c.owner) === seat).map((c) => c.id);
 }
 
+// PEEK-NO-LEASE (12-03 11:1xZ): a peek also drops `noteLease` — it ACQUIRED a real nexus writer lease for the asked seat on
+// the first claimable cell of every walked board. liveSeatHasWork asks every seat (pane-less HAND-02/04/05/07/12/16 too) and
+// every real pull probes each board with these deps first, so 88 live leases sat on 22 seats (50 on six seats with no pane ·
+// worktree = the HQ home · head unknown) and 148 of 269 pulls lost «lease-held» to them.
 export function peekDeps(deps: WorkNextDeps): WorkNextDeps {
-  const { record: _r, lend: _l, resume: _s, ...rest } = deps;
+  const { record: _r, lend: _l, resume: _s, noteLease: _n, ...rest } = deps;
   return { ...rest, swap: () => ({ outcome: 'swapped' as const }), ...(deps.setWriter ? { setWriter: () => ({ outcome: 'swapped' as const }) } : {}) };
 }
 

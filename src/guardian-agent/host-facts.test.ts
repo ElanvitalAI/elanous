@@ -1,12 +1,13 @@
 // 임대관 host facts → WORLD-REGISTRY → kit/resource-facts routing (CEO 10:5x «machines must be routed by the ledger»).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { factsChanged, hostFacts, hostFactsEvents, writeHostFacts, type HostProbe } from './hosts.js';
 import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
-import { resolveFacts } from '../kit/resource-facts/facts.js';
+import { resetResourceFactsCache, resolveFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor, pulseProbeHosts } from '../kit/resource-facts/route.js';
 import type { HostHealth } from '../kit/resource-facts/types.js';
 import { filterPlacementCandidates } from '../guardian/placement-shadow.js';
@@ -18,10 +19,12 @@ const routed = (path: string, at: Date) => hostsFor('pregate', { facts: resolveF
 describe('임대관 host facts', () => {
   test('one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles', () => {
     expect(hostFacts(up('minim5', 4, 16), 2, '2026-11-27T10:00:00.000Z')).toEqual({ health: 'healthy', load1: 4, ncpu: 16, leases: 2, factsAt: '2026-11-27T10:00:00.000Z' });
-    expect(hostFacts(down('msb1'), 0, '2026-11-27T10:00:00.000Z')).toEqual({ health: 'unhealthy', healthNote: 'ssh: connect timed out', load1: null, ncpu: null, leases: 0, factsAt: '2026-11-27T10:00:00.000Z' });
+    expect(hostFacts(down('msb1'), 0, '2026-11-27T10:00:00.000Z')).toMatchObject({ health: 'unhealthy', load1: null, ncpu: null, leases: 0, factsAt: '2026-11-27T10:00:00.000Z', unreachableSince: '2026-11-27T10:00:00.000Z' });
+    expect(hostFacts(down('msb1'), 0, '2026-11-27T10:00:00.000Z').healthNote).toContain('ssh: connect timed out');
     expect(hostFacts(up('mbp', 1, 18), 0, '2026-11-27T10:00:00.000Z', true)).toMatchObject({ health: 'reserved', healthNote: 'maintenance window' });
     const ev = hostFactsEvents([up('minim5', 4, 16)], [], {}, new Date('2026-11-27T10:00:00.000Z'));
-    expect(Object.keys(ev[0]!.actor.meta ?? {}).sort()).toEqual(['factsAt', 'health', 'healthNote', 'leases', 'load1', 'ncpu']);
+    expect(Object.keys(ev[0]!.actor.meta ?? {}).sort()).toEqual(['factsAt', 'health', 'healthNote', 'leases', 'load1', 'ncpu', 'unreachableSince']);
+    expect(ev[0]!.actor.meta?.unreachableSince).toBeNull(); // an answering host clears its dark clock
     expect(ev[0]!.actor.meta?.roles).toBeUndefined();
   });
 
@@ -55,22 +58,29 @@ describe('임대관 host facts', () => {
   });
 
   test('placement shadow never offers the HQ host for tsc / test / review (seat tabs only)', () => {
-    const facts = (host: string) => ({ host, load1Pct: 10, load15Pct: 10, memoryAvailablePct: 80, diskUsedPct: 20, tools: ['repo', 'bun', 'node_modules', 'codex'], ssh: true, maintenance: false, runningKinds: [], tabCount: 0, trainRows: 0, warmPoolPods: 0 });
-    for (const workKind of ['tsc', 'test', 'review'] as const) expect(filterPlacementCandidates({ workKind, hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['msb1']);
-    expect(filterPlacementCandidates({ workKind: 'tab', hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['mshq', 'msb1']);
+    // CLOUD-HQ-FORMAL: no host is the HQ by default — declare it the way production does (federation.yaml hq.authorityLocation).
+    const fed = join(getElanousConfigDir(), 'federation.yaml');
+    mkdirSync(getElanousConfigDir(), { recursive: true });
+    writeFileSync(fed, 'version: 1\nhosts:\n  mshq: { ssh: mshq }\nhq:\n  authorityLocation: mshq\n');
+    resetResourceFactsCache();
+    try {
+      const facts = (host: string) => ({ host, load1Pct: 10, load15Pct: 10, memoryAvailablePct: 80, diskUsedPct: 20, tools: ['repo', 'bun', 'node_modules', 'codex'], ssh: true, maintenance: false, runningKinds: [], tabCount: 0, trainRows: 0, warmPoolPods: 0 });
+      for (const workKind of ['tsc', 'test', 'review'] as const) expect(filterPlacementCandidates({ workKind, hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['msb1']);
+      expect(filterPlacementCandidates({ workKind: 'tab', hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['mshq', 'msb1']);
+    } finally { rmSync(fed, { force: true }); resetResourceFactsCache(); }
   });
 });
 
-describe('VM-ROLES 12-02: the pulse probes approved paid VMs too', () => {
+describe('VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts\' capacity hosts and approved paid VMs', () => {
   const f = (host: string, paid: boolean, paidApproved: boolean, health: HostHealth, hq = false) => ({ host, paid, paidApproved, health, hq });
-  test('local hosts always · approved unreserved VMs appended · reserved / unapproved / HQ never', () => {
-    const hosts = pulseProbeHosts(['minim5', 'minih', 'mbp', 'msb1'], [
-      f('minim5', false, false, 'healthy'), f('gcp3', true, true, 'healthy'), f('aws2', true, true, 'unhealthy'),
-      f('gcp1', true, true, 'reserved'), f('gcp2', true, false, 'unknown'), f('mshq', false, false, 'unknown', true), f('gcp3', true, true, 'healthy'),
+  test('unpaid hosts always (any health — they must come back) · approved unreserved VMs · reserved / unapproved / HQ never', () => {
+    const hosts = pulseProbeHosts([
+      f('cap-a', false, false, 'healthy'), f('cap-b', false, false, 'reserved'), f('vm-a', true, true, 'healthy'), f('vm-b', true, true, 'unhealthy'),
+      f('vm-c', true, true, 'reserved'), f('vm-d', true, false, 'unknown'), f('old-hq', false, false, 'unknown'), f('cloud-hq', true, true, 'healthy', true), f('vm-a', true, true, 'healthy'),
     ]);
-    expect(hosts).toEqual(['minim5', 'minih', 'mbp', 'msb1', 'gcp3', 'aws2']);
+    expect(hosts).toEqual(['cap-a', 'cap-b', 'old-hq', 'vm-a', 'vm-b']);
   });
-  test('no facts → the local hosts only', () => {
-    expect(pulseProbeHosts(['minim5', 'minih', 'mbp', 'msb1'], [])).toEqual(['minim5', 'minih', 'mbp', 'msb1']);
+  test('no facts → nothing to probe (no office host list)', () => {
+    expect(pulseProbeHosts([])).toEqual([]);
   });
 });

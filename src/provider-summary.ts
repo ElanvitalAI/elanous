@@ -19,6 +19,7 @@ import { CODEX_REFRESH_BUFFER_MS } from './oauth/codex.js';
 import { findCodexModel } from './codex/models.js';
 import { getLocalLLMUrl } from './config.js';
 import { zaiCodingPlanAvailable } from './llm/zai-coding-plan.js';
+import { ACP_LLM_BACKENDS, parseAcpModelRef } from './llm/acp-llm/backends.js';
 
 export type AuthKind = 'oauth' | 'apikey' | 'local' | 'none';
 
@@ -40,6 +41,12 @@ export function inspectActiveProvider(
   cfg: UserConfig = getUserConfig(),
   runtimeModel?: string,
 ): ActiveProviderInfo {
+  // ACP-LLM-PR3-TUI-ROUTE — an `agy:`/`claude:` model is a route of its own; name it instead of the configured provider.
+  const acpModel = runtimeModel?.trim() || cfg.llm.model;
+  const acp = parseAcpModelRef(acpModel);
+  if (acp) {
+    return { provider: `acp:${acp.backend}`, model: acpModel!, auth: 'oauth', authDetail: `${ACP_LLM_BACKENDS[acp.backend].product} subscription sign-in` };
+  }
   const decision = decideProviderForConfig(cfg);
   const { apiKey, baseUrl } = cfg.llm;
   const { provider, model: configuredModel, auth } = decision;

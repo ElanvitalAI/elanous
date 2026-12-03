@@ -8,7 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { hostname, tmpdir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
-import { debug, redactSecretText } from '../debug/log.js';
+import { debug as debugSink, redactSecretText } from '../debug/log.js';
+/** Observation is fail-soft: a throwing debug sink must never kill a graph run (HARNESS-TO-GRAPH-COMPLETE 3b — with the
+ *  graph as the default self-implement engine, a sink that throws used to end the run at the next node start). */
+const debug = {
+  log: (...args: Parameters<typeof debugSink.log>): void => {
+    try { debugSink.log(...args); } catch { /* observation only */ }
+  },
+};
 import { checkLoopWallBudget, formatLoopWallExceededReason, parseLoopWallDurationMs } from './loop-wall-budget.js';
 import { createGateCorrelationContext, GATE_HEARTBEAT_INTERVAL_MS, withGateCorrelationContext } from '../mss/logging/gate-correlation.js';
 import { observeModelInputTokens } from '../harness/model-input-observation.js';
@@ -50,6 +57,7 @@ import { createGraphVariant } from '../self-implement/graph-variant.js';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../harness/harness-stop.js';
 import { executeBashNode } from '../workflow-runtime/nodes/bash.js';
 import { executeClassifyNode } from '../workflow-runtime/nodes/classify.js';
+import { executeDecisionNodeStep, decisionNodeContext } from './decision-node.js';
 import { getNodeKind } from '../graph-kinds/registry.js';
 import { executeGraphToolNode } from './tool-node.js';
 import {
@@ -61,6 +69,7 @@ import {
   type KgsPackBindingReceipt,
   type KgsPackNodeContext,
 } from './kgs-pack-binding.js';
+import { classifyJsonOutput } from './classify-json-output.js';
 import { requireInProcessHandler, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
 import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches, isCapabilityRecipe } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
@@ -4343,6 +4352,28 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       error = result.error ? (current === 'export-check'
         ? scrubReleaseFailureText(result.error, options.deps?.root ?? process.cwd(), redactCredentials)
         : redactCredentials(result.error)) : undefined;
+      // An agent recipe is an arbitrary command, not a correction-capable LLM call.
+      // Validate its final output once; rerunning it can repeat external side effects.
+      if (node.kind === 'agent' && node.contract?.outputSchema && !state.dryRun) {
+        if (ok) {
+          let value: unknown;
+          let parsed = false;
+          try { value = JSON.parse(String(rawCommandOutput)); parsed = true; } catch {
+            value = lastJsonObject(rawCommandOutput);
+            parsed = value !== undefined;
+          }
+          if (!parsed || !graphContractValueMatches(node.contract.outputSchema, value)) {
+            ok = false;
+            exit = 1;
+            error = `output schema not met after 1 attempts: ${parsed ? 'JSON violates output schema' : 'reply is not valid JSON'}`;
+          }
+        }
+        if (!ok) {
+          // Never expose an unvalidated command outcome or its raw output on the fail edge.
+          commandReportedOutcome = undefined;
+          output = JSON.stringify({ attempts: 1 });
+        }
+      }
       state.executed++;
     }
     if (commandSecretError) {
@@ -4727,6 +4758,10 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       }
       state.executed++;
     }
+    if (node.kind === 'decision' && node.decision && !kgsPackReadFailed && !waiving && !state.dryRun && !resumingCompleted) {
+      ({ output, ok, error } = await executeDecisionNodeStep({ spec: node.decision, graphInput: state.input, ...decisionNodeContext(state.nodes, lastJsonObject, options.branchParentOutputs, state.fanOuts), previousNodeId: state.nodes.at(-1)?.nodeId, callLLM }));
+      const result = lastJsonObject(output); debug.log('graph.decision', 'node-result', { graphId, runId, nodeId: current, mode: node.decision.mode, choice: result?.choice, outcome: result?.outcome }); state.executed++;
+    }
     if (node.kind === 'classify' && !kgsPackReadFailed && !waiving && !state.dryRun && !resumingCompleted) {
       const input = state.input as GraphClassifyInput | undefined;
       const classify = input?.classify;
@@ -4737,12 +4772,16 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         throw new Error('classify node requires input.arguments and a valid input.classify');
       }
       try {
-        const result = await executeClassifyNode({ id: current, classify }, {
+        const schema = node.contract?.outputSchema;
+        let structured: Record<string, unknown> | undefined;
+        const result = await executeClassifyNode({ id: current, classify: schema ? { ...classify, retries: 0 } : classify }, {
           arguments: input.arguments, artifactsDir: dirname(statePath), outputs: {},
           resolvedProvider: undefined, resolvedModel: undefined, toolPolicy: {},
         }, { callLLM: async ({ prompt }) => {
           if (!callLLM) throw new Error('classify node requires an injected LLM (deps.callLLM)');
-          return callLLM(prompt);
+          if (!schema) return callLLM(prompt);
+          structured = await classifyJsonOutput(prompt, schema, classify.classes, callLLM);
+          return JSON.stringify(structured.verdict);
         }, runBash: async () => ({ stdout: '', stderr: '', exitCode: 0 }) });
         // GRAPH-LLM-JSON-OUTPUT: the class is the edge outcome only where the next edge maps that class (never `ok`/`fail`,
         // which stay the exit outcome) — existing ok/fail maps and grow-on graphs see no new outcome.
@@ -4750,6 +4789,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         const routable = result.ok && typeof result.output === 'string' && result.output !== 'ok' && result.output !== 'fail'
           && classEdge?.on === 'outcome' && !!classEdge.map && Object.hasOwn(classEdge.map, result.output);
         output = JSON.stringify({ input: input.arguments, ok: result.ok, verdict: result.output, output: result.output,
+          ...(structured ? { structured } : {}),
           ...(routable ? { outcome: result.output } : {}),
           durationMs: result.durationMs, ...(result.error ? { error: result.error } : {}) });
         ok = result.ok;
@@ -4913,7 +4953,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         stage: kgsPackReadFailed ? 'pack-binding' : units.has(current) ? 'unit-invocation' : command ? 'command-execution' : prompt ? 'prompt-execution' : 'node-execution',
       };
       const hasOutput = waiving || harnessLoopRoute || units.has(current) || handlerExecuted || kgsPackReadFailed || !!joinedFanout ||
-        ((command || prompt || approval || node.kind === 'classify') && (!state.dryRun || !!command?.dry_run_command));
+        ((command || prompt || approval || node.kind === 'classify' || (node.kind === 'decision' && node.decision)) && (!state.dryRun || !!command?.dry_run_command));
       const storedOutput = hasOutput ? output : undefined;
       const rawReceiptCommit = RELEASE_RECEIPT_COMMIT_NODE_IDS.includes(current)
         ? lastJsonObject(output)?.commit : completionCommit(state) ?? options.branchCutTip;
@@ -4922,7 +4962,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       const completionReceipt = ok && receiptCommit !== undefined && artifactSnapshot.valid
         ? { inputSha256: nodeCompletionInputSha256, commit: receiptCommit, artifactSha256: artifactSnapshot.sha256 }
         : undefined;
-      state.nodes.push({ nodeId: current, executionId, ...(unitLaunchKey === undefined ? {} : { launchKey: unitLaunchKey }), ok, exit, executed: !waiving && (handlerExecuted || (!!joinedFanout && !state.dryRun) || (!!command && (!state.dryRun || !!command.dry_run_command)) || (!!prompt && !state.dryRun) || (node.kind === 'classify' && !state.dryRun) || unitExecuted), ...(storedOutput === undefined ? {} : { output: storedOutput }), ...(completionReceipt === undefined ? {} : { completionReceipt }), ...(error ? { error } : {}),
+      state.nodes.push({ nodeId: current, executionId, ...(unitLaunchKey === undefined ? {} : { launchKey: unitLaunchKey }), ok, exit, executed: !waiving && (handlerExecuted || (!!joinedFanout && !state.dryRun) || (!!command && (!state.dryRun || !!command.dry_run_command)) || (!!prompt && !state.dryRun) || ((node.kind === 'classify' || (node.kind === 'decision' && node.decision)) && !state.dryRun) || unitExecuted), ...(storedOutput === undefined ? {} : { output: storedOutput }), ...(completionReceipt === undefined ? {} : { completionReceipt }), ...(error ? { error } : {}),
         ...(failure ? { reason: failure.message, failure } : {}), ...(commandFailureReason && !failure ? { reason: commandFailureReason } : {}),
         ...(waiving ? { waiver: { reason: options.releaseWaiver!.reason, at: nodeEndedAt, ...(options.releaseWaiver!.approvedBy === undefined ? {} : { approvedBy: options.releaseWaiver!.approvedBy }), ...(options.releaseWaiver!.ownerWaived ? { ownerWaived: true } : {}), ...(options.releaseWaiver!.introducedIds === undefined ? {} : { introducedIds: options.releaseWaiver!.introducedIds }), ...(options.releaseWaiver!.unmeasured === undefined ? {} : { unmeasured: options.releaseWaiver!.unmeasured }), ...(options.releaseWaiver!.carriedSweep === undefined ? {} : { carriedSweep: options.releaseWaiver!.carriedSweep }), original: { exit: waivedRecord!.exit, ...(waivedRecord!.output === undefined ? {} : { output: waivedRecord!.output }), ...(waivedRecord!.error === undefined ? {} : { error: waivedRecord!.error }) } } } : {}),
         ...(approval && state.pending ? { ...(state.pending.decidedBy === undefined ? {} : { decidedBy: state.pending.decidedBy }), decidedAt: state.pending.decidedAt } : {}),
@@ -4944,7 +4984,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     }
     const reportsOutcome = joinedFanout || waiving || approval || harnessLoopRoute || units.has(current) || handlerExecuted || kgsPackReadFailed ||
       (resumingCompleted && (inProcessHandler || capabilityName || requiredContract || toolNodeEntry)) || (prompt && !state.dryRun) ||
-      (node.kind === 'classify' && !state.dryRun) || // GRAPH-LLM-JSON-OUTPUT: classify writes `outcome` only where it is mapped
+      ((node.kind === 'classify' || (node.kind === 'decision' && node.decision)) && !state.dryRun) || // GRAPH-LLM-JSON-OUTPUT: classify writes `outcome` only where it is mapped
       (command && (!state.dryRun || command.dry_run_command));
     const reported: unknown = !reportsOutcome ? undefined
       : commandReportedOutcome !== undefined ? commandReportedOutcome
@@ -5914,4 +5954,15 @@ function emitGraphRunIdleWake(state: { graphId: string; runId: string; status: s
     try { listener(wake); }
     catch { /* an idle door must not change the run outcome */ }
   }
+}
+
+/** ALLOCATOR-MIDRUN-REBIND: node-resume lease health check & live brain/host rebind seam. */
+export function evaluateNodeResumeRebind(
+  lease: import('./allocator-midrun-rebind.js').MidrunLease,
+  signals: import('./allocator-midrun-rebind.js').MidrunHealthSignals,
+  opts: import('./allocator-midrun-rebind.js').MidrunRebindOptions = {},
+): import('./allocator-midrun-rebind.js').MidrunRebindDecision {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { rebindMidrunLease } = require('./allocator-midrun-rebind.js') as typeof import('./allocator-midrun-rebind.js');
+  return rebindMidrunLease(lease, signals, opts);
 }

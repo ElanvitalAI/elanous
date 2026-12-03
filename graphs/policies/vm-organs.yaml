@@ -1,0 +1,24 @@
+# VM organs — what a failed VM start means and how the cloud lists are read (GUARDIAN-FULL-ELAN · 대표 12-03 11:5x).
+# Read by: src/res-graphs/res-nodes.ts leaseStart (the start failure reason, classified at the source and written on the lease and
+# its receipt) · src/kit/res-organs/live.ts (the live cloud lists the guardian's vm sub compares with the host catalog).
+#
+# S: 12-03 four VM starts failed as «start exit 1» — the receipt kept the exit code only. The cause (the cloud credentials lived in a
+#    host's home, not in eln secret) was found by hand an hour later. The catalog also kept offering a VM deleted days before.
+# C: the actuator's stderr had the reason; nothing read it, and nothing compared the catalog with what the clouds list.
+# Q: where do «which words mean which cause» and «with which credentials do we list» live without code?
+# A: here. `start_failure` = ordered rules (first match wins · case-insensitive substrings of the actuator's stderr ⊕ stdout tail) →
+#    the reason word on the lease (`failReason`) · the guardian's vm sub reads it (creds-missing · permission → one first-class card ·
+#    any other start failure → a hold on the host). `cloud_list` = per provider the eln secret names injected into the one list call
+#    (values never printed · a missing name = that provider's list is «unknown», never «absent»).
+version: 1
+start_failure:
+  - { reason: creds-missing, any: ["unable to locate credentials", "no credentials", "could not find default credentials", "credentials were not found", "AWS_ACCESS_KEY_ID"] }
+  - { reason: permission, any: ["accessdenied", "unauthorizedoperation", "permission_denied", "permission denied", "insufficient authentication scopes", "request had insufficient", "not authorized", "forbidden"] }
+  - { reason: probe-failed, any: ["probe-failed", "상태 조회 실패"] }
+  - { reason: not-found, any: ["was not found", "notfound", "invalidinstanceid", "표에 없음"] }
+  - { reason: quota, any: ["quota", "insufficientinstancecapacity", "zone_resource_pool_exhausted"] }
+  - { reason: window-closed, any: ["window closed", "insufficient time"] }
+  - { reason: dry-run, any: ["dry run", "dry-run"] }
+cloud_list:
+  aws: { env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY] }
+  gcp: { env: [] }

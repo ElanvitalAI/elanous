@@ -7,7 +7,7 @@ import { createSession } from '../src/session/index.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../src/elanous-config-dir.js';
 import type { PreviewTerminalOpts, PreviewRegistryDeps } from '../src/preview/terminal.js';
 import type { StartOpts } from '../src/pty-shell/registry.js';
-import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 import { PreviewTerminal } from '../src/preview/terminal.js';
 import { runAcpServer } from '../src/acp/server.js';
 import { createInProcessAcpBridge } from '../src/tui-client/acp-transport-local.js';
@@ -41,20 +41,20 @@ async function boot(createWebTerminal?: (opts: PreviewTerminalOpts) => PreviewTe
   });
   done.catch(() => {});
   const updates: Array<{ sessionId: string; update: unknown }> = [];
-  const conn = new ClientSideConnection(() => ({
-    async sessionUpdate(notification: { sessionId: string; update: unknown }) { updates.push(notification); },
-    async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-  }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+  const conn = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, async ({ params: notification }) => { updates.push(notification); })
+    .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
   stop = async () => {
     abort.abort();
     try { await bridge.b.writable.close(); } catch { /* closed */ }
     try { await done; } catch { /* aborted */ }
   };
-  await conn.initialize({ protocolVersion: 1, clientCapabilities: {
+  await conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {
     _meta: { elanous: { term: { terminalOutput: true } } },
   } });
-  const a = (await conn.newSession({ cwd: process.cwd(), mcpServers: [] })).sessionId;
-  const b = (await conn.newSession({ cwd: process.cwd(), mcpServers: [] })).sessionId;
+  const a = (await conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] })).sessionId;
+  const b = (await conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] })).sessionId;
   return { conn, updates, a, b };
 }
 
@@ -79,13 +79,13 @@ test('conversation terminal/spawn forwards the project cwd to the injected PTY b
       unregisterPty: () => true,
     };
     const { conn } = await boot((opts) => new PreviewTerminal(opts, undefined, deps));
-    expect(await conn.extMethod('terminal/spawn', { sessionId: assigned.id, terminalId: 'project-term' }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: assigned.id, terminalId: 'project-term' }))
       .toMatchObject({ status: 'spawned' });
     expect(starts[0]?.workdir).toBe(folder);
-    expect(await conn.extMethod('terminal/spawn', { sessionId: plain.id, terminalId: 'plain-term' }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: plain.id, terminalId: 'plain-term' }))
       .toMatchObject({ status: 'spawned' });
     expect(starts[1]?.workdir).toBe(process.cwd());
-    expect(await conn.extMethod('terminal/spawn', { sessionId: assigned.id, terminalId: 'explicit-term', cwd: root }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: assigned.id, terminalId: 'explicit-term', cwd: root }))
       .toMatchObject({ status: 'spawned' });
     expect(starts[2]?.workdir).toBe(root);
   } finally {
@@ -113,12 +113,12 @@ test('terminal/spawn adopts a live shell into another session without another PT
   });
   try {
     const { conn, updates, a, b } = await boot();
-    expect(await conn.extMethod('terminal/spawn', { sessionId: a, terminalId: 'term-x' }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: a, terminalId: 'term-x' }))
       .toMatchObject({ status: 'spawned', sessionId: a, terminalId: 'term-x' });
     const pt = lookupPreviewTerminal(a, 'term-x')!;
     // Existing registry tap is installed on this fake PTY; drive its raw fan-out.
     const rawTaps = (pt as unknown as { rawOutputTaps: Set<(chunk: string) => void> }).rawOutputTaps;
-    expect(await conn.extMethod('terminal/spawn', { sessionId: b, terminalId: 'term-x', replay: true }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: b, terminalId: 'term-x', replay: true }))
       .toMatchObject({ status: 'attached', sessionId: b, terminalId: 'term-x', snapshot: expect.any(String) });
     expect(ptyCount).toBe(1);
     expect(listAllPreviewTerminals()).toHaveLength(1);
@@ -135,9 +135,9 @@ test('terminal/spawn adopts a live shell into another session without another PT
     expect(body.terminals.filter((row) => row.id === 'term-x' && row.producer === 'web-registration')).toHaveLength(1);
     expect(listPreviewTerminals(a)).toHaveLength(1);
     expect(listPreviewTerminals(b)).toHaveLength(1);
-    expect(await conn.extMethod('terminal/list', { sessionId: a }))
+    expect(await conn.agent.request('terminal/list', { sessionId: a }))
       .toMatchObject({ sessionId: a, terminals: [expect.objectContaining({ sessionId: a, terminalId: 'term-x' })] });
-    expect(await conn.extMethod('terminal/list', { sessionId: b }))
+    expect(await conn.agent.request('terminal/list', { sessionId: b }))
       .toMatchObject({ sessionId: b, terminals: [expect.objectContaining({ sessionId: b, terminalId: 'term-x' })] });
     expect(lookupPreviewTerminal(b, 'term-x')).toBe(pt);
     for (const tap of rawTaps) tap('cross-session-output');
@@ -147,7 +147,7 @@ test('terminal/spawn adopts a live shell into another session without another PT
       const envelope = parseElanousTermEnvelope(text);
       return envelope?.method === 'terminalOutput' && envelope.payload.data === 'cross-session-output';
     })));
-    expect(await conn.extMethod('terminal/spawn', { sessionId: a, terminalId: 'term-x' }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: a, terminalId: 'term-x' }))
       .toMatchObject({ status: 'attached', sessionId: a });
     expect(ptyCount).toBe(1);
   } finally { start.mockRestore(); }
@@ -161,10 +161,10 @@ test('terminal/spawn removes a dead registration and replaces it', async () => {
   });
   try {
     const { conn, a, b } = await boot();
-    await conn.extMethod('terminal/spawn', { sessionId: a, terminalId: 'term-x' });
+    await conn.agent.request('terminal/spawn', { sessionId: a, terminalId: 'term-x' });
     const dead = lookupPreviewTerminal(a, 'term-x')!;
     (dead as unknown as { alive: boolean }).alive = false;
-    expect(await conn.extMethod('terminal/spawn', { sessionId: b, terminalId: 'term-x' }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: b, terminalId: 'term-x' }))
       .toMatchObject({ status: 'spawned', sessionId: b });
     expect(ptyCount).toBe(2);
     expect(lookupPreviewTerminal(a, 'term-x')).toBeNull();
@@ -172,7 +172,7 @@ test('terminal/spawn removes a dead registration and replaces it', async () => {
     expect(listAllPreviewTerminals()).toHaveLength(1);
     const replacement = lookupPreviewTerminal(b, 'term-x')!;
     (replacement as unknown as { alive: boolean }).alive = false;
-    expect(await conn.extMethod('terminal/spawn', { sessionId: b, terminalId: 'term-x' }))
+    expect(await conn.agent.request('terminal/spawn', { sessionId: b, terminalId: 'term-x' }))
       .toMatchObject({ status: 'spawned', sessionId: b });
     expect(ptyCount).toBe(3);
     expect(listAllPreviewTerminals()).toHaveLength(1);

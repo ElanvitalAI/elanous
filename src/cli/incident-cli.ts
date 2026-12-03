@@ -9,10 +9,10 @@ import {
   checkIncidentReportDue,
   closeIncident,
   defaultIncidentModePolicyPath,
+  inspectActiveIncidentState,
   loadIncidentModePolicy,
   openIncident,
   postIncidentReport,
-  readActiveIncident,
   type IncidentMailSink,
   type IncidentNotifySink,
 } from '../ops/incident-mode.js';
@@ -58,8 +58,18 @@ export function runIncidentCli(argv: readonly string[], deps: IncidentCliDeps): 
 
   try {
     if (sub === 'status') {
-      const active = readActiveIncident(deps.stateRoot);
-      const due = checkIncidentReportDue(deps.stateRoot, deps.now ? deps.now() : new Date());
+      const now = deps.now;
+      const inspected = inspectActiveIncidentState(deps.stateRoot, now);
+      if (!inspected.ok) {
+        const payload = { readFailed: true, error: inspected.error, path: inspected.path };
+        return {
+          exitCode: 1,
+          output: asJson ? JSON.stringify(payload, null, 2) : `INCIDENT READ ERROR: ${inspected.error}`,
+          data: payload,
+        };
+      }
+      const active = inspected.state;
+      const due = checkIncidentReportDue(deps.stateRoot, now ? now() : new Date());
       const payload = { active, due };
       return {
         exitCode: 0,

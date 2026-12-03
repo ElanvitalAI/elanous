@@ -24,7 +24,7 @@ export function wireElsChildProducer(opts: ElsChildProducerOpts): { dispose(): v
   const parentOf = (task: AgentTask): { parent: string } | Record<string, never> => task.parentTaskId ? { parent: task.parentTaskId } : {};
   const started = opts.registry.onTaskStart((task) => {
     post({ op: 'child', action: 'start', id: task.id, ws: opts.ws, source: 'subagent', label: labelOf(task),
-      ...(opts.cwd ? { cwd: opts.cwd } : {}), ...parentOf(task) });
+      ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(task.background ? { immediateTab: true } : {}), ...parentOf(task) });
   });
   const done = opts.registry.onTaskDone((task) => {
     const ok = task.state === 'done';

@@ -11,6 +11,7 @@ import type { BoardCell } from '../../steward/space/work-next.js';
 import { raise, readIncidents, resolve, type Incident, type IncidentIo, type IncidentNotice, type RaiseResult } from '../incident/index.js';
 import type { SeatRolesPolicy } from '../seat-area/index.js';
 import { cellAreaOf, cellStimulus, type StimulusPolicy } from './stimulus.js';
+import { predecessorsSatisfied } from './predecessors.js';
 
 export const SUPPLY_HOLE_KEY_PREFIX = 'supply-hole:';
 
@@ -33,6 +34,8 @@ export interface DetectSupplyHolesInput {
   readonly isUnclaimed?: (cell: BoardCell) => boolean;
   readonly isCoordinator?: (seat: string) => boolean;
   readonly seatRoles?: SeatRolesPolicy;
+  /** WORK-PULL-CROSS-VERSION-PREDECESSOR: cell statuses across other release boards (e.g. 0.3.38-0.4.1 green/done). */
+  readonly externalStatusById?: ReadonlyMap<string, string>;
 }
 
 const ownerSeat = (owner: string | undefined): string => (owner ?? '').split('/')[0]!.trim().toUpperCase();
@@ -47,7 +50,7 @@ export function detectSupplyHoles(cells: readonly BoardCell[], input: DetectSupp
   for (const cell of cells) {
     if (cell.status !== 'yellow') continue;
     if (cell.dispatchKind === 'decision' || cell.dispatchKind === 'umbrella') continue;
-    if (!(cell.predecessors ?? []).every((p) => { const s = statusById.get(p); return s === 'green' || s === 'done'; })) continue;
+    if (!predecessorsSatisfied(cell, statusById, input.externalStatusById)) continue;
 
     const unclaimed = input.isUnclaimed
       ? input.isUnclaimed(cell)
@@ -106,6 +109,27 @@ export function syncSupplyHoleIncidents(
   now: Date,
   policy: StimulusPolicy,
 ): SyncSupplyHolesResult {
+  return syncSupplyHoleIncidentsCore(io, holes, now, policy, true);
+}
+
+/** Synchronize detected supply holes while optionally skipping resolution on partial board reads (`allowResolve=false`). */
+export function syncSupplyHoleIncidentsWithResolveGuard(
+  io: IncidentIo,
+  holes: readonly SupplyHole[],
+  now: Date,
+  policy: StimulusPolicy,
+  allowResolve: boolean,
+): SyncSupplyHolesResult {
+  return syncSupplyHoleIncidentsCore(io, holes, now, policy, allowResolve);
+}
+
+function syncSupplyHoleIncidentsCore(
+  io: IncidentIo,
+  holes: readonly SupplyHole[],
+  now: Date,
+  policy: StimulusPolicy,
+  allowResolve: boolean,
+): SyncSupplyHolesResult {
   const opened: RaiseResult[] = [];
   const merged: RaiseResult[] = [];
   const resolved: Incident[] = [];
@@ -128,15 +152,17 @@ export function syncSupplyHoleIncidents(
     for (const n of res.notices) notices.push(n);
   }
 
-  for (const inc of readIncidents(io)) {
-    if (inc.state === 'resolved') continue;
-    if (!inc.key.startsWith(SUPPLY_HOLE_KEY_PREFIX)) continue;
-    if (activeKeys.has(inc.key)) continue;
-    const closed = resolve(io, inc.key, {
-      by: policy.supplyHole.detector,
-      why: 'supply hole cleared (cell claimed, resolved, or below threshold)',
-    }, now);
-    if (closed) resolved.push(closed);
+  if (allowResolve) {
+    for (const inc of readIncidents(io)) {
+      if (inc.state === 'resolved') continue;
+      if (!inc.key.startsWith(SUPPLY_HOLE_KEY_PREFIX)) continue;
+      if (activeKeys.has(inc.key)) continue;
+      const closed = resolve(io, inc.key, {
+        by: policy.supplyHole.detector,
+        why: 'supply hole cleared (cell claimed, resolved, or below threshold)',
+      }, now);
+      if (closed) resolved.push(closed);
+    }
   }
 
   return { holes, opened, merged, resolved, notices };

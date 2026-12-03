@@ -1,0 +1,26 @@
+# 사망 분류 → 다음 수 (HARNESS-TO-GRAPH-COMPLETE 조각 2 · 부검 = 하니스 그래프의 서브그래프 노드 · KIT classify-failure)
+# 정본 분류는 그대로 둔다: 런 결과 = src/self-dev/orchestrate.ts classifyFailure → triageActionFor ·
+# 사망 행(착지 거부 · 닫힌 PR · 죽은 런 · 손 들기) = src/loop-agent/bodies/autopsy.ts classifyDeath.
+# 이 파일은 «분류 → 간선» 한 장이다. routes = graphs/units/autopsy.yaml 의 출구(시험이 같음을 잰다).
+version: 1
+routes: [recover, re-author, split, land-repair, needs-human, no-action]
+# 런 결과의 트리아지 행동 → 간선
+run_action_route:
+  rerun: recover
+  rerun-after-upstream: recover
+  rework: re-author
+  decompose-and-retry: split
+  add-repair-task: re-author
+  relaunch-on-main: land-repair
+  no-action: no-action
+  needs-human: needs-human
+# 사망 행 분류(접두 일치 · 가장 긴 접두가 이긴다) → 간선. 없는 분류는 needs-human(모르면 사람 · 추측 금지).
+death_class_route:
+  "land:": land-repair
+  "pr:superseded": no-action
+  "pr:duplicate": no-action
+  "pr:split": split
+  "pr:": needs-human
+  "run:": recover
+  "hand:": needs-human
+  "unclassified": needs-human

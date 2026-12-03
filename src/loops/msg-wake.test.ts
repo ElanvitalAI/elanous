@@ -260,6 +260,90 @@ test('remote wake uses the remote census and never submits to a missing or worki
   }
 });
 
+test('remote census dead and working states guarantee zero injection across herdr, els, and tmux', async () => {
+  // #37980 / MSG-WAKE-REMOTE-CENSUS-TEST: 원격 자리 census 가 dead / working / missing 이면
+  // herdr · els · tmux 어느 경로에서도 입력 주입 0 이고, 같은 fixture 에서 창 반환 뒤 idle 전환 시 재시도된다.
+  let remoteStatus: 'dead' | 'working' | 'idle' = 'dead';
+  const herdrCalls: string[][] = [];
+  const remoteHerdr = createFakeHerdr({ panes: [{ paneId: 'w5:p2N', agent: 'elanous', status: 'idle' }] });
+  const herdrFix = fixture({
+    localHostAliases: ['mshq'],
+    listHerdrPanes: () => [],
+    readRegistry: () => ({ status: 'ready', registry: { version: 1, seats: [
+      { address: 'RES23N04', host: 'msb1', target: 'w5:p2N', wake: 'herdr', replyBody: 'agent', optIn: true },
+    ] } }),
+    herdrRunForHost: () => async (argv, ms) => {
+      herdrCalls.push([...argv]);
+      if (remoteStatus !== 'idle' && argv[0] === 'pane' && argv[1] === 'list') {
+        return { code: 0, stdout: JSON.stringify({ result: { panes: [{ pane_id: 'w5:p2N', agent: 'elanous', agent_status: remoteStatus }] } }), stderr: '' };
+      }
+      return remoteHerdr.run(argv, ms);
+    },
+    herdrRun: async () => { throw new Error('local herdr must not be used'); },
+  });
+  for (const state of ['dead', 'working'] as const) {
+    remoteStatus = state;
+    expect((await wakeRecipient('RES23N04', state === 'dead' ? 1 : 2, { from: 'OP' }, herdrFix.deps)).result).toBe('busy');
+    expect(herdrCalls.some(argv => argv[0] === 'pane' && argv[1] === 'run')).toBe(false);
+  }
+  // busy/dead 실패가 claim 창을 돌려줬으므로 동일 fixture 에서 idle 전환 즉시 주입된다.
+  remoteStatus = 'idle';
+  expect((await wakeRecipient('RES23N04', 3, { from: 'OP' }, herdrFix.deps)).result).toBe('injected');
+  expect(herdrCalls.some(argv => argv[0] === 'pane' && argv[1] === 'run')).toBe(true);
+
+  for (const state of ['exited', 'working', 'missing'] as const) {
+    const elsOps: string[] = [];
+    const f = fixture({
+      localHostAliases: ['mshq'],
+      elsRequestForHost: async (_host, req) => {
+        elsOps.push(req.op);
+        if (req.op === 'ls') {
+          return {
+            exitCode: 0,
+            message: JSON.stringify({ panes: state === 'missing' ? [] : [{ address: 'w1/t1/p1', pane: 'p1', ptyId: 'pty_1', seat: 'RES-ELS' }] }),
+          };
+        }
+        if (req.op === 'status') {
+          return {
+            exitCode: 0,
+            message: state === 'exited'
+              ? JSON.stringify({ state: 'exited', inputEmpty: false, reason: 'dead' })
+              : JSON.stringify({ state: 'working', inputEmpty: false, reason: 'running' }),
+          };
+        }
+        throw new Error(`unexpected els op ${req.op}`);
+      },
+      readRegistry: () => ({ status: 'ready', registry: { version: 1, seats: [
+        { address: 'RES-ELS', host: 'msb1', target: 'els:w1/t1/p1', wake: 'els', replyBody: 'agent', optIn: true },
+      ] } }),
+    });
+    const out = await wakeRecipient('RES-ELS', 2, { from: 'OP' }, f.deps);
+    expect(out.result).toBe('busy');
+    expect(elsOps).not.toContain('send-verified');
+  }
+
+  let tmuxDead: '1' | '0' = '1';
+  const tmuxCalls: string[][] = [];
+  const tmuxFix = fixture({
+    localHostAliases: ['mshq'],
+    remoteTmuxRun: async (_host, argv) => {
+      tmuxCalls.push([...argv]);
+      if (argv[0] === 'list-panes') {
+        return { code: 0, stdout: `%7|seat-RES-TMUX|/hq/elanous-hq/seats/RES-TMUX|${tmuxDead}|codex\n`, stderr: '' };
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    readRegistry: () => ({ status: 'ready', registry: { version: 1, seats: [
+      { address: 'RES-TMUX', host: 'msb1', target: '%7', wake: 'tmux', replyBody: 'agent', optIn: true },
+    ] } }),
+  });
+  expect(await wakeRecipient('RES-TMUX', 3, { from: 'OP' }, tmuxFix.deps)).toMatchObject({ result: 'busy', reason: 'tmux-seat-pane-absent-or-ambiguous' });
+  expect(tmuxCalls.some(argv => argv[0] === 'send-keys')).toBe(false);
+  tmuxDead = '0';
+  expect((await wakeRecipient('RES-TMUX', 4, { from: 'OP' }, tmuxFix.deps)).result).toBe('injected');
+  expect(tmuxCalls.some(argv => argv[0] === 'send-keys')).toBe(true);
+});
+
 test('pane title and cwd disagreement stays ambiguous instead of routing either seat', () => {
   const f = fixture({ readRegistry: () => ({ status: 'absent' }), listHerdrPanes: () => [
     { paneId: 'wT:p4', sessionId: 'sess-4', title: 'work | OTHER', cwd: '/hq/seats/TC', status: 'idle' },
@@ -616,19 +700,14 @@ test('a herdr pane that changes during the status query gets no injection into t
 test('a re-resolution that runs past the deadline starts no herdr injection', async () => {
   let reads = 0;
   let now = 1_000_000;
-  const clock = spyOn(Date, 'now').mockImplementation(() => now);
-  try {
-    const f = fixture({ timeoutMs: 3_000, readPane: path => {
-      if (!path.endsWith(join('MK', 'herdr.pane'))) return null;
-      if (++reads === 2) now += 3_001;
-      return 'wJ:p1';
-    } });
-    expect((await wakeRecipient('MK', 1, { from: 'OP' }, f.deps)).result).toBe('timeout');
-    expect(reads).toBeGreaterThanOrEqual(2);
-    expect(f.herdr).toEqual([]);
-  } finally {
-    clock.mockRestore();
-  }
+  const f = fixture({ timeoutMs: 3_000, now: () => now, readPane: path => {
+    if (!path.endsWith(join('MK', 'herdr.pane'))) return null;
+    if (++reads === 2) now += 3_001;
+    return 'wJ:p1';
+  } });
+  expect((await wakeRecipient('MK', 1, { from: 'OP' }, f.deps)).result).toBe('timeout');
+  expect(reads).toBeGreaterThanOrEqual(2);
+  expect(f.herdr).toEqual([]);
 });
 
 test('a slow pty module load past the deadline starts no injection and returns the window', async () => {

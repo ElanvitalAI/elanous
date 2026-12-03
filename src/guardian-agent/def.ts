@@ -31,7 +31,9 @@ export interface GuardianSub extends SubAgentSpec { readonly detectors: readonly
   /** CODE-BODY-TO-KIND: the shared sub kind (kpi-rollup · resource-check) and its params · the spawn line's lease */
   readonly kind: string | null; readonly resourceCheck: ResourceCheckSpec | null; readonly resource: 'hosts' | 'local';
   /** STATE-CONVERGE: `kind: state-converge` params (spec ⊕ rights from the plugin dir) */
-  readonly stateConverge?: import('../loop-agent/v3/state-converge.js').ConvergeSpec | null }
+  readonly stateConverge?: import('../loop-agent/v3/state-converge.js').ConvergeSpec | null;
+  /** GUARDIAN-TO-ELAN: `kind: fire` params (src/kit/fire) */
+  readonly fire?: import('../kit/fire/index.js').FireSpec | null }
 export interface GuardianDef {
   readonly source: 'agent.yaml' | 'last-known-good' | 'none';
   readonly errors: readonly string[];
@@ -52,7 +54,7 @@ function subsOf(c: CompiledAgent): GuardianSub[] {
     id: s.id as SubAgentId, name: s.name ?? s.id, duty: s.duty ?? '', absorbs: s.absorbs ?? [], kpi: s.kpi?.text ?? '', rights: s.actions ?? [],
     everyMin: s.everyMin ?? null, events: (s.events ?? []) as WorldEventKind[], ttlMin: s.ttlMin ?? 5,
     detectors: s.detectors ?? [], policies: s.policies ?? [], kpiName: s.kpi?.name ?? null, kpiTarget: s.kpi?.target ?? null, kpiRollup: s.kpiRollup ?? null,
-    kind: s.kind ?? null, resourceCheck: s.resourceCheck ?? null, stateConverge: s.stateConverge ?? null, resource: s.resource ?? 'local',
+    kind: s.kind ?? null, resourceCheck: s.resourceCheck ?? null, stateConverge: s.stateConverge ?? null, fire: s.fire ?? null, resource: s.resource ?? 'local',
   }));
 }
 function defOf(c: CompiledAgent, source: GuardianDef['source'], errors: readonly string[]): GuardianDef {

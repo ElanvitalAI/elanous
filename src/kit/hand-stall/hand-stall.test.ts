@@ -1,14 +1,33 @@
 // RUN-DOCTOR-HAND-STALL-OWNER — kit/hand-stall pure verdicts. Expected values are independent literals (rule 11): the labels,
 // lines and minutes below are typed out, never built from the policy or the functions under test.
 import { describe, expect, test } from 'bun:test';
-import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallMarkKey, stallStep, tempVariables, type HandView } from './index.js';
-import { parseApprovalRequest } from './live.js';
+import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, idleNudgeKey, readHandStallPolicy, stallMarkKey, stallStep, tempVariables, type HandView } from './index.js';
+import { handStallCandidates, parseApprovalRequest } from './live.js';
+import { discoverWorkers } from '../elan-resident/discovery.js';
+import { buildWorkerCensus } from '../../worker/census.js';
+import { loadWorkerProfilePolicy } from '../../worker/profile.js';
 import { answersByBlock, type BlockAnswerRow } from '../work-pull/block-answers.js';
 
 const P = readHandStallPolicy();
 const NOW = Date.parse('2026-12-01T11:00:00Z');
 const min = (m: number): number => NOW - m * 60_000;
 const v = (seat: string, extra: Partial<HandView>): HandView => ({ seat, address: `h:w/t/${seat.toLowerCase()}`, host: 'node-a', ...extra });
+
+test('remote WIP sync is immediate; three separate ten-minute reminders precede DSP', () => {
+  const s = classifyHand(v('HAND-18', { status: { state: 'BLOCKED', reason: 'NO_WORK', since: NOW }, activity: 'blocked', ledger: { heldCells: ['CELL-A'] } }), NOW, P)!;
+  const marks: Record<string, string> = {};
+  expect(stallStep(s, NOW, P, marks)?.action).toBe('retarget-hand');
+  marks[idleNudgeKey(s, 0)] = new Date(NOW).toISOString();
+  for (let n = 1; n <= 3; n++) {
+    expect(stallStep(s, NOW + (n * 10 - 1) * 60_000, P, marks)).toBeNull();
+    expect(stallStep(s, NOW + n * 10 * 60_000, P, marks)?.action).toBe('retarget-hand');
+    marks[idleNudgeKey(s, n)] = new Date(NOW + n * 10 * 60_000).toISOString();
+  }
+  expect(stallStep(s, NOW + 39 * 60_000, P, marks)).toBeNull();
+  expect(stallStep(s, NOW + 40 * 60_000, P, marks)).toMatchObject({ action: 'deadline-card', to: 'DSP' });
+  marks[stallMarkKey(s, 'deadline-card')] = new Date(NOW + 40 * 60_000).toISOString();
+  expect(stallStep(s, NOW + 50 * 60_000, P, marks)).toBeNull();
+});
 
 describe('classifyHand — 9 kinds from structured signals first', () => {
   test('working: WORKING with output 2 min ago', () => {
@@ -176,5 +195,54 @@ describe('HAND-STALL-SKIP-ANSWERED-BLOCKS — a block with an answer row is no s
     const waiting = classifyHand(v('HAND-10', { activity: 'idle', block: { cell: 'CELL-B', on: 'TC', sinceMs: min(31) } }), NOW, P)!;
     expect([waiting.kind, waiting.owner]).toEqual(['decision', 'TC']);
     expect(stallStep(waiting, NOW, P, {})).toEqual({ action: 'deadline-card', to: 'TC', why: 'HAND-10 decision 대기 31분 — 주인 TC 에 기한' });
+  });
+});
+
+// WORKER-UNIFY: hands = the census — the run doctor's hand set is the census' hands with a live pane (built like census.sim.test).
+describe('handStallCandidates — the run doctor reads the one worker census', () => {
+  const census = (sourceErrors: string[] = []) => {
+    const discovery = discoverWorkers({
+      registry: [
+        { address: 'HAND-24', host: 'gcp3', target: 'els:w042/t624/p174', wake: 'els', runtime: 'eln' },
+        { address: 'HAND-40', host: 'minih', target: 'els:w060/t640/p400', wake: 'els', runtime: 'eln' },
+      ],
+      panes: [{ address: 'gcp3:w042/t624/p174', host: 'gcp3', model: 'claude:claude-sonnet-5-5', status: { state: 'IDLE', since: min(50) } }],
+      live: new Set(['HAND-01']), isWorker: () => true,
+    });
+    return buildWorkerCensus({
+      hands: [
+        { seat: 'HAND-01', home: 'TC', state: 'working', host: 'mshq', address: 'mshq:w1/t1/p1', model: 'x-ai/grok-4.1-fast', heartbeatAt: min(1) },
+        { seat: 'HAND-24', home: 'TC', state: 'no-pane' },
+        { seat: 'HAND-30', home: 'TC', state: 'no-pane' },
+        { seat: 'HAND-40', home: 'TC', state: 'no-pane' },
+      ],
+      discovery,
+      registry: [{ id: 'w-acp-1', kind: 'pane-agent', host: 'mshq', owner: 'DSP', parent: null, actualState: 'idle', updatedAt: new Date(min(5)).toISOString(),
+        capabilitiesJson: '{"fleet":{"driver":"child-harness"},"model":"agy:gemini-4-hydrogen-high"}' }],
+      policy: loadWorkerProfilePolicy(), census: null, now: NOW, sourceErrors,
+    });
+  };
+  // the listing rows: the local pane names its seat by cwd · the VM pane names no seat and no cwd (bound only by the registry row)
+  const rows = [
+    { address: 'mshq:w1/t1/p1', host: 'mshq', cwd: '/home/x/seats/HAND-01', status: { state: 'WORKING', since: min(3) } },
+    { address: 'gcp3:w042/t624/p174', host: 'gcp3', status: { state: 'IDLE', since: min(50) } },
+    { address: 'mshq:w9/t9/p9', host: 'mshq', cwd: '/home/x/seats/OP', status: { state: 'IDLE', since: min(9) } },
+  ];
+
+  test('candidates = the local hand ⊕ the registry-bound VM hand · no harness child · no pane-less hand · the unanswered host is unobserved', () => {
+    const r = handStallCandidates(census(), rows);
+    expect(r.candidates!.map(c => ({ seat: c.seat, address: c.address, host: c.host }))).toEqual([
+      { seat: 'HAND-01', address: 'mshq:w1/t1/p1', host: 'mshq' },
+      { seat: 'HAND-24', address: 'gcp3:w042/t624/p174', host: 'gcp3' },
+    ]);
+    expect(r.candidates![1]!.row).toEqual({ address: 'gcp3:w042/t624/p174', host: 'gcp3', status: { state: 'IDLE', since: min(50) } });
+    expect(r.unobserved).toEqual([{ seat: 'HAND-40', host: 'minih' }]);
+  });
+
+  test('a census pane-source fault or an unanswered listing = unknown (null), never zero hands', () => {
+    expect(handStallCandidates(census(['liveHandPool: els timeout']), rows)).toEqual({ candidates: null, unobserved: null });
+    expect(handStallCandidates(census(), null)).toEqual({ candidates: null, unobserved: null });
+    // a registry-store fault does not touch the hands
+    expect(handStallCandidates(census(['WorkerRegistryStore: locked']), rows).candidates!.map(c => c.seat)).toEqual(['HAND-01', 'HAND-24']);
   });
 });

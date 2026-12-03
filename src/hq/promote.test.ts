@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { defaultPromoteRunner, mirrorAgeLimits, formatPromote, promoteHq, promoteLockAcquire, promoteLockRelease, type PromoteRunner } from './promote.js';
+import { defaultHqMovePorts, defaultPromoteRunner, mirrorAgeLimits, formatPromote, promoteHq, promoteLockAcquire, promoteLockRelease, type HqMoveStepOutcome, type PromoteRunner } from './promote.js';
 
 function hostRunner(holder: string | null = 'MacStudioB1') {
   const calls: string[] = [];
@@ -585,4 +585,30 @@ test('a failed health check also stops grandchildren of the new nexus', () => {
     if (grandchild > 0) { try { process.kill(grandchild); } catch { /* already gone */ } }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('promoteServices rotates the GUARDIAN-delegated signer after a successful promote: done · skipped when never delegated · failed surfaces stderr', () => {
+  const ctx = { to: 'msb1', direction: 'promote' as const, dryRun: false, runId: 'r1' };
+  for (const [signerRun, expectSuffix] of [
+    [{ status: 0, stdout: '{}', stderr: '' }, 'signer-rotate-guardian:done'],
+    [{ status: 1, stdout: '', stderr: 'CREDENTIAL_OWNER_NOT_GUARDIAN_DELEGATED' }, 'signer-rotate-guardian:skipped(not-delegated)'],
+  ] as const) {
+    const { runner } = hostRunner();
+    const wrapped: PromoteRunner = { ...runner, run(host, script) {
+      if (script.includes('signer rotate-guardian')) return signerRun;
+      return runner.run(host, script);
+    } };
+    const result = defaultHqMovePorts(wrapped).promoteServices(ctx) as HqMoveStepOutcome;
+    expect(result.ok).toBe(true);
+    expect(result.measurement).toContain(expectSuffix);
+  }
+  const { runner } = hostRunner();
+  const failing: PromoteRunner = { ...runner, run(host, script) {
+    if (script.includes('signer rotate-guardian')) return { status: 1, stdout: '', stderr: 'ECONNREFUSED ssh to msb1' };
+    return runner.run(host, script);
+  } };
+  const failed = defaultHqMovePorts(failing).promoteServices(ctx) as HqMoveStepOutcome;
+  expect(failed.ok).toBe(false);
+  expect(failed.measurement).toContain('signer-rotate-guardian:failed');
+  expect(failed.measurement).toContain('ECONNREFUSED');
 });

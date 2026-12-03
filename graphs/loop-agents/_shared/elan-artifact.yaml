@@ -1,0 +1,16 @@
+# Shared department artifact envelope: one UTF-8 JSON file per produced artifact.
+# S: departments exchange artifacts and must agree on values. C: prose summaries hide provenance.
+# Q: how can a captain inspect the output? A: this envelope; refusals retain the filename and errors.
+# Write $ELANOUS_ELAN_ARTIFACTS/<id>.artifact.json alongside the real produced file.
+# apiVersion is fixed; id is <department>.<name>; kind is doc, sheet, image, 3d, video, page, audio or package.
+# title and path are nonempty strings. producedBy contains nonempty elan instance, template, and organ role.
+# version is a positive integer; facts maps fact names to string, number, or boolean, read from the actual file.
+example:
+  apiVersion: elanous/elan-artifact@1
+  id: mice.requirements
+  kind: doc
+  title: 전시 요구사항
+  path: /artifacts/requirements.md
+  producedBy: { elan: elan-123, template: mice-analyst, role: analyst }
+  version: 1
+  facts: { booth_area_m2: 36, weeks: 8, budget_cap_krw: 50000000 }

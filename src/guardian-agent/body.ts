@@ -80,7 +80,7 @@ export function planGuardian(view: GuardianView): GuardianPlan {
   const idle = view.hands?.filter(h => h.state === 'idle').length ?? null;
   const SCALE_RATIO = gp('scale_ratio'); const SCALE_HEADROOM = gp('scale_headroom'); const IDLE_HAND_SCALE_DOWN_MS = gp('idle_hand_scale_down_h') * 3_600_000;
   if (view.ready && idle !== null && view.ready.total >= SCALE_RATIO * Math.max(1, idle)) {
-    const room = measured.filter(p => !isPaid(p.host) && p.host !== 'mshq' && !p.reserved && ratio(p) < SCALE_HEADROOM).sort((a, b) => ratio(a) - ratio(b));
+    const room = measured.filter(p => !isPaid(p.host) && !p.hq && !p.reserved && ratio(p) < SCALE_HEADROOM).sort((a, b) => ratio(a) - ratio(b));
     const want = Math.max(1, Math.ceil(view.ready.total / SCALE_RATIO) - idle);
     if (room.length) {
       const hosts: string[] = [];

@@ -19,6 +19,10 @@ policies:
   res_util:
     warn_util_pct: 80
     critical_util_pct: 95
+  pool_gate:
+    cred_cache_min: 30
+    probe_timeout_s: 80
+    probe_lock_stale_min: 10
 scripts:
   - script_id: host-maint
     title: "Host maintenance window drain and atomic admission restore"
@@ -64,3 +68,13 @@ scripts:
     ledger_actions:
       - "train-manager.tick"
       - "train-manager.stale-lock"
+  - script_id: pool-gate
+    title: "Pool member gate: registry/image-pin/codex-credential probe with single-flight orphan-safe codex probe"
+    owner: RES
+    legacy_paths:
+      - "seat-state/RES-INFRA/pool-gate.py"
+      - "seat-state/RES/pool-gate.py"
+    thin_wrapper: "scripts/res-ops/pool-gate.ts"
+    kit_module: "src/kit/res-ops/pool-gate.ts"
+    ledger_actions:
+      - "pool-gate.evaluate"

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -188,6 +188,41 @@ describe('runDiskSteward', () => {
     const summaries = events.filter((event) => event.event === 'run-summary');
     expect(summaries).toHaveLength(1);
     expect(summaries[0]?.data).toMatchObject({ outcome: 'ok', considered: 3, reclaimed: 1, keptOpenPr: 1, keptLive: 1, failed: 0 });
+  });
+
+  it('unregistered sweep: old untracked debris is a candidate, but allow-listed, recent, live, symlink, and git trees survive', async () => {
+    const scanRoot = join(root, 'host-root');
+    mkdirSync(scanRoot);
+    const old = dir('host-root/old-debris');
+    const allowed = dir('host-root/worktrees');
+    const recent = dir('host-root/recent-debris');
+    const live = dir('host-root/live-debris');
+    const gitTree = dir('host-root/unregistered-git-tree');
+    mkdirSync(join(gitTree, '.git'));
+    symlinkSync(old, join(scanRoot, 'alias-debris'), 'dir');
+    const now = Date.now();
+    const oldTime = new Date(now - 13 * 60 * 60_000);
+    utimesSync(old, oldTime, oldTime);
+    utimesSync(live, oldTime, oldTime);
+    const active = join(live, 'child');
+    const { d, removed } = deps({
+      now: () => new Date(now),
+      listLiveDirectories: () => ({ ok: true, value: [active] }),
+      protectedRoots: [],
+    });
+    const result = await runDiskSteward({
+      apply: true,
+      pauseMs: 0,
+      unregisteredSweep: { roots: [{ path: scanRoot, allow: ['worktrees'] }], candidatePatterns: ['.*-debris$'], minAgeMs: 12 * 60 * 60_000 },
+    }, d);
+    expect(result).toMatchObject({ outcome: 'ok', considered: 2, reclaimed: 1, keptLive: 1, failed: 0 });
+    expect(removed).toEqual([old]);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(allowed)).toBe(true);
+    expect(existsSync(recent)).toBe(true);
+    expect(existsSync(live)).toBe(true);
+    expect(lstatSync(join(scanRoot, 'alias-debris')).isSymbolicLink()).toBe(true);
+    expect(existsSync(gitTree)).toBe(true);
   });
 
   it('기본은 dry-run — 아무것도 지우지 않고 상태도 안 쓴다', async () => {

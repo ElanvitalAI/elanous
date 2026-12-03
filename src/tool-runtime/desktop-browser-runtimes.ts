@@ -1,0 +1,265 @@
+// DESKTOP-BROWSER-AGENT-TOOLS (대표 12-03 20:4x) — daemon tools that drive the browser pane of the Elanous desktop app.
+// Each desktop app publishes a loopback bridge (apps/desktop/src/browser-bridge.ts): a per-instance discovery file holds
+// {port, token, pid}. Each tool is one authenticated POST to 127.0.0.1:<port>/v1/browser/<action>; the app runs the action
+// over CDP (webContents.debugger) on the page the person sees and shows «Agent driving» while it does.
+// Three faces: observe = the app logs `[desktop] browser.<action> <code> <ms>` and each result carries url/title ·
+// judge = the result's `ok`/`code` (not-found · refused · bad-request · desktop-not-running) · repair/hand-off = a refused
+// password field or a closed app returns a sentence telling the agent to ask the person.
+
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, parse } from 'node:path';
+import policyPack from '../../graphs/policies/desktop-browser.yaml';
+import type { LLMToolSpec } from '../llm/tool-spec.js';
+import type { ToolRunResult, ToolRuntime } from './types.js';
+import { DESKTOP_BROWSER_TOOL_NAMES, type DesktopBrowserToolName } from './desktop-browser-catalog.js';
+
+export { DESKTOP_BROWSER_TOOL_NAMES, DESKTOP_BROWSER_MCP_CATALOG_ENTRIES } from './desktop-browser-catalog.js';
+
+interface BridgeFile { port: number; token: string; pid?: number }
+
+export interface DesktopBrowserDeps {
+  home: () => string;
+  fetchImpl: (url: string, init: RequestInit) => Promise<Response>;
+  screenshotDir: () => string;
+  now: () => Date;
+}
+
+const defaultDeps: DesktopBrowserDeps = {
+  home: () => homedir(),
+  fetchImpl: (url, init) => fetch(url, init),
+  screenshotDir: () => join(tmpdir(), 'elanous-desktop-browser'),
+  now: () => new Date(),
+};
+
+let deps: DesktopBrowserDeps = defaultDeps;
+/** Test seam. */
+export function setDesktopBrowserDeps(next: Partial<DesktopBrowserDeps> | null): void {
+  deps = next ? { ...defaultDeps, ...next } : defaultDeps;
+}
+
+function agentPolicy(): { bridgeFile: string; requestTimeoutMs: number } {
+  const agent = (policyPack as { agent?: { bridge_file?: unknown; request_timeout_ms?: unknown } }).agent;
+  if (typeof agent?.bridge_file !== 'string' || typeof agent.request_timeout_ms !== 'number') {
+    throw new Error('desktop-browser policy: agent.bridge_file / agent.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
+  }
+  return { bridgeFile: agent.bridge_file, requestTimeoutMs: agent.request_timeout_ms };
+}
+
+const NOT_RUNNING = 'The Elanous desktop app is not running (or its browser bridge is not up). Ask the person to open the Elanous desktop app, then retry.';
+
+/** DESKTOP-BROWSER-CHAT-TOOLS — the catalog probe: the daemon chat turn lists desktop_browser_* only while this is true. */
+export function desktopBrowserBridgePresent(): boolean {
+  return readBridges().length > 0;
+}
+
+type Candidate = { id: string; bridge: BridgeFile };
+function readBridges(): Candidate[] {
+  const dir = join(deps.home(), '.elanous', 'desktop');
+  const file = agentPolicy().bridgeFile;
+  const name = parse(file);
+  let files: string[];
+  try { files = readdirSync(dir).sort(); } catch { return []; }
+  return files.flatMap((id) => {
+    if (id !== file && !(id.startsWith(`${name.name}-`) && id.endsWith(name.ext))) return [];
+    try {
+      const raw = JSON.parse(readFileSync(join(dir, id), 'utf8')) as Partial<BridgeFile>;
+      if (!Number.isInteger(raw.port) || raw.port! < 1 || raw.port! > 65535 || typeof raw.token !== 'string' || !raw.token) return [];
+      if (typeof raw.pid === 'number') {
+        if (!Number.isInteger(raw.pid) || raw.pid < 1) return [];
+        try { process.kill(raw.pid, 0); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') return []; }
+      }
+      return [{ id, bridge: { port: raw.port!, token: raw.token, ...(typeof raw.pid === 'number' ? { pid: raw.pid } : {}) } }];
+    } catch { return []; }
+  });
+}
+
+const ACTION: Record<DesktopBrowserToolName, string> = {
+  desktop_browser_open: 'open',
+  desktop_browser_state: 'state',
+  desktop_browser_snapshot: 'snapshot',
+  desktop_browser_screenshot: 'screenshot',
+  desktop_browser_click: 'click',
+  desktop_browser_type: 'type',
+  desktop_browser_evaluate: 'evaluate',
+  desktop_browser_pick: 'pick',
+  desktop_browser_handoff: 'handoff',
+  desktop_browser_takeover: 'takeover',
+  desktop_browser_fill_credential: 'fill',
+};
+
+/** One bridge round trip. Never throws: failures come back as {ok:false, code, error, output}. */
+export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const candidates = readBridges();
+  const instance = args.instance;
+  if (instance !== undefined && typeof instance !== 'string') return { ok: false, code: 'bad-request', output: 'instance must be a discovery file name' };
+  const selected = instance === undefined ? (candidates.length === 1 ? candidates[0] : undefined) : candidates.find((c) => c.id === instance);
+  if (!selected && candidates.length === 0 && instance === undefined) return { ok: false, code: 'desktop-not-running', error: NOT_RUNNING, output: NOT_RUNNING };
+  if (!selected) {
+    const output = `Select a desktop instance using the instance argument. Available: ${candidates.map((c) => c.id).join(', ') || 'none'}.`;
+    return { ok: false, code: instance === undefined ? 'desktop-ambiguous' : 'desktop-instance-not-found', instances: candidates.map((c) => c.id), error: output, output };
+  }
+  const bridge = selected.bridge;
+  const { instance: _instance, ...actionArgs } = args;
+  const { requestTimeoutMs } = agentPolicy();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+  try {
+    const res = await deps.fetchImpl(`http://127.0.0.1:${bridge.port}/v1/browser/${ACTION[name]}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(actionArgs),
+      signal: controller.signal,
+    });
+    const body = await res.json().catch(() => ({ ok: false, code: 'bad-response', error: `HTTP ${res.status}` })) as Record<string, unknown>;
+    if (body.ok !== true && typeof body.output !== 'string') {
+      body.output = `${name} failed (${String(body.code ?? res.status)}): ${String(body.error ?? 'unknown error')}`;
+    }
+    return body;
+  } catch (err) {
+    const aborted = err instanceof Error && err.name === 'AbortError';
+    const error = aborted ? `the desktop app did not answer within ${requestTimeoutMs} ms` : NOT_RUNNING;
+    return { ok: false, code: aborted ? 'timeout' : 'desktop-not-running', error, output: error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** DESKTOP-BROWSER-SPACES-HANDOFF — the sentence an agent reads when its tab is (or was just) handed to the person. */
+export function handoffSentence(handoff: unknown): string {
+  const h = handoff as { mode?: unknown; reason?: unknown; prompt?: unknown } | null | undefined;
+  if (!h || typeof h !== 'object') return '';
+  if (h.mode === 'handed-off') {
+    return `\nSTOP — the tab is now the person's turn (${String(h.reason ?? 'agent-request')}): «${String(h.prompt ?? '')}». Do not retry page actions; poll desktop_browser_state until handoff.mode is "returned", then call desktop_browser_takeover and take a new snapshot.`;
+  }
+  if (h.mode === 'returned') return '\nThe person pressed Done — call desktop_browser_takeover, then take a new snapshot.';
+  return '';
+}
+
+/** BROWSER-SECRET-INJECT — a sign-in form the app can fill from the vault. */
+export function signInSentence(signIn: unknown): string {
+  const s = signIn as { savedCredential?: unknown; host?: unknown; stillOnForm?: unknown } | null | undefined;
+  if (s?.stillOnForm === true) return '\nThe sign-in form is still on screen after submitting (an in-page sign-in may still be working) — take a snapshot; if it shows an error, call desktop_browser_handoff.';
+  if (!s || s.savedCredential !== true) return '';
+  return `\nSign-in form: a saved sign-in exists for ${String(s.host)} — call desktop_browser_fill_credential (submit: true). The app fills it; you never see the values. Do not type credentials yourself.`;
+}
+
+function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>): string {
+  const where = typeof body.url === 'string' ? ` · ${body.url}${body.title ? ` «${String(body.title)}»` : ''}` : '';
+  switch (name) {
+    case 'desktop_browser_snapshot':
+      return `${String(body.snapshot ?? '')}${body.truncated ? '\n… (snapshot truncated)' : ''}\n(page${where})`;
+    case 'desktop_browser_evaluate':
+      return `${String(body.value)}${body.truncated ? ' … (truncated)' : ''}`;
+    case 'desktop_browser_click':
+      return `clicked ${String(body.clicked)}${where}`;
+    case 'desktop_browser_type':
+      return `typed ${String(body.typed)} chars into ${String(body.into)}${body.submitted ? ' and pressed Enter' : ''}${where}`;
+    case 'desktop_browser_pick':
+      return body.pick ? `last picked element: ${JSON.stringify(body.pick)}` : 'nothing has been picked yet (the person uses the toolbar pick button)';
+    case 'desktop_browser_handoff':
+      return `handed the agent tab to the person${where}`;
+    case 'desktop_browser_takeover':
+      return `took the agent tab back${where} — take a new snapshot before acting`;
+    case 'desktop_browser_fill_credential': {
+      const fields = Array.isArray(body.fields) ? body.fields.join(' and ') : 'fields';
+      return `filled the saved ${fields} for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
+    }
+    case 'desktop_browser_state': {
+      const h = body.handoff as { mode?: unknown } | undefined;
+      return `${body.open === false ? 'browser pane closed' : 'browser pane open'}${body.agentTab === false ? ' · no agent tab yet' : where}${h?.mode ? ` · agent tab: ${String(h.mode)}` : ''}`;
+    }
+    default:
+      return `${body.open === false ? 'browser pane closed' : 'browser pane open'}${where}${body.note ? ` (${String(body.note)})` : ''}`;
+  }
+}
+
+async function run(name: DesktopBrowserToolName, args: Record<string, unknown>): Promise<ToolRunResult> {
+  const body = await callDesktopBrowser(name, args);
+  if (body.ok !== true) return body;
+  if (name === 'desktop_browser_screenshot' && typeof body.dataB64 === 'string') {
+    const dir = deps.screenshotDir();
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `screenshot-${deps.now().toISOString().replace(/[:.]/g, '-')}.png`);
+    writeFileSync(path, Buffer.from(body.dataB64, 'base64'));
+    return { ...body, path, output: `screenshot saved to ${path}${typeof body.url === 'string' ? ` · ${body.url}` : ''}` };
+  }
+  return { ...body, output: summarize(name, body) + handoffSentence(body.handoff) + signInSentence(body.signIn) };
+}
+
+const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: { ...properties, instance: { type: 'string', description: 'Desktop discovery file name. Required when multiple desktop instances are running; use the names returned by desktop-ambiguous.' } }, required });
+
+const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
+  desktop_browser_open: {
+    name: 'desktop_browser_open',
+    description: "Open a URL in the agent's own tab of the Elanous desktop app browser (the person watches it; their own tab is never touched). Opens the pane if it is closed. http/https only. Returns the final url and title. A sign-in, CAPTCHA or 2FA page hands the tab to the person — the result then says STOP.",
+    parameters: obj({ url: { type: 'string', description: 'Address, e.g. https://example.com or example.com' } }, ['url']),
+  },
+  desktop_browser_state: {
+    name: 'desktop_browser_state',
+    description: "Is the desktop browser pane open, which page (url, title, loading) the agent's tab shows, and the handoff state of the agent's tab (mode: idle · agent · handed-off · returned). Read-only — the one call that works while the tab is handed to the person.",
+    parameters: obj({}),
+  },
+  desktop_browser_snapshot: {
+    name: 'desktop_browser_snapshot',
+    description: 'Accessibility snapshot of the desktop browser page as indented «role "name"» lines (buttons, links, headings, text fields). Field values are never included. Use it before click/type to find elements. Read-only.',
+    parameters: obj({}),
+  },
+  desktop_browser_screenshot: {
+    name: 'desktop_browser_screenshot',
+    description: 'PNG screenshot of the visible desktop browser page. Returns the image and the saved file path. Read-only.',
+    parameters: obj({}),
+  },
+  desktop_browser_click: {
+    name: 'desktop_browser_click',
+    description: 'Click the element matching a CSS selector in the desktop browser page (scrolls it into view, real mouse events). Waits briefly for the element to appear.',
+    parameters: obj({ selector: { type: 'string', description: 'CSS selector, e.g. button[type=submit] or a[href="/docs"]' } }, ['selector']),
+  },
+  desktop_browser_type: {
+    name: 'desktop_browser_type',
+    description: 'Type text into the input/textarea/contenteditable matching a CSS selector in the desktop browser page. Password fields are refused — use desktop_browser_fill_credential (saved sign-in) or desktop_browser_handoff.',
+    parameters: obj({
+      selector: { type: 'string', description: 'CSS selector of the text field' },
+      text: { type: 'string', description: 'Text to type' },
+      clear: { type: 'boolean', description: 'Replace the current content (default false = append)' },
+      submit: { type: 'boolean', description: 'Press Enter after typing (default false)' },
+    }, ['selector', 'text']),
+  },
+  desktop_browser_evaluate: {
+    name: 'desktop_browser_evaluate',
+    description: 'Evaluate a read-only JavaScript expression against the desktop browser page DOM and return its JSON value (e.g. document.title, [...document.querySelectorAll("h2")].map(h => h.textContent)). Runs in an isolated world: the DOM is shared, page script globals are not, and password inputs read as empty. Anything with a side effect is refused.',
+    parameters: obj({ expression: { type: 'string', description: 'A side-effect-free JavaScript expression' } }, ['expression']),
+  },
+  desktop_browser_handoff: {
+    name: 'desktop_browser_handoff',
+    description: "Hand the agent's browser tab to the person (sign-in, CAPTCHA, 2FA, a choice only they can make). Every page action is refused until they press Done; then call desktop_browser_takeover. Never guess or ask for credentials in chat.",
+    parameters: obj({ note: { type: 'string', description: 'One short line shown to the person, e.g. "Sign in to the staging admin"' } }),
+  },
+  desktop_browser_takeover: {
+    name: 'desktop_browser_takeover',
+    description: "Take the agent's browser tab back after the person pressed Done. Refused (handed-off) while it is still their turn. Take a new snapshot afterwards — the page may have changed.",
+    parameters: obj({}),
+  },
+  desktop_browser_fill_credential: {
+    name: 'desktop_browser_fill_credential',
+    description: "Sign in on the agent's browser tab with the person's saved sign-in for this site (from `eln secret`). The desktop app asks the person once per site, fills the username and password itself and returns only «filled» — you never receive the values. https only (http on localhost). If nothing is saved or the person says no, the tab is handed to them.",
+    parameters: obj({
+      submit: { type: 'boolean', description: 'Submit the sign-in form after filling (default false)' },
+      usernameSelector: { type: 'string', description: 'CSS selector of the username field when it is not the field before the password' },
+      passwordSelector: { type: 'string', description: 'CSS selector of the password field when there are several' },
+    }),
+  },
+  desktop_browser_pick: {
+    name: 'desktop_browser_pick',
+    description: 'The element the person last picked with the browser toolbar pick button: CSS selector, outerHTML snippet, box, a screenshot path, its computed design styles (color, font, spacing …) and — on a local dev server — the source file:line that rendered it (edit that file for «change this element»). Read-only.',
+    parameters: obj({}),
+  },
+};
+
+export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAMES.map((name) => ({
+  id: name,
+  spec: SPECS[name],
+  // `mcp` + `tui` = the daemon chat turn joins it (boot/daemon-tools daemonMcpRuntimes), deferred and bridge-gated.
+  surfaces: ['tui', 'mcp'],
+  run: (req: Record<string, unknown>) => run(name, req ?? {}),
+}));

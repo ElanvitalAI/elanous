@@ -12,7 +12,7 @@ import { readScreenSignatures, type TabRow } from '../kit/tab-health/index.js';
 import { fileAgentMemory } from '../loop-agent/memory.js';
 import { tickAgent, type AgentPorts, type TickReport } from '../loop-agent/runtime.js';
 import { GRAPH_BODY_TICK, readGraphBody } from '../loop-agent/v3/graph-body.js';
-import { createTabHealthBody, TAB_CASE_DOMAIN, type TabHealthDeps } from '../loop-agent/v3/tab-health-kind.js';
+import { createTabHealthBody, subscriptionBrainsOf, TAB_CASE_DOMAIN, type TabHealthDeps } from '../loop-agent/v3/tab-health-kind.js';
 
 const ONE_MINUTE = 60_000; // not-policy: unit conversion
 // 출처: HAND-LLM-ERROR-AUTO-RESUME — 5-seed sim stability (same shape as hand-tab-heal-steward-sim)
@@ -78,7 +78,7 @@ function scene(): Map<string, SimHand> {
   return hands;
 }
 
-interface World { resumes: string[]; restarts: string[]; wakes: string[]; incidents: string[]; cards: string[]; screensAsked: string[][] }
+interface World { resumes: string[]; restarts: string[]; wakes: string[]; incidents: string[]; cards: string[]; screensAsked: string[][]; cardBodies?: string[] }
 
 function deps(hands: Map<string, SimHand>, w: World, heals: boolean): TabHealthDeps {
   return {
@@ -93,7 +93,8 @@ function deps(hands: Map<string, SimHand>, w: World, heals: boolean): TabHealthD
     restart: seat => { w.restarts.push(seat); return { ok: true, line: 'restarted' }; },
     wake: seat => { w.wakes.push(seat); return { ok: true, line: 'woke' }; },
     incident: (seat, _detail, _now, opts) => { w.incidents.push(`${opts?.owner ?? '?'}:${opts?.key ?? seat}`); return { ok: true, line: 'opened', ref: `incident:${opts?.key ?? seat}` }; },
-    card: (key, to) => { const fresh = !w.cards.includes(`${to}:${key}`); if (fresh) w.cards.push(`${to}:${key}`); return { ok: true, line: fresh ? 'sent' : 'dup' }; },
+    card: (key, to, body) => { const fresh = !w.cards.includes(`${to}:${key}`); if (fresh) { w.cards.push(`${to}:${key}`); w.cardBodies?.push(body); } return { ok: true, line: fresh ? 'sent' : 'dup' }; },
+    subscriptionBrains: () => ['agy', 'claude', 'grok', 'openai-codex'],
   };
 }
 
@@ -169,5 +170,68 @@ describe('HAND-LLM-ERROR-AUTO-RESUME simulation universe', () => {
         expect(reports.flatMap(r => r.acted).filter(a => a.includes('HAND-CC-1'))).toEqual([]);
       } finally { rmSync(root, { recursive: true, force: true }); }
     }
+  });
+});
+
+// ACP-PARITY-RESUME-RESET — an ACP (or native) hand whose subscription window is used up. The Next TUI card names the reset
+// (AcpLlmError.resetAt via the shared reader). Shipped graph + shipped screen pack; expected values are literals (rule 11).
+describe('ACP-PARITY-RESUME-RESET simulation universe', () => {
+  const quotaScreen = (resetIso: string, seat: string) => [
+    '✘ Could not process the request. (Rate limit exceeded or provider overloaded) · resets ' + resetIso,
+    '  ↑ recall input → Enter resend · check /provider · /resume to continue',
+    '────────────────────────────────────────',
+    '❯ ',
+    `${seat} · claude:sonnet · build 261203_0600·dev`,
+  ].join('\n');
+
+  test('window reopens in 22 min → no resume before reset + grace, ONE resume after · no restart · no paid route', async () => {
+    const gb = readGraphBody('hand-tab-health');
+    for (const seed of SEEDS) {
+      const root = mkdtempSync(join(tmpdir(), `tab-quota-${seed}-`));
+      try {
+        const T0 = Date.parse('2026-12-03T06:00:00Z');
+        const hands = new Map<string, SimHand>([['HAND-A1', { seat: 'HAND-A1', pane: 'IDLE', screen: quotaScreen('2026-12-03T06:22:00.000Z', 'HAND-A1'), unread: 0, oldestUnreadMin: null }]]);
+        const w: World = { resumes: [], restarts: [], wakes: [], incidents: [], cards: [], screensAsked: [] };
+        const body = createTabHealthBody({ stateRoot: root, card: gb.card }, deps(hands, w, true));
+        const at: number[] = [];
+        for (const m of [0, 5, 10, 15, 20, 25, 30]) {
+          const before = w.resumes.length;
+          await tickAgent(gb.card, body, makePorts(root, gb.card.id, gb.card.supervisor, []), new Date(T0 + (m + seed % 2) * ONE_MINUTE), { graph: GRAPH_BODY_TICK, ...(gb.card.policies ? { policies: gb.card.policies } : {}) });
+          if (w.resumes.length > before) at.push(m);
+        }
+        // reset 06:22 + grace 2 = 06:24 → the tick at 25 (or 26) is the first that may resume
+        expect(at).toEqual([25]);
+        expect(w.resumes).toHaveLength(1);
+        expect(w.restarts).toEqual([]);
+        expect(w.incidents).toEqual([]);
+        const llm = readCases(root, TAB_CASE_DOMAIN).find(c => c.id === 'llm:HAND-A1')!;
+        expect([llm.state, llm.meta.quotaResetAt]).toEqual(['resolved', '2026-12-03T06:22:00.000Z']);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+
+  test('window reopens in 3 days → ONE handoff proposal (incident RUN-DOCTOR + OP card naming subscription brains only) · no resume before the 6 h probe', async () => {
+    const gb = readGraphBody('hand-tab-health');
+    const root = mkdtempSync(join(tmpdir(), 'tab-quota-far-'));
+    try {
+      const T0 = Date.parse('2026-12-03T06:00:00Z');
+      const hands = new Map<string, SimHand>([['HAND-A2', { seat: 'HAND-A2', pane: 'IDLE', screen: quotaScreen('2026-12-06T06:00:00.000Z', 'HAND-A2'), unread: 0, oldestUnreadMin: null }]]);
+      const w: World = { resumes: [], restarts: [], wakes: [], incidents: [], cards: [], screensAsked: [], cardBodies: [] };
+      const body = createTabHealthBody({ stateRoot: root, card: gb.card }, deps(hands, w, false));
+      for (const m of [0, 5, 10, 60, 120]) await tickAgent(gb.card, body, makePorts(root, gb.card.id, gb.card.supervisor, []), new Date(T0 + m * ONE_MINUTE), { graph: GRAPH_BODY_TICK, ...(gb.card.policies ? { policies: gb.card.policies } : {}) });
+      expect(w.resumes).toEqual([]);
+      expect(w.incidents).toEqual(['RUN-DOCTOR:hand-quota:HAND-A2:2026-12-03T06:00:00.000Z']);
+      expect(w.cards.filter(c => c.startsWith('OP:hand-quota:'))).toEqual(['OP:hand-quota:HAND-A2:2026-12-03T06:00:00.000Z']);
+      const card = w.cardBodies!.find(b => b.includes('HAND-A2'))!;
+      expect(card.includes('재개 2026-12-06T06:00:00.000Z')).toBe(true);
+      expect(card.includes('다음 이어가기 2026-12-03T12:00:00.000Z')).toBe(true);
+      expect(card.includes('agy, claude, grok, openai-codex')).toBe(true);
+      expect(card.includes('유료 종량 API 금지')).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('subscription brains from a mix policy = payers minus the prepaid spill and «mixed»', () => {
+    expect(subscriptionBrainsOf({ payers: { terra: 'openai-codex', 'claude-acp': 'claude', agy: 'agy', 'or-glm': 'openrouter', 'hand-tab': 'mixed', grok: 'grok', luna: 'openai-codex' }, pacing: { spillTo: ['openrouter'] } })).toEqual(['agy', 'claude', 'grok', 'openai-codex']);
+    expect(subscriptionBrainsOf(null)).toEqual([]);
   });
 });

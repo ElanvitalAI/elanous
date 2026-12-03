@@ -55,6 +55,12 @@ const nextConfig: NextConfig = {
   experimental: {
     cpus: Math.max(1, Number(process.env.ELANOUS_PWA_BUILD_CPUS) || 4),
   },
+  // DESKTOP-PANE-SPLIT — a policy pack (graphs/policies/*.yaml) imported by a page arrives as its text; the page parses it
+  // (pane-split-state.ts). One file, one set of numbers for els and the desktop terminal page.
+  webpack: (config: { module: { rules: unknown[] } }) => {
+    config.module.rules.push({ test: /graphs[\\/]policies[\\/][^\\/]+\.ya?ml$/, type: 'asset/source' });
+    return config;
+  },
 };
 
 export default nextConfig;

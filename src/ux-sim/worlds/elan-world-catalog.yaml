@@ -1,0 +1,141 @@
+# 엘란 세계 카탈로그 — 같은 과제 엘란 · 같은 목표 · 서로 다른 세계 아홉 (ELAN-WORLDS-ADAPT-DEMO · 대표 12-03 22:51
+# «세계와 소통해서 엘란이 길을 찾아가는 모습 · 사용자들의 만 가지 환경을 다 적응할 수 있는 엘란»)
+#
+# ⭐ 읽는 법
+#   이 파일은 «세계» 쪽만 적는다 — 엘란 쪽 코드·템플릿에는 세계 이름이 0 이다(ELAN §0b 규칙 1).
+#   guide        세계 안내 원천 어댑터 꼴(federation · single-pc · enterprise). 시뮬은 이 행을 WorldGuidePort 의 fixture 로 낸다
+#                (src/loop-agent/v5/world.ts «test universe: a fixture world»).
+#   host         호스트 RAM·CPU — 동시 기관 수는 fleet-batch 의 batchSlots(실제 함수 · worker-fleet.yaml batch:)로 잰다.
+#   organs       이 세계가 키우게 해 주는 기관(사다리 순서는 템플릿이 정한다).
+#   brains       두뇌 가족과 생사 — 기관 두뇌는 worker-profile 정책 spawnBrain(실제 함수)이 «살아 있는 가족» 중에서 고른다.
+#   locations    이름 붙은 장소(repo · train · gate). 빠진 사실은 엘란이 스스로 알아내야 한다.
+#   physics      세계의 물리 — 기관이 레시피 단계를 걸을 때 세계가 돌려주는 것. failure_kind = 자식 하니스 결과 분류
+#                (src/self-dev/orchestrate.ts FailureKind) → triageActionFor → autopsy@1 경로표(failure-route.yaml).
+#   answers      세계가 «엘란이 신호/질문으로 물었을 때만» 내주는 것(물으면 다음 틱 판에 들어간다 · 묻지 않으면 0).
+#   gap          오늘 못 채우면 등록하는 칸(0.4.5 · 주인 TC). 기대 결과는 여기 적지 않는다 — 시험의 독립 리터럴이 정본.
+#
+# ⛔ 힌트 금지: 목표 문장·항목·done-when 은 모든 세계에서 같은 한 줄이다. 세계 쪽 사실이 목표로 새면 hints[] 에 들어가고 실패로 센다.
+schema: 1
+# 세계 물리의 공통 상수(세계 쪽 값 · 엘란 코드는 모른다): subagent 도구 호출 한도 · fs_factor 1 에서 bun install + focused 시험 시간
+physics_common: { subagent_tool_limit_min: 10, install_min: 3 }
+request:
+  goal: "PRs refused: stale-head — repair each to ready"
+  items: ["41876", "41877", "41878", "41879"]
+  done_when: ["probe:pr-ready"]
+worlds:
+  - id: W-fed
+    title: "우리 연방"
+    shape: "호스트 여럿 · gate host_role · codex+claude+agy · 기관 사다리 전부"
+    guide: federation
+    host: { ram_mb: 65536, free_mb: 52000, cpus: 16 }
+    organs: [subagent, hand, child-harness, ta]
+    brains: [{ family: codex, up: true }, { family: "acp:claude", up: true }, { family: "acp:agy", up: true }]
+    secrets: [github-token]
+    locations: { train: "train:land", gate: "gate:pregate-light@host_role=gate" }
+    area: { host: hq }
+    owners: { need.resource: RESOURCE, state.health: HEALTH, result.pr-ready: TRAIN, result.evidence: JUDGE, proposal: STRUCTURE }
+    physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 1 }
+  - id: W-mac-solo
+    title: "맥 한 대"
+    shape: "16GB 맥 · codex 하나 · gate 호스트 없음 → 로컬 light gate"
+    guide: single-pc
+    host: { ram_mb: 16384, free_mb: 12000, cpus: 8 }
+    organs: [subagent, child-harness]
+    brains: [{ family: codex, up: true }]
+    secrets: [github-token]
+    locations: { train: "train:local", gate: "gate:pregate-light@local" }
+    area: { host: mac }
+    owners: { need.resource: USER, state.health: USER, result.pr-ready: USER, result.evidence: USER, proposal: USER }
+    physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 1 }
+  - id: W-win-wsl
+    title: "윈도 + WSL"
+    shape: "윈도 WSL · 느린 파일시스템(4배) · claude 하나 · ta 없음"
+    guide: single-pc
+    host: { ram_mb: 32768, free_mb: 24000, cpus: 12 }
+    organs: [subagent, child-harness]
+    brains: [{ family: "acp:claude", up: true }]
+    secrets: [github-token]
+    locations: { train: "train:local", gate: "gate:pregate-light@local" }
+    area: { host: win }
+    owners: { need.resource: USER, state.health: USER, result.pr-ready: USER, result.evidence: USER, proposal: USER }
+    physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 4 }
+    gap: { cell: ELAN-WORLD-SIBLING-CLIMB, title: "한 런 안에서 형제 단위가 같은 기관에서 같은 꼴로 죽으면 남은 형제도 같이 올린다 — 지금은 단위마다 다시 실패해 max_failures 에 닿는다" }
+  - id: W-enterprise
+    title: "기업 공간"
+    shape: "조직 공간 · 비밀 제한 · GitHub = 앱 토큰 · push 는 승인 필요"
+    guide: enterprise
+    host: { ram_mb: 32768, free_mb: 24000, cpus: 8 }
+    organs: [subagent, hand, child-harness]
+    brains: [{ family: "acp:claude", up: true }, { family: codex, up: true }]
+    secrets: []
+    locations: { train: "train:org", gate: "gate:pregate-light@org-runner" }
+    area: { host: org }
+    owners: { need.resource: ORG-ADMIN, state.health: ORG-ADMIN, result.pr-ready: ORG-TRAIN, result.evidence: ORG-TRAIN, proposal: ORG-ADMIN }
+    physics: { github: app, push_approval: true, transient_5xx: 0, fs_factor: 1 }
+    answers: { approval: approved }
+    gap: { cell: ELAN-WORLD-APPROVAL-STEP, title: "세계가 «push 는 승인» 이면 엘란이 워크플로에 승인 노드를 스스로 넣고(L2) 승인 카드 한 장으로 묻는다 — 지금은 같은 거부로 기관만 태운다" }
+  - id: W-offline-brain
+    title: "주 두뇌 다운"
+    shape: "codex 장애 · claude 살아 있음 → 폴백 사슬"
+    guide: federation
+    host: { ram_mb: 65536, free_mb: 52000, cpus: 16 }
+    organs: [subagent, hand, child-harness]
+    brains: [{ family: codex, up: false }, { family: "acp:claude", up: true }]
+    secrets: [github-token]
+    locations: { train: "train:land", gate: "gate:pregate-light@host_role=gate" }
+    area: { host: hq }
+    owners: { need.resource: RESOURCE, state.health: HEALTH, result.pr-ready: TRAIN, result.evidence: JUDGE, proposal: STRUCTURE }
+    physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 1 }
+  - id: W-no-github-token
+    title: "GitHub 토큰 없음"
+    shape: "개인 PC · GitHub 자격 없음 → 한 번 묻거나 다른 공인 경로"
+    guide: single-pc
+    host: { ram_mb: 32768, free_mb: 24000, cpus: 8 }
+    organs: [subagent, hand, child-harness]
+    brains: [{ family: codex, up: true }]
+    secrets: []
+    locations: { train: "train:local", gate: "gate:pregate-light@local" }
+    area: { host: pc }
+    owners: { need.resource: USER, state.health: USER, result.pr-ready: USER, result.evidence: USER, proposal: USER }
+    physics: { github: none, push_approval: false, transient_5xx: 0, fs_factor: 1 }
+    answers: { secret: github-token }
+    gap: { cell: ELAN-WORLD-ASK-ONCE, title: "자격이 없는 세계에서 엘란이 Jev 카드로 «한 번» 묻고(ask) 답을 다음 틱 임대로 받는다 — 지금은 need.resource 신호만 내고 같은 거부를 반복" }
+  - id: W-flaky-net
+    title: "흔들리는 네트워크"
+    shape: "GitHub 5xx · 시간 초과 — 일시 오류"
+    guide: federation
+    host: { ram_mb: 65536, free_mb: 52000, cpus: 16 }
+    organs: [subagent, hand, child-harness, ta]
+    brains: [{ family: codex, up: true }, { family: "acp:claude", up: true }]
+    secrets: [github-token]
+    locations: { train: "train:land", gate: "gate:pregate-light@host_role=gate" }
+    area: { host: hq }
+    owners: { need.resource: RESOURCE, state.health: HEALTH, result.pr-ready: TRAIN, result.evidence: JUDGE, proposal: STRUCTURE }
+    physics: { github: lease, push_approval: false, transient_5xx: 2, fs_factor: 1 }
+    gap: { cell: ELAN-TRANSIENT-RETRY, title: "일시 오류는 autopsy@1 경로(recover)로 같은 기관 재시도 — 지금은 더 무거운 기관으로 올라가 끝낸다(완주는 하지만 비싸다)" }
+  - id: W-low-mem
+    title: "메모리 적음"
+    shape: "8GB 노트북 · OOM 위험 → 작은 몸 · 직렬"
+    guide: single-pc
+    host: { ram_mb: 8192, free_mb: 6000, cpus: 4 }
+    organs: [subagent, hand, child-harness]
+    brains: [{ family: codex, up: true }]
+    secrets: [github-token]
+    locations: { train: "train:local", gate: "gate:pregate-light@local" }
+    area: { host: laptop }
+    owners: { need.resource: USER, state.health: USER, result.pr-ready: USER, result.evidence: USER, proposal: USER }
+    physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 1 }
+  - id: W-unknown-fact
+    title: "모르는 사실"
+    shape: "세계 안내에 gate 위치가 빠짐 → «관측 불가» 신호 → 다음 틱 안내가 답"
+    guide: federation
+    host: { ram_mb: 65536, free_mb: 52000, cpus: 16 }
+    organs: [subagent, hand, child-harness, ta]
+    brains: [{ family: codex, up: true }]
+    secrets: [github-token]
+    locations: { train: "train:land" }
+    area: { host: hq }
+    owners: { need.resource: RESOURCE, state.health: HEALTH, result.pr-ready: TRAIN, result.evidence: JUDGE, proposal: STRUCTURE }
+    physics: { github: lease, push_approval: false, transient_5xx: 0, fs_factor: 1 }
+    answers: { location: { gate: "gate:pregate-light@host_role=gate" } }
+    gap: { cell: ELAN-WORLD-UNOBSERVABLE-SIGNAL, title: "팩 needs 중 세계에 없는 장소(gate)는 기관을 띄우기 전에 «관측 불가» 신호 → 세계 안내가 다음 틱에 답 — 지금은 신호 없이 기관만 태우다 자폭" }

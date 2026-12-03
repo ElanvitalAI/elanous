@@ -1,12 +1,12 @@
 // SIM-WORLD supervisors · DUP-PR-SAME-CELL-SUPERSEDE (0.4.3 P0 · DSP):
-// Proves all three defenses end-to-end: (1) PR create detects older open PR with identical cell/goal
-// fingerprint, injects `Supersedes: #N`, and auto-closes the older PR; (2) PR triage detects & closes
-// any pre-existing duplicate pairs until `countDuplicateWorkPairs === 0`; (3) DSP never assigns a
-// second hand onto a cell that already has an open PR.
+// Proves all three defenses end-to-end: (1) PR create detects an older open PR with identical cell/goal
+// fingerprint and notes `Same cell as open #N` — never closes it (TRIAGE-DUP-EVIDENCE 12-03: same cell is not
+// duplicate work); (2) PR triage closes a pre-existing duplicate pair WITH duplicate evidence (same branch) until
+// `countDuplicateWorkPairs === 0`; (3) DSP never assigns a second hand onto a cell that already has an open PR.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  applyTriage, closeSupersededOlderPrs, countDuplicateWorkPairs, livePrTriagePolicy,
+  applyTriage, countDuplicateWorkPairs, livePrTriagePolicy,
   openPrsByCell, planPrCreateSupersede, triageRows, type TriageEffects, type TriagePr,
 } from '../../../kit/pr-aging/index.js';
 import { isReady, pairs, type Cell, type Hand } from '../../../loop-agent/bodies/hand-steward.js';
@@ -48,16 +48,8 @@ async function sceneDupPrSameCellSupersede(ctx: SimWorldScenarioContext): Promis
     }
     const bfIdx = planned.args.indexOf('--body-file');
     const injectedBody = bfIdx >= 0 ? readFileSync(planned.args[bfIdx + 1]!, 'utf8') : '';
-    if (!injectedBody.includes(`Supersedes: #${oldCellPr}`)) {
-      return fail('supersedes-line-missing', `seed ${seed}: body=${injectedBody}`);
-    }
-    const closedOnCreate: number[] = [];
-    closeSupersededOlderPrs(newCellPr, planned.fingerprint, planned.supersedes, (pr) => {
-      closedOnCreate.push(pr);
-      return { ok: true };
-    });
-    if (closedOnCreate.length !== 1 || closedOnCreate[0] !== oldCellPr) {
-      return fail('older-pr-not-closed-on-create', `seed ${seed}: closed=${JSON.stringify(closedOnCreate)}`);
+    if (!injectedBody.includes(`Same cell as open #${oldCellPr} (${cellA})`) || /supersedes/iu.test(injectedBody)) {
+      return fail('same-cell-note-missing', `seed ${seed}: body=${injectedBody}`);
     }
   } finally {
     planned.cleanup();
@@ -81,10 +73,10 @@ async function sceneDupPrSameCellSupersede(ctx: SimWorldScenarioContext): Promis
   });
   const openPrs: TriagePr[] = [
     mk({ pr: newCellPr, title: `new impl (${cellA})`, cell: { id: cellA, status: 'yellow' } }),
-    mk({ pr: oldGoalPr, title: 'self-impl old', headRef: `self-impl/${goalSlug}` }),
+    mk({ pr: oldGoalPr, title: 'self-impl old', headRef: `self-impl/${goalSlug}`, draft: true, green: null }),
     mk({ pr: newGoalPr, title: 'self-impl new', headRef: `self-impl/${goalSlug}` }),
   ];
-  const before = countDuplicateWorkPairs(openPrs, { keepLabels: pol.keepLabels });
+  const before = countDuplicateWorkPairs(openPrs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
   if (before.pairs !== 1) return fail('triage-before-count', `seed ${seed}: expected 1 dup pair, got ${before.pairs}`);
 
   const rows = triageRows(openPrs, pol, nowMs);
@@ -101,7 +93,7 @@ async function sceneDupPrSameCellSupersede(ctx: SimWorldScenarioContext): Promis
     return fail('triage-did-not-close-old-goal', `seed ${seed}: closed=${JSON.stringify(triageClosed)}`);
   }
   const remaining = openPrs.filter(p => !triageClosed.includes(p.pr));
-  const after = countDuplicateWorkPairs(remaining, { keepLabels: pol.keepLabels });
+  const after = countDuplicateWorkPairs(remaining, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
   if (after.pairs !== 0) return fail('triage-after-nonzero', `seed ${seed}: remaining dup pairs=${after.pairs}`);
 
   // Step 3: DSP assignment guard skips cellA (already has open PR newCellPr) and assigns cellB

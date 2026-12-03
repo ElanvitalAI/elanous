@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { tmpdir } from 'node:os';
@@ -22,7 +22,9 @@ import { assertNetworkZeroSandboxAvailable } from '../ux-sim/network-sandbox.js'
 import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTarget, type ScenarioTarget, type ScenarioTargetDeclaration } from '../ux-sim/scenario-target.js';
 import { registerSimSuggestCommand } from './sim-suggest-cli.js';
 import { registerSimBusReplayCommands } from './sim-bus-replay-cli.js';
+import { isSimKitRunTarget, registerSimKitCommands, runSimKitCli, type SimKitRunCliOptions } from './simkit-cli.js';
 import { SIM_WORLD_PACK_ROOT, isReservedSimWorldId, runSimWorlds, simWorldReplayOptions } from '../ux-sim/sim-world/kernel.js';
+import { lintSimWorldDirectory, lintSimWorldYaml, runDeclarativeUserWorld } from '../ux-sim/sim-world/world-yaml-schema.js';
 import { prepareSimWorldApproval } from '../ux-sim/sim-world/expect-approve.js';
 import { publishSimReceipt } from '../kit/requirement-judge/sim-evidence.js';
 import type { SimWorldReservedId } from '../ux-sim/sim-world/types.js';
@@ -53,7 +55,7 @@ export function createUserSimulationEnvironment(
 // non-reserved world id must keep its old errors byte-for-byte (`error: unknown option '--seed'`), and a reserved id
 // gets an explicit "requires a value" refusal here instead.
 type SimWorldKernelCliOptions = { seed?: string | true; engine?: string | true; only?: string | true; expectBase?: string | true; runId?: string | true; replay?: string | true; approve?: boolean; target?: string };
-const SIM_WORLD_KERNEL_FLAGS = new Set(['--seed', '--engine', '--only', '--expect-base', '--run-id', '--replay', '--approve']);
+const SIM_WORLD_KERNEL_FLAGS = new Set(['--seed', '--seeds', '--engine', '--only', '--expect-base', '--run-id', '--replay', '--approve']);
 function kernelOptionValues(opts: SimWorldKernelCliOptions): { seed?: string; engine?: string; only?: string; expectBase?: string; runId?: string; replay?: string } {
   const flags = { seed: '--seed', engine: '--engine', only: '--only', expectBase: '--expect-base', runId: '--run-id', replay: '--replay' } as const;
   for (const [key, flag] of Object.entries(flags) as [keyof typeof flags, string][])
@@ -185,6 +187,7 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
       }
     });
   registerSimSuggestCommand(sim);
+  registerSimKitCommands(sim);
   sim.command('init <agent>')
     .description('agent.yaml 의 KPI·행동마다 시뮬레이션 장면 뼈대를 자동 생성한다 (SIM-INIT-FROM-AGENT)')
     .option('--out <dir>', '생성된 장면 뼈대 파일을 저장할 디렉터리')
@@ -259,10 +262,20 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
       }
     });
   sim.command('run [scenario-file]')
-    .description('등록된 UX simulation 시나리오를 test 우주에서 실행한다 · --pack <id> = 회귀 묶음(시나리오별 PASS/FAIL 한 줄 · 영수증 · FAIL 이면 exit 1)')
+    .description('등록된 UX simulation 시나리오를 test 우주에서 실행한다 · --pack <id> = 회귀 묶음(시나리오별 PASS/FAIL 한 줄 · 영수증 · FAIL 이면 exit 1) · SimKit: <world>[/<shard|SCENE>] = 시드×장면 격리 실행 → simkit-receipt@1')
     .option('--pack <id>', '회귀 묶음 실행 (daily-regression)')
     .option('--only <scenario>', '--pack 안의 시나리오 하나만')
-    .action(async (scenarioFile: string | undefined, opts: { pack?: string; only?: string }) => {
+    .option('--seeds <range>', 'SimKit: seeds N..M | N | N,M (default 1..judging min_seeds)')
+    .option('--world <id>', 'SimKit: registered world to resolve the pack ref in')
+    .option('--engine <engine>', 'SimKit: legacy|graph|both (default both)')
+    .option('--pr <n>', 'SimKit: bind every run to this PR head ({pr}-{head12}-s{seed}-{scene}) and publish for the judge')
+    .option('--cell <id>', 'SimKit: print the E4 line for this cell on a green receipt')
+    .option('--parallel <n>', 'SimKit: scene runs in flight at once')
+    .option('--json', 'SimKit: receipt JSON')
+    .option('--touched', 'SimKit: run every registered scene this change touches (diff vs --base)')
+    .option('--base <ref>', 'SimKit --touched: diff base (default origin/main)')
+    .action(async (scenarioFile: string | undefined, opts: { pack?: string; only?: string } & SimKitRunCliOptions) => {
+      if (opts.pack === undefined && isSimKitRunTarget(scenarioFile, opts)) return runSimKitCli(scenarioFile, opts);
       try {
         // Enforce isolation before either runner inspects the supplied path. Otherwise
         // release-graph dispatch can leak a path-validation error outside test mode.
@@ -564,18 +577,56 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         process.exitCode = 2;
       }
     });
+  world.command('lint [target]')
+    .description('시뮬 월드 YAML 공개 스키마(v1)로 기존 월드 디렉터리 또는 단일 YAML 파일을 검증한다')
+    .action((target?: string) => {
+      try {
+        const path = target ? resolve(target) : SIM_WORLD_PACK_ROOT;
+        const isDir = statSync(path).isDirectory();
+        const result = isDir
+          ? lintSimWorldDirectory(path)
+          : lintSimWorldYaml(readFileSync(path, 'utf8'), target ?? path);
+        console.log(JSON.stringify(result));
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        console.error(`sim world lint: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
   world.command('run <world-id> [scenario-file]')
-    .description('생성된 세계에서 YAML 사건 주입 시나리오를 실행한다 · 예약 id memory|ta|graph|supervisors|all 은 내장 팩을 돈다')
-    .option('--seed [n]', '예약 id: 결정적 seed(필수)')
-    .option('--engine [engine]', '예약 id: legacy|graph|both (기본 legacy)')
-    .option('--only [scenario]', '예약 id: 이 시나리오 id 하나만')
+    .description('생성된 세계에서 YAML 사건 주입 시나리오를 실행한다 · 예약 id memory|ta|graph|supervisors|all 은 내장 팩을 · *.yaml 경로는 사용자 선언 월드를 돈다')
+    .option('--seed [n]', '예약 id / 사용자 YAML: 결정적 seed')
+    .option('--seeds [count]', '사용자 YAML: 1..N 시드 수 (기본 5)')
+    .option('--engine [engine]', '예약 id / 사용자 YAML: legacy|graph|both (기본 legacy)')
+    .option('--only [scenario]', '예약 id / 사용자 YAML: 이 시나리오 id 하나만')
     .option('--expect-base [file]', '예약 id: 기준(main) 기대표 — promote·래칫 판정용')
     .option('--run-id [id]', '예약 id: 산출 디렉터리 이름')
     .option('--replay [run-id]', '예약 id: 기록된 런을 같은 seed·engine·only 로 다시 돌려 다섯 파일을 바이트 대조')
     .option('--approve', '예약 id: 결과를 검토하고 기대값 승인')
     .option('--target <target>', '시나리오 실행 대상: sim 또는 real (SIM-SCENARIO-TARGET-WIRE)')
-    .action(async (worldId: string, scenarioFile: string | undefined, opts: SimWorldKernelCliOptions, command: Command) => {
+    .action(async (worldId: string, scenarioFile: string | undefined, opts: SimWorldKernelCliOptions & { seeds?: string | boolean }, command: Command) => {
       if (isReservedSimWorldId(worldId)) return runReservedSimWorld(worldId, scenarioFile, opts);
+      if (/\.ya?ml$/iu.test(worldId)) {
+        try {
+          const seeds = typeof opts.seed === 'string' && /^\d+$/u.test(opts.seed)
+            ? [Number(opts.seed)]
+            : typeof opts.seeds === 'string' && /^\d+$/u.test(opts.seeds)
+              ? Array.from({ length: Number(opts.seeds) }, (_, i) => i + 1)
+              : [1, 2, 3, 4, 5];
+          const engine = opts.engine === 'legacy' || opts.engine === 'graph' || opts.engine === 'both' ? opts.engine : 'both';
+          const summary = runDeclarativeUserWorld(worldId, {
+            seeds,
+            engine,
+            only: typeof opts.only === 'string' ? opts.only : null,
+          });
+          console.log(JSON.stringify(summary));
+          if (!summary.ok) process.exitCode = 1;
+        } catch (error) {
+          console.error(`sim world run: ${error instanceof Error ? error.message : String(error)}`);
+          process.exitCode = 2;
+        }
+        return;
+      }
       // Non-reserved ids never had these options: report the first one in argv exactly as Commander did before.
       let root: Command = command;
       while (root.parent) root = root.parent;

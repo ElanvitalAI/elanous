@@ -1,10 +1,12 @@
 import * as readline from 'node:readline/promises';
+import { existsSync } from 'node:fs';
 import { detectProviders, type DetectedProvider } from '../llm/provider-detect.js';
 import { debug } from '../debug/log.js';
 import { detectLocale, type Locale } from '../expression/locale.js';
 import { unattendedNextStepLine } from './entry-hints.js';
 import { providerEnvKey, resolveProviderCredential, resolveProviderCredentialAsync } from '../llm/provider-credentials.js';
 import { zaiCodingPlanAvailable } from '../llm/zai-coding-plan.js';
+import { confirmedSubscriptionRef, parseAcpModelRef } from '../llm/acp-llm/backends.js';
 import { collectServiceKeys, printKeySetupReport } from './key-setup.js';
 import { getSecretAsync, setSecretAsync } from '../nexus/config/secrets/index.js';
 import { probeProvider } from '../llm/provider-probe.js';
@@ -33,10 +35,20 @@ export interface FirstRunDeps {
   setupWhenNoProvider?: (config: UserConfig) => Promise<FirstRunProviderSetupResult>;
   print?: (message: string) => void;
   saveConfig?: (config: UserConfig, path: string) => void;
+  /** SUB-ONBOARDING-ZERO-FRICTION — the first screen in a terminal with no usable LLM offers a subscription sign-in
+   *  (ChatGPT · Claude · Google) before keys; true = a brain was verified and saved. Default: `elanous onboarding sign-in` (not in tests). */
+  signInWithSubscription?: () => Promise<boolean>;
+  /** One real tiny turn on a detected ACP brain before it is saved (default: a real probe; never in tests). */
+  verifyBrain?: (ref: string) => Promise<boolean>;
+  /** Is a saved ACP brain's CLI here and signed in? (default: the vendor CLI's own status; never in tests). */
+  acpBrainReady?: (backend: 'claude' | 'agy') => Promise<boolean>;
 }
 
 export type FirstRunProviderSetupResult = LLMProviderName | null | { kind: 'needs-llm' }
-  | { provider: 'openrouter'; model: string; solar: boolean };
+  | { provider: 'openrouter'; model: string; solar: boolean }
+  /** SUB-ONBOARDING-ZERO-FRICTION — a verified subscription brain from its own sign-in (Claude/Google → provider auto + the ACP
+   *  ref · Grok · GLM): no key prompt follows. */
+  | { provider: LLMProviderName; model: string; solar: false; signedIn: true };
 
 const CHOICE_BASE: readonly LLMProviderName[] = ['openai-codex', 'grok', 'anthropic', 'openrouter', 'glm'];
 const CHOICE_LABEL: Partial<Record<LLMProviderName, string>> = { 'openai-codex': 'Codex', grok: 'Grok', anthropic: 'Claude', openrouter: 'OpenRouter', glm: 'GLM' };
@@ -69,7 +81,7 @@ export function formatProviderMenu(choices: readonly LLMProviderName[]): string 
 
 export const FIRST_RUN_PROVIDER_MENU_PROMPT = 'Choose LLM';
 /** Printed when provider setup is skipped and the first screen opens without an LLM (DEMO-ONBOARD-EN-COPY). */
-export const FIRST_RUN_NO_LLM_LINE = 'Opening without an LLM; chat will not answer yet. Set one up: `elanous login openai-codex` or `elanous setup keys`.';
+export const FIRST_RUN_NO_LLM_LINE = 'Opening without an LLM; chat will not answer yet. Set one up: `elanous onboarding sign-in` (ChatGPT, Claude or Google subscription) or `elanous setup keys`.';
 
 export async function promptProviderMenu(
   ask: (prompt: string) => Promise<string>,
@@ -101,7 +113,7 @@ const FIRST_RUN_TEXT = {
     needsLlm: 'eln setup llm 으로 고르세요',
     keyStoredNotReady: '키를 저장하고 검증했지만 첫 실행에서 사용할 provider 연결은 아직 완료되지 않았습니다.',
     keySetupFailed: '키 설정을 완료하지 못했습니다. 비밀 값을 표시하지 않고 중단했습니다.',
-    claudeNoPath: 'claude-code 구독은 구독으로 쓸 수 있는 경로가 없어 자동 선택하지 않음',
+    claudeNoPath: 'claude-code 가 Claude 구독이 아니라 API 키로 로그인되어 있어 자동 선택하지 않음 — `elanous login claude` 로 구독 계정에 로그인하세요',
     multipleDetected: '둘 이상 감지되어 고르세요',
   },
   en: {
@@ -110,7 +122,7 @@ const FIRST_RUN_TEXT = {
     needsLlm: 'pick a provider via eln setup llm',
     keyStoredNotReady: 'The key was saved and verified, but first-run provider setup is not complete yet.',
     keySetupFailed: 'Key setup could not be completed. It stopped without displaying secret values.',
-    claudeNoPath: 'claude-code subscription has no usable path in elanous; not auto-selecting',
+    claudeNoPath: 'Claude Code is signed in with an API key, not a Claude subscription; not auto-selecting — run `elanous login claude` to use your plan',
     multipleDetected: 'more than one detected; pick one',
   },
 } as const;
@@ -120,8 +132,12 @@ const FIRST_RUN_TEXT = {
  *  same thing: a session that can already chat must not be sent through setup (TUI-FIRSTRUN-BLOCKS-MEMBER-SESSION). */
 export async function configuredFirstRunProvider(
   cfg: UserConfig,
-  deps: Pick<FirstRunDeps, 'env' | 'getSecretAsync'> = {},
+  deps: Pick<FirstRunDeps, 'env' | 'getSecretAsync' | 'acpBrainReady'> = {},
 ): Promise<UserConfig['llm']['provider'] | undefined> {
+  // A saved subscription brain (provider auto + `claude:…` / `agy:…`) already chats — when its CLI is here and signed in
+  // (review #42234: a removed or signed-out CLI must send the person through setup, not into a chat that cannot answer).
+  const savedRef = cfg.llm.provider === 'auto' ? parseAcpModelRef(cfg.llm.model) : null;
+  if (savedRef) return (await (deps.acpBrainReady ?? defaultAcpBrainReady)(savedRef.backend)) ? 'auto' : undefined;
   const existing = cfg.llm.provider !== 'auto'
     ? await resolveProviderCredentialAsync({ provider: cfg.llm.provider, rotation: cfg.llm.rotation,
         baseProvider: cfg.llm.provider, baseApiKey: cfg.llm.apiKey, env: deps.env }, deps.getSecretAsync)
@@ -130,6 +146,56 @@ export async function configuredFirstRunProvider(
     ? cfg.llm.provider
     // Z.ai's coding-plan credential is stored in its dedicated cache/env, not llm.apiKey.
     : cfg.llm.provider === 'glm' && zaiCodingPlanAvailable() ? 'glm' : undefined;
+}
+
+/** The ACP brain ref for a detected, usable subscription CLI in 대표 priority order (claude before agy), or undefined.
+ *  A Claude Code signed in with an API key is not a subscription. */
+export function acpSubscriptionBrain(detected: readonly DetectedProvider[]): string | undefined {
+  for (const cli of ['claude', 'agy'] as const) {
+    const row = detected.find((d) => d.available && d.auth === 'agent-cli' && d.agent?.cli === cli);
+    // Only a confirmed sign-in (review #42234: an installed agy with an unknown login is not a brain).
+    const ref = confirmedSubscriptionRef(row?.agent);
+    if (ref) return ref;
+  }
+  return undefined;
+}
+
+/** One real tiny turn on an ACP brain. Never in the test runtime without a seam (no real CLI there). */
+async function defaultVerifyBrain(ref: string): Promise<boolean> {
+  if (process.env.NODE_ENV === 'test') return false;
+  try {
+    const { getProviderForConfig } = await import('../llm.js');
+    const { disposeAcpBrainPools } = await import('../llm/acp-llm/route.js');
+    const cfg = getUserConfig();
+    try {
+      return (await probeProvider(getProviderForConfig({ ...cfg, llm: { ...cfg.llm, provider: 'auto', model: ref } }, ref))).success;
+    } finally { await disposeAcpBrainPools().catch(() => {}); }
+  } catch { return false; }
+}
+
+/** Is a saved ACP brain usable right now (its CLI here and signed in)? Never in the test runtime without a seam. */
+async function defaultAcpBrainReady(backend: 'claude' | 'agy'): Promise<boolean> {
+  if (process.env.NODE_ENV === 'test') return false;
+  try {
+    const signIn = await import('./subscription-sign-in.js');
+    return signIn.ready(await signIn.detectVendor(backend));
+  } catch { return false; }
+}
+
+/** SUB-ONBOARDING-ZERO-FRICTION — the config file exists after first run, whatever was chosen (skip · no LLM yet), so every
+ *  later process (the chat screen's turn child, `elanous doctor`) reads the same config instead of «No config yet».
+ *  Writes only when the file is missing; never changes an existing one. Returns whether it wrote. */
+export function ensureConfigWritten(
+  cfg: UserConfig, path: string,
+  deps: { exists?: (path: string) => boolean; save?: (config: UserConfig, path: string) => void } = {},
+): boolean {
+  if ((deps.exists ?? existsSync)(path)) return false;
+  try { (deps.save ?? saveUserConfig)(cfg, path); } catch (error) {
+    debug.log('onboarding.first-run', 'config-write-failed', { message: (error as Error)?.message ?? String(error) }, { level: 'warn' });
+    return false;
+  }
+  debug.log('onboarding.first-run', 'config-written', { path });
+  return true;
 }
 
 export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
@@ -164,12 +230,29 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
     observe('needs-llm', inputs);
     return { outcome: 'needs-llm' as const, inputs };
   };
+  // 대표 12-03 17:3x subscription priority: codex → claude → agy → grok. A signed-in Claude plan or Antigravity becomes the brain
+  // through ACP (llm.model = claude:… / agy:…, provider auto) — no API key, no menu.
+  if (!configured && !usable.includes('openai-codex')) {
+    const brain = acpSubscriptionBrain(subscriptions);
+    // Saved only after one real tiny turn answers (review #42234).
+    if (brain && await (deps.verifyBrain ?? defaultVerifyBrain)(brain)) {
+      print(detectionLine(brain));
+      (deps.saveConfig ?? saveUserConfig)({
+        // A key saved for another provider stays (review #42234 — never wipe a stored credential).
+        ...cfg, llm: { ...cfg.llm, provider: 'auto', model: brain, baseUrl: undefined },
+        onboarding: { ...cfg.onboarding, ready: true },
+      }, path);
+      observe('ready', 0);
+      return { outcome: 'ready', provider: brain, inputs: 0 };
+    }
+  }
   let provider: LLMProviderName | null | undefined = configured ?? (usable.length === 1 ? usable[0] : undefined);
   if (!configured && provider) print(detectionLine(provider));
   let inputs = 0;
   let providerSetUpInPlace = false;
   let selectedModel: string | undefined;
   let solarDemoPreset = false;
+  let providerSignedIn = false;
   if (!provider) {
     if (providers.length > 0) {
       print(detectionLine(usable.length === 0
@@ -179,6 +262,19 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
     if ((deps.isTTY ?? process.stdin.isTTY) !== true) {
       // FIRST-CHAT-NONTTY — bare `elanous` with no TTY gets the same one-line next step as the other entrances.
       return needsLlm(0, [unattendedNextStepLine()]);
+    }
+    const signIn = deps.signInWithSubscription
+      // The first-run setup menu (setupWhenNoProvider) carries the same sign-ins as choices; one prompt owner at a time.
+      ?? (process.env.NODE_ENV === 'test' || deps.setupWhenNoProvider ? undefined : async () => {
+        const { runSignInCommand } = await import('./subscription-sign-in-cli.js');
+        return (await runSignInCommand(undefined))?.ok === true;
+      });
+    if (signIn && usable.length === 0) {
+      inputs = 1;
+      if (await signIn()) {
+        observe('ready', inputs);
+        return { outcome: 'ready', inputs };
+      }
     }
     if (deps.setupWhenNoProvider && usable.length === 0) {
       inputs = 1;
@@ -191,9 +287,12 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
       if (setupResult && typeof setupResult === 'object' && 'model' in setupResult) {
         selectedModel = setupResult.model;
         solarDemoPreset = setupResult.solar;
+        providerSignedIn = 'signedIn' in setupResult && setupResult.signedIn === true;
       }
       if (!provider) {
         print(FIRST_RUN_NO_LLM_LINE);
+        // The config file itself is written by the chat screen's turn child on its first question (ensureConfigWritten) —
+        // writing here too would leave the store's lock timer running under first run's own clock.
         // Skipping provider setup keeps this invocation reachable, but it must
         // not persist `ready`: a later bare launch still needs web-first setup.
         observe('ready', inputs);
@@ -259,6 +358,7 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
   };
   if (inputs === 1 && credential?.source === 'none'
     && !selectedSubscription
+    && !providerSignedIn
     && !(providerSetUpInPlace && provider === 'openai-codex')) {
     if ((deps.isTTY ?? process.stdin.isTTY) !== true) return needsLlm(inputs);
     try {

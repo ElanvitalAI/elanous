@@ -37,10 +37,10 @@ runtimes:
     hard: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
     medium: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
   # A paused kind gets no new cell until `until` (its open cells finish). Expired rows are ignored (no edit needed at reset).
-  pause:
+  pause: []
     # HAND-ACTIVE-POOL (대표 12-01 11:3x ⊕ 11:4x 정정): codex hands stay closed past the reset (codex 3 accounts 100% · terra = OP
     # only). Claude Code ⊕ agy hands are the MAIN hands (subscriptions with headroom — use them on purpose). Reopen = delete the row.
-    - { kind: codex-hand, until: '2026-12-08T00:00:00+09:00', why: 'CEO 12-01 11:3x terra/codex = eln OP 전용 — codex 손 새 배정 정지' }
+    # (대표 12-03 21:5x «codex 손 정지 지금 풀기» — 12-01 정지는 구독 여유가 없어서였다 · 지금 codex 3계정 주간 0~1%)
 
 # HAND-ACTIVE-POOL (대표 12-01 11:3x «grok 구독으로 개발 2 탭 · GLM 2 탭» ⊕ 11:4x «Claude Code·agy 는 손 탭으로 · 지금 메인»):
 # the eln hand tabs (hand-tab / remote-hand) that take new cells = exactly `size`, each pinned to one model by `/model <alias>`
@@ -52,35 +52,48 @@ runtimes:
 # cells, most of them on OpenRouter (credits · accounts.yaml openrouter daily budget/floor) · grok keeps its 2 subscription tabs.
 # LLM-COST-DOWN (대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash» ⊕ 23:1x «glm 구독과 grok 구독 그리고 luna
 # openrouter 로 분산»): the 12 tabs run the zai GLM plan (glm-flash · glm) ⊕ grok subscription · one OpenRouter GLM flash tab ·
-# or-neon only on the coordinator seats (roles.yaml seat tier), never a hand tab.
+# or-hydrogen (was or-neon) only on the coordinator seats (roles.yaml seat tier), never a hand tab.
 # LLM-SUBSCRIPTION-PACING (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기 · 난이도 낮은 건 luna»): the codex subscription is
 # back (3 accounts · 12-02~12-09) — terra 4 · luna 2 tabs join; uses.yaml terra.hands_when: subscription allows it while codex is
 # open · the three accounts even out by the llm-accounts route (lowest pace first) and mix.yaml paces them (~14 %/day each).
+# HANDS-POOL-DYNAMIC (대표 12-03 17:5x «손 풀은 다이나믹하게 · 기존 풀을 승계해야» ⊕ 16:5x «CC 구독 넉넉 · 문제없이 사용» ⊕ 17:3x «코덱스
+# 구독이 다 놀고 있다»): this block is the LIMIT, not the live pool. The live pool is computed every hand-pool tick by GUARDIAN
+# (supply owner · kit/resource-facts/active-pool-dynamic.ts) from live facts — a brain whose subscription is out gets 0 · a paid
+# brain gets 0 unless `paid: allow` · size = min(size, live hand panes, Σ open caps) — and persisted under the state root
+# (<state>/loop-agents/guardian/active-pool.json) so a rail / install never resets it; DSP reads that record (clamped to these
+# limits) and falls back to these limits only when no record exists yet. size = max seats · models = per-brain caps (Σ ≥ size,
+# so the seats of an exhausted subscription shift to the others). ACP claude:/agy: hands are paced by their own window
+# (worker-fleet.yaml profile.brains own-window) and never count here. The mix is GUARDIAN's ⊕ eln OP's to tune.
+# HANDS-POOL-44 (대표 12-03 22:46 «codex 구독이 많이 남았으니 손을 많이 늘려서»): codex weekly 1% → limit 30 → 44 · terra 16 → 28 ·
+# grok 2 → 4. GUARDIAN still zeroes a brain whose subscription is out (glm 100% today) — the limit only lifts the ceiling.
 active_pool:
-  size: 12
-  models: { terra: 4, luna: 2, glm-flash: 3, glm: 1, grok: 2 }
+  size: 44
+  models: { terra: 28, luna: 12, glm-flash: 2, glm: 2, grok: 4 }
   spread: per-host   # the two of each model sit on different hosts when there are two
   others: no-new-cell
+  paid: off          # a credits-billed brain (OpenRouter) gets 0 live seats unless `allow`
 
 # The model an eln / codex hand runs, per difficulty tier (`eln tier` names the models). The tier's first model is the plan; once
-# its account is out the list is walked once per uses.yaml implement.fallback step. models.<id>.accounts = the accounts.yaml
+# its account is out the list is walked once per uses.yaml implement.fallback step. If every candidate is refused, the result is
+# explicit `none` (no paid bypass · no directive — hand returns to seat default). models.<id>.accounts = the accounts.yaml
 # provider that pays (glm runs on the zai plan) · uses.review false = never for review (대표).
 models:
-  terra:  { provider: openai-codex, model: gpt-6.1-terra }
-  grok:   { provider: grok, model: grok-4.7 }
-  luna:   { provider: openai-codex, model: gpt-6-luna }
-  glm:    { provider: glm, model: glm-5.3, accounts: zai, uses: { review: false } }
-  or-glm: { provider: openrouter, model: z-ai/glm-5.3, uses: { review: false } }
-  glm-flash:    { provider: glm, model: glm-5.3-flash, accounts: zai, uses: { review: false } }
-  or-glm-flash: { provider: openrouter, model: z-ai/glm-5.3-flash, uses: { review: false } }
+  # LLM-CATALOG-ONE (CEO 12-03 05:5x «LLM 하드코딩 제거»): a row names a catalog route (graphs/policies/llm/catalog.yaml routes[].name) —
+  # the provider and the model id come from the catalog (kit/resource-facts/llm-pack expands `route` into provider ⊕ model). A new
+  # model = one catalog edit. accounts / uses stay here (who pays · what it may do are policy, not model facts).
+  terra:  { route: terra }
+  grok:   { route: grok }
+  luna:   { route: luna }
+  glm:    { route: glm, accounts: zai, uses: { review: false } }
+  or-glm: { route: or-glm, uses: { review: false } }
+  glm-flash:    { route: glm-flash, accounts: zai, uses: { review: false } }
+  or-glm-flash: { route: or-glm-flash, uses: { review: false } }
   # 대표 12-02 17:1x «난이도 낮은 건 luna» — luna on OpenRouter credits while the codex subscription is out (the codex luna row above otherwise).
-  or-luna: { provider: openrouter, model: openai/gpt-6-luna }
-  # OpenRouter id checked against https://openrouter.ai/api/v1/models (12-01 17:1x: google/gemini-4-neon · $3 / $15 per M tokens in/out ·
-  # z-ai/glm-5.3 · $0.07 / $1.40) — the same id as the loop-voice route gemini-openrouter (kit/resource-facts LLM routes).
-  # NEON-TO-HYDROGEN (대표 12-02 09:4x «모두 hydrogen 으로 바꿔주세요 · neon 이 토큰을 너무 많이 씀»): the row now runs
-  # google/gemini-4-hydrogen ($1.5 / $7.5 per M · openrouter.ai/api/v1/models 12-02). The key stays `or-neon` on purpose —
-  # roles.yaml (seat · hand-hard fallback) and the ledgers name it; renaming would break those references.
-  or-neon: { provider: openrouter, model: google/gemini-4-hydrogen }
+  or-luna: { route: or-luna }
+  # NEON-TO-HYDROGEN (CEO 12-02 09:4x «모두 hydrogen 으로 · neon 이 토큰을 너무 많이 씀») ⊕ LLM-CATALOG-ONE (대표 12-03): the row that was
+  # `or-neon` ran google/gemini-4-hydrogen — renamed to the model it runs. `or-neon` stays a deprecated alias in the catalog
+  # (catalog.yaml or-hydrogen.deprecated_aliases) so an old ledger / directive name still resolves.
+  or-hydrogen: { route: or-hydrogen }
 # HAND-MODEL-MIX (대표 11-30 08:0x «손탭은 glm · glm flash 까지 섞어 모델을 다양하게 · codex 구독을 아껴야 · 난이도별로 배정»):
 # easy = flash first and never codex · medium = glm before codex · hard = glm before luna. Codex is the last resort.
 # TERRA-OP-ONLY (대표 12-01 11:3x «eln OP 빼고는 terra 사용을 안 하도록» · codex 3계정 100%): no tier names terra — terra is the OP
@@ -92,7 +105,7 @@ models:
 # budget or floor stops credits (uses.yaml implement walks credits-by-balance first while codex is out).
 # ROLE-MODEL-TIERS-MIX (대표 12-01 18:0x «역할별 모델 등급 · 믹스» → «일단 시작»): the tier → model order is no longer written here — it
 # is derived from roles.yaml (hand-hard · hand-medium · hand-easy) for the live codex subscription phase (order ⊕ fallback, kept to
-# the models above). No subscription (now · LLM-COST-DOWN 대표 12-01 22:5x): hard = glm → grok → or-glm → or-neon · medium = glm ⊕
+# the models above). No subscription (now · LLM-COST-DOWN 대표 12-01 22:5x): hard = glm → grok → or-glm → or-hydrogen · medium = glm ⊕
 # glm-flash → grok → or-glm · easy = glm-flash → glm → grok → or-glm-flash · subscription back: terra joins hard / medium
 # (`eln llm policy show` prints both).
 # codex 보호 (OP 11-30 · 대표 «codex 구독을 아껴야» ⊕ 11-20 «크레딧 무서워 멈추지 말 것 · OR 적극»): in these tiers the models

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -107,5 +108,23 @@ memory:
     expect(badObserver.definition).toBeNull();
     expect(badObserver.errors.some((e) => e.includes('observer role cannot declare execution authority'))).toBe(true);
     expect(badObserver.errors.some((e) => e.includes('GRAPH-MEMORY-SCOPES'))).toBe(true);
+  });
+
+  test('HARNESS-TO-GRAPH-COMPLETE 2b — the harness graph ta-journey has exactly one primary supervisor: run-doctor', () => {
+    const files = [
+      'graphs/loops/autopsy.loop.yaml', 'graphs/loops/dispatch.loop.yaml', 'graphs/loops/review-guard.loop.yaml',
+      'graphs/loops/run-doctor.loop.yaml', 'graphs/loops/run-supervisor.loop.yaml', 'graphs/loops/train-manager.loop.yaml',
+      'graphs/release/rla/loop.yaml', 'graphs/supervisors/heal.supervisor.yaml', 'graphs/supervisors/macrophage.supervisor.yaml',
+      'graphs/supervisors/silence.supervisor.yaml',
+    ];
+    const primaries = files.flatMap((file) => {
+      const parsed = parseSupervisorDefinitionYaml(readFileSync(resolve(REPO_ROOT, file), 'utf8'), file);
+      expect(parsed.errors).toEqual([]);
+      const d = parsed.definition!;
+      return d.role === 'primary' && d.supervises.includes('ta-journey') ? [d.ref] : [];
+    });
+    expect(primaries).toEqual(['loop:run-doctor@1']);
+    const heal = parseSupervisorDefinitionYaml(readFileSync(resolve(REPO_ROOT, 'graphs/supervisors/heal.supervisor.yaml'), 'utf8')).definition!;
+    expect(heal.supervises).toEqual(['heal-loop']);
   });
 });

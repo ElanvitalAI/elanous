@@ -1,0 +1,49 @@
+graph_id: guardian-vm-autoscale
+version: 1
+# GUARDIAN-VM-AUTOSCALE-ONOFF (0.4.5 P0 · 대표 12-03 23:48 «노는 VM 끄고 부하 늘면 더 켜라»).
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = facts · guard · act · report · decision = Jev closed choice stop | keep | start · judge = verify.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian VM autoscale — idle VM stop · backlog start (Jev decides · guards first · live)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every window the guardian reads the facts (vm-roster snapshot · host load per core · stage-slots wait · leases · month spend),
+    guards the candidates (protect · HQ · keep/active lease · vm-stop-guard lanes · cooldown · monthly VM budget · start host
+    stopped), asks Jev one closed question (stop · keep · start, with confidence) only when a guard allowed something, acts
+    through the RES actuator (cloud-vm.sh --apply), and verifies the cloud state (incident on mismatch). A failed start tries the next startable VM in the same run.
+    Every number lives in graphs/policies/guardian-vm-autoscale.yaml. Live by default — safety = guards ⊕ budget ⊕ a one-line revert PR (no shadow).
+  owner: GUARDIAN
+  trigger:
+    cron: '5-59/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/vm-autoscale/last.json'
+  failure:
+    goal_deadline_min: 35
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-vm-autoscale'
+  cutover_after: 0
+entry_node: facts
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: facts, kind: agent, recipe: 'cmd:res-autoscale-facts', max_visits: 1 }
+  - { node_id: guard, kind: agent, recipe: 'cmd:res-autoscale-guard', max_visits: 3 }
+  - { node_id: decide, kind: decision, recipe: 'cmd:res-autoscale-decide', max_visits: 3 }
+  - { node_id: act, kind: agent, recipe: 'cmd:res-autoscale-act', max_visits: 3 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:res-autoscale-verify', max_visits: 1 }
+  - { node_id: report, kind: agent, recipe: 'cmd:res-autoscale-report', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: facts, on: outcome, map: { ok: guard, stale: report, fail: failed, error: failed } }
+  - { from: guard, on: outcome, map: { candidates: decide, none: report, error: failed } }
+  - { from: decide, on: outcome, map: { stop: act, start: act, keep: report, error: failed } }
+  - { from: act, on: outcome, map: { ok: verify, next: guard, fail: report, error: report } }   # next = a failed start → the next startable VM (≤ 3 per run)
+  - { from: verify, on: outcome, map: { ok: report, fail: report, error: report } }
+  - { from: report, on: outcome, map: { ok: done, error: failed } }

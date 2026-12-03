@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "alloc-budget/ALLOC-GATE-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-11-30 BURST-LANE-GATE-LEASE simulation",
+      "reason": "synthetic gate pressure grants one sized lease; expiry reclaims it; no capacity refuses expansion"
+    },
     "alloc-budget/ALLOC-FLOOD": {
       "expect": "green",
       "greenSince": "2026-11-27 ALLOCATION-BUDGET sim (this PR)",

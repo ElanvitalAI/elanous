@@ -1,0 +1,43 @@
+version: 1
+# SILENCE-WATCH-SOURCES (0.4.7 · P1) — 4 canonical observation source adapters & HQ silence script absorption.
+# Note: src/supervision/silence-watch.ts was retired by LOOP-AGENTS-AS-PLUGINS (#40634) and superseded by
+# graphs/triggers/silence-watch-agent.yaml + src/loop-agent/bodies/silence-watch.ts + this shared kit.
+sources:
+  mail:
+    sla_min: 30
+    sla_min_op: 15
+    lookback_h: 24
+    owner: silence-watch
+  seats:
+    reader_window_h: 24
+    stalled_supervisor_sla_min: 15
+    owner: silence-watch
+  release_phase:
+    silence_min: 30
+    owner: silence-watch
+    escalate_to: OP
+  main_red:
+    silence_min: 20
+    owner: silence-watch
+    escalate_to: OP
+absorbed_hq_scripts:
+  - id: op-overdue-doorbell
+    source: mail
+    replacement: graphs/triggers/silence-watch-agent.yaml
+    status: absorbed
+  - id: op-mail-coverage-watch
+    source: mail
+    replacement: graphs/triggers/silence-watch-agent.yaml
+    status: absorbed
+  - id: seat-stall-watch
+    source: seats
+    replacement: graphs/triggers/silence-watch-agent.yaml
+    status: absorbed
+  - id: release-phase-silence
+    source: release_phase
+    replacement: src/kit/silence-sources/index.ts
+    status: absorbed
+  - id: main-red-silence
+    source: main_red
+    replacement: src/kit/silence-sources/index.ts
+    status: absorbed

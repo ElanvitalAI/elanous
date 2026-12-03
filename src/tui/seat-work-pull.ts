@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { wireWorkPullKnock, type PullGateVerdict } from './work-pull-knock.js';
 import { hqWorkCellsSync, remoteHandHqEln } from '../kit/remote-hand/hq-ledger.js';
+import { liveSeatWaitingOn, waitingOnLine, type WaitingOnChildren } from '../worker/waiting-on-children.js';
 
 /** 판 칸의 얇은 모양 — goal-drive(handCellState)·ledgerFingerprint 가 읽는다. */
 export interface WorkCell { id: string; title: string; status: string; owner: string | null; priority: string }
@@ -43,6 +44,8 @@ export interface SeatWorkPullDeps {
   /** Run the HQ wrapper (시험 주입) — absent = spawnSync. */
   runHq?: HqRun;
   now?: () => number;
+  /** SUBAGENT-WIP-INVISIBLE — this seat's live children in the registry (시험 주입) · absent = this host's registry · null = unreadable. */
+  waitingOn?: (seat: string) => WaitingOnChildren | null;
   /** 큐 노티스 삽입 — entry.ts 의 queue.enqueueNotice. */
   enqueueNotice: (text: string, source: 'work-pull') => unknown;
   /** idle 문 두드리기 — entry.ts 의 injectKey. */
@@ -126,6 +129,8 @@ export function knockResultOf(r: WorkNextResult & { readonly version?: string; r
     const board = r.version && (r.tried?.length ?? 0) > 1 ? ` · board ${r.version} (${r.versionReason ?? 'fallthrough'})` : '';
     return { kind: 'claimed', cell: { id: r.cell.id }, turnOpensWith: `[SEAT-WORK-PULL · eln work next] ${r.line}${lend}${board}` };
   }
+  // SUBAGENT-WIP-INVISIBLE — HQ's «continue · waiting on N subagents» carries no cell: no turn, the line only.
+  if (r.code === 4 && !(r as { cell?: unknown }).cell) return { kind: 'no-work', evidence: r.line };
   if (r.code === 4) {
     const key = `${seat.toUpperCase()}:${r.cell.id}`;
     let last: number | undefined;
@@ -175,8 +180,14 @@ export function createSeatWorkPull(deps: SeatWorkPullDeps): () => { claimed: str
   const hqEln = deps.hqEln ?? (process.env.ELANOUS_HQ_ELN?.trim() || undefined);
   const pull = deps.pull ?? ((seat: string) => knockResultOf(deps.workNextDeps ? workNext(seat, deps.workNextDeps(seat)) : hqEln ? hqWorkNext(seat, hqEln, deps.runHq) : liveWorkNext(seat), seat,
     { store: deps.wipStore ?? fileWipKnockStore(), now: (deps.now ?? Date.now)() }));
+  const waitingOn = deps.waitingOn ?? ((seat: string) => liveSeatWaitingOn(seat, (deps.now ?? Date.now)()));
   return () => {
     if (deps.busy()) return null;
+    // SUBAGENT-WIP-INVISIBLE — a seat waiting on its own live subagents is working: no claim, no turn (an unreadable
+    // registry = not waiting · the pull goes on as before).
+    let waiting: WaitingOnChildren | null = null;
+    try { waiting = waitingOn(deps.seat); } catch { waiting = null; }
+    if (waiting && waiting.waitingOn > 0) return { noWork: waitingOnLine(waiting) };
     let result: KnockPullResult;
     try { result = pull(deps.seat); } catch (error) { return { noWork: `일감 조회 실패 — ${error instanceof Error ? error.message : String(error)}` }; }
     if (result.kind === 'claimed') {
@@ -202,7 +213,7 @@ export interface SeatWorkPullMountDeps {
   readonly injectKey: (key: unknown) => void;
   readonly queueWake: unknown;
   /** 시험 주입 — 유닛층 pull·판 읽기·claim DB 격리 교체. */
-  readonly pullDeps?: Partial<Pick<SeatWorkPullDeps, 'pull' | 'workNextDeps' | 'wipStore' | 'now'>>;
+  readonly pullDeps?: Partial<Pick<SeatWorkPullDeps, 'pull' | 'workNextDeps' | 'wipStore' | 'now' | 'waitingOn'>>;
   readonly intervalMs?: number;
   readonly schedule?: (fire: () => void, intervalMs: number) => () => void;
   readonly log?: (event: string, data?: Record<string, unknown>) => void;

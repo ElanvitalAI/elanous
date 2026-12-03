@@ -232,8 +232,14 @@ export function latestPublishedPreviousVersion(version: string, ledgerRoot = rel
 
 export function releaseLoopConfig(configPath = getElanousConfigDirOverride() ? join(effectiveInstanceRoot(), 'config.json') : userConfigPath()): ReleaseLoopConfig {
   if (!existsSync(configPath)) return {};
-  const raw = JSON.parse(readFileSync(configPath, 'utf8')) as { release?: { loop?: ReleaseLoopConfig } };
-  return raw.release?.loop ?? {};
+  const raw = JSON.parse(readFileSync(configPath, 'utf8')) as { release?: { loop?: Record<string, unknown> } };
+  const loop = raw.release?.loop;
+  if (!loop || typeof loop !== 'object' || Array.isArray(loop)) return {};
+  // OPS-CONFIG-MINIMIZE-STANDING: strip legacy `release.loop.gateExecutor` residue —
+  // gate executor is selected solely by release ops policy and explicit CLI `--gate-executor`.
+  const { gateExecutor: _retiredGateExecutor, ...clean } = loop;
+  void _retiredGateExecutor;
+  return clean as ReleaseLoopConfig;
 }
 
 /** Cloud VM control is configured separately from graph/gate settings: release.rehearsal.cloudVmCommand. */
@@ -261,17 +267,29 @@ export function releaseRehearsalConfig(configPath = userConfigPath()): ReleaseRe
   return { cloudVmCommand: value.trim() };
 }
 
-/** GATE-HOST-EXECUTOR — the operator's explicit executor choice (`--gate-executor` / `--gate-host`); absent = pod. */
-export interface GateExecutorRequest { executor?: string; host?: string }
+/** GATE-HOST-EXECUTOR ⊕ OPS-CONFIG-MINIMIZE-STANDING (OP #91729 FU) — operator's explicit CLI overrides
+ *  (`--gate-executor` / `--gate-host` / `--gate-pod-pool` / `--op-approval-marker`) so rehearsals and
+ *  one-off runs never need temporary edits to `~/.elanous/config.json`. */
+export interface GateExecutorRequest {
+  executor?: string;
+  host?: string;
+  podPool?: string;
+  opApprovalMarker?: string;
+}
 
 export function buildReleaseRunInput(version: string, deps: UnattendedReleaseDeps = {}, cutCommit?: string, gate: GateExecutorRequest = {}): ReleaseRunInput {
-  const config = deps.config ?? releaseLoopConfig(deps.configPath);
+  const rawConfig = (deps.config ?? releaseLoopConfig(deps.configPath)) as ReleaseLoopConfig & { gateExecutor?: unknown };
+  const { gateExecutor: _retiredGateExecutor, ...config } = rawConfig;
+  void _retiredGateExecutor;
   const graphCutover = releaseGateCutoverPath(config);
   if (gate.executor === undefined && gate.host !== undefined) throw new Error('--gate-host requires --gate-executor host');
+  if (gate.podPool !== undefined && !gate.podPool.trim()) throw new Error('--gate-pod-pool must not be empty');
+  if (gate.opApprovalMarker !== undefined && !gate.opApprovalMarker.trim()) throw new Error('--op-approval-marker must not be empty');
   const previousVersion = latestPublishedPreviousVersion(baseVersion(version), deps.ledgerRoot);
   const rehearsal = readReleaseGateRehearsal(deps.ledgerRoot ?? releaseLedgerRoot(), previousVersion);
+  const effectivePool = gate.podPool?.trim() ?? config.gatePodPool;
   const method = selectReleaseGateMethod({ policy: readReleaseOpsPolicy(deps.policyPath), targetVersion: baseVersion(version),
-    configuredPool: config.gatePodPool, rehearsal });
+    configuredPool: effectivePool, rehearsal });
   debug.log('release.run', 'gate-method-selected', { version, previousVersion, ...method });
   const requested = gate.executor === undefined ? undefined
     : checkGateExecutorChoice(gate.executor, gate.executor === 'host' ? gate.host ?? config.gateRemote : gate.host);
@@ -279,11 +297,11 @@ export function buildReleaseRunInput(version: string, deps: UnattendedReleaseDep
     debug.log('release.run', 'gate-method-override-rejected', { version, requested: requested.executor, selected: method.executor, decision: method.decision });
     throw new Error(`gate executor ${requested.executor} conflicts with release policy ${method.executor}`);
   }
-  if (method.executor === 'pod' && !method.pool) throw new Error('release.loop.gatePodPool is required by release ops policy');
+  if (method.executor === 'pod' && !method.pool) throw new Error('release.loop.gatePodPool or --gate-pod-pool is required by release ops policy');
   return {
     ...config,
     // Every new release run requires an explicit publish decision, including RC rehearsals.
-    opApprovalMarker: config.opApprovalMarker?.trim() || 'publish requires human approval',
+    opApprovalMarker: gate.opApprovalMarker?.trim() || config.opApprovalMarker?.trim() || 'publish requires human approval',
     // Pin the selected route explicitly, even when the config omits the legacy default.
     graphCutover,
     ...(config.graphCutoverEvidenceId === undefined ? {} : { graphCutoverEvidenceId: config.graphCutoverEvidenceId }),
@@ -344,7 +362,7 @@ function assertReleaseCutCompatible(run: GraphRunState, requested: ReleaseRunInp
 }
 
 export async function runUnattendedRelease(
-  opts: { version: string; dryRun?: boolean; cutCommit?: string; branchCutBaseCommit?: string; forceFreeze?: boolean; forceNew?: boolean; mainCut?: boolean; prerelease?: PrereleaseKind; publishAt?: string; gateExecutor?: string; gateHost?: string; triggerEvent?: ReleaseRunInput['triggerEvent'] },
+  opts: { version: string; dryRun?: boolean; cutCommit?: string; branchCutBaseCommit?: string; forceFreeze?: boolean; forceNew?: boolean; mainCut?: boolean; prerelease?: PrereleaseKind; publishAt?: string; gateExecutor?: string; gateHost?: string; gatePodPool?: string; opApprovalMarker?: string; triggerEvent?: ReleaseRunInput['triggerEvent'] },
   deps: UnattendedReleaseDeps = {},
 ): Promise<{ input: ReleaseRunInput; dryRun: boolean; state?: GraphRunState }> {
   // A dry run only builds the input and mutates nothing, so it neither creates nor waits on the OP-seat lock.
@@ -355,7 +373,7 @@ export async function runUnattendedRelease(
 }
 
 async function runUnattendedReleaseLocked(
-  opts: { version: string; dryRun?: boolean; cutCommit?: string; branchCutBaseCommit?: string; forceFreeze?: boolean; forceNew?: boolean; mainCut?: boolean; prerelease?: PrereleaseKind; publishAt?: string; gateExecutor?: string; gateHost?: string; triggerEvent?: ReleaseRunInput['triggerEvent'] },
+  opts: { version: string; dryRun?: boolean; cutCommit?: string; branchCutBaseCommit?: string; forceFreeze?: boolean; forceNew?: boolean; mainCut?: boolean; prerelease?: PrereleaseKind; publishAt?: string; gateExecutor?: string; gateHost?: string; gatePodPool?: string; opApprovalMarker?: string; triggerEvent?: ReleaseRunInput['triggerEvent'] },
   deps: UnattendedReleaseDeps,
 ): Promise<{ input: ReleaseRunInput; dryRun: boolean; state?: GraphRunState }> {
   // RELEASE-BRANCH (10-06): the default cut is a release branch, so main keeps landing and the run no longer needs a
@@ -371,7 +389,12 @@ async function runUnattendedReleaseLocked(
     }
   }
   const version = resolveRunVersion(opts.version, opts.prerelease, deps);
-  const input = buildReleaseRunInput(version, deps, opts.cutCommit, { executor: opts.gateExecutor, host: opts.gateHost });
+  const input = buildReleaseRunInput(version, deps, opts.cutCommit, {
+    executor: opts.gateExecutor,
+    host: opts.gateHost,
+    podPool: opts.gatePodPool,
+    opApprovalMarker: opts.opApprovalMarker,
+  });
   if (opts.triggerEvent) input.triggerEvent = opts.triggerEvent;
   if (opts.publishAt !== undefined) {
     const invalid = publishAtError(opts.publishAt);

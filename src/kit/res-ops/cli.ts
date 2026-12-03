@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import type { ResOpsScriptId } from './actor-ledger.js';
 import { runHostMaintDrain, runHostMaintRestore, type HostMaintState } from './host-maint.js';
+import { evaluatePoolGate, type PoolGateMemberProbe, type PoolGateMemberState } from './pool-gate.js';
 import { loadResOpsScriptMap } from './registry.js';
 import { collectResUtil, type HostUtilSample } from './res-util.js';
 import { runTrainManagerTick, type TrainLaneSnapshot } from './train-manager.js';
@@ -78,6 +79,23 @@ export async function runResOpsCli(scriptId: ResOpsScriptId, argv: readonly stri
       });
       console.log(JSON.stringify(res));
       return 0;
+    }
+
+    if (scriptId === 'pool-gate') {
+      const res = evaluatePoolGate({
+        stateRoot,
+        actor,
+        nowMs: typeof payload.nowMs === 'number' ? payload.nowMs : Date.now(),
+        drillWindow: Boolean(payload.drillWindow),
+        currentPodPool: (payload.currentPodPool as string[] | undefined) ?? [],
+        probes: (payload.probes as PoolGateMemberProbe[] | undefined) ?? [],
+        state: (payload.state as Record<string, PoolGateMemberState> | undefined) ?? {},
+        policy: map.policies.poolGate,
+        fallbackSpec: typeof payload.fallbackSpec === 'string' ? payload.fallbackSpec : undefined,
+        dryRun,
+      });
+      console.log(JSON.stringify(res));
+      return res.ok ? 0 : 1;
     }
 
     if (scriptId === 'res-util') {

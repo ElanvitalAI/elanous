@@ -41,3 +41,11 @@
 - 종류: heuristic
 - 검증: 2026-10-14 참 (RFC-run-doctor-and-postmortem §3·§6)
 - 출처: 내부 문서 `RFC-run-doctor-and-postmortem-as-early-force-2026-10-14` · 상태: active
+
+## K-RUN-DOCTOR-006 «규칙 할 일 없음» ≠ «손이 풀림» — 엘란 자기 점검 (2026-12-03)
+- 상황: 기한 카드까지 보냈는데(사다리 단계 소진) 손이 그대로 멈춰 있을 때 · 승인 창 손에 우편 답이 왔을 때 · 화면이 «⟳ 재기동 필요»/«Could not process the request» 일 때 · 손의 호스트가 패널 목록에서 사라졌을 때.
+- 처방(힐링): 승인 창은 영수 문 하나(우편 답·키 입력으로 안 풀림 → 기한 카드 → 기한 넘으면 사람) · 옛 판 = 같은 세션 재기동 · 공급자 오류 = 이어가기 한 줄 → 반복이면 수호자에 두뇌 전환 제안 · 오류/호스트 다운/무출력 손이 WIP 를 30분 넘게 쥐면 반납 → DSP 재배정. 단계가 소진된 채 15분 = 자기 점검 위반 → 두뇌 한 턴(울타리 안 표).
+- 재는 명령: eln loop agent run-doctor status · hand-stall-kpi.json(handsStalledMin · stallToResolveP50 · handsIdleWithWork) · kpi-accountability.jsonl
+- 종류: heuristic
+- 검증: 2026-12-03 참 (src/loop-agent/bodies/run-doctor-full-elan.sim.test.ts S1~S10)
+- 출처: 대표 12-03 16:2x «런닥터 풀 엘란으로» · 16:3x 엘란 지능 계약 · 상태: active

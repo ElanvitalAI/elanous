@@ -1,0 +1,40 @@
+# REMOTE-HOST-SCHED-INVENTORY (0.4.6 P1) — policy SSOT for remote hand host crontab/launchd/systemd
+# schedule patrol and OP-approved guardian absorption of legacy search-watch units.
+version: 1
+schedulers:
+  - crontab
+  - launchd
+  - systemd
+guardian_owner: "loop:guardian"
+requires_op_approval: true
+classify_rules:
+  guardian_absorb:
+    - id: remote-hq-search-watch
+      tokens: ["remote-hq-search-watch"]
+      reason: "legacy remote HQ search-watch daemon absorbed into guardian patrol"
+    - id: res-hq-search-watch
+      tokens: ["res-hq-search-watch"]
+      reason: "legacy RES HQ search-watch daemon absorbed into guardian patrol"
+    - id: generic-hq-search-watch
+      tokens: ["hq-search-watch"]
+      reason: "legacy HQ search-watch unit absorbed into guardian patrol"
+  keep_runtime:
+    - id: nexus-daemon
+      tokens: ["elanous.nexus", "elanous-nexus", "nexus-daemon"]
+      reason: "core nexus daemon kept on launchd/systemd"
+    - id: trigger-tick
+      tokens: ["loop trigger tick", "graph-trigger-tick"]
+      reason: "single safety-net trigger tick line"
+    - id: host-heartbeat
+      tokens: ["hq heartbeat", "guardian deadman", "host-ready"]
+      reason: "host-scoped liveness and readiness probe"
+  retire_candidate:
+    - id: expired-demo
+      tokens: ["demo-live-smoke"]
+      reason: "expired demo smoke schedule"
+    - id: decom-evidence
+      tokens: ["decom/evidence/"]
+      reason: "decommissioned host evidence script"
+launchd_ignore_prefixes:
+  - "com.apple."
+  - "application.com.apple."

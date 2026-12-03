@@ -14,11 +14,11 @@ export type DeterministicFailureClass = 'no-usable-provider' | 'provider-not-all
 
 /**
  * Skip reasons that come from configuration, so a retry meets them again. Source: src/llm.ts FallbackCandidateSkipReason
- * (`unknown-step` · `folded-into-earlier-step`) plus the provider allow check (`provider-not-allowed`).
+ * (`unknown-step` · `folded-into-earlier-step` · `acp-route-pinned`) plus the provider allow check (`provider-not-allowed`).
  * `already-attempted` / `not-available` mean the providers failed or were down THIS turn (429 · 5xx · exhaustion) —
  * transient, so the one repair stays (JUD #38634 ⓑ).
  */
-const CONFIG_DECIDED_REASONS: ReadonlySet<string> = new Set(['provider-not-allowed', 'unknown-step', 'folded-into-earlier-step']);
+const CONFIG_DECIDED_REASONS: ReadonlySet<string> = new Set(['provider-not-allowed', 'unknown-step', 'folded-into-earlier-step', 'acp-route-pinned']);
 
 export type RepairRetryVerdict =
   | { readonly retry: true }

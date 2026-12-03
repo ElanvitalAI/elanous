@@ -64,6 +64,8 @@ export interface SnapshotCliDeps {
   readonly syncWaitingCases?: (findings: readonly WaitingFinding[], now: Date) => void;
   /** WORK-BLOCK-CLOCK — the open-block clock sweep (default: live, on a saved run). */
   readonly syncBlockClock?: (now: Date) => unknown;
+  /** WORK-STIMULUS-PULL — sweep supply holes with cross-version predecessor resolution (default: live on a saved run · none under test). */
+  readonly syncSupplyHoles?: (now: Date) => unknown;
   /** OP-TURN-STATE-FIRST — rank the one top blocker of this run (default: live on a saved run · none under test). */
   readonly topBlocker?: ((snap: FedSnapshot, results: Readonly<Record<string, string | null>>, now: Date) => Pick<FedSnapshot, 'top' | 'topKpi'>) | null;
 }
@@ -229,6 +231,7 @@ async function runFedSnapshotOnce(opts: { json?: boolean; anomalies?: boolean; s
       results['waiting-cases'] = findings.length ? `${findings.length} case(s) synced to the waiter's coordinator (SLA → OP)` : null;
     } catch (e) { debug.log('fed.observe', 'waiting-cases-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
   }
+  const underTest = process.env.BUN_TEST !== undefined || process.env.NODE_ENV === 'test';
   // WORK-BLOCK-CLOCK — the unanswered-block sweep (case → climb → release) rides the same saved run (fail-soft).
   if (opts.save !== false) {
     try {
@@ -237,8 +240,17 @@ async function runFedSnapshotOnce(opts: { json?: boolean; anomalies?: boolean; s
       results['block-clock'] = r && typeof r === 'object' ? `sweep opened ${len(r.opened)} · escalated ${len(r.escalated)} · released ${len(r.released)} · resolved ${len(r.resolved)} (work-pull.yaml block.clock)` : null;
     }
     catch (e) { debug.log('fed.observe', 'block-clock-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
+    // WORK-STIMULUS-PULL — sweep cross-version-aware supply holes once per saved fed snapshot (fail-soft).
+    try {
+      const sweep = deps.syncSupplyHoles ?? (!underTest ? (await import('../kit/work-pull/board-walk-live.js')).liveSyncSupplyHoles : null);
+      const r = sweep?.(now) as { holes?: unknown[]; opened?: unknown[]; resolved?: unknown[] } | null | undefined;
+      if (r && typeof r === 'object') {
+        const len = (x: unknown[] | undefined) => (Array.isArray(x) ? x.length : 0);
+        results['supply-holes'] = `holes ${len(r.holes)} · opened ${len(r.opened)} · resolved ${len(r.resolved)} (work-pull.yaml stimulus.supply_hole)`;
+      }
+    }
+    catch (e) { debug.log('fed.observe', 'supply-holes-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
   }
-  const underTest = process.env.BUN_TEST !== undefined || process.env.NODE_ENV === 'test';
   const rank = deps.topBlocker === undefined ? (opts.save !== false && !underTest ? liveTopBlocker : null) : deps.topBlocker;
   if (rank) snap = { ...snap, ...rank(snap, results, now) };
   const saved = opts.save === false ? false : (deps.save ?? saveSnapshot)(snap);

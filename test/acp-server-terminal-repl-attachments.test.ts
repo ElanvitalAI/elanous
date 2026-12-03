@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 
 import { runAcpServer } from '../src/acp/server.js';
 import type { NormalizedAttachment } from '../src/acp/content-blocks.js';
@@ -11,7 +11,7 @@ import type {
 } from '../src/acp/transport/index.js';
 
 interface Harness {
-  conn: ClientSideConnection;
+  conn: acp.ClientConnection;
   shutdown(): Promise<void>;
 }
 
@@ -38,12 +38,12 @@ async function bootHarness(opts: {
   });
   acpDone.catch(() => { /* aborted shutdown is expected */ });
 
-  const stream = ndJsonStream(bridge.b.writable, bridge.b.readable);
-  const conn = new ClientSideConnection(() => ({
-    async requestPermission() {
+  const stream = acp.ndJsonStream(bridge.b.writable, bridge.b.readable);
+  const conn = acp.client({ name: 'test' })
+    .onRequest(acp.methods.client.session.requestPermission, async () => {
       return { outcome: { outcome: 'cancelled' as const } };
-    },
-  }), stream);
+    })
+    .connect(stream);
 
   const transportConn: AcpTransportConnection = {
     readable: bridge.a.readable,
@@ -94,10 +94,10 @@ describe('ACP terminal/repl/exec attachments', () => {
       },
     });
 
-    await harness.conn.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const { sessionId } = await harness.conn.newSession({ cwd: process.cwd(), mcpServers: [] });
+    await harness.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await harness.conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
 
-    const res = await harness.conn.extMethod('terminal/repl/exec', {
+    const res = await harness.conn.agent.request('terminal/repl/exec', {
       sessionId,
       terminalId: 'tid-test',
       line: ':agent inspect attachments',

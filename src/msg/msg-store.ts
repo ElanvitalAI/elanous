@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import { debug } from '../debug/log.js';
+import { debug, redactSecretText } from '../debug/log.js';
 import { validateProvenance, type Provenance } from '../provenance/provenance.js';
 import { currentReceiptState, hasReceiptTable, latestReceiptIdOn, receiptsCheckNeedsStart, TERMINAL_RECEIPT_STATES, legacyIntent, listReceiptsOn, MSG_RECEIPTS_SCHEMA, recordReceiptOn, type Receipt, type ReceiptInput, type ReceiptQuery, type ReceiptRecordOutcome, type ReceiptSource, type ReceiptState } from './msg-receipts.js';
 import { resolveAutoThread } from './msg-thread-auto.js';
@@ -1257,7 +1257,14 @@ export class MsgStore {
   }
 
   private insertMessage(input: MessageEnvelope, attemptToken?: string): Message {
-    const msg = validateMessageEnvelope(input);
+    // RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: central mail write boundary masks secrets across CLI, MsgAsk, MsgPost, and direct store writes.
+    const redactedInput: MessageEnvelope = {
+      ...input,
+      body: redactSecretText(input.body),
+      ...(input.doneWhen !== undefined ? { doneWhen: redactSecretText(input.doneWhen) } : {}),
+      ...(input.goal !== undefined ? { goal: redactSecretText(input.goal) } : {}),
+    };
+    const msg = validateMessageEnvelope(redactedInput);
     // ③ 이행된 원문에도 답장은 된다 — 운영 miss 일 때 보관 원장에 원문이 있으면 유효한 답장 대상이다.
     if (msg.replyTo !== undefined && this.db.query('SELECT 1 FROM msg_messages WHERE id = ?').get(msg.replyTo) === null
       && this.archivedMessagesWhere('id = ?', [msg.replyTo], 1).length === 0) {
@@ -1387,7 +1394,7 @@ export class MsgStore {
       if (row === null) return null;
       const current = this.getMessage(row.id);
       if (current === null) return null;
-      const merged = appendedBody(current.body, body, now);
+      const merged = appendedBody(current.body, redactSecretText(body), now);
       this.db.query('UPDATE msg_messages SET body = ? WHERE id = ?').run(merged, row.id);
       if (columnPresent(this.db, 'body_sha256')) this.db.query('UPDATE msg_messages SET body_sha256 = ? WHERE id = ?').run(messageBodySha256(merged), row.id);
       return this.getMessage(row.id);

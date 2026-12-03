@@ -138,7 +138,7 @@ blockAnswer:
   #     12-01 (AUTHOR-RESOLVE PR): 12 receipt blocks in 4 h on TRAIN-MANAGER · JUD · TC, 6 closed only by the 90-min clock, every one
   #     «PR #… head … PREGATE-GREEN — 착지/판정 대기». Nobody answers a park; the hand is freed (release) and the land graph /
   #     judge butler finish the cell (an open PR keeps the cell held for other hands — work-pull door.open_pr_hold_min).
-  openPatterns: [E, F, G]
+  openPatterns: [E, F, G, H]
   # The signer of the answer mail per pattern (a declared system sender) · absent = the steward's address.
   answerBy: { E: RUN-DOCTOR }
   # topic → the lookup the live facts reader runs (src/kit/mail-route/runner-status.ts · block-answer-live.ts liveLookups).
@@ -150,6 +150,8 @@ blockAnswer:
   # were «who writes this cell now · may I take over» with this answer.
   successor: "단일 승계자 = 너: 기존 작성자에게 인계 요청 1회(eln msg post --to <작성자> --refs cell:<칸>) · 30분 무응답이면 보존 사본(가지 push 또는 diff 파일 + SHA)을 칸 근거에 남기고 인수 · 재발사가 아니다."
   rules:
+    # Exact status-only PREGATE park backed by the author’s open cell PR (QA 4h ledger).
+    - { pattern: H, when: { pregatePark: true }, action: release }
     - { pattern: E, when: { about: runner, runner: live }, action: release }
     - { pattern: E, when: { about: runner, runner: stale }, action: proceed }
     - { pattern: E, when: { about: runner, runner: none }, action: proceed }
@@ -167,6 +169,7 @@ blockAnswer:
     - { pattern: B, when: { cellPr: true }, action: proceed }
   # The answer text per pattern-action (OPS-RULES §판정·증거 · work-pull.yaml writer.lease_min · door.open_pr_hold_min).
   answers:
+    H-release: "기존 PR의 pregate 상태 대기다. 영수·실패 확인과 판정은 착지 줄에서 이어간다. 재시험이나 green을 뜻하지 않는다. 손은 다음 칸으로 진행한다."
     A-release: "재배정 결정(손 판단 범위): 이 칸은 풀로 돌린다 — 다음 자유 손이 eln work next 로 집는다. 너는 지금 수행선 하나만 계속하고, 그 수행선이 착지·반환될 때까지 이 칸을 다시 집지 않는다. WIP 충돌은 block 이 아니라 eln work release <칸>."
     A-proceed: "이 칸이 네 열린 PR 의 칸 = 네 수행선이다. 활성 칸으로 잡고 계속한다(eln work next 가 먼저 돌려준다)."
     B-proceed: "판정 기준(OPS-RULES §판정·증거): 같은 diff 영수 + focused exit 0 충분 · main 병합으로 head 가 바뀌어도 유효 · 원출력을 칸·PR·evidence 에서 못 찾으면 «중복 시험» 아님 → 네가 시험 우주에서 done-when 장면 1회 실행 · 실행 HEAD·명령·exit·원출력을 칸 근거에 붙이면 손 몫 끝 · 서명은 JUD 판정 줄(기다리지 않는다). 영수·독립 판정 부재는 green 금지이지 시험 시작 금지가 아니다."

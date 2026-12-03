@@ -11,13 +11,13 @@
 //   수복과 인계 — stop goes only through the control door request (mode «quit», no bypass); approve/reject carry the pane's open
 //              approval card id when this host has one (APPROVAL-ONE-CARD-MANY-SURFACES · answered by id through the Nexus
 //              answer door), else they stay owner-key actions (answer in that terminal) — nothing is sent from here.
-import { hostReachVerdict, parsePaneRows, parseRemoteRows, UNREACHABLE_MARK, wordOfState, type PaneRow } from './attach-view.js';
+import { hostReachVerdict, parsePaneRows, parseRemoteRows, UNREACHABLE_MARK, type PaneRow } from './attach-view.js';
 import type { HostReach } from './federation.js';
 import { tabMenuDoorRequest, type DoorRequest } from './migrate-door.js';
-import { seatMarks } from './seat-marks.js';
-import { agentPanelRows, logicalSpaceRows, markInput, withCommands } from './space-tabs-view.js';
+import { agentPanelRows, effectiveSeatMarks, logicalSpaceRows, withCommands } from './space-tabs-view.js';
 import { TAB_MENU_ACTIONS } from './tab-badge.js';
 import type { StatusWord } from './status-vocab.js';
+import type { SubagentStatusColor, SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
 
 export interface AgentsListHost { readonly name: string; readonly reach: HostReach; readonly badge: string }
 
@@ -27,6 +27,21 @@ export type AgentsListAction =
   | { readonly kind: 'approve' | 'reject'; readonly via: 'card'; readonly approvalId: string; readonly expiresAt: number; readonly title: string }
   /** No card (an agent CLI that opens none · a remote host's pane): only the owner key in that terminal answers. */
   | { readonly kind: 'approve' | 'reject'; readonly via: 'owner-key' };
+
+export interface AgentsListSubagentRow {
+  readonly workerId: string;
+  readonly goal: string;
+  readonly state: string;
+  readonly color: SubagentStatusColor;
+  readonly currentTool: string | null;
+  readonly elapsedText: string;
+  readonly tier: string;
+  readonly collapsed: boolean;
+  readonly line: string;
+  readonly spectatorPaneId: string;
+  readonly resultSummary?: string;
+  readonly failureReason?: string;
+}
 
 export interface AgentsListRow {
   readonly pane: string;
@@ -47,6 +62,10 @@ export interface AgentsListRow {
   /** Last known row of a host now reported down (ELS-REMOTE-MARKER) — never live, no actions. */
   readonly stale: boolean;
   readonly actions: readonly AgentsListAction[];
+  /** SUBAGENT-WORKING-UX: parent WIP count (>0 when subagents are active even if parent waits), badge & rows from Worker Registry. */
+  readonly wipCount?: number;
+  readonly subagentBadge?: string;
+  readonly subagents?: readonly AgentsListSubagentRow[];
 }
 
 export interface AgentsListView {
@@ -60,6 +79,8 @@ export interface AgentsListOptions {
   readonly lastKnown?: readonly AgentsListRow[];
   /** This host's open approval cards by pane id (FileApprovalCardStore.openByPane) — local rows only. */
   readonly cards?: ReadonlyMap<string, { readonly approvalId: string; readonly expiresAt: number; readonly title: string }>;
+  /** SUBAGENT-WORKING-UX: canonical Worker Registry projection shared across all 4 UX surfaces. */
+  readonly subagentUx?: SubagentUxProjection;
 }
 
 const STOP_SPEC = TAB_MENU_ACTIONS.find((spec) => spec.action === 'stop');
@@ -101,11 +122,29 @@ export function agentsListView(fedListJson: string, opts: AgentsListOptions = {}
   const local = localPart(fedListJson);
   const shown = logicalSpaceRows(withCommands([...parsePaneRows(local), ...parseRemoteRows(fedListJson)], local));
   const agents: AgentsListRow[] = agentPanelRows(shown.map((row) => ({ row })), shown).map(({ entry: { row }, exited }) => {
-    const marks = seatMarks(markInput(row));
+    const subGroup = opts.subagentUx?.parentGroup(row.pane);
+    const { marks, word } = effectiveSeatMarks(row, subGroup);
     const asking = marks.needsPerson;
+    const subagents: AgentsListSubagentRow[] | undefined = subGroup && subGroup.children.length > 0
+      ? subGroup.children.map((c) => ({
+          workerId: c.workerId,
+          goal: c.goal,
+          state: c.state,
+          color: c.color,
+          currentTool: c.currentTool,
+          elapsedText: c.elapsedText,
+          tier: c.tier,
+          collapsed: c.collapsed,
+          line: c.line,
+          spectatorPaneId: c.spectatorPaneId,
+          ...(c.resultSummary ? { resultSummary: c.resultSummary } : {}),
+          ...(c.failureReason ? { failureReason: c.failureReason } : {}),
+        }))
+      : undefined;
     return { pane: row.pane, host: row.remote ?? localHost, space: row.remoteSpace ?? row.workspace.replace(/^⇄\S+ /u, ''), reach: row.remote ? 'up' as const : 'local' as const, ...(row.seat ? { seat: row.seat } : {}),
-      title: row.title, word: wordOfState(row.state), activity: marks.activity, attention: marks.attention, asking, unread: row.unread ?? 0,
-      exited, stale: false, actions: exited ? [] : actionsOf(row, asking, opts.cards) };
+      title: row.title, word, activity: marks.activity, attention: marks.attention, asking, unread: row.unread ?? 0,
+      exited, stale: false, actions: exited ? [] : actionsOf(row, asking, opts.cards),
+      ...(subGroup ? { wipCount: subGroup.wipCount, ...(subGroup.badgeText ? { subagentBadge: subGroup.badgeText } : {}), ...(subagents ? { subagents } : {}) } : {}) };
   });
   const down = new Set(hosts.filter((host) => host.reach === 'down').map((host) => host.name));
   const freshHosts = new Set(agents.map((row) => row.host));

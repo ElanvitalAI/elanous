@@ -227,6 +227,7 @@ else if (args[0] === 'worktree' && args[1] === 'add') {
   }
 } else if (args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin') console.log(state.remoteUrl || 'git@example.com:repo.git');
 else if (args[0] === 'add') { /* staged in the caller's worktree */ }
+else if (args[0] === 'status') { if (state.statusOut) console.log(state.statusOut); }
 else if (args[0] === 'commit') console.log('[cut ' + (state.cutHead || 'cut-head-sha') + ']');
 else if (args[0] === 'rev-parse' && args[1] === 'HEAD') console.log(state.prHead || state.cutHead || 'cut-head-sha');
 else if (args[0] === 'push') console.log('*\\t' + args[4] + '\\t[new branch]');

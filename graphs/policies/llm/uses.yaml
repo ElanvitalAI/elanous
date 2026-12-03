@@ -49,10 +49,18 @@ uses:
     sticky: pr
     # How each reviewer runs under `eln self review`: model = the resource-facts LLM route of `engine` · acp_backend = run it over ACP.
     reviewers:
-      terra: { engine: terra }
-      claude-acp: { engine: claude-acp, acp_backend: claude }
-      gemini-acp: { engine: gemini-acp, acp_backend: agy }
-      grok: { engine: grok }
+      terra: { engine: terra, acp_backend: codex, channels: [native, acp] }
+      claude-acp: { engine: claude-acp, acp_backend: claude, channels: [acp] }
+      gemini-acp: { engine: gemini-acp, acp_backend: agy, channels: [acp] }
+      grok: { engine: grok, acp_backend: grok, channels: [native, acp] }
+    # REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): each subscription is reached by every
+    # sanctioned channel — native = our provider call on the subscription (terra: codex OAuth · grok: the CLI-session proxy) ·
+    # acp = the vendor CLI over ACP (terra: `codex app-server` · grok: `grok agent stdio` · claude: claude-agent-acp · gemini: agy).
+    # Claude has no native channel: a Claude subscription is sanctioned only through Claude Code (ACP adapter), never a direct API
+    # call · agy likewise (official CLI only). Order: native-first | acp-first | split (split: { native: N, acp: M } — by PR
+    # number, same PR = same order). A failed channel switches to the OTHER channel of the SAME subscription before the next
+    # reviewer · never to a paid route (native runs subscription-only: no API key, no 401→key downgrade). Read-only both ways.
+    channel: { order: native-first }
     # terra blocked = every openai-codex account at/above this level · claude-acp blocked = every review account of accounts.yaml
     # claude is not logged in / rejected / overage / seven_day ≥ hands.yaml claude_code.fuel.stop_at · gemini-acp blocked = agy
     # missing or its gemini group out (accounts.yaml agy · block_min when the error states no reset).
@@ -76,8 +84,7 @@ uses:
       reviewer_family: { terra: codex, claude-acp: claude, gemini-acp: gemini, grok: grok }
       # 정규식(대소문자 무시) · in: branch = head 가지 이름에만 · in: commits = 커밋 메시지(트레일러)에만 · PR 본문은 보지 않는다.
       author_signals:
-        - { family: claude, in: commits, re: '^co-authored-by:\s*claude\b|generated with \[claude code\]' }
-        - { family: claude, in: branch, re: '(^|[/_-])(claude|cc)([/_-]|$)' }
+        # claude 신호 없음(대표 12-03 20:2x «Claude ACP 리뷰어가 Claude 작성 PR 을 리뷰 못 한다 ← 빼 주세요») — claude-acp 가 Claude 작성 PR 도 리뷰한다.
         - { family: gemini, in: commits, re: '^co-authored-by:\s*gemini\b' }
         - { family: gemini, in: branch, re: '(^|[/_-])(agy|gemini)([/_-]|$)' }
         - { family: codex, in: commits, re: '^co-authored-by:\s*(codex|openai)\b' }
@@ -104,7 +111,8 @@ uses:
     on_exhausted: author-fails   # the caller sees the last error, unchanged
     acp_timeout_sec: 600
     # a guardian level sample older than this (minutes) is not trusted to say «window full» — the call goes to the ACP fallbacks.
-    pay_sample_max_age_min: 30
+    # 45 = accounts.yaml levels.state_max_age_min (the guardian rewrites every 30 min + one pulse · ELAN-BRAIN-ROUTE-COOLDOWN).
+    pay_sample_max_age_min: 45
 
   # Judging turns (role judge) ride the role path: openai-codex accounts in accounts.yaml order, then accounts.yaml `fallback`
   # (codex-credits → openrouter). Declared here so the one table shows it; the chain itself is accounts.yaml's.
@@ -139,8 +147,25 @@ uses:
       super:  [route:grok, route:glm-plan, route:luna-openrouter]
       high:   [route:glm-plan, route:grok, route:luna-openrouter]
       base:   [route:luna-openrouter, route:glm-plan]
+      # BRAIN-GRADES (GUARDIAN-TO-ELAN · 대표 12-03 04:4x «두뇌 등급» ⊕ 05:2x «sol 이 더 높은 지능» ⊕ «핵심 플레이어 = COS·수호자·OP 3 · 나머지
+      # terra 급 · 반복형은 luna 급»): the judge organ of an Elan (agent.yaml `fire.brain.grade`) — runs only on a fire (budget =
+      # fires/day in the agent's policies, not turns/hour). Subscription window full → the next step (LLM mix pacing) · every step
+      # blocked → the judge says «blocked»: rung 1 (deterministic) stays, the first-class owner gets one card. Assigned today:
+      # GUARDIAN = apex only (FU · eln OP decides: COS · OP = apex · other coordinators = brain-high · repeat loops = brain-base).
+      # owner: GUARDIAN — the order inside a grade is what the guardian's 연료관 tunes by subscription window · balance · pace.
+      # 대표 12-03 13:2x confirmed the brain-tier table incl. Gemini (agy hydrogen): apex sol → terra → claude-acp → agy-acp → grok ·
+      # terra grade terra → claude-acp → agy-acp → grok · luna grade luna → luna-openrouter (gemini-acp = the agy hydrogen route).
+      apex:       [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:claude-acp, route:gemini-acp, route:grok]
+      brain-high: [{ route: terra-default, pay: subscription_only }, route:claude-acp, route:gemini-acp, route:grok]
+      brain-base: [{ route: luna-default, pay: subscription_only }, route:luna-openrouter]   # FU: Claude haiku · zai glm-flash have no LLM route id yet (roles.yaml alias glm-flash = hands only)
     subscription_full_at: L3        # guardian level at/above which a codex window counts as full (the review blocked.terra level)
-    pay_sample_max_age_min: 30      # the same freshness rule authoring used (a stale L3 may hide a reset)
+    # ELAN-BRAIN-ROUTE-COOLDOWN (대표 12-03): 30 = the guardian's own rewrite period (fuel-phase STATE_REFRESH_MS) — with steady L0
+    # levels the state is only rewritten at ≥30 min on the next pulse, so a 30-min limit skipped sol/terra about a third of
+    # the time and the Elan brains fell to claude/gemini while codex sat at 0–1%. 45 = accounts.yaml levels.state_max_age_min.
+    pay_sample_max_age_min: 45      # the same freshness rule authoring uses (a stale L3 may hide a reset)
+    # ELAN-BRAIN-ROUTE-COOLDOWN: a step that threw or streamed nothing is parked this long, then asked again in the grade's order
+    # (was: parked for the whole nexus process — 12-03 09:1xZ one failure kept every Elan brain on agy gemini for the day).
+    failed_step_cooldown_min: 10
     # Watch (대표 12:0x): the OpenRouter balance under this many US dollars → one guardian incident (the voice keeps running).
     alerts:
       - { provider: openrouter, balance_below: 300, raise: guardian-incident }
@@ -166,6 +191,22 @@ uses:
 
 # Never a reviewer or an author, in any slot or fallback (CEO 11-01 22:4x).
 forbid: [glm, zai, z-ai, zhipu]
+
+# ACP-FALLBACK-SUBSCRIPTION (대표 12-03 13:2x approved · ACP parity matrix row 14 · «subscription → subscription only»): a turn whose
+# brain is a subscription CLI over ACP (`claude:` / `agy:` model refs) and fails over (quota · login · crash · no progress) walks
+# this list of LLM route ids in order — never llm.fallbackChain, never the automatic candidates, never a paid metered API. Each
+# step must be a route with cost subscription (lint); codex / grok are skipped while their login is an API key (paid). One step
+# per provider. Every step out → the last error, as before. An empty list = the turn stays pinned to its ACP brain.
+# ONE reader: src/llm/acp-llm/subscription-fallback.ts (the router: llm.ts explainFallbackCandidates · tool-less turns too).
+# Order = 대표 12-03 priority codex → claude → agy → grok → glm (18:1x: the Z.ai GLM Coding Plan after the four subscriptions — a plan
+# key, not metered). The same list orders onboarding's brain pick (`elanous llm detect --probe --apply`): signed-in subscriptions in
+# this order first, a paid API key never ahead of a signed-in subscription. OpenRouter (credits) is never here — a paid key is used
+# only when the person chose it at onboarding.
+# GROK-NATIVE-PRIMARY (CEO 12-03 19:3x): a failed native grok turn (not signed in · 401 after a failed refresh) walks this same
+# list — the grok provider never answers with XAI_API_KEY. grok's official path is NATIVE (the subscription proxy, primary);
+# ACP `grok agent stdio` is the auxiliary channel.
+subscription_fallback:
+  order: [terra-default, claude-acp, gemini-acp, grok, glm-plan]
 
 # Where terra may run — a policy value, not a code rule (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기» lifts the 12-01 11:3x
 # TERRA-OP-ONLY of the codex-out days). allowed_uses = uses that may always name terra · hands_when = when terra may sit in a hand

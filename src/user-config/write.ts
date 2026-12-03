@@ -409,7 +409,6 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
         const defaults = vwEntryDefaults[name];
         const value = stripUndef({
           resident: entry.resident !== defaults.resident ? entry.resident : undefined,
-          foregroundOnStartup: entry.foregroundOnStartup === true ? true : undefined,
         });
         const preserveForOrder = JSON.stringify(order) !== JSON.stringify(vwOrderDefault);
         return [name, (Object.keys(value).length > 0 || preserveForOrder) ? value : undefined] as const;

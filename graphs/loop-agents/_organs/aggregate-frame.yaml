@@ -1,0 +1,13 @@
+# Shared aggregate graph frame: the captain merges, verifies, and routes conflicts to a closed decision.
+version: 1
+graph_id: organ-aggregate
+aggregate: { node: aggregate, recipe: 'handler:organ-package' }
+check: { prefix: 'check-', recipe: 'handler:organ-check' }
+conflict: { node: conflict, recipe: 'handler:organ-conflict' }
+decide: { node: decide, recipe: 'handler:organ-conflict-decide' }
+terminals:
+  - { node_id: package-ok, kind: gate, status: done }
+  - { node_id: reassign, kind: gate, status: done }
+  - { node_id: accepted, kind: gate, status: done }
+  - { node_id: ask-owner, kind: gate, status: done }
+  - { node_id: missing, kind: gate, status: failed }

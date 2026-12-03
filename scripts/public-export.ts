@@ -214,8 +214,15 @@ export function loadExportConfig(root: string, file = DEFAULT_EXPORT_CONFIG): Ex
   };
 }
 
+// 글롭은 한 번만 컴파일한다 — 종전엔 호출마다 `new Bun.Glob` 이었다(규칙 × 파일 × 패턴 · PUBLIC-EXPORT-GATE-TIMEOUT).
+const GLOBS = new Map<string, Bun.Glob>();
+function glob(pattern: string): Bun.Glob {
+  let compiled = GLOBS.get(pattern);
+  if (!compiled) { compiled = new Bun.Glob(pattern); GLOBS.set(pattern, compiled); }
+  return compiled;
+}
 function matches(path: string, patterns: readonly string[]): boolean {
-  return patterns.some((pattern) => new Bun.Glob(pattern).match(path));
+  return patterns.some((pattern) => glob(pattern).match(path));
 }
 
 /** 추적 파일 중 include 에 걸리고 exclude 에 안 걸리는 것. replace 의 «대상» 경로는 원본판을 빼고 공개판으로 바꾼다. */
@@ -286,13 +293,24 @@ export function transformExportFiles(contents: ReadonlyMap<string, string>, conf
   const result = new Map(contents);
   const exported = new Set([...exportedFiles, ...Object.keys(config.replace)]);
   const counts: TransformCount[] = [];
+  // 주석 범위는 «그 파일의 지금 글»에만 달렸다 — 규칙마다 TS 스캐너를 다시 돌리지 않고(종전 규칙 5 × 파일 2만 = gcp1 138초)
+  // 글이 그대로인 동안 재사용한다. 앞 규칙이 글을 바꾸면 그 파일만 다시 잰다(키 = 글 자체).
+  const commentCache = new Map<string, { text: string; ranges: Array<[number, number]> }>();
+  const commentsOf = (file: string, text: string): Array<[number, number]> => {
+    const cached = commentCache.get(file);
+    if (cached && cached.text === text) return cached.ranges;
+    const ranges = commentRanges(file, text);
+    commentCache.set(file, { text, ranges });
+    return ranges;
+  };
   for (const rule of config.transforms ?? []) {
     const pattern = new RegExp(rule.pattern, 'gu');
     let files = 0;
     let places = 0;
     for (const [file, text] of result) {
       if (!matches(file, rule.files) || text.includes('\u0000')) continue;
-      const ranges = rule.where === 'any' ? [[0, text.length]] : rule.where === 'markdown' ? (/\.md$/i.test(file) ? [[0, text.length]] : []) : commentRanges(file, text);
+      // ⛔ 복사본을 뒤집는다 — 캐시된 배열을 제자리에서 뒤집으면 다음 규칙이 거꾸로 된 범위를 받는다.
+      const ranges = rule.where === 'any' ? [[0, text.length]] : rule.where === 'markdown' ? (/\.md$/i.test(file) ? [[0, text.length]] : []) : [...commentsOf(file, text)];
       let changed = 0;
       let output = text;
       for (const [from, to] of ranges.reverse()) {
@@ -308,7 +326,8 @@ export function transformExportFiles(contents: ReadonlyMap<string, string>, conf
           changed++;
           return replacement;
         });
-        output = output.slice(0, from) + replaced + output.slice(to);
+        // 바뀐 조각만 이어 붙인다 — 종전엔 주석마다 파일 전체를 복사해(주석 수 × 파일 크기) 큰 파일에서 제곱으로 느렸다.
+        if (replaced !== segment) output = output.slice(0, from) + replaced + output.slice(to);
       }
       if (changed) { result.set(file, output); files++; places += changed; }
     }
@@ -422,7 +441,9 @@ const JOIN_CALL = /join\(([^)]*)\)/g;
 const REPO_ROOTED_ARG = /import\.meta|__dirname|__filename|process\.cwd\(\)|\b(?:REPO_ROOT|REPOSITORY_ROOT|PROJECT_ROOT|ROOT|HERE|repoRoot|repositoryRoot)\b/;
 const TEST_FILE = /\.test\.(ts|tsx|js|mjs)$/;
 
-export function scanRuntimePaths(root: string, files: readonly string[], tracked: readonly string[], contents?: ReadonlyMap<string, string>): LeakHit[] {
+/** `scanFiles` — 실제로 읽어 잴 파일(기본 = `files` 전부). `files` 는 «공개본에 있다» 판정 집합으로만 쓴다 —
+ *  범위(--files/--path) 검사는 판정 집합은 전수로 두고 읽기만 범위로 좁힌다(PUBLIC-EXPORT-GATE-TIMEOUT · 12-02). */
+export function scanRuntimePaths(root: string, files: readonly string[], tracked: readonly string[], contents?: ReadonlyMap<string, string>, scanFiles: readonly string[] = files): LeakHit[] {
   const exported = new Set(files);
   const trackedSet = new Set(tracked);
   const dirHasExport = new Map<string, boolean>();
@@ -432,7 +453,7 @@ export function scanRuntimePaths(root: string, files: readonly string[], tracked
     }
   }
   const hits: LeakHit[] = [];
-  for (const file of files) {
+  for (const file of scanFiles) {
     if (!RUNTIME_CODE.test(file)) continue;
     let text: string;
     try { text = contents?.get(file) ?? readFileSync(join(root, file), 'utf8'); } catch { continue; }
@@ -553,23 +574,28 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
   }
   if (out && existsSync(join(resolve(out), '.git'))) { console.error(`⛔ refusing to write into a git checkout: ${resolve(out)}`); return 2; }
   if (out || argv.includes('--leak-check')) {
+    // ⭐ 범위 — --files/--path 를 주면 그 파일만(diff 범위) · 아무것도 안 주거나 --out 이면 전수.
+    const scope = out || (!onlyFiles && !pathPrefix) ? { mode: 'all' as const } : { mode: onlyFiles ? 'files' as const : 'path' as const };
+    const scopedTo = scope.mode === 'all' ? undefined : inScope;
+    // ⭐ PUBLIC-EXPORT-GATE-TIMEOUT(12-02): 범위 검사는 범위 안 파일만 «읽고·변환하고·카나리를 잰다».
+    //   종전엔 --files 한 장에도 공개 대상 전부를 읽고 변환해(gcp1 실측 2분 28초) 착지 게이트 시험이 120초에 끊겼다.
+    //   변환·경로 판정은 파일마다 독립이고, 파일 간에 쓰는 것은 «내보낼 파일 이름 목록»(files · tracked)뿐이라 그건 전수로 둔다.
+    //   전수(범위 없음)와 --out(실제 내보내기)은 종전 그대로 전부 읽는다.
     const contents = new Map<string, string>();
-    for (const file of files) contents.set(file, readFileSync(join(root, file), 'utf8'));
+    for (const file of files) if (!scopedTo || scopedTo(file)) contents.set(file, readFileSync(join(root, file), 'utf8'));
     for (const [dest, src] of Object.entries(config.replace)) {
       if (!existsSync(join(root, src))) { console.error(`⛔ replace source missing: ${src}`); return 2; }
-      contents.set(dest, readFileSync(join(root, src), 'utf8'));
+      if (!scopedTo || scopedTo(dest)) contents.set(dest, readFileSync(join(root, src), 'utf8'));
     }
     const scanned = files.filter(inScope);
+    const runtimeScanFiles = scopedTo ? scanned : files;
     const realDocs = privateDocNames(tracked, files);
-    const before = [...scanLeaks(root, scanned, LEAK_MARKERS, undefined, realDocs), ...scanRuntimePaths(root, files, tracked).filter((h) => inScope(h.file))];
+    const before = [...scanLeaks(root, scanned, LEAK_MARKERS, undefined, realDocs), ...scanRuntimePaths(root, files, tracked, undefined, runtimeScanFiles).filter((h) => inScope(h.file))];
     const transformedByRules = transformExportFiles(contents, config, files);
     // ⭐ 개인 치환표(저장소 밖) — 규칙 변환 «뒤»에 건다. 없으면 «못 봤다»로 막는다.
     const redactions = loadPrivateRedactions();
     const noPrivateList = argv.includes('--no-private-list');
     let redacted: ReturnType<typeof applyPrivateRedactions>;
-    // ⭐ 범위 — --files/--path 를 주면 그 파일만(diff 범위) · 아무것도 안 주거나 --out 이면 전수.
-    const scope = out || (!onlyFiles && !pathPrefix) ? { mode: 'all' as const } : { mode: onlyFiles ? 'files' as const : 'path' as const };
-    const scopedTo = scope.mode === 'all' ? undefined : inScope;
     try { redacted = redactions ? applyPrivateRedactions(transformedByRules.contents, redactions, scopedTo) : { contents: transformedByRules.contents, files: 0, places: 0 }; }
     catch (error) {
       console.error(`⛔ ${error instanceof Error ? error.message : String(error)}`);
@@ -618,7 +644,7 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
       console.error(`exported ${files.length} files (+${Object.keys(config.replace).length} replaced) → ${target}`);
     }
     const rawHits = [
-      ...gitIgnoredExportFiles(root, files).filter(inScope).map((file) => ({ marker: 'export-gitignored', file, line: 0, text: '공개본 .gitignore 에 걸린다 — 커밋하면 사라진다' })),
+      ...gitIgnoredExportFiles(root, runtimeScanFiles).filter(inScope).map((file) => ({ marker: 'export-gitignored', file, line: 0, text: '공개본 .gitignore 에 걸린다 — 커밋하면 사라진다' })),
       ...scanLeaks(root, scanned, LEAK_MARKERS, transformed.contents, realDocs),
       ...canaryScan.matches.map((match) => ({ marker: 'secret-canary', file: redactCanariesFromDiagnostic(match.path, activeCanaries), line: 0, text: `secret canary detected (${match.encoding})` })),
       ...(redactions ? scanLeaks(root, scanned, privateIdentifierMarkers(redactions), transformed.contents, realDocs) : []),
@@ -629,7 +655,7 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
       text: redactCanariesFromDiagnostic(hit.text, activeCanaries),
     }));
     const { leaks: hits, codeLiterals } = splitCodeLiteralCeoMarks(scanned, transformed.contents, rawHits);
-    const advisory = scanRuntimePaths(root, files, tracked, transformed.contents)
+    const advisory = scanRuntimePaths(root, files, tracked, transformed.contents, runtimeScanFiles)
       .filter((h) => inScope(h.file))
       .map((hit) => ({
         ...hit,

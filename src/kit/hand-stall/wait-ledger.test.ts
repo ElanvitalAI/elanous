@@ -27,6 +27,7 @@ const customPolicy = parseLedgerBoundPolicy({
   pregate_lookback_min: 360,
   reply_lookback_min: 360,
   remote_idle_retarget_min: 0,
+  idle_reminder_min: 10,
   unblock_receipt_green_text: 'PR #{pr} GREEN {id}',
   unblock_receipt_red_text: 'PR #{pr} RED {id}',
   unblock_reply_text: 'reply #{answerId} by {by} {closedBy}: {excerpt}',
@@ -161,6 +162,7 @@ describe('HAND-WAIT-LEDGER-BOUND — run-doctor end-to-end sim (quick-surgery-23
 
     const typed: Array<{ address: string; text: string }> = [];
     const ledgerRows: HandStallRow[] = [];
+    const cards: Array<{ to: string; body: string }> = [];
     const deps: RunDoctorDeps = {
       redGates: () => [], greens: () => new Map(), failedRuns: () => [], hosts: () => ['node-b'], inflight: () => false,
       diagnoses: () => [], writeDiagnosis: () => {}, recordRunVisit: () => {}, retries: () => [], retry: () => ({ ok: false, line: 'none' }), recordRetry: () => {},
@@ -170,7 +172,7 @@ describe('HAND-WAIT-LEDGER-BOUND — run-doctor end-to-end sim (quick-surgery-23
         views: async () => views,
         recheck: async () => ({ ok: false, why: 'none' }),
         approve: async () => ({ ok: false, line: 'none' }),
-        post: () => 1,
+        post: (_key, to, body) => { cards.push({ to, body }); return 1; },
         record: row => { ledgerRows.push(row); },
       },
     };
@@ -195,5 +197,13 @@ describe('HAND-WAIT-LEDGER-BOUND — run-doctor end-to-end sim (quick-surgery-23
     const second = await tickAgent(card, body, ports, new Date(T0 + 60_000));
     expect(second.acted.length).toBe(0);
     expect(typed.length).toBe(4);
+    for (const minute of [10, 20, 30]) {
+      await tickAgent(card, body, ports, new Date(T0 + minute * 60_000));
+      expect(typed.filter(t => t.address === 'node-a:w/t/p26').length).toBe(1 + minute / 10);
+    }
+    await tickAgent(card, body, ports, new Date(T0 + 40 * 60_000));
+    expect(cards.filter(c => c.to === 'DSP' && c.body.includes('PLUGIN-FIRST-RENAME'))).toHaveLength(1);
+    await tickAgent(card, body, ports, new Date(T0 + 50 * 60_000));
+    expect(cards.filter(c => c.to === 'DSP' && c.body.includes('PLUGIN-FIRST-RENAME'))).toHaveLength(1);
   });
 });

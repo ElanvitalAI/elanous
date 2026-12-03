@@ -45,3 +45,4 @@ scenarios:
   - { id: GUARDIAN-STABLE-6FAULTS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GUARDIAN-STABLE-FAILURE-PATHS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GRD-HAND-SLA-ENV, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GRD-FUEL-KEYS-R3-EDGES, module: src/ux-sim/sim-world/guardian/scenarios.ts }

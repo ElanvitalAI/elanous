@@ -8,6 +8,7 @@
 //          인지 = facts only — target paths (hot files · count · security-4), cell id tokens (RED · TSC), prior attempts,
 //          a stale base — never the title prose ·
 //          수복과 인계 = an account over its cap → one tier down with a note, never a stall; glm is the floor.
+import { catalogRoute } from '../kit/resource-facts/llm-catalog.js';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
@@ -59,14 +60,17 @@ export function cellDifficulty(f: DifficultyFacts, rules: DifficultyRules = diff
 
 export interface HandModel { readonly tier: DifficultyTier; readonly provider: string; readonly model: string }
 
-const TERRA = { provider: 'openai-codex', model: 'gpt-6.1-terra' } as const;
-const LUNA = { provider: 'openai-codex', model: 'gpt-6-luna' } as const;
+// LLM-CATALOG-ONE (CEO 12-03 05:5x «LLM 하드코딩 제거»): the code default's rows come from catalog.yaml (defaults hand.* → a route's
+// provider ⊕ model id) — no model string here.
+const handRoute = (slot: string): { readonly provider: string; readonly model: string } => { const r = catalogRoute(slot); return { provider: r.provider, model: r.modelId }; };
+const TERRA = handRoute('hand.terra');
+const LUNA = handRoute('hand.luna');
 // GLM-NAME (11-27 · verified from the live hands): the glm hands run provider `glm` (Z.ai Coding Plan direct · model
 // `glm-5.3` — `models.context-window family-fallback {provider: glm, modelId: glm-5.3}` · hand titles «… · glm»).
-const GLM = { provider: 'glm', model: 'glm-5.3' } as const;
+const GLM = handRoute('hand.glm');
 // GLM-QUOTA (11-27 · status line «glm 5h 0% · week 100% ⚠»): past the Z.ai plan's cap the same model through OpenRouter
 // (prepaid credits · auto top-up) — ZAI_OPENROUTER_FALLBACK_MODEL; OpenRouter out too → step UP to luna, never a stall.
-const OR_GLM = { provider: 'openrouter', model: 'z-ai/glm-5.3' } as const;
+const OR_GLM = handRoute('hand.or-glm');
 
 /** Tier → the models to try — the code default used only when the pack has no `hand_models` (the pre-11-30 plan). The live
  *  order is graphs/policies/llm/hands.yaml `tiers` (HAND-MODEL-MIX CEO 11-30: flash · glm before codex). */
@@ -154,10 +158,19 @@ export interface PickHandOptions {
   readonly paceOf?: (payer: string) => number | null;
 }
 
+/** Policy-driven tier lookup for a model (never hardcoded to legacy model names). Returns the highest tier listing it, or null. */
+export function tierOfPolicyModel(m: { readonly provider: string; readonly model: string }, plan: HandPlan = handPlan()): DifficultyTier | null {
+  for (const tier of ['hard', 'medium', 'easy'] as const) {
+    if (plan.tiers[tier].some(entry => entry.provider === m.provider && entry.model === m.model)) return tier;
+  }
+  return null;
+}
+
 /**
  * The model for a tier under the account budgets: `usedShare(provider)` = the provider's used share (0..1; 1 = out of
- * credit), null = unknown (allowed). The tier's list is walked once per fallback step (subscription with headroom → paid
- * credits); the first model a step accepts wins and the step is noted. Nothing accepted → the list's last, noted — never a stall.
+ * credit), null = unknown (allowed, explicitly noted). The tier's list is walked once per fallback step (subscription with
+ * headroom → paid credits); the first model a step accepts wins and the step is noted. Nothing accepted → explicit `none`
+ * (no paid bypass · no directive).
  */
 /** No acceptable model (Terra #40656 r1 ④⑤): every candidate refused or forbidden for the use — never a paid bypass, never a
  *  forbidden model. The caller writes no directive (the hand keeps its current model) and logs the note. */
@@ -209,27 +222,46 @@ export function pickHandModel(tier: DifficultyTier, usedShare: (provider: string
   const paceOf = opts.paceOf ?? (opts.plan ? () => null : (p: string) => { try { return (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).livePayerPace(p); } catch { return null; } });
   const below = plan.protect?.unlessPaceBelow;
   const guarded = !mixW && plan.protect && plan.protect.tiers.includes(tier)
-    ? plan.protect.payers.filter(p => { if (below === undefined) return true; const pc = paceOf(p); if (pc !== null && pc < below) { say(`${p} pace ${pc} < ${below} — not protected`); return false; } return true; })
+    // HAND-BRAIN-KEEP-SUB (대표 12-03 17:5x «codex 사용량을 거의 안 썼다»): an UNKNOWN pace (a host whose codex usage read fails —
+    // mbp · minih) is not «burning fast»: unknown → subscription first, the same rule as a stale guardian sample.
+    ? plan.protect.payers.filter(p => { if (!rest.some(m => m.accounts === p)) return false; if (below === undefined) return true; const pc = paceOf(p); if (pc === null) { say(`${p} pace unknown — not protected`); return false; } if (pc < below) { say(`${p} pace ${pc} < ${below} — not protected`); return false; } return true; })
     : [];
   const kept = rest.filter(m => guarded.includes(m.accounts));
   const passes = kept.length ? [rest.filter(m => !guarded.includes(m.accounts)), kept] : [rest];
   const keptPayers = [...new Set(kept.map(m => m.accounts))].join(',');
-  for (const [pass, models] of passes.entries()) {
-    for (const step of plan.fallback) {
+  const roomOf = (step: HandFallbackStep, m: HandPlanModel): 'yes' | 'unknown' | 'no' => {
+    const bySub = subscription(m.accounts);
+    return step === 'subscription-headroom' ? (bySub ? headroom(m) : 'no')
+      // credits: a prepaid-only payer needs its balance (usedShare 1 = gone) · a subscription payer needs the decision's credit route
+      : !creditsOk(m.accounts) ? 'no' : bySub ? 'yes' : headroom(m);
+  };
+  // HAND-BRAIN-KEEP-SUB (d): protection orders a payer after the OTHER SUBSCRIPTIONS of the tier, never after paid credits — the
+  // step is the outer loop (every pass tries subscription headroom before any pass tries credits). Was: pass outer → the
+  // protected codex subscription came after OpenRouter credits (paid GLM while codex had headroom).
+  for (const step of plan.fallback) {
+    for (const [pass, models] of passes.entries()) {
       for (const m of models) {
-        const bySub = subscription(m.accounts);
-        const room = step === 'subscription-headroom' ? (bySub ? headroom(m) : 'no')
-          // credits: a prepaid-only payer needs its balance (usedShare 1 = gone) · a subscription payer needs the decision's credit route
-          : !creditsOk(m.accounts) ? 'no' : bySub ? 'yes' : headroom(m);
+        const room = roomOf(step, m);
         if (room === 'no') continue;
         // HAND-MODEL-MIX: the tier is the cell's difficulty (the plan row walked), never guessed from the model name — a medium cell
         // on glm stays «medium» in the directive · mail line · fingerprint.
         const picked = { tier, provider: m.provider, model: m.model };
         const guard = kept.length && pass === 0 ? `${keptPayers} protected` : null;
+        // (d) never silently paid while a subscription has room: a credits pick names the subscription the fallback order skipped.
+        const subRoom = step === 'subscription-headroom' ? null
+          : rest.find(x => x !== m && subscription(x.accounts) && (shareOf(x.provider) ?? 0) < cap) ?? null;
+        const paidWhy = subRoom ? `paid credits — ${subRoom.provider}/${subRoom.model} has subscription room but the fallback order (${plan.fallback.join(' → ')}) puts credits first` : null;
         const why = step === 'subscription-headroom' ? (room === 'unknown' ? 'subscription — usage unknown' : 'subscription headroom')
-          : room === 'unknown' ? `paid credits — balance unknown${guard ? ` · ${guard}` : ''}` : guard ? `paid credits — ${guard}` : 'paid credits — no subscription headroom';
+          : paidWhy ?? (room === 'unknown' ? `paid credits — balance unknown${guard ? ` · ${guard}` : ''}` : guard ? `paid credits — ${guard}` : 'paid credits — no subscription headroom');
+        if (paidWhy) { try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('seat', 'hand-model.paid-over-subscription', { tier, use, picked: `${m.provider}/${m.model}`, subscription: `${subRoom!.provider}/${subRoom!.model}`, fallback: plan.fallback.join('>') }, { level: 'warn' }); } catch { /* observation only */ } }
         const first = m === chain[0];
-        return first && !skipped.length ? { ...picked, via: step } : { ...picked, via: step, note: `budget: ${skipped.join(' · ')} → ${m.provider}/${m.model} (${why})` };
+        if (first && !skipped.length) {
+          // FUEL-KEYS-R3-EDGES (#40656 r3): first candidate with unknown usage (null) still records an explicit unknown-usage note.
+          return room === 'unknown'
+            ? { ...picked, via: step, note: `budget: ${m.provider}/${m.model} (${why})` }
+            : { ...picked, via: step };
+        }
+        return { ...picked, via: step, note: `budget: ${skipped.join(' · ')} → ${m.provider}/${m.model} (${why})` };
       }
     }
   }
@@ -258,15 +290,38 @@ export function writeSeatModelDirective(root: string, d: SeatModelDirective): vo
  * the session selection), one warn log, and ONE fuel case per seat (kit/case-ledger · domain fuel-no-model · owner OP).
  * Returns whether an old directive was removed.
  */
-export function noModelFallback(input: { root: string; seat: string; cell: string; note: string; by: string; now: Date }): boolean {
+export function noModelFallback(input: {
+  root: string; seat: string; cell: string; note: string; by: string; now: Date;
+  /** Test seam for injecting directive removal failures (default: rmSync). */
+  remove?: (path: string) => void;
+}): boolean {
   const path = seatModelPath(input.root, input.seat);
+  let existed = false;
   let removed = false;
-  try { readFileSync(path); rmSync(path, { force: true }); removed = true; } catch { removed = false; }
-  try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('seat', 'seat.model-directive-cleared', { seat: input.seat.toUpperCase(), cell: input.cell, removed, note: input.note, by: input.by }, { level: 'warn' }); } catch { /* observation only */ }
+  let removeError: string | null = null;
+  try { readFileSync(path); existed = true; } catch { existed = false; }
+  if (existed) {
+    try {
+      (input.remove ?? ((p: string) => rmSync(p, { force: true })))(path);
+      removed = true;
+    } catch (err) {
+      removed = false;
+      removeError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  const directiveState = removeError ? `remove failed (${removeError})` : removed ? 'removed → seat default model' : 'none';
+  try {
+    (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log(
+      'seat',
+      'seat.model-directive-cleared',
+      { seat: input.seat.toUpperCase(), cell: input.cell, removed, ...(removeError ? { removeError } : {}), note: input.note, by: input.by },
+      { level: removeError ? 'error' : 'warn' },
+    );
+  } catch { /* observation only */ }
   try {
     const { openCase } = require('../kit/case-ledger/index.js') as typeof import('../kit/case-ledger/index.js');
     openCase(input.root, { domain: 'fuel-no-model', id: `no-model:${input.seat.toUpperCase()}`, subject: `${input.seat.toUpperCase()} — no acceptable hand model`, owner: 'OP', slaMin: 60, by: input.by,
-      why: `${input.note} · old directive ${removed ? 'removed → seat default model' : 'none'} · cell ${input.cell}`.slice(0, 300) }, input.now);
+      why: `${input.note} · old directive ${directiveState} · cell ${input.cell}`.slice(0, 300) }, input.now);
   } catch { /* the case is observation — routing never blocks */ }
   return removed;
 }

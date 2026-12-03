@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -130,6 +132,8 @@ export async function runIntakeToTasksCli(
     const provider = PROVIDERS[selected.provider];
     if (!provider) throw new Error(`Unknown LLM provider: ${selected.provider}`);
     // 원장 칸(text·signals·url)은 싣지 않는다 — 골 줄은 fact·current, 아이디어 노트는 공개 노트 본문만.
+    // channel-post 는 발행 큐로 가고 해석기를 부르지 않는다(runIntakeToTasks) — 여기 오면 계약 위반이다.
+    if (input.kind === 'channel-post') throw new Error(`channel-post 는 LLM 해석 대상이 아니다: ${input.id}`);
     const content = input.kind === 'goal-line' ? `${input.fact}\n현재: ${input.current}` : input.content;
     return streamLLM(intakeToTasksMessages(content), () => {}, { provider, model: selected.model });
   });
@@ -272,6 +276,80 @@ export function resolveIntakeCheckRoot(
   }
 }
 
+export interface IntakeCheckTarget {
+  /** 대조할 파일 뿌리 — 작업 트리 또는 기본 브랜치 스냅샷 임시 디렉터리. */
+  readonly root: string;
+  /** 보고 `tree` — 스냅샷이면 `<저장소>@<ref>`. */
+  readonly tree: string;
+  /** 스냅샷 커밋. 작업 트리면 비운다(HEAD 를 그대로 읽는다). */
+  readonly commit?: string;
+  /** 작업 트리가 없고 스냅샷도 못 만들었을 때의 원인 — 읽기 실패 근거에 붙는다. */
+  readonly note?: string;
+  readonly snapshot: boolean;
+  readonly cleanup: () => void;
+}
+
+const DEFAULT_BRANCH_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'HEAD'] as const;
+
+/**
+ * intake check 대상 해석. 작업 트리 안이면 그 뿌리.
+ * 작업 트리 없는 저장소(bare · 체크아웃 없는 루트)면 기본 브랜치(origin/HEAD → origin/main → HEAD)를
+ * `git archive` 로 임시 디렉터리에 풀어 그 위에서 잰다 — 근거 path:line 은 저장소 상대 경로 그대로다.
+ * 스냅샷을 못 만들면 호출 폴더를 쓰되 원인을 note 로 남긴다(«못 쟀다» 만 남기지 않는다).
+ */
+export function resolveIntakeCheckTarget(
+  cwd: string,
+  git: typeof runGitCommand = runGitCommand,
+  extract: (tarPath: string, dir: string) => { ok: boolean; reason?: string } = extractTar,
+): IntakeCheckTarget {
+  const plain = (note?: string): IntakeCheckTarget => ({ root: cwd, tree: cwd, snapshot: false, cleanup: () => {}, ...(note ? { note } : {}) });
+  const run = (args: string[]) => {
+    try { return git(cwd, args, { encoding: 'utf8' }); } catch { return undefined; }
+  };
+  const top = run(['rev-parse', '--show-toplevel']);
+  const topPath = top?.status === 0 ? String(top.stdout).trim() : '';
+  if (topPath && isAbsolute(topPath)) return { root: topPath, tree: topPath, snapshot: false, cleanup: () => {} };
+  if (run(['rev-parse', '--git-dir'])?.status !== 0) return plain();
+  const bare = String(run(['rev-parse', '--is-bare-repository'])?.stdout ?? '').trim() === 'true';
+  const kind = bare ? 'bare 저장소' : '체크아웃 없는 저장소';
+  let ref: string | undefined;
+  let sha = '';
+  for (const candidate of DEFAULT_BRANCH_REFS) {
+    const resolved = run(['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`]);
+    if (resolved?.status === 0 && String(resolved.stdout).trim()) {
+      ref = candidate.replace(/^refs\/remotes\//, '');
+      sha = String(resolved.stdout).trim();
+      break;
+    }
+  }
+  if (!ref) return plain(`작업 트리 없음(${kind}): ${cwd} — 기본 브랜치 ref 없음(${DEFAULT_BRANCH_REFS.join(' · ')})`);
+  const dir = mkdtempSync(join(tmpdir(), 'intake-check-tree-'));
+  const tarPath = join(dir, '.intake-snapshot.tar');
+  const archived = run(['archive', '--format=tar', '-o', tarPath, sha]);
+  const extracted = archived?.status === 0
+    ? extract(tarPath, dir)
+    : { ok: false, reason: `git archive 실패: ${String(archived?.stderr ?? '').trim() || `status ${archived?.status ?? 'spawn'}`}` };
+  rmSync(tarPath, { force: true });
+  if (!extracted.ok) {
+    rmSync(dir, { recursive: true, force: true });
+    return plain(`작업 트리 없음(${kind}): ${cwd} — ${ref} 스냅샷 실패: ${extracted.reason ?? 'unknown'}`);
+  }
+  return {
+    root: dir,
+    tree: `${cwd}@${ref}`,
+    commit: sha,
+    snapshot: true,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function extractTar(tarPath: string, dir: string): { ok: boolean; reason?: string } {
+  const result = spawnSync('tar', ['-xf', tarPath, '-C', dir], { encoding: 'utf8', timeout: 180_000 });
+  if (result.error) return { ok: false, reason: `tar: ${result.error.message}` };
+  if (result.status !== 0) return { ok: false, reason: `tar exited ${result.status}: ${result.stderr.trim()}` };
+  return { ok: true };
+}
+
 export function registerIntakeCommands(program: Command, candidateDeps: IntakeCliDeps = {}): void {
   // ── intake check — 바깥 사실을 elanous 현재와 대조 (태스크 등록 없음) ──
   const intakeCmd = program.command('intake').description('바깥 사실·문서를 elanous 현재와 대조하거나 태스크로 받는다');
@@ -305,65 +383,74 @@ export function registerIntakeCommands(program: Command, candidateDeps: IntakeCl
       const { buildIntakeDocumentStageCallables } = await import('../intake-plane/runtime-callables.js');
       const stdin = await readStdin();
       const cwd = process.cwd();
-      const root = resolveIntakeCheckRoot(cwd);
-      const loaded = loadIntakeCheckInput({
-        ...(opts.file ? { file: resolve(cwd, opts.file) } : {}),
-        ...(opts.url ? { url: opts.url } : {}),
-        ...(opts.fact.length > 0 ? { facts: opts.fact } : {}),
-        ...(stdin ? { stdin } : {}),
-        root,
-        fetchText: (url) => {
-          const proc = Bun.spawnSync(['curl', '-fsSL', url], { timeout: 20_000 });
-          if (proc.exitCode !== 0) throw new Error(`url fetch failed: ${url}`);
-          return new TextDecoder().decode(proc.stdout);
-        },
-      });
-      const factMode = opts.fact.length > 0;
-      const documentText = documentTextForCheck(loaded, { factMode, ...(stdin ? { stdin } : {}) });
-      const stages = factMode ? undefined : buildIntakeDocumentStageCallables();
-      const deps = defaultIntakeCheckDeps(root, stages
-        ? { preprocess: stages.preprocess, compare: stages.compare }
-        : {});
-      const report = documentText === undefined
-        ? runIntakeCheck(loaded.facts, deps)
-        : await runIntakeCheckDocument(loaded.facts, deps, {
-          document: documentText,
-          sourceBulletCount: loaded.facts.length,
-        });
-      // intake check --author → authorIntakeGoals → runGoalAuthorCli · lintGoalFile (발사 없음).
-      let authoring: Awaited<ReturnType<typeof import('../intake-plane/author-goals.js')['authorIntakeGoals']>> | undefined;
-      if (opts.author) {
-        const [{ authorIntakeGoals }, { runGoalAuthorCli }, { lintGoalFile }, { createRepositoryReferencedFileReader }, { relative: relativePath }] = await Promise.all([
-          import('../intake-plane/author-goals.js'),
-          import('../self-implement/goal-author-cli.js'),
-          import('../self-implement/goal-author.js'),
-          import('../self-implement/goal-file-reader.js'),
-          import('node:path'),
-        ]);
-        const branchResult = runGitCommand(root, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
-        const branch = branchResult.status === 0 ? branchResult.stdout.trim() : '';
-        const readReferencedFile = createRepositoryReferencedFileReader(root);
-        const max = opts.authorMax !== undefined ? Number.parseInt(opts.authorMax, 10) : undefined;
-        if (max !== undefined && (!Number.isInteger(max) || max < 0)) throw new Error(`--author-max 는 0 이상의 정수여야 한다: ${opts.authorMax}`);
-        authoring = await authorIntakeGoals(report.items, {
+      const target = resolveIntakeCheckTarget(cwd);
+      try {
+        const root = target.root;
+        if (opts.author && target.snapshot) throw new Error(`--author 는 작업 트리가 필요하다 — ${target.tree} 는 스냅샷이다`);
+        const loaded = loadIntakeCheckInput({
+          ...(opts.file ? { file: resolve(cwd, opts.file) } : {}),
+          ...(opts.url ? { url: opts.url } : {}),
+          ...(opts.fact.length > 0 ? { facts: opts.fact } : {}),
+          ...(stdin ? { stdin } : {}),
           root,
-          author: async (ask, rootIntent) => {
-            // Unattended authoring: let the author answer its own clarifications from repository evidence.
-            const result = await runGoalAuthorCli([ask], { cwd: root, rootIntent, goalType: 'implement', selfResolveClarifications: true });
-            return { path: relativePath(root, result.path), document: result.authored.document };
+          fetchText: (url) => {
+            const proc = Bun.spawnSync(['curl', '-fsSL', url], { timeout: 20_000 });
+            if (proc.exitCode !== 0) throw new Error(`url fetch failed: ${url}`);
+            return new TextDecoder().decode(proc.stdout);
           },
-          lintErrors: (document) => lintGoalFile(document, branch, { readReferencedFile })
-            .filter((finding) => finding.level === 'ERROR').length,
-        }, { ...(max !== undefined ? { max } : {}), source: opts.file ?? opts.url ?? (opts.fact.length > 0 ? '--fact' : 'stdin') });
-      }
-      if (opts.json) {
-        await writeStdoutJson(`${JSON.stringify({ ...intakeCheckReportJson(report), ...(authoring ? { authoring } : {}) }, null, 2)}\n`);
-      } else {
-        console.log(renderIntakeCheckReport(report));
-        if (authoring) {
-          const { renderIntakeAuthorOutcomes } = await import('../intake-plane/author-goals.js');
-          console.log(renderIntakeAuthorOutcomes(authoring));
+        });
+        const factMode = opts.fact.length > 0;
+        const documentText = documentTextForCheck(loaded, { factMode, ...(stdin ? { stdin } : {}) });
+        const stages = factMode ? undefined : buildIntakeDocumentStageCallables();
+        const deps = defaultIntakeCheckDeps(root, {
+          ...(stages ? { preprocess: stages.preprocess, compare: stages.compare } : {}),
+          tree: target.tree,
+          ...(target.commit ? { commit: () => target.commit! } : {}),
+          ...(target.note ? { treeNote: target.note } : {}),
+        });
+        const report = documentText === undefined
+          ? runIntakeCheck(loaded.facts, deps)
+          : await runIntakeCheckDocument(loaded.facts, deps, {
+            document: documentText,
+            sourceBulletCount: loaded.facts.length,
+          });
+        // intake check --author → authorIntakeGoals → runGoalAuthorCli · lintGoalFile (발사 없음).
+        let authoring: Awaited<ReturnType<typeof import('../intake-plane/author-goals.js')['authorIntakeGoals']>> | undefined;
+        if (opts.author) {
+          const [{ authorIntakeGoals }, { runGoalAuthorCli }, { lintGoalFile }, { createRepositoryReferencedFileReader }, { relative: relativePath }] = await Promise.all([
+            import('../intake-plane/author-goals.js'),
+            import('../self-implement/goal-author-cli.js'),
+            import('../self-implement/goal-author.js'),
+            import('../self-implement/goal-file-reader.js'),
+            import('node:path'),
+          ]);
+          const branchResult = runGitCommand(root, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
+          const branch = branchResult.status === 0 ? branchResult.stdout.trim() : '';
+          const readReferencedFile = createRepositoryReferencedFileReader(root);
+          const max = opts.authorMax !== undefined ? Number.parseInt(opts.authorMax, 10) : undefined;
+          if (max !== undefined && (!Number.isInteger(max) || max < 0)) throw new Error(`--author-max 는 0 이상의 정수여야 한다: ${opts.authorMax}`);
+          authoring = await authorIntakeGoals(report.items, {
+            root,
+            author: async (ask, rootIntent) => {
+              // Unattended authoring: let the author answer its own clarifications from repository evidence.
+              const result = await runGoalAuthorCli([ask], { cwd: root, rootIntent, goalType: 'implement', selfResolveClarifications: true });
+              return { path: relativePath(root, result.path), document: result.authored.document };
+            },
+            lintErrors: (document) => lintGoalFile(document, branch, { readReferencedFile })
+              .filter((finding) => finding.level === 'ERROR').length,
+          }, { ...(max !== undefined ? { max } : {}), source: opts.file ?? opts.url ?? (opts.fact.length > 0 ? '--fact' : 'stdin') });
         }
+        if (opts.json) {
+          await writeStdoutJson(`${JSON.stringify({ ...intakeCheckReportJson(report), ...(authoring ? { authoring } : {}) }, null, 2)}\n`);
+        } else {
+          console.log(renderIntakeCheckReport(report));
+          if (authoring) {
+            const { renderIntakeAuthorOutcomes } = await import('../intake-plane/author-goals.js');
+            console.log(renderIntakeAuthorOutcomes(authoring));
+          }
+        }
+      } finally {
+        target.cleanup();
       }
     });
 

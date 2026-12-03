@@ -3,29 +3,43 @@
 // WEB-CHAT-MINIMAL-SURFACE (대표 11-17 정정 2): the chat sidebar is session management only — one «새 대화», search, the
 // list, and per conversation «정보» (the full id, copyable) and «삭제». Projects were removed from the chat screen
 // (backup: tag archive/pwa-pre-minimal-20261117).
+// DESKTOP-MENU-TREE-V1 (대표 12-03 22:31): inside the desktop window only, Chats is multi-project — grouped by project
+// (folder = project) with an Apps slot under a project that has an app, then «No project»; operational sessions (hands,
+// seats, pinned workers) are left out. The lists are graphs/policies/desktop-menu-tree.yaml. A browser tab is unchanged.
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, MoreHorizontal, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { AppWindow, Check, Copy, Folder, MoreHorizontal, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { forkSession } from '@/lib/daemon-session';
 import { useSessions } from '@/lib/use-sessions';
 import { getSessionsService, type SessionSummary } from '@/lib/sessions-service';
 import { SessionsStoreApi, type SessionStoreCard } from '@/lib/sessions-store-api';
 import { SessionDeleteConfirm } from './SessionDeleteConfirm';
+import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
+import { projectStatus } from '@/lib/desktop-home';
+import { StatusDot } from '@/components/home/StatusDot';
+import { SubscriptionMeter } from '@/components/home/SubscriptionMeter';
+import {
+  desktopEntryShown,
+  groupChatsByProject,
+  isOperationalSession,
+  type DesktopProjectFacts,
+} from '../../../../../src/maturity/desktop-menu-tree';
 
 export function conversationTitle(s: SessionSummary, title?: string): string {
-  return title?.trim() || s.lastMsgPreview?.trim().split(/\r?\n/)[0]?.trim() || '대화';
+  return title?.trim() || s.lastMsgPreview?.trim().split(/\r?\n/)[0]?.trim() || 'Chat';
 }
 
 export function conversationTime(iso: string, now = Date.now()): string {
   const time = Date.parse(iso);
   if (!Number.isFinite(time)) return '';
   const minutes = Math.max(0, Math.floor((now - time) / 60_000));
-  if (minutes < 1) return '방금 전';
-  if (minutes < 60) return `${minutes}분 전`;
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}시간 전`;
+  if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}일 전`;
+  if (days < 7) return `${days}d ago`;
   return new Date(time).toLocaleDateString();
 }
 
@@ -33,6 +47,10 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
   const daemon = useDaemon();
   const sessions = useSessions({ activePoll: true });
   const [titles, setTitles] = useState<Record<string, string>>({});
+  // DESKTOP-MENU-TREE-V1 — the desktop window groups Chats by project and leaves operational sessions out.
+  const shell = useDesktopShell();
+  const [cards, setCards] = useState<Record<string, { projectId?: string; preview?: string }>>({});
+  const [projects, setProjects] = useState<DesktopProjectFacts[]>([]);
   const [query, setQuery] = useState('');
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -84,12 +102,30 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     if (typeof window === 'undefined') return;
     let alive = true;
     void daemon.client.fetchJson<{ sessions: SessionStoreCard[] }>('/v1/sessions/store').then((body) => {
-      if (alive) setTitles(Object.fromEntries((body.sessions ?? []).map((card) => [card.id, card.title])));
+      if (!alive) return;
+      setTitles(Object.fromEntries((body.sessions ?? []).map((card) => [card.id, card.title])));
+      setCards(Object.fromEntries((body.sessions ?? []).map((card) => [card.id, {
+        ...(card.projectId ? { projectId: card.projectId } : {}),
+        ...(card.preview ? { preview: card.preview } : {}),
+      }])));
     }).catch(() => {});
     return () => { alive = false; };
   }, [daemon.client, sessions]);
 
-  const filtered = [...sessions]
+  // Projects (one per opened folder) — only the desktop window groups by them. A failed read shows one flat group.
+  useEffect(() => {
+    if (!shell.desktop) return;
+    let alive = true;
+    void daemon.client.fetchJson<{ projects?: DesktopProjectFacts[] }>('/v1/projects').then((body) => {
+      if (alive) setProjects(Array.isArray(body.projects) ? body.projects : []);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [daemon.client, shell.desktop]);
+  const showOperational = !shell.desktop || desktopEntryShown(DESKTOP_MENU_TREE.chats.operational, { advanced: shell.advanced });
+
+  const personal = sessions
+    .filter((s) => showOperational || !isOperationalSession(DESKTOP_MENU_TREE, { id: s.id, title: titles[s.id], preview: cards[s.id]?.preview ?? s.lastMsgPreview }));
+  const filtered = [...personal]
     .filter((s) => `${conversationTitle(s, titles[s.id])} ${s.lastMsgPreview ?? ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => Date.parse(b.lastTurnAt) - Date.parse(a.lastTurnAt));
 
@@ -104,7 +140,7 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
 
   const saveTitle = async (id: string) => {
     const title = draftTitle.trim();
-    if (!title) { setRenameError('이름을 입력해 주세요'); return; }
+    if (!title) { setRenameError('Enter a name'); return; }
     setBusy(true);
     setRenameError(null);
     try {
@@ -126,7 +162,7 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     setNotice(null);
     try {
       const result = await new SessionsStoreApi(daemon.client).delete(deleting.id);
-      setNotice(result?.deleted === false ? '이미 지워진 대화예요 · 목록을 새로 고쳤어요' : null);
+      setNotice(result?.deleted === false ? 'Already deleted · the list is refreshed' : null);
       // The open conversation was deleted: continue in a new, empty one. Checked when the answer arrives — a switch
       // made meanwhile is kept, and a switch onto the deleted one is moved off it.
       if (activeRef.current === deleting.id) daemon.setSessionId(forkSession());
@@ -141,74 +177,116 @@ export function ChatConversationList({ onSelect }: { onSelect?: () => void }) {
     }
   };
 
+  const renderSession = (s: SessionSummary) => (
+    <li key={s.id} className="relative">
+      <button type="button" aria-current={daemon.sessionId === s.id ? 'page' : undefined} onClick={() => { daemon.setSessionId(s.id); onSelect?.(); }} className={`w-full rounded-lg py-2.5 pl-3 pr-9 text-left transition-colors ${daemon.sessionId === s.id ? 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/25' : 'text-foreground hover:bg-muted'}`}>
+        <span className="block truncate text-sm font-medium">{conversationTitle(s, titles[s.id])}</span>
+        <span className="mt-1 block truncate text-xs text-muted-foreground">{conversationTime(s.lastTurnAt)} · {s.msgCount} messages</span>
+      </button>
+      <button type="button" data-elanous-conversation-menu-toggle aria-label="대화 관리" aria-expanded={menuFor === s.id} onClick={() => setMenuFor((open) => open === s.id ? null : s.id)} className="absolute right-1.5 top-2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+      </button>
+      {menuFor === s.id && (
+        <div role="menu" data-elanous-conversation-menu className="mt-1 space-y-2 rounded-lg border border-border bg-popover p-2 text-xs shadow-md">
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Chat ID</div>
+            <div className="mt-1 flex items-center gap-1.5">
+              <span className="min-w-0 flex-1 select-all break-all font-mono text-[11px]">{s.id}</span>
+              <button type="button" role="menuitem" aria-label="대화 ID 복사" onClick={() => void copyId(s.id)} className="shrink-0 rounded p-1 hover:bg-secondary">
+                {copied === s.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+              </button>
+            </div>
+          </div>
+          {renaming === s.id ? (
+            <div className="space-y-1">
+              <input aria-label="대화 이름" value={draftTitle} maxLength={120}
+                onChange={(event) => setDraftTitle(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void saveTitle(s.id); }}
+                className="w-full rounded border border-border bg-background px-2 py-1" />
+              {renameError && <p role="alert" className="text-rose-600">{renameError}</p>}
+              <div className="flex gap-2">
+                <button type="button" disabled={busy} onClick={() => void saveTitle(s.id)}>Save</button>
+                <button type="button" onClick={() => { setRenaming(null); setRenameError(null); }}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" role="menuitem" onClick={() => { setRenaming(s.id); setDraftTitle(conversationTitle(s, titles[s.id])); setRenameError(null); }} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-secondary">
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Rename
+            </button>
+          )}
+          <button type="button" role="menuitem" onClick={() => { setDeleteError(null); setMenuFor(null); setDeleting(s); }} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left text-rose-600 hover:bg-secondary">
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+          </button>
+        </div>
+      )}
+    </li>
+  );
+
+  // Chats, multi-project (desktop): one group per project — its conversations, then its Apps slot when it has an app —
+  // and «No project». A search keeps the groups that still have a match.
+  const groups = shell.desktop
+    ? groupChatsByProject(DESKTOP_MENU_TREE, filtered.map((s) => ({ ...s, ...(cards[s.id]?.projectId ? { projectId: cards[s.id]!.projectId } : {}) })), projects, { advanced: shell.advanced })
+      .filter((group) => group.sessions.length > 0 || query.trim() === '')
+    : null;
+  const openProjectChat = (projectId: string) => {
+    // A full load: the project conversation binds from the address (/chat?project=<id>), read once on arrival.
+    window.location.assign(`/app/chat/?project=${encodeURIComponent(projectId)}`);
+  };
+
   return (
     <nav aria-label="대화 목록" className="flex h-full min-h-0 flex-col bg-background">
       <div className="shrink-0 space-y-3 border-b border-border p-3">
         <button type="button" onClick={start} className="flex w-full items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">
-          <Plus className="h-4 w-4" aria-hidden="true" /> 새 대화
+          <Plus className="h-4 w-4" aria-hidden="true" /> New chat
         </button>
         <label className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 focus-within:ring-2 focus-within:ring-ring">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <input aria-label="대화 검색" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="대화 검색" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
+          <input aria-label="대화 검색" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
         </label>
       </div>
       {notice && (
         <p role="status" data-elanous-delete-notice className="mx-3 mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">{notice}</p>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {sessions.length === 0 ? (
-          <p className="px-2 py-8 text-center text-sm text-muted-foreground">아직 대화가 없습니다</p>
+        {personal.length === 0 && !(groups && groups.length > 0) ? (
+          <p className="px-2 py-8 text-center text-sm text-muted-foreground">No chats yet</p>
+        ) : groups && groups.length > 0 ? (
+          <div className="space-y-3" data-elanous-chat-groups>
+            {groups.map((group) => (
+              <section key={group.project?.id ?? 'no-project'} aria-label={group.label} data-elanous-chat-group={group.project ? 'project' : 'no-project'}>
+                {group.project ? (
+                  <button type="button" onClick={() => openProjectChat(group.project!.id)} title={`Open a chat in ${group.label}`}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-semibold text-foreground hover:bg-muted">
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span className="truncate">{group.label}</span>
+                    {(() => {
+                      // DESKTOP-HOME-FIRST-SCREEN — one dot and one word per project row.
+                      const status = projectStatus(group.sessions.map((s) => ({ updatedAt: s.lastTurnAt })), Date.now(), DESKTOP_MENU_TREE.home.projectActiveMs);
+                      return <span data-elanous-project-status={status.word} className="ml-auto flex shrink-0 items-center gap-1 font-normal text-muted-foreground"><StatusDot status={status.status} />{status.word}</span>;
+                    })()}
+                  </button>
+                ) : (
+                  <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">{group.label}</div>
+                )}
+                {group.sessions.length > 0 && <ul className="mt-1 space-y-1">{group.sessions.map(renderSession)}</ul>}
+                {group.apps && (
+                  <Link href={group.apps.route as never} data-elanous-chat-apps-slot
+                    className="mt-1 flex items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
+                    <AppWindow className="h-3.5 w-3.5" aria-hidden="true" /> {group.apps.label}
+                  </Link>
+                )}
+              </section>
+            ))}
+          </div>
         ) : filtered.length === 0 ? (
-          <p className="px-2 py-8 text-center text-sm text-muted-foreground">검색 결과가 없습니다</p>
+          <p className="px-2 py-8 text-center text-sm text-muted-foreground">No matches</p>
         ) : (
           <ul className="space-y-1">
-            {filtered.map((s) => (
-              <li key={s.id} className="relative">
-                <button type="button" aria-current={daemon.sessionId === s.id ? 'page' : undefined} onClick={() => { daemon.setSessionId(s.id); onSelect?.(); }} className={`w-full rounded-lg py-2.5 pl-3 pr-9 text-left transition-colors ${daemon.sessionId === s.id ? 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/25' : 'text-foreground hover:bg-muted'}`}>
-                  <span className="block truncate text-sm font-medium">{conversationTitle(s, titles[s.id])}</span>
-                  <span className="mt-1 block truncate text-xs text-muted-foreground">{conversationTime(s.lastTurnAt)} · {s.msgCount}개 메시지</span>
-                </button>
-                <button type="button" data-elanous-conversation-menu-toggle aria-label="대화 관리" aria-expanded={menuFor === s.id} onClick={() => setMenuFor((open) => open === s.id ? null : s.id)} className="absolute right-1.5 top-2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
-                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                </button>
-                {menuFor === s.id && (
-                  <div role="menu" data-elanous-conversation-menu className="mt-1 space-y-2 rounded-lg border border-border bg-popover p-2 text-xs shadow-md">
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">정보 · 대화 ID</div>
-                      <div className="mt-1 flex items-center gap-1.5">
-                        <span className="min-w-0 flex-1 select-all break-all font-mono text-[11px]">{s.id}</span>
-                        <button type="button" role="menuitem" aria-label="대화 ID 복사" onClick={() => void copyId(s.id)} className="shrink-0 rounded p-1 hover:bg-secondary">
-                          {copied === s.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-                        </button>
-                      </div>
-                    </div>
-                    {renaming === s.id ? (
-                      <div className="space-y-1">
-                        <input aria-label="대화 이름" value={draftTitle} maxLength={120}
-                          onChange={(event) => setDraftTitle(event.target.value)}
-                          onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void saveTitle(s.id); }}
-                          className="w-full rounded border border-border bg-background px-2 py-1" />
-                        {renameError && <p role="alert" className="text-rose-600">{renameError}</p>}
-                        <div className="flex gap-2">
-                          <button type="button" disabled={busy} onClick={() => void saveTitle(s.id)}>저장</button>
-                          <button type="button" onClick={() => { setRenaming(null); setRenameError(null); }}>취소</button>
-                        </div>
-                      </div>
-                    ) : (
-                      <button type="button" role="menuitem" onClick={() => { setRenaming(s.id); setDraftTitle(conversationTitle(s, titles[s.id])); setRenameError(null); }} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-secondary">
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> 이름 변경
-                      </button>
-                    )}
-                    <button type="button" role="menuitem" onClick={() => { setDeleteError(null); setMenuFor(null); setDeleting(s); }} className="flex w-full items-center gap-2 rounded px-1 py-1 text-left text-rose-600 hover:bg-secondary">
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> 삭제
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
+            {filtered.map(renderSession)}
           </ul>
         )}
       </div>
+      {shell.desktop && <SubscriptionMeter />}
       <SessionDeleteConfirm open={deleting !== null} session={deleting} busy={busy} error={deleteError} onCancel={() => { setDeleting(null); setDeleteError(null); }} onConfirm={() => void confirmDelete()} />
     </nav>
   );

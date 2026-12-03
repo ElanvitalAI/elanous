@@ -34,6 +34,9 @@ export const WIDGETS: readonly WidgetDef[] = [
   // ELS-FILES (대표 11-26 18:5x): the read-only file browser as a tab (and so a tile) — rooted at the new pane's cwd.
   { name: 'files', aliases: ['file-browser', 'browser', '파일', '파일-브라우저'], description: 'File browser — folder list + preview (read-only)',
     command: () => ['elanous', 'side', 'files'] },
+  // DESKTOP-WORKERS-VIEW (대표 12-03 데스크톱 계획 · 워커 1단): the Agents screen as a tab — every worker, read-only.
+  { name: 'workers-board', aliases: ['workers', 'agents', 'agent-board', '워커', '에이전트'], description: 'Agents/Workers Board — every worker: body · progress · asks pending (read-only)',
+    command: () => ['elanous', 'workers-board'] },
 ];
 
 export const widgetTitle = (name: string): string => `▦ ${name}`;

@@ -12,13 +12,16 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { homedir } from 'node:os';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { createHash } from 'node:crypto';
 import { cleanupLogDir, type RetentionPolicy, type RetentionResult } from '../mss/logging/retention.js';
 import type { CompactArchiveEntry } from './types.js';
 
-export function getDefaultArchiveDir(home: string = homedir()): string {
-  return join(home, '.elanous', 'compact-archive');
+/** The archive lives under the instance root (`~/.elanous` in operation) — the same root auth, sessions and logs use.
+ *  ⛔ Not `homedir()`: an isolated universe (ELANOUS_STATE_DIR / --config-dir) wrote its archive into the operator's
+ *  real `~/.elanous` (12-03 · acp-core-turn-bridge-request-size from a seat pane). `home` keeps the old explicit form. */
+export function getDefaultArchiveDir(home?: string): string {
+  return home === undefined ? join(getElanousConfigDir(), 'compact-archive') : join(home, '.elanous', 'compact-archive');
 }
 
 export function archivePath(sessionId: string, dir?: string): string {

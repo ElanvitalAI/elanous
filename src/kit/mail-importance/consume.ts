@@ -6,7 +6,7 @@
 // Q: which mail does the recipient owe an ack, and when is the rest «consumed»?
 // A: graphs/policies/mail-importance.yaml `consume:` ⊕ these pure functions — ack_required kinds always need the ack ·
 //    consume_on_delivery kinds are consumed by a delivered/seen receipt (the receipt writer writes the compat ack row) ·
-//    any other kind keeps the old actionable rule (needsAck, or intent request/decision/alert).
+//    other kinds do not require an ack, regardless of intent or needsAck.
 //
 // 세 얼굴: 관측 = `eln msg list --to <seat> --all` shows each row's state (unread · consumed · acked · done) · `msg consume-backlog`
 //          dry-run table / 판단 근거 = mail-importance.yaml consume: / 수복과 인계 = backlog undo file restores the rows ·
@@ -23,8 +23,8 @@ export interface MailConsumePolicy {
 
 /** The values the YAML ships with — used when the file or its `consume:` block is missing or unreadable. */
 export const MAIL_CONSUME_DEFAULTS: MailConsumePolicy = {
-  ackRequiredKinds: ['request', 'question', 'ask', 'coord'],
-  consumeOnDeliveryKinds: ['info', 'report', 'announce', 'bulletin', 'reminder', 'event', 'status', 'progress', 'memo'],
+  ackRequiredKinds: ['request'],
+  consumeOnDeliveryKinds: ['info', 'report', 'announce', 'bulletin', 'reminder', 'event', 'status', 'progress', 'memo', 'question', 'ask', 'coord'],
   consumeStates: ['delivered', 'seen'],
 };
 
@@ -60,23 +60,10 @@ export interface ConsumeMail {
   readonly needsAck?: boolean | number | null;
 }
 
-/** Intent of a row without one — the same table as msg-receipts legacyIntent (kept here so the kit has no msg import). */
-function intentOf(mail: ConsumeMail): string {
-  if (mail.intent) return mail.intent;
-  const k = (mail.kind ?? '').trim().toLowerCase();
-  if (k === 'request' || k === 'decision' || k === 'info' || k === 'alert') return k;
-  if (k === 'question' || k === 'ask') return 'request';
-  if (k === 'supervisor') return 'alert';
-  return 'info';
-}
-
 /** Pure: does the recipient owe this mail an ack (accepted · rejected · done · `eln msg ack`)? */
 export function mailAckRequired(mail: ConsumeMail, policy: MailConsumePolicy = loadMailConsume()): boolean {
   const kind = (mail.kind ?? '').trim().toLowerCase();
-  if (policy.ackRequiredKinds.includes(kind)) return true;
-  if (policy.consumeOnDeliveryKinds.includes(kind)) return false;
-  if (mail.needsAck === true || mail.needsAck === 1) return true;
-  return ['request', 'decision', 'alert'].includes(intentOf(mail));
+  return policy.ackRequiredKinds.includes(kind);
 }
 
 /**
@@ -93,14 +80,10 @@ export function receiptConsumes(mail: ConsumeMail, state: string, policy: MailCo
  * The SQL twin of {@link mailAckRequired} over `msg_messages` alias `m` — for counts and pages that must not filter in JS.
  * Kinds are validated literals (KIND), never caller text. Columns absent in an old ledger read as NULL.
  */
-export function ackRequiredSql(cols: { intent: boolean; needsAck: boolean }, policy: MailConsumePolicy = loadMailConsume()): string {
+export function ackRequiredSql(_cols: { intent: boolean; needsAck: boolean }, policy: MailConsumePolicy = loadMailConsume()): string {
   const list = (xs: readonly string[]) => xs.length ? xs.map(x => `'${x}'`).join(', ') : "''";
   const kind = "lower(trim(COALESCE(m.kind, '')))";
-  const intent = cols.intent ? 'm.intent' : 'NULL';
-  const needsAck = cols.needsAck ? 'm.needs_ack' : 'NULL';
-  return `(${kind} IN (${list(policy.ackRequiredKinds)}) OR (${kind} NOT IN (${list(policy.consumeOnDeliveryKinds)}) AND (COALESCE(${needsAck}, 0) = 1
-    OR COALESCE(${intent}, CASE WHEN ${kind} IN ('request', 'question', 'ask') THEN 'request' WHEN ${kind} = 'decision' THEN 'decision'
-      WHEN ${kind} IN ('alert', 'supervisor') THEN 'alert' ELSE 'info' END) IN ('request', 'decision', 'alert'))))`;
+  return `${kind} IN (${list(policy.ackRequiredKinds)})`;
 }
 
 /** SQL over alias `m`: the mail a delivery receipt consumes — a NAMED consume-on-delivery kind that owes no ack. */

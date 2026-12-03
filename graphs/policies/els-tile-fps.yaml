@@ -17,6 +17,9 @@ tile_fps:
   # Hard memory caps per cached tile screen (prevents RSS growth during 1 MB/s bursts)
   max_screen_bytes: 32768
   max_screen_lines: 120
+  # ELS-TILE-REMOTE-LIVE: independent per-pane remote tile polling cadence & read timeout (ms)
+  remote_poll_interval_ms: 1000
+  remote_read_timeout_ms: 2500
 
 soak_budget:
   panes: 12

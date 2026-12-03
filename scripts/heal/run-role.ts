@@ -200,7 +200,7 @@ function collectSignature(outputs: Record<string, unknown> | undefined): HealFai
 }
 
 function deeperSignature(outputs: Record<string, unknown> | undefined): HealFailureSignature | undefined {
-  const record = outputRecord(outputs, 'observe-deeper');
+  const record = outputRecord(outputs, 'observe-deeper-retry') ?? outputRecord(outputs, 'observe-deeper');
   return signatureFromUnknown(record?.signature);
 }
 

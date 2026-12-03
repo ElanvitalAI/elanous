@@ -14,6 +14,15 @@ const ask = (id: string, frame: string): Promise<unknown> => new Promise((resolv
 async function prompt(id: number): Promise<void> {
   upd('{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"goal","description":"Run until the specified goal is completely finished."}]}');
   upd('{"sessionUpdate":"usage_update","used":0,"size":1048576}');
+  if (seed === '8') {
+    out(`{"jsonrpc":"2.0","result":{"extension":true},"id":${id}}`);
+    return;
+  }
+  if (seed === '6') {
+    upd('{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"extension ok","unknownContent":true},"unknownUpdate":true}');
+    out(`{"jsonrpc":"2.0","result":{"stopReason":"end_turn","unknownResult":{"version":2}},"id":${id}}`);
+    return;
+  }
   if (seed === '1') {
     upd('{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Reading the target file."}}');
     upd('{"sessionUpdate":"usage_update","used":25980,"size":1048576}');
@@ -61,9 +70,10 @@ process.stdin.on('data', (chunk: Buffer) => {
       continue;
     }
     if (message.method === 'initialize') {
-      out(`{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.20"},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"}]},"id":${message.id}}`);
+      out(`{"jsonrpc":"2.0","result":{"protocolVersion":${seed === '9' ? 3 : 1},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.20"},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"}]},"id":${message.id}}`);
     } else if (message.method === 'session/new') {
       if (seed === '5') out(`{"jsonrpc":"2.0","error":{"code":-32000,"message":"Authentication required"},"id":${message.id}}`);
+      else if (seed === '7') out(`{"jsonrpc":"2.0","result":{"unknown":true},"id":${message.id}}`);
       else out(`{"jsonrpc":"2.0","result":{"sessionId":"${SID}","models":{"availableModels":[{"modelId":"gemini-3.8-flash-low","name":"Gemini 3.8 Flash (Low)"}],"currentModelId":"gemini-3.8-flash-low"}},"id":${message.id}}`);
     } else if (message.method === 'session/prompt') {
       void prompt(Number(message.id));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-FENCE-HEARTBEAT-TRIGGER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HQ-FENCE-HEARTBEAT-TRIGGER (this PR)",
+      "reason": "Transfer step ③ (cronFenceVerdict + transferHq) recognizes a registered active scope:host hq-heartbeat trigger on a migrated tick-only crontab and fails closed when retired or missing (5 seeds · legacy+graph)"
+    }
+  }
+}

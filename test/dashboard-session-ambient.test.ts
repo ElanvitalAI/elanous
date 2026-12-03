@@ -21,7 +21,7 @@
 // telegram-acp-bridge-fanout.test.ts.
 
 import { describe, expect, test } from 'bun:test';
-import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import type * as acp from '@agentclientprotocol/sdk';
 
 import { DashboardSession } from '../src/tui-client/dashboard-session.js';
 
@@ -34,14 +34,14 @@ function buildBareSession(): DashboardSession {
   // bypass the private-ness. Production code goes through
   // create()/attach()/attachExisting().
   const Ctor = DashboardSession as unknown as new (
-    client: ClientSideConnection,
+    client: acp.ClientConnection,
     sid: string,
     shutdown: () => Promise<void>,
   ) => DashboardSession;
-  const stubClient = {} as ClientSideConnection;
+  const stubClient = {} as acp.ClientConnection;
   return new (Ctor as unknown as {
     new (
-      c: ClientSideConnection,
+      c: acp.ClientConnection,
       s: string,
       shutdown: () => Promise<void>,
     ): DashboardSession;

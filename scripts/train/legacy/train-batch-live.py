@@ -14,9 +14,10 @@ import sys
 import socket
 import stat
 import tempfile
+import threading
 import time
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 MAX_BATCH = 4
 HOSTS_REGISTRY = Path.home() / 'elanous-hq/seat-state/OP/train-hosts.tsv'  # OP 10-28 20:4x 대표 «열차 N개» — 한 줄 = 한 열차 호스트
@@ -1724,6 +1725,10 @@ def remote_worktree_gc(path, pattern):
 
 
 DETACHED_CLEANUPS = []
+DETACHED_CLEANUP_META = {}
+DETACHED_CLEANUP_WATCHERS = []
+_CLEANUP_RECORD_LOCK = threading.Lock()
+_CLEANUP_COMPLETION_POLICY_CACHE = None
 # ConnectTimeout/ServerAlive limit only an unreachable or unresponsive peer (connect, keepalive). They are NOT an overall
 # run-time cap: a remote rm/git that hangs while the peer still answers keepalives is not bounded by them. The verdict path
 # never waits for it, so that costs nothing there; a lingering remote process is the host-side sweeper's job. The remote
@@ -1733,15 +1738,140 @@ GC_RM_TIMEOUT_SECONDS = 900
 DETACH_SSH_OPTIONS = ['-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4']
 
 
+def load_cleanup_completion_policy(policy_path=None):
+    """Load declarative completion-tracking thresholds from graphs/policies/train-cleanup-completion.yaml."""
+    global _CLEANUP_COMPLETION_POLICY_CACHE
+    path = Path(policy_path) if policy_path else (
+        Path(__file__).resolve().parents[3] / 'graphs' / 'policies' / 'train-cleanup-completion.yaml'
+    )
+    if policy_path is None and _CLEANUP_COMPLETION_POLICY_CACHE is not None:
+        return _CLEANUP_COMPLETION_POLICY_CACHE
+    parsed = {}
+    for raw_line in path.read_text(encoding='utf-8').splitlines():
+        line = raw_line.split('#', 1)[0].strip()
+        if not line or ':' not in line:
+            continue
+        key, val = line.split(':', 1)
+        parsed[key.strip()] = int(val.strip())
+    required = ('default_completion_timeout_sec', 'ssh_fail_exit_code', 'timeout_exit_code', 'terminate_grace_sec')
+    for key in required:
+        if key not in parsed or parsed[key] <= 0:
+            raise ValueError(f'train-cleanup-completion policy missing positive int: {key}')
+    if policy_path is None:
+        _CLEANUP_COMPLETION_POLICY_CACHE = parsed
+    return parsed
+
+
+def _classify_cleanup_completion(rc, timed_out, policy):
+    if timed_out:
+        return 'timeout', policy['timeout_exit_code']
+    if rc == 0:
+        return 'ok', 0
+    if rc == policy['ssh_fail_exit_code']:
+        return 'ssh-failed', rc
+    return 'failed', rc
+
+
+def _update_tmp_cleanup_json(record_path, pid, host, completion):
+    """Atomically patch a detached cleanup's completion outcome into tmp-cleanup.json without raising."""
+    try:
+        target = Path(record_path)
+        with _CLEANUP_RECORD_LOCK:
+            if target.exists():
+                try:
+                    data = json.loads(target.read_text(encoding='utf-8'))
+                except Exception:
+                    data = {'bundle': [], 'integration': [], 'tmp': []}
+            else:
+                data = {'bundle': [], 'integration': [], 'tmp': []}
+            matched = False
+            for section in ('bundle', 'integration', 'tmp'):
+                rows = data.get(section)
+                if not isinstance(rows, list):
+                    continue
+                for entry in rows:
+                    if isinstance(entry, dict) and entry.get('pid') == pid and entry.get('host') == host:
+                        entry.update(completion)
+                        matched = True
+                        break
+                if matched:
+                    break
+            if not matched:
+                unmatched = data.setdefault('completions', [])
+                unmatched.append({'host': host, 'pid': pid, **completion})
+            tmp_file = target.parent / f'.{target.name}.tmp-{os.getpid()}-{threading.get_ident()}'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+            os.replace(tmp_file, target)
+    except Exception:
+        pass
+
+
+def _start_cleanup_watcher(proc, host, record_path, started_mono, timeout_seconds=None):
+    """Daemon thread observing a detached cleanup process until exit or timeout; never blocks verdict."""
+    policy = load_cleanup_completion_policy()
+    limit = float(timeout_seconds) if timeout_seconds is not None else float(policy['default_completion_timeout_sec'])
+
+    def _watch():
+        timed_out = False
+        rc = None
+        try:
+            rc = proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                proc.terminate()
+                proc.wait(timeout=policy['terminate_grace_sec'])
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=policy['terminate_grace_sec'])
+                except Exception:
+                    pass
+            rc = policy['timeout_exit_code']
+        except Exception:
+            rc = -1
+        status, recorded_rc = _classify_cleanup_completion(rc, timed_out, policy)
+        duration_ms = max(0, int((time.monotonic() - started_mono) * 1000))
+        completion = {
+            'completed': True,
+            'rc': recorded_rc,
+            'status': status,
+            'timed_out': timed_out,
+            'duration_ms': duration_ms,
+            'completed_at': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+        }
+        _update_tmp_cleanup_json(record_path, proc.pid, host, completion)
+        try:
+            reap_detached_cleanups()
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_watch, name=f'cleanup-watch-{proc.pid}', daemon=True)
+    DETACHED_CLEANUP_WATCHERS.append(thread)
+    thread.start()
+    return thread
+
+
+def wait_detached_cleanup_watchers(timeout=None):
+    """Test helper: wait for active daemon cleanup watchers to finish recording tmp-cleanup.json."""
+    watchers = list(DETACHED_CLEANUP_WATCHERS)
+    for thread in watchers:
+        thread.join(timeout=timeout)
+    DETACHED_CLEANUP_WATCHERS[:] = [t for t in DETACHED_CLEANUP_WATCHERS if t.is_alive()]
+
+
 def reap_detached_cleanups():
     """Collect already-finished detached ssh children (poll only — never waits, never kills)."""
     DETACHED_CLEANUPS[:] = [proc for proc in DETACHED_CLEANUPS if proc.poll() is None]
 
 
-def detach_remote(host, payload, log_path=None):
-    """Fire-and-forget ssh: the verdict never waits for cleanup. Only a failure to START is recorded (never raised);
-    the completion state after a successful start (ssh failure, timeout, rc) is not recorded — follow-up work."""
+def detach_remote(host, payload, log_path=None, record_path=None, timeout_seconds=None):
+    """Fire-and-forget ssh: the verdict never waits for cleanup. Start failures are recorded immediately
+    (never raised), and when record_path is supplied (or wired via run_detached_cleanups), a daemon watcher
+    records post-start completion state (rc, ssh-failed, timeout, ok) into tmp-cleanup.json."""
     try:
+        started_mono = time.monotonic()
         out = open(log_path, 'ab') if log_path else subprocess.DEVNULL
         try:
             argv = ssh_remote_command(host, payload)
@@ -1752,6 +1882,10 @@ def detach_remote(host, payload, log_path=None):
             if log_path:
                 out.close()
         DETACHED_CLEANUPS.append(proc)
+        if record_path:
+            _start_cleanup_watcher(proc, host, record_path, started_mono, timeout_seconds=timeout_seconds)
+        else:
+            DETACHED_CLEANUP_META[proc.pid] = (proc, host, started_mono)
         return {'host': host, 'detached': True, 'pid': proc.pid}
     except Exception as exc:
         return {'host': host, 'detached': False, 'error': str(exc)[-300:]}
@@ -1864,8 +1998,9 @@ def cleanup_remote_batch_temps(resources, log, log_dir=None):
     return outcomes
 
 
-def run_detached_cleanups(artifacts, bundle_copies, integrations, tmp_resources, log):
-    """Start all three cleanups detached and record every outcome (start failures included) in tmp-cleanup.json.
+def run_detached_cleanups(artifacts, bundle_copies, integrations, tmp_resources, log, timeout_seconds=None):
+    """Start all three cleanups detached, write tmp-cleanup.json, and attach daemon completion watchers
+    so SSH failures, timeouts, and exit codes are recorded without blocking the verdict path.
     Never raises: the caller's verdict/return value is unaffected by anything that happens here."""
     record = {'bundle': [], 'integration': [], 'tmp': []}
     for key, call in (('bundle', lambda: cleanup_remote_bundle_copies(bundle_copies, artifacts)),
@@ -1875,9 +2010,19 @@ def run_detached_cleanups(artifacts, bundle_copies, integrations, tmp_resources,
             record[key] = call()
         except Exception as exc:
             record[key] = [{'detached': False, 'error': str(exc)[-300:]}]
+    record_path = (Path(artifacts) / 'tmp-cleanup.json') if artifacts else None
     try:
-        if artifacts:
-            (Path(artifacts) / 'tmp-cleanup.json').write_text(json.dumps(record, indent=2) + '\n')
+        if record_path is not None:
+            with _CLEANUP_RECORD_LOCK:
+                record_path.parent.mkdir(parents=True, exist_ok=True)
+                record_path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+            for section in ('bundle', 'integration', 'tmp'):
+                for entry in record.get(section, []):
+                    if isinstance(entry, dict) and entry.get('detached') and isinstance(entry.get('pid'), int):
+                        meta = DETACHED_CLEANUP_META.pop(entry['pid'], None)
+                        if meta is not None:
+                            proc, host, started_mono = meta
+                            _start_cleanup_watcher(proc, host, record_path, started_mono, timeout_seconds=timeout_seconds)
     except OSError as exc:
         log(f'tmp-cleanup.json not written: {exc}')
     reap_detached_cleanups()

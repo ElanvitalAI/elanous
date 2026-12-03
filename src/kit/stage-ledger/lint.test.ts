@@ -82,7 +82,7 @@ test('the REAL repo: stage-ledger YAMLs ⊕ chain.yaml against liaison-map.yaml 
     ['supply', 'BRD', false, null, 0, 0],
     ['assign', 'DSP', true, 'stage-ledger/assign.jsonl', 1, 5],
     ['implement', 'RUN-DOCTOR', false, null, 0, 0],
-    ['pregate', 'GUARDIAN', false, null, 0, 0],
+    ['pregate', 'GATE-DESK', false, null, 0, 0],
     ['review', 'REVIEW-LOOP', true, 'stage-ledger/review.jsonl', 1, 3],
     ['judge', 'JUDGE-BUTLER', false, null, 0, 0],
     ['land', 'TRAIN-MANAGER', false, null, 0, 0],

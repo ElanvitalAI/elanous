@@ -10,6 +10,7 @@ import type { GuardianSpec } from './kit/guard/index.js';
 import { ptyAvailable } from './pty-shell/availability.js';
 import { krFlowAvailable } from './skills/tools/kr-flow.js';
 import { SELF_COGNITION_MCP_CATALOG_ENTRIES } from './tool-runtime/self-cognition-catalog.js';
+import { DESKTOP_BROWSER_MCP_CATALOG_ENTRIES } from './tool-runtime/desktop-browser-catalog.js';
 import { SKILLS_LIST_DESCRIPTION } from './onboarding/entry-hints.js';
 
 export type { NativeToolHost } from './tool-surface.js';
@@ -163,6 +164,7 @@ export interface NativeToolCatalogEntry {
 
 export const nativeToolCatalog: NativeToolCatalogEntry[] = [
   ...SELF_COGNITION_MCP_CATALOG_ENTRIES,
+  ...DESKTOP_BROWSER_MCP_CATALOG_ENTRIES,
   {
     id: 'bash',
     kind: 'execute',

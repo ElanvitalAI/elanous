@@ -310,6 +310,9 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     // Source type-checking follows imports into bundled plugin TypeScript too.
     // Stage the shipped plugin tree, not only the graph UI plugin.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'plugins');
+    // Pages import policy packs (graphs/policies/*.yaml — next.config.ts asset/source) for their numbers:
+    // the terminal split (els-pane-split.yaml) and anything after it. Without this the staged build fails to resolve them.
+    linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/policies');
     const appNodeModules = join(appDir, 'node_modules');
     linkRepositoryNodeModules(repoRoot, stagedRepo, appNodeModules);
     if (existsSync(appNodeModules)) symlinkSync(appNodeModules, join(stagedApp, 'node_modules'), 'dir');

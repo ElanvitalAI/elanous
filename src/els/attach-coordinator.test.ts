@@ -32,7 +32,7 @@ test('remote coordinators are first within each host, not globally; old hosts ha
 
 test('local coordinator precedes an empty remote coordinator', () => {
   const rows = parsePaneRows(local('b'));
-  const list = layoutSpaceList(rows, 'b1', 28, 10, undefined, 0, [
+  const list = layoutSpaceList(rows, 'b1', 28, 24, undefined, 0, [
     { wsId: 'remote:chief', name: '⇄remote chief', remote: 'remote' },
   ]);
   const lines = list.lines.map(plain);
@@ -51,7 +51,7 @@ test('empty coordinator is selectable without inventing an attachable pane', asy
   expect(screens.at(-1)!.split('\r\n')[1]).toContain('⭐ CHIEF');
   app.key('\u001b[<0;5;2M');
   expect(attached).toEqual(['a1']);
-  expect(screens.at(-1)!).toContain('빈 작업공간');
+  expect(screens.at(-1)!).toContain('Empty workspace — no pane');
   expect(screens.at(-1)!).not.toContain('  A1  ');
   app.key('\u0002q');
 });
@@ -65,7 +65,7 @@ test('empty remote coordinator survives repeated host failure and clears on auth
   const app = createAttachApp({ request: async () => ({ exitCode: 0, message: local('b') }),
     attach: () => ({ input() {}, resize() {}, scroll() {}, detach() {} }),
     remote: { list: async () => ({ exitCode: 0, message: remote }), read: async () => ({ exitCode: 0, message: '' }) },
-    write: s => screens.push(plain(s)), size: () => ({ cols: 100, rows: 12 }), cwd: '/x', env: {},
+    write: s => screens.push(plain(s)), size: () => ({ cols: 100, rows: 30 }), cwd: '/x', env: {},
     setInterval: cb => { tick = cb; return 0; }, clearInterval() {}, pollMs: 1000, chatCommand: [], memory: { load: () => ({}), save() {} } });
   await app.start('a1'); await Bun.sleep(20);
   expect(screens.at(-1)!).toContain('⭐ ⇄OTHER CHIEF');
@@ -121,7 +121,7 @@ test('selecting empty remote coordinator detaches local pane without attaching o
     attach: p => { attached.push(p); return { input() {}, resize() {}, scroll() {}, detach() { detached++; } }; },
     remote: { list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'other', reach: 'up' }], panes: [], remoteWorkspaces: [{ host: 'other', id: 'chief', name: 'chief', role: 'coordinator', reach: 'up' }] }) }),
       read: async p => { reads.push(p); return { exitCode: 0, message: '' }; } },
-    write: s => screens.push(s), size: () => ({ cols: 100, rows: 12 }), cwd: '/x', env: {},
+    write: s => screens.push(s), size: () => ({ cols: 100, rows: 30 }), cwd: '/x', env: {},
     setInterval: () => 0, clearInterval() {}, pollMs: 1000, chatCommand: [], memory: { load: () => ({}), save() {} } });
   await app.start('a1'); await Bun.sleep(20);
   expect(attached).toEqual(['a1']); expect(detached).toBe(0);
@@ -132,7 +132,7 @@ test('selecting empty remote coordinator detaches local pane without attaching o
   expect(beforeAttach.at(-1)).toBe('a1');
   app.key(`\u001b[<0;5;${y}M`);
   expect(detached).toBe(beforeDetach + 1); expect(attached).toEqual(beforeAttach); expect(reads).toEqual([]);
-  expect(screens.at(-1)!).toContain('빈 작업공간');
+  expect(screens.at(-1)!).toContain('Empty workspace — no pane');
   expect(screens.at(-1)!).not.toContain('  A1  ');
   expect(screens.at(-1)!.split('\r\n').find(line => plain(line).includes('⭐ ⇄OTHER CHIEF'))).toContain('\u001b[7m');
   app.key('\u0002q');
@@ -169,7 +169,7 @@ test('remote list failure remains visible while a local empty coordinator is sel
   app.key('\u001b[<0;5;2M');
   failed = true; tick(); await Bun.sleep(20);
   expect(screens.at(-1)!).toContain('원격 목록 확인 불가');
-  expect(screens.at(-1)!).toContain('빈 작업공간');
+  expect(screens.at(-1)!).toContain('Empty workspace — no pane');
   app.key('\u0002q');
 });
 
@@ -190,7 +190,7 @@ test('polling does not automatically create a local pane while viewing an empty 
   const y = screens.at(-1)!.split('\r\n').findIndex(line => line.includes('⭐ ⇄OTHER CHIEF')) + 1;
   expect(y).toBeGreaterThan(0);
   app.key(`\u001b[<0;5;${y}M`);
-  expect(screens.at(-1)!).toContain('빈 작업공간');
+  expect(screens.at(-1)!).toContain('Empty workspace — no pane');
   tick(); await Bun.sleep(20);
   expect(creates).toBe(1);
   app.key('\u0002q');

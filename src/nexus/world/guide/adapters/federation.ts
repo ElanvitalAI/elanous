@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { accountableOf, derivedSubscribers, parseLiaisonMap, type LiaisonMap } from '../../../../kit/liaison/index.js';
 import { parseDecisionRouting, type DecisionRouting } from '../../../../kit/decision-routing/index.js';
-import { PARENT, SIGNAL_KINDS, type GuideActor, type GuideCapsule, type GuideContract, type SignalKind, type SignalRoute, type WorldModel } from '../model.js';
+import { PARENT, SIGNAL_KINDS, type GuideActor, type GuideCapsule, type GuideContract, type GuideWorkdir, type SignalKind, type SignalRoute, type WorldModel } from '../model.js';
 
 const REPO = join(import.meta.dir, '../../../../..');
 export const FEDERATION_SOURCE_PATHS = {
@@ -48,7 +48,21 @@ export function sourcesHash(texts: FederationTexts): string {
 }
 
 interface MappingRow { readonly decisionKind: string | null; readonly pipelineStage: string | null; readonly pipelineException: string | null; readonly owner: string | null; readonly fallbackKind: string | null }
-export interface GuideMapping { readonly coordinator: string; readonly rows: Readonly<Record<SignalKind, MappingRow>>; readonly maxAgeMin: number }
+export interface GuideMapping { readonly coordinator: string; readonly rows: Readonly<Record<SignalKind, MappingRow>>; readonly maxAgeMin: number; readonly workdir?: GuideWorkdir | null }
+
+/** `federation.workdir:` of world-guide.yaml → the model's workdir facts (ELAN-WORKDIR-CONTRACT · only the keys it names). */
+function workdirOf(v: unknown): GuideWorkdir | null {
+  const w = obj(v);
+  if (!Object.keys(w).length) return null;
+  const g = obj(w.gate);
+  const out: { -readonly [K in keyof GuideWorkdir]: GuideWorkdir[K] } = {};
+  if (str(w.repo)) out.repo = str(w.repo);
+  if (str(w.worktree_root)) out.worktreeRoot = str(w.worktree_root);
+  if (str(w.salvage_root)) out.salvageRoot = str(w.salvage_root);
+  if (Array.isArray(w.eln) && w.eln.length && w.eln.every(x => typeof x === 'string')) out.eln = w.eln as string[];
+  if (str(g.tool)) out.gate = { tool: str(g.tool)!, hosts: Array.isArray(g.hosts) ? (g.hosts as unknown[]).map(String) : [], hostRole: str(g.host_role), mode: str(g.mode) };
+  return out;
+}
 
 export function parseGuideMapping(text: string | null): { mapping: GuideMapping | null; errors: string[] } {
   const errors: string[] = [];
@@ -69,7 +83,7 @@ export function parseGuideMapping(text: string | null): { mapping: GuideMapping 
     rows[k] = row;
   }
   const maxAgeMin = typeof obj(y.freshness).max_age_min === 'number' ? obj(y.freshness).max_age_min as number : 30;
-  return { mapping: errors.length ? null : { coordinator: coordinator!, rows, maxAgeMin }, errors };
+  return { mapping: errors.length ? null : { coordinator: coordinator!, rows, maxAgeMin, workdir: workdirOf(fed.workdir) }, errors };
 }
 
 interface PipelineFacts { readonly stages: Map<string, { A: string | null; kpi: string | null; to: string[] }>; readonly order: string[]; readonly exceptions: Map<string, string>; readonly limits: Record<string, number> }
@@ -153,7 +167,8 @@ export function buildFederationModel(texts: FederationTexts): { model: WorldMode
   const contracts: GuideContract[] = pipe ? [{ id: 'pipeline', stages: pipe.order.map(id => ({ id, owner: pipe.stages.get(id)?.A ?? null, kpi: pipe.stages.get(id)?.kpi ?? null })) }] : [];
   const sources = (Object.entries(texts) as [keyof FederationTexts, string | null][]).map(([name, t]) => ({ name, hash: t === null ? null : sha(t) }));
   return { model: { schema: 'world-model/1', adapter: 'federation', sourceHash: sourcesHash(texts), sources, coordinator: mapping.coordinator,
-    actors, signals, capsules: capsulesOf(texts.federation), secretScopes: [], limits: { ...(pipe?.limits ?? {}), 'guide.max_age_min': mapping.maxAgeMin }, contracts }, errors };
+    actors, signals, capsules: capsulesOf(texts.federation), secretScopes: [], limits: { ...(pipe?.limits ?? {}), 'guide.max_age_min': mapping.maxAgeMin }, contracts,
+    ...(mapping.workdir ? { workdir: mapping.workdir } : {}) }, errors };
 }
 
 const readOrNull = (p: string): string | null => { try { return existsSync(p) ? readFileSync(p, 'utf8') : null; } catch { return null; } };

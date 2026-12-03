@@ -25,7 +25,10 @@ function makeCard(): AgentCard {
     rights: { actions: ['assign', 'unassign'], neverAuto: [], maxPerTick: 10, cooldownMin: 1 }, // 출처: 내부 문서 `CONDUCTOR`
     wake: { events: ['tick'], maxWaitMin: 5 }, // 출처: 내부 문서 `CONDUCTOR`
     heartbeatEveryMin: 15,
-    voice: { perHourMax: 10, role: 'dispatcher' },
+    voice: {
+      perHourMax: 10, role: 'dispatcher',
+      timeoutS: 0, // 출처: #41546 voice timeout fixture; 0 disables the budget.
+    },
     escalateAfterMin: 60,
     soulText: '',
     focus: '',
@@ -39,12 +42,13 @@ describe('HANDS-ACTIVE-POOL-WIRE (hands.yaml active_pool enforced in DSP hand-st
     expect(pool).not.toBeNull();
     const modelTotal = Object.values(pool!.models).reduce((sum, n) => sum + n, 0);
     expect(pool!.size).not.toBe(0);
-    expect(modelTotal).toBe(pool!.size);
+    // HANDS-POOL-DYNAMIC: the YAML is the limit — per-brain caps cover the max seats (the live pool is GUARDIAN's state record)
+    expect(modelTotal).toBeGreaterThanOrEqual(pool!.size);
     expect(typeof pool!.models['grok']).toBe('number');
     expect(pool!.models['grok']).not.toBe(0);
-    // 대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기»: terra 4 · luna 2 tabs while the codex subscription is open
-    expect(pool!.models['terra']).toBe(4);
-    expect(pool!.models['luna']).toBe(2);
+    // Current hands.yaml caps; GUARDIAN zeroes them when codex runs out.
+    expect(pool!.models['terra']).toBe(28);
+    expect(pool!.models['luna']).toBe(12);
     expect(pool!.others).toBe('no-new-cell');
     expect(pool!.spread).toBe('per-host');
   });

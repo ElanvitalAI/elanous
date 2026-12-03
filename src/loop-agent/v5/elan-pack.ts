@@ -11,6 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
+import { resolveVerb, shippedVerbCatalog } from '../../graph-runner/verb-catalog.js';
 
 export interface ElanRecipe { readonly id: string; readonly when: readonly string[]; readonly steps: readonly string[]; readonly rung: string | null }
 export interface ElanJudge { readonly describe: string; readonly resultContains: string | null }
@@ -64,7 +65,19 @@ export function parseElanPack(text: string, domain: string): { pack: ElanPackBas
     judges[k] = { describe: str(o.describe), resultContains: str(o.result_contains) || null };
   }
   const verbs: Record<string, string> = {};
-  if (isObj(j.verbs)) for (const [k, v] of Object.entries(j.verbs)) if (str(v)) verbs[k] = str(v);
+  if (isObj(j.verbs)) {
+    // HARNESS-TO-GRAPH-COMPLETE slice 1 — a verb binding names one of the seven verbs (graphs/units/verbs/verbs.yaml);
+    // an alias (대표 «collect») is stored under the canonical verb so organs resolve one name.
+    const { catalog, errors: catalogErrors } = shippedVerbCatalog();
+    for (const e of catalogErrors) errors.push(`verbs: ${e}`);
+    for (const [k, v] of Object.entries(j.verbs)) {
+      if (!str(v) || !catalog) continue;
+      const entry = resolveVerb(catalog, k);
+      if (!entry) { errors.push(`verbs.${k}: not one of the verbs (${catalog.verbs.map(x => x.verb).join(' · ')})`); continue; }
+      if (Object.hasOwn(verbs, entry.verb)) { errors.push(`verbs.${k}: binds ${entry.verb} twice`); continue; }
+      verbs[entry.verb] = str(v);
+    }
+  }
   const examples = (Array.isArray(j.examples) ? j.examples : []).filter(isObj).map(e => ({ goal: str(e.goal), doneWhen: strs(e.done_when) }));
   const workflow = j.workflow === undefined ? null : str(j.workflow);
   if (workflow !== null && (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/u.test(workflow))) errors.push('workflow must be a YAML file name next to the pack');
@@ -166,3 +179,9 @@ export const workUnitsOf = (node: GraphTemplateSpec['nodes'][number]): string[] 
 export function workflowSkills(graph: GraphTemplateSpec): string[] {
   return graph.nodes.filter(n => n.recipe === 'handler:elan-skill').map(skillOf).filter((s): s is string => !!s);
 }
+
+/** An `handler:elan-graph` node's body graph (`input.graph` · a repo-relative graph YAML such as the harness graph) · null = none. */
+export const bodyGraphOf = (node: GraphTemplateSpec['nodes'][number]): string | null => {
+  const input = node.input as { graph?: unknown } | undefined;
+  return typeof input?.graph === 'string' && input.graph.trim() ? input.graph.trim() : null;
+};

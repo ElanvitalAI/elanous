@@ -69,3 +69,14 @@ export type {
   RemoteFanoutOutcome,
   FanoutRunShellScriptOpts,
 } from './remote-fanout.js';
+export {
+  createShellWorkerSessionBridge,
+  shellWorkerId,
+} from './shell-worker-session.js';
+export type {
+  AttachShellOptions,
+  ShellWorkerBinding,
+  ShellWorkerCompletionNotice,
+  ShellWorkerSessionBridge,
+  ShellWorkerSessionOpts,
+} from './shell-worker-session.js';

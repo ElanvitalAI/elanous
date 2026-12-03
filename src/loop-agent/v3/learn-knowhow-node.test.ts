@@ -1,6 +1,6 @@
 // KNOWHOW-SWEEP-INTO-LEARN-NODE (0.4.3 P2) —
 //   - absorbs `knowhow/promotion-sweep` into v3 `learn-knowhow` node
-//   - retires duplicate `knowhow/pack` reading
+//   - retires duplicate `knowhow/pack` reading (pack.ts stays as the pure selection contract ARG-KNOWHOW-PACK-WIRE uses)
 //   - done-when: standalone sweep executions = 0 · sim scenario 3 lesson occurrences → 1 knowhow promotion
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -107,7 +107,10 @@ describe('KNOWHOW-SWEEP-INTO-LEARN-NODE', () => {
     expect(sweepLessonPromotions).toBe(promoteRecurringLessons);
   });
 
-  test('ratchet: zero standalone promotion-sweep executions in graphs/ & src/, and zero non-test callers of retired knowhow/pack.ts', () => {
+  // The duplicate *reader* is what KNOWHOW-SWEEP-INTO-LEARN-NODE retired. knowhow/pack.ts survives as the pure
+  // fragment-selection contract that ARG-KNOWHOW-PACK-WIRE (#41623, a day later) feeds into the RLA supervisor, so the
+  // ratchet pins «pack.ts does no I/O» and «clauses.json has exactly one reader path» instead of «pack.ts has 0 importers».
+  test('ratchet: zero standalone promotion-sweep executions in graphs/ & src/, pack.ts reads nothing, one clause reader path', () => {
     expect(KNOWHOW_PACK_DUPLICATE_RETIRED).toBe(true);
     const repoRoot = join(import.meta.dir, '..', '..', '..');
     const recipes = readFileSync(join(repoRoot, 'graphs', 'memory', 'recipes.yaml'), 'utf8');
@@ -117,8 +120,12 @@ describe('KNOWHOW-SWEEP-INTO-LEARN-NODE', () => {
     const facade = readFileSync(join(repoRoot, 'src', 'knowhow', 'promotion-sweep.ts'), 'utf8');
     expect(facade).not.toContain('import.meta.main');
 
+    const pack = readFileSync(join(repoRoot, 'src', 'knowhow', 'pack.ts'), 'utf8');
+    expect(pack).not.toMatch(/from\s+['"](node:)?fs(\/promises)?['"]/u);
+    expect(pack).not.toContain('readClauses');
+
     const srcRoot = join(repoRoot, 'src');
-    const packCallers: string[] = [];
+    const clauseReaders: string[] = [];
     const walk = (dir: string): void => {
       for (const name of readdirSync(dir)) {
         const full = join(dir, name);
@@ -129,15 +136,10 @@ describe('KNOWHOW-SWEEP-INTO-LEARN-NODE', () => {
           continue;
         }
         if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
-        const rel = relative(srcRoot, full);
-        if (rel === 'knowhow/pack.ts') continue;
-        const text = readFileSync(full, 'utf8');
-        if (/from\s+['"][^'"]*knowhow\/pack\.js['"]/u.test(text)) {
-          packCallers.push(rel);
-        }
+        if (/\breadClauses\(/u.test(readFileSync(full, 'utf8'))) clauseReaders.push(relative(srcRoot, full));
       }
     };
     walk(srcRoot);
-    expect(packCallers).toEqual([]);
+    expect(clauseReaders.sort()).toEqual(['knowhow/clauses.ts', 'loop-agent/v3/learn-knowhow-node.ts']);
   });
 });

@@ -31,6 +31,16 @@ senders:
     per_day: 0
     exceptions: hand-assign
     state: "p0-stall-alerts.json (release 원장)"
+  # COS-INBOX-GATE (0.4.6 P0 · 12-02): 실측 OP 97/h 상위 발신자 GUARDIAN 78/h·JUDGE-BUTLER 32/h —
+  # 표에 없어 예산 없이 문을 통과했다. 상태·기록은 각자 원장에, 예외만 결정 등급 주인에게.
+  GUARDIAN:
+    per_day: 0
+    exceptions: resource            # 호스트·VM·슬롯·LLM 공급 등 수호자 예외 → decision-routing kinds resource(llm-supply 는 신호 머리 라우팅)
+    state: "guardian 상태·digest — self health · ~/.monad-agent 감시 원장"
+  JUDGE-BUTLER:
+    per_day: 0
+    exceptions: judge               # 판정·서명·HOLD·E4 영수 = 행동 필요 예외 → kinds judge(주인 JUDGE-BUTLER 자신은 아니고 OP 앞 회신 경로)
+    state: "판정 원장 — eln msg list · checklist 판정 행"
 guard:
   expires: 2026-12-09          # 임시 가드의 만료(정책 값 · 자원 사실 아님) — 지나면 가드 off ⊕ eln federation lint error
   reroute_to: COS

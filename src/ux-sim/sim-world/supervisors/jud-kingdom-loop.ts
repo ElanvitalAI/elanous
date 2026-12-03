@@ -8,7 +8,7 @@
 // Fakes: the PR facts (gh pr view · receipts), the review child (finishes one tick later as the scene says), the mail store (key-idempotent)
 // and the slot cap. Five seeds per scene, legacy and graph engines. Literal expectations (rule 11) · LLM 0 · no network · no GitHub.
 //   JK-SEC-LOOP  cells 7 = 5 ordinary + 2 security-4 → tick 1: the 5 signed · the 2 requested in the review ledger (scope security-4 ·
-//                via judge · no author mail) · review loop: the claude-authored PR (primary claude-acp) → gemini-acp · the agy-authored PR
+//                via judge · no author mail) · review loop: the claude-authored PR (primary claude-acp) → claude-acp (no claude signal · REVIEW-INDEP-NO-CLAUDE 12-03) · the agy-authored PR
 //                (primary gemini-acp) → claude-acp (independence) · both runs carry scope security-4 · results: one real secret-leak finding,
 //                one PASS → tick 2: one «보안 HOLD» (policy row · by JUDGE-BUTLER) ⊕ ONE OP card · the clean one signed · judge-tab mail 0.
 import { mkdirSync } from 'node:fs';
@@ -114,7 +114,7 @@ async function secLoop(seed: number, engine: SimWorldEngine, ctx: SimWorldScenar
   const lports: AgentPorts = { memory: fileAgentMemory(stateRoot, 'review-loop', card.supervisor), post: (k, to, b, kind) => deps.post(k, to, b, kind ?? 'info') as number | null, beat: () => {} };
   await supervisorTick(card, body, lports, new Date(clock));
   const picks = started.map(s => `${s.pr}:${s.reviewer}:${s.scope}:${s.author}`).sort();
-  const wantPicks = [`${S1.pr}:gemini-acp:security-4:claude`, `${S2.pr}:claude-acp:security-4:gemini`].sort();
+  const wantPicks = [`${S1.pr}:claude-acp:security-4:unknown`, `${S2.pr}:claude-acp:security-4:gemini`].sort();
   if (!same(picks, wantPicks)) return fail('independence', `seed ${seed} ${engine}: ${JSON.stringify(picks)}`);
   clock += 5 * MIN;
   await supervisorTick(card, body, lports, new Date(clock)); // the children finished → settle → results in the ONE review ledger
@@ -232,7 +232,7 @@ async function oneDay(seed: number, engine: SimWorldEngine, ctx: SimWorldScenari
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'JK-SEC-LOOP',
-    title: 'JUD kingdom as loops: 7 cells (5 ordinary · 2 security-4) → butler signs 5 · requests 2 security-only judgments in the review ledger → review loop picks a reviewer of another model family than the author (claude-authored → gemini-acp · agy-authored → claude-acp) · real defect → one 보안 HOLD + ONE OP card · clean → signed · judge tab mail 0',
+    title: 'JUD kingdom as loops: 7 cells (5 ordinary · 2 security-4) → butler signs 5 · requests 2 security-only judgments in the review ledger → review loop picks a reviewer of another model family than the author (claude-authored → claude-acp · no claude signal since 12-03 · agy-authored → claude-acp) · real defect → one 보안 HOLD + ONE OP card · clean → signed · judge tab mail 0',
     async run(ctx) {
       if (!loadJudgeStandards().security4.reviewRequest?.context.includes('보안 4종')) return fail('policy', 'judge-standards.yaml security4.review_request.context missing');
       return scene(ctx, 'sec-loop', (seed, engine) => secLoop(seed, engine, ctx));

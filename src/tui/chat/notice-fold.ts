@@ -129,14 +129,17 @@ export function toggleNoticeFold(expanded: Set<string>, messages: readonly Seria
 
 /** The structured head fields for a notice leaving the queue (one notice or a bundle): count, senders, ledger ids. */
 export function queueNoticeMeta(
-  entries: readonly { readonly msgId?: number; readonly sender?: string; readonly failed?: number }[],
+  entries: readonly { readonly msgId?: number; readonly sender?: string; readonly failed?: number; readonly urgent?: boolean; readonly mailIntent?: string }[],
   parts: readonly QueueNoticePart[] = [],
 ): QueueNoticeMeta {
   const senders = [...new Set(entries.flatMap((entry) => entry.sender ? [entry.sender] : []))];
   const msgIds = entries.flatMap((entry) => entry.msgId === undefined ? [] : [entry.msgId]);
   const failed = entries.reduce((sum, entry) => sum + (entry.failed ?? 0), 0);
+  const urgent = entries.some((entry) => entry.urgent === true);
+  const mailIntent = entries.find((entry) => entry.mailIntent !== undefined)?.mailIntent;
   return { count: entries.length, ...(senders.length > 0 ? { senders } : {}), ...(msgIds.length > 0 ? { msgIds } : {}),
-    ...(failed > 0 ? { failed } : {}), ...(parts.length > 0 ? { parts } : {}) };
+    ...(failed > 0 ? { failed } : {}), ...(parts.length > 0 ? { parts } : {}),
+    ...(urgent ? { urgent: true } : {}), ...(mailIntent !== undefined ? { mailIntent } : {}) };
 }
 
 /**

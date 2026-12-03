@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 import { createInProcessAcpBridge } from '../../tui-client/acp-transport-local.js';
 import { runAcpServer, WEBTERM_EXT_METHOD_ALLOWLIST } from '../../acp/server.js';
 import type { AcpConnectionHandler, AcpTransportServer } from '../../acp/transport/index.js';
@@ -94,13 +94,13 @@ describe('debug 로그 적재 — HTTP 와 ACP 가 «같은 길»', () => {
           close: async () => { try { await bridge.a.writable.close(); } catch {} } };
       },
     });
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+    const client = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
     try {
-      await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-      const result = await client.extMethod('elanous/debug-logs/ingest', { records });
+      await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+      const result = await client.agent.request('elanous/debug-logs/ingest', { records });
       expect(result).toMatchObject({ ok: true, accepted: 1, rejected: 1 });
       const after = readFileSync(file, 'utf8').trimEnd().split('\n');
       expect(after).toHaveLength(before.length + 1);

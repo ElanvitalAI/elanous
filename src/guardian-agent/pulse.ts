@@ -2,11 +2,14 @@
 // tick (≤ 2 min · trigger guardian-pulse) that only aggregates the world (host load/ncpu · supervisor heartbeats), keeps the
 // sub-agent KPI table, decides which sub-agent to spawn (event or cadence — one spawn line each, the parent reaps) and makes
 // the final load-switch decision (writes the route the 임대관 proposed). The heavy work runs inside the sub-agents.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, runGuardian, type GuardianPorts, type GuardianView } from './body.js';
-import { LOCAL_HOSTS, pickHost, probeHost, type HostProbe } from './hosts.js';
-import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow, type SubAgentId, type SubAgentRunner } from './subagents.js';
+import { pickHost, probeHost, type HostProbe } from './hosts.js';
+import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow, type SubAgentId, type SubAgentRunner, type SubAgentResult } from './subagents.js';
+import { subTick } from '../kit/loop-sub/sub-harvest.js';
 import { accountEntries, annotateRoutes, judgeFuel, type FuelRoutes, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
 import { codexAuthMeta, credentialId, packCredentialHomes, refreshAdvanced, refreshDue, reloginCard, unrefreshedSoon, type KeyCard, type KeyRefreshResult } from '../kit/credential-keeper/index.js';
@@ -21,6 +24,9 @@ import { runResourceCheck, type ActResult, type Row, type RunResult } from '../l
 import { liveApprovalFacts, reconcileGuardianEnvHands, type GuardianApprovalFact, type GuardianEnvHandsReport, type HandRoutesTable } from '../kit/mail-route/index.js';
 import type { MsgStore } from '../msg/msg-store.js';
 import { evaluateStandbyBaseline, type StandbyBaselineItem, type StandbyBaselineProbe, type StandbyBaselineVerdict } from '../kit/hq-standby/baseline.js';
+import { withVoiceDoor } from '../kit/mail-door/voice-door.js';
+import * as organs from '../kit/res-organs/index.js';
+import { handsUnknown } from '../worker/census.js';
 
 export interface PulseDeps {
   readonly stateRoot: string;
@@ -86,6 +92,34 @@ export interface PulseDeps {
   handRoutesTable?(): HandRoutesTable;
   /** GUARDIAN-HAND-SLA-ENV — federation ladder parent lookup for loopHands coordinator fallback. */
   parentOf?(): ((seat: string) => string) | null;
+  /** GUARDIAN-FULL-ELAN — the RES lease ledger dir (res-graphs resRoot) · absent = no vm organs (sims without RES). */
+  resRoot?(): string;
+  /** GUARDIAN-FULL-ELAN — the providers' live state of these cloud hosts (kit/res-organs/live) · null = unknown (never «absent»). */
+  cloudStates?(hosts: readonly string[]): ReadonlyMap<string, import('../kit/res-organs/index.js').CloudState> | null;
+  /** GUARDIAN-FULL-ELAN · WORKER-UNIFY: idle = the census — the ONE worker census (src/worker/census.ts liveWorkerCensus, read
+   *  once before the sync pulse) · null / absent = hands unknown (no hand rows · supply idle unknown — never 0). */
+  census?(): import('../worker/census.js').WorkerCensus | null;
+  /** GUARDIAN-FULL-ELAN swarm — start one child Elan of a template, detached (`eln elan run <template> --goal …`) · absent = the
+   *  child is not started (the guardian's own TTL reclaim still runs on the lease). */
+  spawnElan?(template: string, goal: string): { ok: boolean; line: string };
+  /** GUARDIAN-FULL-ELAN input cut — the stage's cap a consumer reads now (kit/stage-slots live readers) · null = unknown. */
+  stageCap?(stage: string): number | null;
+  /** GUARDIAN-V4 child (`eln loop guardian sub <id>`): run this one sub and return its result — the picks, the reclaim, the
+   *  ✋ pass, the route and the snapshot stay the body's. */
+  onlySub?: SubAgentId;
+  /** GUARDIAN-V4 detached subs (agent.yaml sub_detached 1): the due subs leave as children (sub-harvest subTick) and are
+   *  harvested on a later pulse · absent/null = inline, as before. */
+  subLaunch?(): { dir: string; argvFor(agent: SubAgentId): readonly string[] | null; budgetMs: number; retryMax: number } | null;
+  /** GUARDIAN-KPI-ACT (kit/review-host-caps) — the review wait ⊕ the routable hosts' facts and caps · absent / null = no rows. */
+  reviewHostCaps?(): import('../kit/review-host-caps/live.js').ReviewHostCapsInputs | null;
+  /** GUARDIAN-KPI-ACT — raise one host's heavy-slot review cap from → to (POOL-CAPS ⊕ caps-sync) · absent = no port. */
+  setReviewHostCap?(host: string, from: number, to: number, policy: import('../kit/review-host-caps/index.js').ReviewHostCapsPolicy): { ok: boolean; line: string };
+  /** GUARDIAN-KPI-ACT — one status line to the bus (kind status · kit/bus-post) · null = not posted · absent = no port. */
+  busStatus?(key: string, body: string): number | string | null;
+  /** GUARDIAN-KPI-ACT (kit/supervised-graphs) — the supervised graphs' registry state · null = registry unreadable. */
+  supervisedGraphs?(supervises: readonly import('../kit/supervised-graphs/index.js').SupervisedIn[]): import('../kit/supervised-graphs/index.js').SupervisedGraph[] | null;
+  /** GUARDIAN-KPI-ACT — register one supervised graph's declaration (create only · the register doors). */
+  registerGraph?(file: string): { ok: boolean; line: string };
 }
 
 export interface PulseReport {
@@ -100,7 +134,28 @@ export interface PulseReport {
   readonly def?: string;
   /** HQ-STANDBY-ALWAYS-READY: evaluated standby HQ readiness baseline for the `hq_standby` board row. */
   readonly standbyBaseline?: StandbyBaselineVerdict;
+  /** GUARDIAN-FULL-ELAN: what the resident organs read after the pulse (kit/elan-resident/pulse runPulseElan) — the sub-KPI
+   *  breach count · the facet (demand the subs do not count ⊕ the body's own choices) · this pulse's OK acts · the picks it ran. */
+  readonly elan?: { readonly value: number | null; readonly unobservable?: string; readonly facts: readonly string[]; readonly facet: GuardianElanFacet; readonly acted: Readonly<Record<string, string>>; readonly ranPicks: readonly string[] };
+  /** GUARDIAN-V4 child: the one sub's result (onlySub) */
+  readonly subResult?: SubAgentResult;
+  /** GUARDIAN-V4 detached: subs whose retries ran out this pulse (one incident line each to the L0) */
+  readonly subIncidents?: readonly string[];
 }
+
+/** The facet the guardian hands kit/elan-resident (ELAN-INTELLIGENCE-CONTRACT: ⊕ organ candidates · typed KPIs · declines · pick results). */
+export type GuardianElanFacet = ReturnType<typeof organs.resourceFacet> & {
+  readonly organChoices: ReadonlyArray<{ action: string; target: string; why: string }>;
+  readonly kpis: readonly import('../kit/elan-resident/contract.js').ContractKpi[];
+  readonly declined: Readonly<Record<string, string>>;
+  readonly pickResults: Readonly<Record<string, { readonly ok: boolean; readonly line: string }>>;
+};
+
+/** ELAN-INTELLIGENCE-CONTRACT: organs that act on sensor rows (organ → the row kind and the status that means «this row can be
+ *  acted on») — the ladder runs them on a breach (GUARDIAN-KPI-ACT); the contract reads the rows for choices and declines. */
+const ORGAN_ROWS: Readonly<Record<string, { kind: string; status: string }>> = { 'review-cap-raise': { kind: 'review-host', status: 'raise' } };
+/** KPIs the facet leaves out: the card KPI (guardian-cli passes it as obs.kpi) and the contract's own defect file (written after). */
+const CONTRACT_SELF_KPIS: ReadonlySet<string> = new Set(['subs_kpi_breached', 'elan_contract_defects']);
 
 export function runResidentPulse(d: PulseDeps): PulseReport {
   const at = d.now.toISOString(); const nowMs = d.now.getTime();
@@ -111,6 +166,9 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   if (def.source !== 'agent.yaml') {
     try { const r = (require('../loop-agent/v3/agent-yaml.js') as typeof import('../loop-agent/v3/agent-yaml.js')).refusalReport(GUARDIAN_ID, def.errors, l0); d.post(r.key, r.to, `${r.body} · 지금 ${def.source === 'last-known-good' ? '마지막 정상 정의(agent.lkg.json)로 돈다' : '정의 없음 — 맥박이 멈춘다'}`); } catch { /* the pulse still runs */ }
   }
+  // GUARDIAN-FULL-ELAN voice: every line to the L0 / OP goes through the one door the agent.yaml declares (voice.door) — only
+  // the first-class prefixes (budget · security · the ladder's last card) reach OP at once; the rest ride the COS bundle.
+  d = { ...d, post: withVoiceDoor(def.compiled?.voice.door ?? null, [l0, 'OP'], d.post) };
   // ① aggregate (always — even shadow/off records the world)
   const prev = readPulseSnapshot(d.stateRoot);
   // 연료관: an account the llm-accounts decision already took off the subscription route is normalized (phase-set), not a miss
@@ -209,8 +267,80 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     return [...remote.values()].map(v => ({ kind: 'remote-credential', id: v.host, owner: null, status: v.status,
       facts: { mirror: v.mirror, lease: v.lease, why: v.why, missing: v.missing, noConfig: v.noConfig, stale: v.stale, refreshLeak: v.refreshLeak, deadLeases: v.deadLeases, minLeftH: v.minLeftH } }));
   };
+  // ── GUARDIAN-FULL-ELAN sensors (read once per pulse · null = unknown, never «none») ──
+  const vmPolicy = (): organs.VmOrgansPolicy => ({ flapWindowMin: gp('vm_flap_window_min'), flapFails: gp('vm_flap_fails'), startFailWindowMin: gp('vm_start_fail_window_min'), drainStaleMin: gp('vm_drain_stale_min') });
+  type VmView = { root: string; leases: organs.LeaseLike[]; catalog: organs.CatalogHostLike[]; cloud: ReadonlyMap<string, organs.CloudState> | null; hostRows: Row[] };
+  let vmView: VmView | null | undefined;
+  let cloudSeen: { states: ReadonlyMap<string, organs.CloudState> | null } | null = null;   // one cloud list per pulse
+  const vm = (refresh = false): VmView | null => {
+    if (vmView !== undefined && !refresh) return vmView;
+    if (!d.resRoot) return (vmView = null);
+    try {
+      const root = d.resRoot();
+      const burst = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+      const cap = require('../res-graphs/capacity.js') as typeof import('../res-graphs/capacity.js');
+      const leases = burst.loadLeases(root); const catalog = cap.loadCatalog(root);
+      const cloudHosts = catalog.filter(h => h.kind === 'cloud').map(h => h.host);
+      cloudSeen ??= { states: (() => { try { return d.cloudStates?.(cloudHosts) ?? null; } catch { return null; } })() };
+      const cloud = cloudSeen.states;
+      const hostRows = organs.vmHostRows({ catalog, leases, holds: organs.activeHolds(root, nowMs), absent: organs.readAbsent(root), cloud, nowMs, policy: vmPolicy() });
+      return (vmView = { root, leases, catalog, cloud, hostRows });
+    } catch { return (vmView = null); }
+  };
+  // WORKER-UNIFY: idle = the census — hand rows ⊕ the supply idle read the one census; a census whose pane listing or hand pool
+  // could not be read is unknown (null), never «0 idle»
+  let censusSeen: { c: import('../worker/census.js').WorkerCensus | null } | null = null;
+  const census = (): import('../worker/census.js').WorkerCensus | null => {
+    if (censusSeen) return censusSeen.c;
+    let c: import('../worker/census.js').WorkerCensus | null; try { c = d.census?.() ?? null; } catch { c = null; }
+    if (c && handsUnknown(c)) c = null;   // census.ts handsUnknown — the one «hands unknown» rule
+    return (censusSeen = { c }).c;
+  };
+  let handRows: Row[] | null | undefined;
+  const hands = (): Row[] | null => {
+    if (handRows !== undefined) return handRows;
+    const c = census();
+    if (!c) return (handRows = null);
+    const cloudHosts = new Set((vm()?.catalog ?? []).filter(h => h.kind === 'cloud').map(h => h.host));
+    return (handRows = organs.censusHandRows(c, c.policy, cloudHosts, nowMs));   // the census's own assignable rule
+  };
+  const supply = (): Row[] | null => {
+    const c = census();
+    type PoolSnap = { waiting?: { ready?: number } };
+    const snap = ((): PoolSnap | null => { try { return JSON.parse(readFileSync(join(d.stateRoot, 'loop-agents', 'guardian', 'hand-pool.json'), 'utf8')) as PoolSnap; } catch { return null; } })();
+    if (!snap && !c) return null;
+    const w = snap?.waiting ?? {};
+    return [organs.supplyRow(typeof w.ready === 'number' ? w.ready : null, c?.kpi ?? null, hands() ?? [])];
+  };
+  // GUARDIAN-KPI-ACT sensors — review_slot_wait_p50 → per-host review caps (kit/review-host-caps) · the supervised graphs that
+  // were never registered (kit/supervised-graphs · their snapshot = a KPI «?» until they fire)
+  type ReviewView = { inputs: import('../kit/review-host-caps/live.js').ReviewHostCapsInputs; plan: import('../kit/review-host-caps/index.js').ReviewHostPlan };
+  let reviewView: ReviewView | null | undefined;
+  const reviewDone: string[] = [];
+  const review = (): ReviewView | null => {
+    if (reviewView !== undefined) return reviewView;
+    let inputs: ReviewView['inputs'] | null; try { inputs = d.reviewHostCaps?.() ?? null; } catch { inputs = null; }
+    if (!inputs) return (reviewView = null);
+    const rhc = require('../kit/review-host-caps/index.js') as typeof import('../kit/review-host-caps/index.js');
+    return (reviewView = { inputs, plan: rhc.planReviewHostCaps({ waitP50: inputs.waitP50, target: gp('review_slot_wait_p50_max'), hosts: inputs.hosts, policy: inputs.policy }) });
+  };
+  let supervisedRows: Row[] | null | undefined;
+  const supervised = (): Row[] | null => {
+    if (supervisedRows !== undefined) return supervisedRows;
+    if (!d.supervisedGraphs) return (supervisedRows = null);
+    let got: import('../kit/supervised-graphs/index.js').SupervisedGraph[] | null;
+    try { got = d.supervisedGraphs(def.compiled?.supervises ?? []); } catch { got = null; }
+    return (supervisedRows = got ? got.map(g => ({ kind: 'supervised-graph', id: g.graph, owner: null, status: g.status, facts: { file: g.file, kpis: g.kpis.join(',') || '-' } })) : null);
+  };
   const pctOf = (e: WorldEntry) => (typeof e.facts.used === 'number' ? `${Math.round((e.facts.used as number) * 100)}%` : '?');
   const rows = (kind: string): readonly Row[] | null => {
+    if (kind === 'review-host') { const v = review(); return v ? v.plan.rows.map(r => ({ kind, id: r.host, owner: null, status: r.status, facts: { cap: r.cap, to: r.to, bound: r.bound, loadPerCpu: r.loadPerCpu, idle: r.idle, why: r.why, waitP50: v.plan.waitP50, target: v.plan.target } })) : null; }
+    if (kind === 'review-rebalance') {
+      const v = review(); if (!v) return null;
+      const status = reviewDone.length ? 'raised' : v.plan.stuck ? 'stuck' : v.plan.violated ? 'violated' : 'ok';
+      return [{ kind, id: 'review', owner: null, status, facts: { waitP50: v.plan.waitP50, target: v.plan.target, done: reviewDone.join(' · '), raises: reviewDone.length } }];
+    }
+    if (kind === 'supervised-graph') return supervised();
     if (kind === 'fuel') {
       const v = judgeFuel(world); const has = world.some(e => e.kind === 'account');
       return [{ kind, id: 'llm-usage', owner: null, status: v.stale ? 'stale' : has ? 'ok' : 'missing', facts: { value: v.value, stale: v.stale, has, stuck: v.stuck, low: v.low, dry: v.dry, floorGone: v.floorGone } }];
@@ -235,10 +365,115 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       const dups = duplicateOwnerAccounts(tagged);
       return [{ kind, id: 'owner-homes', owner: null, status: dups.length ? 'duplicate' : 'ok', facts: { dups, homes: tagged.length, unknown: tagged.filter(t => !t.tag).map(t => t.account) } }];
     }
+    // GUARDIAN-FULL-ELAN receptors (kit/res-organs): the RES lease ledger · the cloud lists · the live panes → rows
+    if (kind === 'vm-host') { const v = vm(); return v ? v.hostRows : null; }
+    if (kind === 'vm-lease') { const v = vm(); return v ? organs.vmLeaseRows(v.leases, v.cloud, nowMs, vmPolicy()) : null; }
+    if (kind === 'swarm-child') { const v = vm(); return v ? organs.swarmRows(organs.readSwarm(d.stateRoot), v.leases, nowMs, gp('swarm_reclaim_grace_min')) : null; }
+    if (kind === 'hand') return hands();
+    if (kind === 'supply') return supply();
     return world.filter(e => e.kind === kind);
   };
   // ── action ports (the effects only — when, on what and how often is the sub's params block) ──
+  const firePorts: Record<string, (t: { region: string; key: string; fire?: string; cause?: string }, args: Readonly<Record<string, unknown>>) => ActResult> = {
+    // ladder ② input cut — lower the consumer-read cap of the declared stages one step for a while (GATE-DESK pregate · DSP hands)
+    'input-cut': (t, args) => {
+      const stages = Array.isArray(args.stages) ? args.stages.filter((x): x is string => typeof x === 'string') : [];
+      const done: string[] = [];
+      for (const stage of stages) {
+        let current: number | null; try { current = d.stageCap?.(stage) ?? null; } catch { current = null; }
+        if (current !== null && current <= 1) continue;   // already at the floor — nothing to cut here
+        const c = organs.writeClamp(d.stateRoot, { stage, current, step: gp('fire_input_cut_step'), untilMs: nowMs + gp('fire_input_cut_ttl_min') * 60_000, why: `${t.fire ?? t.key} ${t.cause ?? ''}`.trim(), at }, nowMs);
+        done.push(`${stage} ${current ?? '?'}→${c.cap} (~${c.until.slice(11, 16)}Z)`);
+      }
+      smart?.record({ action: 'input-cut', target: t.key, kind: t.region, ok: done.length > 0, line: done.join(' · ') || 'every stage at its floor' });
+      return { ok: done.length > 0, line: done.length ? `입력 줄이기 ${done.join(' · ')}` : '모든 단계가 이미 바닥 — 줄일 입력 없음' };
+    },
+    // ladder ③ VM burst — inside the month cap and the per-day count · the lease graph starts/verifies/stops it · one child Elan
+    // carries its life (vm-burst template) · the guardian reclaims it at TTL whatever the child did (swarm-child rows)
+    'vm-burst': (t) => {
+      const v = vm(); if (!v) return { ok: false, line: '임대 원장 없음(이 설치)' };
+      const burst = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+      const spendKit = require('../res-graphs/spend.js') as typeof import('../res-graphs/spend.js');
+      const budget = spendKit.readResBudget(); const month = spendKit.monthSpend(v.leases as import('../res-graphs/burst.js').Lease[], d.now, budget);
+      const ttlMin = gp('fire_vm_burst_ttl_min');
+      const pick = organs.pickBurst({ catalog: v.catalog, leases: v.leases, hostRows: v.hostRows, spend: { estKrw: month.estKrw, capKrw: month.capKrw, usdKrw: month.usdKrw }, nowMs, requester: GUARDIAN_SEAT,
+        policy: { ttlMin, perDayMax: gp('fire_vm_burst_per_day_max') } });
+      if ('refused' in pick) { smart?.record({ action: 'vm-burst', target: t.key, kind: t.region, ok: false, line: pick.why }); return { ok: false, line: `VM 버스트 안 함(${pick.refused}) — ${pick.why}` }; }
+      const lease = burst.requestLease(v.root, { host: pick.host, ttlMin, reason: `guardian ${t.fire ?? t.key} ${t.cause ?? ''}`.trim(), requester: GUARDIAN_SEAT, ratePerHourUsd: pick.rateUsd }, d.now);
+      let spawn = 'no elan port';
+      try { const r = d.spawnElan?.('vm-burst', `burst ${pick.host} lease ${lease.id} ttl ${ttlMin}m for ${t.key}`); if (r) spawn = r.line; } catch (e) { spawn = `spawn threw ${String(e).slice(0, 80)}`; }
+      organs.recordChild(d.stateRoot, { id: `vm-burst:${lease.id}`, template: 'vm-burst', host: pick.host, lease: lease.id, startedAt: at, ttlMin, spawn });
+      vm(true);
+      smart?.record({ action: 'vm-burst', target: pick.host, kind: 'host', ok: true, line: `${lease.id} ₩${pick.costKrw} ${spawn}` });
+      return { ok: true, line: `VM 버스트 ${pick.host} 임대 ${lease.id} · ${ttlMin}분 · ₩${pick.costKrw} 상한 안 · 자식 엘란 ${spawn}` };
+    },
+  };
   const actPorts: Record<string, (row: Row) => ActResult> = {
+    // GUARDIAN-FULL-ELAN vm sub ports (kit/res-organs) — every effect has its undo (a hold expires · the overlay clears · the note)
+    'flap-hold': (row) => {
+      const v = vm(); if (!v) return { ok: false, line: '임대 원장 없음' };
+      const why = row.status === 'start-failed' ? `start failed (${String(row.facts.reason)})` : `${String(row.facts.fails)} failed leases in ${String(row.facts.windowMin)}m`;
+      const h = organs.writeHold(v.root, { host: row.id, untilMs: nowMs + gp('vm_flap_hold_min') * 60_000, why, by: GUARDIAN_SEAT, at }, nowMs);
+      vm(true);
+      smart?.record({ action: 'flap-hold', target: row.id, kind: 'vm-host', ok: true, line: `until ${h.until}` });
+      return { ok: true, line: `hold ${row.id} until ${h.until.slice(11, 16)}Z — ${why}`, log: `flap-hold ${row.id}` };
+    },
+    'catalog-mark': (row) => {
+      const v = vm(); if (!v) return { ok: false, line: '임대 원장 없음' };
+      if (row.status === 'returned') { const ok = organs.clearAbsent(v.root, row.id); vm(true); return { ok, line: `${row.id} listed again — the catalog offers it`, log: `catalog-clear ${row.id}` }; }
+      const a = organs.setAbsent(v.root, row.id, `cloud list (${String(row.facts.cloud)})`, at); vm(true);
+      smart?.record({ action: 'catalog-mark', target: row.id, kind: 'vm-host', ok: true, line: `absent since ${a.since}` });
+      return { ok: true, line: `${row.id} not leasable — absent from the cloud list since ${a.since}`, log: `catalog-mark ${row.id}` };
+    },
+    'lease-close': (row) => {
+      const verdict = organs.closeVerdict(row);
+      if (!verdict.ok) return { ok: false, line: verdict.why };
+      const v = vm(); if (!v) return { ok: false, line: '임대 원장 없음' };
+      const burst = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+      let done = false;
+      try {
+        done = burst.withLeaseLock(v.root, 'guardian', () => {
+          const l = burst.loadLeases(v.root).find(x => x.id === row.id);
+          if (!l || l.state !== 'draining') return false;
+          burst.updateLease(v.root, row.id, { state: 'stopped', stoppedAt: at, note: verdict.note });
+          burst.receipt(v.root, { kind: 'lease-auto-closed', lease: row.id, host: row.facts.host, by: GUARDIAN_SEAT, undo: verdict.undo }, d.now);
+          try { burst.revokePermit(v.root, String(row.facts.host)); burst.unregisterBurstHost(v.root, String(row.facts.host)); } catch { /* no permit / room line */ }
+          return true;
+        });
+      } catch { done = false; }
+      vm(true);
+      smart?.record({ action: 'lease-close', target: row.id, kind: 'vm-lease', ok: done, line: verdict.note });
+      return done ? { ok: true, line: verdict.note, log: `lease-close ${row.id}` } : { ok: false, line: 'lease lock busy or the lease moved — next spawn' };
+    },
+    'swarm-reclaim': (row) => {
+      const v = vm(); if (!v) return { ok: false, line: '임대 원장 없음' };
+      const burst = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+      let line: string;
+      try { const l = burst.markRequesterDone(v.root, String(row.facts.lease), d.now); line = `${l.id} ${l.state} (TTL ${String(row.facts.ttlMin)}m 지남 → 반납)`; }
+      catch (e) { return { ok: false, line: `반납 실패 ${String(e).slice(0, 80)}` }; }
+      organs.markReclaimed(d.stateRoot, row.id, line, at); vm(true);
+      smart?.record({ action: 'swarm-reclaim', target: row.id, kind: 'swarm-child', ok: true, line });
+      return { ok: true, line, log: `swarm-reclaim ${row.id}` };
+    },
+    // GUARDIAN-KPI-ACT — one host's review cap +step inside its own bound (the plan) · the port writes POOL-CAPS ⊕ caps-sync
+    ...(d.setReviewHostCap ? { 'review-cap-raise': (row: Row): ActResult => {
+      const v = review(); const plan = v?.plan.raises.find(x => x.host === row.id);
+      if (!v || !plan) return { ok: false, line: `${row.id} 계획 없음` };
+      let r: { ok: boolean; line: string };
+      try { r = d.setReviewHostCap!(plan.host, plan.from, plan.to, v.inputs.policy); } catch (e) { r = { ok: false, line: `raise threw ${String(e).slice(0, 80)}` }; }
+      if (r.ok) reviewDone.push(`${plan.host} ${plan.from}→${plan.to}`);
+      smart?.record({ action: 'review-cap-raise', target: plan.host, kind: 'review-host', ok: r.ok, line: r.line.slice(0, 200), why: String(row.facts.why) });
+      return { ok: r.ok, line: r.line, log: `review-cap-raise ${plan.host} ${r.ok ? `${plan.from}→${plan.to}` : 'failed'}` };
+    } } : {}),
+    ...(d.registerGraph ? { 'register-graph': (row: Row): ActResult => {
+      const file = typeof row.facts.file === 'string' ? row.facts.file : null;
+      if (!file) return { ok: false, line: `${row.id} 선언 파일 없음` };
+      let r: { ok: boolean; line: string };
+      try { r = d.registerGraph!(file); } catch (e) { r = { ok: false, line: `register threw ${String(e).slice(0, 80)}` }; }
+      smart?.record({ action: 'register-graph', target: row.id, kind: 'supervised-graph', ok: r.ok, line: r.line.slice(0, 200) });
+      if (r.ok) supervisedRows = (supervisedRows ?? []).map(x => (x.id === row.id ? { ...x, status: 'registered' } : x));   // the rows re-read after an act
+      return { ok: r.ok, line: r.line, log: `register-graph ${row.id} ${r.ok ? 'ok' : 'failed'}` };
+    } } : {}),
     'route-away': (row) => {
       const routeTo = (proposedRoute ??= planGuardian(H().view).route).host;
       return { ok: !!routeTo && routeTo !== row.id, line: routeTo && routeTo !== row.id ? `new work → ${routeTo}` : 'no other host to route to' };
@@ -284,6 +519,10 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       return { ok, line: `${names.join(',')} ${r.line.slice(0, 120)} → ${after.why}`, log: `lease-renew ${row.id} ${ok ? 'ok' : 'failed'}` };
     } } : {}),
   };
+  // GUARDIAN-FULL-ELAN: every OK act of this pulse is stamped `${action}:${target}` (the resident self-check's «acted» — acting = not stuck)
+  const actedNow: Record<string, string> = {};
+  for (const [k, f] of Object.entries(actPorts)) actPorts[k] = (row) => { const r = f(row); if (r.ok) actedNow[`${k}:${row.id}`] = at; return r; };
+  for (const [k, f] of Object.entries(firePorts)) firePorts[k] = (t, args) => { const r = f(t, args); if (r.ok) actedNow[`${k}:${t.region}:${t.key}`] = at; return r; };
   // GUARDIAN-STATE-STALE-CREDITS: the age of the ONE llm-state fact vs llm/accounts.yaml levels.state_max_age_min → raise /
   // resolve the `guardian-llm-state-stale` incident (owner RUN-DOCTOR). Read after the pass, so a pass that just wrote is fresh.
   const stateWatch = (cause: string | null): { stale: boolean; ageMin: number | null; maxMin: number; outcome: string } | null => {
@@ -338,6 +577,14 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     },
   };
   const cardPorts: Record<string, (row: Row, act: ActResult | null) => { ref: string | null; log?: string }> = {
+    // GUARDIAN-KPI-ACT — ONE bus status line for the raises of this pulse (the card's mark ⊕ every_min = the dedupe window)
+    ...(d.busStatus ? { 'review-rebalance-status': (row: Row) => {
+      const key = `guardian-review-rebalance:${at.slice(0, 16)}`;
+      const body = (require('../kit/review-host-caps/index.js') as typeof import('../kit/review-host-caps/index.js'))
+        .rebalanceStatusLine({ waitP50: typeof row.facts.waitP50 === 'number' ? row.facts.waitP50 : null, target: Number(row.facts.target), done: reviewDone });
+      let id: number | string | null; try { id = d.busStatus!(key, body); } catch { id = null; }
+      return id === null ? { ref: null } : { ref: `bus:${key}`, log: `review-rebalance-status ${reviewDone.length}` };
+    } } : {}),
     // not refreshed: ONE relogin card (decisions ledger · mail when the ledger is not reachable)
     'relogin-card': (row, act) => {
       const ref = `guardian-key-relogin:${row.id}:${at}`;
@@ -364,15 +611,65 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       const r = sc.runStateConverge(s.stateConverge, { ...d.converge(), at, nowMs, stateRoot: d.stateRoot, sent, mark: (k, v) => { mine[`${pre}${k}`] = v; }, post: (k, to, b) => d.post(k, to, b), ladder: (det, obs, o) => ladder(s.id, det, obs, o) });
       return { kpi: r.kpi, actions: [...r.actions] };
     }
+    // GUARDIAN-TO-ELAN: the shared fire kind (kit/fire) on the world rows ⊕ this body's action ports (route-away …)
+    if (s.kind === 'fire' && s.fire) {
+      const f = (require('../kit/fire/index.js') as typeof import('../kit/fire/index.js')).runFire(s.fire, {
+        stateRoot: d.stateRoot, agent: GUARDIAN_ID, sub: s.id, now: d.now, rows: (k) => rows(k), post: (k, to, b) => d.post(k, to, b),
+        act: (port, t, args) => firePorts[port]?.(t, args ?? {}) ?? actPorts[port]?.({ kind: t.region, id: t.key, owner: null, status: 'fired', facts: {} }),
+      });
+      return { kpi: f.kpi, actions: [...f.actions] };
+    }
     return { kpi: { value: `${s.id}: sub kind ${s.kind ?? '—'} 없음 (agent.yaml subs[].kind)`, ok: null }, actions: [] };
   };
+  // GUARDIAN-FULL-ELAN ③ brain picks: the resident organs' picks of the last pulse (kit/elan-resident/pulse · the shared closed
+  // table = this body's own action × current target) run first, through the same ports — a pick on a row that healed is a no-op
+  const ranPicks: string[] = [];
+  const pickResults: Record<string, { ok: boolean; line: string }> = {};
+  if (!d.onlySub) try {
+    const { takePulseElanPicks } = require('../kit/elan-resident/pulse.js') as typeof import('../kit/elan-resident/pulse.js');
+    const fireSpec = def.subs.find(x => x.kind === 'fire')?.fire ?? null;
+    const kindOf: Record<string, string> = { 'flap-hold': 'vm-host', 'catalog-mark': 'vm-host', 'lease-close': 'vm-lease', 'swarm-reclaim': 'swarm-child', 'review-cap-raise': 'review-host' };
+    for (const p of takePulseElanPicks(d.stateRoot, GUARDIAN_ID, nowMs, gp('elan_pick_max_age_min'))) {
+      let r: ActResult | undefined;
+      if (p.action === 'assign-proposal') r = { ok: d.post(`guardian-elan-assign:${at.slice(0, 13)}`, 'DSP', `[수호자 · 엘란 두뇌 → DSP] ${p.why} — 준비 칸을 쉬는 손(새 VM 손 포함)에 배정`) !== null, line: 'DSP 배정 요청' };
+      else if (firePorts[p.action]) { const i = p.target.indexOf(':'); r = firePorts[p.action]!({ region: p.target.slice(0, i), key: p.target.slice(i + 1), fire: 'elan-brain', cause: 'elan' }, fireSpec?.actions[p.action]?.args ?? {}); }
+      else if (actPorts[p.action] && kindOf[p.action]) { const row = rows(kindOf[p.action]!)?.find(x => x.id === p.target); r = row ? actPorts[p.action]!(row) : { ok: false, line: `${p.target} 없음(이미 정상)` }; }
+      ranPicks.push(`${p.action} ${p.target} → ${r ? `${r.ok ? 'ok' : 'no'} ${r.line.slice(0, 80)}` : '포트 없음'}`);
+      pickResults[`${p.action}:${p.target}`] = r ? { ok: r.ok, line: r.line.slice(0, 200) } : { ok: false, line: '포트 없음' };
+    }
+    if (ranPicks.length) mem.appendCase({ at, kind: 'elan-pick', subject: `brain ${ranPicks.length}`, why: ranPicks.join(' · ').slice(0, 400), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
+  } catch { /* picks are an extra · the rules ran anyway */ }
   const runners: Partial<Record<SubAgentId, SubAgentRunner>> = Object.fromEntries(def.subs.map(s => [s.id, () => runSub(s)]));
+  // GUARDIAN-V4 child: this process IS one sub — run it, merge its own marks, hand the result back; a throw exits non-zero
+  // (the body harvests it as a failure of this sub alone)
+  if (d.onlySub) {
+    const spec = def.subs.find(s => s.id === d.onlySub);
+    let subResult: SubAgentResult;
+    try { subResult = spec ? runSub(spec) : { kpi: { value: `${d.onlySub}: agent.yaml subs 에 없음`, ok: false }, actions: [] }; }
+    finally { (heavy as { close(): void } | null)?.close(); }
+    const fresh = mem.readState(); fresh.sent = { ...fresh.sent, ...mine, ...phaseMarks }; mem.writeState(fresh);
+    if (smart) smart.finish(null);
+    return { ...report([d.onlySub], [], null), kpi: [], cases: mergeLadder(ladders), subResult, def: def.source };
+  }
+  const launch = (() => { try { return d.subLaunch?.() ?? null; } catch { return null; } })();
   const ledger = memorySpawnLedger(mem);
-  let ran: KpiRow[] = []; let reaped: string[] = [];
+  let ran: KpiRow[] = []; let reaped: string[] = []; let subIncidents: string[] = [];
   try {
-    ({ ran, reaped } = runSubAgents({ due, runners, ledger, now: d.now, resource: (spec) => ((spec as GuardianSub).resource === 'hosts' ? `hosts:${LOCAL_HOSTS.join(',')},mshq` : 'local') }));
+    if (launch) {
+      // GUARDIAN-V4 detached: harvest what earlier children left, relaunch / incident, launch the due — never wait on a sub
+      const t = subTick(launch.dir, { due: due.map(x => ({ agent: x.spec.id, line: x.spec.id })), argvFor: launch.argvFor, budgetMs: launch.budgetMs, retryMax: launch.retryMax, nowMs });
+      ran = t.harvested.filter(h => h.ok || !t.launched.some(l => l.agent === h.agent)).map(h => {
+        const spec = def.subs.find(s => s.id === h.agent);
+        return { agent: h.agent, name: spec?.name ?? h.agent, kpi: spec?.kpi ?? '', value: h.result.kpi.value, ok: h.result.kpi.ok, lastSpawn: at, why: `${h.end} #${h.attempt} ${h.ms}ms` };
+      });
+      for (const l of t.launched) mine[`spawn:${l.agent}`] = at;
+      subIncidents = t.incidents.map(String);
+      for (const a of subIncidents) d.post(`guardian-sub-incident:${a}:${at.slice(0, 13)}`, l0, `[수호자 · 서브 사건] ${a} — 재시도 ${launch.retryMax}회 뒤에도 실패(예외·예산 초과) · 본체와 다른 서브는 계속 돈다 (GUARDIAN-V4)`);
+    } else {
+      ({ ran, reaped } = runSubAgents({ due, runners, ledger, now: d.now, resource: (spec) => ((spec as GuardianSub).resource === 'hosts' ? `hosts:${((rf) => rf.sanitizeHosts(rf.resourceFacts().hosts))(require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).join(',')}` : 'local') }));
+    }
   } finally { (heavy as { close(): void } | null)?.close(); }
-  for (const r of ran) mine[`spawn:${r.agent}`] = at;
+  if (!launch) for (const r of ran) mine[`spawn:${r.agent}`] = at;
   // ③b 임대관 — ALLOCATION-BUDGET leases past their TTL go back (LLM 0 · one ledger lock · fail-open)
   const reclaimed = (() => { try { return d.reclaimAllocations?.() ?? []; } catch { return []; } })();
   if (reclaimed.length) mem.appendCase({ at, kind: 'reap', subject: `alloc ${reclaimed.length}`, why: `TTL 지난 할당 회수: ${reclaimed.slice(0, 8).join(' ')}`, decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
@@ -414,6 +711,29 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     } catch { /* fail-open: the next pulse or TUI tick reconciles the remaining open hands */ }
   }
   kpi = [...kpi.filter(k => !ran.some(r => r.agent === k.agent)), ...ran];
+  // ③e ELAN-INTELLIGENCE-CONTRACT — KPI → organs (agent.yaml elan.contract.organs): the ladder already ran a breached KPI's organ
+  // (GUARDIAN-KPI-ACT · stamped in actedNow = the contract's action record) · every row that can be acted on is a brain choice
+  // (organChoices) · a breach with no such row = declined[organ] with the rows' reasons (a missing-organ record — never silence).
+  const organChoices: Array<{ action: string; target: string; why: string }> = [];
+  const declined: Record<string, string> = {};
+  const agentHome = join(d.stateRoot, 'loop-agents', GUARDIAN_ID);
+  const { contractKpiReadings } = require('../loop-agent/v3/listed.js') as typeof import('../loop-agent/v3/listed.js');
+  try {
+    const contract = def.compiled?.elan?.contract ?? null;
+    const { kpiBreached } = require('../kit/elan-resident/contract.js') as typeof import('../kit/elan-resident/contract.js');
+    for (const [kpiName, list] of Object.entries(contract?.organs ?? {})) for (const organ of list) {
+      const sensor = ORGAN_ROWS[organ]; const k = def.kpis.find(x => x.name === kpiName);
+      if (!sensor || !k) continue;
+      const [reading] = contractKpiReadings([k], agentHome, nowMs, gp('elan_kpi_max_age_min'));
+      if (!reading || kpiBreached(reading) !== true || reading.reading?.kind !== 'value') continue;
+      const seen = rows(sensor.kind);
+      if (seen === null) { declined[organ] = `${sensor.kind} 감지 포트 없음(이 설치)`; continue; }
+      const cands = seen.filter(r => r.status === sensor.status);
+      for (const c of cands) organChoices.push({ action: organ, target: c.id, why: `${kpiName} ${reading.reading.value} > ${k.target} · ${String(c.facts.why)}` });
+      if (Object.keys(actedNow).some(x => x.startsWith(`${organ}:`))) continue;
+      declined[organ] = cands.length ? `${cands.length} 후보가 있으나 이번 맥박에 안 돎(쿨다운·사다리 재시도 대기)` : `올릴 호스트 없음 — ${seen.map(r => `${r.id} ${String(r.facts.why)}`).join(' · ').slice(0, 300) || `${sensor.kind} 행 없음`}`;
+    }
+  } catch (e) { declined['contract-organs'] = `organ pass threw ${String(e).slice(0, 120)}`; }
   // ④ final load-switch decision: the body writes the route the 임대관 proposed (RES policy = thresholds; money = OP)
   const route = proposedRoute as ReturnType<typeof pickHost> | null;
   if (route && heavy) (heavy as { ports: GuardianPorts }).ports.writeRoute({ ...route, at });
@@ -422,12 +742,26 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // GUARDIAN-V3-SMART: reflect → learn → knowhow · KPI history · retro (sub actions are judged when they return)
   const cases = mergeLadder(ladders);
   let smartReport: GuardianSmartReport | undefined;
-  if (smart) {
-    const un = (() => { try { return (require('../kit/case-ledger/index.js') as typeof import('../kit/case-ledger/index.js')).unnormalizedCases(d.stateRoot, d.now)?.open ?? null; } catch { return null; } })();
-    smartReport = smart.finish(un);
-  }
+  const un = (() => { try { return (require('../kit/case-ledger/index.js') as typeof import('../kit/case-ledger/index.js')).unnormalizedCases(d.stateRoot, d.now)?.open ?? null; } catch { return null; } })();
+  if (smart) smartReport = smart.finish(un);
   d.beat(changes.length + ran.length + reaped.length);
-  return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(smartReport ? { smart: smartReport } : {}), ...(envHands ? { envHands } : {}), def: def.source };
+  // GUARDIAN-FULL-ELAN: the facet the resident organs read after the pulse (self-check: subs green while the world says otherwise)
+  const elan = (() => {
+    try {
+      const base = organs.resourceFacet({ hands: hands(), supply: supply()?.[0] ?? null, vmHosts: vm()?.hostRows ?? null, vmLeases: rows('vm-lease'), swarm: rows('swarm-child'), idleAlarmMin: gp('hand_idle_alarm_min') });
+      // ELAN-INTELLIGENCE-CONTRACT: every declared KPI but the card's own (obs.kpi) and the contract's own file — a value or why not
+      const measured = probes.filter(p => p.reachable && p.load1 !== null && !!p.ncpu);
+      const own: Record<string, number | { unobservable: string }> = {
+        host_load_per_cpu: measured.length ? Math.round(Math.max(...measured.map(p => p.load1! / p.ncpu!)) * 100) / 100 : { unobservable: `이번 맥박 load·ncpu 잰 호스트 0 (probe ${probes.length})` },
+        ...(typeof un === 'number' ? { unnormalized_cases: un } : {}),
+      };
+      const kpis = contractKpiReadings(def.kpis.filter(k => !CONTRACT_SELF_KPIS.has(k.name)), agentHome, nowMs, gp('elan_kpi_max_age_min'), own);
+      const facet: GuardianElanFacet = { ...base, organChoices, kpis, declined, pickResults };
+      const known = kpi.filter(k => k.ok !== null);
+      return { value: known.length ? known.filter(k => k.ok === false).length : null, ...(!known.length ? { unobservable: 'No sub-agent KPIs are observable' } : {}), facts: kpi.map(k => `${k.agent} ${k.ok === false ? '✗' : k.ok ? '✓' : '?'} ${k.value}`.slice(0, 160)), facet, acted: actedNow, ranPicks };
+    } catch { return undefined; }
+  })();
+  return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(subIncidents.length ? { subIncidents } : {}), ...(smartReport ? { smart: smartReport } : {}), ...(envHands ? { envHands } : {}), ...(elan ? { elan } : {}), def: def.source };
 }
 
 /** 연료관 live routes: the llm-accounts decision (the same one the router · codex rotation read) → per usage account. */
@@ -519,6 +853,9 @@ export function liveSupervisors(stateRoot: string, now: Date): SupervisorIn[] {
   return out;
 }
 
+/** The package root this guardian runs from (its graphs/ declarations · src/guardian-agent → ../..). */
+const guardianPackageRoot = (): string => (require('node:path') as typeof import('node:path')).resolve(import.meta.dir, '../..');
+
 export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): void } {
   const stateRoot = effectiveInstanceRoot();
   const { fileMemory } = require('../judge-butler/memory.js') as typeof import('../judge-butler/memory.js');
@@ -529,9 +866,9 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     stateRoot, now, memory,
     probes: () => {
       // VM-ROLES 12-02: approved, unreserved paid VMs are probed too (their load reaches the world rows → real lane room).
-      let hosts: string[] = [...LOCAL_HOSTS];
-      try { const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js'); hosts = rf.pulseProbeHosts(LOCAL_HOSTS, rf.resourceFacts().hosts); } catch { /* facts unreadable → local hosts only */ }
-      return hosts.map(h => probeHost(h));
+      // CLOUD-HQ-FORMAL: the probe set is the facts' capacity hosts — no office host list (facts unreadable → the code defaults).
+      const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+      return rf.pulseProbeHosts(rf.resourceFacts().hosts).map(h => probeHost(h));
     },
     hostFacts: (probes) => (require('./hosts.js') as typeof import('./hosts.js')).writeHostFacts(probes, now),
     fuelSnapshot: () => {
@@ -606,6 +943,44 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
         return loadFederationLadder().parentOf;
       } catch { return null; }
     },
+    // GUARDIAN-FULL-ELAN — the RES lease ledger · the live cloud lists (eln secret creds, bounded) · child Elans · the
+    // consumer-read stage caps (the worker census comes from the pulse CLI, read once before the pulse — els is async)
+    resRoot: () => { const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js'); const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return resRoot(seatStateRoot()); },
+    cloudStates: (hosts) => { const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return (require('../kit/res-organs/live.js') as typeof import('../kit/res-organs/live.js')).liveCloudStates(seatStateRoot(), hosts, gp('vm_cloud_list_timeout_sec') * 1000); },
+    spawnElan: (template, goal) => {
+      try {
+        const { spawnElanous } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
+        const child = spawnElanous(['elan', 'run', template, '--goal', goal], { ...(process.argv[1] ? { bin: process.argv[1] } : {}), detached: true, stdio: 'ignore', env: { ...process.env, ELANOUS_TRACK: GUARDIAN_SEAT } });
+        child.on('error', () => { /* the pid check reports it */ });
+        if (child.pid === undefined || child.pid === null) return { ok: false, line: 'spawn gave no pid' };
+        child.unref();
+        return { ok: true, line: `pid ${child.pid}` };
+      } catch (e) { return { ok: false, line: `spawn failed ${String(e).slice(0, 80)}` }; }
+    },
+    stageCap: (stage) => {
+      const sl = require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js');
+      const r = stage === 'test' ? sl.liveTestSlots({ stateRoot }) : stage === 'impl' ? sl.liveImplSlots({ stateRoot }) : null;
+      return r ? r.cap : null;
+    },
+    subLaunch: () => gp('sub_detached') === 1 ? {
+      dir: join(stateRoot, 'loop-agents', GUARDIAN_ID, 'subs'),
+      argvFor: (agent) => [process.execPath, process.argv[1]!, 'loop', 'guardian', 'sub', agent],
+      budgetMs: gp('sub_tick_budget_sec') * 1000,
+      retryMax: gp('sub_retry_max'),
+    } : null,
+    // GUARDIAN-KPI-ACT — review_slot_wait_p50 → per-host review caps · the status line rides the same bus door as the 30-min digest
+    reviewHostCaps: () => (require('../kit/review-host-caps/live.js') as typeof import('../kit/review-host-caps/live.js')).liveReviewHostCapsInputs(stateRoot),
+    setReviewHostCap: (host, from, to, policy) => (require('../kit/review-host-caps/live.js') as typeof import('../kit/review-host-caps/live.js')).liveSetReviewHostCap(host, from, to, policy),
+    busStatus: (key, body) => {
+      const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
+      const port = (require('../kit/bus-post/index.js') as typeof import('../kit/bus-post/index.js')).liveBusNoticePort(GUARDIAN_ID, GUARDIAN_SEAT, (k: string, to: string, b: string, kind = 'status'): number | null => {
+        try { const w = appendOnce(msg(), k, () => ({ from: GUARDIAN_SEAT, to, body: b, kind, intent: 'info', refs: [k] })); return w.fresh ? w.mail.id : 0; } catch { return null; }
+      }, { stateRoot, mailHas: (k) => { try { return msg().findByProvenanceKey(k) !== null; } catch { return false; } } });
+      return port(key, GUARDIAN_SUPERVISOR, body, 'status');
+    },
+    // GUARDIAN-KPI-ACT — the guardian's own supervised graphs that never got a registry row (their KPI reads «?» until they fire)
+    supervisedGraphs: (supervises) => (require('../kit/supervised-graphs/index.js') as typeof import('../kit/supervised-graphs/index.js')).liveSupervisedGraphs(guardianPackageRoot(), stateRoot, supervises),
+    registerGraph: (file) => (require('../kit/supervised-graphs/index.js') as typeof import('../kit/supervised-graphs/index.js')).liveRegisterSupervised(guardianPackageRoot(), stateRoot, file),
     close: () => { (store as { close(): void } | null)?.close(); },
   };
 }

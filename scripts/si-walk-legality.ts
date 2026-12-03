@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // ── si-walk-legality — H5 옛 엔진 실 런 걸음 → si-pipeline 간선 합법성 그림자 검사기 ──
 //
-// `graphs/self-implement/si-pipeline.yaml` 에 선언된 entry_node · terminal_nodes · edges
+// `graphs/units/si-pipeline/si-pipeline.yaml` 에 선언된 entry_node · terminal_nodes · edges
 // 인접 행렬을 정본으로 삼아 실제 self-implement 런의 단계 전이 시퀀스를 검사한다.
 // 불법 전이는 매일 보고용 1줄 형식(`ILLEGAL run=<id> transition=<from>-><to> ...`)으로 출력한다.
 
@@ -49,7 +49,7 @@ interface RawSiPipelineYaml {
   edges?: Array<{ from?: string; to?: string; map?: Record<string, string> }>;
 }
 
-/** `graphs/self-implement/si-pipeline.yaml` 에서 합법 전이 인접 맵을 로드한다. */
+/** `graphs/units/si-pipeline/si-pipeline.yaml` 에서 합법 전이 인접 맵을 로드한다. */
 export function loadSiPipelineAdjacency(yamlPath: string): SiPipelineGraphSpec {
   const raw = parseYaml(readFileSync(yamlPath, 'utf8')) as RawSiPipelineYaml;
   if (!raw || typeof raw !== 'object' || typeof raw.entry_node !== 'string' || !raw.entry_node) {
@@ -230,7 +230,7 @@ export function evaluateRunsDirectoryShadow(
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  let pipelinePath = resolve(import.meta.dir, '..', 'graphs', 'self-implement', 'si-pipeline.yaml');
+  let pipelinePath = resolve(import.meta.dir, '..', 'graphs', 'units', 'si-pipeline', 'si-pipeline.yaml');
   let runsDir = '';
   let asJson = false;
 

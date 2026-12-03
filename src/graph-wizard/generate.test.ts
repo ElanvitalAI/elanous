@@ -269,6 +269,16 @@ edges:
   expect(grounded.warnings).toBeUndefined();
 });
 
+test('wizard includes advisory graph shape warnings without failing validation', async () => {
+  const yaml = HARNESS_EXAMPLE.replace('node_id: summarize,', 'node_id: count-files,').replace("recipe: 'cmd:summarize'", "recipe: 'cmd:count-files'").replaceAll('ok: summarize', 'ok: count-files').replaceAll('rework: summarize', 'rework: count-files').replace('from: summarize', 'from: count-files');
+  const llm = stub([fenced(yaml)]);
+  const result = await generateGraphFromPrompt({ prompt: '뉴스' }, { callLLM: llm.callLLM, graphsDir, existingIds: () => new Set() });
+  expect(result.ok).toBe(true);
+  expect(result.dryRun?.status).toBe('done');
+  expect(result.warnings?.some(w => w.startsWith('graph-shape: llm-doing-deterministic-work (count-files)'))).toBe(true);
+  expect(llm.prompts[0]).toContain('decision/classify');
+});
+
 test('each archetype has at least two G signals', () => {
   for (const archetype of WIZARD_ARCHETYPES) {
     const signals = graphSignals(archetype.text);

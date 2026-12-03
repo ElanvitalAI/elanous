@@ -4,6 +4,8 @@ import { createIdleSidetabTickGate } from '../kit/tui-idle-cpu/index.js';
 import { updateToolActivity, toolActivityLines, interleavedTurnLines, runningToolLabel, isToolRunLine, isToolActivityLine, TOOL_RUNNING_GLYPH, type ToolActivityRow } from './chat/tool-activity.js';
 import { isDelegationTool, sanitizeCapsuleTaskLabel, settledCapsuleHintLine, type TurnProgressStep } from './chat/turn-progress-capsule.js';
 import { keepBottomStatus } from './core/bottom-status.js';
+import { readTuiSubagentStatusFromBridge } from './core/subagent-status.js';
+import { getActiveAgentWorkerBridge } from '../nexus/worker-registry/agent-worker.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 import { CTRL_C_ARM_MS, resolveCtrlCInInput } from '../chat/ctrl-c-in-input.js';
 import { footerBreathingRoom } from './core/footer-breathing-room.js';
@@ -44,6 +46,7 @@ import { bootGuardHolds, isInterruptSubmitKey, oldestWaitSeconds, personQueueFil
 import { agentDisplayLine, agentDisplayLines, applyAgentEvent, reconcileAgentOutputStatuses, reconcileNestedAgentSnapshot, type AgentDisplay } from './core/agents.js';
 import { englishFooterText, nextTuiElapsedMs, nextTuiTurnIsPhase } from './chat/status-line.js';
 import { decideNextTuiAutoContinue, startNextTuiTurn } from './core/turn.js';
+import { decideTurnAutoRetry, TURN_AUTO_RETRY_MAX_ATTEMPTS } from './core/turn-auto-retry.js';
 import { heldPreToolText } from './core/held-answer.js';
 import { createTurnStallWatch, stallMinutes } from './core/turn-stall.js';
 import { debug } from '../debug/log.js';
@@ -68,6 +71,7 @@ import { postCeoTurnReply, type CeoTurnRef } from './ceo-turn-reply.js';
 import { createSeatApprovalHandler, seatApprovalLedgerPorts } from './seat-approval-policy.js';
 import { paneApprovalCardHandler } from './approval-card-seam.js';
 import { createSeatStopDriver, setSeatStopHandler } from './seat-stop-port.js';
+import { createSeatModelDriver, setSeatModelHandler } from './seat-model-port.js';
 import { defaultMsgStorePath, openMsgStore, readUnreadSummary } from '../msg/msg-store.js';
 import { HAND_RAISE_TICK_MS, createHandRaiseReplyGate, handRaiseClosedOn, isHandRaiseMail } from './hand-raise-reply-gate.js';
 import { pullSeatAfterGoal, releaseBusyAfterSettle, settleSeatPullTurnEnd, type SeatPullAfterGoalDeps } from './seat-pull-after-goal.js';
@@ -148,6 +152,9 @@ import { createNoticeDedupeGate, completionKey } from './turn-events/notice-dedu
 import { getAgentEventEmitter } from '../agent-events/emit.js';
 import { liveHandTitleReporter, createModelReporter } from '../seat/hand-tab-title.js';
 import { createAgentEventBridge } from './agent-event-bridge.js';
+import { readCapsuleWakePolicy } from './orphan-completion-watch.js';
+import { createDeadWaitTracker, nextTuiHeaderRows } from './dead-wait.js';
+import { setBackgroundPendingProbe } from '../turn-capsule/background-pending.js';
 import { wireNoticeEvents } from './agent-event-notice-wire.js';
 import { createWakeupBusConsumer, openLateWakeupTurn, type WakeupBusConsumer } from './turn-events/wakeup-consumer.js';
 
@@ -554,7 +561,18 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const handTitle = agentEventSink ? liveHandTitleReporter({ cwd: process.cwd(), emit: (meta) => agentEventSink.meta(meta), model: liveModel }) : null;
   // ELS-MODEL-META-ALL-SEATS: every eln (not only hands) tells els its live model — boot, each turn edge, and after /model.
   const modelReport = agentEventSink ? createModelReporter({ model: liveModel, emit: (meta) => agentEventSink.meta(meta) }) : null;
-  const refreshHandTitle = (reason: string): void => { setImmediate(() => { if (handTitle) void handTitle.refresh(reason); if (modelReport) void modelReport.refresh(); }); };
+  const refreshHandTitle = (reason: string): void => {
+    setImmediate(() => {
+      if (handTitle) void handTitle.refresh(reason);
+      if (modelReport) void modelReport.refresh();
+      // ACP-PARITY-WARM-POOL — an `agy:`/`claude:` brain starts its ACP worker now (background) instead of on the first turn.
+      if (reason === 'boot' || reason === 'model') {
+        void Promise.all([liveModel(), import('../llm/acp-llm/route.js')])
+          .then(([model, route]) => { route.prewarmAcpBrain(model); })
+          .catch(() => { /* warm-up is best effort; the first turn starts the worker */ });
+      }
+    });
+  };
   refreshHandTitle('boot');
   // ELN-BLOCKED-BANNER-STALE: clears matching «⏸ Blocked … a person is needed» rows from the TUI notice tray (bound once notices/render exist).
   let clearBlockedNotices = (_causeKey?: string, _bannerLine?: string): boolean => false;
@@ -568,6 +586,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let entryDoor: EntryTurnDoor | null = null;
   // A ref, not a let: it is assigned inside the boot closure below, which a `let` narrowing would hide (TS2339 never).
   const seatStopRef: { current: ReturnType<typeof createSeatStopDriver> | null } = { current: null };
+  const seatModelRef: { current: ReturnType<typeof createSeatModelDriver> | null } = { current: null };
   let doorTurnKind: DoorTurnKind | undefined;
   // O2 (TC #94744): the bus's first consumer — a late one-shot the scheduler gave up on opens its turn through the door.
   let wakeupBusConsumer: WakeupBusConsumer | null = null;
@@ -600,6 +619,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // backgroundJobs is built later in boot — read lazily; before it exists (or unreadable) = 0.
   const backgroundRunning = (): number => { try { return backgroundJobs.snapshot()?.running ?? 0; } catch { return 0; } };
   let lastBackgroundRunning = 0;
+  // CAPSULE-DONE-WAKES-HAND (12-03 P0) — the capsules this session waits on: the H9 self-restart waits for them, and a seat
+  // whose chat child died with them still running shows the dead-wait marker (graphs/policies/capsule-wake.yaml).
+  const capsuleWakePolicy = readCapsuleWakePolicy();
+  const deadWait = createDeadWaitTracker(capsuleWakePolicy);
+  let deadWaitShown: string | null = null;
+  const offBackgroundProbe = setBackgroundPendingProbe(() => deadWait.running() > 0 || activeShellCapsules.size > 0 || backgroundRunning() > 0);
   const setBusy = (next: boolean): void => {
     if (busy === next) return;
     busy = next;
@@ -612,12 +637,22 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (seatPassiveFlush) { try { queue.setSeatIdle(!next); } catch { /* queue not built yet (boot) */ } }
     if (!next && seatIdleSignal) { try { seatIdleSignal(); } catch { /* fail-open */ } }
     if (next) finishFirst.noteTurnStarted();
+    if (next) { deadWait.turnStarted(); deadWaitShown = null; }
     agentEvents.busy(next);
     refreshHandTitle(next ? 'turn-start' : 'turn-end');
     if (!next && wakeupBusTurn !== null) { wakeupBusConsumer?.settle(wakeupBusTurn, doorOutcomeOf(doorTurnKind)); wakeupBusTurn = null; }
     if (!next) { entryDoor?.endTurn(doorTurnKind); doorTurnKind = undefined; }
     // SEAT-GRACEFUL-QUIT-CONTROL: a quit/migrate that waited for this turn runs now (checkpoint → exit/restart).
     if (!next && seatStopRef.current) void seatStopRef.current.turnEnded().catch((error) => { debug.log('seat-stop', 'turn-end-failed', { error: String(error).slice(0, 200) }, { level: 'warn' }); });
+    // SEAT-PROVIDER-EXTERNAL-CONTROL: a provider/model change queued while busy applies at this turn boundary (no restart).
+    if (!next && seatModelRef.current) {
+      void seatModelRef.current.turnEnded().then((outcome) => {
+        if (outcome !== 'none' && outcome !== 'applied-next-turn') {
+          debug.log('seat-model', 'turn-end-apply-failed', { outcome, sessionId: id ?? null }, { level: 'warn' });
+          try { emitTurnLife('turn-life:seat-provider-apply-failed', { outcome, sessionId: id ?? null }); } catch { /* observability is fail-open */ }
+        }
+      }).catch((error) => { debug.log('seat-model', 'turn-end-failed', { error: String(error).slice(0, 200) }, { level: 'warn' }); });
+    }
     onBusyFlip?.();
   };
   let turnElapsedMs: number | undefined;
@@ -969,7 +1004,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (noticeHeadMeta.has(noticeId)) return;
     const items = entries.map((entry) => queue.get(entry.id));
     const facts = entries.map((entry, at) => ({ ...(entry.msgId === undefined ? {} : { msgId: entry.msgId }),
-      ...(items[at]?.mail ? { sender: items[at]!.mail!.sender } : {}), ...(items[at]?.capsuleFailed ? { failed: items[at]!.capsuleFailed } : {}) }));
+      ...(items[at]?.mail ? { sender: items[at]!.mail!.sender } : {}), ...(items[at]?.capsuleFailed ? { failed: items[at]!.capsuleFailed } : {}),
+      // N03-SEED7-FOLD: carry urgent/mailIntent through so the idle-path seat-mail knock (no `from`) can still skip the fold.
+      ...(items[at]?.urgent ? { urgent: true } : {}), ...(items[at]?.mailIntent ? { mailIntent: items[at]!.mailIntent } : {}) }));
     noticeHeadMeta.set(noticeId, queueNoticeMeta(facts, seatMailNoticeParts(text, items.flatMap((item) => item ? [item] : []))));
     if (noticeHeadMeta.size > 64) noticeHeadMeta.delete(noticeHeadMeta.keys().next().value!);
   };
@@ -1096,7 +1133,40 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       return result;
     });
   })();
-  // SEAT-INPLACE-UPDATE (CEO 11-25 20:4x): a coordinator/leader seat moves to a new install in this pane at an idle turn
+  const offSeatModel = (() => {
+    const driver = createSeatModelDriver({
+      busy: () => busy,
+      apply: async (request, appliesAt) => {
+        if (!id) return 'missing-session';
+        try {
+          const { parseSessionProvider, setSessionProvider } = await import('../tui-client/session-provider.js');
+          const selection = parseSessionProvider(request.provider, request.model);
+          setSessionProvider(id, selection);
+          const chosenModel = selection.model ?? selection.provider;
+          status = `외부 모델 선택: ${selection.provider}/${chosenModel} · 다음 턴부터 적용`;
+          refreshHandTitle('external-provider');
+          try { emitTurnLife('turn-life:seat-provider-applied', { requestId: request.requestId, provider: selection.provider, model: selection.model ?? null, appliesAt, sessionId: id }); } catch { /* observability is fail-open */ }
+          render();
+          return 'applied-next-turn';
+        } catch {
+          return 'failed';
+        }
+      },
+      onQueued: (request) => {
+        const chosenModel = request.model ?? request.provider;
+        status = `외부 모델 선택 대기: ${request.provider}/${chosenModel} · 현재 턴 종료 후 적용`;
+        try { emitTurnLife('turn-life:seat-provider-queued', { requestId: request.requestId, provider: request.provider, model: request.model ?? null, sessionId: id ?? null }); } catch { /* observability is fail-open */ }
+        render();
+      },
+    });
+    seatModelRef.current = driver;
+    const unbind = setSeatModelHandler((request) => driver.request(request));
+    return () => {
+      if (seatModelRef.current === driver) seatModelRef.current = null;
+      unbind();
+    };
+  })();
+  // SEAT-INPLACE-UPDATE (대표 11-25 20:4x): a coordinator/leader seat moves to a new install in this pane at an idle turn
   // boundary (no rail pane close/new); volatile state rides a carry file, durable files are diffed after the switch.
   // FU: caps carried across an in-place update land here first; their owners read them when they are declared.
   const carriedCaps: Record<string, number> = {};
@@ -1278,8 +1348,48 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // [턴 근본 배선 #3] C3 (CC-4 #89716 · always on since CAPSULE-FLAGS-REMOVE-DEFAULT): one owner per seat mail, shared
   // by the watcher and the plan — the modules' own default instances are for tests only (CC-4 #90942).
   const seatMailAdapter: SeatMailAdapter | null = createSeatMailAdapter({ log: (event, data) => { debug.log('seat-mail', event, data); } });
+  // REMOTE-SEAT-MAIL-HQ (0.4.4 P0) — a remote seat (the wrapper mark ELANOUS_HQ_ELN · a fact in its seat folder) keeps HQ as its
+  // one mail ledger: inbox = the HQ nexus stream, receipts/acks/posts = the ssh door, HQ away = local outbox ⊕ banner ⊕ replay.
+  // This host's ledger is neither read nor written for the seat's mail (no split brain). null = a local seat, unchanged.
+  const remoteMail = (() => {
+    try {
+      const { remoteHandHqEln } = require('../kit/remote-hand/hq-ledger.js') as typeof import('../kit/remote-hand/hq-ledger.js');
+      const hqEln = remoteHandHqEln();
+      if (!hqEln) return null;
+      const { resolveSeatId } = require('./seat-mail-boot.js') as typeof import('./seat-mail-boot.js');
+      const seat = resolveSeatId(process.cwd());
+      if (!seat) return null;
+      const mod = require('../kit/remote-hand/hq-mail-client.js') as typeof import('../kit/remote-hand/hq-mail-client.js');
+      const client = mod.liveHqMailClient(seat, hqEln);
+      mod.setActiveHqMailClient(client);
+      client.start();
+      debug.log('remote-hand.mail', 'wired', { seat });
+      // Own posts this host's ledger trapped before this fix → HQ once (marker file · unreachable = retried next boot).
+      void (async () => {
+        try {
+          const replay = require('../kit/remote-hand/trapped-mail-replay.js') as typeof import('../kit/remote-hand/trapped-mail-replay.js');
+          const { liveHqMailPolicy } = require('../kit/remote-hand/hq-mail-policy.js') as typeof import('../kit/remote-hand/hq-mail-policy.js');
+          const { callHqTool } = require('../kit/remote-hand/hq-ledger.js') as typeof import('../kit/remote-hand/hq-ledger.js');
+          const { hostname } = require('node:os') as typeof import('node:os');
+          const paths = replay.liveTrappedPaths();
+          const sinceMs = Date.now() - liveHqMailPolicy().trappedReplayMaxAgeMs;
+          const marker = replay.fileReplayMarker(paths.markerPath);
+          const rows = replay.selectTrapped(replay.readLocalRows(paths.msgPath, new Date(sinceMs).toISOString()), { replayed: marker.read(), sinceMs, seat });
+          if (rows.length === 0) return;
+          const outcome = await replay.replayTrapped(rows, { host: hostname().split('.')[0] ?? 'remote', marker,
+            post: (_row, args) => callHqTool(hqEln, 'msg_post', args, { surface: 'tui' }) });
+          debug.log('remote-hand.mail', 'replay-trapped', { seat, planned: outcome.planned, replayed: outcome.replayed.length, refused: outcome.refused.length, stoppedAt: outcome.stoppedAt }, { level: 'info' });
+        } catch (error) { debug.log('remote-hand.mail', 'replay-trapped-failed', { seat, error: String(error).slice(0, 200) }, { level: 'warn' }); }
+      })();
+      return { seat, hqEln, client };
+    } catch (error) {
+      debug.log('remote-hand.mail', 'wire-failed', { error: String(error).slice(0, 200) }, { level: 'warn' });
+      return null;
+    }
+  })();
   // Mail → decomposition → plan: the active plan item is a seat-mail notice in this queue (banner-less internal turn).
-  try {
+  // A remote seat has no plan: the plan reads this host's ledger, and its per-message notices come from the HQ inbox below.
+  if (!remoteMail) try {
     const { createSeatMailPlanRuntime, createSeatPlanTurnLink, seatTaskQueueFromPromptQueue, resolveSeatId } = await import('./seat-mail-boot.js');
     const planSeat = options.seatPlanBootForTest;
     const recipient = resolveSeatId(planSeat?.cwd ?? process.cwd());
@@ -1451,7 +1561,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           if (!busy || !steerRequest.current) return false;
           return steerRequest.current(`bus-p0:${item.id}`, `P0 버스 항목 ${item.id} (${item.from}): ${item.body}`, false);
         },
-        subscribe: (onItems) => { const stops = busSpaces.map((s) => watchBus(busRoot, onItems, { space: s.space })); return () => { for (const stop of stops) stop(); }; },
+        // REMOTE-SEAT-MAIL-HQ — a remote seat's bus is HQ's: its items ride the HQ mail stream (`bus` frames).
+        subscribe: (onItems) => {
+          if (remoteMail) return remoteMail.client.onBus((items) => onItems(items as Parameters<typeof onItems>[0]));
+          const stops = busSpaces.map((s) => watchBus(busRoot, onItems, { space: s.space })); return () => { for (const stop of stops) stop(); };
+        },
         wake: (text, urgent) => {
           queue.enqueueNotice(text, 'seat-mail', { occurredAt: Date.now(), ...(urgent ? { urgent: true, mailClass: 'P0' as const } : {}) });
           if (!busy) idleWakeDoor.knock('seat-mail');
@@ -1591,6 +1705,16 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       removeQueuedNotice,
     })),
     turnLifeLog: emitTurnLife,
+    // REMOTE-SEAT-MAIL-HQ — the HQ inbox (last stream frame · in memory) and HQ receipts; HQ's bell is the doorbell (a new frame
+    // rings it). No ackedIds/queueReset on a remote seat: both read local files — the cursor recheck still runs on HQ's read.
+    ...(remoteMail ? {
+      messages: { read: (_cwd: string, afterId: number) => remoteMail.client.read(afterId), receipts: remoteMail.client.receipts },
+      bell: { dir: joinPath(effectiveInstanceRoot(), 'remote-hand', 'hq-mail-bell'), seat: remoteMail.seat,
+        watch: (_dir: string, onEvent: (file: string | null) => void, _onError: (error: unknown) => void, files: readonly string[]) => {
+          const off = remoteMail.client.onInbox(() => onEvent(files[0] ?? null));
+          return { close: off };
+        } },
+    } : {
     messages: { read: (cwd, afterId) => readSeatMailMessages(cwd, afterId), receipts: createLedgerReceiptWriter(),
       // SEAT-QUEUE-PRIORITY-LANES ⑤ — a mail acked by id (msg clear · fold card) leaves the TUI queue at the next boundary.
       ackedIds: (seat, ids) => readAckedSeatMailIds(seat, ids),
@@ -1599,6 +1723,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         read: (seat) => readQueueResetSignal(effectiveInstanceRoot(), seat),
         done: (seat, counts) => { const signal = readQueueResetSignal(effectiveInstanceRoot(), seat); if (signal) writeQueueResetDone(effectiveInstanceRoot(), signal, { appliedAt: new Date().toISOString(), ...counts }); },
       } },
+    }),
     ...(seatMailAdapter ? { mailAdapter: seatMailAdapter } : {}),
   });
   // Project the actual watcher's health alongside the existing plan in every header render.
@@ -1608,6 +1733,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     mailHeaderSeat ? { home: mailHeaderSeat.home } : {},
     seatPlan,
     seatMailWatcher,
+    remoteMail ? { seat: remoteMail.seat, unread: () => remoteMail.client.status().unread, banner: () => remoteMail.client.bannerLine() } : null,
   );
   try { seatMailWatcher.start(); } catch { /* the header exposes start-error without aborting the TUI */ }
   // SEAT-WORK-PULL (OP #139787 · part 4 mount) — an idle seat with no in-flight work pulls the
@@ -1620,6 +1746,30 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const workPullSeat = options.workPullForTest?.seat !== undefined
       ? options.workPullForTest.seat
       : (detectSeat(process.cwd())?.seat ?? null);
+    // SUBAGENT-WIP-INVISIBLE — a seat's Agent spawns are registry rows stamped with this seat (parentSeat), so the census
+    // and both pull doors read «waiting on N subagents» as working, and a restarted seat can list its children's task ids.
+    if (workPullSeat && options.workPullForTest === undefined && !getActiveAgentWorkerBridge()) {
+      try {
+        const { AgentWorkerBridge, setActiveAgentWorkerBridge } = await import('../nexus/worker-registry/agent-worker.js');
+        const { WorkerRegistryStore } = await import('../nexus/worker-registry/store.js');
+        const { nexusRootDir } = await import('../nexus/paths.js');
+        const { join } = await import('node:path');
+        setActiveAgentWorkerBridge(new AgentWorkerBridge({ store: new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite')), seat: workPullSeat }));
+      } catch { /* no registry = the pre-fix reading (children unseen), the TUI still runs */ }
+    }
+    // SUBAGENT-SCALE-OUT — past the local fan-out ceiling a background Agent launch runs as a child harness on a worker host
+    // the census names (none named = the old local queue). Numbers: graphs/policies/subagent-scale-out.yaml `overflow:`.
+    if (options.workPullForTest === undefined) {
+      try {
+        const { activeSubagentOverflow, bindSubagentOverflow, createLiveSubagentOverflow, watchSubagentKpi } = await import('../worker/subagent-overflow.js');
+        const { loadSubagentScaleOutPolicy } = await import('../worker/subagent-scale-out.js');
+        if (!activeSubagentOverflow()) {
+          const o = loadSubagentScaleOutPolicy().overflow;
+          bindSubagentOverflow(createLiveSubagentOverflow({ perHostSlots: o.perHostSlots, timeoutMs: o.remoteTimeoutMin * 60_000 }));
+        }
+        await watchSubagentKpi();
+      } catch { /* a malformed policy = no overflow; launches queue locally as before */ }
+    }
     try {
       const { mountSeatWorkPull } = await import('./seat-work-pull.js');
       workPullStop = mountSeatWorkPull({
@@ -1674,6 +1824,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       sources: { onLifecycle: onGraphNodeLifecycle, onProgress: onGraphNodeProgress, onRunEnd: onGraphRunIdleWake } });
     offElsGraph = () => producer.dispose();
   }
+  // AGENT-AS-WORKER: ensure production TUI spawns register in worker-registry.sqlite and emit child events to els.
+  const [{ globalAgentRegistry }, { ensureDefaultAgentWorkerBridge }, { wireAgentChildEvents }] = await Promise.all([
+    import('../agent/registry.js'), import('../nexus/worker-registry/agent-worker.js'), import('../agent-events/emit.js')]);
+  try { ensureDefaultAgentWorkerBridge(); } catch { /* fail-open */ }
+  const childEvents = wireAgentChildEvents({ registry: globalAgentRegistry, cwd: process.cwd() });
+  const prevOffElsGraph = offElsGraph;
+  offElsGraph = () => { prevOffElsGraph(); childEvents.dispose(); };
   // OP-EVENT-WATCH-WAKE: 감시 줄이 큐에 들어가면 queueWake. spawn·줄 버퍼는 runner.
   const eventWatchWake: { current: (() => void) | null } = { current: null };
   // Read through a local so a literal-empty test env does not narrow the command to "".
@@ -1776,6 +1933,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const { createNextTuiStatusline, compactFooterTurn, displayCwd } = await import('../statusline/next-tui.js');
   const { runningBuild } = await import('../pty-shell/tui-run-state.js');
   const footerBuild = runningBuild();
+  // ELN-ANSI-LOGO — the first-screen logo's fixed facts, decided once per process (colour level · theme · version).
+  const { logoColorMode } = await import('./brand/eln-logo.js');
+  const { turnBandTheme } = await import('./chat/turn-band-theme.js');
+  const { versionLabel } = await import('../version/build-stamp.js');
+  const logoFacts = { mode: logoColorMode(process.env, Boolean(process.stdout.isTTY)), theme: turnBandTheme(process.env),
+    version: versionLabel(footerBuild).label };
   const { createFleetSegment } = await import('../statusline/sources/machines.js');
   // STATUSLINE-SOURCES-RESPONSIVE: the fleet segment (sources/machines.ts) — polled after the first paint.
   // The build stamp needs a git call: it too is looked up after the first footer has been painted, not on the boot path.
@@ -1836,18 +1999,51 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     pinnedAgents.setSessionId(sessionId);
     // CAPSULE-B1 (D12) — a finished background capsule queues one notice and knocks the idle door.
     // Same lazily loaded modules as the status sources (already cached when a session is observed).
-    void Promise.all([import('../tui-client/local-chat-turn.js'), import('./capsule-done-knock.js'), import('./shell-watch-knock.js')])
-      .then(([chat, knock, watch]) => {
+    void Promise.all([import('../tui-client/local-chat-turn.js'), import('./capsule-done-knock.js'), import('./shell-watch-knock.js'),
+      import('./orphan-completion-watch.js'), import('../agent/task-notification.js')])
+      .then(([chat, knock, watch, orphans, taskQueue]) => {
         if (observedSessionId !== sessionId || capsuleSubscription.stop) return;
-        const stopDone = knock.wireCapsuleDoneKnock({
-          sessionId, subscribe: chat.onLocalChatCapsuleEvent,
+        const knockDeps = {
+          sessionId,
           // INBOX-1D — the knock consults the shared gate first: a completion already claimed (queue row · mid-turn
           // box · bus lane) surfaces nowhere.
-          seen: (sessionId, capsuleId) => noticeDedupe.seen(completionKey(sessionId, capsuleId)),
-          enqueue: (event, wake) => childNotices.capsuleDone(event, event.endedAt, wake), knock: () => { idleWakeDoor.knock('capsule-done'); },
+          seen: (sessionId: string, capsuleId: string) => noticeDedupe.seen(completionKey(sessionId, capsuleId)),
+          enqueue: (event: import('../turn-capsule/contract.js').CapsuleDoneEvent, wake?: boolean) => childNotices.capsuleDone(event, event.endedAt, wake),
+          knock: () => { idleWakeDoor.knock('capsule-done'); },
           busy: () => busy,
-          enqueueMidTurn: (event, onDrained) => enqueueMidTurnEvent(sessionId, event, onDrained),
+          enqueueMidTurn: (event: { kind: string; id: string; text: string }, onDrained?: () => void) => enqueueMidTurnEvent(sessionId, event, onDrained),
           removeQueuedNotice,
+          // CAPSULE-DONE-WAKES-HAND — a seat (hand · coordinator) has no person to type the next line: every follow-up wakes.
+          seat: seatPassiveFlush,
+        };
+        const stopDone = knock.wireCapsuleDoneKnock({ ...knockDeps, subscribe: chat.onLocalChatCapsuleEvent });
+        // CAPSULE-DONE-WAKES-HAND — a completion the chat child persisted but whose frame never reached this TUI (child
+        // replaced · TUI re-exec) goes through the same knock (graphs/policies/capsule-wake.yaml orphan_watch).
+        const orphanWatch = orphans.startOrphanCompletionWatch({
+          sessionId, policy: capsuleWakePolicy,
+          read: () => taskQueue.readPersistedTaskNotifications(),
+          stamp: () => orphans.persistedQueueStamp(taskQueue.resolveTaskNotificationPaths().persistencePath),
+          deliver: (event) => { deadWait.done(event.capsuleId); knock.knockCapsuleDone(knockDeps, event, 'replay'); },
+          // The dead-wait marker rides the watch's one timer (setinterval-registry: no second resident timer here).
+          onTick: () => {
+            const marker = deadWait.marker({ seat: seatPassiveFlush, busy });
+            if (marker === deadWaitShown) return;
+            deadWaitShown = marker;
+            if (marker) { try { emitTurnLife('turn-life:dead-wait', { sessionId, after: capsuleWakePolicy.deadWaitMs }); } catch { /* observability is fail-open */ } }
+            render();
+          },
+        });
+        const stopChildExit = chat.onLocalChatChildExit(sessionId, (exit) => {
+          // The exited child's OWN capsules will never send their frame: free their migrate/restart gate rows and remember
+          // them. A replacement child's capsules stay (JUD #42260 must ②).
+          const orphaned = deadWait.childExited(exit.capsuleIds);
+          for (const capsuleId of exit.capsuleIds) activeShellCapsules.delete(capsuleId);
+          try { emitTurnLife('turn-life:capsule-host-exited', { sessionId, orphaned }); } catch { /* observability is fail-open */ }
+          if (orphaned > 0) orphanWatch.check();
+        });
+        const stopDeadWaitFeed = chat.onLocalChatCapsuleEvent(sessionId, (event) => {
+          if (event.type === 'capsule-progress') deadWait.progress(event.capsuleId);
+          else deadWait.done(event.capsuleId);
         });
         const stopWatch = watch.wireShellWatchKnock({ sessionId, subscribe: chat.onLocalChatCapsuleEvent,
           enqueue: (text, at) => queue.enqueueNotice(text, 'event-watch', { occurredAt: at }),
@@ -1865,7 +2061,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           try { queueAutopilotLine(autopilot.noteBackgroundDone(event), 'capsule-done'); }
           catch (error) { debug.log('autopilot', 'refeed-failed', { error: String(error).slice(0, 200) }); }
         });
-        capsuleSubscription.stop = () => { stopDone(); stopWatch(); stopMigrationWait(); stopAutopilotRefeed(); };
+        capsuleSubscription.stop = () => { stopDone(); stopWatch(); stopMigrationWait(); stopAutopilotRefeed();
+          orphanWatch.stop(); stopChildExit(); stopDeadWaitFeed(); };
         // B3: the same frames, folded per capsule (tool arguments and outputs never enter the view).
         // Restack note: main's new guard system (tuiClosed/observedSessionId/id — cf. the health
         // subscription below) applies here too, and this wiring stays AFTER the capsule-done /
@@ -2186,9 +2383,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       }
       return live.text;
     };
-    const title = fitLogLine(NEXT_TUI_TITLE, chatColumns);
-    const seatHeadline = seatMailHeader(healthSnapshot, wakeup);
-    const header = [title, seatHeadline ? fitLogLine(seatHeadline, chatColumns) : '─'.repeat(Math.max(0, chatColumns))];
+    // CAPSULE-DONE-WAKES-HAND — the dead-wait literal (hand-stall.yaml screen_hints → run-doctor ladder) shows with or
+    // without a seat mail line: the header rows are built in one place (nextTuiHeaderRows).
+    const header = nextTuiHeaderRows({ title: NEXT_TUI_TITLE, seatHeadline: seatMailHeader(healthSnapshot, wakeup),
+      deadWaitMarker: deadWaitShown, columns: chatColumns, fit: fitLogLine });
     const rawTurnStatus = busy && activeShellCalls.size > 0
       ? 'Bash 실행 · Esc 취소'
       : busy && activeToolCalls.size > 0
@@ -2217,7 +2415,15 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // Row 3 (accounts · host load) from 24 rows: cached numbers only (sources/llm-usage.ts · fleet poller hosts).
     const accountsRow = statusRowsActive && rows >= STATUS_THREE_ROWS_MIN_HEIGHT
       ? accountsRowLine({ snapshot: llmUsage.current(), hosts: fleetSegment.hosts(), nowMs: Date.now() }, chatColumns) : null;
-    const statusRowCount = (statusRowsActive && rows >= STATUS_TWO_ROWS_MIN_HEIGHT ? (accountsRow ? 3 : 2) : 1) + capsuleLines.length + (backgroundLine ? 1 : 0) + (staleInstallLine ? 1 : 0);
+    const localActiveChildren = agents.filter(({ status: agentStatus }) => agentStatus === 'running' || agentStatus === 'background').length;
+    const subagentMaxLines = Math.max(1, Math.floor(Math.max(2, rows - 8) / 2));
+    const subagentStatus = readTuiSubagentStatusFromBridge(
+      getActiveAgentWorkerBridge(),
+      [id, session?.meta?.id, process.env.ELS_PANE_ID],
+      localActiveChildren,
+      { maxLines: subagentMaxLines },
+    );
+    const statusRowCount = (statusRowsActive && rows >= STATUS_TWO_ROWS_MIN_HEIGHT ? (accountsRow ? 3 : 2) : 1) + capsuleLines.length + subagentStatus.footerLines.length + (backgroundLine ? 1 : 0) + (staleInstallLine ? 1 : 0);
     const attachmentRowLimit = Math.max(1, Math.min(6, rows - header.length - statusRowCount - 1));
     const attachmentBodyRows = Math.max(1, attachmentRowLimit - 1);
     contextAttachmentScrollStep = attachmentBodyRows;
@@ -2287,7 +2493,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       attachmentHint: [draftChipText, heldChipText, attachmentHint].filter(Boolean).join(' · ') || null,
       // At the bottom during a turn the progress row says the turn; the compact facts (children, hints) stay (#38392 REVIEW-1 ①).
       shortTurn: omitTurn ? '' : nextTuiShortStatus(compactStatusInput).turn,
-      activeChildren: agents.filter(({ status: agentStatus }) => agentStatus === 'running' || agentStatus === 'background').length,
+      activeChildren: subagentStatus.runningChildrenCount,
     });
     const compactTurn = scrollHint ? [scrollHint, compactTurnBase].filter(Boolean).join(' · ') : compactTurnBase;
     // NEXT-TUI-FOOTER-24-ROWS: the declarative line on compact screens too (cwd · version stay on an 80×24 terminal);
@@ -2309,6 +2515,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const statusFooter = [
       ...(staleInstallLine ? [fitLogLine(staleInstallLine, chatColumns)] : []),
       ...capsuleLines.map((line) => fitLogLine(line, chatColumns)),
+      ...subagentStatus.footerLines.map((line) => fitLogLine(line, chatColumns)),
       ...(backgroundLine ? [fitLogLine(backgroundLine, chatColumns)] : []),
       // ELS P0 (OP #127947 · #127912): each utterance waiting out the running turn gets its own dim row
       // above the input — the original text, the «나:» identity and the «대기 i/n» waiting mark — before
@@ -2338,7 +2545,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           autopilot: autopilotChip, seat: displayCwd(process.cwd()).leaf,
           model: nextTuiShortStatus(compactStatusInput).model, build: footerStatusline.buildShort(),
           queued: statusInput.queued, steering: statusInput.steering, background: backgroundTasks,
-          children: agents.filter(({ status: agentStatus }) => agentStatus === 'running' || agentStatus === 'background').length,
+          children: subagentStatus.runningChildrenCount,
           needsHuman: needsHuman.activeBlockId() ? 1 : 0,
         }).rows
       : statusRow !== undefined && statusAtBottom ? [statusRow] : undefined;
@@ -2553,6 +2760,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       hasNotices: notices.length > 0,
       hasDraft: input.editor.text.length > 0,
       busy,
+      // Shown at session start only: the first key press (welcomePending) takes it away for this session.
+      ...(welcomePending ? { logo: { ...logoFacts, model: nextTuiShortStatus(compactStatusInput).model, cwd: displayCwd(process.cwd()).full } } : {}),
     });
     const frameInput = { messages: displayedMessages,
       turnEndMarkers: turnEndMarkers.get(id ?? '') ?? [], expandMarkers: !basicChat,
@@ -3712,6 +3921,15 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   /** One chat turn on the shared REPL child — a person's submit, or an internal turn the door opened (banner). */
   // MSG-SOURCE-HIERARCHY: who sent the running turn (absent = a person at the keyboard).
   let turnFrom: import('../session/index.js').MessageSource | undefined;
+  // HAND-LLM-ERROR-AUTO-RESUME — the TUI's own pending backoff retry for a transient provider failure:
+  // keyed by the failed turn's text so only the SAME text spends the attempt budget (≤ TURN_AUTO_RETRY_MAX_ATTEMPTS).
+  // Any other turn starting (a person's line, another notice) cancels the pending timer; the run-doctor
+  // graph stays the backstop for a persistent failure after the cap.
+  let turnAutoRetry: { text: string; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  const clearTurnAutoRetry = (): void => {
+    if (turnAutoRetry?.timer !== null && turnAutoRetry?.timer !== undefined) clearTimeout(turnAutoRetry.timer);
+    turnAutoRetry = null;
+  };
   // HUMAN-INPUT-FIRST PR-B ⑤ — a person's line waiting `yieldAfterSeconds` behind an AUTOMATIC turn (a turn not opened by
   // the person's own submit — `{kind:'human'}` is passed explicitly there, so absent = auto) makes it yield through the
   // same urgent-steer path as Ctrl+Enter; while lines wait the frame repaints each second for the «Ns» mark.
@@ -3739,6 +3957,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const turnRunId = randomUUID();
     activeTurnRunId = turnRunId;
     turnFrom = from;
+    // HAND-LLM-ERROR-AUTO-RESUME — only the retry's own resubmit may spend the pending timer; any other
+    // turn text (a person's line, another notice) cancels the scheduled retry — its failure card stands.
+    if (turnAutoRetry !== null && turnAutoRetry.text !== turnText) clearTurnAutoRetry();
     // HUMAN-INPUT-FIRST — a person submit passes {kind:'human'} explicitly; anything else is an automatic turn.
     bundleWaitingPersonLines = from?.kind !== 'human';
     // SESSION-AUTOPILOT — the running turn's origin: goal writes in an autonomous turn become proposal cards.
@@ -3839,8 +4060,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       if (tuiClosed || !busy || id !== turnSessionId) return;
       turnElapsedMs = nextTuiElapsedMs(turnStartedAt, performance.now(), turnElapsedMs);
       // A silent turn that never ends keeps queued input waiting forever (E/D stall evidence): stop it like Esc.
-      const verdict = turnStallWatch.check({ running: activeShellCalls.size + activeToolCalls.size
-        + agents.filter((agent) => agent.status === 'running').length });
+      const registryRunningChildren = readTuiSubagentStatusFromBridge(
+        getActiveAgentWorkerBridge(),
+        [turnSessionId, session?.meta?.id, process.env.ELS_PANE_ID],
+        agents.filter((agent) => agent.status === 'running').length,
+      ).runningChildrenCount;
+      const verdict = turnStallWatch.check({ running: activeShellCalls.size + activeToolCalls.size + registryRunningChildren });
       if (verdict.stalled && !turnStallHandled && turnAbort && !turnAbort.signal.aborted) {
         turnStallHandled = true;
         debug.log('tui.next', 'turn.stalled', { sessionId: turnSessionId, idleMs: Math.round(verdict.idleMs), queued: queue.count,
@@ -4166,11 +4391,55 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           ...(outcome.authFailureKind ? { replyFailureKind: outcome.authFailureKind } : {}),
         });
         session = loadSession(turnSessionId);
+        // HAND-LLM-ERROR-AUTO-RESUME — a transient provider failure retries itself (backoff 2s→8s→30s, ≤3)
+        // without a person's Enter; after the cap the failure card stands and the run-doctor graph
+        // (hand-tab-health) takes over: detection, resume input, provider-switch proposal.
+        if (outcome.kind !== 'failed') {
+          clearTurnAutoRetry();
+        } else if (!outcome.authFailureKind && !turnStallHandled) {
+          const retryAttempt = turnAutoRetry?.text === turnText ? turnAutoRetry.attempt : 0;
+          const verdict = decideTurnAutoRetry({ error: outcome.error, attempt: retryAttempt });
+          clearTurnAutoRetry();
+          if (verdict.retry) {
+            turnAutoRetry = { text: turnText, attempt: verdict.attempt, timer: null };
+            status = `${compactNote}연결 재시도 중 (${verdict.attempt}/${TURN_AUTO_RETRY_MAX_ATTEMPTS} · ${Math.round(verdict.delayMs / 1000)}s 후) · 새 입력이 오면 취소`;
+            debug.log('tui.turn-retry', 'scheduled', { sessionId: turnSessionId, attempt: verdict.attempt,
+              delayMs: verdict.delayMs, cause: verdict.cause });
+            turnAutoRetry.timer = setTimeout(() => {
+              turnAutoRetry = null;
+              if (tuiClosed || id !== turnSessionId) return;
+              // Another turn (or a queued drain) got there first — the retry falls behind it as a notice.
+              const reopened = busy ? false : startChatTurn(turnText, banner, from, workReferences);
+              if (reopened) debug.log('tui.turn-retry', 'resubmitted', { sessionId: id, attempt: verdict.attempt });
+              else {
+                queue.enqueueNotice(turnText, 'llm-error-retry', { occurredAt: Date.now() });
+                debug.log('tui.turn-retry', 'requeued', { sessionId: id, attempt: verdict.attempt, busy });
+              }
+            }, verdict.delayMs);
+          } else if (verdict.cause !== null) {
+            debug.log('tui.turn-retry', 'gave-up', { sessionId: turnSessionId, attempts: retryAttempt, cause: verdict.cause });
+          }
+        }
         // SEAT-REPLY-DELTA-ONLY — a mail/notice/self-wake turn that repeats its last answer keeps one delta line on
         // screen and in the next turn's context; the full text stays in the ledger row. A person's turn never folds.
         if (outcome.kind === 'completed' && session && !ceoTurn) {
           try {
-            const folded = foldLedgerReply(session.messages, noticeTurn !== null || (from !== undefined && from.kind !== 'human'));
+            // N03-SEED7-FOLD — a request/decision/alert mail turn answers a one-shot question, not a periodic
+            // self-check; folding its real answer to «변화 없음» because it reads like the last status (fixture
+            // and live LLMs both repeat near-identical text under urgent prompts) hides the answer the sender
+            // waited on. Only passive sources (notice, self-wake, info mail) fold.
+            // Busy-path seat mail reaches here via `from` (agent/request|decision|alert); idle-path seat mail
+            // (background-Agent knock) never builds a `from` at all — its only signal is the notice's own meta.
+            const isUrgentMailAnswer = (from !== undefined && from.kind === 'agent'
+              && (from.intent === 'request' || from.intent === 'decision' || from.intent === 'alert'))
+              || (noticeSource === 'seat-mail' && (noticeMeta?.urgent === true
+                || noticeMeta?.mailIntent === 'request' || noticeMeta?.mailIntent === 'decision' || noticeMeta?.mailIntent === 'alert'))
+              // COMPLETION-EVENT-ONE — a capsule-done notice (incl. a background Agent's own completion) reports a
+              // one-shot result, not a periodic self-check; its idle-path knock never carries a `from` at all, so
+              // only the notice source itself can gate the fold here.
+              || noticeSource === 'capsule-done';
+            const folded = isUrgentMailAnswer ? null
+              : foldLedgerReply(session.messages, noticeTurn !== null || (from !== undefined && from.kind !== 'human'));
             if (folded) {
               rewriteSessionMessages(turnSessionId, folded.messages, undefined, 'reply-delta-fold');
               session = loadSession(turnSessionId);
@@ -6348,6 +6617,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   } finally {
     saveDisplaySnapshot('exit');
     tuiClosed = true;
+    offBackgroundProbe(); // CAPSULE-DONE-WAKES-HAND (JUD #42260 should) — a closed TUI's capsule probe never outlives it
     loopWatchdog.dispose();
     (loopWatchdogWorker as LoopWatchdogWorkerHandle | null)?.dispose(); // assigned in an async callback (TS narrows the let to null)
     if (messageBlockReloadTimer !== null) clearTimeout(messageBlockReloadTimer);
@@ -6359,8 +6629,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     clearInterval(handRaiseTick);
     // MF(r3): TUI 닫힘 → 자리 우편 감시 폴링도 정지(핸들 보존으로 가능). 남으면 messages.db 를 계속 열고 죽은 큐에 notice 를 넣는다.
     seatMailWatcher.stop();
+    // REMOTE-SEAT-MAIL-HQ — unsent receipts go to the outbox (the next process replays them).
+    try { remoteMail?.client.stop(); } catch { /* fail-soft */ }
     workPullStop?.();
     offSeatStop();
+    offSeatModel();
     offSeatInPlace();
     offIdleChildWake();
     offIdleGraphNode();

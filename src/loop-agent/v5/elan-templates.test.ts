@@ -17,8 +17,8 @@ const REPO = resolve(import.meta.dir, '..', '..', '..');
 const tpl = (name: string) => lintAgentDir(join(REPO, 'graphs', 'loop-agents', '_templates', name), { triggersDir: join(REPO, 'graphs', 'triggers') });
 const HQ_STEPS = ['freeze', 'lease-transfer', 'tg-single-poller', 'codex-owner', 'service-units', 'standby-backup', 'receipt-sync', 'unfreeze', 'vm-stop', 'guardian-sign'];
 
-test('the three application templates lint as task templates', () => {
-  for (const name of ['land-repair-task', 'hq-mover', 'mission']) {
+test('the application templates lint as task templates (vm-burst = the guardian swarm child · GUARDIAN-FULL-ELAN)', () => {
+  for (const name of ['land-repair-task', 'hq-mover', 'mission', 'vm-burst', 'dev-mission']) {
     const r = tpl(name);
     expect(r.errors).toEqual([]);
     expect(r.compiled?.mode).toBe('task');
@@ -37,6 +37,15 @@ test('hq-mover dry-run: heavy · 10 step units · an approval card before every 
   expect(steps[0]).toBe('   1. ask-freeze — approval card «R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE»');
   expect(steps[1]).toBe('   2. freeze — work freeze');
   expect(steps[20]).toBe('  21. judge — done-when judge');
+});
+
+test('vm-burst dry-run: 5 step units · no approval card (the money decision was the guardian\'s budget-checked rung ③) · judge last', async () => {
+  const r = await elanDryRun('vm-burst', { goal: 'burst host-a lease L-host-a-20261203T0300 ttl 120m for host:host-b', doneWhen: [], item: [] });
+  expect(r.ok).toBe(true);
+  expect(r.lines[3]).toBe('units 5: lease-active · host-ready · hand-onboard · ttl-stop · receipt');
+  expect(r.lines[4]).toBe('recipes burst · needs host,lease,ttl · judges burst-receipt');
+  expect(r.lines.filter(l => l.includes('approval card «'))).toEqual([]);
+  expect(r.lines.at(-1)).toBe('   6. judge — done-when judge');
 });
 
 test('mission dry-run: a short goal is a feather · a shell recipe is normal on its own terminal · many attachments are heavy', async () => {
@@ -118,4 +127,11 @@ test('hq-mover life: no answer on the 2nd card → stops there with that card ·
     expect(r.reason).toBe('rejected: R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE');
     expect(B.spawned.length).toBe(0);
   } finally { B.close(); }
+});
+
+test('dev-mission dry-run: the body is the harness graph (ta-journey · run-doctor) then the done-when judge (ELAN-MISSION-VIA-HARNESS-GRAPH)', async () => {
+  const r = await elanDryRun('dev-mission', { goal: 'fix the off-by-one in the release cut window', doneWhen: ['probe:mission-done'], item: [] });
+  expect(r.ok).toBe(true);
+  expect(r.lines[4]).toBe('recipes small-fix · needs repo,gate,train · judges mission-done,pr-ready');
+  expect(r.lines.slice(5)).toEqual(['   1. body — body graph graphs/journey/ta-journey.yaml — 17 nodes · supervisor loop:run-doctor@1', '   2. judge — done-when judge']);
 });

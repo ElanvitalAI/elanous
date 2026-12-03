@@ -26,6 +26,11 @@ describe('crown directive cards', () => {
     expect([seatBound('MK', 'MK'), seatBound('MK', 'mk-h-cc-1'), seatBound('MK', 'MKT')]).toEqual([true, true, false]);
     expect([cellMatches('DOCS-*', 'DOCS-ELS'), cellMatches('DOCS-*', 'INFRA-DOCS'), cellMatches('HOME-1', 'HOME-1'), cellMatches('HOME-1', 'HOME-12')]).toEqual([true, false, true, false]);
   });
+  test('card preserves the complete original directive including whitespace beyond 600 characters', () => {
+    const quote = `  원문\n${'가'.repeat(650)} 끝  `;
+    const c = directiveCardOf({ source: 'decision:long', quote, scope: 'MK', recordedAt: T10 }, POLICY);
+    expect(c.quote).toBe(quote);
+  });
   test('refusal: active · bound seat · outside only / inside never · other action, seat or expired → null', () => {
     const c = directiveCardOf({ source: 'decision:D-1', quote: 'MK 는 문서만', scope: 'MK 문서 전담', shape: { seats: ['MK'], only: ['DOCS-*'], never: [], until: T12 }, recordedAt: T10 }, POLICY);
     const n = directiveCardOf({ source: 'decision:D-2', quote: '발행은 TC 아님', scope: '발행 REL', shape: { seats: ['TC'], only: [], never: ['RELEASE-*'], actions: ['handoff'] }, recordedAt: T10 }, POLICY);

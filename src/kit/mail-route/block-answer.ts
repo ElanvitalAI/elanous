@@ -27,7 +27,7 @@ import { prNamesCell } from '../../steward/space/cell-wait.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────────
 
-export type BlockPattern = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
+export type BlockPattern = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
 export type BlockRuleAction = 'release' | 'proceed';
 export type WriterState = 'none' | 'live' | 'stale';
 
@@ -39,6 +39,7 @@ export interface BlockFacts {
   readonly ownPr: boolean;
   readonly otherWriter: WriterState;
   readonly cellPr: boolean;
+  readonly pregatePark?: boolean;
   /** BLOCK-ANSWER-RUNNER-STATUS — the runner lookup's verdict (E · `lookups.<about>`) · 'none' when not looked up ·
    *  'unknown' when the lookup failed (no rule answers on it: the block waits — never «no runner» without the ledgers). */
   readonly runner?: WriterState | 'unknown';
@@ -46,7 +47,7 @@ export interface BlockFacts {
   readonly detail?: string;
 }
 type FactKey = Exclude<keyof BlockFacts, 'detail'>;
-const FACT_KEYS: readonly FactKey[] = ['kind', 'about', 'otherWip', 'ownPr', 'otherWriter', 'cellPr', 'runner'];
+const FACT_KEYS: readonly FactKey[] = ['kind', 'about', 'otherWip', 'ownPr', 'otherWriter', 'cellPr', 'runner', 'pregatePark'];
 
 export interface BlockRule { readonly pattern: BlockPattern; readonly when: Readonly<Partial<Record<FactKey, string | boolean>>>; readonly action: BlockRuleAction }
 
@@ -69,7 +70,7 @@ export interface BlockAnswerPolicy {
   readonly successor: string;
 }
 
-const PATTERNS = new Set<string>(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+const PATTERNS = new Set<string>(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
 const ACTIONS = new Set<string>(['release', 'proceed']);
 const low = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
@@ -155,6 +156,8 @@ export interface FactInput {
   readonly pull: Pick<PullPolicy, 'writerLeaseMin' | 'doorPrHoldMin'>;
   /** BLOCK-ANSWER-RUNNER-STATUS — the lookup result for this block's topic (live: kit/mail-route/runner-status) · absent = none. */
   readonly lookup?: { readonly state?: WriterState; readonly line: string } | null;
+  /** Explicitly configured pregate host aliases; absent means no automatic release. */
+  readonly pregateHosts?: readonly string[];
 }
 
 const ownerSeat = (owner: string | undefined): string => up((owner ?? '').split('/')[0]);
@@ -176,8 +179,14 @@ export function blockFacts(input: FactInput): BlockFacts {
   if (w) otherWriter = fresh(w.at, pull.writerLeaseMin) ? 'live' : 'stale';
   else if (openPrHolder(block.cell, by, others, nowMs, p)) otherWriter = 'live';
   else if (openPrHolder(block.cell, by, others, nowMs, { ...p, doorPrHoldMin: Number.MAX_SAFE_INTEGER / 60_000 })) otherWriter = 'stale';
+  // Only the exact status-only form seen in the QA ledger, backed by the author's open PR for this cell.
+  // Extra text, unknown author, a different recipient, or a crown topic must never be inferred away.
+  const park = /^PR #(\d+) ([a-z0-9][a-z0-9._-]*) pregate 실행 중$/i.exec((block.reason ?? '').trim());
+  const pregatePark = low(block.kind) === 'question' && low(block.about) === 'other' && up(block.on) === 'PREGATE'
+    && !!park && (input.pregateHosts ?? []).some((host) => low(host) === low(park[2]))
+    && mine.some((pr) => pr.number === Number(park[1]) && prNamesCell(pr, block.cell));
   return {
-    kind: low(block.kind) || 'question', about: low(block.about), otherWip, ownPr, otherWriter,
+    kind: low(block.kind) || 'question', about: low(block.about), otherWip, ownPr, otherWriter, pregatePark,
     cellPr: prs.some((pr) => prNamesCell(pr, block.cell)),
     runner: input.lookup === null ? 'unknown' : input.lookup?.state ?? 'none', ...(input.lookup?.line ? { detail: input.lookup.line } : {}),
   };

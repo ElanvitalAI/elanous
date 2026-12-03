@@ -1,0 +1,58 @@
+version: 1
+# SimKit — the dev-speed kit over the sim-world kernel (내부 문서 `SIMKIT` · 대표 12-04 00:29 «시뮬레이션 키트로 개발 가속»).
+# Read by src/ux-sim/simkit/policy.ts. Every number of the kit lives here; seeds/engines for judge-acceptable receipts come from
+# graphs/policies/judging.yaml sim_evidence (min_seeds · engines) so the kit never disagrees with the judge.
+
+# SIMKIT-PORT-FIXTURES — each sim run gets its own state root, config dir and a port block, so N runs on one host never collide.
+#   port_base + slot * port_block .. + port_block - 1 · slot = sha256(runId) mod port_slots, then linear probe on a taken slot.
+#   A slot is claimed by an O_EXCL lock file under <tmpdir>/<lock_dir>; a lock whose pid is dead or older than stale_lock_ms is
+#   taken over. probe_host is where each port of the block is test-bound before the slot is handed out.
+isolation:
+  port_base: 42000
+  port_block: 16
+  port_slots: 256
+  probe_host: 127.0.0.1
+  lock_dir: elanous-simkit-ports
+  stale_lock_ms: 21600000
+  state_dir: simkit
+
+# `eln sim run <pack>` — seeds 1..N (N = judging.sim_evidence.min_seeds unless --seeds) · engine both unless --engine.
+run:
+  # wall budget for one `sim run` (all seeds × scenes); over it the receipt carries an over-budget event, never a silent pass.
+  wall_budget_ms: 600000
+  # scene runs (seed × scene) in flight at once — each is one network-zero sandbox process
+  parallel: 4
+
+# `eln sim ab <pack> --a <ref> --b <ref>` — one receipt that compares two branches / configs on the same scenes and seeds.
+# Metric events: a scene may record `simkit.metric` events (recorder.event('simkit.metric', { completed, hints, costUsd, calls, … }));
+# numeric fields are summed per side. Always present without scene help: runs, pass, failures, wallMs.
+# Axes: completion = completed/tasks when both sides report them, else pass/runs · hint-free = ok runs with hints 0 / runs ·
+#   time = timeMs metric when both report it (a fake clock), else measured wallMs · cost = costUsd when both report it.
+ab:
+  # ratio guards: a metric ratio b/a inside [1 - tie_band, 1 + tie_band] is a tie on that axis.
+  tie_band: 0.1
+  # B is refused (b-regressed) when its cost is above this ratio of A at equal completion.
+  max_cost_ratio: 1.5
+  decision:
+    mode: rule
+    choices: [b-regressed, b-better, a-better, tie]
+    rules:
+      - { when: "b_new_failures > 0", choice: b-regressed, rationale: "B fails a scene that A passes" }
+      - { when: "completion_delta < 0", choice: b-regressed, rationale: "B completes fewer scenes" }
+      - { when: "completion_delta > 0", choice: b-better, rationale: "B completes more scenes" }
+      - { when: "hint_free_delta < 0", choice: a-better, rationale: "B needs more hints" }
+      - { when: "hint_free_delta > 0", choice: b-better, rationale: "B completes more scenes hint-free" }
+      - { when: "cost_over_cap == 1", choice: b-regressed, rationale: "B costs more than max_cost_ratio of A" }
+      # deterministic axes (scene-reported metrics) before the measured wall clock (host load moves it)
+      - { when: "cost_axis < 0", choice: b-better, rationale: "B is cheaper beyond the tie band" }
+      - { when: "cost_axis > 0", choice: a-better, rationale: "B is dearer beyond the tie band" }
+      - { when: "time_axis < 0", choice: b-better, rationale: "B is faster beyond the tie band" }
+      - { when: "time_axis > 0", choice: a-better, rationale: "B is slower beyond the tie band" }
+    default_choice: tie
+  # a side runs in its own git worktree at the ref (detached) · node_modules is linked from this checkout.
+  worktree_dir: simkit-ab
+  side_timeout_ms: 900000
+
+# `eln sim new <world>/<scene>` — the scaffold writes a pack row, an expect row (red until the author flips it) and a module.
+new:
+  red_reason: "scaffold: scene not implemented"

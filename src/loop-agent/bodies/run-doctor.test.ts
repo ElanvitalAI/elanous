@@ -69,8 +69,12 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
       ['re_success_ratio', 'at_least', undefined, undefined],
       ['hand_stall_p50_min', 'at_most', 'hand-stall-kpi.json', 'p50Min'],
       ['stalled_hands_over_10m', 'at_most', 'hand-stall-kpi.json', 'over10'],
+      // RUN-DOCTOR-FULL-ELAN (대표 12-03 16:2x) — the three hand-stall KPIs
+      ['hands_stalled_min', 'at_most', 'hand-stall-kpi.json', 'handsStalledMin'],
+      ['stall_to_resolve_p50', 'at_most', 'hand-stall-kpi.json', 'stallToResolveP50'],
+      ['hands_idle_with_work', 'at_most', 'hand-stall-kpi.json', 'handsIdleWithWork'],
     ]);
-    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall']);
+    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'restart-hand', 'provider-repair', 'release-lease']);
   });
   test('knowhow seed parses', () => {
     const t = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor/knowhow.md'), 'utf8');

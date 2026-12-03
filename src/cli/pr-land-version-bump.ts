@@ -12,8 +12,9 @@ import { parse } from 'yaml';
 export interface VersionBumpPolicy {
   readonly versionFiles: readonly string[];
   readonly versionLine: RegExp;
-  /** RELEASE-NEXT-MD-CLEAR: agent.json's npx `"package": "elanous@<target>"` line, bumped together with its version. */
-  /** RELEASE-NEXT-MD-CLEAR: optional `agent_package_line` rule (canonical policy ships it; legacy shapes fall back to versionLine). */
+  /** RELEASE-TAIL-DEVBUMP-B11: ACP agent.json path owning `"package": "elanous@<semver>"` (defaults to canonical agent.json). */
+  readonly agentPackageFile?: string;
+  /** RELEASE-NEXT-MD-CLEAR: optional `agent_package_line` rule (canonical policy ships strict SemVer; legacy shapes fall back to versionLine). */
   readonly agentPackageLine?: RegExp;
   readonly removalOnlyFiles: readonly string[];
   /** RELEASE-NEXT-MD-CLEAR: newly created `release/<v>-draft.md` skeleton files allowed in a dev-bump PR. */
@@ -34,6 +35,7 @@ export function loadVersionBumpPolicy(root = join(import.meta.dir, '..', '..')):
       version_bump_only?: {
         version_files?: unknown;
         version_line?: unknown;
+        agent_package_file?: unknown;
         agent_package_line?: unknown;
         removal_only_files?: unknown;
         new_draft_file?: unknown;
@@ -51,6 +53,7 @@ export function loadVersionBumpPolicy(root = join(import.meta.dir, '..', '..')):
     if (!p || typeof p.version_line !== 'string' || !strs(p.version_files).includes('package.json')) return null;
     // RELEASE-NEXT-MD-CLEAR: `agent_package_line` is optional for backward compatibility, but the
     // canonical policy table ships it; a missing rule falls back to version_line alone (legacy shape).
+    const agentPackageFile = typeof p.agent_package_file === 'string' ? p.agent_package_file : undefined;
     const agentPackageLine = typeof p.agent_package_line === 'string' ? new RegExp(p.agent_package_line, 'u') : null;
     const hasDraft = typeof p.new_draft_file === 'string' && typeof p.new_draft_line === 'string';
     const exemptions = p.land_exemptions;
@@ -63,6 +66,7 @@ export function loadVersionBumpPolicy(root = join(import.meta.dir, '..', '..')):
     return {
       versionFiles: strs(p.version_files),
       versionLine: new RegExp(p.version_line, 'u'),
+      ...(agentPackageFile ? { agentPackageFile } : {}),
       ...(agentPackageLine ? { agentPackageLine } : {}),
       removalOnlyFiles: strs(p.removal_only_files),
       ...(hasDraft ? { newDraftFile: new RegExp(p.new_draft_file as string, 'u'), newDraftLine: new RegExp(p.new_draft_line as string, 'u') } : {}),
@@ -80,7 +84,7 @@ export function versionBumpOnly(diff: string, policy: VersionBumpPolicy): { ok: 
   let kind: 'version' | 'removal' | 'new-draft' | null = null;
   let isNewFile = false;
   let packageVersion = false;
-  const AGENT_JSON = 'integrations/acp-registry/elanous/agent.json';
+  const agentJsonFile = policy.agentPackageFile ?? 'integrations/acp-registry/elanous/agent.json';
   // RELEASE-NEXT-MD-CLEAR: agent.json npx package 줄의 실제 이동을 판정한다 — `-`/`+` 정규식 일치만으로
   // «번프됐다»고 세우면 제거한 줄을 같은 텍스트로 되살리는 스푸핑이 통과한다. 제거·추가 줄을 캡처해
   // 서로 달라야 번프로 인정한다(fail-closed).
@@ -91,9 +95,9 @@ export function versionBumpOnly(diff: string, policy: VersionBumpPolicy): { ok: 
     if (head) {
       // RELEASE-NEXT-MD-CLEAR: 섹션 경계에서 닫는다 — agent.json 다음에 next.md·draft 등 다른 파일이
       // 오는 실물 dev-bump 꼴에서 트레일링 가드가 판단해야 한다(헤드마다 리셋하면 플래그가 항상 죽는다).
-      if (file === AGENT_JSON && policy.agentPackageLine) {
+      if (file === agentJsonFile && policy.agentPackageLine) {
         const guard = agentPackageLineGuard(removedPackageLine, addedPackageLine);
-        if (!guard.ok) return { ok: false, reason: `${AGENT_JSON}: ${guard.reason}` };
+        if (!guard.ok) return { ok: false, reason: `${agentJsonFile}: ${guard.reason}` };
       }
       file = head[2]!;
       isNewFile = false;
@@ -117,21 +121,21 @@ export function versionBumpOnly(diff: string, policy: VersionBumpPolicy): { ok: 
       if (!policy.newDraftLine?.test(line.slice(1))) return { ok: false, reason: `${file}: non-skeleton draft line` };
       continue;
     }
-    if (file === AGENT_JSON && policy.agentPackageLine?.test(line.slice(1))) {
-      // RELEASE-NEXT-MD-CLEAR: agent.json's npx `"package": "elanous@<target>"` line moves in the
-      // same dev-bump commit; it is a version line in substance (the target is embedded in it).
-      // Removed and added lines are captured so the trailing guard can require an actual move.
-      if (sign === '-') removedPackageLine = line.slice(1);
-      else if (sign === '+') addedPackageLine = line.slice(1);
+    const content = line.slice(1);
+    if (file === agentJsonFile && policy.agentPackageLine?.test(content)) {
+      // RELEASE-NEXT-MD-CLEAR: agent.json's npx `"package": "elanous@<semver>"` line moves in the
+      // same dev-bump commit; removed and added lines are captured so the trailing guard can require an actual move.
+      if (sign === '-') removedPackageLine = content;
+      else if (sign === '+') addedPackageLine = content;
       continue;
     }
-    if (!policy.versionLine.test(line.slice(1))) return { ok: false, reason: `${file}: non-version line` };
+    if (!policy.versionLine.test(content)) return { ok: false, reason: `${file}: non-version line` };
     if (file === 'package.json') packageVersion = true;
   }
   if (!packageVersion) return { ok: false, reason: 'package.json version unchanged' };
-  if (file === AGENT_JSON && policy.agentPackageLine) {
+  if (file === agentJsonFile && policy.agentPackageLine) {
     const guard = agentPackageLineGuard(removedPackageLine, addedPackageLine);
-    if (!guard.ok) return { ok: false, reason: `${AGENT_JSON}: ${guard.reason}` };
+    if (!guard.ok) return { ok: false, reason: `${agentJsonFile}: ${guard.reason}` };
   }
   return { ok: true, files };
 }

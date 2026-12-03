@@ -1,0 +1,126 @@
+// LAND-RECEIPT-REHOME — stranded receipts are re-gated once on an available host; nothing else is (expectations are literals).
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileDeskStore, parseJobKinds } from '../kit/gate-desk/index.js';
+import { rehomeDesk } from './land-desk.js';
+import { tickLand, type LandDeps } from './land-graph.js';
+import { hostUnavailable, rehomeOne, strandedReceipts, type ReceiptRehome } from './receipt-rehome.js';
+
+const LEDGER = [
+  { host: 'office-a', health: 'unhealthy' as const, note: 'Connection closed' },
+  { host: 'office-b', health: 'reserved' as const, note: null },
+  { host: 'cloud-c', health: 'healthy' as const, note: null },
+];
+const unavailable = (h: string) => hostUnavailable(h, LEDGER);
+
+describe('hostUnavailable (guardian ledger)', () => {
+  test('unhealthy · reserved → reason · healthy · unknown host → null', () => {
+    expect(unavailable('office-a')).toBe('host-unavailable office-a (unhealthy · Connection closed)');
+    expect(unavailable('OFFICE-B')).toBe('host-unavailable office-b (reserved)');
+    expect(unavailable('cloud-c')).toBeNull();
+    expect(unavailable('seat-laptop')).toBeNull();
+  });
+});
+
+describe('strandedReceipts', () => {
+  const pregateHosts = ['cloud-c', 'cloud-d'];
+  test('every same-head receipt on an unavailable host → stranded, each host named', () => {
+    expect(strandedReceipts({ receipts: [{ host: 'office-a', localRaw: false }, { host: 'office-b', localRaw: false }], pregateHosts, unavailable }))
+      .toEqual({ stranded: true, why: 'host-unavailable office-a (unhealthy · Connection closed) · host-unavailable office-b (reserved)' });
+  });
+  test('a healthy host outside hosts.pregate also strands the receipt', () => {
+    expect(strandedReceipts({ receipts: [{ host: 'seat-laptop', localRaw: false }], pregateHosts, unavailable }))
+      .toEqual({ stranded: true, why: 'host-unavailable seat-laptop (not in hosts.pregate)' });
+  });
+  test('one receipt on an available pregate host → not stranded', () => {
+    expect(strandedReceipts({ receipts: [{ host: 'office-a', localRaw: false }, { host: 'cloud-c', localRaw: false }], pregateHosts, unavailable }))
+      .toEqual({ stranded: false, why: 'receipt host cloud-c is available' });
+  });
+  test('a local raw copy → not stranded · no receipt → not stranded · no available pregate host → not stranded', () => {
+    expect(strandedReceipts({ receipts: [{ host: 'office-a', localRaw: true }], pregateHosts, unavailable }).stranded).toBe(false);
+    expect(strandedReceipts({ receipts: [], pregateHosts, unavailable })).toEqual({ stranded: false, why: 'no same-head receipt' });
+    expect(strandedReceipts({ receipts: [{ host: 'office-a', localRaw: false }], pregateHosts: [], unavailable }))
+      .toEqual({ stranded: false, why: 'no available pregate host in the ledger' });
+  });
+});
+
+const KINDS = parseJobKinds(`version: 1
+kinds:
+  pregate-light:
+    dedupe: [pr, head]
+    lane: pregate
+    slots: 1
+    timeout_min: 15
+    priority: 2
+    min_share: 1
+    retry_after_min: 60
+    max_attempts: 2
+desk:
+  lost_grace_min: 2
+  keep_done_min: 1440
+  submit_per_tick_max: 40
+`);
+const ORG = join(mkdtempSync(join(tmpdir(), 'rehome-org-')), 'federation.yaml');
+writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
+const HEAD_A = 'a'.repeat(40);
+const HEAD_B = 'b'.repeat(40);
+const prOf = (number: number, head: string) => ({ number, head, base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] });
+const receiptOn = (pr: number, head: string, host: string) => ({ dir: `/r/${pr}-${head.slice(0, 12)}-${host}`, head, host, focused: ['src/x.test.ts'], rawDir: '/raw' });
+
+function world(o: { hostOf: Record<number, string>; cap: number }) {
+  const root = mkdtempSync(join(tmpdir(), 'rehome-tick-'));
+  const store = fileDeskStore(join(root, 'gate-desk'), () => Date.parse('2026-12-03T05:00:00Z'));
+  const prs = Object.keys(o.hostOf).map(n => prOf(Number(n), Number(n) % 2 ? HEAD_A : HEAD_B));
+  const stranded = (pr: number) => strandedReceipts({ receipts: [{ host: o.hostOf[pr]!, localRaw: false }], pregateHosts: ['cloud-c'], unavailable });
+  const rehome = rehomeDesk(store, KINDS, o.cap, stranded, () => Date.parse('2026-12-03T05:00:00Z'));
+  const deps: LandDeps = {
+    now: () => new Date('2026-12-03T05:00:00Z'), stateRoot: root, mode: 'live', slots: 2, org: { path: ORG },
+    listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+    receipt: (pr, head) => receiptOn(pr, head, o.hostOf[pr]!), olderReceiptHead: () => null,
+    focused: () => 'unreadable', security: () => [], land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {}, rehome,
+  };
+  return { store, deps };
+}
+
+describe('tickLand · LAND-RECEIPT-REHOME', () => {
+  test('receipts only on an unavailable host → ONE pregate-light job · the second tick submits no duplicate', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
+    const t1 = await tickLand(deps);
+    expect(store.list().map(j => [j.kind, j.by, j.params.pr, j.params.head])).toEqual([['pregate-light', 'land-graph-rehome', '41001', HEAD_A]]);
+    expect(t1.rehome?.requested).toBe(1);
+    expect(t1.decisions[0]).toMatchObject({ action: 'wait', cls: 'focused-unreadable', next: { owner: 'land-graph', action: 're-gate on an available host (gate desk)' } });
+    expect(t1.decisions[0]!.why).toContain('host-unavailable office-a (unhealthy · Connection closed)');
+    const t2 = await tickLand(deps);
+    expect(store.list()).toHaveLength(1);
+    expect([t2.rehome?.requested, t2.rehome?.outcomes[0]?.action]).toEqual([0, 'in-flight']);
+  });
+  test('a receipt on an available host → no re-gate (the head waits as before, card to RES)', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'cloud-c' }, cap: 4 });
+    const t = await tickLand(deps);
+    expect(store.list()).toHaveLength(0);
+    expect(t.rehome?.outcomes).toEqual([{ pr: 41001, head: HEAD_A, action: 'not-stranded', why: 'receipt host cloud-c is available' }]);
+    expect(t.decisions[0]).toMatchObject({ action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable' });
+  });
+  test('the per-tick cap bounds new jobs · the capped head gets its job on the next tick', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a', 41002: 'office-b' }, cap: 1 });
+    const t1 = await tickLand(deps);
+    expect(store.list()).toHaveLength(1);
+    expect(t1.rehome?.outcomes.map(x => x.action).sort()).toEqual(['capped', 'requested']);
+    await tickLand(deps);
+    expect(store.list().map(j => j.params.pr).sort()).toEqual(['41001', '41002']);
+  });
+  test('plan (dry) never submits', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
+    const t = await tickLand({ ...deps, dry: true });
+    expect([store.list().length, t.rehome]).toEqual([0, undefined]);
+  });
+});
+
+describe('rehomeOne', () => {
+  test('a port that throws → error outcome, the tick goes on', () => {
+    const r: ReceiptRehome = { perTickMax: 1, stranded: () => ({ stranded: true, why: 'x' }), open: () => null, submit: () => { throw new Error('desk down'); }, collect: () => [] };
+    expect(rehomeOne(r, 41003, HEAD_A, 0)).toEqual({ pr: 41003, head: HEAD_A, action: 'error', why: 're-gate failed: desk down' });
+  });
+});

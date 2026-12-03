@@ -45,6 +45,8 @@ import { useCompactMode } from '@/lib/compact-mode';
 interface Props {
   sessionId: string;
   terminalId: string;
+  /** DESKTOP-PANE-SPLIT — the folder a NEW shell starts in (a split shell opens where the clicked pane is). Ignored on attach. */
+  cwd?: string;
   clearRequest?: number;
   sharedFontSize?: number | null;
   onFontSizeChange?: (size: number) => void;
@@ -61,7 +63,7 @@ interface Props {
 /** 새 셸의 «첫 출력»을 기다리는 입력 관문의 상한(ms). */
 export const SHELL_READY_CAP_MS = 2_000;
 
-export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
+export function XtermView({ sessionId, terminalId, cwd, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const termRef = useRef<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
@@ -262,6 +264,7 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
       return acp.send('terminal/spawn', {
         sessionId: sessionIdRef.current,
         terminalId,
+        ...(cwd ? { cwd } : {}),
         cols: term.cols,
         rows: term.rows,
         // P4 — 재attach 시 데몬측 현재 뷰포트 스냅샷 요청. 끊김-중 출력이
@@ -566,7 +569,7 @@ export function XtermView({ sessionId, terminalId, clearRequest = 0, readOnly = 
     };
     // Intentionally exclude `sessionId` and `setSessionId` — see
     // sessionIdRef above. Reconnect is driven only by terminalId /
-    // readOnly toggles.
+    // readOnly toggles. `cwd` only matters when the shell is created, so it does not reconnect either.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalId, readOnly, client, reconnectNonce]);
 

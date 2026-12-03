@@ -15,12 +15,14 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../debug/log.js';
 import { listNodeKinds, type GraphKind } from '../graph-kinds/registry.js';
+import { nodeKindBrief } from '../graph-kinds/catalog.js';
 import { validateGraphYaml } from '../nexus/api/graph-kinds.js';
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
 import { createGraphVariant, type GraphVariantPlan, type GraphVariantResult } from '../self-implement/graph-variant.js';
 import type { GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { WORKFLOW_SYNTH_SYSTEM_PROMPT } from '../workflow-synth/system-prompt.js';
 import { WIZARD_ARCHETYPES } from './archetypes.js';
+import { lintGraphShape, loadGraphShapePolicy } from './graph-shape.js';
 import { listInstalledPacks, queryInstalledPack } from '../knowledge/query.js';
 import { parsePackIdString } from '../knowledge/kgs/pack.js';
 import { WIZARD_MAX_RETRIES, WIZARD_STEPS, WIZARD_STEP_IDS, recipesSiblingOf, recipesYamlFor, type WizardNodeStep } from './steps.js';
@@ -360,6 +362,8 @@ function harnessRules(kinds: string): string {
     '- 끝 노드는 정확히 done 과 failed 두 개(kind: gate, recipe: none). 다른 끝 노드를 만들지 마라.',
     '- edges[]: { from, on: outcome, map: { ok: <다음>, fail: failed, <다른 결과>: <노드> } } — 모든 노드가 entry 에서 닿아야 하고, done·failed 외 노드는 나가는 간선이 있어야 한다.',
     '- 되돌아가는 고리(재작업)는 map 의 다른 결과로 앞 노드를 가리키고, 그 노드의 max_visits 를 2~3 으로.',
+    '- 노드 종류를 섞어라: prompt/agent LLM 은 판단 없는 생성에만, decision/classify 는 선택에 쓴다.',
+    '- 결정적 단계는 cmd 코드로, 검사는 gate/judge 로 표현한다. 기존 recipe 제약은 그대로 지킨다.',
     '- 다른 키(contract, progress 등)는 쓰지 마라.',
     '',
     '노드 줄 형식(필수): 노드는 한 줄 흐름식 `- { node_id: …, kind: …, recipe: …, max_visits: … }` 으로 쓰고, 줄 끝 주석에 `# <한국어 이름> | <단계> | <인자>` 를 단다.',
@@ -635,6 +639,8 @@ function buildPrompt(input: {
   const lines: string[] = [
     '너는 엘라누스 «그래프 마법사»다. 사용자의 말을 실행 그래프 YAML 로 짓는다.',
     kind === 'harness' ? harnessRules(kinds) : workflowRules(kinds),
+    // GRAPH-NODE-KIND-CATALOG: the short catalog (when to use each kind) — the schema above still decides what this wizard emits.
+    ...(kind === 'harness' ? [nodeKindBrief()].filter(Boolean).map((brief) => `노드 종류 카탈로그(참고 · 위 스키마가 허용한 것만 쓴다):\n${brief}`) : []),
     `- ${kind === 'harness' ? 'graph_id' : 'name'} 는 정확히 "${id}" 로 쓴다.`,
     '- 노드 id 는 사용자의 업무 단계를 드러내는 짧은 영문 kebab-case(예: collect-news, summarize, send-telegram). 단계 수는 3~10개.',
     '- 사용자가 말한 것만 짓는다. 승인(hitl)·품질 판정(check)·재시도·알림은 사용자가 말했을 때만 넣는다 — 예외는 PR 머지·결제·공개 게시(외부 공개) 앞의 승인뿐이다. 텔레그램 발송·나에게 알림 앞에는 말하지 않은 승인을 넣지 마라.',
@@ -768,6 +774,12 @@ export async function generateGraphFromPrompt(req: GraphWizardRequest, deps: Gra
   // «선형 사슬» 냄새(SW-GRAPH-SMELL) — 경고만, 생성 실패가 아니다. 값어치 신호가 둘 이하면 칸 내리기·유닛 끼우기를 제안한다.
   const warnings: string[] = [];
   if (kind === 'harness' && ok) {
+    const loaded = loadGraphShapePolicy();
+    if (loaded.policy) {
+      for (const warning of lintGraphShape(yaml, loaded.policy).warnings) warnings.push(`graph-shape: ${warning.code}${warning.nodeId ? ` (${warning.nodeId})` : ''} — ${warning.message}`);
+    } else {
+      warnings.push(...loaded.errors.map(error => `graph-shape: policy error — ${error}`));
+    }
     const signals = graphSignals(yaml);
     if (signals.total <= 1) warnings.push(`smell: linear-chain — G 신호 ${signals.total} · 칸 내리기(스킬 사슬) 또는 유닛 끼우기(unit-verify = G1·G2 · 승인 노드 = G3) 제안`);
   }

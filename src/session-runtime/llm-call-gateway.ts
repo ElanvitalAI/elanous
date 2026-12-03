@@ -41,6 +41,12 @@ export function llmObserveSend<T>(url: string | URL, fields: LlmCallContext, sen
   return observeSend(url, fields, send, 'llm.call', 'attempt');
 }
 
+/** ACP-LLM-PR3-TUI-ROUTE — an LLM call with no HTTP URL that IS the inference (an ACP CLI used as the provider):
+ *  the same `llm.call attempt` row as an HTTP send, host:null. */
+export function llmObserveAttempt<T>(fields: LlmCallContext, send: () => T): T {
+  return observeSend(null, fields, send, 'llm.call', 'attempt');
+}
+
 /** Observe an ACP/PTY prompt dispatch, not an HTTP inference attempt inside the delegated process. */
 export function llmObserveDelegation<T>(fields: LlmCallContext, send: () => T): T {
   return observeSend(null, fields, send, 'llm.delegate', 'prompt');
@@ -72,7 +78,7 @@ function observeSend<T>(
     const sessionId = scoped.sessionId ?? getAmbientSessionId() ?? processTuiLogTag().session?.() ?? null;
     const parentSessionId = scoped.parentSessionId ?? getAmbientParentSessionId() ?? null;
     const provider = scoped.provider ?? 'unknown';
-    const billing = scoped.billing ?? (provider === 'openai-codex' || provider === 'codex' ? 'subscription'
+    const billing = scoped.billing ?? (provider === 'openai-codex' || provider === 'codex' || provider.startsWith('acp:') ? 'subscription'
       : provider === 'openrouter' || provider === 'opengateway' || provider === 'hq-proxy' ? 'credits' : 'apikey');
     debug.log(category, event, {
       provider, model: scoped.model ?? null, host, sessionId, tuiPid: processTuiLogTag().pid,

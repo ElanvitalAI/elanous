@@ -46,7 +46,9 @@ let persistedWrites = 0;
 let persistedWritesAtCodexRequest = -1;
 let persistedWritesAtCodexRequests: number[] = [];
 let compactConfig = { archiveEnabled: false };
-const envKeys = ['HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_SESSION_ROOT', 'ELANOUS_TEST_FAKE_LLM'] as const;
+// ⛔ ELANOUS_STATE_DIR(·SOURCE) 도 격리한다(12-03 사고) — 자리 패널이 내보낸 운영 값이 남아 있으면 `authStorePath()` 가
+//   그것을 XDG·HOME 보다 먼저 따라 아래 saveTokens 가 운영 ~/.elanous/auth.json 의 openai-codex 행을 가짜 토큰으로 덮었다.
+const envKeys = ['HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_SESSION_ROOT', 'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE'] as const;
 let savedEnv: Partial<Record<typeof envKeys[number], string>> = {};
 
 beforeEach(() => {
@@ -56,6 +58,8 @@ beforeEach(() => {
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.CODEX_HOME = join(root, 'codex');
   process.env.ELANOUS_SESSION_ROOT = join(root, 'sessions');
+  process.env.ELANOUS_STATE_DIR = join(root, 'state');
+  process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
   process.env.ELANOUS_TEST_FAKE_LLM = '1';
   resetAutoCompactStateForTest();
   debugCalls = [];
@@ -479,7 +483,9 @@ describe('TUI-TOKEN-GUARD-WIRE — ACP bridge request-size cap', () => {
       requestSizeMaxChars: estimateRequestChars(host.getMessages({ userText: 'latest ask' })) + 20,
     });
     try {
-      await expect(booted.session.send({ userText: 'latest ask' })).rejects.toThrow(/Internal error/);
+      // A plain await settles the in-process SDK 2.x round trip (bun's `rejects` waits without turning the loop).
+      const failure = await booted.session.send({ userText: 'latest ask' }).then(() => null, (error: unknown) => error);
+      expect(() => { throw failure; }).toThrow(/Internal error/);
     } finally {
       await booted.session.close();
     }

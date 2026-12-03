@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,9 @@ import { MsgStore, type MessageEnvelope } from '../../msg/msg-store.js';
 import { buildFederationLadder } from '../../msg/hand-raise-ladder.js';
 
 const MIN = 60_000; // 출처: 내부 문서 `CONDUCTOR` (unit conversion: 1 minute in ms)
+// several real supervisor ticks (agent.yaml lint ⊕ the kind ⊕ the msg ledger) — over bun's 5 s default on a loaded host; the
+// sibling sim tests (op-chief-of-staff · cos-parity · cos-mail-tick-v4) carry the same bound
+setDefaultTimeout(240_000);
 const temps: string[] = [];
 afterEach(() => {
   while (temps.length) {

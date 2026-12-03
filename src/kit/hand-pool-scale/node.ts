@@ -25,13 +25,18 @@ export async function handPoolTick(stage: string): Promise<Record<string, unknow
     recordImplStageSignal(tick, actions, { now: signalNow });
   }
   const wrote = writeHandPoolSnapshot(tick, { stage, actions });
+  // HANDS-POOL-DYNAMIC (대표 12-03 17:5x): GUARDIAN recomputes the live active pool from live facts (subscription headroom ⊕ live hand
+  // panes) and persists it under the state root — DSP gates by it · a rail/install never resets it. Live stage writes; others plan.
+  const { refreshActivePool } = await import('../resource-facts/active-pool-dynamic.js');
+  const pool = refreshActivePool({ liveHands: tick.usage.waiting.idle + tick.usage.waiting.working, write: stage === 'live' });
+  debug.log('hand-pool', 'hand-pool.active-pool', { stage, line: pool.line, why: pool.record?.why ?? null });
   // HAND-POOL-DOOR-OBSERVED — the decision and what the door did are in `eln logs` (11-30 05:3x: 6 h of «늘림 0/4» lived
   // only in hand-pool.json — `eln logs --grep hand-pool` showed nothing). One line per tick that decided or did something.
   if (tick.plan.up > 0 || tick.plan.close.length || actions.length) {
     const opened = actions.filter((a) => /^늘림 \S+ \(/.test(a)).length; // apply.ts: `늘림 <seat> (<pane>)` = one opened hand
     debug.log('hand-pool', tick.plan.up > 0 && opened === 0 ? 'hand-pool.scale-refused' : 'hand-pool.tick', { stage, up: tick.plan.up, opened, close: tick.plan.close.length, why: tick.plan.why, blocked: tick.plan.blocked ?? null, actions });
   }
-  return { outcome: wrote ? 'ok' : 'fail', stage, up: tick.plan.up, close: tick.plan.close.length, blocked: tick.plan.blocked ?? null, anomalies: tick.usage.anomalies.length, actions };
+  return { outcome: wrote ? 'ok' : 'fail', stage, up: tick.plan.up, close: tick.plan.close.length, blocked: tick.plan.blocked ?? null, anomalies: tick.usage.anomalies.length, actions, activePool: pool.line };
 }
 
 if (import.meta.main) {

@@ -51,13 +51,13 @@ function template(): CompiledAgent {
 type Behaviour = 'ok' | 'fail' | 'hold';
 /** Fake organs: each driver id answers by a script (organ id → behaviour) · ok summary carries «ready» (the pack judge). */
 function fakeOrgans(script: (organ: string, goal: string) => Behaviour) {
-  const spawned: { organ: string; goal: string; parent: string | undefined }[] = [];
+  const spawned: { organ: string; goal: string; parent: string | undefined; repo: unknown }[] = [];
   const holds = new Map<string, () => void>();
   const steered: string[] = [];
   const make = (id: string): FleetDriver => ({
     id,
     async spawn(input, _p, emit) {
-      const n = spawned.push({ organ: id, goal: input.goal ?? '', parent: input.parent });
+      const n = spawned.push({ organ: id, goal: input.goal ?? '', parent: input.parent, repo: (input.params as { repo?: unknown } | undefined)?.repo });
       const ref = `${id}-${n}`;
       const b = script(id, input.goal ?? '');
       if (b === 'hold') holds.set(ref, () => emit({ kind: 'result', ok: false, summary: 'stopped' }));
@@ -159,6 +159,8 @@ async function life(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
     const parents = [...new Set(R.organs.spawned.map(s => s.parent))].join(',');
     if (parents !== `elan:${h.id}`) return fail('organ-parent', parents);
     if (!R.organs.spawned[0]!.goal.includes('train: train:land')) return fail('world-place', R.organs.spawned[0]!.goal);
+    // ELAN-ORGAN-REPO-PARAM: the child-harness driver refuses a spawn without params.repo — every organ carries the world's repo
+    if (R.organs.spawned.some(s => s.repo !== join(R.dir, 'repo'))) return fail('organ-repo', JSON.stringify(R.organs.spawned.map(s => s.repo)));
     ctx.recorder.event('elan-core:life', { seed: ctx.seed, organs: organsOf(r) });
     return { ok: true };
   } finally { R.close(); }

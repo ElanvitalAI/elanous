@@ -39,6 +39,9 @@ export interface DaemonPromptBody {
    *  the request rather than silently falling back. */
   tools?: DaemonToolSurfaceKind;
   personaId?: string;
+  /** DESKTOP-PROJECT-CHAT-BIND — project named by the desktop chat (`/app/chat?project=<id>`). Untrusted: the
+   *  prompt handlers keep it only when it names an existing project and the session has none of its own. */
+  projectId?: string;
 }
 
 export interface DaemonPromptRequest {

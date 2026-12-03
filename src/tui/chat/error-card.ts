@@ -23,7 +23,7 @@ export function nextTuiErrorCard(
     safe.replace(/^요청을 처리하지 못했습니다\.(?=\s*\(|$)/u, 'Could not process the request.') || 'No error detail';
   return [
     `✘ ${detail}`,
-    authFailureKind === 'llm-unset' ? '  Next: run `elanous login openai-codex` or `elanous setup keys` → ↑ recall input → Enter resend'
+    authFailureKind === 'llm-unset' ? '  Next: run `elanous onboarding sign-in` (ChatGPT · Claude · Google subscription, no API key) or `elanous setup keys` → ↑ recall input → Enter resend'
       : authFailureKind ? '  Check /provider · renew auth → ↑ recall input → Enter resend'
       : '  ↑ recall input → Enter resend · check /provider · /resume to continue',
   ];
@@ -48,7 +48,7 @@ export function classifyTurnFailure(error: string | undefined): string | null {
   if (!text) return null;
   if (/tool schema has unsupported top-level composition|tool-schema-rejected/.test(text)) return 'A tool schema was rejected by the provider';
   if (/\b(401|403)\b|unauthori[sz]ed|forbidden|invalid[ _-]?api[ _-]?key|authentication/.test(text)) return 'Authentication was denied';
-  if (/\b429\b|rate[ _-]?limit|too many requests|quota|overloaded|\b529\b|한도/.test(text)) return 'Rate limit exceeded or provider overloaded';
+  if (/\b429\b|rate[ _-]?limit|too many requests|quota|overloaded|\b529\b|한도|usage limit|subscription limit|limit reached|resource_exhausted/.test(text)) return 'Rate limit exceeded or provider overloaded';
   if (/\b50[0234]\b|bad gateway|service unavailable|gateway time-?out|internal server error/.test(text)) return 'Provider server error';
   if (/idle|timed? ?out|timeout|etimedout|시간 ?초과|stalled/.test(text)) return 'No response; timed out';
   if (/econnreset|socket hang up|premature close|terminated|stream (?:ended|closed|error)|aborted|스트림/.test(text)) return 'Response stream was cut';

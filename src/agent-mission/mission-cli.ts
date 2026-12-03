@@ -28,7 +28,7 @@ export interface MissionCliOpts {
   docGlob?: string;
   testPath?: string;
   file?: string;
-  maxRounds: string;
+  maxRounds?: string;
   commit?: boolean; // commander --no-commit → false
   screens?: string;
   deliverable?: string;
@@ -44,6 +44,9 @@ export interface MissionCliDeps {
   readFile?: (path: string) => string;
   runDevPipeline?: typeof runDevPipeline;
   duoDeps?: DuoDeps;
+  /** WORKER-UNIFY-ONE-DOOR — one lease row per mission goal in the one assignment ledger (src/worker/assign.ts missionDoor ·
+   *  worker `mission-<branch>` · the backend). Absent = no row (tests). A throw never stops the mission. */
+  noteAssignment?: (input: { readonly branch: string; readonly backends: readonly string[] }) => void;
 }
 
 export type MissionCliOutcome =
@@ -106,9 +109,10 @@ export async function runAgentMissionCliCommand(
     evidence = { kind: 'tsc' };
   }
 
-  let maxRounds: number;
+  let maxRounds: number | undefined;
   try {
-    maxRounds = parsePositiveInt(opts.maxRounds, '--max-rounds');
+    // CAPSULE-RUN-TO-COMPLETION — no --max-rounds = undefined: the driver reads the policy (rounds) and the headless turn cap.
+    maxRounds = opts.maxRounds === undefined ? undefined : parsePositiveInt(opts.maxRounds, '--max-rounds');
   } catch (e) {
     return { ok: false, message: String((e as { message?: string })?.message ?? e), exitCode: 1 };
   }
@@ -127,7 +131,7 @@ export async function runAgentMissionCliCommand(
     ...(opts.base ? { base: opts.base } : {}),
     ...(opts.enhance === false ? { enhanceOff: true } : {}),
     evidence,
-    maxRounds,
+    ...(maxRounds !== undefined ? { maxRounds } : {}),
     commit: opts.commit !== false,
     ...(opts.deliverable ? { deliverableHint: opts.deliverable } : {}),
     ...(opts.screens ? { screensDir: opts.screens } : {}),
@@ -160,6 +164,8 @@ export async function runAgentMissionCliCommand(
       return { ok: false, message, exitCode: 1 };
     }
   }
+  try { deps.noteAssignment?.({ branch: opts.branch, backends: opts.duo ? ['codex', 'claude'] : [chain?.[0] ?? agentBackend.name] }); }
+  catch { /* the ledger row is observation — never a reason to stop the mission */ }
   if (opts.duo) {
     const duo = await runAgentMissionDuo([mission], {
       left: 'codex', right: 'claude', branch: opts.branch, ...(opts.base ? { base: opts.base } : {}),

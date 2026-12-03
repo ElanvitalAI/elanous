@@ -39,14 +39,25 @@ describe('heal-loop standard template', () => {
     const bad: string[] = [];
     for (const edge of parsed.template!.edges) {
       if (!edge.map) continue;
-      const role = catalog.roles.get(recipeOf.get(edge.from) ?? '');
+      const recipe = recipeOf.get(edge.from) ?? '';
+      const role = catalog.roles.get(recipe);
+      const outcomes = recipe === 'handler:classify-failure'
+        ? ['recover', 're-author', 'split', 'land-repair', 'needs-human', 'no-action'] : role?.outcomes ?? [];
       for (const key of Object.keys(edge.map)) {
         const runnerFailure = key === 'fail' || key === 'error';
         const approvalDecision = nodeOf.get(edge.from)?.kind === 'hitl' && ['ok', 'fail', 'error'].includes(key);
-        if (!runnerFailure && !approvalDecision && !role?.outcomes.includes(key)) bad.push(`${edge.from}:${key}`);
+        if (!runnerFailure && !approvalDecision && !outcomes.includes(key)) bad.push(`${edge.from}:${key}`);
       }
     }
     expect(bad).toEqual([]);
+  });
+
+  test('triage consumes the successful retry observation rather than the failed first attempt', () => {
+    const result = roleResult('triage', { input: {}, outputs: {
+      'observe-deeper': { outcome: 'fail' },
+      'observe-deeper-retry': { outcome: 'ok', signature: { importerUnrunTests: 2 } },
+    } });
+    expect(result.outcome).toBe('harness-fixable');
   });
 
   test('collect 와 triage 결과는 선언과 양방향으로 맞고 runner error 도 간선이 있다', () => {
@@ -76,11 +87,11 @@ describe('heal-loop standard template', () => {
     expect(stuck).toEqual([]);
   });
 
-  test('사람(failed)으로 가는 길은 사다리 끝·골 개정 실패·면밀 관측 실패뿐이다', () => {
+  test('failed includes exhausted observation retries and unclassified failures without a close-approval', () => {
     const toFailed = parsed.template!.edges.flatMap((e) => Object.entries(e.map ?? {}).filter(([, t]) => t === 'failed').map(([k]) => `${e.from}:${k}`));
-    expect(toFailed.sort()).toEqual(['observe-deeper-human:error', 'observe-deeper-human:fail', 'observe-deeper-human:ok', 'replan:fail', 'triage:exhausted']);
+    expect(toFailed.sort()).toEqual(['observe-deeper-doctor:needs-human', 'observe-deeper-doctor:no-action', 'observe-deeper-human:error', 'observe-deeper-human:fail', 'observe-deeper-human:ok', 'observe-deeper-retry:error', 'observe-deeper-retry:fail', 'replan:fail', 'triage:exhausted']);
     const observeFailure = parsed.template!.edges.find((e) => e.from === 'observe-deeper')!;
-    expect(observeFailure.map).toMatchObject({ fail: 'observe-deeper-human', error: 'observe-deeper-human' });
+    expect(observeFailure.map).toMatchObject({ fail: 'observe-deeper-doctor', error: 'observe-deeper-doctor' });
     expect(parsed.template!.nodes.find((n) => n.nodeId === 'observe-deeper-human')).toMatchObject({ kind: 'hitl', recipe: 'approval:observe-deeper-failure' });
   });
 });

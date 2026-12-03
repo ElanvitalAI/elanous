@@ -66,10 +66,10 @@ describe('resolveSeImplementationAttempts — R1 Codex-first paid escalation bou
 
   it('authorized system repair remains the explicit Opus exception', () => {
     expect(resolveSeImplementationAttempts({
-      backend: 'elanous-self:claude-opus-4-8', ladder: [150, 400],
+      backend: 'elanous-self:claude-opus-5-5', ladder: [150, 400],
       routePolicy: { opusEscalation: 'evidence-hitl' }, systemRepairAuthorized: true,
     }).map((attempt) => attempt.backend)).toEqual([
-      'elanous-self:claude-opus-4-8', 'elanous-self:claude-opus-4-8',
+      'elanous-self:claude-opus-5-5', 'elanous-self:claude-opus-5-5',
     ]);
   });
 });
@@ -455,9 +455,10 @@ describe('runImplementationPhaseViaSE — disarmed/armed 분기', () => {
     expect(r.summary).toContain('SE triage: split');
     expect(r.summary).toContain('VERDICT: FAIL');
     // ★ 계단은 그대로 다 시도 — 첫 턴 terra(저비용), 이후 opus. 모델 전환은 유지.
+    // LLM-CATALOG-ONE (CEO 12-03 «opus 최신 5.5»): the fallback backend is the catalog's claude.flagship — written here as a literal.
     expect(backends).toEqual([
       'elanous-self:gpt-5.6-terra',
-      'elanous-self:claude-opus-4-8', 'elanous-self:claude-opus-4-8',
+      'elanous-self:claude-opus-5-5', 'elanous-self:claude-opus-5-5',
     ]);
   });
 

@@ -8,9 +8,11 @@ import { cn } from '@/lib/utils';
 import { usePwaRole } from '@/lib/pwa-role';
 import { routeMaturity } from '@/lib/route-maturity';
 import { useShowBeta } from '@/lib/show-beta';
-import { NAV_SHOW_HIDDEN_KEY, NAV_SHOW_LABS_KEY, NAV_GROUPS, SIDEBAR_NAV_ITEMS, navItemActive, visibleNavGroups, type NavGroupId } from './sidebar-nav-items';
+import { DESKTOP_RAIL_EXTRA_ITEMS, NAV_SHOW_HIDDEN_KEY, NAV_SHOW_LABS_KEY, NAV_GROUPS, SIDEBAR_NAV_ITEMS, navItemActive, visibleNavGroups, type NavGroupId } from './sidebar-nav-items';
 import { NavSearchProbe } from './NavSearchProbe';
 import { NAV_PREFS_EVENT, readFlag } from './nav-visibility-prefs';
+import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
+import { desktopRailShown } from '../../../../../src/maturity/desktop-menu-tree';
 
 const NAV_ITEMS = SIDEBAR_NAV_ITEMS;
 
@@ -64,7 +66,22 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
     window.addEventListener('storage', read);
     return () => { window.removeEventListener(NAV_PREFS_EVENT, read); window.removeEventListener('storage', read); };
   }, []);
-  const groups = visibleNavGroups(NAV_ITEMS, prefs, role, { showBeta });
+  // DESKTOP-MENU-TREE-V1 — inside the desktop window the rail is the policy's (graphs/policies/desktop-menu-tree.yaml):
+  // Chats on top, Settings at the bottom, everything else back only with Settings → Advanced.
+  const shell = useDesktopShell();
+  const webGroups = visibleNavGroups(NAV_ITEMS, prefs, role, { showBeta });
+  // The desktop rail speaks the policy's English labels (product UI text is English).
+  const desktopItems = shell.desktop
+    ? [...DESKTOP_RAIL_EXTRA_ITEMS, ...NAV_ITEMS].filter((item) => desktopRailShown(DESKTOP_MENU_TREE, item.href, { advanced: shell.advanced, enterprise: shell.enterprise })).map((item) => {
+      const label = DESKTOP_MENU_TREE.rail.find((entry) => entry.route === item.href)?.label ?? item.label;
+      return { ...item, label, hint: label };
+    })
+    : [];
+  const atBottom = (href: string) => DESKTOP_MENU_TREE.rail.some((entry) => entry.route === href && entry.position === 'bottom');
+  const groups = shell.desktop
+    ? { main: desktopItems.filter((item) => !atBottom(item.href)), labs: [], hidden: [] }
+    : webGroups;
+  const bottomItems = shell.desktop ? desktopItems.filter((item) => atBottom(item.href)) : [];
   const renderItem = (item: typeof NAV_ITEMS[number]) => {
     // Highlight nested routes and the shared Missions/Editor destinations.
     const active = navItemActive(item, current, search, NAV_ITEMS);
@@ -148,12 +165,13 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
           const first = items[0]!;
           return (
             <section key={group.id} aria-label={group.label}>
-              {!compact && items.length === 1 ? (
-                <ul>{renderItem(first)}</ul>
+              {/* The desktop rail is short (Home · Chats · Settings): every item is its own icon, never a group. */}
+              {(!compact && items.length === 1) || shell.desktop ? (
+                <ul className="space-y-1">{items.map(renderItem)}</ul>
               ) : compact ? (
                 <Link href={first.href as never}
-                  title={`${group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · 실험' : ''}`}
-                  aria-label={`${group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · 실험' : ''}`}
+                  title={`${shell.desktop ? first.label : group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · 실험' : ''}`}
+                  aria-label={`${shell.desktop ? first.label : group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · 실험' : ''}`}
                   onClick={() => onNavigate?.()}
                   className="relative flex justify-center rounded-md px-1.5 py-2 text-sidebar-foreground/70 hover:bg-sidebar-accent">
                   <Icon className="h-4 w-4" />
@@ -174,6 +192,11 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
           );
         })}
       </div>
+      {bottomItems.length > 0 && (
+        <ul data-elanous-rail-bottom className={cn('mt-auto space-y-1 border-t border-sidebar-border', compact ? 'px-1 py-2' : 'px-2 py-2')}>
+          {bottomItems.map(renderItem)}
+        </ul>
+      )}
       {groups.labs.length > 0 && (
         <NavGroup label="Labs" compact={compact}>{groups.labs.map(renderItem)}</NavGroup>
       )}

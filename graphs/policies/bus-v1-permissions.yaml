@@ -1,0 +1,72 @@
+# BUS-PUBLIC-CONTRACT (0.4.6 P1) — bus/v1 permission profile write allowlist & host namespace policy SSOT.
+# Only coordinator and super may write `decision` and `commitment`.
+# Third-party agents require host-issued authenticated principal-to-loop grants and namespace grants.
+version: 1
+schema_version: "bus/v1"
+reserved_namespaces:
+  - elanous
+  - core
+  - system
+  - hq
+  - op
+  - crown
+profiles:
+  super:
+    allow_extensions: any
+    writes:
+      - ceo-request
+      - decision
+      - commitment
+      - status
+      - handoff
+      - opinion
+      - consult
+      - request
+      - response
+      - objection
+      - escalation
+  coordinator:
+    allow_extensions: any
+    writes:
+      - decision
+      - commitment
+      - status
+      - handoff
+      - opinion
+      - consult
+      - request
+      - response
+      - objection
+      - escalation
+  supervisor:
+    allow_extensions: granted
+    writes:
+      - status
+      - handoff
+      - opinion
+      - consult
+      - request
+      - response
+      - objection
+      - escalation
+  worker:
+    allow_extensions: granted
+    writes:
+      - status
+      - handoff
+      - opinion
+      - consult
+      - request
+      - response
+      - objection
+  third-party:
+    allow_extensions: granted
+    writes:
+      - status
+      - request
+      - response
+      - opinion
+      - consult
+  readonly:
+    allow_extensions: none
+    writes: []

@@ -22,6 +22,7 @@
               "rework-note",
               "revise-goal",
               "observe-deeper",
+              "handler:classify-failure",
               "ground-external"
             ],
             "skills": [],

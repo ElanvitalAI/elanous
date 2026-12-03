@@ -15,6 +15,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 
 import { inferProviderFromModel, isModelCompatible, resolveDefaultProvider, streamLLMWithTools, type LLMMessage } from '../llm.js';
 import { debug } from '../debug/log.js';
+import * as gb from './graph-body.js';
 import { createRequestSizeGuard } from '../session/request-size-guard.js';
 import { buildUniversalPreamble } from '../prompt-library/universal-preamble.js';
 import { getModelFamily } from '../models/prompts.js';
@@ -24,6 +25,7 @@ import type {
 } from './types.js';
 import { AGENT_STEER_SYSTEM_NOTE, drainAgentSteer, hasAgentSteer } from './agent-steer.js';
 import { buildInterjectionMessage } from '../chat/interjection.js';
+import { loadWorkerCapabilityPolicy } from '../worker/capability-policy.js';
 
 // ── AsyncEventQueue: push-to-iterator bridge ──
 
@@ -329,12 +331,23 @@ export function filterAgentTools(
 // ── SUBAGENT-ENCAPSULATION (0.2.36 · 대표 10-22 «서브에이전트 안의 행위는 안에서 해결 · 밖으로는 이상 상황에서만») ──
 //
 // 🚨 실물(n8n wS:p1 · 22:4x): 서브에이전트가 1~2분 만에 «…하지 못했습니다» 로 끝나 메인 대화에 끼어들었다.
-// ⭐ 자식 답이 «못 했다»형이고 이상 사유(막힘·권한·사람 필요·예산)가 없으면 «안에서» 잇는다 — 상한 SUBAGENT_CONTINUE_INSIDE_CAP.
+// ⭐ 자식 답이 «못 했다»형이고 이상 사유(막힘·권한·사람 필요·예산)가 없으면 «안에서» 잇는다 — 상한 = 정책 subagent.continue_inside_cap.
 //   같은 답이 다시 나오면(같은 원인 반복) 그때 밖으로 낸다 = 이상 상황.
 // 세 얼굴: 관측 = agent.encapsulation continue-inside / surfaced{reason} · 인지 = 미완형 ∧ 이상 사유 없음 ·
 //   힐링 = 이어가기 지시 한 턴 · 상한·반복이면 그대로 반환(실패를 숨기지 않는다).
 
-export const SUBAGENT_CONTINUE_INSIDE_CAP = 2;
+// CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x «서브에이전트도 끝까지») — the cap is a policy value
+// (graphs/policies/worker-capability.yaml `subagent.continue_inside_cap`), not a code constant. A step that repeats the
+// previous reply word for word still surfaces at once — no progress is the real stop, the cap is only the outer net.
+export function subagentContinueInsideCap(): number {
+  return loadWorkerCapabilityPolicy().subagent.continueInsideCap;
+}
+
+/** The structured line a subagent's answer starts with when it surfaces unfinished (cap spent · same reply · preface only)
+ *  — the parent reads «incomplete + reason», never a partial answer that looks finished. */
+export function subagentIncompleteLine(reason: string, attempts: number): string {
+  return `[subagent incomplete · reason: ${reason} · continued ${attempts}x]`;
+}
 
 export const SUBAGENT_CONTINUE_INSIDE_PROMPT = [
   '[continue inside]',
@@ -342,7 +355,10 @@ export const SUBAGENT_CONTINUE_INSIDE_PROMPT = [
   '정말 더 갈 수 없을 때(권한 없음 · 사람이 정해야 함 · 같은 장애 반복)만 «BLOCKED: <사유> · <시도한 것>» 한 줄로 끝내라. 끝났으면 결과와 증거만 짧게.',
 ].join('\n');
 
-const INCOMPLETE_EXIT = /(?:하지 못했|못했습니다|못 했습니다|완료하지 못|완료되지 않|끝내지 못|보고할 수 없|could not (?:complete|finish)|unable to (?:complete|finish)|not (?:yet )?(?:complete|completed|done|finished))/i;
+// CAPSULE-RUN-TO-COMPLETION — an interim report is not the end (§19-3 rule 5): «중간 보고» · «진행 중» · «이어서 하겠» and the
+// tool loop's own budget-exhausted notice («[NO FINAL SYNTHESIS]») continue inside like «못 했다» (12-02: CH-2 ended on a
+// 53 s interim report · subagents ended on «진행 중» read as done).
+const INCOMPLETE_EXIT = /(?:하지 못했|못했습니다|못 했습니다|완료하지 못|완료되지 않|끝내지 못|보고할 수 없|중간 보고|진행 중입니다|진행 중이며|이어서 (?:진행|작업)하겠|계속 진행하겠|\[NO FINAL SYNTHESIS\]|tool-loop budget exhausted|could not (?:complete|finish)|unable to (?:complete|finish)|not (?:yet )?(?:complete|completed|done|finished)|still (?:working|in progress)|interim report)/i;
 const ABNORMAL_EXIT = /(?:BLOCKED:|needs-human|사람이 (?:정해|결정)|권한(?:이)? (?:없|부족)|permission denied|예산(?:을)? (?:소진|초과)|budget exhausted|quota)/i;
 
 /** 자식 답을 가른다 — 'done'(밖으로) · 'abnormal'(이상 상황 · 밖으로) · 'incomplete'(안에서 잇는다). 순수. */
@@ -398,11 +414,12 @@ async function runEncapsulated(task: AgentTask, runOnce: () => Promise<string>, 
     text = await runOnce();
     if ((task.toolCallCount ?? 0) === toolsBefore && isPrefaceOnly(text)) {
       debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: 'preface-only', attempts: 1 }, { level: 'warn' });
-      return text;
+      return `${subagentIncompleteLine('preface-only', 1)}\n${text}`;
     }
   }
+  const cap = subagentContinueInsideCap();
   const seen = new Set<string>([text.trim()]);
-  for (let attempt = 1; attempt <= SUBAGENT_CONTINUE_INSIDE_CAP; attempt++) {
+  for (let attempt = 1; attempt <= cap; attempt++) {
     const kind = classifySubagentExit(text);
     if (kind !== 'incomplete' || task.controller.signal.aborted) {
       // 첫 걸음에서 바로 끝나도 남긴다(should-fix) — 종료 건수를 이 이벤트 하나로 셀 수 있게.
@@ -416,13 +433,39 @@ async function runEncapsulated(task: AgentTask, runOnce: () => Promise<string>, 
     const key = text.trim();
     if (seen.has(key)) {
       debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: 'same-reply', attempts: attempt }, { level: 'warn' });
-      return text;
+      return classifySubagentExit(text) === 'incomplete' ? `${subagentIncompleteLine('same reply twice — no progress', attempt)}\n${text}` : text;
     }
     seen.add(key);
   }
   const final = classifySubagentExit(text);
-  debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: final === 'incomplete' ? 'cap' : final, attempts: SUBAGENT_CONTINUE_INSIDE_CAP }, final === 'incomplete' ? { level: 'warn' } : undefined);
-  return text;
+  debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: final === 'incomplete' ? 'cap' : final, attempts: cap }, final === 'incomplete' ? { level: 'warn' } : undefined);
+  return final === 'incomplete' ? `${subagentIncompleteLine(`continue cap ${cap} spent`, cap)}\n${text}` : text;
+}
+
+/** SUBAGENT-GRAPH-BODY (대표 12-04 00:23): a structured task (numbered steps · declared outputs — graphs/policies/subagent-graph-body.yaml)
+ *  runs its body as a graph through runGraph (work = this tool loop · route = a decision node · verify = declared outputs),
+ *  leaving a graph run ledger; a plain question keeps runEncapsulated. A graph that cannot start falls back (nothing ran). */
+async function runBody(task: AgentTask, runOnce: () => Promise<string>, step: SubagentStepBuffer): Promise<string> {
+  const { policy, errors } = gb.loadSubagentGraphBodyPolicy();
+  const pick = gb.chooseSubagentBody(task.prompt, policy);
+  debug.log('agent.body', 'picked', { taskId: task.id, agent: task.definition.name, body: pick.body, reason: pick.reason, ...(errors.length ? { errors: errors.slice(0, 5) } : {}) });
+  if (pick.body !== 'graph' || !policy) return runEncapsulated(task, runOnce, step);
+  try {
+    const r = await gb.runSubagentGraphBody(task.prompt, pick, policy, {
+      taskId: task.id, agent: task.definition.name, signal: task.controller.signal,
+      runOnce: () => { step.reset(); return runOnce(); },
+      pushUser: (text) => { task.messages.push({ role: 'user', content: text }); },
+      toolCount: () => task.toolCallCount ?? 0,
+      classify: (text, toolsDelta) => (toolsDelta === 0 && isPrefaceOnly(text) ? 'preface' : classifySubagentExit(text)),
+      continuePrompt: SUBAGENT_CONTINUE_INSIDE_PROMPT, prefacePrompt: SUBAGENT_PREFACE_CONTINUE_PROMPT,
+      continueCap: subagentContinueInsideCap(), incompleteLine: subagentIncompleteLine,
+    });
+    return r.text;
+  } catch (error) {
+    if (!(error instanceof gb.SubagentGraphBodyNotStarted)) throw error;
+    debug.log('agent.body', 'fallback', { taskId: task.id, reason: error.message.slice(0, 200) }, { level: 'warn' });
+    return runEncapsulated(task, runOnce, step);
+  }
 }
 
 function drainSteerLogged(task: AgentTask, at: 'mid-run' | 'after-step'): string[] {
@@ -566,7 +609,7 @@ export async function* runAgent(
   // AGENT-STEER — a correction that arrived during the child's last request (no further request to drain it)
   // becomes one more step instead of being lost: the old answer is superseded by the latest instruction.
   const runPromise = (async () => {
-    let text = await runEncapsulated(task, runOnce, stepBuffer);
+    let text = await runBody(task, runOnce, stepBuffer);
     while (!task.controller.signal.aborted && hasAgentSteer(task.id)) {
       const message = buildInterjectionMessage(drainSteerLogged(task, 'after-step'), 'mid-turn', undefined, null); // a subagent's steer is not the seat's digest (no fold-once claim)
       if (!message) break;

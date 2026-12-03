@@ -93,6 +93,21 @@ nodes:
       inputs: [failure-signature]
       outputs: [observations]
 
+  # The run doctor uses the shared autopsy classifier; unknown evidence closes failed, never as success.
+  - node_id: observe-deeper-doctor
+    kind: agent
+    recipe: 'handler:classify-failure'
+    input: { failureOutput: observe-deeper }
+    max_visits: 1
+
+  - node_id: observe-deeper-retry
+    kind: observe
+    recipe: observe-deeper
+    max_visits: 1
+    contract:
+      inputs: [failure-signature]
+      outputs: [observations]
+
   - node_id: observe-deeper-human
     kind: hitl
     recipe: approval:observe-deeper-failure
@@ -156,7 +171,17 @@ edges:
 
   - from: observe-deeper
     on: outcome
-    map: { ok: triage, empty: triage, fail: observe-deeper-human, error: observe-deeper-human }
+    map: { ok: triage, empty: triage, fail: observe-deeper-doctor, error: observe-deeper-doctor }
+
+  - from: observe-deeper-doctor
+    on: outcome
+    # Unknown is a failed run, not a request for a person to approve closing it.
+    map: { recover: observe-deeper-retry, no-action: failed, re-author: observe-deeper-human, split: observe-deeper-human, land-repair: observe-deeper-human, needs-human: failed }
+    fallback: [{ node: failed, requires: [] }]
+
+  - from: observe-deeper-retry
+    on: outcome
+    map: { ok: triage, empty: triage, fail: failed, error: failed }
 
   - from: observe-deeper-human
     on: outcome

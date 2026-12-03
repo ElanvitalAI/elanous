@@ -30,6 +30,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { cancelSpeculativePregateLive, prepareSpeculativePregateLive, settleSpeculativePregateLive } from '../kit/predictive-prefetch/live.js';
 import type { PrInfo, RefusalClass } from './land-graph.js';
 
 /** Pregate steps whose red the autofix lane may read (src/land-graph/autofix.ts · anything else red = not mechanical). */
@@ -92,6 +93,7 @@ export function finishKindFor(cls: RefusalClass | undefined, o: { noBaselineInRe
 }
 
 export interface FinishDeps {
+  readonly stateRoot?: string;
   now(): Date;
   /** Detached `pregate <PR> --light` (least-loaded host). */
   launchPregate(pr: PrInfo, opts?: { avoidHost?: string }): { ok: boolean; pid?: number; log?: string; why?: string };
@@ -117,7 +119,7 @@ export interface FinishOutcome { pr: number; head: string; kind: FinishKind; sta
   newHead?: string }
 
 /** Settle running jobs: dead pid / too old → pass (receipt on file) or failed. Returns the jobs that just finished. */
-export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now'> & { headNow?(pr: number): string | undefined }): FinishJob[] {
+export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now' | 'stateRoot'> & { headNow?(pr: number): string | undefined }): FinishJob[] {
   const done: FinishJob[] = [];
   const nowMs = d.now().getTime();
   for (const j of Object.values(book.jobs)) {
@@ -136,6 +138,12 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
     const old = nowMs - Date.parse(j.at) > FINISH_JOB_MAX_MS;
     const alive = typeof j.pid === 'number' && d.alive(j.pid);
     if (alive) continue; // A receipt or timeout does not stop a still-live writer.
+    const liveHead = d.headNow?.(j.pr);
+    const matched = receipt && (liveHead === undefined || liveHead === j.head);
+    if (d.stateRoot) {
+      try { settleSpeculativePregateLive({ stateRoot: d.stateRoot, prNumber: j.pr, head: j.head, matched, nowMs }); }
+      catch { /* speculative tracking never breaks job settlement */ }
+    }
     if (receipt) { j.state = 'pass'; j.why = 'same-head receipt on file'; done.push(j); continue; }
     j.state = 'failed'; j.why = old ? 'pregate ran past the bound' : `pregate exited without a green receipt${j.log ? ` (log ${j.log})` : ''}`; done.push(j);
   }
@@ -146,14 +154,14 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
  * One finisher pass over this tick's candidates (in land order). `apply` = live: launch / push; otherwise report only.
  * Dedupe by (PR, head): a head that already had a job never gets a second one (a failed pregate → needs-finisher card).
  */
-export interface FinishCand { pr: PrInfo; kind: FinishKind; need?: 'receipt' | 'baseline'; avoidHost?: string; parentHeads?: readonly string[]; red?: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> } }
+export interface FinishCand { pr: PrInfo; kind: FinishKind; need?: 'receipt' | 'baseline'; avoidHost?: string; parentHeads?: readonly string[]; speculative?: boolean; red?: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> } }
 export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps, apply: boolean): FinishOutcome[] {
   const out: FinishOutcome[] = [];
   let running = Object.values(book.jobs).filter(j => j.state === 'running' || j.state === 'resolving').length;
   let refreshes = 0;
   let autofixes = 0;
   const at = d.now().toISOString();
-  for (const { pr, kind, need, avoidHost, parentHeads, red } of cands) {
+  for (const { pr, kind, need, avoidHost, parentHeads, speculative, red } of cands) {
     const key = jobKey(pr.number, pr.head, kind);
     // Old book rows: a refresh used to live under `pr@head` too — only a refresh/rebuild row there counts as a refresh.
     const legacy = (kind === 'refresh' || kind === 'rebuild') ? book.jobs[jobKey(pr.number, pr.head)] : undefined;
@@ -181,8 +189,27 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
       const what = kind === 'pregate-retry' ? `pregate --light retry (not ${avoidHost ?? '?'})` : 'pregate --light';
       if (running >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `finisher ${running}/${FINISH_CONCURRENCY} running` }); continue; }
       if (!apply) { out.push({ pr: pr.number, head: pr.head, kind, state: 'would-run', why: `would launch ${what}` }); running++; continue; }
+      let preparedSpec = false;
+      if (d.stateRoot) {
+        try {
+          const spec = prepareSpeculativePregateLive({ stateRoot: d.stateRoot, prNumber: pr.number, head: pr.head, title: pr.title, nowMs: d.now().getTime() });
+          preparedSpec = spec.prepared;
+          // Only optional speculative candidates yield to the mispredict budget cap; mandatory land-required pregates always launch.
+          if (speculative === true && !spec.prepared && spec.reason === 'budget-cap-reached') {
+            out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'speculative pregate budget-cap-reached' });
+            continue;
+          }
+        } catch { /* speculative tracking never blocks pregate launch */ }
+      }
       const r = d.launchPregate(pr, kind === 'pregate-retry' && avoidHost ? { avoidHost } : undefined);
-      if (!r.ok) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `launch failed: ${r.why ?? '?'}` }); continue; }
+      if (!r.ok) {
+        if (preparedSpec && d.stateRoot) {
+          try { cancelSpeculativePregateLive({ stateRoot: d.stateRoot, prNumber: pr.number, head: pr.head, nowMs: d.now().getTime() }); }
+          catch { /* speculative cleanup never masks launch error */ }
+        }
+        out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `launch failed: ${r.why ?? '?'}` });
+        continue;
+      }
       book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'running', at, ...(need ? { need } : {}), ...(avoidHost ? { avoidHost } : {}), ...(r.pid ? { pid: r.pid } : {}), ...(r.log ? { log: r.log } : {}), why: `${what} running` };
       running++;
       out.push({ pr: pr.number, head: pr.head, kind, state: 'queued', why: `${what} launched${r.pid ? ` pid ${r.pid}` : ''}` });

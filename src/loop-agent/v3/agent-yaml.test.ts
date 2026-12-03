@@ -39,6 +39,16 @@ test('policy values: literal · fact (read now) · fact default when absent (war
   expect([b.ok, b.compiled?.policies.slots, b.warnings.some(w => w.includes('fact res.slots not available here — default 2'))]).toEqual([true, 2, true]);
 });
 
+test('brain is an optional grade or route id, not an ignored key', () => {
+  const dir = soulDir();
+  expect(lintAgentYaml(minimal(), dir).compiled?.brain).toBeNull();
+  const valid = lintAgentYaml(minimal('brain: claude-acp'), dir);
+  expect([valid.ok, valid.compiled?.brain, valid.warnings.some(w => w.includes('brain'))]).toEqual([true, 'claude-acp', false]);
+  for (const value of ['"Brain-high"', '"a_b"', '42', '""', '" a"']) {
+    expect(lintAgentYaml(minimal(`brain: ${value}`), dir).errors.join(' ')).toContain('brain must be a grade or route id');
+  }
+});
+
 test('refusals name their cause', () => {
   const dir = soulDir();
   const errs = (y: string) => lintAgentYaml(y, dir).errors.join(' | ');

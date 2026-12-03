@@ -11,7 +11,7 @@ import { ChatPanel } from '@/components/chat/ChatPanel';
 import { TopBar } from './TopBar';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { DaemonClient } from '@/lib/daemon-client';
-import { ThemeProvider, THEMES } from '@/components/providers/ThemeProvider';
+import { ThemeProvider, PWA_THEMES as THEMES } from '@/components/providers/ThemeProvider';
 import { COMPACT_MAX_WIDTH } from '@/lib/compact-mode';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
@@ -81,7 +81,7 @@ describe('CompactTopBar', () => {
     expect(header.findAllByType('span').some((span) => span.children.includes('터미널'))).toBe(true);
     act(() => header.findAllByType('button')[1]!.props.onClick());
     const sheet = renderer!.root.findByProps({ role: 'dialog' });
-    expect(sheet.findAllByType('button')).toHaveLength(12);
+    expect(sheet.findAllByType('button')).toHaveLength(15);
     expect(sheet.findAllByType('a')).toHaveLength(2);
     expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
     expect(sheet.findAllByType('button').filter((button) => THEMES.some((name) => button.findAllByType('span').some((span) => span.children.includes(name))))).toHaveLength(THEMES.length);

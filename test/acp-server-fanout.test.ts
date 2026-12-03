@@ -8,17 +8,14 @@
 //
 // Strategy: bring up a single `runAcpServer` with a custom
 // transportFactory that mounts TWO in-process bridges. Each bridge's
-// client side gets a ClientSideConnection so the test can observe
+// client side gets a acp.ClientConnection so the test can observe
 // sessionUpdate notifications independently. No bun mock — pure
 // transport wiring keeps combined-test runs clean of process-wide
 // mock leakage (BACKLOG #5).
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import {
-  ClientSideConnection,
-  ndJsonStream,
-  type ClientCapabilities,
-} from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
+import type { ClientCapabilities } from '@agentclientprotocol/sdk';
 
 import { runAcpServer, type AcpServerHandle } from '../src/acp/server.js';
 import { createInProcessAcpBridge } from '../src/tui-client/acp-transport-local.js';
@@ -30,7 +27,7 @@ import type {
 import { DualRoleManager } from '../src/acp/dual-role-manager.js';
 
 interface ClientChannel {
-  conn: ClientSideConnection;
+  conn: acp.ClientConnection;
   /** Notifications received via sessionUpdate, in order. */
   updates: Array<{ sessionId: string; update: unknown }>;
   /** Close the underlying bridge writable so the server-side
@@ -62,7 +59,7 @@ interface FanoutHarness {
 
 /** Build a `runAcpServer` boot that accepts up to N inbound
  *  connections through a single transportFactory. Each bridge is a
- *  separate in-process pair so ClientSideConnection can be attached
+ *  separate in-process pair so acp.ClientConnection can be attached
  *  independently per slot. */
 async function bootFanoutServer(opts: {
   /** Number of client slots to expose. Each slot gets its own
@@ -132,19 +129,16 @@ async function bootFanoutServer(opts: {
   // Build client channels on each bridge.b side.
   const channels: ClientChannel[] = bridges.map((b, i) => {
     const updates: ClientChannel['updates'] = [];
-    const stream = ndJsonStream(b.b.writable, b.b.readable);
-    const conn = new ClientSideConnection(() => ({
-      async sessionUpdate(notification: { sessionId: string; update: unknown }) {
+    const stream = acp.ndJsonStream(b.b.writable, b.b.readable);
+    const conn = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async ({ params: notification }) => {
         updates.push({ sessionId: notification.sessionId, update: notification.update });
-      },
-      async requestPermission() {
+      })
+      .onRequest(acp.methods.client.session.requestPermission, async () => {
         // Test stub — auto-cancel any approval prompt.
         return { outcome: { outcome: 'cancelled' as const } };
-      },
-      // writeTextFile / readTextFile are optional Client methods —
-      // omit them since the test's runTurn never invokes filesystem
-      // ops. Avoids type-shape duplication with @agentclientprotocol/sdk.
-    }), stream);
+      })
+      .connect(stream);
     return {
       conn,
       updates,
@@ -166,11 +160,11 @@ async function bootFanoutServer(opts: {
     caps,
   ) => {
     const ch = channels[idx]!;
-    await ch.conn.initialize({
+    await ch.conn.agent.request(acp.methods.agent.initialize, {
       protocolVersion: 1,
       clientCapabilities: caps ?? {},
     });
-    const resp = await ch.conn.newSession({
+    const resp = await ch.conn.agent.request(acp.methods.agent.session.new, {
       cwd: process.cwd(),
       mcpServers: [],
     });
@@ -183,11 +177,11 @@ async function bootFanoutServer(opts: {
     caps,
   ) => {
     const ch = channels[idx]!;
-    await ch.conn.initialize({
+    await ch.conn.agent.request(acp.methods.agent.initialize, {
       protocolVersion: 1,
       clientCapabilities: caps ?? {},
     });
-    await ch.conn.loadSession({
+    await ch.conn.agent.request(acp.methods.agent.session.load, {
       sessionId,
       cwd: process.cwd(),
       mcpServers: [],
@@ -254,7 +248,7 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
       runTurn: async () => {},
     });
 
-    const response = await harness.channels[0]!.conn.initialize({
+    const response = await harness.channels[0]!.conn.agent.request(acp.methods.agent.initialize, {
       protocolVersion: 1,
       clientCapabilities: {},
     });
@@ -272,7 +266,7 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
     const sid = await harness.initializeAndNewSession(0);
     await harness.initializeAndLoadSession(1, sid);
 
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'world' }],
     });
@@ -298,7 +292,7 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
     await harness.initializeAndLoadSession(1, sid);
 
     // First turn — both should receive.
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'one' }],
     });
@@ -312,7 +306,7 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
     await new Promise((r) => setTimeout(r, 30));
 
     // Second turn — only channel 0 receives.
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'two' }],
     });
@@ -338,12 +332,12 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
 
     const sid = await harness.initializeAndNewSession(0);
     // Channel 1 initializes but does NOT loadSession on `sid`.
-    await harness.channels[1]!.conn.initialize({
+    await harness.channels[1]!.conn.agent.request(acp.methods.agent.initialize, {
       protocolVersion: 1,
       clientCapabilities: {},
     });
 
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'alone' }],
     });
@@ -414,7 +408,7 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
     await harness.initializeAndLoadSession(1, sid);
 
     // Wedge channel 1's sessionUpdate handler so it throws. Note: the
-    // ClientSideConnection itself can't be re-bound after construction,
+    // acp.ClientConnection itself can't be re-bound after construction,
     // so the cleanest way to simulate "this peer's wire is broken" is
     // to abort its bridge mid-flight and observe channel 0 still
     // receives. We do that by closing channel 1's writable just
@@ -427,7 +421,7 @@ describe('runAcpServer — session-level pub/sub fan-out (BACKLOG #2.5)', () => 
     // swallows the rejection and channel 0's delivery still completes.
     await new Promise((r) => setTimeout(r, 20));
 
-    const promptResult = await harness.channels[0]!.conn.prompt({
+    const promptResult = await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'p' }],
     });

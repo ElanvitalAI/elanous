@@ -260,6 +260,10 @@ const PROVIDER_FALLBACK_ELIGIBLE_CATEGORIES: ReadonlySet<RetryCategory> = new Se
 
 export function isProviderFallbackEligible(err: unknown, category: RetryCategory = classifyError(err)): boolean {
   if (err == null) return false;
+  // ACP-FALLBACK-SUBSCRIPTION — an ACP brain's error says itself whether another brain could serve the turn (`routeAway`:
+  // not signed in · quota · CLI missing · crash — src/llm/acp-llm/errors.ts). Which brain may take it is the router's
+  // subscription ladder, so this never opens a paid step.
+  if (typeof err === 'object' && (err as { routeAway?: unknown }).routeAway === true) return true;
   if (isUserCausedTerminalCategory(category)) return false;
   return PROVIDER_FALLBACK_ELIGIBLE_CATEGORIES.has(category);
 }

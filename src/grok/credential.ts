@@ -2,6 +2,10 @@
 //
 // 대표 지시 2026-08-13: *"엘라누스 안에서 grok 이 구독으로 도는 경우도 진행해야 합니다.
 // 구독이 있는 경우 api key 는 항상 2순위로 되게 해주세요."*
+// ⭐ GROK-NATIVE-PRIMARY (CEO 12-03 19:3x) — native(구독 프록시)가 grok 정식 경로(주) · ACP 는 보조. LLM 프로바이더
+//   (`GrokProvider`)는 «구독만» 쓴다 — 로그인 없음·401(갱신 실패)이면 API 키로 내려가지 않고 보이는 실패 →
+//   라우터가 uses.yaml `subscription_fallback` 의 다음 구독으로. API 키는 검색(prefer api_key)과 사용자가 setup 에서
+//   명시한 키(compat provider)만.
 //
 // ⛔ **왜 이 파일이 «하나»여야 하나** — elanous 에는 grok 이 나가는 경로가 여럿이다:
 //   ⑴ ACP 백엔드   `grok agent stdio` (자식 바이너리가 auth.json 을 직접 읽는다)
@@ -28,8 +32,8 @@
 //   호출자는 실패를 fail-soft 로 접고 API 키 경로로 떨어질 수 있어야 한다.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { testPinnedUserHome, userHomeDir } from '../instance/resolve.js';
 import { keyFromCacheOrEnv } from '../config.js';
 
 /** 구독 프록시 베이스. ⛔ `api.x.ai` 가 «아니다** — 그쪽은 API 키(토큰 과금) 전용. */
@@ -60,6 +64,9 @@ export function detectGrokCliVersion(
   if (!deps.force && cachedCliVersion !== undefined) {
     return cachedCliVersion ?? GROK_PROXY_FALLBACK_CLI_VERSION;
   }
+  // TEST-ISOLATION-HOLES (12-03): inside a pinned test home the operator's real `grok` on PATH is not ours to run
+  //   (it self-updates into ~/.grok/bin over the network). Tests that measure this inject `exec`.
+  if (!deps.exec && testPinnedUserHome() !== undefined) return GROK_PROXY_FALLBACK_CLI_VERSION;
   try {
     const raw = deps.exec
       ? deps.exec()
@@ -104,7 +111,7 @@ interface GrokAuthScope {
   user_id?: unknown;
 }
 
-export function grokAuthFilePath(home: string = homedir()): string {
+export function grokAuthFilePath(home: string = userHomeDir()): string {
   return join(home, '.grok', 'auth.json');
 }
 
@@ -359,6 +366,13 @@ function readGrokCredential(opts: {
 
   // Default callers keep subscription-first. Search surfaces opt into API-key-first above.
   return readApiKey();
+}
+
+/** REVIEW-NATIVE-ACP-CHANNELS — a subscription-only call (native reviews) refuses any credential that is not the subscription
+ *  login, and never takes the 401 → API-key downgrade. Returns the refusal text, or null when the call may go out. */
+export function grokSubscriptionOnlyRefusal(kind: GrokCredentialKind | undefined, subscriptionOnly: boolean | undefined): string | null {
+  if (!subscriptionOnly || kind === 'subscription') return null;
+  return 'Grok subscription unavailable (subscription-only call · an API key is never used): run `grok login`';
 }
 
 /** Read-only credential check for synchronous provider availability. Never refreshes or calls the network. */

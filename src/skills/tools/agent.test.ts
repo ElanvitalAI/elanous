@@ -7,8 +7,8 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   AGENT_TOOL_BACKGROUND_FANOUT_CEILING,
-  AGENT_TOOL_DEFAULT_MAX_TURNS,
-  AGENT_TOOL_TURNS_CEILING,
+  agentToolDefaultMaxTurns,
+  agentToolMaxTurnsCeiling,
   buildAgentTool,
   classifyBackgroundAdmissionPriority,
   countLiveBackgroundFanout,
@@ -93,19 +93,22 @@ afterEach(() => {
 });
 
 describe('Agent-tool cap helpers', () => {
-  test('turn ceiling constants match the documented defaults', () => {
-    expect(AGENT_TOOL_DEFAULT_MAX_TURNS).toBe(20);
-    expect(AGENT_TOOL_TURNS_CEILING).toBe(50);
-    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBe(11);
+  test('turn default and ceiling come from graphs/policies/worker-capability.yaml (CAPSULE-RUN-TO-COMPLETION)', () => {
+    expect(agentToolDefaultMaxTurns()).toBe(200);
+    expect(agentToolMaxTurnsCeiling()).toBe(400);
+    // SUBAGENT-SCALE-OUT: host-sized by graphs/policies/subagent-scale-out.yaml — floor 11 (the old fixed value) · cap 24
+    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBeGreaterThanOrEqual(11);
+    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBeLessThanOrEqual(24);
   });
 
   test('resolveAgentToolMaxTurns defaults, honours, and clamps', () => {
-    expect(resolveAgentToolMaxTurns(undefined)).toBe(AGENT_TOOL_DEFAULT_MAX_TURNS);
+    expect(resolveAgentToolMaxTurns(undefined)).toBe(200);
     expect(resolveAgentToolMaxTurns(7)).toBe(7);
-    expect(resolveAgentToolMaxTurns(9999)).toBe(AGENT_TOOL_TURNS_CEILING);
+    expect(resolveAgentToolMaxTurns(80)).toBe(80); // 12-02 msb1: an 80 request was cut to 50
+    expect(resolveAgentToolMaxTurns(9999)).toBe(400);
     expect(resolveAgentToolMaxTurns(0)).toBe(1);
-    expect(resolveAgentToolMaxTurns(Number.NaN)).toBe(AGENT_TOOL_DEFAULT_MAX_TURNS);
-    expect(resolveAgentToolMaxTurns('20')).toBe(AGENT_TOOL_DEFAULT_MAX_TURNS);
+    expect(resolveAgentToolMaxTurns(Number.NaN)).toBe(200);
+    expect(resolveAgentToolMaxTurns('20')).toBe(200);
   });
 
   test('stripAgentToolForOneLevelNesting drops Agent and keeps the rest', () => {
@@ -169,12 +172,12 @@ describe('dispatchAgent — helpers on the existing path', () => {
       { description: 'd', prompt: 'p', max_turns: 9999 },
       { provider, resolveAgentDef: () => stubDef },
     );
-    expect(over.maxTurns).toBe(AGENT_TOOL_TURNS_CEILING);
+    expect(over.maxTurns).toBe(400);
     const def = await dispatchAgent(
       { description: 'd2', prompt: 'p2' },
       { provider: fakeProvider([[{ type: 'text', delta: 'k' }]]), resolveAgentDef: () => stubDef },
     );
-    expect(def.maxTurns).toBe(AGENT_TOOL_DEFAULT_MAX_TURNS);
+    expect(def.maxTurns).toBe(200);
   });
 
   test('first child may call Agent; its grandchild cannot recurse', async () => {

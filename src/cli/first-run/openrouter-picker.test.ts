@@ -9,6 +9,12 @@ test('OpenRouter catalog menu includes Solar model and demo preset across six fa
   const prompts: string[] = [];
   const answers = ['99', String(OPENROUTER_ONBOARDING_CHOICES.findIndex((model) => model.family === 'Solar') + 1)];
   const picked = await pickOpenRouterModel(async (prompt) => { prompts.push(prompt); return answers.shift() ?? ''; });
-  expect(picked.id).toBe('upstage/solar-pro4');
+  expect(picked?.id).toBe('upstage/solar-pro4');
   expect(prompts).toHaveLength(2);
+});
+
+test('an empty answer never picks a paid model: it asks again, then gives up with nothing (12-03 18:2x)', async () => {
+  const prompts: string[] = [];
+  expect(await pickOpenRouterModel(async (prompt) => { prompts.push(prompt); return ''; })).toBeNull();
+  expect(prompts).toHaveLength(3);
 });

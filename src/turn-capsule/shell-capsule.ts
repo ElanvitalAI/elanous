@@ -135,7 +135,7 @@ export async function runShellCapsule<R>(call: ShellCapsuleCall<R>, deps: ShellC
   const clearTimer = deps.clearTimer ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   const log = deps.log ?? emitTurnLife;
   const turnId = deps.correlation?.turnId;
-  const ids = (capsuleId: string) => (turnId ? { turnId, capsuleId } : { capsuleId });
+  const ids = (capsuleId: string) => (turnId ? { turnId, capsuleId, eventId: capsuleId } : { capsuleId, eventId: capsuleId });
   const startedAt = now();
   const own = new AbortController();
   let timer: unknown;

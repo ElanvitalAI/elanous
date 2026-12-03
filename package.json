@@ -1,7 +1,7 @@
 {
   "name": "elanous",
   "mcpName": "io.github.ElanvitalAI/elanous",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Self-healing coding harness where eyes, hands, and memory all turn on one sentence — it authors its own goals, implements them in isolated worktrees, and reviews its own work.",
   "license": "Apache-2.0",
   "author": "Elanvital AI",
@@ -115,8 +115,8 @@
   },
   "dependencies": {
     "@a2a-js/sdk": "^0.3.0",
-    "@agentclientprotocol/claude-agent-acp": "0.81.2",
-    "@agentclientprotocol/sdk": "1.5.0",
+    "@agentclientprotocol/claude-agent-acp": "0.114.0",
+    "@agentclientprotocol/sdk": "2.12.0",
     "@antv/infographic": "^0.2.20",
     "@aws-sdk/client-secrets-manager": "^3.1043.0",
     "@aws-sdk/credential-provider-node": "3.972.39",
@@ -172,6 +172,7 @@
     "@types/node-cron": "^3.0.11",
     "@types/semver": "^7.7.1",
     "@types/web-push": "^3.6.4",
+    "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "devtools-protocol": "^0.0.1619965"
   }
 }

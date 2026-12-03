@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-export type ResOpsScriptId = 'host-maint' | 'vm-auto' | 'res-util' | 'train-manager';
+export type ResOpsScriptId = 'host-maint' | 'vm-auto' | 'res-util' | 'train-manager' | 'pool-gate';
 
 export interface ResOpsActorEntry {
   readonly at: string;

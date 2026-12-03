@@ -282,3 +282,34 @@ describe('ci-isolation-hardcode-gate on the real tree (pr land full-tree mode)',
     expect(code).toBe(0);
   });
 });
+
+describe('TEST-ISOLATION-HOLES (12-03) — forms the one-line rule missed', () => {
+  test('a join( split over lines with homedir() on its own line is caught once, on the homedir line', () => {
+    const source = [
+      'export const DEFAULT_HISTORY_DB_PATH = join(',
+      '  homedir(),',
+      "  '.config',",
+      "  'elanous',",
+      "  'budget',",
+      "  'history.sqlite',",
+      ');',
+    ].join('\n');
+    expect(scanHardcodeCandidates(source)).toEqual([{ lineNumber: 2, line: '  homedir(),' }]);
+  });
+
+  test('the legacy XDG pair .config + elanous counts as an elanous path segment', () => {
+    expect(isHardcodeLine("const p = join(homedir(), '.config', 'elanous', 'auth.json');")).toBe(true);
+    expect(isHardcodeLine('const p = `${homedir()}/.config/elanous/x.json`;')).toBe(true);
+    expect(isHardcodeLine("const p = join(homedir(), '.config', 'gcloud');")).toBe(false);
+  });
+
+  test('a split call that closes before any elanous segment is not a candidate', () => {
+    const source = [
+      'const codexHome = join(',
+      '  homedir(),',
+      "  '.codex');",
+      "const label = '.elanous';",
+    ].join('\n');
+    expect(scanHardcodeCandidates(source)).toEqual([]);
+  });
+});

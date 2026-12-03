@@ -171,7 +171,8 @@ export function parseDeclarativeLayout(input: string | DeclarativeElsLayout): De
   return { version: 1, root, overlays };
 }
 
-function allocateSpans(total: number, ratios: readonly number[]): number[] {
+/** Integer spans for `ratios` over `total` cells (each ≥ 1, the last takes the rest) — shared with the in-tab split (pane-split.ts). */
+export function allocateSpans(total: number, ratios: readonly number[]): number[] {
   const spans: number[] = [];
   let used = 0;
   for (let i = 0; i < ratios.length; i += 1) {

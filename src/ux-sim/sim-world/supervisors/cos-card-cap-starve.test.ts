@@ -1,10 +1,13 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSimWorldExpectTable } from '../expect-load.js';
 import { loadSimWorldPack, runSimWorlds, SIM_WORLD_PACK_ROOT } from '../kernel.js';
 import { simWorldScenarios } from './cos-card-cap-starve.js';
+
+// 5 seeds × ~4 real supervisor ticks × both engines per test — over bun's 5 s default (sibling sim tests carry the same bound)
+setDefaultTimeout(240_000);
 
 const EXPECT_PATH = join(import.meta.dir, '../../worlds/sim-world-expect.json');
 

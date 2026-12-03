@@ -35,6 +35,14 @@ export interface StaleSourceCitationWarning {
   message: string;
 }
 
+/** DOC-L-NAMING-RULE (내부 문서 `LOOP-GRAPH-CORE` 이름 규칙): bare `L2` without a domain prefix. */
+export interface BareL2NamingWarning {
+  file: string;
+  rule: 'bare-l2-naming';
+  line: number;
+  message: string;
+}
+
 export interface StaleSourceCitationLintDeps {
   /** 인용한 TypeScript 소스의 본문. null 은 파일이 없거나 읽을 수 없음을 뜻한다. */
   readSource: (sourcePath: string) => string | null;
@@ -517,4 +525,54 @@ export function lintDocLinks(sourceRel: string, text: string, deps: LinkLintDeps
     }
   }
   return out;
+}
+
+const STANDALONE_L2 = /(?<![A-Za-z0-9_])L2(?![A-Za-z0-9_])/g;
+// Qualified prefixes recognized by DOC-L-NAMING-RULE (LOOP-GRAPH-CORE 이름 규칙):
+//   - 구조 상한: cap:L2, cap: L2, cap:L1~L2, cap:L0..L2, cap:L1-L2, cap:L1/L2
+//   - ARG: ARG-L2, ARG L2, ARG-L1/L2, ARG-L1~L2
+//   - 조직 층: 조직 L2, 조직 L0~L2, org:L2, org L2
+//   - 기타 명시 도메인 접두: 게이트/gate/pregate L2, 상세/detail L2 (R-SURFACE), 캐시/레지스터→L1→L2, 규범/도구/검증무대/승인/단계/수정 L2
+//   - 규칙 자체 인용: 접두 없이 «L2», 맨 «L2», 맨 L2
+const QUALIFIED_L2_BEFORE = /(?:cap:\s*(?:L[0-3]\s*[~–\-./→·]+\s*`?)?|(?:조직|org)[:\s]+(?:L[0-3]\s*[~–\-./→·]+\s*`?)?|ARG[-\s]+(?:L[0-3]\s*[~–\-./→·]+\s*`?)?|(?:게이트|gate|pregate|상세|detail|캐시|규범|도구|검증무대|승인|단계|수정)[:\s]+(?:L[0-3]\s*[~–\-./→·]+\s*`?)?|레지스터→L1→|(?:없이|맨)\s+[«"']?)$/;
+
+/**
+ * DOC-L-NAMING-RULE (내부 문서 `LOOP-GRAPH-CORE` 이름 규칙):
+ * Warn when a doc writes bare `L2` without qualifying whether it means structural cap (`cap:L2`),
+ * ARG resolution (`ARG-L2`/`ARG-H2`), organization tier (`조직 L2`), or another explicit domain prefix.
+ * Fenced code blocks are skipped; inline code and prose are checked.
+ */
+export function lintBareL2Naming(sourceRel: string, text: string): BareL2NamingWarning[] {
+  const warnings: BareL2NamingWarning[] = [];
+  let fence: { marker: string; length: number } | null = null;
+  const lines = text.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fenceMatch = FENCE_RUN.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!fence) fence = { marker, length: fenceMatch[1]!.length };
+      else if (marker === fence.marker && fenceMatch[1]!.length >= fence.length && fenceMatch[2]!.trim() === '') fence = null;
+      continue;
+    }
+    if (fence) continue;
+
+    for (const match of line.matchAll(STANDALONE_L2)) {
+      const idx = match.index ?? 0;
+      // Strip opening markdown emphasis/backtick/quote immediately hugging L2 when checking the prefix before it.
+      const before = line.slice(0, idx).replace(/[*_`]+$/, '');
+      if (QUALIFIED_L2_BEFORE.test(before)) continue;
+      // Also allow hyphenated compound identifiers like `ARG-L2-COMPOSE` (prefix `ARG-` already matched above,
+      // and `L2-DESIGNER` with leading `ARG-L2-COMPOSE · ` stays bare unless qualified).
+      const lineNo = i + 1;
+      warnings.push({
+        file: sourceRel,
+        rule: 'bare-l2-naming',
+        line: lineNo,
+        message: `L${lineNo}: 접두 없는 맨 «L2» — 구조 상한(cap:L2) · ARG(ARG-L2/ARG-H2) · 조직(조직 L2) · 상세(상세 L2) · 게이트(게이트 L2)로 구분하라`,
+      });
+    }
+  }
+  return warnings;
 }

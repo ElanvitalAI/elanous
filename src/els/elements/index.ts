@@ -8,6 +8,7 @@ import type { ElementDef, KeyAnswer as PlainKeyAnswer, OpenAnswer } from './elem
 type KeyAnswer = PlainKeyAnswer | OpenAnswer;
 import { paintPopup, type PopupStyle } from '../popup-style.js';
 import { files } from './files.js';
+import { graph } from './graph.js';
 import { memo } from './memo.js';
 import { obsidian } from './obsidian.js';
 import { shortcuts } from './shortcuts.js';
@@ -16,7 +17,7 @@ import { term } from './term.js';
 import { toast } from './toast.js';
 import { ui } from './ui.js';
 
-export const ELEMENTS: Readonly<Record<string, ElementDef<any>>> = { toast, obsidian, sidechat, memo, files, term, shortcuts, ui };
+export const ELEMENTS: Readonly<Record<string, ElementDef<any>>> = { toast, obsidian, sidechat, memo, files, graph, term, shortcuts, ui };
 
 export function elementOf(kind: string): ElementDef<unknown> | undefined {
   return Object.hasOwn(ELEMENTS, kind) ? ELEMENTS[kind] : undefined;

@@ -1,0 +1,108 @@
+# Elan template — VM burst life (GUARDIAN-FULL-ELAN swarm · 대표 12-02 «VM 은 넘칠 때만 수호자가 켜고 끔» · 12-03 11:5x «풀 엘란»).
+# One instance carries ONE burst lease the guardian already requested inside the budget (graphs/policies/res-budget.yaml ⊕ the
+# guardian's fire_vm_burst_per_day_max): verify the lease went active → verify the host is ready (the res-burst-lease ready path) →
+# onboard hands on it (eln hand spawn — HAND-SPAWN-CLI) → give the lease back at TTL and see the VM stopped. The guardian is the
+# parent: its vm sub reclaims the lease at TTL + grace whatever this child did (swarm-child rows), so a dead child never leaves a
+# paid VM running. No approval cards — the money decision was the guardian's ladder rung ③ (budget-checked); over budget = no child.
+# Genome = this file · Elan pack = pack.yaml · workflow = workflow.yaml · body = the shared kind elan.life (no template code).
+# Run (the guardian does it): eln elan run vm-burst --goal "burst <host> lease <id> ttl <m>m for <cause>" --done-when probe:burst-receipt
+apiVersion: elanous/loop-agent@3
+mode: task
+manifest:
+  name: vm-burst
+  version: 0.1.0
+  description: "예산 안 VM 버스트 한 번의 일생 — 임대 확인 · 준비 확인 · 손 편입 · TTL 반납 · 꺼짐 확인 · 영수"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: vm-burst
+    kpis: [elan_done_ratio, elan_residue, elan_feather_share]
+identity:
+  id: vm-burst
+  address: VM-BURST
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: resource-supervision   # the guardian domain — the guardian started it and reclaims its lease
+goal: "버스트 임대 하나 — active 확인 · ready 확인 · 손 편입 · TTL 에 반납 · VM 꺼짐 확인 · 잔해 0"
+policies:
+  wall_min: 240                # the longest burst (fire_vm_burst_ttl_min 120) ⊕ start/ready/stop waits
+  ticks_max: 120
+  organs_max: 8                # one organ per step, a retry each for a few
+  climb_after: 2
+  max_failures: 4
+  recall_top_k: 6
+  forget_after_d: 30
+  max_lessons: 6
+  pack_promote_areas: 2
+  max_active: 2                # = the guardian's live bursts at most (its per-day cap is the real bound)
+  max_warm: 1
+  warm_ttl_min: 30
+  tick_budget_sec: 120
+  heavy_floor_sec: 20
+  tick_every_sec: 30
+  parallel_one: 1              # steps run in order
+  feather_words_max: 6
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 1
+  residue_max: 0
+  feather_share_min: 0
+task:
+  done_when: [probe:burst-receipt]
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, hand, child-harness], start: subagent, climb_after_failures: $policies.climb_after }
+  secret_scope: []
+  memory_scope: { area_key: [host], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L1                      # no self-grown graph change while a paid VM runs — proposals only
+  domain_pack: pack.yaml
+  signals: [need.resource, state.health, result.evidence]
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: full, secrets: false, world: ask, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: hand, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: false, world: ask, signals: [need.resource, result.evidence], parallel: $policies.parallel_one, proposals: true }
+    heavy: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: false, world: ask, signals: [need.resource, state.health, result.evidence], parallel: $policies.parallel_one, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "비율" }
+done_when:
+  - "단계마다 영수(확인 줄 ⊕ 되돌리기 줄) · 임대 stopped · 클라우드 stopped"
+never_auto:
+  - "새 임대 요청(돈 — 수호자 사다리 ③만 연다)"
+  - "keep-on · 보호 VM 정지 해제"
+  - "삭제(terminate · delete)"
+  - "force push · pkill"
+soul:
+  purpose: 수호자가 예산 안에서 연 VM 하나를 일하게 하고, 시간이 되면 끄고, 꺼진 것을 확인한다
+  values:
+    - 새 돈은 쓰지 않는다 — 받은 임대 하나만 다룬다
+    - TTL 이 되면 일이 남아도 반납한다 — 남은 일은 손 원장으로 돌려보낸다
+    - 꺼짐을 클라우드 목록으로 확인하기 전에는 끝났다고 하지 않는다
+  do_not:
+    - request-new-lease
+    - delete-vm
+  voice: 짧다. 호스트 · 임대 id · 상태 · 확인 줄 · 되돌리기 줄
+  serves:
+    - "수호자(부모) — 사다리 ③ 의 몸 · 군집 회수 대상"
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, shadow, off]

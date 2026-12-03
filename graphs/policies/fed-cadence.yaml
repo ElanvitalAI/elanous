@@ -1,0 +1,34 @@
+# 연방 1시간 케이던스 (FED-CADENCE-1H-COMPLIANCE · v0.4.4 · 대표 «문제는 빈도가 아니라 준수»).
+# 정본 규칙 = seat-state/OPS/OPS-RULES.md §자치 ⊕ 30분 카드 — 이 표는 그 규칙을 1시간 주기로 옮기고 준수를 «측정»한다.
+# Read by src/kit/fed-cadence/index.ts · `eln federation cadence [--hours N] [--json|--line]`.
+# 단계 키 없음(NO-SHADOW-STAGE · 대표 11-29 «쉐도우 금지 — 시뮬 엣지 장면으로 증명하고 바로 live») — 이 표는 측정 계약만 선언하고
+# 계량기는 읽기 전용이다(우편 발송·운영 변경 없음). 30분→1시간 운영 전환은 OP 공보 0.4.4(✉ #278113)가 선언하고
+# 원장 24시간 검증(도착률 ≥90% · OP ≤10/h · 공보 24/24)으로 영수한다.
+# 한 시간 창(정시 T 기준): ① 조율자 보고 T-early..T+report_due (→ COS) ② COS 취합 T..T+cos_due (→ OP) ③ OP 공보 T..T+op_due.
+# 긴급(urgent_tokens 가 첫 줄·refs 에 있는 행)은 언제든 통과 — 준수 계산에서 «예외 통과» 로만 센다.
+version: 1
+window_min: 60
+schedule:
+  report_early_min: 10
+  report_due_min: 5
+  cos_due_min: 12
+  op_due_min: 20
+coordinators: [JUD, TC, UX, REL, RES]
+report:
+  to: COS
+  kinds: [status, status-card]
+  # 4줄 형식 — 각 줄이 이 머리말로 시작해야 한다(순서 무관) · 결정 필요는 항목 ≤ decision_max.
+  lines: ['KPI', '원인', '행동', '결정']
+  decision_max: 1
+cos:
+  seat: COS
+  to: OP
+  kinds: [status, status-card, report, brief]
+op:
+  seat: OP
+  bulletin_kinds: [bulletin, notice]
+urgent_tokens: [LOAD-NEURON-FIRE, KPI-DROP-WHY]
+targets:
+  arrival_rate_min: 0.9
+  op_inbound_per_hour_max: 10
+  bulletins_per_day: 24

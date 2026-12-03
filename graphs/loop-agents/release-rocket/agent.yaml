@@ -11,7 +11,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [release-rocket.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    node_kinds: [release-rocket.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: release-rocket
@@ -103,6 +103,7 @@ supervises:
   - { graph: rail-canary-agent, kpis: [canary_fail_to_rollback_minutes, false_rollbacks] }   # KPI-OWNERS · 레일 캐너리(설치 빌드 회귀 → 되돌림) — 발행국 한 주인
   - { graph: outcome-cut-run-absent, kpis: [late_milestones] }   # OUTCOME-CHECK-ONE · 컷 시각 +10분 컷 런 없음 (②) → kit/incident
   - { graph: els-update-all, kpis: [late_milestones] }   # UPDATE-ALL-GRAPH (대표 12-01 «REL 이 하게») · 레일 뒤 자리 이동 웨이브 · 사건 주인 = 연락 지도 els-update-all
+  - { graph: rail-on-condition, kpis: [late_milestones] }   # RAIL-ON-CONDITION-TRIGGER · 조건 레일 (graphs/triggers/rail-on-condition.yaml names loop:release-rocket@1 back · D18 pair)
 wake:
   registered_as: release-rocket-agent
   trigger:
@@ -121,6 +122,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: done, kind: gate }
     - { node_id: reflect, kind: reflect, optional: true }        # v3: did my actions work? same failure N× → a pattern with its cause
     - { node_id: plan, kind: plan, optional: true }              # v3: the body plan ⊕ learned knowhow → fallback · soul do_not · cited memory
@@ -131,7 +133,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: done } }
+    - { from: finish, on: outcome, map: { ok: risk-respond } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: start-rehearsal, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act, default: true }
   - { id: archive-rehearsal, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }

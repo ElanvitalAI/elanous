@@ -19,7 +19,8 @@ import { runFuelPhase, type FuelPhasePorts } from '../../../guardian-agent/fuel-
 import type { HostProbe } from '../../../guardian-agent/hosts.js';
 import { credentialEntries, judgeKeys, type CredentialIn } from '../../../guardian-agent/keys.js';
 import { refreshAdvanced, type KeyCard, type KeyRefreshResult } from '../../../kit/credential-keeper/index.js';
-import { applySeatModelDirective, directiveFor, handPlan, noModelFallback, pickHandModel, readSeatModelDirective, usedShareFromSnapshot, writeSeatModelDirective } from '../../../seat/model-by-difficulty.js';
+import { applySeatModelDirective, claimModelDirective, directiveFor, handPlan, pickHandModel, readSeatModelDirective, usedShareFromSnapshot, writeSeatModelDirective } from '../../../seat/model-by-difficulty.js';
+import { fuelKeysR3EdgesScenarios } from './fuel-keys-r3-edges.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../../tui-client/session-provider.js';
 import { codexTokenAxis, formatUnifiedUsage } from '../../../budget/unified-usage.js';
 import { runKpiRollup } from '../../../kit/kpi/rollup.js';
@@ -572,16 +573,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const first = applySeatModelDirective({ root: w.root, seat, sessionId: sid, lastAppliedAt: null, select: sel, clear: clearSessionProvider });
         const onPaid = getSessionProvider(sid)?.provider ?? null;
         const opts = { creditsAllowed: () => false };
-        const d = directiveFor({ seat, cell: 'NEW-CELL', facts: { cellId: 'NEW-CELL', paths: ['docs/a.md'] }, usedShare: () => 1, by: 'sim', now: T0, pick: opts });
-        const removed = d === null ? noModelFallback({ root: w.root, seat, cell: 'NEW-CELL', note: 'no acceptable model under the budget', by: 'sim', now: T0 }) : false;
-        const again = noModelFallback({ root: w.root, seat, cell: 'NEW-CELL-2', note: 'no acceptable model under the budget', by: 'sim', now: at(5) });
+        // FUEL-KEYS-R3-EDGES (#40656 r3): exercise the REAL assignment/claim entry point (`claimModelDirective`), not manual helpers.
+        const claimed1 = claimModelDirective(seat, 'NEW-CELL', { title: 'docs/a.md' }, { root: w.root, by: 'sim', usedShare: () => 1, priorAttempts: () => 0, pick: opts, now: T0 });
+        const removed = readSeatModelDirective(w.root, seat) === null;
+        const claimed2 = claimModelDirective(seat, 'NEW-CELL-2', { title: 'docs/b.md' }, { root: w.root, by: 'sim', usedShare: () => 1, priorAttempts: () => 0, pick: opts, now: at(5) });
         const next = applySeatModelDirective({ root: w.root, seat, sessionId: sid, lastAppliedAt: first?.at ?? null, select: sel, clear: clearSessionProvider });
         const after = getSessionProvider(sid) ?? null;
         const cases = readCases(w.root, 'fuel-no-model');
-        ctx.recorder.event('guardian:fuel-none-clears', { seat, onPaid, directive: d, removed, again, after, cases: cases.map(c => `${c.id}:${c.state}`) });
+        ctx.recorder.event('guardian:fuel-none-clears', { seat, onPaid, claimed1, claimed2, removed, after, cases: cases.map(c => `${c.id}:${c.state}`) });
         if (first?.provider !== 'openrouter' || onPaid !== 'openrouter') return fail('setup', `${first?.provider} ${onPaid}`);
-        if (d !== null) return fail('picked-despite-none', `${d.provider}/${d.model}`);
-        if (removed !== true || again !== false || readSeatModelDirective(w.root, seat) !== null) return fail('directive-not-removed', `${removed} ${again}`);
+        if (!claimed1 || claimed1.model !== undefined || !claimed1.line.includes('no acceptable model under the budget')) return fail('picked-despite-none', JSON.stringify(claimed1));
+        if (!claimed2 || claimed2.model !== undefined) return fail('second-claim-not-none', JSON.stringify(claimed2));
+        if (removed !== true || readSeatModelDirective(w.root, seat) !== null) return fail('directive-not-removed', `${removed}`);
         if (next !== null || after !== null) return fail('session-still-paid', JSON.stringify(after));
         if (cases.length !== 1 || cases[0]!.id !== `no-model:${seat}` || cases[0]!.owner !== 'OP') return fail('case', cases.map(c => `${c.id}:${c.owner}`).join(','));
         return { ok: true };
@@ -690,7 +693,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   // ── CODE-BODY-TO-KIND: one scene per shared sub kind — the same world, the shipped YAML vs a copy changed ONLY in params ──
   {
     id: 'GRD-KIND-RESOURCE-CHECK-PARAMS',
-    title: 'resource-check kind (CODE-BODY-TO-KIND): a supervisor whose outcome is bad 90+ min (owner TC) — the shipped YAML cards its owner TC and reads «감독자 결손 1/5»; a package copy that changes ONLY the 맥박 params (card to: OP · KPI line text) cards OP and reads the new line',
+    title: 'resource-check kind (CODE-BODY-TO-KIND): a supervisor whose outcome is bad 90+ min (owner TC) — the shipped YAML cards its owner TC and reads «감독자 결손 1/5»; a package copy that changes ONLY the 맥박 params (card to: RUN-DOCTOR · KPI line text) cards RUN-DOCTOR and reads the new line',
     devices: [DEVICE],
     async run(ctx) {
       const w = ctx.device<GuardianWorld>(DEVICE);
@@ -698,7 +701,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       w.triggers = w.triggers.map(t => (t.id === 'run-supervisor-agent' ? { ...t, badSinceMin: badMin } : t));
       freshPeers(w, T0, ctx.random);
       const k1 = kpiOf(w.pulse(T0), 'pulse');
-      const dir = editedPackage(ctx.universeRoot, [['to: "{owner|or:OP}"', 'to: OP'],
+      // GUARDIAN-FULL-ELAN: a line to OP now passes the voice door (not first-class → COS) — the param change names another seat
+      const dir = editedPackage(ctx.universeRoot, [['to: "{owner|or:OP}"', 'to: RUN-DOCTOR'],
         ['value: "감독자 결손 {count.bad}/{count.sups} · 호스트 미응답 {count.gone}"', 'value: "결손 감독자 {count.bad}/{count.sups} · 미응답 호스트 {count.gone}"']]);
       const later = at(1440 + between(ctx.random, 1, 30));
       freshPeers(w, later, ctx.random);
@@ -707,7 +711,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const cards = w.posts.filter(p => p.key.startsWith('guardian-reattach:run-supervisor-agent:')).map(p => `${p.to}:${p.key.split(':')[2]}`);
       ctx.recorder.event('guardian:kind-resource-check', { badMin, k1: k1?.value ?? null, k2: k2?.value ?? null, cards, def: src });
       if (src !== 'agent.yaml') return fail('edited-package-refused', String(src));
-      if (cards.join(',') !== 'TC:2026-11-28,OP:2026-11-29') return fail('card-target-not-from-yaml', cards.join(','));
+      if (cards.join(',') !== 'TC:2026-11-28,RUN-DOCTOR:2026-11-29') return fail('card-target-not-from-yaml', cards.join(','));
       if (!k1?.value.startsWith('감독자 결손 1/5 · 호스트 미응답 0') || k1.ok !== false) return fail('shipped-line', k1?.value ?? '-');
       if (!k2?.value.startsWith('결손 감독자 1/5 · 미응답 호스트 0') || k2.ok !== false) return fail('edited-line', k2?.value ?? '-');
       return { ok: true };
@@ -749,4 +753,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   ...guardianStableScenarios,
   // GUARDIAN-HAND-SLA-ENV — synthetic 3 env reasons direct close or TC handoff within 10 min (#199671/#199748 · 0 OP beacon).
   ...envHandSlaScenarios,
+  // FUEL-KEYS-R3-EDGES (#40656 Terra r3 edges): undecodable exp+last_refresh -> unknown · unrefreshedSoon codex-home only ·
+  // noModelFallback remove failure · first-candidate null usage note · NONE via real claim entry · tierOfPolicyModel · YAML none comment.
+  ...fuelKeysR3EdgesScenarios,
 ];

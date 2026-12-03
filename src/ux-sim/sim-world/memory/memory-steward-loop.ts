@@ -403,7 +403,100 @@ async function runFaults(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   return { ok: true };
 }
 
+// MEMORY-STEWARD-SERIES-FLOOD — the 12-03 live failure, replayed. TC's seat memory held 180 `mail-digest-TC-<stamp>` cards
+// (src/msg/msg-ack-digest.ts writes one per bulk ack) and 2 real lessons; the canary asked 180 stamp-blind questions that only
+// one card per tie could answer → canary 13/180 (0.0722), KPI 0.3485 for 23 ticks, and 23 identical L0 cards to COS.
+// Expect: tick 1 archives the old series losslessly (newest series_keep_latest kept), both lessons stay in MEMORY.md,
+// canary ≥ min; a breach that lasts 3 ticks mails L0 ONCE; recovery closes the episode; the next breach mails once more.
+const FLOOD_DIGESTS = 180; // 출처: 12-03 live TC seat memory (ls | grep -c mail-digest-TC = 180)
+async function runSeriesFlood(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const root = join(ctx.universeRoot, `steward-flood-s${ctx.seed}-${ctx.engine}`);
+  const stateRoot = join(root, 'state');
+  const memBase = join(root, 'mem');
+  mkdirSync(stateRoot, { recursive: true });
+  const t0 = Date.parse('2026-12-03T12:54:00.000Z') + ctx.seed * HOUR_MS;
+  const tcDir = seatMemoryDir('TC', memBase);
+  const digestNames: string[] = [];
+  for (let i = 0; i < FLOOD_DIGESTS; i += 1) {
+    const at = new Date(Date.parse('2026-12-02T09:00:00.000Z') + i * 9 * 60_000);
+    const stamp = `${at.toISOString().slice(0, 10).replace(/-/g, '')}-${at.toISOString().slice(11, 16).replace(':', '')}`;
+    const name = `mail-digest-TC-${stamp}`;
+    digestNames.push(name);
+    writeRawCard(tcDir, {
+      name, type: 'project', mtimeMs: at.getTime(),
+      description: `TC acked ${2 + (i % 5)} mails: 0 decisions · 0 alerts · ${i % 3} requests · 0 info`,
+      body: `- 1× LAND-GRAPH · request [[사건 pr-${39000 + i}]] → acked (#${284000 + i})`,
+    });
+  }
+  const lessons = ['tc-batch-followups-avoid-pingpong', 'tc-avoid-duplicate-followups'];
+  writeRawCard(tcDir, { name: lessons[0]!, type: 'feedback', description: 'TC 반복 깨움·우편 왕복을 줄이는 수행선 점검 방식', body: '후속 칸은 한 번에 묶어 보낸다.' });
+  writeRawCard(tcDir, { name: lessons[1]!, type: 'feedback', description: 'TC 중복 후속 칸을 만들지 않는 점검', body: '같은 결함의 후속 칸은 하나만 연다.' });
+
+  const card = loadCard(AGENT_ID);
+  const policy: MemoryStewardPolicy = memoryStewardPolicy((k) => {
+    const v = card.policies?.[k];
+    if (typeof v !== 'number') throw new Error(`missing policy ${k}`);
+    return v;
+  });
+  const mails: Array<{ key: string; to: string; body: string; kind: string }> = [];
+  const ports = makePorts(stateRoot, card.supervisor, mails);
+  let forceMiss = false;
+  const body = createMemoryStewardBody({ stateRoot, card }, {
+    ...liveMemoryStewardDeps({ stateRoot, card }),
+    seatDir: (seat) => seatMemoryDir(seat, memBase),
+    // fault injection: an unanswerable canary keeps the KPI breached for as many ticks as the scene wants
+    canaryQuestions: (seat) => (forceMiss && seat === 'TC' ? [{ id: 'canary:ghost', query: 'ghost lighthouse zebra 확인', expectedCard: 'ghost-card' }] : undefined),
+    post: (k, to, b, kind) => ports.post(k, to, b, kind),
+  });
+  const tick = async (hour: number) => supervisorTick(card, body, ports, new Date(t0 + hour * HOUR_MS));
+
+  // tick 1 — the flood is consolidated
+  const r1 = await tick(0);
+  if (r1.def.refused) return fail('agent-yaml-refused', r1.def.refused);
+  const active = listSeatMemories(tcDir).map(e => e.name);
+  const keptDigests = active.filter(n => n.startsWith('mail-digest-TC-'));
+  const keep = policy.seriesKeepLatest;
+  if (keep === undefined) return fail('series-keep-latest-missing', card.policies);
+  const expectKept = digestNames.slice(-keep);
+  if (JSON.stringify(keptDigests.sort()) !== JSON.stringify([...expectKept].sort())) return fail('series-not-trimmed', { kept: keptDigests.length, expectKept: expectKept.length });
+  for (const l of lessons) if (!active.includes(l)) return fail('lesson-lost', { l, active });
+  const archiveRoot = join(tcDir, '_steward_archive');
+  const archived = existsSync(archiveRoot)
+    ? readdirSync(archiveRoot).flatMap(d => readdirSync(join(archiveRoot, d))).filter(f => f.startsWith('series-mail-digest-TC-'))
+    : [];
+  if (archived.length !== FLOOD_DIGESTS - keep) return fail('series-not-archived-losslessly', { archived: archived.length });
+  const idx = buildSeatMemoryIndexBlock('TC', tcDir, { maxLines: policy.coreBlockMaxLines, maxBytes: policy.coreBlockMaxBytes, nowMs: t0 });
+  if (!idx || !lessons.every(l => idx.block.includes(l))) return fail('lesson-not-in-core-block', idx?.block ?? null);
+  const st1 = readStewardState(agentHome(stateRoot, AGENT_ID));
+  if (st1.kpi.canary_recall_hit_rate < policy.canaryRecallHitRateMin) return fail('canary-still-low', st1.kpi);
+
+  // ticks 2-4 — a breach that lasts 3 ticks → ONE L0 card (12-03: 23 cards for one episode)
+  const breachMails = () => mails.filter(m => m.key.startsWith(`${AGENT_ID}:breach:`));
+  forceMiss = true;
+  for (const h of [1, 2, 3, 4]) await tick(h);
+  if (breachMails().length !== 1) return fail('breach-episode-not-one-card', breachMails().map(m => m.key));
+  // tick 5-6 — recovery closes the episode
+  forceMiss = false;
+  for (const h of [5, 6]) await tick(h);
+  const st2 = readStewardState(agentHome(stateRoot, AGENT_ID));
+  if (st2.breachSince !== null) return fail('episode-not-closed', st2);
+  // ticks 7-9 — a new breach is a new episode → one more card
+  forceMiss = true;
+  for (const h of [7, 8, 9]) await tick(h);
+  if (breachMails().length !== 2) return fail('new-episode-not-carded', breachMails().map(m => m.key));
+
+  ctx.recorder.event('memory-steward.series-flood', {
+    seed: ctx.seed, engine: ctx.engine, kept: keptDigests.length, archived: archived.length, canary: st1.kpi.canary_recall_hit_rate, breachCards: 2,
+  });
+  return { ok: true };
+}
+
 export const MEMORY_STEWARD_LOOP_SCENARIOS: readonly SimWorldScenario[] = [
+  {
+    id: 'MEMORY-STEWARD-SERIES-FLOOD',
+    title: 'memory-steward 12-03 replay: 180 stamped digest cards → newest kept · rest archived losslessly · lessons stay · canary >= min · one L0 card per breach episode',
+    run: runSeriesFlood,
+  },
   {
     id: 'MEMORY-STEWARD-LOOP-E4',
     title: 'memory-steward plugin (memory-steward.observe): 4 coordinators (OP·BRD·TC·JUD) 3→1 dedup · 0 superseded/expired · cap ok · canary >= 0.95',

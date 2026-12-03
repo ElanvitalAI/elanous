@@ -50,6 +50,29 @@ function tokenWithAccountId(accountId: string): string {
   return `header.${payload}.signature`;
 }
 
+// ⛔⭐ 파일 전체 상태 격리(12-03 사고) — 자리 패널은 `ELANOUS_STATE_DIR=~/.elanous`(source=explicit)를 내보낸다.
+//   `authStorePath()` 는 XDG 보다 그 명시값을 먼저 따르므로, 아래 «stored mirror» 시험이 XDG 만 바꾸고
+//   `writeFile(authStorePath(), …)` 를 하면 ***운영 ~/.elanous/auth.json 을 `{ 'openai-codex:b': … }` 한 줄로 덮었다.***
+//   ⇒ preload(#42216)와 별개로 이 파일 «스스로» 시험마다 새 임시 뿌리를 명시 격리로 세운다.
+const fileEnvKeys = ['ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'XDG_CONFIG_HOME'] as const;
+let fileSavedEnv: Partial<Record<typeof fileEnvKeys[number], string>> = {};
+let fileStateRoot = '';
+beforeEach(() => {
+  fileSavedEnv = Object.fromEntries(fileEnvKeys.map((key) => [key, process.env[key]]));
+  fileStateRoot = mkdtempSync(join(tmpdir(), 'codex-reset-credits-state-'));
+  process.env.ELANOUS_STATE_DIR = fileStateRoot;
+  process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+  delete process.env.XDG_CONFIG_HOME;
+});
+afterEach(() => {
+  for (const key of fileEnvKeys) {
+    const value = fileSavedEnv[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(fileStateRoot, { recursive: true, force: true });
+});
+
 describe('Codex reset credits', () => {
   test('lists credits with authenticated GET headers and records success', async () => {
     const path = await authFile();
@@ -98,6 +121,8 @@ describe('Codex reset credits', () => {
     const priorXdg = process.env.XDG_CONFIG_HOME;
     process.env.XDG_CONFIG_HOME = configHome;
     try {
+      // ⛔ 쓰기 전에 «어디에» 쓰는지 확인한다 — 임시 뿌리 밖이면 운영 자격을 덮는다.
+      expect(authStorePath().startsWith(fileStateRoot)).toBe(true);
       await mkdir(dirname(authStorePath()), { recursive: true });
       await writeFile(authStorePath(), JSON.stringify({
         version: 1,
@@ -311,7 +336,8 @@ describe('reset credit expiry unified usage wiring', () => {
       'expiring-soon', 'unknown-expiry', 'unavailable',
     ]);
     const text = formatUnifiedUsage(report);
-    expect(text).toContain('EXPIRING-SOON expires=2026-08-11T00:00:00.000Z');
+    // #40656(FALLBACK-SUBSCRIPTION-FIRST)부터 임박 칸은 무엇이 임박한지(reset-credit)를 함께 적는다.
+    expect(text).toContain('EXPIRING-SOON reset-credit expires=2026-08-11T00:00:00.000Z');
     expect(text).toContain('available expiry=unknown');
     expect(text).toContain('unavailable (request)');
   });

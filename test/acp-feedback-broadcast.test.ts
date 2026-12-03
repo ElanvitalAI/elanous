@@ -14,10 +14,7 @@
 //     envelopes (#22475) — a plain ACP client (Zed …) gets nothing.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import {
-  ClientSideConnection,
-  ndJsonStream,
-} from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 
 import {
   getActiveAcpFeedbackBroadcaster,
@@ -40,7 +37,7 @@ import {
 import { parseElanousFeedbackEnvelope } from '../src/acp/elanous-extensions.js';
 
 interface ClientChannel {
-  conn: ClientSideConnection;
+  conn: acp.ClientConnection;
   updates: Array<{ sessionId: string; update: unknown }>;
   disconnect: () => Promise<void>;
 }
@@ -98,15 +95,15 @@ async function bootFanoutServer(opts: { numClients: number }): Promise<FanoutHar
 
   const channels: ClientChannel[] = bridges.map((b, i) => {
     const updates: ClientChannel['updates'] = [];
-    const stream = ndJsonStream(b.b.writable, b.b.readable);
-    const conn = new ClientSideConnection(() => ({
-      async sessionUpdate(notification: { sessionId: string; update: unknown }) {
+    const stream = acp.ndJsonStream(b.b.writable, b.b.readable);
+    const conn = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async ({ params: notification }) => {
         updates.push({ sessionId: notification.sessionId, update: notification.update });
-      },
-      async requestPermission() {
+      })
+      .onRequest(acp.methods.client.session.requestPermission, async () => {
         return { outcome: { outcome: 'cancelled' as const } };
-      },
-    }), stream);
+      })
+      .connect(stream);
     return {
       conn,
       updates,
@@ -120,15 +117,15 @@ async function bootFanoutServer(opts: { numClients: number }): Promise<FanoutHar
 
   const initializeAndNewSession: FanoutHarness['initializeAndNewSession'] = async (idx, o) => {
     const ch = channels[idx]!;
-    await ch.conn.initialize({ protocolVersion: 1, clientCapabilities: capsFor(o?.aware) });
-    const resp = await ch.conn.newSession({ cwd: process.cwd(), mcpServers: [] });
+    await ch.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: capsFor(o?.aware) });
+    const resp = await ch.conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
     return resp.sessionId;
   };
 
   const initializeAndLoadSession: FanoutHarness['initializeAndLoadSession'] = async (idx, sessionId, o) => {
     const ch = channels[idx]!;
-    await ch.conn.initialize({ protocolVersion: 1, clientCapabilities: capsFor(o?.aware) });
-    await ch.conn.loadSession({ sessionId, cwd: process.cwd(), mcpServers: [] });
+    await ch.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: capsFor(o?.aware) });
+    await ch.conn.agent.request(acp.methods.agent.session.load, { sessionId, cwd: process.cwd(), mcpServers: [] });
   };
 
   return {

@@ -1,4 +1,4 @@
-// TA-GRAPH-1124 PR-3 (SI-ENGINE-GRAPH-DRIVER) — selfImplement.engine 선택 · runGraph(si-pipeline) 드라이버 ·
+// TA-GRAPH-1124 PR-3 (SI-ENGINE-GRAPH-DRIVER) → HARNESS-TO-GRAPH-COMPLETE 2c — runGraph(si-pipeline) 드라이버 하나 ·
 // 결과 JSON engine/graphRunId · legacy 기준선 대비 parity 12/12 (+ 보조 2 = 14/14).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { runSelfImplement } from '../orchestrator.js';
 import { seams as baseSeams } from '../test-seams.js';
 import { compareEngines, diffWalks, runScenario, type SiWalk } from './parity.js';
 import { SI_PARITY_SCENARIOS } from './parity-scenarios.js';
-import { resolveSelfImplementEngine } from './si-engine.js';
+import { parseSelfImplementEngine } from './si-engine.js';
 
 const PRIOR = {
   ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR,
@@ -44,24 +44,18 @@ const BASELINE_PATH = join(import.meta.dir, '__fixtures__', 'si-parity-legacy-ba
 const runGraphEngine = (opts: Parameters<typeof runSelfImplement>[0]) =>
   runSelfImplement({ ...opts, engine: 'graph' });
 
-describe('selfImplement.engine 선택 및 user-config 파싱', () => {
-  test('explicit > userConfig > legacy 기본 우선순위', () => {
-    expect(resolveSelfImplementEngine(undefined, undefined)).toBe('legacy');
-    expect(resolveSelfImplementEngine(undefined, 'graph')).toBe('graph');
-    expect(resolveSelfImplementEngine('legacy', 'graph')).toBe('legacy');
-    expect(resolveSelfImplementEngine('graph', 'legacy')).toBe('graph');
+describe('엔진은 그래프 하나 (HARNESS-TO-GRAPH-COMPLETE 2c)', () => {
+  test("옛 호스트·설정이 보내는 'legacy' 도 그래프로 읽는다 · 알 수 없는 값은 버린다", () => {
+    expect(parseSelfImplementEngine('graph')).toBe('graph');
+    expect(parseSelfImplementEngine('legacy')).toBe('graph');
+    expect(parseSelfImplementEngine('bogus')).toBeUndefined();
   });
 
-  test('tools.selfImplement.engine 은 legacy|graph 를 파싱하고 알 수 없는 값은 legacy 기본으로 떨어뜨린다', () => {
-    const readEngine = (engine: string) => {
-      const cfgPath = join(stateDir, `user-config-${engine}.json`);
-      writeFileSync(cfgPath, JSON.stringify({ tools: { selfImplement: { engine } } }), 'utf8');
-      return reloadUserConfig(cfgPath).tools.selfImplement.engine;
-    };
+  test('tools.selfImplement.engine 은 은퇴 — 설정에 있어도 읽힌 설정에 남지 않는다', () => {
+    const cfgPath = join(stateDir, 'user-config-engine-retired.json');
+    writeFileSync(cfgPath, JSON.stringify({ tools: { selfImplement: { engine: 'legacy' } } }), 'utf8');
     try {
-      expect(readEngine('graph')).toBe('graph');
-      expect(readEngine('legacy')).toBe('legacy');
-      expect(readEngine('bogus')).toBeUndefined();
+      expect(Object.hasOwn(reloadUserConfig(cfgPath).tools.selfImplement, 'engine')).toBe(false);
     } finally {
       resetUserConfig();
     }
@@ -104,20 +98,6 @@ describe('결과 JSON engine / graphRunId 및 si-pipeline 런 원장 영속화',
     expect(persisted.graphId).toBe('si-pipeline');
     expect(persisted.runId).toBe(json.graphRunId!);
     expect(persisted.path).toEqual(['implement', 'gate', 'review', 'open-pr', 'merge', 'merged']);
-  }, 60_000); // Source: R-TST36 — runSelfImplement 가짜 seam 1회 실행 여유.
-
-  test('engine=legacy 결과 JSON 은 engine:"legacy" 이고 graphRunId 를 싣지 않는다', async () => {
-    const res = await runSelfImplement({
-      feature: 'si-engine legacy result json',
-      engine: 'legacy',
-      autoMerge: true,
-      seams: makeHappySeams(),
-    });
-    const json = JSON.parse(JSON.stringify(res)) as { engine?: string; graphRunId?: string; stage: string; ok: boolean };
-    expect(json.ok).toBe(true);
-    expect(json.stage).toBe('merged');
-    expect(json.engine).toBe('legacy');
-    expect(json.graphRunId).toBeUndefined();
   }, 60_000); // Source: R-TST36 — runSelfImplement 가짜 seam 1회 실행 여유.
 
   test('engine=graph 에서 implement 시간초과(StepTimeoutError)에도 engine 과 graphRunId 가 결과에 남는다', async () => {

@@ -1,0 +1,80 @@
+# Elan organ — event prep (ELAN-ORGAN-LIVE-STARTELAN ⊕ ELAN-ORGAN-AGGREGATE-CHECK ⊕ ELAN-DEPT-TEMPLATES · 0.4.5 · 대표 12-03 경동기획 «전시 행사
+# 준비 한 번에» · 23:3x «엘란의 군집으로»). One exhibition RFP's department units → one REAL task Elan per department (startElan · own lease ·
+# own workdir body · own memory · own brain) through the one assignment door → each writes its elan-artifact@1 envelope → the captain
+# aggregates one proposal package and runs the consistency checks below (graph verify nodes) → a conflict is a Jev decision → the owner
+# department redoes its part on a new Elan → package-ok → dissolve with a memory note. Every step is an organ-event@1 line.
+# Run: eln elan organs --run event-prep --units <units.json>   (units = [{id, role: mice|design|admin|promo, goal}])
+# Not ticked by the resident shadow ticker (`--tick` skips live organs): the caller convenes it with its units (form.source = the list).
+apiVersion: elanous/elan-organ@1
+id: event-prep
+title: "Event prep — one exhibition RFP in, one checked proposal package out"
+goal: "Every department unit of the RFP has an artifact whose numbers agree with the RFP and with each other — packaged and checked"
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "Convenes on the RFP's units (the live driver acts as the convener it was asked to run)" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Reaps a dead department Elan — its units go back to the board on a new lease" }
+  - { role: mice, kind: task, template: mice-analyst, isolation: none, max: $policies.one_per_dept, brain: brain-high, label: "MICE", color: "#5b5bd6", duty: "RFP analysis → requirements table ⊕ proposal draft" }
+  - { role: design, kind: task, template: booth-designer, isolation: none, max: $policies.one_per_dept, brain: claude-acp, label: "Design", color: "#b4387a", duty: "Booth image ⊕ 3D mock-up at the required area" }
+  - { role: admin, kind: task, template: admin-sheet, isolation: none, max: $policies.one_per_dept, brain: brain-base, label: "Admin", color: "#b8862b", duty: "Budget ⊕ schedule sheet with live formulas" }
+  - { role: promo, kind: task, template: promo-video, isolation: none, max: $policies.one_per_dept, brain: gemini-acp, label: "Promo", color: "#0fa3a3", duty: "Promo teaser from the booth design" }
+form:
+  source: unit-list            # the caller's units (eln elan organs --run … --units) — not a shadow adapter
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, mice, doctor]
+verbs:                          # names only; calls come from graphs/units/verbs/verbs.yaml
+  - { verb: research }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: captain
+  arg: { max_edits: $policies.arg_max_edits, allowed_kinds: [agent], authority: [repair, add-node] }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.artifact, organ.aggregate, organ.dissolved]
+  subscribers: [convener, doctor, mice, design, admin, promo]
+package:                        # aggregate@1 over artifact envelopes (kit/elan-organ/aggregate-package.ts)
+  package:
+    id: proposal-package
+    title: "Proposal package"
+    parts:
+      - { role: mice, artifact: mice.requirements, required: true }
+      - { role: design, artifact: design.booth-3d, required: true }
+      - { role: admin, artifact: admin.budget, required: true }
+      - { role: promo, artifact: promo.teaser, required: false }
+  checks:
+    - { id: booth-area-design, label: "Booth area — design", left: design.booth-3d.booth_area_m2, op: eq, right: mice.requirements.booth_area_m2, owner: design }
+    - { id: booth-area-budget, label: "Booth area — budget", left: admin.budget.booth_area_m2, op: eq, right: mice.requirements.booth_area_m2, owner: admin }
+    - { id: budget-cap, label: "Budget within the RFP cap", left: admin.budget.total_krw, op: lte, right: mice.requirements.budget_cap_krw, owner: admin }
+    - { id: schedule, label: "Schedule weeks", left: admin.budget.weeks, op: eq, right: mice.requirements.weeks, owner: admin }
+  conflict: { site: elan.organ.aggregate-conflict, max_reassign: $policies.max_reassign }
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  one_per_dept: 1      # one Elan per department at a time (a rework waits for its department's running Elan)
+  units_min: 1
+  window_min: 1440
+  idle_dissolve_min: 60
+  elan_runs_max: 10    # 4 departments ⊕ rework ⊕ one death per department
+  wall_min: 120
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 1
+  max_reassign: 2

@@ -6564,7 +6564,8 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
         reportTuiTurn('idle');
         const failedTurnRaw = autowakeTurnFailureRaw;
         autowakeTurnFailureRaw = null;
-        if (phase.turnEnd !== false) { seatAutowake.noteTurnEnded({ sessionId: currentChatPersonaSessionId(), lastLine: chatLines.at(-1) ?? '', errorDetail: failedTurnRaw ?? undefined }); seatMailInbox?.noteTurnEnded(); }
+        const turnFailed = failedTurnRaw !== null || chatLines.slice(chatLinesStartIndex).some((line) => /✘ 실패|응답 취소|취소됨/.test(line));
+        if (phase.turnEnd !== false) { seatAutowake.noteTurnEnded({ sessionId: currentChatPersonaSessionId(), lastLine: chatLines.at(-1) ?? '', errorDetail: failedTurnRaw ?? undefined }); seatMailInbox?.noteTurnEnded({ failed: turnFailed }); }
         try {
           // «이번 턴»이 그린 줄만 본다 — 앞 턴의 ✘·취소 표시가 이번 턴 판정에 새지 않게(r1 must-fix).
           const turnLines = chatLines.slice(chatLinesStartIndex);

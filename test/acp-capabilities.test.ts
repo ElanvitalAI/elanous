@@ -137,12 +137,22 @@ describe('parsePeerCapabilities', () => {
 });
 
 describe('defaultAgentCapabilities', () => {
-  test('claude baseline — all off except text/resource_link', () => {
+  test('claude baseline — claude-agent-acp 0.81.2 capture (image · load · fork/list/resume/close · mcp)', () => {
     const c = defaultAgentCapabilities('claude');
-    expect(c.prompt.image).toBe(false);
+    expect(c.prompt.image).toBe(true);
     expect(c.prompt.audio).toBe(false);
-    expect(c.loadSession).toBe(false);
+    expect(c.prompt.embeddedContext).toBe(true);
+    expect(c.loadSession).toBe(true);
+    expect(c.session).toEqual({ fork: true, list: true, resume: true, close: true });
+    expect(c.mcp).toEqual({ http: true, sse: true });
     expect(c.protocolVersion).toBe(ELANOUS_PROTOCOL_VERSION);
+  });
+
+  test('agy baseline — agy 1.5.20 capture (image · load · no fork · no mcp transports)', () => {
+    const c = defaultAgentCapabilities('agy');
+    expect(c.prompt.image).toBe(true);
+    expect(c.session).toEqual({ fork: false, list: true, resume: true, close: true });
+    expect(c.mcp).toEqual({ http: false, sse: false });
   });
 
   test('gemini advertises image', () => {

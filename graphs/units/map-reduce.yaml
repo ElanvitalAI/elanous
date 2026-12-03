@@ -1,0 +1,42 @@
+# MAP-REDUCE@1 (SUBAGENT-SCALE-OUT core · 대표 12-04 01:55 «map reduce 를 돌릴 수 있는 구조를 만들어야 지금의 사슬을 더 빨리 끊고
+# 개선할 수 있습니다»). One reusable unit: split → fan-out → per-shard run → fan-in → reduce → decision.
+#   map    (handler:map-reduce-map) — split the input by graphs/policies/map-reduce.yaml `split:` (items · groups · given: shards
+#          an upstream code/LLM node produced), fan the shards out through the subagent scale-out scheduler (local subagent slots
+#          → worker-host child harness by RAM slots → Pod · graphs/policies/subagent-scale-out.yaml), run each shard (an agent
+#          child: input.run.prompt · or a command child: input.run.argv · `{shard}` = the shard payload), fan in (first ok result
+#          per shard wins · a failed shard re-runs on another host ≤ retry.per_shard · one lease per shard · cancel = the run's
+#          abort signal), reduce (concat · aggregate = aggregate@1's checks · none). Progress → node-progress events per shard.
+#   decide (handler:map-reduce-decide) — pass · refuse · fallback · cancelled by `decision:` (ok shards ÷ shards).
+# Input: { split: { strategy?, items? | groups? | shards? }, run: { kind: agent, prompt, subagentType?, budgetMinutes? } |
+#          { kind: command, argv }, reduce?: concat | aggregate | none, description? }
+# Code callers use the same core directly: src/worker/map-reduce.ts runMapReduce.
+graph_id: map-reduce
+version: 1
+entry_node: map
+terminal_nodes: [pass, refuse, fallback, cancelled]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [pass, refuse, fallback, cancelled]
+nodes:
+  - node_id: map
+    kind: agent  # handler nodes are `agent` (verb units do the same)
+    recipe: 'handler:map-reduce-map'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - node_id: decide
+    kind: agent
+    recipe: 'handler:map-reduce-decide'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: pass, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: refuse, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: fallback, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: cancelled, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - from: map
+    on: outcome
+    map: { mapped: decide, refused: refuse, cancelled: cancelled }
+  - from: decide
+    on: outcome
+    map: { pass: pass, refuse: refuse, fallback: fallback, cancelled: cancelled }

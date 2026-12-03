@@ -33,6 +33,7 @@ import { getCatalog, isolatedCatalogTestUniverse } from '../registry/loader.js';
 import { isLiveVerifiedOpenRouterModel, liveLookupOpenRouterModel, OPENROUTER_SNAPSHOT_STALE_DAYS, readFoldSnapshotAgeDays, upstreamOpenRouterId } from '../registry/discovery/openrouter-live-resolve.js';
 import { singleRunAsJobResult } from '../self-implement/self-implement-cli.js';
 import { superviseRun, type SupervisorDecision, type SupervisorStopReason } from './run-supervisor.js';
+import { classifyRelaunchFailure, decideRetry, DEFAULT_MAX_RETRY_ATTEMPTS, type RetryFailureClass } from '../self-implement/retry-attempt-policy.js';
 import { readDecomposeProposals, orderPiecesTopologically } from './decompose-proposal.js';
 import { observeFrontNodeEntry } from './graph-front-nodes.js';
 import { goalCauseObservedFromFailureClassification, type SelfDevJobResult } from './orchestrate.js';
@@ -1137,6 +1138,34 @@ export async function executeDevSelfRun(
     let promotedPieces: readonly { id: string; feature: string; dependsOn: readonly string[]; goalType?: string }[] | undefined;
     let promotedDecomposition = false;
     let shardResults: readonly SelfDevJobResult[] | undefined;
+    let relaunchAttempts = 0;
+    let relaunchConsecutiveSameClass = 0;
+    let lastRelaunchFailureClass: RetryFailureClass | undefined;
+    // 칸59 TA-RETRY-VISIBLE-NO-AUTO — 자동 재발사 직전 판정: 첫 재시도는 허용, 같은 실패 클래스 연속 2회면
+    // halt-for-human (execute 를 다시 부르지 않고 빈 라운드로 돌아간다 — 사람 판단 대기).
+    // 성공 라운드(ok:true·성공 stage)는 분류되지 않으므로 rounds 재실행을 막지 않는다.
+    const gateRelaunchRetry = (previous: readonly { stage?: string; ok?: boolean }[]): boolean => {
+      const lastJob = previous.at(-1);
+      const retryClass = lastJob === undefined ? undefined : classifyRelaunchFailure(lastJob);
+      if (retryClass !== undefined && retryClass === lastRelaunchFailureClass) relaunchConsecutiveSameClass += 1;
+      else { relaunchConsecutiveSameClass = retryClass === undefined ? 0 : 1; lastRelaunchFailureClass = retryClass; }
+      const retryDecision = decideRetry({
+        ...(retryClass === undefined ? {} : { lastFailureClass: retryClass }),
+        consecutiveSameClass: relaunchConsecutiveSameClass,
+        attempt: relaunchAttempts,
+        maxAttempts: DEFAULT_MAX_RETRY_ATTEMPTS,
+      });
+      if (retryDecision.action === 'halt-for-human') {
+        try {
+          debug.log('self-dev.supervisor', 'relaunch-retry-halted', {
+            surface: 'dev', reason: retryDecision.reason, attempt: retryDecision.attempt, consecutiveSameClass: relaunchConsecutiveSameClass,
+          });
+        } catch { /* fail-open */ }
+        return true;
+      }
+      relaunchAttempts = retryDecision.attempt;
+      return false;
+    };
     const retainConfirmedMerge = (candidate: SelfImplementResult): void => {
       if (candidate.stage === 'merged' && candidate.merged === true) {
         confirmedMerge = candidate;
@@ -1224,6 +1253,7 @@ export async function executeDevSelfRun(
         const repairJobs = previous.flatMap((job) => repairGoals?.[job.taskId] === undefined ? [] : [{ job, goal: repairGoals[job.taskId]! }]);
         if (repairJobs.length > 0 && supervise.executePiece !== undefined) {
           if (recordRestart('relaunch', previous.at(-1)!)) return [];
+          if (gateRelaunchRetry(previous)) return [];
           executedRounds += 1;
           // Every authored repair goal runs (one per oscillating task), each keeping its task's goal feature so a
           // second oscillation is recognised as «already repaired».
@@ -1287,6 +1317,8 @@ export async function executeDevSelfRun(
           } catch { /* fail-open */ }
         }
         if (recordRestart('relaunch', previous.at(-1)!)) return [];
+        // 칸59 TA-RETRY-VISIBLE-NO-AUTO — execute(relaunch) 직전 정책 조회: 같은 클래스 연속 2회면 execute 없이 정지.
+        if (gateRelaunchRetry(previous)) return [];
         executedRounds += 1;
         const rerunResult = recordResult(await execute(relaunch));
         retainConfirmedMerge(rerunResult);

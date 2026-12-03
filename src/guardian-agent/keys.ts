@@ -26,7 +26,9 @@ export function credentialEntries(creds: readonly CredentialIn[], nowMs: number)
     // only points at its CODEX_HOME · lastRefresh = the import time) is `unknown`, never `stale` — the 30× false alarm on
     // codex team/third whose tokens were live (live deps read <codexHome>/auth.json for the real numbers · pulse.ts).
     const stopped = Number.isFinite(refreshedMs) && nowMs - refreshedMs > KEY_STALE_MS && c.expiresAt !== null && c.expiresAt < nowMs;
-    const status = !c.connected || stopped ? 'stale' : c.expiresAt === null && Number.isFinite(refreshedMs) && nowMs - refreshedMs > KEY_STALE_MS ? 'unknown' : 'ok';
+    // FUEL-KEYS-R3-EDGES (#40656 r3): undecodable exp + missing/undecodable last_refresh is `unknown`, never `ok`.
+    const unknownMeta = c.expiresAt === null && (!Number.isFinite(refreshedMs) || nowMs - refreshedMs > KEY_STALE_MS);
+    const status = !c.connected || stopped ? 'stale' : unknownMeta ? 'unknown' : 'ok';
     return { kind: 'credential' as const, id: credentialId(c), owner: null, status, lastSeen: c.lastRefresh,
       facts: { connected: c.connected, expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString() : null, lastRefresh: c.lastRefresh, ...(c.home ? { home: c.home } : {}), ...(stopped ? { why: `no refresh > ${gp('key_stale_days')}d and access expired` } : !c.connected ? { why: 'disconnected' } : {}) } };
   });

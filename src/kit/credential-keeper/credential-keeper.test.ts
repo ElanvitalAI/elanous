@@ -39,7 +39,12 @@ describe('kit/credential-keeper — pure rules (literal)', () => {
     expect(refreshDue({ provider: 'grok', expiresAt: T, lastRefresh: null }, T, P)).toBe(null);
     expect(refreshDue({ provider: 'x', expiresAt: T, lastRefresh: null, home: '/h', refreshable: false }, T, P)).toBe(null);
     expect([credentialId({ provider: 'openai-codex:team' }), credentialId({ provider: 'codex-home:team:.codex-team-owner' })]).toEqual(['oauth:openai-codex:team', 'codex-home:team:.codex-team-owner']);
-    expect(unrefreshedSoon([{ provider: 'a', expiresAt: T + 47 * 3_600_000, lastRefresh: null }, { provider: 'b', expiresAt: T + 49 * 3_600_000, lastRefresh: null }, { provider: 'c', expiresAt: null, lastRefresh: null }], T, 48).map(c => c.provider)).toEqual(['a']);
+    expect(unrefreshedSoon([
+      { provider: 'a', home: '/h/a', expiresAt: T + 47 * 3_600_000, lastRefresh: null },
+      { provider: 'b', home: '/h/b', expiresAt: T + 49 * 3_600_000, lastRefresh: null },
+      { provider: 'c', home: '/h/c', expiresAt: null, lastRefresh: null },
+      { provider: 'grok', expiresAt: T + 10 * 3_600_000, lastRefresh: null },
+    ], T, 48).map(c => c.provider)).toEqual(['a']);
     expect(refreshAdvanced({ before: { lastRefresh: '2026-11-20T00:00:00Z', expiresAt: null }, after: { lastRefresh: '2026-11-20T00:00:00Z', expiresAt: null } })).toBe(false);
     expect(refreshAdvanced({ before: { lastRefresh: '2026-11-20T00:00:00Z', expiresAt: null }, after: { lastRefresh: '2026-11-28T00:00:00Z', expiresAt: null } })).toBe(true);
     const card = reloginCard('codex-home:third:.codex-third-owner', '/Users/x/.codex-third-owner', 'access 5.0h left < 48h', 'not advanced', 'owner-host');

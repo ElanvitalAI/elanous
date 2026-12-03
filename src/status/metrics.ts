@@ -93,9 +93,10 @@ export function recordTurn(input: RecordTurnInput): SessionMetrics {
   const cacheReadTokens = input.usage?.cacheReadTokens ?? 0;
   const cacheWriteTokens = input.usage?.cacheWriteTokens ?? 0;
 
-  const priced = costForUsageDetailed(input.model, {
-    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-  });
+  // ACP-PARITY-METERING: an `agy:`/`claude:` turn is included in the user's subscription — a known $0, not an unpriced turn.
+  const priced = /^(agy|claude):/i.test(input.model)
+    ? { usd: 0, known: true }
+    : costForUsageDetailed(input.model, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
   const turnCost = priced.usd;
   if (!priced.known) singleton.unpricedTurns += 1;
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MEMBER-PERKS-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-03 MEMBER-PERKS-SYNC (this PR)",
+      "reason": "회원 특권 동기화 래더: 프로필 판정(desktop os · 8GB+ · 구독 1 · 회원 금고 전제) → 12월 배치 «키 붙여넣기 → 금고로»(원문 echo 금지) → 주입만(파일·환경·대화 원문 잔존 금지) → 가림·감지(SECRET_PATTERN 자동 마스킹) → 구독 로그인 보관(만료 감지 → 재로그인 1회) → 회원 특권 표 7항목(vault-sync · subscription-login-keeping · market-member-items · app-deploy-space · credits · seminar-education · enterprise-join) → 새 PC 복원(로그인만 · 등록 머신 pubkey SHA256 fingerprint 필수 · 머신 상한 5 · 전송 중 원문 금지) → 실기 복원(live-issued id 필수 · sim 접두 거부 · 5분 이내 300000ms 관문), with fail-closed rejections at every stage and sim honesty (시뮬은 실기를 주장하지 않는다) — 5 seeds · legacy+graph"
+    }
+  }
+}

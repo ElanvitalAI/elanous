@@ -1,7 +1,15 @@
-# HQ-STANDBY-MSB1 — warm standby & tier-2 emergency cloud HQ failover policy.
+# HQ-STANDBY — standby & tier-2 emergency cloud HQ failover policy (was HQ-STANDBY-MSB1 · CLOUD-HQ-FORMAL 12-03).
 # Reader: src/hq/standby-policy.ts (one reader). Change policy values here, not in TS.
 # Concrete host names live in federation.yaml (hq.authorityLocation · hq.address · hq.standby · hosts), never here.
+# CLOUD-HQ-FORMAL (대표 12-03 14:1x): the HQ is a cloud host since 12-02; office hosts are capacity hosts, not the default
+# standby. src/hq/declaration.ts reads the HQ (lease holder ⊕ hq.authorityLocation) and the standby (below) — no host literal.
 version: 1
+
+# Which federation.yaml hq.standby slot is the standby: the first declared slot that is not the HQ itself.
+# cloud first — an always-on cloud standby; the warm slot (an office host) is optional capacity, used only when declared.
+standby_order:
+  - cloud
+  - warm
 
 # Guardian heartbeat silence threshold before declaring primary HQ unreachable (seconds).
 silence_threshold_sec: 300

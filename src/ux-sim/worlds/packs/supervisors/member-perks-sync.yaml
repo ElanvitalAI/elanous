@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-MEMBER-PERKS-SYNC
+    module: src/ux-sim/sim-world/supervisors/member-perks-sync.ts

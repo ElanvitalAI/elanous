@@ -1,0 +1,229 @@
+// LAND-CHECKS-REMOTE-BY-CAPACITY (0.4.5 P0) — land-time tsc and isolation checks run on a remote host, never on HQ.
+// S: the isolation gate ran on the HQ host (isolation-merge-check.sh) and tsc hosts were tried in ledger order (mbp first).
+// A: one bundle (PR head ⊕ main since their merge base) → scp → `ssh <host> bash -s -- <pr> <head> <main> <bundle>` with
+//    scripts/land/<kind>-remote.sh as stdin · hosts ranked by the guardian's capacity facts (src/land-graph/land-check-hosts.ts) ·
+//    first verdict (passed · failed · conflict) wins, unmeasured / ssh 255 / timeout → next host · numbers = graphs/policies/land-checks-remote.yaml.
+// 세 얼굴: 관측 = `<KIND>_PREFLIGHT result=… host=… secs=…` ⊕ `LAND_CHECK_HOSTS ordered=… skipped=…` (stderr) · 판단 근거 = the remote
+//          script's result line · 수복과 인계 = the next host by capacity; every host unmeasured → rc 2 (the land graph retries next tick).
+// Implemented by an eln child harness (codex · fleet batch on gcp4) from Claude OP's goal; host choice wired by Claude OP.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { formatRanking, liveCapacityRanking } from './land-check-hosts.js';
+import { radiusSkips } from '../kit/tsc-radius/index.js';
+import { loadTscRadiusPolicy } from '../kit/tsc-radius/live.js';
+
+export type LandCheckKind = 'tsc' | 'isolation';
+type CheckStatus = 'passed' | 'failed' | 'conflict' | 'unmeasured';
+export interface LandCheckResult {
+  kind: LandCheckKind; host: string; status: CheckStatus; rc: number; line: string;
+  errors: string[]; secs: number; tried: { host: string; status: string; why?: string }[];
+}
+export interface LandChecksPolicy {
+  sshConnectTimeoutSec: number; copyTimeoutSec: number;
+  timeoutSec: { tsc: number; isolation: number };
+  /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
+  slots?: { memReserveGb: number; memGb: { tsc: number; isolation: number } };
+}
+export interface RemoteIo {
+  createBundle(tree: string, pr: string, head: string, main: string): string | null;
+  copy(host: string, local: string, remote: string, timeoutMs: number): boolean;
+  ssh(host: string, args: string[], stdinFile: string, timeoutMs: number): { status: number | null; stdout: string; stderr: string };
+  removeLocal(path: string): void;
+  now(): number;
+  /** One read-only ssh round trip: MemTotal kB · MemAvailable kB · running tsc processes · running isolation gates (one per line).
+   *  Absent = no slot gate (tests of the bare runner). */
+  probe?(host: string, timeoutMs: number): { status: number | null; stdout: string };
+}
+
+/** The remote probe (stdin-free one-liner · `[t]sc` keeps pgrep from counting the probe's own shell). */
+export const SLOT_PROBE = "awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t+0; print a+0}' /proc/meminfo; pgrep -fc '[t]sc --noEmit' || true; pgrep -fc '[c]i-isolation-hardcode-gate' || true";
+
+export interface SlotVerdict { readonly ok: boolean; readonly why: string; readonly cap: number | null; readonly running: number | null }
+
+/**
+ * Pure. May one more `kind` check start on this host? cap = floor((MemTotal − reserve) / per-check GB) heavy checks at once
+ * (tsc and isolation share the RAM: running = both counts, weighted by their GB) and MemAvailable must hold one more.
+ * 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
+ * Unparseable probe (macOS has no /proc/meminfo) → ok with why «slots unmeasured» (the host's own heavy-slot gate still applies).
+ */
+export function slotVerdict(kind: LandCheckKind, probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>): SlotVerdict {
+  const [total, avail, tscN, isoN] = probeOut.trim().split(/\s+/).map(Number);
+  if (![total, avail, tscN, isoN].every(n => Number.isFinite(n)) || !total) return { ok: true, why: 'slots unmeasured', cap: null, running: null };
+  const gb = (kb: number) => kb / 1048576;
+  const usedGb = tscN! * slots.memGb.tsc + isoN! * slots.memGb.isolation;
+  const capGb = gb(total!) - slots.memReserveGb;
+  const cap = Math.max(0, Math.floor(capGb / slots.memGb[kind]));
+  const running = tscN! + isoN!;
+  if (usedGb + slots.memGb[kind] > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
+  if (gb(avail!) - slots.memReserveGb < slots.memGb[kind]) return { ok: false, why: `mem available ${Math.round(gb(avail!))} GB < ${slots.memGb[kind]} + ${slots.memReserveGb} reserve`, cap, running };
+  return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
+}
+
+export function parseLandChecksPolicy(text: string): LandChecksPolicy {
+  const doc = parseYaml(text) as Record<string, unknown> | null;
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('invalid schema');
+  if (doc.schema !== 1) throw new Error('invalid schema');
+  const positive = (value: unknown, key: string): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new Error(`invalid ${key}`);
+    return value;
+  };
+  const sshConnectTimeoutSec = positive(doc.ssh_connect_timeout_sec, 'ssh_connect_timeout_sec');
+  const copyTimeoutSec = positive(doc.copy_timeout_sec, 'copy_timeout_sec');
+  const timeout = doc.timeout_sec;
+  if (!timeout || typeof timeout !== 'object' || Array.isArray(timeout)) throw new Error('invalid timeout_sec');
+  const t = timeout as Record<string, unknown>;
+  const timeoutSec = { tsc: positive(t.tsc, 'timeout_sec.tsc'), isolation: positive(t.isolation, 'timeout_sec.isolation') };
+  const s = doc.slots;
+  if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('invalid slots');
+  const sr = s as Record<string, unknown>;
+  const mg = sr.mem_gb;
+  if (!mg || typeof mg !== 'object' || Array.isArray(mg)) throw new Error('invalid slots.mem_gb');
+  const m = mg as Record<string, unknown>;
+  return { sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'),
+    memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') } } };
+}
+export function loadLandChecksPolicy(path = resolve(import.meta.dir, '../../graphs/policies/land-checks-remote.yaml')): LandChecksPolicy {
+  return parseLandChecksPolicy(readFileSync(path, 'utf8'));
+}
+
+export function parseCheckOutput(kind: LandCheckKind, stdout: string): { status: CheckStatus; line: string; errors: string[] } {
+  const prefix = kind === 'tsc' ? 'TSC_PREFLIGHT ' : 'ISOLATION_PREFLIGHT ';
+  const errorPrefix = kind === 'tsc' ? 'TSC_ERR ' : 'ISO_ERR ';
+  const lines = stdout.split(/\r?\n/);
+  const line = lines.filter(s => s.startsWith(prefix)).at(-1) ?? '';
+  const word = /(?:^|\s)result=(\S+)/.exec(line)?.[1];
+  const status: CheckStatus = word === 'passed' || word === 'failed' || word === 'conflict' ? word : 'unmeasured';
+  return { status, line, errors: lines.filter(s => s.startsWith(errorPrefix)) };
+}
+
+export function scriptPath(kind: LandCheckKind): string {
+  return resolve(import.meta.dir, `../../scripts/land/${kind}-remote.sh`);
+}
+
+export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
+  const connect = `ConnectTimeout=${policy.sshConnectTimeoutSec}`;
+  return {
+    createBundle(tree, pr, head, main) {
+      const refs = [`refs/land-checks/head-${pr}-${process.pid}`, `refs/land-checks/main-${pr}-${process.pid}`];
+      let dir: string | undefined;
+      let success = false;
+      const git = (args: string[]) => spawnSync('git', ['-C', tree, ...args], { encoding: 'utf8' });
+      try {
+        if (git(['update-ref', refs[0], head]).status !== 0 || git(['update-ref', refs[1], main]).status !== 0) return null;
+        const base = git(['merge-base', head, main]);
+        if (base.status !== 0 || !base.stdout.trim()) return null;
+        dir = mkdtempSync(join(tmpdir(), 'land-check-'));
+        const bundle = join(dir, 'check.bundle');
+        if (git(['bundle', 'create', bundle, ...refs, `^${base.stdout.trim()}`]).status !== 0) return null;
+        success = true;
+        return bundle;
+      } catch { return null; }
+      finally {
+        for (const ref of refs) git(['update-ref', '-d', ref]);
+        if (!success && dir) rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    copy(host, local, remote, timeoutMs) {
+      return spawnSync('scp', ['-q', '-o', 'BatchMode=yes', '-o', connect, local, `${host}:${remote}`], { timeout: timeoutMs }).status === 0;
+    },
+    ssh(host, args, stdinFile, timeoutMs) {
+      try {
+        const result = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, 'bash', '-s', '--', ...args],
+          { input: readFileSync(stdinFile), encoding: 'utf8', timeout: timeoutMs });
+        return { status: (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+      } catch (error) { return { status: null, stdout: '', stderr: String(error) }; }
+    },
+    removeLocal(path) { rmSync(path, { force: true }); rmSync(resolve(path, '..'), { recursive: true, force: true }); },
+    now: () => Date.now(),
+    probe(host, timeoutMs) {
+      const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, host, SLOT_PROBE], { encoding: 'utf8', timeout: timeoutMs });
+      return { status: (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : r.status, stdout: r.stdout ?? '' };
+    },
+  };
+}
+
+export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: string; main: string; tree: string; hosts: string[] }, io: RemoteIo, policy: LandChecksPolicy): LandCheckResult {
+  const started = io.now();
+  const tried: LandCheckResult['tried'] = [];
+  const prefix = kind === 'tsc' ? 'TSC' : 'ISOLATION';
+  const finish = (host: string, status: CheckStatus, line: string, errors: string[]): LandCheckResult => ({
+    kind, host, status, rc: status === 'passed' ? 0 : status === 'failed' ? 1 : status === 'conflict' ? 3 : 2,
+    line, errors, secs: Math.max(0, Math.round((io.now() - started) / 1000)), tried,
+  });
+  if (!input.hosts.length) return finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=no-hosts`, []);
+  const bundle = io.createBundle(input.tree, input.pr, input.head, input.main);
+  let last = finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=no-result`, []);
+  try {
+    for (const host of input.hosts) {
+      if (policy.slots && io.probe) {
+        const p = io.probe(host, policy.sshConnectTimeoutSec * 3000);
+        const v = p.status === 0 ? slotVerdict(kind, p.stdout, policy.slots) : { ok: false, why: `probe exit ${p.status}` };
+        if (!v.ok) { tried.push({ host, status: 'skipped', why: v.why }); continue; }
+      }
+      const remote = `/tmp/land-check-${kind}-${input.pr}-${input.head.slice(0, 12)}-${process.pid}.bundle`;
+      const copied = bundle !== null && io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000);
+      const result = io.ssh(host, [input.pr, input.head, input.main, copied ? remote : '-'], scriptPath(kind), policy.timeoutSec[kind] * 1000);
+      const parsed = parseCheckOutput(kind, result.stdout);
+      const why = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
+      const status = result.status === 255 || result.status === 124 ? 'unmeasured' : parsed.status;
+      tried.push(why ? { host, status, why } : { host, status });
+      last = finish(host, status, parsed.line, parsed.errors);
+      if (status !== 'unmeasured') return last;
+    }
+    // every host refused a slot (RAM) — say so: the land retries next tick instead of piling a 7th tsc onto a full host
+    if (tried.length && tried.every(t => t.status === 'skipped')) return finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=no-free-slot`, []);
+    return last;
+  } finally { if (bundle !== null) io.removeLocal(bundle); }
+}
+
+/** The PR's own paths (`main...head`) in the land tree → the radius skip reason, or null (run the check). Any failure = null. */
+export function radiusSkipForRange(repo: string, head: string, main: string): string | null {
+  const r = spawnSync('git', ['-C', repo, 'diff', '--name-only', `${main}...${head}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) return null;
+  try { return radiusSkips(r.stdout.split('\n').filter(Boolean), loadTscRadiusPolicy().radius)?.reason ?? null; }
+  catch { return null; }
+}
+
+/** The routable tsc hosts ranked by the guardian's capacity facts (one line to stderr says the order and why). */
+export function defaultHostsFor(_kind: LandCheckKind, log: (line: string) => void = (l) => console.error(l)): string[] {
+  const ranking = liveCapacityRanking();
+  log(formatRanking(ranking));
+  return ranking.ordered;
+}
+
+if (import.meta.main) {
+  const usage = 'usage: bun src/land-graph/land-checks-remote.ts <tsc|isolation> <pr> <head40> <main40> --repo <dir> [--hosts "h1 h2"] [--json]';
+  const args = process.argv.slice(2);
+  const [kind, pr, head, main] = args;
+  let repo: string | undefined; let hosts: string[] | undefined; let json = false; let bad = false;
+  for (let i = 4; i < args.length; i++) {
+    if (args[i] === '--repo' && args[i + 1] && !repo) repo = args[++i];
+    else if (args[i] === '--hosts' && args[i + 1] !== undefined && hosts === undefined) hosts = args[++i].trim().split(/\s+/).filter(Boolean);
+    else if (args[i] === '--json' && !json) json = true;
+    else bad = true;
+  }
+  if (bad || (kind !== 'tsc' && kind !== 'isolation') || !/^\d+$/.test(pr ?? '') || !/^[a-f\d]{40}$/i.test(head ?? '') || !/^[a-f\d]{40}$/i.test(main ?? '') || !repo || hosts?.some(h => !/^[a-z\d_.@:-]+$/i.test(h) || h.startsWith('-'))) {
+    console.error(usage); process.exitCode = 2;
+  } else {
+    try {
+      const policy = loadLandChecksPolicy();
+      // TSC-RADIUS: a change that can never alter the typecheck (docs · YAML · shell …) skips the host round trip entirely.
+      const skip = kind === 'tsc' ? radiusSkipForRange(repo, head, main) : null;
+      if (skip) {
+        console.log(`TSC_PREFLIGHT result=passed main=${main} head=${head} host=- secs=0 radius=skip reason=${skip}`);
+        process.exitCode = 0;
+      } else {
+        const result = runRemoteCheck(kind, { pr, head, main, tree: repo, hosts: hosts ?? defaultHostsFor(kind) }, liveRemoteIo(policy), policy);
+        if (json) console.log(JSON.stringify(result));
+        else {
+          for (const line of result.errors) console.log(line);
+          console.log(`${kind === 'tsc' ? 'TSC' : 'ISOLATION'}_PREFLIGHT result=${result.status} main=${main} head=${head} host=${result.host} secs=${result.secs}`);
+        }
+        process.exitCode = result.rc;
+      }
+    } catch (error) { console.error(String(error)); process.exitCode = 2; }
+  }
+}

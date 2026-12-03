@@ -25,10 +25,11 @@ for (const [i, id] of IDS.entries()) {
   }, 300_000);
 }
 
-test('the whole table: 98 claims · 91 PASS · 7 FAIL (literal)', () => {
-  expect(VERDICTS.length).toBe(98);
-  expect(VERDICTS.filter(v => v.result === 'PASS').length).toBe(91);
-  expect(VERDICTS.filter(v => v.result === 'FAIL').map(v => v.id)).toEqual(['S1.f', 'S3.c', 'S6.a', 'S8.e', 'S9.c', 'S9.d', 'S12.c']);
+// 98 claims (#42091 scene set · S17–S19 · P1–P3) · S3.c #42182 · S6.a S9.c S9.d S12.c #42100 — shipped fixes flipped on purpose
+test('the whole table: 98 claims · 96 PASS · 2 FAIL (literal)', () => {
+  expect(VERDICTS.length).toBe(98); // 출처: #42091
+  expect(VERDICTS.filter(v => v.result === 'PASS').length).toBe(96); // 출처: #42100 #42182
+  expect(VERDICTS.filter(v => v.result === 'FAIL').map(v => v.id)).toEqual(['S1.f', 'S8.e']);
 });
 
 afterAll(() => {

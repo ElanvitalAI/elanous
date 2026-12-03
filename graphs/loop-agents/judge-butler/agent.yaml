@@ -15,11 +15,11 @@ manifest:
   requires:
     executor: loop-agent@3.1
     kits: [kpi]
-    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow, loop-scale-out.dispatch]
+    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow, loop-scale-out.dispatch, risk-report.respond]
     facts: []
   provides:
     agent: judge-butler
-    kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, hand_answer_sla, live_wait_cells, capsule_success_ratio]
+    kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, hand_answer_sla, live_wait_cells, judge_capsule_success_ratio]
 identity:
   id: judge-butler
   address: JUDGE-BUTLER
@@ -107,7 +107,7 @@ kpis:
   - { name: frozen_hands, at_most: $policies.frozen_hands_max, from: frozenHands }
   - { name: hand_answer_sla, at_most: $policies.hand_answer_sla_min, unit: min }
   - { name: live_wait_cells, at_most: $policies.live_wait_cells_max, from: kpi.liveWaitCells }   # src/kit/principles-lint liveWaitCellCount
-  - { name: capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
+  - { name: judge_capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
 # JUD-LOOP-STANDARDS (대표 11-30 18:4x): the JUD coordinator tab's judgments = graphs/policies/judge-standards.yaml (criteria ·
 # HOLD · veto · objections) — the butler executes that table; outside it = ONE card to the ladder's L0 (OP) · 대표 only via OP.
 never_auto: &never
@@ -164,11 +164,13 @@ body:
     # (retry-wait) no longer stops the scale-out with it (the shared door walks the body · kind-runners.ts runAgentBody; the door
     # still exits non-zero when the tick failed). Numbers = scale: below · host room / budget / review cap = GUARDIAN.
     - { node_id: scale, kind: loop-scale-out.dispatch, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: done, kind: gate }
     - { node_id: failed, kind: gate }
   edges:
     - { from: tick, on: outcome, map: { ok: scale, fail: scale, error: scale } }
-    - { from: scale, on: outcome, map: { ok: done, fail: failed, error: failed } }
+    - { from: scale, on: outcome, map: { ok: risk-respond, fail: failed, error: failed } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:                            # for one HOLD-narrowing proposal (security-4 · L0 escalations · ✋ answers are never planned)
   - { id: mail, channel: mail, target: receiver, serves: [frozen_hands], cost: $policies.cost_mail, default: true }
   - { id: escalate-l0, channel: mail, target: l0, serves: [frozen_hands], cost: $policies.cost_escalate_l0 }

@@ -1,0 +1,72 @@
+# Elan organ — dev mission (ELAN-ORGAN-ESCALATION-RULE · 대표 12-03 23:41 «기관이 생기면 독립 부분(부서·하위 목표)마다 엘란 하나 +
+# 지휘하고 취합하는 캡틴»). A dev mission stays ONE dev-mission Elan (its body = the harness graph) by default. This organ forms only
+# when that Elan's captain decided form-organ (kit/elan-organ/escalate.ts · graphs/policies/elan-organ-escalation.yaml — a trigger
+# that fired AND the A/B measurement justified) — the escalation is the source, not a surge.
+# Shape: one dev-mission Elan per independent part (hot-file lanes) ⊕ the captain who merges and cross-checks (aggregate@1).
+# This file is the whole organ — the body is the shared kit src/kit/elan-organ (no per-organ TS). Every number is a $policies ref.
+apiVersion: elanous/elan-organ@1
+id: dev-mission
+title: "개발 미션 기관 — 엘란 하나가 감당 못 할 독립 부분이 많을 때만 · 부분마다 엘란 하나 · 캡틴이 병합·교차 확인·충돌 해소"
+goal: "미션의 모든 부분이 하니스 그래프 done ⊕ 캡틴 취합(aggregate@1) done"
+level: shadow                  # shadow = decide and record only · the A/B (ELAN-SINGLE-VS-ORGAN-KPI) runs it in the sim world
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "에스컬레이션 기록을 받아 소집 · 해산 판정" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 부분 거두기 · 하니스 그래프 감독" }
+  - { role: part, kind: task, template: dev-mission, isolation: worktree, max: $policies.parts_max, duty: "독립 부분 하나를 하니스 그래프로 done 까지" }
+form:
+  source: elan-escalation      # fact adapter (src/kit/elan-organ/sources.ts) — missions whose single Elan chose form-organ
+  units_at_least: $policies.parts_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [part, convener, doctor]       # the escalating Elan's part first (it already holds the mission) · then the convener
+verbs:
+  - { verb: make, variant: make-code@1 }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair, add-node]
+aggregate:
+  call: aggregate@1
+  merge: [units, files, evidence]
+  checks:
+    - { check: all-parts-done, on_fail: needs-human }
+    - { check: units-covered, on_fail: conflict }
+    - { check: no-file-overlap, on_fail: conflict }
+    - { check: same-base, on_fail: conflict }
+  resolve: { conflict: serialize, max_rounds: $policies.aggregate_rounds_max }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.stage, organ.dissolved]
+  subscribers: [convener, doctor, part]
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  parts_max: 3
+  parts_min: 1
+  window_min: 240
+  idle_dissolve_min: 60
+  elan_runs_max: 6
+  wall_min: 240
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 2
+  aggregate_rounds_max: 2

@@ -1,0 +1,7 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: TASK-HELLO
+    module: src/ux-sim/sim-world/simkit/task-hello.ts
+  - id: TASK-HELLO-NO-GUESS
+    module: src/ux-sim/sim-world/simkit/task-hello.ts

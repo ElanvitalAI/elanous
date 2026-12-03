@@ -8,7 +8,7 @@
 # Q: one pass that, when the speed drops, takes one precise snapshot, asks every coordinator once, replays land·judge·review observe-only,
 #    and hands OP one diagnosis card (binding bottleneck · owner · knob · ref)?
 # A: kit/risk-phase — the COS tick (LLM 0) reads this file only. The phase OPENS on the KPI-drop incident (the incident kit · the drop rule
-#    lives with that detector — this file names only its key prefix) and CLOSES on recovery (close.recover_consecutive samples at target)
+#    lives with that detector — this file names only its key) and CLOSES on recovery (close.recover_consecutive samples at target)
 #    or when that incident resolves. Inside one phase: one snapshot · one request fan-out · one dry-run · one diagnosis card (merge 0 re-ask).
 # 세 얼굴: 관측 = `eln risk status` · {stateRoot}/risk-phase/<id>/snapshot.{json,md} · diagnosis.{json,md} · 판단 근거 = this file ⊕ the
 #    ledger {stateRoot}/risk-phase/ledger.jsonl (risk-phase@1) · 수복과 인계 = the OP decision card (deadline) · unanswered coordinators are
@@ -21,8 +21,10 @@ dryrun_by: GUARDIAN         # R — the dry-run runs as a GATE-DESK job inside t
 
 open:
   # The KPI-drop incident (kit/incident · owner OP). The detector (lands/h or greens/h under 50 % of graphs/policies/throughput-targets.yaml
-  # twice in a row) is that cell's; this protocol only listens. Prefix of the incident key — align with the detector when it lands.
-  incident_key_prefix: 'kpi-drop:'
+  # twice in a row) is that cell's; this protocol only listens. The detector's own key (src/kit/kpi-drop KPI_DROP_KEY) — the phase opens on
+  # that key and on its sub-keys (`kpi-drop:*`). RISK-PHASE-KEY (대표 12-03): the 12-02 prefix 'kpi-drop:' never matched the real key
+  # 'kpi-drop' and no phase ever opened · src/kit/risk-phase/listener-keys.test.ts ratchets every listener against its producer constant.
+  incident_key: kpi-drop
 
 close:
   recover_consecutive: 2    # CEO protocol «회복(2회 연속 목표 이상)» — this many samples in a row at target end the phase by themselves

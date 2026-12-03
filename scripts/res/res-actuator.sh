@@ -12,6 +12,8 @@
 #                 (no judgement here — src/res-graphs/vm-roster.ts judges by graphs/policies/vm-roster.yaml)
 #   signal      → ssh: /proc/loadavg · nproc · process-name counts (the work signal)
 #   roster-stop → cloud-vm.sh stop --apply (meter ledger · refuses PROTECT) · $3 = the roster reason tag
+#   stop-guard  → OP/tools/vm-stop-guard.py --dry-run (exit 0 allow · 3 deny: the host is a land/ratchet/tsc/gate/rehearsal lane host)
+#   state       → cloud-vm.sh status <host> (read-only · the 6th column is the cloud state) · GUARDIAN-VM-AUTOSCALE-ONOFF verify
 #   image       → TODO actuator (golden image snapshot) — exits 3 until an image API is wired
 set -u
 export PATH=$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -61,7 +63,19 @@ case $step in
       | awk -F'\t' 'NF>=2{s=($2 ~ /running$/)?"running":(($2 ~ /stopped$/)?"stopped(billing)":"deallocated"); printf "azure\t%s\t%s\t%s\n",$1,s,$3}' || { print "#probe-failed\tazure"; bad=$((bad+1)); }
     [ $bad -lt 3 ] ;;
   signal) ssh_ 'cat /proc/loadavg; nproc; ps -eo comm= | sort | uniq -c' ;;
+  # GUARDIAN-HOST-ONBOARD-DOOR: one ssh round trip — os · cpus · ram · container runtime · wsl (JSON on the last line).
+  # The onboarding driver (src/res-graphs/onboard-door.ts) reads it; a non-zero exit (ssh refused) = incident(detect).
+  detect)
+    ssh_ 'set -e
+      os=$(uname -s | tr "[:upper:]" "[:lower:]"); rel=$(. /etc/os-release 2>/dev/null && echo "$ID" || echo unknown)
+      cpus=$(nproc); ram=$(awk "/MemTotal/{print int(\$2/1048576)}" /proc/meminfo 2>/dev/null || echo 0); ramB=$(awk "/MemTotal/{print \$2*1024}" /proc/meminfo 2>/dev/null || echo 0)
+      ct=none; command -v docker >/dev/null 2>&1 && ct=docker; command -v podman >/dev/null 2>&1 && ct=podman
+      wsl=false; grep -qi microsoft /proc/version 2>/dev/null && wsl=true
+      printf "{\"os\":\"%s-%s\",\"cpus\":%s,\"ramGiB\":%s,\"ramBytes\":%s,\"container\":\"%s\",\"wsl\":%s}\n" "$os" "$rel" "$cpus" "$ram" "$ramB" "$ct" "$wsl"' ;;
+
   roster-stop) exec "$SS/OP/tools/cloud-vm.sh" stop "$host" --apply --reason "$lease" --source vm-roster-graph ;;
+  stop-guard) exec python3 "$SS/OP/tools/vm-stop-guard.py" --host "$host" --dry-run ;;
+  state) exec "$SS/OP/tools/cloud-vm.sh" status "$host" ;;
   image) echo "image actuator not wired (TODO: AMI/GCE image snapshot)" >&2; exit 3 ;;
   *) echo "unknown step $step" >&2; exit 2 ;;
 esac

@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { fsyncSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
 import sodium from 'libsodium-wrappers';
+import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { selectBackendFromConfig } from '../nexus/config/secrets/index.js';
 import { migrationStaticSlots } from './credentials-migration-bundle.js';
+import { defaultFileSealedBackend } from './credentials-migration-sealed-file-backend.js';
 import { registerSealedMoveCommand, type SealedMoveCliDeps } from './credentials-migration-sealed-move.js';
 import type { AtomicSealedStaticBackend } from './credentials-migration-sealed.js';
 import { registerSecretCommands } from './secret-cli.js';
@@ -163,4 +166,74 @@ test('synthetic file path uses exclusive 0600 bundle and private receiver key', 
     expect(again.exits).toEqual([1]);
     expect(readFileSync(bundlePath, 'utf8')).toBe(artifact);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('CRED-MOVE-OUTCOME-AMBIGUITY: CLI reports not-applied vs needs-verification accurately and retry confirms already-applied', async () => {
+  await sodium.ready;
+  const receiver = sodium.crypto_box_keypair();
+  const fingerprint = digest(receiver.publicKey);
+  const root = mkdtempSync(join(tmpdir(), 'sealed-move-outcome-'));
+  try {
+    setElanousConfigDir(root);
+    selectBackendFromConfig();
+    let artifact = '';
+    const exported = await run(exportArgs('outcome-machine', fingerprint), {
+      isInteractive: () => true, initializeBackend: () => {},
+      readPublicKey: () => receiver.publicKey,
+      listSecrets: async () => ['exa'],
+      getSecret: async () => synthetic,
+      confirm: async () => 'outcome-machine',
+      writeBundle: (_path, serialized) => { artifact = serialized; },
+    });
+    expect(exported.exits).toEqual([0]);
+
+    // 1) Pre-rename failure → user receives not-applied (safe to retry), zero secret leakage.
+    const preRename = await run(importArgs('outcome-machine', fingerprint, digest(artifact)), {
+      isInteractive: () => true,
+      readPublicKey: () => receiver.publicKey,
+      readPrivateKey: () => receiver.privateKey,
+      readBundle: () => artifact,
+      backend: () => defaultFileSealedBackend({ renameSync: () => { throw new Error('EIO rename'); } }),
+      confirm: async () => digest(artifact),
+    });
+    expect(preRename.exits).toEqual([1]);
+    expect(preRename.errors[0]).toContain('not-applied');
+    expect(preRename.errors.join(' ')).not.toContain(synthetic);
+
+    // 2) Post-rename dir fsync failure → user receives needs-verification (never falsely says not-applied).
+    let fsyncCalls = 0;
+    const postRename = await run(importArgs('outcome-machine', fingerprint, digest(artifact)), {
+      isInteractive: () => true,
+      readPublicKey: () => receiver.publicKey,
+      readPrivateKey: () => receiver.privateKey,
+      readBundle: () => artifact,
+      backend: () => defaultFileSealedBackend({
+        fsyncSync: (fd) => {
+          fsyncCalls += 1;
+          if (fsyncCalls === 2) throw new Error('EIO dir fsync');
+          return fsyncSync(fd);
+        },
+      }),
+      confirm: async () => digest(artifact),
+    });
+    expect(postRename.exits).toEqual([1]);
+    expect(postRename.errors[0]).toContain('needs-verification');
+    expect(postRename.errors.join(' ')).not.toContain(synthetic);
+
+    // 3) Idempotent retry against the real store confirms already-applied.
+    const retry = await run(importArgs('outcome-machine', fingerprint, digest(artifact)), {
+      isInteractive: () => true,
+      readPublicKey: () => receiver.publicKey,
+      readPrivateKey: () => receiver.privateKey,
+      readBundle: () => artifact,
+      backend: () => defaultFileSealedBackend(),
+      confirm: async () => digest(artifact),
+    });
+    expect(retry.exits).toEqual([0]);
+    expect(retry.logs[0]).toContain('already-applied');
+    expect(retry.logs.join(' ')).not.toContain(synthetic);
+  } finally {
+    resetElanousConfigDir();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

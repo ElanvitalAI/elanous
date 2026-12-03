@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { parseResetAt } from '../../llm/quota-reset.js';
 
 export type TabReason = 'exited' | 'stalled' | 'seat-unregistered' | 'old-build' | 'mail-unwatched' | 'queue-stuck' | 'no-turn' | 'turn-failed' | 'llm-error';
 export const TAB_REASONS: readonly TabReason[] = ['exited', 'stalled', 'seat-unregistered', 'old-build', 'mail-unwatched', 'queue-stuck', 'no-turn', 'turn-failed', 'llm-error'];
@@ -23,14 +24,19 @@ export const TAB_REASONS: readonly TabReason[] = ['exited', 'stalled', 'seat-unr
 // ── HAND-LLM-ERROR-AUTO-RESUME (대표 12-02 14:0x) — what the screen says ────────────────────────────────────────────────────
 // The tab classes the OP reads at a glance. healthy = working or idle with a cell · unhealthy = the older reasons (exited ·
 // stalled · seat-unregistered · queue · mail · turn) with no screen class that explains them.
-export type TabClass = 'llm-error-stopped' | 'waiting-hq' | 'no-work' | 'credits-mode' | 'stale-build' | 'healthy' | 'unhealthy';
-export const TAB_CLASSES: readonly TabClass[] = ['llm-error-stopped', 'waiting-hq', 'no-work', 'credits-mode', 'stale-build', 'healthy', 'unhealthy'];
-export type ScreenClass = 'credits-mode' | 'llm-error-stopped' | 'stale-build' | 'waiting-hq' | 'no-work';
-/** First match wins, in this order (credits before everything: a paid-credits hand is never touched). */
-export const SCREEN_CLASS_ORDER: readonly ScreenClass[] = ['credits-mode', 'llm-error-stopped', 'stale-build', 'waiting-hq', 'no-work'];
+// ACP-PARITY-RESUME-RESET: quota-exhausted = the brain's subscription window is used up (ACP «has reached its subscription
+// limit» · native «usage limit» · the Next TUI «Rate limit exceeded» card) — the resume waits for the window's reset.
+export type TabClass = 'llm-error-stopped' | 'quota-exhausted' | 'waiting-hq' | 'no-work' | 'credits-mode' | 'stale-build' | 'healthy' | 'unhealthy';
+export const TAB_CLASSES: readonly TabClass[] = ['llm-error-stopped', 'quota-exhausted', 'waiting-hq', 'no-work', 'credits-mode', 'stale-build', 'healthy', 'unhealthy'];
+export type ScreenClass = 'credits-mode' | 'quota-exhausted' | 'llm-error-stopped' | 'stale-build' | 'waiting-hq' | 'no-work';
+/** First match wins, in this order (credits before everything: a paid-credits hand is never touched · quota before the
+ *  generic llm-error: an exhausted window also prints «Could not process the request»). */
+export const SCREEN_CLASS_ORDER: readonly ScreenClass[] = ['credits-mode', 'quota-exhausted', 'llm-error-stopped', 'stale-build', 'waiting-hq', 'no-work'];
+/** Classes an older pack may leave out (absent = that class is never read from the screen). */
+const OPTIONAL_SCREEN_CLASSES: ReadonlySet<ScreenClass> = new Set(['quota-exhausted']);
 export interface ScreenSignatures {
   readonly tailLines: number;
-  readonly classes: Readonly<Record<ScreenClass, readonly string[]>>;
+  readonly classes: Readonly<Record<Exclude<ScreenClass, 'quota-exhausted'>, readonly string[]>> & { readonly 'quota-exhausted'?: readonly string[] };
   readonly resumeText: string;
 }
 export const HAND_TAB_SCREEN_FILE = join(import.meta.dir, '../../../graphs/policies/hand-tab-screen.yaml');
@@ -46,6 +52,7 @@ export function screenSignaturesFrom(doc: unknown): ScreenSignatures {
   const out = {} as Record<ScreenClass, readonly string[]>;
   for (const k of SCREEN_CLASS_ORDER) {
     const v = (cls as Record<string, unknown>)[k];
+    if (v === undefined && OPTIONAL_SCREEN_CLASSES.has(k)) continue;
     if (!Array.isArray(v) || !v.length || !v.every(x => typeof x === 'string' && x.length > 0)) throw new Error(`hand-tab-screen: classes.${k} must be a non-empty list of strings`);
     out[k] = v as string[];
   }
@@ -58,7 +65,22 @@ export function readScreenSignatures(file: string = HAND_TAB_SCREEN_FILE): Scree
 export function screenClass(screen: string | null | undefined, sig: ScreenSignatures | null | undefined): ScreenClass | null {
   if (!screen || !sig) return null;
   const tail = screen.split('\n').filter(l => l.trim()).slice(-sig.tailLines).join('\n');
-  for (const k of SCREEN_CLASS_ORDER) if (sig.classes[k].some(m => tail.includes(m))) return k;
+  for (const k of SCREEN_CLASS_ORDER) if ((sig.classes[k] ?? []).some(m => tail.includes(m))) return k;
+  return null;
+}
+
+/** ACP-PARITY-RESUME-RESET: the reset instant (ISO) a quota-exhausted screen names — read only from the tail lines that carry
+ *  a quota signature and the line after each (the Next TUI card «· resets <ISO>» · ACP «until <ISO>» · native «try again in
+ *  2 hours») · null = the screen names none (the ladder then waits tab_quota_unknown_wait_min). */
+export function screenResetAt(screen: string | null | undefined, sig: ScreenSignatures | null | undefined, now: Date): string | null {
+  const marks = sig?.classes['quota-exhausted'];
+  if (!screen || !marks?.length) return null;
+  const tail = screen.split('\n').filter(l => l.trim()).slice(-sig!.tailLines);
+  for (let i = tail.length - 1; i >= 0; i--) {
+    if (!marks.some(m => tail[i]!.includes(m))) continue;
+    const at = parseResetAt(tail.slice(i, i + 2).join(' '), now);
+    if (at) return at;
+  }
   return null;
 }
 
@@ -115,15 +137,26 @@ export interface TabPolicy {
   readonly kpiBreachTicksIncident?: number;
   /** an escalated tab still sick gets one more same-session restart after this long (unset = never — the old behaviour) */
   readonly escalatedRetryMin?: number;
+  /** ACP-PARITY-RESUME-RESET (optional for older callers — unset = the quota tab is resumed like any llm-error tab):
+   *  resume this long after the named reset · no reset named → wait this long after the stop (or the last probe) ·
+   *  never wait longer than this before one probe (a far or skewed reset is capped) · a window opening later than this
+   *  → propose moving the hand to another subscription brain (once per episode). */
+  readonly quotaResetGraceMin?: number;
+  readonly quotaUnknownWaitMin?: number;
+  readonly quotaProbeMaxMin?: number;
+  readonly quotaHandoffMin?: number;
 }
 export const TAB_POLICY_NAMES = ['tab_mail_unread_min', 'tab_queue_stuck_min', 'tab_no_turn_min', 'tab_sustain_min', 'tab_restarts_per_tick', 'tab_restarts_before_incident', 'tab_restart_settle_min'] as const;
 export const TAB_LLM_POLICY_NAMES = ['tab_llm_resume_per_tick', 'tab_llm_resume_backoff_min', 'tab_llm_fail_window_min', 'tab_llm_fail_max', 'tab_kpi_breach_ticks_incident', 'tab_escalated_retry_min'] as const;
+export const TAB_QUOTA_POLICY_NAMES = ['tab_quota_reset_grace_min', 'tab_quota_unknown_wait_min', 'tab_quota_probe_max_min', 'tab_quota_handoff_min'] as const;
 export function tabPolicy(pn: (name: string) => number): TabPolicy {
   const opt = (name: string): number | undefined => { try { return pn(name); } catch { return undefined; } }; // optional keys for older callers
   const bgDeferDeadlineMin = opt('tab_bg_defer_deadline_min');
   const llm: Record<string, number | undefined> = {
     llmResumePerTick: opt('tab_llm_resume_per_tick'), llmResumeBackoffMin: opt('tab_llm_resume_backoff_min'), llmFailWindowMin: opt('tab_llm_fail_window_min'),
     llmFailMax: opt('tab_llm_fail_max'), kpiBreachTicksIncident: opt('tab_kpi_breach_ticks_incident'), escalatedRetryMin: opt('tab_escalated_retry_min'),
+    quotaResetGraceMin: opt('tab_quota_reset_grace_min'), quotaUnknownWaitMin: opt('tab_quota_unknown_wait_min'), quotaProbeMaxMin: opt('tab_quota_probe_max_min'),
+    quotaHandoffMin: opt('tab_quota_handoff_min'),
   };
   return {
     mailUnreadMin: pn('tab_mail_unread_min'), queueStuckMin: pn('tab_queue_stuck_min'), noTurnMin: pn('tab_no_turn_min'), sustainMin: pn('tab_sustain_min'),
@@ -183,7 +216,7 @@ export function judgeTab(r: TabRow, p: TabPolicy, now: Date, sig?: ScreenSignatu
   if (r.stalled) return ['stalled'];
   if (isWorking(r)) return [];
   const out = rawReasons(r, p, now);
-  if (sc === 'llm-error-stopped') return ['llm-error', ...out];
+  if (sc === 'llm-error-stopped' || sc === 'quota-exhausted') return ['llm-error', ...out];
   if (hasActiveBg(r) && !bgDeferExpired(r, p, now)) return [];
   if (sc === 'stale-build' && !out.includes('old-build')) out.unshift('old-build');
   if ((sc === 'waiting-hq' || sc === 'no-work') && out.every(x => BACKLOG_REASONS.has(x))) return [];
@@ -195,7 +228,7 @@ export function classOf(r: TabRow, reasons: readonly TabReason[], working: boole
   const sc = screenClass(r.screen, sig);
   if (sc === 'credits-mode') return 'credits-mode';
   if (working) return 'healthy';
-  if (reasons.includes('llm-error')) return 'llm-error-stopped';
+  if (reasons.includes('llm-error')) return sc === 'quota-exhausted' ? 'quota-exhausted' : 'llm-error-stopped';
   if (reasons.includes('old-build')) return 'stale-build';
   if (reasons.length) return 'unhealthy';
   if (sc === 'waiting-hq') return 'waiting-hq';
@@ -239,6 +272,11 @@ export interface TabVerdict {
   readonly cls?: TabClass;
   /** the resume ladder gave up (provider switch proposed) — the tab walks the restart ladder now */
   readonly llmExhausted?: boolean;
+  /** ACP-PARITY-RESUME-RESET: the reset instant a quota-exhausted screen names (null = none named) · quota tabs only. */
+  readonly quotaResetAt?: string | null;
+  /** inside its planned wait for the window's reset (set by the body from quotaWait) — a decision, not a fault: not counted in
+   *  the KPI (like credits-mode) · a long wait is the handoff proposal's, not the KPI incident's */
+  readonly quotaWaiting?: boolean;
 }
 export type TabStep =
   | { readonly action: 'restart-resume'; readonly seat: string; readonly why: string }
@@ -255,8 +293,10 @@ export function judgeTabs(rows: readonly TabRow[], p: TabPolicy, now: Date, sig?
       const bgActive = hasActiveBg(r) && underlying.length > 0;
       const bgExpired = bgActive && bgDeferExpired(r, p, now);
       const seatReg = r.seatStateExists === false || r.seatRegistered === false ? false : r.seatRegistered;
+      const cls = classOf(r, reasons, working, sig);
       return {
-        seat: r.seat.toUpperCase(), reasons, working, session: r.session, pane: r.pane, cls: classOf(r, reasons, working, sig),
+        seat: r.seat.toUpperCase(), reasons, working, session: r.session, pane: r.pane, cls,
+        ...(cls === 'quota-exhausted' ? { quotaResetAt: screenResetAt(r.screen, sig, now) } : {}),
         ...(bgActive && !bgExpired ? { bgDeferred: true } : {}),
         ...(bgExpired ? { bgDeadlineExceeded: true } : {}),
         ...(r.mail ? { unreadCount: r.mail.unacked } : {}),
@@ -270,7 +310,7 @@ export function judgeTabs(rows: readonly TabRow[], p: TabPolicy, now: Date, sig?
 /** KPI: unhealthy hand tabs whose episode is older than sustain_min (null = rows unread — never 0). */
 export function sustainedUnhealthy(verdicts: readonly TabVerdict[] | null, episodes: readonly TabEpisode[], p: TabPolicy, now: Date): number | null {
   if (!verdicts) return null;
-  const sick = new Set(verdicts.filter(v => v.reasons.length).map(v => v.seat));
+  const sick = new Set(verdicts.filter(v => v.reasons.length && !v.quotaWaiting).map(v => v.seat));
   return episodes.filter(e => sick.has(e.seat) && e.state !== 'resolved' && (ageMin(e.detectedAt, now) ?? 0) >= p.sustainMin).length;
 }
 
@@ -350,7 +390,7 @@ export const reasonKo: Readonly<Record<TabReason, string>> = {
   'llm-error': 'LLM 오류로 멈춤',
 };
 export const classKo: Readonly<Record<TabClass, string>> = {
-  'llm-error-stopped': 'LLM 오류 멈춤', 'waiting-hq': '본부 대기', 'no-work': '일감 0', 'credits-mode': '유료 크레딧', 'stale-build': '옛 build', healthy: '정상', unhealthy: '그 밖 아픔',
+  'llm-error-stopped': 'LLM 오류 멈춤', 'quota-exhausted': '구독 창 소진', 'waiting-hq': '본부 대기', 'no-work': '일감 0', 'credits-mode': '유료 크레딧', 'stale-build': '옛 build', healthy: '정상', unhealthy: '그 밖 아픔',
 };
 
 // ── HAND-LLM-ERROR-AUTO-RESUME — the resume ladder ───────────────────────────────────────────────────────────────────────
@@ -361,10 +401,42 @@ export interface LlmEpisode {
   readonly resumes: readonly string[];
   /** the provider switch was proposed (one incident per episode) */
   readonly proposed: boolean;
+  /** ACP-PARITY-RESUME-RESET: when the quota-exhausted screen was first seen this episode (absent = never quota) */
+  readonly quotaSeenAt?: string | null;
+  /** the last reset instant a screen named this episode (a probe's new screen may name none) */
+  readonly quotaResetAt?: string | null;
+  /** the move to another subscription brain was proposed (one per episode) */
+  readonly handoffProposed?: boolean;
 }
 export type LlmStep =
   | { readonly action: 'resume-llm'; readonly seat: string; readonly why: string }
-  | { readonly action: 'propose-provider-switch'; readonly seat: string; readonly why: string };
+  | { readonly action: 'propose-provider-switch'; readonly seat: string; readonly why: string }
+  | { readonly action: 'propose-brain-handoff'; readonly seat: string; readonly why: string };
+
+/** ACP-PARITY-RESUME-RESET — when a quota-exhausted tab may get its next resume, and why that instant:
+ *  reset = the named reset (+ grace) · reset-past = the named reset already passed (resume now) · reset-capped = the named reset
+ *  lies beyond tab_quota_probe_max_min (far window or clock skew — one probe at the cap) · unknown = none named (or the named one
+ *  predates the last probe — stale) → tab_quota_unknown_wait_min after the stop or the last probe. handoff = the hand stays
+ *  blocked longer than tab_quota_handoff_min in total (from the first quota screen to dueAt). */
+export interface QuotaWait { readonly dueAt: string; readonly source: 'reset' | 'reset-past' | 'reset-capped' | 'unknown'; readonly resetAt: string | null; readonly handoff: boolean }
+export function quotaWait(v: TabVerdict, e: LlmEpisode | undefined, p: TabPolicy, now: Date): QuotaWait | null {
+  if (v.cls !== 'quota-exhausted' || p.quotaUnknownWaitMin === undefined) return null;
+  const t = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN);
+  const seen = Number.isFinite(t(e?.quotaSeenAt)) ? t(e!.quotaSeenAt) : now.getTime();
+  const last = e?.resumes.length ? t(e.resumes[e.resumes.length - 1]) : NaN;
+  const anchor = Number.isFinite(last) ? Math.max(seen, last) : seen;
+  const named = v.quotaResetAt ?? e?.quotaResetAt ?? null;
+  const reset = t(named);
+  const fresh = Number.isFinite(reset) && !(Number.isFinite(last) && reset <= last);
+  let due: number; let source: QuotaWait['source'];
+  if (fresh) {
+    const cap = anchor + (p.quotaProbeMaxMin ?? Number.POSITIVE_INFINITY) * MIN;
+    const want = reset + (p.quotaResetGraceMin ?? 0) * MIN;
+    if (want > cap) { due = cap; source = 'reset-capped'; } else { due = want; source = reset <= now.getTime() ? 'reset-past' : 'reset'; }
+  } else { due = anchor + p.quotaUnknownWaitMin * MIN; source = 'unknown'; }
+  const handoff = p.quotaHandoffMin !== undefined && (due - seen) / MIN > p.quotaHandoffMin;
+  return { dueAt: new Date(due).toISOString(), source, resetAt: fresh ? new Date(reset).toISOString() : null, handoff };
+}
 
 /**
  * Per llm-error-stopped tab: a resume line now when it never got one (the stop is already on screen) or the last one is
@@ -382,6 +454,13 @@ export function planLlm(verdicts: readonly TabVerdict[], episodes: readonly LlmE
   for (const v of verdicts) {
     if (v.cls === 'credits-mode' || v.working || !v.reasons.includes('llm-error')) continue;
     const e = ep.get(v.seat);
+    // ACP-PARITY-RESUME-RESET: an exhausted window is not resumed before it opens again (no hammering) · a long wait proposes
+    // the move to another subscription brain once (never a paid metered API — the proposal names subscription brains only)
+    const q = quotaWait(v, e, p, now);
+    if (q && now.getTime() < Date.parse(q.dueAt)) {
+      if (q.handoff && !e?.handoffProposed) out.push({ action: 'propose-brain-handoff', seat: v.seat, why: `구독 창 소진 — ${q.resetAt ? `${q.resetAt} 재개` : '재개 시각 모름'} · 다음 이어가기 ${q.dueAt} · ${p.quotaHandoffMin}분 넘게 막힘 → 다른 구독 두뇌로 이관 제안` });
+      continue;
+    }
     const all = e?.resumes ?? [];
     const recent = all.filter(at => (ageMin(at, now) ?? Number.POSITIVE_INFINITY) <= windowMin);
     if (recent.length >= failMax) {
@@ -391,7 +470,7 @@ export function planLlm(verdicts: readonly TabVerdict[], episodes: readonly LlmE
     if (e?.proposed) continue; // the switch is proposed — the decision owner holds it now (no resume loop on a broken provider)
     const last = all.length ? all[all.length - 1]! : null;
     if (last && (ageMin(last, now) ?? 0) < backoff) continue;
-    resumes.push({ step: { action: 'resume-llm', seat: v.seat, why: `LLM 오류로 멈춤 — 이어가기 ${all.length + 1}회째` }, n: all.length });
+    resumes.push({ step: { action: 'resume-llm', seat: v.seat, why: q ? `구독 창 ${q.source === 'unknown' ? '재개 시각 모름 — 대기 뒤 확인' : q.source === 'reset-capped' ? `재개 ${q.resetAt} 이 너무 멀어 상한에서 확인` : `재개 ${q.resetAt} 지남`} — 이어가기 ${all.length + 1}회째` : `LLM 오류로 멈춤 — 이어가기 ${all.length + 1}회째` }, n: all.length });
   }
   resumes.sort((a, b) => a.n - b.n || a.step.seat.localeCompare(b.step.seat));
   return [...out, ...resumes.slice(0, Math.max(0, cap)).map(x => x.step)];

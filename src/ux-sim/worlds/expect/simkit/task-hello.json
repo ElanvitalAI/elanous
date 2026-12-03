@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/TASK-HELLO": {
+      "expect": "green",
+      "greenSince": "2026-12-04 SIMKIT-EXAMPLE-TASK-HELLO",
+      "reason": "SIMKIT-EXAMPLE-TASK-HELLO: helloAgent greets every task of src/ux-sim/worlds/simkit-task-hello.yaml that has a recipient (output file text exact) inside the run's own isolation (state root · config dir · port block from the kit env)."
+    },
+    "simkit/TASK-HELLO-NO-GUESS": {
+      "expect": "green",
+      "greenSince": "2026-12-04 SIMKIT-EXAMPLE-TASK-HELLO",
+      "reason": "SIMKIT-EXAMPLE-TASK-HELLO: a task with no recipient is either answered by asking the world (one hint) or refused with reason no-recipient — never a guessed greeting (false success = red)."
+    }
+  }
+}

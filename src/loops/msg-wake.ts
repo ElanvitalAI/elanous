@@ -877,9 +877,10 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resolution: WakeResolution = { wake: 'none', source: 'unresolved', reason: 'not-resolved' };
   const controller = new AbortController();
+  const now = deps.now ?? Date.now;
   // 마감은 «진입» 시각 기준 — 동기 작업(claim 잠금 대기 등)이 늦어 타이머가 못 울려도 넘기면 주입하지 않는다.
-  const deadline = Date.now() + timeoutMs;
-  const expired = () => controller.signal.aborted || Date.now() >= deadline;
+  const deadline = now() + timeoutMs;
+  const expired = () => controller.signal.aborted || now() >= deadline;
   let claim: WakeClaim | null = null;
   let injecting = false;
   const attempt = (async (): Promise<WakeOutcome> => {
@@ -904,7 +905,7 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
     // mail that way, so a remote els seat is typed into like any other runtime (one knock; its mail lives here).
     if (!message.fallback && resolution.runtime === 'eln' && resolution.wake !== 'tmux' && isLocalWakeHost(resolution.host, deps)) return done('eln-mail-watch', seatHasIdleMailWatch(address, deps) ? IDLE_WATCH_WAKE : ELN_SEAT_MAIL_QUEUE);
     if (!isLive(deps)) return done('skipped-test-universe');
-    claim = claimWake(claimDbPath(deps), address, (deps.now ?? Date.now)());
+    claim = claimWake(claimDbPath(deps), address, now());
     if (!claim) return done('debounced');
     try {
       const line = message.fallback ? fallbackWakeLine(address) : wakeLine(message.from, address, msgId);
@@ -927,7 +928,7 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
         const target = resolution.target!;
         const host = resolution.host!;
         const run = deps.remoteTmuxRun ?? remoteTmuxRun;
-        const remaining = () => Math.max(1, deadline - Date.now());
+        const remaining = () => Math.max(1, deadline - now());
         const listed = await run(host, ['list-panes', '-a', '-F', '#{pane_id}|#{session_name}|#{pane_current_path}|#{pane_dead}|#{pane_current_command}'], remaining());
         if (listed.code !== 0) return done('failed', 'tmux-list-unavailable');
         const pane = findTmuxSeatPane(listed.stdout, address.trim().toUpperCase().replace(/^SEAT:/, ''));
@@ -942,8 +943,8 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
       } else if (resolution.wake === 'els') {
         let target = resolution.target!;
         const request = deps.elsRequest ?? (resolution.host && !isLocalWakeHost(resolution.host, deps)
-          ? (r: ElsRequest) => (deps.elsRequestForHost ?? remoteElsRequest)(resolution.host!, r, Math.max(1, deadline - Date.now()))
-          : (r: ElsRequest) => requestEls(elsSocketPath(), r, Math.max(1, deadline - Date.now())));
+          ? (r: ElsRequest) => (deps.elsRequestForHost ?? remoteElsRequest)(resolution.host!, r, Math.max(1, deadline - now()))
+          : (r: ElsRequest) => requestEls(elsSocketPath(), r, Math.max(1, deadline - now())));
         const listed = await request({ op: 'ls' });
         if (listed.exitCode !== 0) return done('failed', `els-list: ${listed.message}`);
         let pane: string | undefined;
@@ -990,7 +991,8 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
         // 화면 문구는 빈 입력 판정에 쓰지 않는다 — placeholder 와 사용자가 친 같은 문장을 구별할 수 없다.
         const target = resolution.target!;
         const prompted = await herdrPrompt({ target, text: line, anyAgent: true, requirePaneListStatus: true,
-          timeoutMs: Math.max(1, deadline - Date.now()) }, {
+          timeoutMs: Math.max(1, deadline - now()) }, {
+          now,
           run: resolution.host && !isLocalWakeHost(resolution.host, deps)
             ? (deps.herdrRunForHost ?? remoteHerdrRunner)(resolution.host)
             : deps.herdrRun ?? defaultHerdrCliRunner({ ...process.env, HERDR_BIN_PATH: herdrBinary() }),

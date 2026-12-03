@@ -25,6 +25,7 @@ import { busPost, readBus } from '../../../op-context-bus/bus.js';
 import { readCosDoorPolicy } from '../../../kit/mail-door/cos-door.js';
 import { readStewardMailPolicy, stewardRoute } from '../../../kit/mail-route/steward-mail.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { sceneAgentRoot } from './scene-agent-root.js';
 
 const ID = 'steward-mail';
 const COS = 'COS';
@@ -35,13 +36,16 @@ type Jev = (body: string) => { word: string | null; p: number } | null;
 
 interface World { store: MsgStore; storePath: string; stateRoot: string; T0: number; ladder: ReturnType<typeof buildFederationLadder>; tick: (min: number) => Promise<{ report: TickReport; inbox: Awaited<ReturnType<typeof answerOwnInbox>> }>; close: () => void }
 
-function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; hands: readonly string[] }): World {
+/** `policies` = scene-scoped overrides of the shipped agent.yaml numbers (scene-agent-root.ts) (e.g. a flood scene lifts items_per_tick_max — the per-tick
+ *  item cap itself is the COS-V4-E* scenes' subject, cos-mail-tick-v4.ts). */
+function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; hands: readonly string[]; policies?: Readonly<Record<string, number>> }): World {
   const root = join(ctx.universeRoot, tag); mkdirSync(join(root, 'msg'), { recursive: true });
   const stateRoot = join(root, 'state'); mkdirSync(stateRoot, { recursive: true });
   const storePath = join(root, 'msg', 'messages.db');
   const store = new MsgStore(storePath);
   const ladder = buildFederationLadder({ spaces: [{ coordinator: 'OP', seats: ['OP', ...o.hands] }] });
   const card = loadCard(ID);
+  const agentRoot = o.policies ? sceneAgentRoot(root, ID, o.policies) : undefined;
   const live = liveMailQueueDeps({ stateRoot, card }, { storePath, ladder, writerPorts: { worktreeOf: () => null, uncommitted: () => [], openPrs: () => [], recentCommits: () => [] } });
   const deps: MailQueueDeps = { ...live, jev: async (item) => o.jev(item.body), stewardTick: async () => 'sorting tick (port)', recommend: async () => null };
   const body = createMailQueueBody({ stateRoot, card }, deps);
@@ -50,7 +54,7 @@ function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; hands: 
   // the cli tick in order: the body (OP queue ⊕ ✋ on COS) → the own-inbox door (plain mail to COS · the voice's line is a port)
   const tick = async (min: number) => {
     const now = new Date(T0 + min * MIN);
-    const { report } = await supervisorTick(card, body, ports, now);
+    const { report } = await supervisorTick(card, body, ports, now, ...(agentRoot ? [agentRoot] as const : []));
     const inbox = await answerOwnInbox({ address: card.address, store, l0: card.supervisor, now,
       voice: async (m) => ({ reply: `${m.from} 님 — #${m.id} 확인했다. OP 대기열은 원장 그대로 · 다음 틱에 다시 본다\n— 근거: mail:${m.id}`, refs: [`mail:${m.id}`], folded: false }),
       bus: (item, space) => { const r = busPost(stateRoot, item, { space }); return r.kind === 'posted' ? r.entry.id : r.id; } });
@@ -112,7 +116,7 @@ async function sceneDependencyWait(ctx: SimWorldScenarioContext): Promise<SimWor
         const owner = i === 4 ? 'JUD' : 'TC';
         if (out.length !== 1) return fail('parked', `seed ${seed} #${id}: ${out.length}`);
         const b = out[0]!.body;
-        if (!b.includes('기다림 주차') || !b.includes('eln work next') || !b.includes('재발사만 금지') || !b.includes('[COS · 비서실장 · 규칙 dependency-wait]')) return fail('park-text', `seed ${seed}: ${b.slice(0, 200)}`);
+        if (!b.includes('재개 — 기다리지 않는다') || !b.includes('eln work next') || !b.includes('공유 runner 재발사') || !b.includes('[COS · 비서실장 · 규칙 dependency-wait]')) return fail('park-text', `seed ${seed}: ${b.slice(0, 200)}`);
         if (!(out[0]!.refs ?? []).includes(`hand-owner:${owner}`)) return fail('owner', `seed ${seed} #${id}: ${JSON.stringify(out[0]!.refs)}`);
         const dl = Date.parse((out[0]!.refs ?? []).find(x => x.startsWith('hand-deadline:'))!.slice('hand-deadline:'.length)) - w.T0;
         if (dl !== 60 * MIN) return fail('deadline-60', `seed ${seed}: ${dl}`);
@@ -121,7 +125,7 @@ async function sceneDependencyWait(ctx: SimWorldScenarioContext): Promise<SimWor
       if (asks('TC').length !== 1 || asks('JUD').length !== 1) return fail('one-ask-per-owner', `seed ${seed}: TC ${asks('TC').length} · JUD ${asks('JUD').length}`);
       if (toSeat(w.store, 'OP').some(m => m.sender === COS)) return fail('no-brief-to-op', `seed ${seed}`);
       // a ✋ OP holds with no fixed answer: Jev down for it → brief · OP silent 10 min → the timer gives it to COS (hqNext), not CLAUDE-OP
-      const other = post(w.store, hand(hands[5]!, 'OP', seed, ['reason:OWNER_UNKNOWN', 'hand-ask:design-decision:*'], `s${seed} 설계 선택 A/B`));
+      const other = post(w.store, hand(hands[5]!, 'OP', seed, ['reason:NO_WORK', 'hand-ask:design-decision:*'], `s${seed} 설계 선택 A/B`));
       const deps = (min: number) => ({ ladder: w.ladder, now: () => w.T0 + min * MIN, raiseDecision: () => {} });
       const at = readHandMail(w.store, other)!.createdAtMs;
       const swept = sweepHandRaises(w.store, { ...deps(0), now: () => at + 11 * MIN });
@@ -139,9 +143,9 @@ async function sceneDependencyWait(ctx: SimWorldScenarioContext): Promise<SimWor
 }
 
 /** COS 문 3단 (대표 11-30 08:1x · OPS-RULES «OP 우편 3단 정책 — COS 문»): 100 mails to OP — ① urgent 3 (CEO · P0 · incident) reach OP at
- *  once · ② important 7 (✋ 4 · decision 3) wait in COS's box: 2 ✋ COS can answer (runner-status) are answered and leave · the other 5
- *  become ONE card after the 15-min window (no card before it · Jev asked once per row) · ③ routine 90 sit in COS's box and fold into
- *  ONE card · every row handled once · COS's voice answers none of them · the steward stale 16 min → the door opens · the ledger
+ *  once · ② important 7 (✋ 2 · decision 5) wait in COS's box: 2 ✋ COS can answer (runner-status) are answered and leave · the other 5
+ *  become ONE card after the 30-min window (CROWN 12-03 · steward-mail brief_window_min) (no card before it · Jev asked once per row) · ③ routine 90 sit in COS's box and fold into
+ *  ONE card · every row handled once · COS's voice answers none of them · the steward stale 16 min → held in COS's box · 121 min → the door opens · the ledger
  *  keeps the original addressee. */
 async function sceneDoor(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const policy = readCosDoorPolicy();
@@ -149,7 +153,8 @@ async function sceneDoor(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   for (const seed of seeds(ctx.seed)) {
     const hands = Array.from({ length: 10 }, (_, i) => `HAND-${70 + i}`);
     let jevCalls = 0;
-    const w = world(ctx, `door-${seed}`, { hands, jev: (b) => { jevCalls += 1; return b.includes('수행선') ? { word: 'runner-status', p: 0.9 } : null; } });
+    // the 100-mail flood is classified in one tick here (items_per_tick_max 100 ≥ the 97 door rows) — this scene is about the tiers
+    const w = world(ctx, `door-${seed}`, { hands, policies: { items_per_tick_max: 100 }, jev: (b) => { jevCalls += 1; return b.includes('수행선') ? { word: 'runner-status', p: 0.9 } : null; } });
     let age = 1 * MIN;
     const door = new MsgStore(w.storePath, { cosDoor: { policy, stewardAgeMs: () => age } });
     try {
@@ -158,10 +163,10 @@ async function sceneDoor(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
         post(door, { from: 'HAND-70', to: 'OP', kind: 'request', priority: 1, body: `s${seed} P0 막힘` }),
         post(door, { from: 'GUARDIAN', to: 'OP', kind: 'request', priority: 2, refs: ['incident:P1'], body: `s${seed} 사고 P1: 원장 쓰기 실패` }),
       ];
-      const runner = [0, 1].map(i => post(door, hand(hands[i + 1]!, 'OP', seed * 10 + i, ['reason:OWNER_UNKNOWN', 'hand-ask:ambiguous:*'], `s${seed} 수행선 생사 모름 ${i} — 중복 실행 금지`)));
+      const runner = [0, 1].map(i => post(door, hand(hands[i + 1]!, 'OP', seed * 10 + i, ['reason:HUMAN_DECISION', 'hand-ask:ambiguous:*'], `s${seed} 수행선 생사 모름 ${i} — 중복 실행 금지`)));
       const other = [
-        ...[2, 3].map(i => post(door, hand(hands[i + 1]!, 'OP', seed * 10 + i, ['reason:OWNER_UNKNOWN', 'hand-ask:design-decision:*'], `s${seed} 주인 없는 갈등 ${i}`))),
-        ...[0, 1, 2].map(i => post(door, { from: 'TC', to: 'OP', kind: 'request', intent: 'decision', body: `s${seed} 결정 요청 ${i}: 순서 A/B` })),
+        // no ✋ among the windowed five: a ✋ in a held batch makes it go at once (STUCK-HAND-DETECTION ⓔ · a waiting hand is not news)
+        ...[0, 1, 2, 3, 4].map(i => post(door, { from: 'TC', to: 'OP', kind: 'request', intent: 'decision', body: `s${seed} 결정 요청 ${i}: 순서 A/B` })),
       ];
       const kinds = ['info', 'status', 'report', 'coord'];
       const routine = Array.from({ length: 90 }, (_, i) => post(door, { from: hands[i % 10]!, to: 'OP', kind: kinds[i % 4]!, intent: 'info', body: `s${seed} 진행 ${i}: 칸 C-${i} 시험 통과` }));
@@ -185,18 +190,22 @@ async function sceneDoor(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
       const t0 = briefCards();
       if (t0.length !== 1 || !t0[0]!.body.includes('결정 대기 2건') || other.some(id => (t0[0]!.refs ?? []).includes(`msg:${id}`))) return fail('urgent-follow-only-at-0', `seed ${seed}: ${t0.map(m => m.body.slice(0, 80)).join(' | ')}`);
       const callsAt0 = jevCalls;
-      await w.tick(8);
-      if (briefCards().length !== 1) return fail('no-card-inside-window', `seed ${seed}: ${briefCards().length}`);
       await w.tick(16);
+      if (briefCards().length !== 1) return fail('no-card-inside-window', `seed ${seed}: ${briefCards().length}`);
+      await w.tick(31);
       const cards = briefCards();
-      const windowCard = cards.find(m => m.body.includes('15분 묶음'));
+      const windowCard = cards.find(m => m.body.includes('30분 묶음'));
       if (cards.length !== 2 || !windowCard || !windowCard.body.includes('결정 대기 5건') || !other.every(id => (windowCard.refs ?? []).includes(`msg:${id}`))) return fail('one-window-card-5', `seed ${seed}: ${cards.map(m => m.body.slice(0, 90)).join(' | ')}`);
       if (jevCalls !== callsAt0) return fail('jev-once-per-row', `seed ${seed}: ${callsAt0} → ${jevCalls}`);
       const left = w.store.list(COS, w.store.getCursor(COS), 1000).filter(m => (m.refs ?? []).some(r => r.startsWith('door-tier:'))).length;
       if (left !== 0) return fail('each-once', `seed ${seed}: ${left} left`);
       if (toSeat(w.store, 'CLAUDE-OP').length) return fail('claude-op-zero', `seed ${seed}`);
-      // the steward stops: 16 min since its last tick → the door opens (② ⊕ ③ go to OP as before)
+      // the steward stops: 16 min since its last tick → (COS-LOOP-V4 stale_mode first-class) the rows wait in COS's box, lost 0 ·
+      // past stale_open_after_min (120) → the door opens (② ⊕ ③ go to OP as before)
       age = 16 * MIN;
+      const held = [0, 1, 2, 3, 4].map(i => post(door, { from: hands[i]!, to: 'OP', kind: 'status', intent: 'info', body: `s${seed} 멈춘 동안 진행 ${i}` }));
+      if (!held.every(id => w.store.getMessage(id)!.to === COS && (w.store.getMessage(id)!.refs ?? []).includes('door-tier:held'))) return fail('stale-held-in-cos', `seed ${seed}: ${held.map(id => `${w.store.getMessage(id)!.to}/${tierOf(id)}`).join(',')}`);
+      age = 121 * MIN;
       const late = [0, 1, 2, 3, 4].map(i => post(door, { from: hands[i]!, to: 'OP', kind: 'status', intent: 'info', body: `s${seed} 늦은 진행 ${i}` }));
       if (!late.every(id => w.store.getMessage(id)!.to === 'OP')) return fail('fail-open-to-op', `seed ${seed}`);
       ctx.recorder.event('sup:cos-door', { seed, urgent: urgent.length, important: runner.length + other.length, routine: routine.length, cards: cosCards().length, jevCalls });
@@ -207,6 +216,6 @@ async function sceneDoor(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
 
 export const simWorldScenarios: SimWorldScenario[] = [
   { id: 'SUP-COS-INBOX', title: 'tab → COS: question ⊕ request answered in one line ≤15 min (reply_to · 근거 msg) · delivered→seen · acked · bus commitment · ✋ first response up · route live · next tick quiet', run: sceneInbox },
-  { id: 'SUP-COS-DOOR', title: 'COS 문 3단: urgent 3 → OP at once · important 7 → COS (2 answered · 5 → ONE card after 15 min · Jev once) · routine 90 → COS → one fold card · each once · no voice · stale 16 min → open', run: sceneDoor },
+  { id: 'SUP-COS-DOOR', title: 'COS 문 3단: urgent 3 → OP at once · important 7 → COS (2 answered · 5 → ONE card after 30 min · Jev once) · routine 90 → COS → one fold card · each once · no voice · stale 16 min → held in COS · 121 min → open', run: sceneDoor },
   { id: 'SUP-COS-DEPENDENCY-WAIT', title: 'DEPENDENCY_WAIT ✋ 5 → COS parks on owner (waiting-on · else TC) 60 min ⊕ next cell · one ask per owner · OP 10 min → COS (hqNext) · no bounce · CLAUDE-OP 0', run: sceneDependencyWait },
 ];

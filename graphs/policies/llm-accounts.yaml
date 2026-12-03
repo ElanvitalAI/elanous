@@ -3,6 +3,7 @@
 # llm/hands.yaml (hand_models → models · tiers · protect_subscription) ⊕ llm/uses.yaml implement.fallback.
 # Kept for ONE release as a read-compatible alias: every reader resolves `alias_of` to the pack view
 # (src/kit/resource-facts/llm-pack.ts readPolicyDoc). Edit the pack, never this file. Delete cell: LLM-POLICY-ALIAS-DELETE (0.4.2).
+# When every hand_models fallback candidate is refused, the result is explicit `none` (no paid bypass · no directive).
 version: 1
 alias_of: llm/accounts.yaml
 view: llm-accounts

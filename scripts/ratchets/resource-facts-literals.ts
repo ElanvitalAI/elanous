@@ -29,7 +29,8 @@ export type Counts = Record<Kind, Record<string, number>>;
 export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
   host: new Set(['src/kit/resource-facts/defaults.ts']),
   account: new Set(['src/kit/resource-facts/defaults.ts']),
-  model: new Set(['src/kit/resource-facts/defaults.ts', 'src/model-tier/llm-tier-map.ts']),
+  // LLM-CATALOG-ONE (CEO 12-03): graphs/policies/llm/catalog.yaml is the single source of model facts.
+  model: new Set(['src/kit/resource-facts/defaults.ts', 'src/model-tier/llm-tier-map.ts', 'graphs/policies/llm/catalog.yaml']),
   expiry: new Set(['src/kit/resource-facts/defaults.ts']),
   seat: new Set(['src/kit/resource-facts/defaults.ts']),
   path: new Set(['src/kit/resource-facts/defaults.ts']),

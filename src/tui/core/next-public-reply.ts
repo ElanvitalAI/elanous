@@ -1,4 +1,5 @@
 import { classifyTurnFailure, TURN_FAILURE_CAUSE_LABELS } from '../chat/error-card.js';
+import { isQuotaWording, parseResetAt } from '../../llm/quota-reset.js';
 import { NEXT_TUI_AUTH_FAILURE_TEXT, type NextTuiAuthFailureKind } from '../../tui-client/next-auth-preflight.js';
 /** Next basic chat projects public turn text without transport or tool payloads. */
 const clean = (text: string): string => text.replace(/\r\n?/g, '\n')
@@ -33,13 +34,18 @@ export function turnReplyFailureMessage(
   if (known) return known;
   // Class of cause only (never the raw error text): provider failure vs cut stream vs timeout, etc.
   const cause = classifyTurnFailure(error);
-  return cause ? `${streamReplyFailure(turnId)} (${cause})` : streamReplyFailure(turnId);
+  if (!cause) return streamReplyFailure(turnId);
+  // ACP-PARITY-RESUME-RESET: an exhausted subscription window names when it opens again (ACP AcpLlmError.resetAt in its
+  // message · a native provider's «retry in N s») — only the instant crosses (never the raw text), so the hand-tab resume
+  // ladder (src/kit/tab-health) can wait for it instead of hammering resume into the closed window.
+  const resetAt = error && isQuotaWording(error) ? parseResetAt(error, new Date()) : undefined;
+  return `${streamReplyFailure(turnId)} (${cause})${resetAt ? ` · resets ${resetAt}` : ''}`;
 }
 
 /** NEXT-TUI-FEATURE-COMPLETE ② — the cause label of a saved failure notice, so a reloaded session does not fall back to
  *  the bare «요청을 처리하지 못했습니다». Only an exact known label is accepted: saved text is never shown as is. */
 export function savedFailureCause(content: string): string | null {
-  const match = /\(([^()]+)\)\s*$/u.exec(content);
+  const match = /\(([^()]+)\)(?:\s*· resets \S+)?\s*$/u.exec(content);
   return match && TURN_FAILURE_CAUSE_LABELS.includes(match[1]!) ? match[1]! : null;
 }
 

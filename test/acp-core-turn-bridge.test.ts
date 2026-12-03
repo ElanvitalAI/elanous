@@ -546,9 +546,12 @@ describe('TUI ACP durable persistence', () => {
       getTools: () => [],
       dispatchTool: async () => null,
       serverOptions: {
-        runTurn: async () => {
+        runTurn: async (ctx) => {
           resolveTurnStarted?.();
           await turnCanFinish;
+          // The turn ends only after the server has applied `session/cancel`: SDK 2.x dispatches one
+          // inbound message per event-loop task, so the notification lands a task after abort().
+          while (!ctx.isAborted()) await new Promise((resolve) => setTimeout(resolve, 1));
         },
       },
     });

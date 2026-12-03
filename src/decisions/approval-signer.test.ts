@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Command } from 'commander';
 import { approvalProofPayload, checkHumanApprovalProof, DecisionLedger, readDecisionTrustRoots } from './decision-ledger.js';
-import { ensureApprovalSigner, proofWanted, revokeApprovalSigner, rotateApprovalSigner, signApprovalProof, signerPaths, signerStatus } from './approval-signer.js';
+import { delegateApprovalSignerToGuardian, ensureApprovalSigner, proofWanted, revokeApprovalSigner, rotateApprovalSigner, rotateGuardianApprovalSigner, signApprovalProof, signerPaths, signerStatus } from './approval-signer.js';
 import { readCredentialOwner, recordCredentialMirror, registerCredentialOwner } from '../nexus/config/secrets/cred-owner.js';
 import { registerDecisionsCommands } from '../cli/decisions-cli.js';
 import { DecisionCardService } from './decision-cards.js';
@@ -170,4 +170,38 @@ test('a key on a host that does not own the signer slot never signs (mirror · T
   ensureApprovalSigner(u.opts);
   expect(signApprovalProof(binding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'msb1' })).toEqual({ ok: false, reason: 'foreign-owner' });
   expect(readFileSync(signerPaths(u.root).audit, 'utf8')).toContain('"reason":"foreign-owner"');
+});
+
+test('GUARDIAN-DELEGATED-SIGNER: rotate-guardian refuses until delegate ran once, then re-keys with no TTY and moves the slot to the new host (0.4.4 12-02)', () => {
+  const u = universe();
+  ensureApprovalSigner(u.opts);
+  expect(() => rotateGuardianApprovalSigner(u.opts)).toThrow('CREDENTIAL_OWNER_NOT_GUARDIAN_DELEGATED');
+
+  const preRotateBinding = { ...binding, cardId: 'D-20261128-00' };
+  const preRotateSigned = signApprovalProof(preRotateBinding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'mshq' });
+  if (!preRotateSigned.ok) throw new Error(`sign failed: ${preRotateSigned.reason}`);
+  const preRotateEntry = { id: preRotateBinding.cardId, raisedAt: preRotateBinding.raisedAt, choice: 'a', decidedBy: { kind: 'human', via: 'telegram', platformUserId: '5550001111' }, proof: preRotateSigned.proof };
+
+  expect(delegateApprovalSignerToGuardian(u.opts)).toEqual({ ownerHost: 'mshq' });
+  expect(readCredentialOwner('release-approval-signer', u.ownerLedgerPath)).toEqual({ slot: 'release-approval-signer', ownerHost: 'mshq', mirrors: [], ownerKind: 'guardian' });
+
+  const moved = rotateGuardianApprovalSigner({ ...u.opts, host: 'gcp1', now: () => new Date('2026-11-28T06:00:00.000Z') });
+  expect(moved).toEqual({ keyId: 'nexus-gcp1-20261128', previous: 'nexus-mshq-20261128' });
+  expect(readCredentialOwner('release-approval-signer', u.ownerLedgerPath)).toEqual({ slot: 'release-approval-signer', ownerHost: 'gcp1', mirrors: [], ownerKind: 'guardian' });
+
+  // crown-decision invariant: a host rotation must not retire past proofs — the old public key stays in the trust root so a card signed before the move still verifies.
+  expect(checkHumanApprovalProof(preRotateEntry, preRotateBinding.ref, readDecisionTrustRoots(u.root))).toEqual({ ok: true, keyId: 'nexus-mshq-20261128' });
+
+  const signed = signApprovalProof(binding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'gcp1' });
+  if (!signed.ok) throw new Error(`sign failed: ${signed.reason}`);
+  expect(signed.proof.keyId).toBe('nexus-gcp1-20261128');
+  expect(signApprovalProof(binding, { stateDir: u.root, ownerLedgerPath: u.ownerLedgerPath, host: 'mshq' })).toEqual({ ok: false, reason: 'foreign-owner' });
+  for (const text of [readFileSync(signerPaths(u.root).audit, 'utf8'), readFileSync(signerPaths(u.root).trustRoot, 'utf8')]) expect(text).not.toContain('PRIVATE KEY');
+});
+
+test('GUARDIAN-DELEGATED-SIGNER: delegate requires the current owner host (CAS) — a stranger host cannot start it', () => {
+  const u = universe();
+  ensureApprovalSigner(u.opts);
+  expect(() => delegateApprovalSignerToGuardian({ ...u.opts, host: 'msb1' })).toThrow('credential slot already has another owner host');
+  expect(readCredentialOwner('release-approval-signer', u.ownerLedgerPath)).toEqual({ slot: 'release-approval-signer', ownerHost: 'mshq', mirrors: [] });
 });

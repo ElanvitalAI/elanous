@@ -5,11 +5,22 @@
 //   ① the caller is a coordinator seat (OP / the declared HQ coordinator) and an orchestration tool is in the live pool;
 //   ② the person's text names an orchestration tool that is in the live pool (exact tool name, as a whole token).
 //   ③ the caller runs in a worker pane another agent opened (ELANOUS_ELS_PARENT_PANE): its task has a return path.
+//   ④ DESKTOP-BROWSER-CHAT-ROUTE (mbp 12-03 21:24): the person's text names ANY tool in the live pool by its exact,
+//      identifier-shaped name («use desktop_browser_open …»). The research route answered that line from web search
+//      («미확인: I have not opened your desktop browser pane») with the tool in the pool. Asking for a tool by name is
+//      the person's own routing; the ordinary tool loop keeps the web tools for anything it also needs to look up.
 
 /** Tools that hand work to other agents. The verdict only counts the ones actually in the turn's pool. */
 export const ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set(['ElsControl', 'Agent']);
 
-export type OrchestrationSkipReason = 'orchestration-tool-named' | 'coordinator-orchestrates' | 'delegated-worker';
+export type OrchestrationSkipReason = 'orchestration-tool-named' | 'coordinator-orchestrates' | 'delegated-worker' | 'pool-tool-named';
+
+/** A tool name that cannot be an ordinary word in a sentence: it has an underscore (desktop_browser_open) or two or more
+ *  capitalised humps (WebSearch). One-word names (Read · Edit · Bash · Plan · Agent) do not count — «Read this and plan»
+ *  is prose, not a tool request. */
+function isIdentifierShapedToolName(name: string): boolean {
+  return name.includes('_') || /^[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+$/.test(name);
+}
 
 /** Whole tokens of the text (letters, digits, underscore) — the same split a tool name is written in. */
 function tokens(text: string): ReadonlySet<string> {
@@ -31,11 +42,11 @@ export function orchestrationSkipReason(
   delegatedWorker = false,
 ): OrchestrationSkipReason | null {
   if (delegatedWorker) return 'delegated-worker';
-  const pool = toolNames.filter((name) => ORCHESTRATION_TOOL_NAMES.has(name));
-  if (pool.length === 0) return null;
   const words = tokens(userText ?? '');
+  const pool = toolNames.filter((name) => ORCHESTRATION_TOOL_NAMES.has(name));
   if (pool.some((name) => words.has(name))) return 'orchestration-tool-named';
-  if (seat && coordinatorSeats.has(seat.toUpperCase())) return 'coordinator-orchestrates';
+  if (pool.length > 0 && seat && coordinatorSeats.has(seat.toUpperCase())) return 'coordinator-orchestrates';
+  if (toolNames.some((name) => isIdentifierShapedToolName(name) && words.has(name))) return 'pool-tool-named';
   return null;
 }
 

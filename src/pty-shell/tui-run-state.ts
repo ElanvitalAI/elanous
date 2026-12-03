@@ -338,7 +338,8 @@ export type SelfRestartReason =
   | 'turn-busy'
   | 'turn-unknown'
   | 'still-warm'
-  | 'human-input-pending';
+  | 'human-input-pending'
+  | 'background-pending';
 
 export interface SelfRestartDecisionDeps {
   /** 재기동 필요인가 — 미지(null)면 재기동하지 않는다. */
@@ -349,6 +350,8 @@ export interface SelfRestartDecisionDeps {
   readonly idleMs: number | null;
   readonly humanInputPending: boolean;
   readonly minIdleMs?: number;
+  /** CAPSULE-DONE-WAKES-HAND — a capsule of this TUI still runs: a re-exec would orphan the child that reports it. */
+  readonly backgroundPending?: boolean;
 }
 
 export interface SelfRestartDecision {
@@ -365,6 +368,7 @@ export function decideSelfRestart(deps: SelfRestartDecisionDeps): SelfRestartDec
   const minIdleMs = deps.minIdleMs ?? DEFAULT_SELF_RESTART_IDLE_MS;
   if (deps.idleMs === null || deps.idleMs < minIdleMs) return { restart: false, reason: 'still-warm' };
   if (deps.humanInputPending) return { restart: false, reason: 'human-input-pending' };
+  if (deps.backgroundPending) return { restart: false, reason: 'background-pending' };
   return { restart: true, reason: 'stale-idle-no-input' };
 }
 
@@ -381,6 +385,8 @@ export interface TuiSelfRestartDeps {
   readonly staleness?: () => BuildStaleness;
   /** 사람이 지금 입력 중인가 — 생략하면 «모름» 으로 보고 재기동하지 않는다(조용한 세션을 뺏지 않는다). */
   readonly humanInputPending?: () => boolean;
+  /** CAPSULE-DONE-WAKES-HAND — true while a capsule of this TUI runs (the restart waits for its completion turn). */
+  readonly backgroundPending?: () => boolean;
   readonly sessionId?: string;
   /**
    * 지금 이 TUI 가 «소유한» 세션 — 틱마다 다시 읽어 `sessionId` 보다 우선한다.
@@ -803,6 +809,7 @@ export function startTuiRunStateRecorder(surfaceId: string, deps: TuiRunStateRec
         idleMs,
         humanInputPending,
         minIdleMs,
+        backgroundPending: (() => { try { return selfRestart.backgroundPending?.() === true; } catch { return true; } })(),
       });
       if (!decision.restart || restartedFor.has(staleness.reason) || restartInFlight) return;
       if (!sessionId) {

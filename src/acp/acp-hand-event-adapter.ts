@@ -7,6 +7,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { classifyDestructive } from '../ask-user-question/guardian.js';
 import { AcpProtocolVersionError } from './capabilities.js';
+import { parseResetAt } from '../llm/quota-reset.js';
 
 export type HandEventSink = (kind: string, payload: unknown) => void;
 
@@ -72,6 +73,7 @@ export function classifyHandFailure(error: unknown, now: () => Date = () => new 
   const message = errorText(error);
   if (error instanceof AcpProtocolViolationError || error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
   const code = isRecord(error) && typeof error.code === 'number' ? error.code : undefined;
+  if (error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
   if (/RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|\b429\b|usage limit|too many requests/i.test(message)) {
     const resetAt = parseResetAt(message, now());
     return { class: 'usage_limit', message, ...(resetAt ? { resetAt } : {}) };
@@ -82,14 +84,6 @@ export function classifyHandFailure(error: unknown, now: () => Date = () => new 
   }
   if (code !== undefined && code <= -32600 && code >= -32700) return { class: 'protocol', message };
   return { class: 'crash', message };
-}
-
-function parseResetAt(message: string, now: Date): string | undefined {
-  const iso = message.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b/);
-  if (iso && Number.isFinite(Date.parse(iso[1]!))) return new Date(Date.parse(iso[1]!)).toISOString();
-  const seconds = message.match(/(?:retry|reset)[^0-9]{0,24}(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?\b/i);
-  if (seconds) return new Date(now.getTime() + Math.round(Number(seconds[1]) * 1000)).toISOString();
-  return undefined;
 }
 
 /** ACP `Usage` token fields (v1 PromptResponse.usage · v2 idle state_update.usage). */

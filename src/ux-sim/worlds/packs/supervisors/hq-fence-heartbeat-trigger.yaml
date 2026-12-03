@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HQ-FENCE-HEARTBEAT-TRIGGER, module: src/ux-sim/sim-world/supervisors/hq-fence-heartbeat-trigger.ts }

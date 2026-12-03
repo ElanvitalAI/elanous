@@ -1,0 +1,28 @@
+# ELAN-ORGAN-AGGREGATE — the captain's aggregation step of an organ (대표 12-03 23:41 «기관 = 독립 부분마다 엘란 하나 + 지휘·취합하는
+# 캡틴 — 산출 병합 · 일관성 교차 확인 · 충돌 해소»). The captain graph (kit/elan-organ/aggregate.ts runOrganAggregate) calls this unit
+# over every part's output. merge = the fields organ.yaml `aggregate.merge` names, united · checks = organ.yaml `aggregate.checks`
+# (closed vocabulary: all-parts-done · units-covered · no-file-overlap · same-base) · a failed check takes its declared exit.
+# Exits: done = merged and consistent · conflict = parts disagree (the captain resolves: organ.yaml `aggregate.resolve`) ·
+# needs-human = a part did not finish (nothing to merge safely).
+graph_id: aggregate
+version: 1
+entry_node: merge
+terminal_nodes: [done, conflict, needs-human]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, conflict, needs-human]
+nodes:
+  - node_id: merge
+    kind: agent  # handler nodes are `agent` (verb units do the same)
+    recipe: 'handler:organ-aggregate'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: conflict, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - from: merge
+    on: outcome
+    map: { done: done, conflict: conflict, needs-human: needs-human }
+    fallback: [{ node: needs-human, requires: [] }]

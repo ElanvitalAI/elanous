@@ -33,6 +33,13 @@ export const FEATURE_MATURITY = {
     '/apps': { pwa: 'beta' },
     '/apps/report': { pwa: 'stable' },
     '/space': { pwa: 'beta' },
+    '/rooms': { pwa: 'stable' },
+    // DESKTOP-WORK-CANVAS (0.4.5 P0): the Work view — Home «Working now» Watch opens it.
+    '/work': { pwa: 'stable' },
+    // DESKTOP-PROJECT-KNOWLEDGE (0.4.4): per-project instructions + knowledge files — a desktop menu item.
+    '/project': { pwa: 'stable' },
+    // DESKTOP-HOME-FIRST-SCREEN (0.4.5 P0): the desktop window opens here; a browser tab keeps /chat.
+    '/home': { pwa: 'stable' },
     '/design-check': { pwa: 'tool' },
     '/ops/release': { pwa: 'ops' },
   },
@@ -41,7 +48,7 @@ export const FEATURE_MATURITY = {
     pulse: 'beta', phase: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
     where: 'stable', bench: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
     pod: 'beta', browser: 'beta', questions: 'beta', usage: 'stable', runs: 'beta', live: 'beta',
-    research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
+    research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
     control: 'beta', resources: 'beta', train: 'beta', hooks: 'beta', setup: 'stable', start: 'stable',
     grounding: 'beta', graph: 'beta', def: 'beta', loop: 'stable', land: 'beta', resource: 'beta', card: 'stable', 'launch-head': 'beta',
     a2a: 'beta', plugin: 'stable', make: 'beta', skills: 'beta', connect: 'beta', import: 'beta',
@@ -57,7 +64,7 @@ export const FEATURE_MATURITY = {
     schedule: 'beta', guardian: 'beta', review: 'beta', res: 'beta', intake: 'beta', logs: 'stable', retro: 'beta', ad: 'beta', docs: 'beta', secret: 'beta',
     decisions: 'beta', directives: 'beta', claims: 'beta', lesson: 'beta', fleet: 'beta', hosts: 'beta', org: 'beta', rnr: 'beta', federation: 'beta', recipe: 'beta', bus: 'beta', proxy: 'beta', ops: 'stable', outputs: 'beta', publish: 'beta', cred: 'beta', credentials: 'beta',
     env: 'beta', 'agent-mission': 'beta', mission: 'beta', dev: 'beta', keys: 'beta', finance: 'beta',
-    config: 'stable', tasks: 'stable', brief: 'beta', 'burst-board': 'beta', demo: 'beta', orchestrate: 'beta', notify: 'beta', away: 'beta', labels: 'beta', msg: 'beta', autopilot: 'beta', announce: 'beta', commitment: 'beta', ask: 'stable', do: 'beta', q: 'beta', 'shell-init': 'beta',
+    config: 'stable', tasks: 'stable', brief: 'beta', 'burst-board': 'beta', 'workers-board': 'beta', demo: 'beta', orchestrate: 'beta', notify: 'beta', away: 'beta', labels: 'beta', msg: 'beta', autopilot: 'beta', announce: 'beta', commitment: 'beta', ask: 'stable', do: 'beta', q: 'beta', 'shell-init': 'beta',
     onboarding: 'beta', login: 'stable', session: 'beta', chat: 'stable', repl: 'stable',
     agent: 'stable', elan: 'beta', registry: 'beta', tier: 'stable', local: 'beta', scheduler: 'beta',
     attach: 'beta', wf: 'beta', nexus: 'stable', phone: 'beta', token: 'beta', member: 'beta', members: 'beta',

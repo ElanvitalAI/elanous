@@ -52,6 +52,12 @@ export interface AcpBackendSpec {
    *  Its text is shown in the registry listing and returned by the
    *  lookup gate before a child can be spawned. */
   unsupportedReason?: string;
+  /** ACP versions offered at initialize, highest first (ACP-V2-NATIVE). The shared
+   *  client offers the highest and falls back to v1 when the peer answers 1 or
+   *  refuses the v2 shape. Absent = v1 only (backends not verified on v2 yet). */
+  protocolVersions?: readonly number[];
+  /** The bin is a JS file from an npm package: run it on the runtime elanous runs on (no separate Node). */
+  runOnHostRuntime?: boolean;
 }
 
 export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
@@ -61,12 +67,17 @@ export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
     command: 'claude-agent-acp',
     args: [],
     npmPackage: '@agentclientprotocol/claude-agent-acp',
-    // This adapter pins @agentclientprotocol/sdk@1.5.0; match our SDK pin.
-    npmVersion: '0.81.2',
+    // 0.114.0 serves ACP v2 natively (and v1 to a v1 client). Our client offers v2 first.
+    // Its `engines` says Node >= 22; it runs on elanous's own runtime (bun · verified 12-03: v2
+    // handshake + one prompt), so the machine's Node version does not matter.
+    npmVersion: '0.114.0',
+    protocolVersions: [2, 1],
+    runOnHostRuntime: true,
   },
   // ✕ Gemini CLI — retired (HAND-GEMINI-RETIRE · personal service ended 2026-06-18).
-  //   Its successor, Antigravity CLI (`agy`), does not speak ACP here; its structured
-  //   path is `eln mission run --agent agy` (PTY backend in agent-mission/driver.ts).
+  //   Its successor, Antigravity CLI (`agy`), speaks ACP: `agy acp` (v1, plus the v2 shim #42210).
+  //   The brain path runs it as `agy:<model>` (AGY_ACP_HAND_SPEC · src/llm/acp-llm/backends.ts); the
+  //   hand path is `eln mission run --agent agy`. It is not listed here because it is not an `/acp` chat backend.
   'codex-app-server': {
     id: 'codex-app-server',
     label: 'OpenAI Codex (app-server RPC)',
@@ -89,9 +100,11 @@ export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
   grok: {
     id: 'grok',
     label: 'xAI Grok (Build CLI · ACP)',
+    // GROK-NATIVE-PRIMARY (CEO 12-03 19:3x): grok's official path is NATIVE (src/llm.ts GrokProvider on the subscription
+    // proxy · primary). This ACP backend is the auxiliary channel (reviews use both · ACP-GROK-V2 puts it on the v2 surface).
     // xAI 의 공식 Grok Build CLI · `grok agent stdio` subcommand 가
     // 표준 ACP transport. claude 와 동일 path — 단 npm 이 아닌
-    // xAI install.sh 로 install (`curl -fsSL https://x.ai/cli/install.sh
+    // xAI install.sh 로 install (`curl -fsSL https://x.ai/cli/unified/install.sh
     // | bash` → `~/.grok/bin/grok` · PATH 통해 resolve).
     command: 'grok',
     args: ['agent', 'stdio'],

@@ -59,8 +59,8 @@ describe('GUARDIAN-CAPACITY-DOOR · the declaration', () => {
     const d = doors[0]!;
     expect(d.owner).toBe('GUARDIAN');
     expect(d.slaMin).toBe(5);
-    expect(d.intents.map(i => i.id)).toEqual(['status', 'gate', 'need', 'release']);
-    expect(d.intents.map(i => [i.id, i.maxUnits, i.ttlH])).toEqual([['status', null, null], ['gate', 4, 4], ['need', 1, 4], ['release', null, null]]);
+    expect(d.intents.map(i => i.id)).toEqual(['status', 'gate', 'need', 'release', 'onboard']);
+    expect(d.intents.map(i => [i.id, i.maxUnits, i.ttlH])).toEqual([['status', null, null], ['gate', 4, 4], ['need', 1, 4], ['release', null, null], ['onboard', null, null]]);
     expect(agentDoors('guardian', REPO).map(x => x.id)).toEqual(['resource']);
     expect(readResBudget()).toEqual({ monthlyCapKrw: 3000000, usdKrw: 1400 });
   });
@@ -190,6 +190,6 @@ describe('GUARDIAN-CAPACITY-DOOR · rights', () => {
       const match = { door: d, intent: i, arg: i.arg ? (i.per > 1 ? '2' : 'cloud-b') : null };
       return [i.id, ...i.run.map(s => checkArgv(eff.profile, fillStep(s, mail, match, { room_usd: '2138' })!, []).verdict), ...(i.budget ? [checkArgv(eff.profile, d.budget!.spend, []).verdict] : [])].join(':');
     });
-    expect(verdicts).toEqual(['status:allow:allow:allow:allow', 'gate:allow:allow', 'need:allow:allow', 'release:allow']);
+    expect(verdicts).toEqual(['status:allow:allow:allow:allow', 'gate:allow:allow', 'need:allow:allow', 'release:allow', 'onboard:allow']);
   });
 });

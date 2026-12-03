@@ -1,0 +1,75 @@
+# Elan organ — land repair (ELAN-ORGANS · 대표 12-04 00:2x «세포가 뭉쳐서 기관을 이루듯이 변화무쌍한 능력»).
+# An organ = a goal-scoped cluster of Elans: resident supervisor Elans ⊕ task Elans ⊕ hands, with roles, one shared board
+# (state file) and one signal line, convened when its formation rule fires and dissolved when the goal is met (memory kept).
+# This file is the whole organ — the body is the shared kit src/kit/elan-organ (no per-organ TS). Every number is a $policies ref.
+# Design: 내부 문서 `ELAN-ORGANS` · view: `eln elan organs` · shadow tick: `eln elan organs tick --organ land-repair`.
+apiVersion: elanous/elan-organ@1
+id: land-repair
+title: "착지 수리 기관 — 거절 PR 이 몰리면 DSP 가 소집하고, 과제 엘란 여럿이 나눠 고치고, 런 닥터가 멈춘 멤버를 거둔다"
+goal: "거절된 PR 마다 같은 head pregate 영수 ⊕ ready · 착지는 열차 몫"
+level: shadow                  # shadow = decide and record only (no Elan is launched) · live = launch (next slice) · off
+priority: $policies.priority   # a contested hand goes to the lower number first (release organ = 1)
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "소집 · 조각 배분 · 해산 판정" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기 · 조각 재배분" }
+  - { role: repairer, kind: task, template: land-repair-task, isolation: worktree, max: $policies.repairers_max, duty: "조각(PR 묶음) 하나를 done-when 까지" }
+  - { role: hand, kind: hand, per_slot: $policies.hands_per_slot, duty: "수리 엘란이 빌리는 손 — 한 손은 한 기관만" }
+form:
+  source: land-ledger-refused  # fact adapter (src/kit/elan-organ/sources.ts) — PRs whose latest land-ledger event is `refused`
+  units_at_least: $policies.surge_min
+  window_min: $policies.surge_window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, repairer, doctor]   # the convening DSP first · a repair Elan with the most brain headroom next · the doctor last
+verbs:                                  # 대표 12-04 00:4x «TA 7동사» — names only; calls come from graphs/units/verbs/verbs.yaml
+  - { verb: collect }                   # alias of watch (verb catalog)
+  - { verb: research }
+  - { verb: make, variant: make-code@1 }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:                             # 대표 12-03 21:11 «외부 감독도 지정 · 런닥터·부검 등 ARG» — run-doctor supervises the work graph;
+  ref: run-doctor                       # down → the captain takes over (recorded) · the graph carries supervisors: [loop:run-doctor@1]
+  arg:
+    max_edits: $policies.arg_max_edits  # recovery nodes the supervisor may insert in one run
+    allowed_kinds: [agent]
+    authority: [repair, add-node]
+aggregate:                              # 대표 12-03 23:41 «지휘·취합하는 캡틴» — the captain graph calls aggregate@1 over every part
+  call: aggregate@1
+  merge: [units, files, evidence]
+  checks:
+    - { check: all-parts-done, on_fail: needs-human }
+    - { check: units-covered, on_fail: conflict }
+    - { check: no-file-overlap, on_fail: conflict }
+    - { check: same-base, on_fail: conflict }
+  resolve: { conflict: serialize, max_rounds: $policies.aggregate_rounds_max }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.resplit, organ.stage, organ.hand-wait, organ.dissolved]
+  subscribers: [convener, doctor, repairer]
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit, claim-hand]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 2
+  repairers_max: 3
+  hands_per_slot: 1
+  surge_min: 3
+  surge_window_min: 120
+  idle_dissolve_min: 60
+  elan_runs_max: 6
+  wall_min: 180
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 2
+  aggregate_rounds_max: 2

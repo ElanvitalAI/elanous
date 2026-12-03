@@ -28,10 +28,10 @@ dedupe_window_minutes: 60
 # S: hand tabs got mail typed into their PTY and never ran `eln msg ack` — HAND-AGY-1 163 · HAND-AGY-3 89 · HAND-CC-2 72
 #    unacked on 12-01, mostly ORCHESTRATOR info · DSP report · bulletin; the 7 TC requests drowned in them.
 # A: a kind on ack_required_kinds needs an explicit ack/receipt · a kind on consume_on_delivery_kinds is consumed the moment a
-#    receipt in consume_states lands (no ack) · any other kind keeps the old rule (needsAck, or intent request/decision/alert;
+#    receipt in consume_states lands (no ack) · only the request kind owes an ack;
 #    a kindless post is conversation: consumed by `seen` only, never by a queue's `delivered`).
 #    A wait reminder is never written once its original is acked or consumed (msg-wait-contract.ts).
 consume:
-  ack_required_kinds: [request, question, ask, coord]
-  consume_on_delivery_kinds: [info, report, announce, bulletin, reminder, event, status, progress, memo]
+  ack_required_kinds: [request]
+  consume_on_delivery_kinds: [info, report, announce, bulletin, reminder, event, status, progress, memo, question, ask, coord]
   consume_states: [delivered, seen]

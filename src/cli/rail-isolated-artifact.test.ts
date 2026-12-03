@@ -55,6 +55,8 @@ function makeFixture() {
       const nextDir = join(installRoot, 'versions', nextVersion);
       mkdirSync(join(nextDir, 'node_modules', 'elanous', 'bin'), { recursive: true });
       writeFileSync(join(nextDir, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// next\n');
+      mkdirSync(join(nextDir, 'node_modules', 'elanous', 'apps', 'pwa', 'out'), { recursive: true });
+      writeFileSync(join(nextDir, 'node_modules', 'elanous', 'apps', 'pwa', 'out', 'index.html'), '<html>next</html>');
       if (opts.fail) {
         // Simulate partial mutation (moving install.json before failing) to prove rollback restores prior bytes.
         writeFileSync(join(installRoot, 'install.json'), JSON.stringify({ version: '0.4.2', commit: targetSha, versionDir: `versions/${nextVersion}` }));

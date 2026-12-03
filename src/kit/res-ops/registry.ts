@@ -34,6 +34,11 @@ export interface ResOpsPolicies {
     readonly warnUtilPct: number;
     readonly criticalUtilPct: number;
   };
+  readonly poolGate: {
+    readonly credCacheMin: number;
+    readonly probeTimeoutS: number;
+    readonly probeLockStaleMin: number;
+  };
 }
 
 export interface ResOpsScriptMapDoc {
@@ -55,6 +60,7 @@ export function loadResOpsScriptMap(repoRoot = DEFAULT_REPO): ResOpsScriptMapDoc
       vm_auto?: Record<string, number>;
       train_manager?: Record<string, number>;
       res_util?: Record<string, number>;
+      pool_gate?: Record<string, number>;
     };
     scripts?: Array<{
       script_id?: string;
@@ -72,6 +78,7 @@ export function loadResOpsScriptMap(repoRoot = DEFAULT_REPO): ResOpsScriptMapDoc
   const vm = raw.policies?.vm_auto ?? {};
   const tm = raw.policies?.train_manager ?? {};
   const ru = raw.policies?.res_util ?? {};
+  const pg = raw.policies?.pool_gate ?? {};
   const scripts: ResOpsScriptMapping[] = (raw.scripts ?? []).map((entry) => {
     if (!entry.script_id || !entry.thin_wrapper || !entry.kit_module) {
       throw new Error(`Incomplete res-ops script mapping entry: ${JSON.stringify(entry)}`);
@@ -107,6 +114,11 @@ export function loadResOpsScriptMap(repoRoot = DEFAULT_REPO): ResOpsScriptMapDoc
       resUtil: {
         warnUtilPct: Number(ru.warn_util_pct ?? 80),
         criticalUtilPct: Number(ru.critical_util_pct ?? 95),
+      },
+      poolGate: {
+        credCacheMin: Number(pg.cred_cache_min ?? 30),
+        probeTimeoutS: Number(pg.probe_timeout_s ?? 80),
+        probeLockStaleMin: Number(pg.probe_lock_stale_min ?? 10),
       },
     },
     scripts,

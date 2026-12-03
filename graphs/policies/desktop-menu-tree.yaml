@@ -1,0 +1,104 @@
+# DESKTOP-MENU-TREE-V1 (0.4.5 P0 · 대표 12-03 22:31 «메뉴 트리부터 조정 · 멀티 프로젝트 대화 하나 · 그 밑에 앱 실행 공간 ·
+# 제대로 동작하지 않는 터미널과 기타 메뉴는 숨겨 주세요»).
+# What the desktop app shows. The tree (내부 문서 `DESKTOP-APP` §10):
+#   Chats (multi-project) ─┬─ <project> ─┬─ conversations
+#                          │             └─ Apps (only when the project deploys an app)
+#                          └─ No project ─── conversations
+#   Settings (bottom) · the in-app browser stays the right pane (Browser menu, not listed here).
+# Read by apps/pwa/src/lib/desktop-menu-tree.ts (the PWA shell inside the desktop window — webpack hands this file over as
+# text) and apps/desktop/src/menu-routes.ts (the Electron application menu — Bun's YAML import). Parsed and checked by
+# src/maturity/desktop-menu-tree.ts; a malformed file throws at load.
+#
+# Fields: id (stable key) · label (English, shown to the user) · visible (shown to a normal user) ·
+#         requires (what must hold to show it when visible is false, or always for the Apps slot).
+# `requires` words: advanced = Settings → Advanced «Show advanced and admin tools» (desktop menu: «Show Advanced Features») ·
+#                   enterprise = the viewer belongs to an enterprise space (org) ·
+#                   project.deploys_to = the project has a deploysTo relation (it has an app to run).
+# A hidden entry comes back when ANY of its reveal words (advanced · enterprise) holds; project.deploys_to always must hold.
+# Hidden is not deleted: every hidden entry comes back with the advanced toggle.
+version: 1
+
+# DESKTOP-HOME-FIRST-SCREEN (대표 12-03 22:49 «첫 화면부터 들어가고 싶지 않다» · 내부 문서 `DESKTOP-EXPERIENCE` §3·§4):
+# the desktop window opens on Home.
+default_route: /home
+
+# Left rail of the desktop window (PWA sidebar). Every sidebar route is listed; a route missing here is not shown on desktop.
+rail:
+  - { id: home, label: Home, route: /home, visible: true, requires: [] }
+  # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
+  - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
+  - { id: chats, label: Chats, route: /chat, visible: true, requires: [] }
+  # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59 «혼자 에이전트를 초대하고 슬랙형 인터페이스를 원하는 사람들을 위해서 ROOM 포함»):
+  # Slack-style rooms under Chats for everyone — a personal space for one person and their agents, org rooms on top.
+  - { id: rooms, label: Rooms, route: /rooms, visible: true, requires: [] }
+  - { id: runs, label: Runs, route: /live-run, visible: false, requires: [advanced] }
+  - { id: board, label: Board, route: /board, visible: false, requires: [advanced] }
+  - { id: terminal, label: Terminal, route: /term, visible: false, requires: [advanced] }
+  - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced] }
+  - { id: apps, label: Apps, route: /apps, visible: false, requires: [advanced] }
+  - { id: design-check, label: Design direction, route: /design-check, visible: false, requires: [advanced] }
+  - { id: vault, label: Notes, route: /vault, visible: false, requires: [advanced] }
+  - { id: voice-notes, label: Voice notes, route: /voice-notes, visible: false, requires: [advanced] }
+  - { id: credentials, label: Credentials, route: /credentials, visible: false, requires: [advanced] }
+  - { id: settings, label: Settings, route: /settings, visible: true, requires: [], position: bottom }
+
+# The Electron application menu (Elanous menu). Shortcuts are fixed per entry; hiding one never renumbers another.
+menu:
+  - { id: home, label: Home, route: /home, accelerator: CmdOrCtrl+0, visible: true, requires: [] }
+  - { id: chats, label: Chats, route: /chat, accelerator: CmdOrCtrl+1, visible: true, requires: [] }
+  - { id: space, label: Space, route: /space, accelerator: CmdOrCtrl+2, visible: false, requires: [advanced] }
+  - { id: terminal, label: Terminal, route: /term, accelerator: CmdOrCtrl+3, visible: false, requires: [advanced] }
+  - { id: agents, label: Agents, route: /agents, accelerator: CmdOrCtrl+4, visible: false, requires: [advanced] }
+  - { id: project, label: Project, route: /project, accelerator: CmdOrCtrl+5, visible: true, requires: [] }
+
+# Pieces of the window chrome.
+chrome:
+  # «● LIVE pty:… +N» — the operator's live-session strip (hand and seat terminals).
+  - { id: topbar.activity, label: Live sessions, visible: false, requires: [advanced] }
+  # Camera — share capture (beta) · not verified on desktop yet.
+  - { id: topbar.share-capture, label: Share capture, visible: false, requires: [advanced] }
+  # Microphone — the voice page needs HTTPS Tailscale Serve · not verified on desktop yet.
+  - { id: topbar.voice, label: Voice, visible: false, requires: [advanced] }
+  # «Pending approvals N» — heal-run approvals belong to the run doctor, not to a person's chat.
+  - { id: chat.approvals, label: Pending approvals, visible: false, requires: [advanced] }
+
+# The conversation list (Chats).
+chats:
+  group_by: project
+  no_project_label: No project
+  # Under each project: the app run space. Shown only when the project has an app; no empty placeholder.
+  apps_slot: { id: chats.apps, label: Apps, route: /apps, visible: true, requires: [project.deploys_to] }
+  # Operational sessions (hands, seats, pinned workers) are not a person's conversations — hidden from the list.
+  # View filter only; separating them into their own universe is DESKTOP-PERSONAL-SPACE-ISOLATION.
+  # A pattern is matched against the session id, its title and the first line of its preview.
+  operational:
+    id: chats.operational
+    label: Operational sessions
+    visible: false
+    requires: [advanced]
+    # Forms seen in `elanous session list` on mbp (12-03 22:4x): «⇢ elanous-burst-128/OP · …», «[notice · seat-mail · …»,
+    # «[archive] [notice · …», «너는 손 자리 HAND-34 이다…», «[우편 깨움] DSP → HAND-10 …», «[retro] HAND-T1 — …».
+    patterns:
+      - '^(⇢\s*)?elanous-burst-'
+      # Seat ids are upper-case (seat-TC, seat-RES-ELN) — a person's «seat-numbers …» is not one.
+      - '^seat-[A-Z]'
+      - '^You are seat-'
+      - '^Pinned .*worker'
+      - '^(\[archive\]\s*)?\[notice · '
+      - '^너는 손 자리 HAND-'
+      - '^\[우편 깨움\]'
+      - '^\[retro\] HAND-'
+
+# The Home screen (DESKTOP-HOME-FIRST-SCREEN · DESKTOP-EXPERIENCE §4). Numbers only — the panels and their sources are in
+# src/nexus/api/desktop-home-route.ts.
+home:
+  # Needs you shows at most this many closed-choice cards («+n more» after).
+  needs_you_max: 3
+  # Working now shows at most this many rows.
+  working_max: 6
+  # A subscription below this share left turns its health-strip item to «needs you».
+  low_subscription_percent: 15
+  # The composer sends to the project of the newest conversation from the last this many hours (else a plain chat).
+  route_recent_hours: 24
+  # A project row says «working» when one of its conversations moved in the last this many minutes.
+  project_active_minutes: 10

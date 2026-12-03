@@ -2228,6 +2228,54 @@ describe('runLogsCli — 사람용 출력 wiring', () => {
     }
   });
 
+  it('모든 대상 로그 스토어 읽기가 실패하면 --grep OR 조회도 크래시 없이 종료값 2와 실패 안내를 낸다', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'elanous-logs-all-unreadable-'));
+    const prodDbPath = join(home, '.elanous', 'logs', 'logs.db');
+    mkdirSync(join(home, '.elanous', 'logs'), { recursive: true });
+    writeFileSync(prodDbPath, 'not a sqlite database');
+    try {
+      const text = await runLogs(['--grep', 'alpha|bravo'], home);
+      expect(text.status).toBe(2);
+      expect(text.stdout).toContain('⚠️ 못 읽은 인스턴스 1개: prod');
+      expect(text.stderr).toContain('조회 실패');
+      expect(text.stderr).toContain('읽을 수 있는 로그 스토어가 없어');
+      expect(text.stderr).not.toContain('(일치하는 로그 없음)');
+
+      const json = await runLogs(['--json', '--grep', 'alpha|bravo'], home);
+      expect(json.status).toBe(2);
+      const rows = json.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      expect(rows[1]).toEqual({
+        _meta: { type: 'log-query-unreadable-instances', unreadableInstanceCount: 1, unreadableInstances: ['prod'] },
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('연합 조회에서 읽을 수 있는 스토어가 0건이고 다른 스토어가 손상돼도 countMatching 에서 크래시하지 않고 종료값 2를 낸다', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'elanous-logs-partial-zero-unreadable-'));
+    const prodDbPath = join(home, '.elanous', 'logs', 'logs.db');
+    const brokenState = join(home, 'broken-state');
+    const brokenDbPath = join(brokenState, 'logs', 'logs.db');
+    const store = new LogStore(prodDbPath, { instance: 'prod' });
+    store.insertBatch([{ rec: { ts: '2026-08-08T00:00:00.000Z', category: 'other', event: 'gamma-only' }, surface: 'nexus' }]);
+    store.close();
+    mkdirSync(join(brokenState, 'logs'), { recursive: true });
+    writeFileSync(brokenDbPath, 'not a sqlite database');
+    writeFileSync(join(home, '.elanous', 'logs', 'instances.json'), JSON.stringify({ instances: [{
+      name: 'test:broken', stateDir: brokenState, kind: 'test', configDir: brokenState, pid: 0, startedAt: '',
+    }] }));
+    try {
+      const text = await runLogs(['--all', '--include-test', '--event', 'missing', '--grep', 'alpha|bravo'], home);
+      expect(text.status).toBe(2);
+      expect(text.stdout).toContain('⚠️ 못 읽은 인스턴스 1개: test:broken');
+      expect(text.stderr).toContain('조회 실패');
+      expect(text.stderr).toContain('(일치하는 로그 없음)');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('연합 조회의 모든 인스턴스를 읽으면 실패 머리·JSON 필드 없이 종료값 0을 유지한다', async () => {
     const home = mkdtempSync(join(tmpdir(), 'elanous-logs-readable-'));
     const prodDbPath = join(home, '.elanous', 'logs', 'logs.db');

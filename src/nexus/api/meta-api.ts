@@ -86,7 +86,7 @@ import { jsonResponse } from './json-response.js';
 import { claimSessionForMember, findSessionMeta, isMemberSessionId, sessionOwnedByMember } from './webchat-session-owner.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
 import { registerActiveChatTurn } from './chat-turn-lifecycle.js';
-import { resolveSessionProjectContext } from '../../project/session-context.js';
+import { bindSessionProject, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge } from '../../project/session-context.js';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -985,8 +985,10 @@ export async function handlePromptPost(
     return badRequest('userText or userContent required');
   }
   const body = rawBody as DaemonPromptBody;
-  const projectContext = resolveSessionProjectContext(typeof body.sessionId === 'string' ? body.sessionId : undefined);
-  const parsed = parseDaemonPromptBody(body, projectContext?.instructions ? [opts.systemPrompt, projectContext.instructions].filter(Boolean).join('\n\n') : opts.systemPrompt);
+  // DESKTOP-PROJECT-CHAT-BIND — /app/chat?project=<id> names its project; the session's own project still wins.
+  const requestedProject = requestedProjectId(body.projectId);
+  const projectContext = resolveSessionProjectContext(typeof body.sessionId === 'string' ? body.sessionId : undefined, requestedProject);
+  const parsed = parseDaemonPromptBody(body, projectPromptFor(opts.systemPrompt, body, projectContext?.instructions, requestedProject));
   if (!parsed.ok) return badRequest(parsed.reason);
   const submit = createDaemonPromptTurnSubmit({
     kind: 'submit-turn',
@@ -1039,6 +1041,7 @@ export async function handlePromptPost(
     if (inboundOrigin) {
       opts.history.setOrigin(result.sessionId, inboundOrigin);
     }
+    bindSessionProject(result.sessionId, requestedProject);
     // 응답에 실제 활성 provider+model 태깅 — PWA 가 "어느 LLM 이 답했나"(elanous ->
     // claude/opus·grok 등) 를 메시지에 작게 표시. config 기반 활성 provider.
     let provider: string | undefined;
@@ -1129,8 +1132,10 @@ export async function handlePromptStreamPost(
   if (webChatMember !== undefined && body.sessionId !== undefined && !isMemberSessionId(body.sessionId)) {
     return jsonResponse({ ok: false, error: 'invalid_session_id' }, 400);
   }
-  const projectContext = resolveSessionProjectContext(typeof body.sessionId === 'string' ? body.sessionId : undefined);
-  const parsed = parseDaemonPromptBody(body, projectContext?.instructions ? [opts.systemPrompt, projectContext.instructions].filter(Boolean).join('\n\n') : opts.systemPrompt);
+  // DESKTOP-PROJECT-CHAT-BIND — owner desktop chat only: a member web-chat turn never names a project.
+  const requestedProject = webChatMember === undefined ? requestedProjectId(body.projectId) : undefined;
+  const projectContext = resolveSessionProjectContext(typeof body.sessionId === 'string' ? body.sessionId : undefined, requestedProject);
+  const parsed = parseDaemonPromptBody(body, projectPromptFor(opts.systemPrompt, body, projectContext?.instructions, requestedProject));
   if (!parsed.ok) return badRequest(parsed.reason);
   // WEBCHAT-SESSION-HISTORY-PERSIST — 회원 웹채팅 턴은 자기 세션에서만 돈다. 새 세션은
   // 이 회원 소유로 새기고, 남의 세션·소유자 없는 옛 세션은 이어 가지 않는다(문맥 유출 차단).
@@ -1472,6 +1477,7 @@ export async function handlePromptStreamPost(
         if (inboundOrigin && opts.history) {
           opts.history.setOrigin(result.sessionId, inboundOrigin);
         }
+        bindSessionProject(result.sessionId, requestedProject);
         // Same fail-soft tagging as `/v1/prompt`: inspect once before
         // turn-end so the bubble (provider·model) and HUD share one result.
         let provider: string | undefined;
@@ -2346,4 +2352,17 @@ export async function handleRuntimeToolCall(
     emitProxyCallIntent(toolId, 'rest', false, msg);
     return jsonResponse({ ok: false, error: msg }, 500);
   }
+}
+
+/** DESKTOP-PROJECT-KNOWLEDGE — system prompt ⊕ project instructions ⊕ passages retrieved for this message. */
+function projectPromptFor(systemPrompt: string | undefined, body: DaemonPromptBody, instructions: string | undefined, requestedProject?: string): string | undefined {
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
+  const firstTextBlock = Array.isArray(body.userContent)
+    ? (body.userContent as unknown[]).find((b): b is { type: 'text'; text: string } =>
+      !!b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string')
+    : undefined;
+  const userText = typeof body.userText === 'string' && body.userText ? body.userText : firstTextBlock?.text;
+  const knowledge = resolveSessionProjectKnowledge(sessionId, userText, requestedProject);
+  if (!instructions && !knowledge) return systemPrompt;
+  return [systemPrompt, instructions, knowledge].filter(Boolean).join('\n\n');
 }

@@ -44,6 +44,7 @@ import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-con
 import { debug } from '../debug/log.js';
 import { tokenizeGrepPhrase } from '../domains/logs-tool.js';
 import { LOG_AXIS_CATEGORIES, knownLogAxes, resolveLogAxis } from '../mss/logging/log-axis.js';
+import { runTurnLifeTraceCli } from './turn-life-trace.js';
 import { KNOWN_LOG_EVENT_NAMES } from './log-event-names.js';
 import { bookmarkAttachDefaults } from './remote-resolve.js';
 import { RemotesStore } from './remotes.js';
@@ -1958,6 +1959,8 @@ export async function runLogsCli(opts: LogsCliOpts, deps: RunLogsCliDeps = {}): 
     return 1;
   }
   if (missing.length > 0) console.error(`elanous logs: 스킵 — ${missing.join(' · ')}`);
+  // ② TC P0 — 단일 id 재구성: id(turnId·capsuleId·eventId)가 붙은 turn-life 사건만 시간순으로 잇는다.
+  if (opts.trace !== undefined && opts.category === 'turn-life') return await runTurnLifeTraceCli({ ...opts, trace: opts.trace });
   // ⭐ 런 종료 «이후» 조인 재계산 — 별도 표시 모드다(기본 조회·런 종료 관측·원장 형식 무변경).
   if (opts.recompute === true) return runLogsCoverageRecompute(opts, opened, missingNames);
   if (opts.topFailures) {
@@ -2115,6 +2118,8 @@ export async function runLogsCli(opts: LogsCliOpts, deps: RunLogsCliDeps = {}): 
         console.error(`elanous logs: ${name} 조회 실패 — ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    const unreadableSet = new Set(unreadableInstances);
+    const readableOpened = opened.filter(({ name }) => !unreadableSet.has(name));
     const filtered = merged;
     filtered.sort((a, b) => a.row.ts_ms - b.row.ts_ms || a.row.id - b.row.id);
     const out = filtered.slice(-limit);
@@ -2186,7 +2191,7 @@ export async function runLogsCli(opts: LogsCliOpts, deps: RunLogsCliDeps = {}): 
         // 표시 상한(--limit)이 아니라 «여기» 실제 일치 수와 비교한다(상한 100 을 «100건»으로 말하지 않는다).
         let here: number | null = null;
         try {
-          here = Math.max(out.length, (deps.countMatching ?? ((candidate: LogQuery) => opened.reduce(
+          here = Math.max(out.length, (deps.countMatching ?? ((candidate: LogQuery) => readableOpened.reduce(
             (count, { store }) => count + store.countMatching(candidate), 0)))(query));
         } catch (error) {
           // 셈을 못 했으면 경고하지 않는다 — 잘린 표시 수를 «여기 N건»으로 말하지 않는다.
@@ -2204,30 +2209,36 @@ export async function runLogsCli(opts: LogsCliOpts, deps: RunLogsCliDeps = {}): 
         }
       }
       if (out.length === 0) {
-        console.error('(일치하는 로그 없음)');
-        const instanceHint = otherInstanceHint(
-          probeOtherInstanceMatches(opts, query, resolved.targets.map((target) => target.dbPath)),
-          opts,
-        );
-        if (instanceHint) console.error(instanceHint);
-        const countMatching = deps.countMatching ?? ((candidate: LogQuery) => opened.reduce(
-          (count, { store }) => count + store.countMatching(candidate),
-          0,
-        ));
-        const categoryWarning = categoryCandidateWarning(query, countMatching);
-        if (categoryWarning) console.error(categoryWarning);
-        if (query.events && query.events.length > 0) {
-          const observedEvents = collectObservedEventNames(opened.map(({ store }) => store), query);
-          const nameHint = eventNameHint(query.events, observedEvents);
-          if (nameHint) console.error(nameHint);
-          const eventVerdict = eventNameVerdict(opts.event);
-          if (eventVerdict) console.error(eventVerdict);
+        if (readableOpened.length === 0 && unreadableInstances.length > 0) {
+          // 모든 스토어 읽기에 실패했으면 정상 0건("(일치하는 로그 없음)")과 구별해 실패로 끝낸다.
+          console.error('elanous logs: 읽을 수 있는 로그 스토어가 없어 조회를 완료하지 못했다.');
+          debug.log('logs.cli', 'read-failure-empty', { grep: opts.grep, query, unreadableInstances });
+        } else {
+          console.error('(일치하는 로그 없음)');
+          const instanceHint = otherInstanceHint(
+            probeOtherInstanceMatches(opts, query, resolved.targets.map((target) => target.dbPath)),
+            opts,
+          );
+          if (instanceHint) console.error(instanceHint);
+          const countMatching = deps.countMatching ?? ((candidate: LogQuery) => readableOpened.reduce(
+            (count, { store }) => count + store.countMatching(candidate),
+            0,
+          ));
+          const categoryWarning = categoryCandidateWarning(query, countMatching);
+          if (categoryWarning) console.error(categoryWarning);
+          if (query.events && query.events.length > 0) {
+            const observedEvents = collectObservedEventNames(readableOpened.map(({ store }) => store), query);
+            const nameHint = eventNameHint(query.events, observedEvents);
+            if (nameHint) console.error(nameHint);
+            const eventVerdict = eventNameVerdict(opts.event);
+            if (eventVerdict) console.error(eventVerdict);
+          }
+          console.error(zeroResultFilterRelaxationWarning(query, countMatching, opts));
+          const nonCurrentScopeTargetNames = nonCurrentScopeNames(resolved.targets);
+          const hint = renderGatedHint(opts, deps.readRender ?? readScopedRenderLogs, nonCurrentScopeTargetNames);
+          if (hint) console.error(hint);
+          debug.log('logs.cli', 'zero-result', { grep: opts.grep, query, targetCount: resolved.targets.length });
         }
-        console.error(zeroResultFilterRelaxationWarning(query, countMatching, opts));
-        const nonCurrentScopeTargetNames = nonCurrentScopeNames(resolved.targets);
-        const hint = renderGatedHint(opts, deps.readRender ?? readScopedRenderLogs, nonCurrentScopeTargetNames);
-        if (hint) console.error(hint);
-        debug.log('logs.cli', 'zero-result', { grep: opts.grep, query, targetCount: resolved.targets.length });
       }
     }
     const limitHint = limitReachedHint(out.length, limit, query.limit, oldest, opened.length > 1);

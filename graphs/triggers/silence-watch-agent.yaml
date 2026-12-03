@@ -19,7 +19,7 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
   id: silence-watch   # state home <stateRoot>/loop-agents/silence-watch/ (kept: goal file · cases · the owner's kpi_rollup)
   kind: silence-watch.observe
   address: SILENCE-WATCH   # mail «from» of the body's posts (seats.ts)
-  subject: "SLA(30분) 넘게 아무도 수락·거절·완료하지 않은 요청 우편(needsAck · 24시간 안) · 받는 주소의 읽는 몸 유무 · heartbeat 가 멈춘 loop 감독자"
+  subject: "4개 관측 소스(우편 미결 요청 · 자리/감독자 침묵 · 발행 국면 무진행 · main 빨강 방치) — graphs/policies/silence-watch-sources.yaml"
   goal: "SLA 넘은 미결 요청 0 (받는 이가 결정했거나 · 보낸 이가 읽는 몸 없음을 안다)"
   kpi: {"name":"unanswered_mail_past_sla","at_most":0,"unit":"mail"}   # kept by loop:guardian (its agent.yaml supervises:)
   done_when: ["unanswered_mail_past_sla == 0 한 틱","읽는 몸 없는 주소로 간 요청은 보낸 이가 알림을 받음"]
@@ -43,6 +43,8 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     page_rows: 500
     pages_max: 20
     notice_close_max: 100
+    release_phase_silence_min: 30
+    main_red_silence_min: 20
     bus_reader_window_h: 24   # kit/bus-post: the L0 acked a bus digest within this window = it reads the bus (else mail)
   bus: { notices: [info] }   # kit/bus-post (CONTEXT-BUS-FEDERATION ③) — info notices → the L0's bus space as status · requests stay mail
 entry_node: tick

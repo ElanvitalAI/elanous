@@ -1,0 +1,20 @@
+# HARNESS-TO-GRAPH-COMPLETE 조각 3 — 같은 골 10 × 시드 1..5 = 50 쌍: 옛 경로(legacy 단계 사슬) vs runGraph(si-pipeline) 동등 시뮬.
+# 골마다 바탕 계획(base · src/self-implement/stages/parity.ts SiScenarioPlan) ⊕ 시드가 흔드는 칸(vary).
+#   gate_fail_max     첫 gate 들이 실패하는 횟수의 상한(시드가 0..상한 중 고른다)
+#   review_fail_max   review 가 must-fix 로 막는 횟수의 상한
+#   regate_fail_max   main 정합 뒤 재게이트 실패 횟수의 상한
+#   main_sync         main 정합 결과 후보(시드가 하나 고른다 · 비면 main 정합 노드 없음)
+# 판정: 50 쌍 모두 걸음·종단·seam 호출이 같다(diff 0).
+version: 1
+seeds: [1, 2, 3, 4, 5]
+goals:
+  - { id: plain-merge, base: { options: { autoMerge: true } }, vary: {} }
+  - { id: flaky-gate, base: { options: { autoMerge: true } }, vary: { gate_fail_max: 2 } }
+  - { id: strict-review, base: { options: { autoMerge: true } }, vary: { review_fail_max: 2 } }
+  - { id: gate-and-review, base: { options: { autoMerge: true } }, vary: { gate_fail_max: 1, review_fail_max: 1 } }
+  - { id: main-sync, base: { options: { autoMerge: true } }, vary: { main_sync: [conflict-unresolved, merged], review_fail_max: 1 } }
+  - { id: regate, base: { options: { autoMerge: true, maxReworkRounds: 0 } }, vary: { main_sync: [merged], regate_fail_max: 1 } }
+  - { id: pr-declined, base: { approve: false }, vary: { review_fail_max: 1 } }
+  - { id: host-merge, base: { options: { autoMerge: true, mergeByHost: true } }, vary: { gate_fail_max: 1 } }
+  - { id: worktree-only, base: { options: { completion: worktree-only } }, vary: { review_fail_max: 1 } }
+  - { id: rework-cap, base: { options: { autoMerge: true, maxReworkRounds: 1 } }, vary: { review_fail_max: 3 } }

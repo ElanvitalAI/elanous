@@ -1,0 +1,24 @@
+# FAMILY-SPLIT-DROP (0.4.7 P1) — unified tool-loop policy SSOT (194-run experiment).
+# Drops obsolete per-family tool taming for measured families while keeping unmeasured families
+# (gemini, local) and protocol-required provider wire guards intact.
+version: 1
+seat_turn:
+  max_turns: 400
+  repeat_stop_threshold: 12
+  exploration_forced_synthesis: false
+  inspect_budget_exempt: true
+  drop_measured_family_discipline: true
+member_chat:
+  max_turns: 24
+  final_synthesis_window: 2
+  forbidden_cap: 12
+taming_policy:
+  # Design-driven: exemption is the default; only explicitly unmeasured families retain taming.
+  default_exempt: true
+  unmeasured_tamed_families:
+    - gemini
+    - local
+provider_required_guards:
+  - anthropic-tool-name
+  - gemini-wire-schema
+  - tool-name-charset

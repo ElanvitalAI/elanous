@@ -21,6 +21,7 @@ import { kpiLine, type KpiSpec } from '../card.js';
 import { agentHome, fileAgentMemory } from '../memory.js';
 import { kpiOk } from '../../kit/kpi/index.js';
 import { lintAgentDir, supervisorSeat, type AgentKpi, type CompiledAgent, type KpiWhere } from './agent-yaml.js';
+import { unobservable, valueReading, type ContractKpi } from '../../kit/elan-resident/contract.js';
 
 export interface KpiReading { readonly name: string; readonly value: number | null; readonly ok: boolean | null; readonly line: string }
 export interface ListedAgent {
@@ -53,6 +54,36 @@ export function kpiReadings(c: Pick<CompiledAgent, 'kpis'>, file: (name: string)
     const src = file(k.fromFile ?? TICK_FILE);
     const value = src === null ? null : valueAt(src, k.from!, k.fromWhere);
     return { name: k.name, value, ok: kpiOk(k, value), line: kpiLine(spec(k), shown(value)) };
+  });
+}
+
+/** ELAN-INTELLIGENCE-CONTRACT: every agent.yaml KPI as a typed reading — a value, or why it cannot be read (no `from:` ·
+ *  the file is missing / not JSON · the path is absent or null · the file's `at` is older than `maxAgeMin`). Never `?` without a
+ *  reason. `known` = values the body measured itself this tick (a KPI without `from:` it can compute) — they win over the file. */
+export function contractKpiReadings(kpis: readonly AgentKpi[], home: string, nowMs: number, maxAgeMin: number,
+  known: Readonly<Record<string, number | { readonly unobservable: string }>> = {}): ContractKpi[] {
+  const files = new Map<string, { json: unknown } | { why: string }>();
+  const load = (name: string): { json: unknown } | { why: string } => {
+    if (!files.has(name)) {
+      const p = join(home, name);
+      if (!existsSync(p)) files.set(name, { why: `${name} 없음` });
+      else { try { files.set(name, { json: JSON.parse(readFileSync(p, 'utf8')) as unknown }); } catch { files.set(name, { why: `${name} 읽기 실패(JSON 아님)` }); } }
+    }
+    return files.get(name)!;
+  };
+  return kpis.map(k => {
+    const base = { name: k.name, dir: k.dir, target: k.target };
+    const kn = known[k.name];
+    if (typeof kn === 'number') return { ...base, reading: valueReading(kn) };
+    if (kn) return { ...base, reading: unobservable(kn.unobservable) };
+    if (!k.from) return { ...base, reading: unobservable(`agent.yaml kpis.${k.name} 에 from: 없음 — 읽을 파일 없음`) };
+    const name = k.fromFile ?? TICK_FILE;
+    const f = load(name);
+    if ('why' in f) return { ...base, reading: unobservable(f.why) };
+    const at = f.json && typeof f.json === 'object' && typeof (f.json as { at?: unknown }).at === 'string' ? Date.parse((f.json as { at: string }).at) : NaN;
+    if (Number.isFinite(at) && (nowMs - at) / 60_000 > maxAgeMin) return { ...base, reading: unobservable(`stale: ${name} ${Math.round((nowMs - at) / 60_000)}m old > ${maxAgeMin}m`) };
+    const v = valueAt(f.json, k.from, k.fromWhere);
+    return { ...base, reading: v === null ? unobservable(`${name}: ${k.from} 없음 또는 값 없음(null)`) : valueReading(v) };
   });
 }
 

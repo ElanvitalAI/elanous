@@ -1,4 +1,5 @@
 import type { LLMProviderName } from '../user-config/types.js';
+import { parseAcpModelRef } from './acp-llm/backends.js';
 
 /** Lightweight model-id family — prefix/substring only. No catalog, no
  *  `src/llm/model-defaults.ts` (that module imports this file). */
@@ -65,6 +66,8 @@ export function isRuntimeLlmModelCompatibleWithProvider(
 ): boolean {
   if (!model) return true;
   if (provider === 'auto') return true;
+  // ACP-LLM-PR3-TUI-ROUTE — `agy:…`/`claude:…` is a route of its own (src/llm/acp-llm/route.ts): it wins over any provider.
+  if (parseAcpModelRef(model)) return true;
   if (provider === 'openrouter' && isOpenRouterNativeModelId(model)) return true;
   const family = inferRuntimeLlmModelFamily(model);
   if (family === 'unknown') return true;

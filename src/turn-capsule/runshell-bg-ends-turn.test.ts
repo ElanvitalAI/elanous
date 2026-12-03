@@ -145,12 +145,18 @@ describe('RUNSHELL-BG-ENDS-TURN — only the promised wake knocks', () => {
     return { tuiQueue, emit: (event: CapsuleEvent) => { for (const l of listeners) l(event); }, knocks: () => knocks };
   }
 
-  test('agent capsule and explicit bg shell handle stay passive (no knock)', () => {
+  test('an agent capsule in a person\'s chat stays passive (no knock)', () => {
     const w = wire(false);
     w.emit(done('agent-1', 'agent'));
-    w.emit(done('shell:h-1:1', 'shell'));
     expect(w.knocks()).toBe(0);
     expect(w.tuiQueue.autoDispatchCount).toBe(0);
+  });
+
+  test('CAPSULE-DONE-WAKES-HAND — an explicit RunShell mode:bg handle was promised «arrives as a notification»: it knocks once', () => {
+    const w = wire(false);
+    w.emit(done('shell:h-1:1', 'shell'));
+    expect(w.knocks()).toBe(1);
+    expect(w.tuiQueue.autoDispatchCount).toBe(1);
   });
 
   test('ordering: a manual (passive) completion queued first, then a promised shell completion → exactly one knock', () => {

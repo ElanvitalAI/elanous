@@ -1,0 +1,203 @@
+// CHILD-HARNESS-RUNS-GRAPH sim pack (대표 12-04 01:08 «하니스 자식이 그래프 러너를 쓰게» · 01:09 «시뮬레이션으로 강화»).
+// The REAL fleet door (createWorkerFleet ⊕ registry) ⊕ the REAL child-harness driver ⊕ the REPO worker-fleet policy, over a fake
+// host (no real git, no real eln). Each fake child answers like `eln self implement --json` does: one JSON {stage, ok, runId,
+// engine, graphRunId, prUrl} line, and writes its runGraph ledger (path) into the contract's state root.
+//   G1 4 goals on a 16 GiB host → 3 at once · every capsule = ONE process on the self-implement door with a goal file (never
+//      `agent`) · launch stamp fleet-child-harness · done/failed by the graph's terminal_status · node kinds from the ledger
+//   G2 a capsule that crashes (no JSON) and one whose spawn throws (host gone) are their own envelopes — the batch goes on
+//   G3 stop mid-run → one process only · blocked «stopped: …»
+//   G4 the repo policy: graph is the default runtime · eln/eln-model stay on the agent loop · si-pipeline terminals
+//   G5 CHILD-HARNESS-DONE-NEEDS-ARTIFACT (12-04 aws2: «done · scene GREEN» with no PR → capsule cleaned → result lost): a done
+//      without its PR — graph terminal or agent end line — is blocked BEFORE cleanup and the worktree is kept for autopsy
+// Expectations are literals — never built from the product's constants or render functions.
+import { afterEach, expect, test } from 'bun:test';
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
+import { createWorkerFleet, loadWorkerFleetPolicy } from './fleet.js';
+import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
+import { graphTerminalStatus, loadChildHarnessEngineSettings } from './child-harness-graph.js';
+import { isOldDoorInternalCall } from '../self-dev/old-door.js';
+import { resolveLaunchStamp } from '../harness/launch-stamp.js';
+
+const TREE = resolve(import.meta.dir, '..', '..');
+const dirs: string[] = [];
+const tmp = (p: string): string => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+interface ChildScript {
+  /** the JSON line the child prints (null = crash: prints nothing JSON) */
+  readonly end: Record<string, unknown> | null;
+  readonly exitCode?: number;
+  /** ledger path the child's runGraph wrote */
+  readonly path?: readonly string[];
+  readonly ms?: number;
+  readonly hold?: boolean;
+  readonly throwOnStart?: boolean;
+  /** agent engine: the `eln agent --json` reply this child prints */
+  readonly agentReply?: string;
+}
+
+function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) => boolean | null) {
+  const starts: { argv: string[]; env: Record<string, string>; goal: string }[] = [];
+  let live = 0; let peak = 0;
+  const held: EventEmitter[] = [];
+  const host: ChildHarnessHost = {
+    git: (_cwd, args) => {
+      // the worktree exists on disk between add and remove (cleanup keeps or removes it — G5 reads which)
+      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
+      if (args[0] === 'worktree' && args[1] === 'remove') rmSync(args.at(-1)!, { recursive: true, force: true });
+      return args[0] === 'rev-parse' ? 'base0\n' : '';
+    },
+    start(argv, _cwd, env) {
+      const at = argv.indexOf('--feature-file');
+      const goal = at >= 0 ? readFileSync(argv[at + 1]!, 'utf8').trim() : argv.at(-1)!;
+      const s = byGoal[goal];
+      if (!s || s.throwOnStart) throw new Error(`spawn ENOENT (host offline) for ${goal}`);
+      starts.push({ argv: [...argv], env: { ...env }, goal });
+      live += 1; peak = Math.max(peak, live);
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean; pid?: number };
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+      const close = (code: number | null): void => { live -= 1; child.emit('close', code); };
+      child.kill = () => { setTimeout(() => close(null), 1); return true; };
+      if (s.hold) { held.push(child); return child as unknown as ChildProcess; }
+      setTimeout(() => {
+        if (s.path && s.end && typeof s.end.graphRunId === 'string') {
+          const dir = join(env.ELANOUS_STATE_DIR!, 'graph-runs', 'si-pipeline');
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, `${s.end.graphRunId}.json`), JSON.stringify({ graphId: 'si-pipeline', runId: s.end.graphRunId, status: 'done', path: s.path, nodes: [] }));
+        }
+        child.stdout.emit('data', Buffer.from(s.agentReply !== undefined ? `${JSON.stringify({ sessionId: 'S1', reply: s.agentReply })}\n`
+          : s.end ? `[self-implement] log line\n${JSON.stringify(s.end)}\n` : 'Error: boom\n'));
+        close(s.exitCode ?? 0);
+      }, s.ms ?? 3);
+      return child as unknown as ChildProcess;
+    },
+    rssBytes: () => null,
+    ...(prExists ? { prExists: (ref: string) => prExists(ref) } : {}),
+  };
+  return { host, starts, peak: () => peak, held };
+}
+
+const HOST_16G = { hostname: 'sim-worker', totalRamMb: 16384, freeRamMb: 16384, cpus: 8, load1: 0 };
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 1));
+
+test('G1 4 goals · 16 GiB → 3 at once · each capsule = one self-implement graph process · terminals judge done/failed · node kinds', async () => {
+  const repo = tmp('chg-repo-');
+  const fake = fakeHost({
+    'add a log line': { end: { stage: 'pr-opened', ok: true, runId: 'r1', engine: 'graph', graphRunId: 'si-r1', prUrl: 'https://github.com/o/r/pull/1', prNumber: 1 },
+      path: ['implement', 'gate', 'review', 'main-sync', 'regate', 'open-pr', 'pr-opened'], ms: 6 },
+    'fix a typo': { end: { stage: 'gate-failed', ok: false, runId: 'r2', engine: 'graph', graphRunId: 'si-r2', detail: 'bun test red' },
+      path: ['implement', 'gate', 'rework', 'gate', 'gate-failed'], ms: 4 },
+    'rename a helper': { end: { stage: 'no-changes', ok: true, runId: 'r3', engine: 'graph' }, ms: 2 },
+    'drop dead code': { end: { stage: 'merged', ok: true, runId: 'r4', engine: 'graph', graphRunId: 'si-r4', prUrl: 'https://github.com/o/r/pull/4' }, ms: 2 },
+  });
+  const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-04T01:30:00.000Z'));
+  const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(fake.host)] });
+  const r = await runFleetBatch({
+    goals: [{ goal: 'add a log line' }, { goal: 'fix a typo' }, { goal: 'rename a helper' }, { goal: 'drop dead code' }],
+    kind: 'child-harness', params: { repo }, owner: 'sim', fleet, host: HOST_16G, policy: loadFleetBatchPolicy(), sleep: tick,
+  });
+  store.close();
+
+  expect(r.plan.slots.slots).toBe(3);
+  expect(fake.peak()).toBe(3);
+  // one process per capsule — the graph runs inside it (no continue turns)
+  expect(fake.starts.length).toBe(4);
+  for (const s of fake.starts) {
+    const door = s.argv.indexOf('self');
+    expect(s.argv.slice(door, door + 8)).toEqual(['self', 'implement', '--open-pr', '--json', '--base', 'elanous:default-branch', '--feature-file', s.argv[door + 7]!]);
+    expect(s.argv[door + 7]!.endsWith('/goal.md')).toBe(true);
+    expect(s.argv).not.toContain('agent');
+    expect(s.argv[1]).toBe(join(TREE, 'bin', 'elanous.mjs'));
+    expect(s.env.ELANOUS_HARNESS_ENTRANCE).toBe('fleet-child-harness');
+    expect(s.env.ELANOUS_LOOP_NAME!.startsWith('fleet-capsule:')).toBe(true);
+    expect(s.env.ELANOUS_HARNESS_POLICY).toBeUndefined();
+    // the env stamp opens the internal self-implement door (no CLI flag) and the run ledger stamps the fleet-batch door, not the queue
+    expect(isOldDoorInternalCall('self-implement', s.env, s.argv)).toBe(true);
+    expect(resolveLaunchStamp({}, s.env)).toMatchObject({ entrance: 'fleet-batch', viaQueue: false });
+  }
+  expect(fake.starts.map((s) => s.goal).sort()).toEqual(['add a log line', 'drop dead code', 'fix a typo', 'rename a helper']);
+  expect(r.envelopes.map((e) => [e.id, e.state])).toEqual([['g1', 'done'], ['g2', 'failed'], ['g3', 'done'], ['g4', 'done']]);
+  expect(r.envelopes[0]!.summary).toBe('graph pr-opened · engine graph · run r1 · graph-run si-r1 · kinds agent 1 · gate 3 · git 2 · judge 1 · pr https://github.com/o/r/pull/1');
+  expect(r.envelopes[1]!.summary).toBe('incomplete blocked · terminal gate-failed (failed) · turns 1 · session r2 · last reply: graph gate-failed · engine graph · run r2 · graph-run si-r2 · kinds agent 2 · gate 3 · bun test red');
+  expect(r.envelopes[2]!.summary).toBe('graph no-changes · engine graph · run r3');
+  expect(r.envelopes[3]!.summary).toBe('graph merged · engine graph · run r4 · graph-run si-r4 · pr https://github.com/o/r/pull/4');
+  expect(r.worktreesLeft).toBe(0);
+});
+
+test('G2 a crashed child (no JSON) and a host that is gone at spawn are their own envelopes — the batch goes on', async () => {
+  const repo = tmp('chg-repo-');
+  const fake = fakeHost({
+    'crashes': { end: null, exitCode: 1 },
+    'host gone': { end: null, throwOnStart: true },
+    'fine': { end: { stage: 'pr-opened', ok: true, runId: 'r9', engine: 'graph', prNumber: 9, prUrl: 'https://github.com/o/r/pull/9' } },
+  });
+  const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-04T01:30:00.000Z'));
+  const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(fake.host)] });
+  const r = await runFleetBatch({
+    goals: [{ goal: 'crashes' }, { goal: 'host gone' }, { goal: 'fine' }],
+    kind: 'child-harness', params: { repo }, owner: 'sim', fleet, host: HOST_16G, policy: loadFleetBatchPolicy(), sleep: tick,
+  });
+  store.close();
+  expect(r.envelopes.map((e) => e.state)).toEqual(['failed', 'refused', 'done']);
+  expect(r.envelopes[0]!.summary).toBe('incomplete blocked · graph run printed no terminal (exit 1) · turns 1 · session none · last reply: graph no-terminal · engine unknown · run none');
+  expect(r.envelopes[1]!.summary).toContain('spawn ENOENT (host offline) for host gone');
+  expect(r.envelopes[2]!.summary).toBe('graph pr-opened · engine graph · run r9 · pr https://github.com/o/r/pull/9');
+});
+
+test('G3 stop mid-run → the one process is signalled · no second process · blocked «stopped: …»', async () => {
+  const repo = tmp('chg-repo-');
+  const fake = fakeHost({ 'long goal': { end: null, hold: true } });
+  const d = createChildHarnessFleetDriver(fake.host);
+  const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
+  const s = await d.spawn({ goal: 'long goal', owner: 'sim', params: { repo } }, policy, () => {});
+  await tick();
+  expect(await d.stop!(s.ref, 'batch stopped')).toBe(`child harness ${s.ref} stopped: batch stopped`);
+  expect(fake.starts.length).toBe(1);
+  expect(d.end(s.ref)?.state).toBe('blocked');
+  expect(d.end(s.ref)?.reason).toBe('stopped: batch stopped');
+  await d.cleanup!(s.ref, policy);
+});
+
+test('G4 repo policy: graph is the default runtime · eln / eln-model stay on the agent loop · si-pipeline terminals', () => {
+  const p = loadWorkerFleetPolicy().drivers['child-harness']!;
+  expect(p.defaultRuntime).toBe('graph');
+  expect(p.runtimes.graph).toEqual(['eln', 'self', 'implement', '--open-pr', '--json', '--base', 'elanous:default-branch', '--feature-file', '{goal_file}']);
+  const e = loadChildHarnessEngineSettings(join(TREE, 'graphs', 'policies', 'worker-fleet.yaml'));
+  expect(e).toEqual({ engines: { graph: 'graph', eln: 'agent', 'eln-model': 'agent' }, graph: 'graphs/units/si-pipeline/si-pipeline.yaml', entrance: 'fleet-child-harness', goalFile: 'goal.md',
+    doneArtifact: { graph: { 'pr-opened': 'pr', 'merge-ready': 'pr', merged: 'pr' }, agent: 'pr' } });
+  const t = graphTerminalStatus('graphs/units/si-pipeline/si-pipeline.yaml', TREE);
+  expect(Object.entries(t).filter(([, v]) => v === 'done').map(([k]) => k)).toEqual(['merged', 'merge-ready', 'pr-opened', 'worktree-completed', 'no-changes']);
+  expect(t['gate-failed']).toBe('failed');
+  expect(t['review-blocked']).toBe('failed');
+});
+
+test('G5 done needs its artifact: no PR / PR not found → blocked + worktree kept · PR that exists → done + removed', async () => {
+  const repo = tmp('chg-repo-');
+  const fake = fakeHost({
+    'graph says pr-opened but no pr': { end: { stage: 'pr-opened', ok: true, runId: 'r5', engine: 'graph' } },
+    'agent says done, names no pr': { end: null, agentReply: 'scene GREEN · test 1/0\nCHILD_HARNESS_END done scene GREEN' },
+    'agent names a pr that does not exist': { end: null, agentReply: 'CHILD_HARNESS_END done opened #41999' },
+    'agent names a pr that exists': { end: null, agentReply: 'CHILD_HARNESS_END done https://github.com/o/r/pull/42100' },
+  }, (ref) => ref === '42100');
+  const d = createChildHarnessFleetDriver(fake.host);
+  const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
+  const run = async (goal: string, runtime?: string) => {
+    const s = await d.spawn({ goal, owner: 'sim', params: { repo, ...(runtime ? { runtime } : {}) } }, policy, () => {});
+    const clean = await d.cleanup!(s.ref, policy);
+    return { end: d.end(s.ref), removed: clean.removed.length, kept: (clean.kept ?? []).length };
+  };
+  const g = await run('graph says pr-opened but no pr');
+  expect([g.end?.state, g.end?.reason, g.removed, g.kept]).toEqual(['blocked', 'done without artifact: no PR named (terminal pr-opened (done))', 0, 1]);
+  const a1 = await run('agent says done, names no pr', 'eln');
+  expect([a1.end?.state, a1.end?.reason, a1.removed, a1.kept]).toEqual(['blocked', 'done without artifact: no PR named (scene GREEN)', 0, 1]);
+  const a2 = await run('agent names a pr that does not exist', 'eln');
+  expect([a2.end?.state, a2.end?.reason]).toEqual(['blocked', 'done without artifact: PR 41999 not found (opened #41999)']);
+  const a3 = await run('agent names a pr that exists', 'eln');
+  expect([a3.end?.state, a3.end?.reason, a3.removed, a3.kept]).toEqual(['done', 'https://github.com/o/r/pull/42100 · PR 42100', 1, 0]);
+});

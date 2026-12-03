@@ -13,8 +13,9 @@
 //   판단 근거 = the land command's rc ⊕ text (receipt.json) classified by classifyLandExit — the same classes as before /
 //   수복과 인계 = lost · failed → the PR state decides (merged = landed · else a transient land-error, re-decided next tick).
 import { readFileSync } from 'node:fs';
-import { collect, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
+import { collect, launchKey, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
 import type { LandDesk, LandDeskJob } from './land-graph.js';
+import { REHOME_BY, REHOME_KIND, type ReceiptRehome, type RehomeJob, type Stranded } from './receipt-rehome.js';
 
 export const LAND_RUN_KIND = 'land-run';
 export const LAND_DESK_BY = 'land-graph';
@@ -52,7 +53,7 @@ export function landDesk(store: DeskStore, kinds: JobKinds, nowMs: () => number 
     submit(s) {
       const r = submit(store, kinds, { kind: LAND_RUN_KIND, by: LAND_DESK_BY, params: {
         pr: String(s.pr.number), head: s.pr.head, n: String(s.n), retry: s.retry ? '1' : '0',
-        why: s.why.slice(0, 400), ctx: s.ctx, tsc: String(s.tscAttempt), ...(s.lane ? { lane: s.lane } : {}),
+        why: s.why.slice(0, 400), ctx: s.ctx, tsc: String(s.tscAttempt), ratchet: String(s.ratchetAttempt), ...(s.lane ? { lane: s.lane } : {}),
       } }, nowMs());
       return { key: r.job.key, reused: r.reused, terminal: TERMINAL.has(r.job.status) };
     },
@@ -71,4 +72,26 @@ export function landDesk(store: DeskStore, kinds: JobKinds, nowMs: () => number 
 export function downDesk(why: string): LandDesk {
   const msg = `gate desk unavailable: ${why.slice(0, 160)}`;
   return { submit() { throw new Error(msg); }, open() { return []; }, collect() { return []; }, health() { return msg; } };
+}
+
+/** LAND-RECEIPT-REHOME: the re-gate port over the same desk (kind pregate-light · by land-graph-rehome · launchKey pr ⊕ head — the
+ *  judge butler's pregate-light for the same head is the same job). `stranded` is the caller's ledger read (land-graph-cli). */
+export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number, stranded: (pr: number, head: string) => Stranded, nowMs: () => number = Date.now): ReceiptRehome {
+  const kind = kinds.kinds.get(REHOME_KIND);
+  if (!kind) throw new Error(`job kind ${REHOME_KIND} is not declared in graphs/policies/job-kinds.yaml`);
+  const toJob = (j: Job): RehomeJob => ({ key: j.key, pr: Number(j.params.pr), head: j.params.head ?? '', status: j.status,
+    rc: typeof j.result?.rc === 'number' ? j.result.rc : null, ...(j.host ? { host: j.host } : {}), ...(j.result?.why ? { why: j.result.why } : {}) });
+  return {
+    perTickMax,
+    stranded,
+    open(pr, head) {
+      const j = store.read(launchKey(kind, { pr: String(pr), head }));
+      return j && !TERMINAL.has(j.status) ? toJob(j) : null;
+    },
+    submit(pr, head, why) {
+      const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params: { pr: String(pr), head, why: why.slice(0, 400) } }, nowMs());
+      return { key: r.job.key, reused: r.reused, terminal: TERMINAL.has(r.job.status), status: r.job.status };
+    },
+    collect() { return collect(store, REHOME_BY).filter((j) => j.kind === REHOME_KIND).map(toJob); },
+  };
 }

@@ -398,6 +398,10 @@ export interface ChecklistEvidenceRunDeps {
   /** GATE-DESK: the host the desk picked from the guardian's room — tried first, the registry order after it (an unreachable
    *  preferred host still falls through, as before). Absent = registry order. */
   preferHost?: string;
+  /** GATE-DESK-LAUNCH-ZERO (12-03): can the HQ's running tree run the test here? An installed package (no .git) ships no test
+   *  files — on the gcp1 HQ every e4 ran `bun test` in it and «passed» rc 1 in 21 ms. false → dispatch to a registry test host
+   *  like the seat host does. Absent = true (the old rule: only the seat host dispatches). */
+  localTreeRunsTests?: () => boolean;
 }
 
 /** Non-HQ invocation: the ledger lives on the HQ lease holder. */
@@ -473,6 +477,7 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     cwd: RUNNING_TREE_ROOT,
     registryHosts: readRegistryHosts,
     headSha: () => evidenceHeadSha(RUNNING_TREE_ROOT),
+    localTreeRunsTests: () => gitHeadSha(RUNNING_TREE_ROOT) !== null,
     dispatch: (request) => {
       let settings: GateRemoteSettings;
       try { settings = resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { settings = resolveGateRemoteSettings(undefined); }
@@ -499,7 +504,7 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   const cwd = plan.packageDir ?? undefined;
   const local = deps.localHost();
   const registry = deps.registryHosts();
-  if (sameChecklistHost(local, SEAT_HOST) && isTestRunCommand(command)) return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd }, deps);
+  if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd }, deps);
   // 시험을 거부하지 않는 HQ 호스트: 여기서 돈다. host = 등록 이름(별칭 매핑), 미등록이면 자기 이름.
   const host = registryHostName(local, registry) ?? local;
   const runId = deps.runId();

@@ -33,6 +33,9 @@ export interface ResolveInput {
   readonly policy: PolicyFile | null;
   readonly warnings?: readonly string[];
   readonly now?: Date;
+  /** CLOUD-HQ-FORMAL: the HQ host (src/hq/declaration.ts — lease holder ⊕ federation.yaml hq.authorityLocation). It is marked
+   *  `hq` (never heavy work) whatever the defaults say; undefined/null = no HQ known (only an explicit `hq` row marks one). */
+  readonly hqHost?: string | null;
 }
 
 const isRole = (v: unknown): v is HostRole => typeof v === 'string' && (HOST_ROLES as readonly string[]).includes(v);
@@ -137,6 +140,13 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       health, note, source: 'ledger',
     });
     sources.add('ledger');
+  }
+
+  // ── the HQ (CLOUD-HQ-FORMAL · 대표 12-03): the declared / lease-held HQ is the HQ — no office host is the HQ by default ──
+  if (input.hqHost) {
+    const name = input.hqHost;
+    const prev = hosts.get(name) ?? { host: name, roles: [], paid: false, paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'policy' as FactSource };
+    hosts.set(name, { ...prev, hq: true });
   }
 
   // ── LLM accounts (연료관 rows: `llm-account` kind, meta.usedPercent) ──
@@ -262,7 +272,7 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   try {
     const p = readPolicyFile(pfile);
     const w = readWorldActors(opts.ledgerPath, now);
-    facts = resolveFacts({ actors: w.actors, policy: p.policy, warnings: [p.warning, w.warning].filter((x): x is string => !!x), now });
+    facts = resolveFacts({ actors: w.actors, policy: p.policy, warnings: [p.warning, w.warning].filter((x): x is string => !!x), now, hqHost: liveHqHost() });
   } catch (e) {
     facts = resolveFacts({ actors: null, policy: null, warnings: [`resolver failed (${(e as Error).message.slice(0, 80)})`], now });
   }
@@ -273,6 +283,11 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   }
   cache = { key, at: now.getTime(), facts };
   return facts;
+}
+
+/** The HQ host for the live facts (lease holder ⊕ federation.yaml declaration · never throws → null). */
+function liveHqHost(): string | null {
+  try { return (require('../../hq/declaration.js') as typeof import('../../hq/declaration.js')).declaredHqHost(); } catch { return null; }
 }
 
 /** Tests / sims: drop the cache (and the once-per-message warning memory). */

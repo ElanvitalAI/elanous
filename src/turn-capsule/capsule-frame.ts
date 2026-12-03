@@ -34,6 +34,7 @@ export interface CapsuleTaskLike {
   readonly state: string;
   readonly startedAt?: number;
   readonly finishedAt?: number;
+  readonly completionDelivery?: 'follow-up' | 'supplement';
 }
 
 const TASK_STATUS: Readonly<Record<string, CapsuleStatus>> = { done: 'ok', error: 'failed', aborted: 'cancelled' };
@@ -48,6 +49,7 @@ export function capsuleDoneFromAgentTask(task: CapsuleTaskLike, sessionId: strin
   return {
     type: 'capsule-done', capsuleId: task.id, kind: 'agent', sessionId, startedAt, endedAt, status,
     summary: oneLine(`${task.label ?? task.definition.name} · ${status} · ${seconds}s`),
+    ...(task.completionDelivery === 'supplement' ? { delivery: 'supplement' as const } : {}),
   };
 }
 
@@ -79,6 +81,7 @@ export function parseCapsuleFrame(json: string, sessionId: string): CapsuleEvent
     type: 'capsule-done', capsuleId: frame.capsuleId, kind: frame.kind, sessionId,
     ...(isText(frame.seat) ? { seat: frame.seat } : {}),
     startedAt: frame.startedAt, endedAt: frame.endedAt, status: frame.status as CapsuleStatus, summary: oneLine(frame.summary),
+    ...(frame.delivery === 'supplement' ? { delivery: 'supplement' as const } : {}),
   };
 }
 

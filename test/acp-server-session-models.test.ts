@@ -1,8 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import {
-  ClientSideConnection,
-  ndJsonStream,
-} from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 
 import {
   deriveAcpSessionModelState,
@@ -113,19 +110,19 @@ describe('runAcpServer() newSession models', () => {
       await server;
     };
 
-    const createClient = (bridge: ReturnType<typeof createInProcessAcpBridge>) => new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+    const createClient = (bridge: ReturnType<typeof createInProcessAcpBridge>) => acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
     const presentClient = createClient(firstBridge);
     const absentClient = createClient(secondBridge);
     await Promise.all([
-      presentClient.initialize({
+      presentClient.agent.request(acp.methods.agent.initialize, {
         protocolVersion: 1,
         clientInfo: { name: 'session-model-test-client', version: '1.2.3' },
         clientCapabilities: {},
       }),
-      absentClient.initialize({ protocolVersion: 2, clientCapabilities: {} }),
+      absentClient.agent.request(acp.methods.agent.initialize, { protocolVersion: 2, clientCapabilities: {} }),
     ]);
 
     const initializeEvents = debug.events(10_000).filter((event) => event.category === 'acp.session'
@@ -165,12 +162,12 @@ describe('runAcpServer() newSession models', () => {
       await server;
     };
 
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
-    await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const response = await client.newSession({ cwd: '/tmp', mcpServers: [] });
+    const client = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const response = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
 
     const values = modelValues(response);
     expect([...values].sort()).toEqual(expectedModelIds(TIER_PROVIDERS).sort());
@@ -201,17 +198,17 @@ describe('runAcpServer() newSession models', () => {
       await server;
     };
 
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
-    await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const first = await client.newSession({ cwd: '/tmp', mcpServers: [] });
-    const second = await client.newSession({ cwd: '/tmp', mcpServers: [] });
+    const client = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const first = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
+    const second = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
     const selectedModelId = modelValues(first).at(-1)!;
     const [, expectedTier] = selectedModelId.split(':', 3);
 
-    await client.setSessionConfigOption({ sessionId: first.sessionId, configId: 'model', value: selectedModelId });
+    await client.agent.request(acp.methods.agent.session.setConfigOption, { sessionId: first.sessionId, configId: 'model', value: selectedModelId });
 
     const override = getSessionTierOverride(first.sessionId);
     expect(override).toMatchObject({ llm: expectedTier });
@@ -222,11 +219,13 @@ describe('runAcpServer() newSession models', () => {
       && (event.data as { sessionId?: string; modelId?: string }).sessionId === first.sessionId
       && (event.data as { sessionId?: string; modelId?: string }).modelId === selectedModelId)).toBe(true);
 
-    await expect(client.setSessionConfigOption({
+    // An in-process SDK 2.x round trip settles across event-loop tasks; bun's `.rejects` waits without turning the loop.
+    const failure1 = await client.agent.request(acp.methods.agent.session.setConfigOption, {
       sessionId: second.sessionId,
       configId: 'model',
       value: 'unadvertised:best:model',
-    })).rejects.toMatchObject({
+    }).then(() => null, (e: unknown) => e);
+    expect(failure1).toMatchObject({
       code: -32602,
       message: 'Invalid params: unadvertised session model',
     });
@@ -254,12 +253,12 @@ describe('runAcpServer() newSession models', () => {
       await server;
     };
 
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
-    await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const session = await client.newSession({ cwd: '/tmp', mcpServers: [] });
+    const client = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const session = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
     const catalog = LLM_TIER_MAP_BY_PROVIDER as Record<LlmTierProvider, Partial<Record<ModelTier, LlmTierSpec>>>;
     const original = catalog.grok.best!;
     const advertisedModelId = `grok:best:${original.model}`;
@@ -268,14 +267,16 @@ describe('runAcpServer() newSession models', () => {
     delete catalog.grok.best;
     catalog.grok.best = { ...original, model: 'catalog-changed-after-advertisement' };
     try {
-      await client.setSessionConfigOption({ sessionId: session.sessionId, configId: 'model', value: advertisedModelId });
+      await client.agent.request(acp.methods.agent.session.setConfigOption, { sessionId: session.sessionId, configId: 'model', value: advertisedModelId });
       expect(getSessionTierOverride(session.sessionId)).toMatchObject({ llm: 'best' });
 
-      await expect(client.setSessionConfigOption({
+      // An in-process SDK 2.x round trip settles across event-loop tasks; bun's `.rejects` waits without turning the loop.
+      const failure2 = await client.agent.request(acp.methods.agent.session.setConfigOption, {
         sessionId: session.sessionId,
         configId: 'model',
         value: changedModelId,
-      })).rejects.toMatchObject({
+      }).then(() => null, (e: unknown) => e);
+      expect(failure2).toMatchObject({
         code: -32602,
         message: 'Invalid params: unadvertised session model',
       });
@@ -316,24 +317,26 @@ describe('runAcpServer() newSession models', () => {
       await server;
     };
 
-    const createClient = (bridge: ReturnType<typeof createInProcessAcpBridge>) => new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+    const createClient = (bridge: ReturnType<typeof createInProcessAcpBridge>) => acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
     const firstClient = createClient(firstBridge);
     const secondClient = createClient(secondBridge);
     await Promise.all([
-      firstClient.initialize({ protocolVersion: 1, clientCapabilities: {} }),
-      secondClient.initialize({ protocolVersion: 1, clientCapabilities: {} }),
+      firstClient.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} }),
+      secondClient.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} }),
     ]);
-    const first = await firstClient.newSession({ cwd: '/tmp', mcpServers: [] });
+    const first = await firstClient.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
     const selectedModelId = modelValues(first).at(-1)!;
 
-    await expect(secondClient.setSessionConfigOption({
+    // An in-process SDK 2.x round trip settles across event-loop tasks; bun's `.rejects` waits without turning the loop.
+    const failure3 = await secondClient.agent.request(acp.methods.agent.session.setConfigOption, {
       sessionId: first.sessionId,
       configId: 'model',
       value: selectedModelId,
-    })).rejects.toMatchObject({
+    }).then(() => null, (e: unknown) => e);
+    expect(failure3).toMatchObject({
       code: -32602,
       message: 'Invalid params: unknown or unadvertised session',
     });

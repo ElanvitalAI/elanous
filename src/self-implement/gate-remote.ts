@@ -656,9 +656,14 @@ function defaultAllocMeter(): GateAllocMeter {
   };
 }
 
+/** The guardian's fresh route, else the first pregate host the resource facts route (role gate · available · never the HQ ·
+ *  CLOUD-HQ-FORMAL) — so an unnamed --remote never falls through to the configured default host while it is dark. */
 function defaultRouteHost(): string | null {
   const { readRoute } = require('../guardian-agent/live.js') as typeof import('../guardian-agent/live.js');
-  return readRoute();
+  const fresh = readRoute();
+  if (fresh) return fresh;
+  const { hostsFor } = require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js');
+  return hostsFor('pregate')[0] ?? null;
 }
 
 async function loadSettings(): Promise<GateRemoteSettings> {

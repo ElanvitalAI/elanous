@@ -225,7 +225,7 @@ export async function dispatchAgentOutput(
         const stream = result.state === 'done' ? 'stdout' as const : 'stderr' as const;
         const payload = result.text ?? result.error ?? result.output;
         result.contractEvent = { kind: 'output', stream, text: payload };
-        workerBridge?.recordOutputEvent(result.taskId, payload, stream);
+        try { workerBridge?.recordOutputEvent(result.taskId, payload, stream); } catch { /* registry write miss never breaks retrieval */ }
       }
     }
     debug.log('agent.output', 'retrieve', {

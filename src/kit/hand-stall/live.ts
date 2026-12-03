@@ -4,6 +4,10 @@
 //   fragments only) ⊕ open ✋ (msg ledger · hand-raise-ladder) ⊕ open work blocks (steward cell-blocks) ⊕ the seat TUIs'
 //   «[승인 요청 · <SEAT>]» request mails to OP without an OP decision receipt.
 //   door: approve = OP's accepted receipt on that request mail (the seat TUI reads it by mail id · callId-bound) — no keys.
+// WORKER-UNIFY: hands = the census. Which hands exist (seat · pane address · host) and which hosts did not answer come from
+//   ONE liveWorkerCensus() call (src/worker/census.ts) — the same set DSP and GUARDIAN read, VM hands bound only as seat-registry
+//   rows included. Each hand's status/activity facts come from the census' own pane listing (census.panes), looked up by address.
+import { handsUnknown, type WorkerCensus } from '../../worker/census.js';
 import { extractAwaitedCell, extractAwaitedPr, readHandStallPolicy, type ApprovalRequest, type HandLedgerFacts, type HandView, type LedgerCellWhoFact, type LedgerReceiptFact } from './index.js';
 import { answersByBlock, answerOf, blockAnswersPath, readBlockAnswers, type BlockAnswerRow } from '../work-pull/block-answers.js';
 
@@ -25,9 +29,45 @@ export function parseApprovalRequest(mailId: number, from: string, body: string,
 }
 
 export interface HandStallLive {
-  readonly views: readonly HandView[];
+  /** null = the hands could not be read this tick (census pane source failed · pane listing unanswered) — «모름», never zero hands. */
+  readonly views: readonly HandView[] | null;
   /** The newest pending approval request per seat. */
   readonly approvals: ReadonlyMap<string, ApprovalRequest>;
+  /** Hand seats bound to a host whose pane listing did not answer (census.unobserved) · null = unknown this tick. */
+  readonly unobserved: readonly { readonly seat: string; readonly host: string }[] | null;
+}
+
+/** A hand the run doctor reads: a census hand with a live pane ⊕ that pane's row from the listing (status · activity facts). */
+export interface HandStallCandidate {
+  readonly seat: string;
+  readonly address: string;
+  readonly host?: string;
+  readonly row: Readonly<Record<string, unknown>>;
+}
+
+/** Census sources that carry the pane listing — a fault in one means the hands are unknown this call, not absent. */
+
+/**
+ * WORKER-UNIFY: hands = the census. Pure: every census profile with body 'hand' and a live pane `address` whose row the pane
+ * listing holds (looked up by address — a VM hand's row names no seat/cwd) is a candidate; the census' unobserved rows pass
+ * through. A pane-source fault in the census or an unanswered listing (rows null) = unknown (both null) — never zero hands.
+ */
+export function handStallCandidates(
+  census: Pick<WorkerCensus, 'profiles' | 'unobserved' | 'sourceErrors'>,
+  rows: readonly Readonly<Record<string, unknown>>[] | null,
+): { candidates: HandStallCandidate[] | null; unobserved: { seat: string; host: string }[] | null } {
+  if (rows === null || handsUnknown(census)) return { candidates: null, unobserved: null };
+  const byAddress = new Map<string, Readonly<Record<string, unknown>>>();
+  for (const r of rows) if (typeof r.address === 'string' && r.address) byAddress.set(r.address, r);
+  const candidates: HandStallCandidate[] = [];
+  for (const p of census.profiles) {
+    if (p.body !== 'hand' || !p.address) continue;
+    const row = byAddress.get(p.address);
+    if (!row) continue; // not in this listing — no facts to classify from (the next tick reads it)
+    const host = p.host ?? (typeof row.host === 'string' && row.host ? row.host : undefined);
+    candidates.push({ seat: up(p.id), address: p.address, ...(host ? { host } : {}), row });
+  }
+  return { candidates: candidates.sort((a, b) => a.seat.localeCompare(b.seat)), unobserved: census.unobserved.map(u => ({ seat: up(u.seat), host: u.host })) };
 }
 
 async function mapLimit<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -57,12 +97,21 @@ export async function pendingApprovals(nowMs: number, lookbackMin: number): Prom
   return out;
 }
 
-/** The live hand views (hand seats from the federation hand pool). */
+/** The live hand views — WORKER-UNIFY: the hands are the census' (one liveWorkerCensus call), never a second pool read. */
 export async function liveHandStall(input: { now?: number; lookbackMin: number; readConcurrency?: number }): Promise<HandStallLive> {
   const now = input.now ?? Date.now();
   const approvals = await pendingApprovals(now, input.lookbackMin);
-  let handSeats: Set<string> | undefined;
-  try { const { liveHandPool } = await import('../../seat/hand-pool-live.js'); handSeats = new Set((await liveHandPool({ now })).map(h => up(h.seat))); } catch { handSeats = undefined; }
+  let picked: ReturnType<typeof handStallCandidates> = { candidates: null, unobserved: null };
+  let cli: typeof import('../../cli/els-cli.js') | null = null;
+  try {
+    const { liveWorkerCensus } = await import('../../worker/census.js');
+    cli = await import('../../cli/els-cli.js');
+    const census = await liveWorkerCensus({ now });
+    picked = handStallCandidates(census, census.panes ?? null);   // the census' own listing — one read per tick
+  } catch { picked = { candidates: null, unobserved: null }; }
+  if (picked.candidates === null || cli === null) return { views: null, approvals, unobserved: picked.unobserved };
+  const candidates = picked.candidates;
+  const els = cli;
   const hands = new Map<string, NonNullable<HandView['hand']>>();
   try {
     const ladderModule = await import('../../msg/hand-raise-ladder.js');
@@ -143,16 +192,9 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
   } catch { /* no checklist snapshot */ }
   const views: HandView[] = [];
   try {
-    const cli = await import('../../cli/els-cli.js');
-    const { paneSeatOf } = await import('../../seat/hand-pool-live.js');
-    const rows = (await cli.federationPaneRows()) ?? [];
-    const handRows = rows.flatMap(row => {
-      const seat = paneSeatOf(row as { seat?: unknown; cwd?: unknown });
-      return seat && (handSeats ? handSeats.has(up(seat)) : up(seat).startsWith('HAND-')) && typeof row.address === 'string' ? [{ row, seat: up(seat) }] : [];
-    });
-    await mapLimit(handRows, input.readConcurrency ?? 4, async ({ row, seat }) => {
+    await mapLimit(candidates, input.readConcurrency ?? 4, async ({ row, seat, address, host }) => {
       const status = row.status && typeof row.status === 'object' ? row.status as { state?: unknown; reason?: unknown; detail?: unknown; since?: unknown } : undefined;
-      const screen = await cli.federationReadScreen(row.address as string).catch(() => null);
+      const screen = await els.federationReadScreen(address).catch(() => null);
       const hand = hands.get(seat); const block = blocks.get(seat); const approval = approvals.get(seat);
       const blockMeta = blocksBySeat.get(seat);
       const ledger: { receipt?: LedgerReceiptFact; reply?: NonNullable<HandLedgerFacts['reply']>; cellWho?: LedgerCellWhoFact; heldCells?: readonly string[] } = {};
@@ -192,7 +234,7 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
         if (held && held.length) ledger.heldCells = [...held].sort();
       } catch { /* each ledger lane fails soft; classification retains structured pane state */ }
       views.push({
-        seat, address: row.address as string, ...(typeof row.host === 'string' ? { host: row.host } : {}),
+        seat, address, ...(host ? { host } : {}),
         ...(status && typeof status.state === 'string' ? { status: { state: status.state, ...(typeof status.reason === 'string' ? { reason: status.reason } : {}), ...(typeof status.detail === 'string' ? { detail: status.detail } : {}), ...(typeof status.since === 'number' ? { since: status.since } : {}) } } : {}),
         ...(typeof row.activityState === 'string' ? { activity: row.activityState } : typeof row.state === 'string' ? { activity: row.state } : {}),
         ...(typeof row.lastEventAtMs === 'number' ? { lastOutputAtMs: row.lastEventAtMs } : {}),
@@ -201,8 +243,8 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
         ...(Object.keys(ledger).length ? { ledger } : {}),
       });
     });
-  } catch { /* els not answering → no views */ }
-  return { views: views.sort((a, b) => a.seat.localeCompare(b.seat)), approvals };
+  } catch { return { views: null, approvals, unobserved: picked.unobserved }; } // els not answering → unknown, not zero hands
+  return { views: views.sort((a, b) => a.seat.localeCompare(b.seat)), approvals, unobserved: picked.unobserved };
 }
 
 /** Re-check right before the receipt: still pending (no OP decision) · still the seat's newest request · the seat still reports

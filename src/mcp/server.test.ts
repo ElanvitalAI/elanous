@@ -67,6 +67,22 @@ describe('MCP native runtime exposure', () => {
     }
   });
 
+  test('an image result (mediaType image/* + dataB64) goes out as an MCP image block, bytes not repeated as text (DESKTOP-BROWSER-AGENT-TOOLS)', async () => {
+    registerToolRuntime({
+      id: 'test.image-result',
+      spec: { name: 'test.image-result', description: 'Mock screenshot', parameters: { type: 'object', properties: {} } },
+      surfaces: ['mcp'],
+      run: async () => ({ output: 'screenshot saved to /tmp/s.png', mediaType: 'image/png', dataB64: 'iVBORw0KGgo=', path: '/tmp/s.png' }),
+    });
+    const response = await handleMcpRequest({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'test.image-result', arguments: {} } }, {});
+    expect(response.error).toBeUndefined();
+    expect((response.result as { content: unknown }).content).toEqual([
+      { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+      { type: 'text', text: 'screenshot saved to /tmp/s.png' },
+    ]);
+    expect((response.result as { structuredContent: unknown }).structuredContent).toEqual({ output: 'screenshot saved to /tmp/s.png', mediaType: 'image/png', path: '/tmp/s.png' });
+  });
+
   test('Aside client name matching is case-insensitive for same-run return calls', async () => {
     const runId = 'aside-roundtrip-run';
     const received: Array<{ mcpClient?: string; runId?: string }> = [];

@@ -38,6 +38,8 @@ import { detectDistroFamily, parseOsRelease } from './doctor-distro.js';
 import { checkPythonEnv } from './python-cli.js';
 import { describeModes, formatModeLine, type DoctorMode } from './doctor-modes.js';
 import { formatDoctorLocalLlm, probeDoctorLocalLlm, type DoctorLocalLlm } from './doctor-local-llm.js';
+import { formatSubscriptionBrains, probeSubscriptionBrains, type SubscriptionBrain } from './doctor-subscription-brains.js';
+import { checkNodeLts, formatNodeLts, nodeInstallResultLine, runNodeInstall, type NodeLtsCheck } from './doctor-node-lts.js';
 import type { LlmInventory } from '../llm/local-manager/types.js';
 import { uploadDoctorBundle } from './doctor-bundle-upload.js';
 import { checkNodeModules, formatNodeModulesCheck, nodeModulesTrees } from './doctor-node-modules.js';
@@ -130,6 +132,10 @@ export interface DoctorReport {
   modes?: DoctorMode[];
   /** Local LLM inventory; CLI probes separately so synchronous credential reports stay read-only and unchanged. */
   localLlm?: DoctorLocalLlm;
+  /** ACP-PARITY-DOCTOR — Claude / Antigravity subscription CLIs usable as the brain (CLI status only, no model call). */
+  subscriptionBrains?: SubscriptionBrain[];
+  /** SUB-ONBOARDING-ZERO-FRICTION — the machine's Node.js against the newest LTS (official index). */
+  nodeLts?: NodeLtsCheck;
   /** F1 readiness. Present on a successful report. Absent when the report itself failed. */
   readiness?: ReadinessReport;
   reason?: string;
@@ -218,6 +224,12 @@ export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'home'
   adviceInteractive?: boolean;
   /** Local-manager inventory seam; default calls getInventory(). */
   localLlmInventory?: () => Promise<LlmInventory>;
+  /** Subscription-brain probe seam; default runs the vendor CLIs' status commands (never in the test runtime). */
+  probeSubscriptionBrains?: () => Promise<SubscriptionBrain[]>;
+  /** Node LTS probe seam; default reads nodejs.org/dist/index.json and `node --version` (never in the test runtime). */
+  probeNodeLts?: () => Promise<NodeLtsCheck>;
+  /** Ask once before installing Node.js (`doctor --fix` in a terminal). */
+  confirmNodeInstall?: (question: string) => Promise<boolean>;
   /** Bundle loader seam; the default import is deferred until `--bundle` runs. */
   loadDoctorBundle?: () => Promise<typeof import('./doctor-bundle.js')>;
   /** Inject the upload transport and consent for isolated CLI tests. */
@@ -1288,7 +1300,23 @@ export function formatDoctorReport(report: DoctorReport, options: { credentials?
     ...formatCapabilitySummary(capabilitySummary),
     ...(report.modes ? ['모드:', ...report.modes.map((row) => `  ${formatModeLine(row)}`)] : []),
     ...(report.localLlm ? formatDoctorLocalLlm(report.localLlm) : []),
+    ...(report.subscriptionBrains?.length ? formatSubscriptionBrains(report.subscriptionBrains) : []),
+    ...(report.nodeLts ? formatNodeLts(report.nodeLts) : []),
   ].join('\n');
+}
+
+/** ACP-PARITY-DOCTOR — the probe, or nothing in the test runtime without a seam (a real CLI is never run there). */
+async function doctorSubscriptionBrains(deps: { probeSubscriptionBrains?: () => Promise<SubscriptionBrain[]> }): Promise<SubscriptionBrain[] | undefined> {
+  if (deps.probeSubscriptionBrains) return await deps.probeSubscriptionBrains();
+  if (process.env.NODE_ENV === 'test') return undefined;
+  try { return await probeSubscriptionBrains(); } catch { return undefined; }
+}
+
+/** SUB-ONBOARDING-ZERO-FRICTION — the Node LTS check, or nothing in the test runtime without a seam (no network there). */
+async function doctorNodeLts(deps: { probeNodeLts?: () => Promise<NodeLtsCheck> }): Promise<NodeLtsCheck | undefined> {
+  if (deps.probeNodeLts) return await deps.probeNodeLts();
+  if (process.env.NODE_ENV === 'test') return undefined;
+  try { return await checkNodeLts(); } catch { return undefined; }
 }
 
 async function requestDoctorAdvice(report: DoctorReport, plan: ReturnType<typeof planDoctorFixes>, deps: DoctorCliDeps): Promise<DoctorAdvice & { provider: string; model: string; ms: number }> {
@@ -1655,6 +1683,8 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           // Same report as `doctor --json`, local LLM section included, so support sees what the user saw.
           const doctorReport = runDoctor(deps);
           if (doctorReport.ok) doctorReport.localLlm = await probeDoctorLocalLlm(deps.localLlmInventory);
+          if (doctorReport.ok) doctorReport.subscriptionBrains = await doctorSubscriptionBrains(deps);
+          if (doctorReport.ok) doctorReport.nodeLts = await doctorNodeLts(deps);
           const { buildDoctorBundle } = await (deps.loadDoctorBundle ?? (() => import('./doctor-bundle.js')))();
           const result = buildDoctorBundle({ outDir: opts.out ?? process.cwd(), doctorOptions: deps, doctorReport });
           if (opts.upload) {
@@ -1725,6 +1755,8 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         return;
       }
       report.localLlm = await probeDoctorLocalLlm(deps.localLlmInventory);
+      report.subscriptionBrains = await doctorSubscriptionBrains(deps);
+      report.nodeLts = await doctorNodeLts(deps);
       if (!opts.fix && !opts.advise) {
         await out.log(opts.json ? JSON.stringify(report, null, 2) : formatDoctorReport(report, { credentials: opts.credentials }));
         if (report.requiredMissing?.length) setExitCode(1);
@@ -1857,6 +1889,18 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       // PATH cannot change in this process; re-probe readiness rather than treating a saved block as PATH=ok.
       const currentReport = results || gitInstall?.ran || setupBrew ? runDoctor(deps) : report;
       if (currentReport.ok) currentReport.localLlm = report.localLlm;
+      if (currentReport.ok && report.subscriptionBrains) currentReport.subscriptionBrains = report.subscriptionBrains;
+      // Node.js older than the newest LTS: show the official command, ask once, run it (it asks for the admin password itself).
+      if (opts.fix && report.nodeLts?.outdated && report.nodeLts.install) {
+        const nodeInteractive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+        const ask = deps.confirmNodeInstall ?? (nodeInteractive ? ((q: string) => confirmDoctorAdvice(q, opts.json === true)) : undefined);
+        if (ask && await ask(`Node.js ${report.nodeLts.latestLts?.version ?? 'LTS'} install: ${report.nodeLts.install}\nRun it now? [y/N] `)) {
+          const code = await runNodeInstall(report.nodeLts.install);
+          debug.log('doctor.node-lts', 'install', { ok: code === 0, code });
+          process.stderr.write(`${nodeInstallResultLine(report.nodeLts.install, code)}\n`);
+          if (currentReport.ok) currentReport.nodeLts = await doctorNodeLts(deps);
+        } else if (currentReport.ok) currentReport.nodeLts = report.nodeLts;
+      } else if (currentReport.ok && report.nodeLts) currentReport.nodeLts = report.nodeLts;
       if (gitInstall?.ran && gitInstall.ok && currentReport.requiredMissing?.includes('git')) {
         gitInstall.detail = 'git init 성공 · 현재 doctor PATH 에서 git 을 찾지 못했습니다. 새 셸에서 다시 확인하세요.';
       }

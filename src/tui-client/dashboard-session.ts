@@ -30,8 +30,8 @@
 // `dispatchTool` to the dashboard's existing history + tool
 // catalog + resolver. Tests pass stubs.
 
+import * as acp from '@agentclientprotocol/sdk';
 import {
-  ClientSideConnection,
   ndJsonStream,
   type PermissionOption,
   type RequestPermissionRequest,
@@ -174,7 +174,7 @@ export class DashboardSession {
    *  ⛔ 주입 가능하게 두는 이유: 테스트가 전역 세션 상태에 기대지 않게(이 저장소가 반복해서 다친 자리). */
   private originSessionId: (() => string | null) | undefined;
   private constructor(
-    private readonly client: ClientSideConnection,
+    private readonly client: acp.ClientConnection,
     initialSessionId: string,
     private readonly shutdown: () => Promise<void>,
     originSessionId?: () => string | null,
@@ -240,35 +240,14 @@ export class DashboardSession {
     );
 
     // `session` closure is populated after `new DashboardSession(...)`
-    // below; the ClientSideConnection factory only needs a reference
+    // below; the client handlers only need a reference
     // to forward `sessionUpdate` notifications into the current
     // per-prompt interceptor.
     let session: DashboardSession | null = null;
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate(notification) {
-        session?.routeSessionUpdate(notification);
-      },
-      async requestPermission(permissionReq) {
-        const handler = session?.permissionHandler;
-        if (!handler) return { outcome: { outcome: 'cancelled' as const } };
-        return handler(permissionReq);
-      },
-      async writeTextFile() { throw new Error('fs not supported'); },
-      async readTextFile() { throw new Error('fs not supported'); },
-    }), clientStream);
+    const client = connectDashboardClient(clientStream, () => session);
 
-    await client.initialize({
-      protocolVersion: 1,
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        // P2-bridge-ext — advertise `elanous.ui.usage` so the server's
-        // `pushUsage` gate passes. showModal/showToast/updateStatusPill
-        // stay off because the scaffold doesn't render them yet; they
-        // light up in U3c Phase 4.
-        _meta: { elanous: { ui: { usage: true } } },
-      },
-    });
-    const { sessionId } = await client.newSession({ cwd: opts.cwd, mcpServers: [] });
+    await initializeDashboardClient(client);
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: opts.cwd, mcpServers: [] });
 
     const shutdown = async (): Promise<void> => {
       shutdownCtrl.abort();
@@ -302,27 +281,10 @@ export class DashboardSession {
   }): Promise<DashboardSession> {
     const clientStream = ndJsonStream(opts.conn.writable, opts.conn.readable);
     let session: DashboardSession | null = null;
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate(notification) {
-        session?.routeSessionUpdate(notification);
-      },
-      async requestPermission(permissionReq) {
-        const handler = session?.permissionHandler;
-        if (!handler) return { outcome: { outcome: 'cancelled' as const } };
-        return handler(permissionReq);
-      },
-      async writeTextFile() { throw new Error('fs not supported'); },
-      async readTextFile() { throw new Error('fs not supported'); },
-    }), clientStream);
+    const client = connectDashboardClient(clientStream, () => session);
 
-    await client.initialize({
-      protocolVersion: 1,
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        _meta: { elanous: { ui: { usage: true } } },
-      },
-    });
-    const { sessionId } = await client.newSession({ cwd: opts.cwd, mcpServers: [] });
+    await initializeDashboardClient(client);
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: opts.cwd, mcpServers: [] });
 
     const shutdown = async (): Promise<void> => {
       // Detach side: drop the connection. Daemon stays up and the
@@ -357,32 +319,15 @@ export class DashboardSession {
   }): Promise<DashboardSession> {
     const clientStream = ndJsonStream(opts.conn.writable, opts.conn.readable);
     let session: DashboardSession | null = null;
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate(notification) {
-        session?.routeSessionUpdate(notification);
-      },
-      async requestPermission(permissionReq) {
-        const handler = session?.permissionHandler;
-        if (!handler) return { outcome: { outcome: 'cancelled' as const } };
-        return handler(permissionReq);
-      },
-      async writeTextFile() { throw new Error('fs not supported'); },
-      async readTextFile() { throw new Error('fs not supported'); },
-    }), clientStream);
+    const client = connectDashboardClient(clientStream, () => session);
 
     try {
-      await client.initialize({
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          _meta: { elanous: { ui: { usage: true } } },
-        },
-      });
+      await initializeDashboardClient(client);
       // ACP `session/load` returns LoadSessionResponse (no sessionId
       // field — the client supplies + reuses the requested id). On
       // success the session is registered on the daemon's connection
       // ledger and ready for `session/prompt`.
-      await client.loadSession({
+      await client.agent.request(acp.methods.agent.session.load, {
         sessionId: opts.sessionId,
         cwd: opts.cwd,
         mcpServers: [],
@@ -392,6 +337,7 @@ export class DashboardSession {
       // caller's afterEach + bun-test runtime don't hang waiting on
       // an open ndJsonStream. Server-side error (e.g. unknown
       // sessionId) propagates up as the rejection.
+      client.close();
       try { await opts.conn.close(); } catch { /* already */ }
       throw err;
     }
@@ -412,6 +358,13 @@ export class DashboardSession {
    *  dashboard's theme or approver factory changes). */
   setRequestPermissionHandler(handler: DashboardRequestPermissionHandler | null): void {
     this.permissionHandler = handler;
+  }
+
+  /** The client app's `session/request_permission` entry: the installed handler, or cancelled. */
+  answerPermission(req: RequestPermissionRequest): Promise<RequestPermissionResponse> | RequestPermissionResponse {
+    const handler = this.permissionHandler;
+    if (!handler) return { outcome: { outcome: 'cancelled' } };
+    return handler(req);
   }
 
   /** Tier 1 telegram fan-out arc — install a long-lived sessionUpdate
@@ -435,7 +388,7 @@ export class DashboardSession {
   /** Test seam — route a sessionUpdate notification through the
    *  per-prompt interceptor first (active turn) and the ambient
    *  handler when no turn is active. Production code reaches this
-   *  through the ClientSideConnection's sessionUpdate hook. */
+   *  through the client app's `session/update` handler. */
   routeSessionUpdate(notification: unknown): void {
     if (this.interceptor) {
       // Active turn — per-prompt interceptor owns delivery. Ambient
@@ -457,7 +410,7 @@ export class DashboardSession {
 
   /** BACKLOG #2 — swap the active session id without tearing down the
    *  underlying connection. Issues `session/load` for the new id over
-   *  the existing `ClientSideConnection`; on success the dashboard's
+   *  the existing client connection; on success the dashboard's
    *  next `send()` targets the new id. The previous id remains
    *  registered server-side (peer registry from BACKLOG #2.5 keeps
    *  this connection's peer entry under both ids until close), so
@@ -471,7 +424,7 @@ export class DashboardSession {
       throw new Error('swapTo requires a non-empty sessionId');
     }
     if (newSessionId === this.sessionId) return;
-    await this.client.loadSession({
+    await this.client.agent.request(acp.methods.agent.session.load, {
       sessionId: newSessionId,
       cwd,
       mcpServers: [],
@@ -482,7 +435,7 @@ export class DashboardSession {
   /** TUI-H8 ② — `/session new` 이 백엔드(ACP) 세션까지 새로 받는다. 같은 연결에서 `session/new` 를 다시 불러
    *  새 id 로 갈아탄다(종전엔 TUI 기록만 비우고 ACP sessionId 가 그대로였다 · #69). 새 id 를 돌려준다. */
   async renew(cwd: string): Promise<string> {
-    const { sessionId } = await this.client.newSession({ cwd, mcpServers: [] });
+    const { sessionId } = await this.client.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [] });
     this.sessionId = sessionId;
     return sessionId;
   }
@@ -501,7 +454,7 @@ export class DashboardSession {
     const signal = req.signal;
     if (signal) {
       abortListener = () => {
-        void this.client.cancel({ sessionId: this.sessionId });
+        void this.client.agent.notify(acp.methods.agent.session.cancel, { sessionId: this.sessionId });
       };
       if (signal.aborted) abortListener();
       else signal.addEventListener('abort', abortListener, { once: true });
@@ -521,7 +474,7 @@ export class DashboardSession {
       const mergedMeta = req.meta !== undefined || originMeta !== undefined
         ? { ...(req.meta ?? {}), ...(originMeta ?? {}) }
         : undefined;
-      const resp = await this.client.prompt({
+      const resp = await this.client.agent.request(acp.methods.agent.session.prompt, {
         sessionId: this.sessionId,
         prompt: promptBlocks,
         ...(mergedMeta !== undefined ? { _meta: mergedMeta } : {}),
@@ -539,6 +492,32 @@ export class DashboardSession {
   async close(): Promise<void> {
     await this.shutdown();
   }
+}
+
+/** ACP-SDK-2X — the dashboard's client app (SDK 2.x v1 `ClientApp`): session updates go to
+ *  the live DashboardSession's router, permission requests to its handler; fs is refused. */
+function connectDashboardClient(stream: acp.Stream, current: () => DashboardSession | null): acp.ClientConnection {
+  return acp.client({ name: 'elanous-dashboard' })
+    .onNotification(acp.methods.client.session.update, ({ params }) => {
+      current()?.routeSessionUpdate(params);
+    })
+    .onRequest(acp.methods.client.session.requestPermission, async ({ params }) =>
+      await (current()?.answerPermission(params) ?? { outcome: { outcome: 'cancelled' as const } }))
+    .onRequest(acp.methods.client.fs.writeTextFile, () => { throw new Error('fs not supported'); })
+    .onRequest(acp.methods.client.fs.readTextFile, () => { throw new Error('fs not supported'); })
+    .connect(stream);
+}
+
+/** The dashboard's initialize: no fs, and `elanous.ui.usage` so the server's `pushUsage` gate
+ *  passes. showModal/showToast/updateStatusPill stay off because the scaffold doesn't render them. */
+async function initializeDashboardClient(client: acp.ClientConnection): Promise<void> {
+  await client.agent.request(acp.methods.agent.initialize, {
+    protocolVersion: 1,
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      _meta: { elanous: { ui: { usage: true } } },
+    },
+  });
 }
 
 /** Build the per-prompt sessionUpdate interceptor that routes each

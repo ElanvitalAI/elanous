@@ -22,6 +22,15 @@ federation:
     evidence.ready:    { decision_kind: judge, pipeline_stage: judge }               # 증거 영수 → rnr 판정 A
     proposal.over-cap: { decision_kind: budget-over }                                # 상한 밖 제안 → 일급(OP)
     result.done:       { owner: '@parent', fallback_kind: capacity-knob }            # 결과 봉투 → 엘란의 부모 · 부모 없으면 용량 손잡이 주인
+  # ELAN-WORKDIR-CONTRACT (대표 12-03 21:3x «세포 수용체처럼 세계가 엘란에게 정보를 준다») — the workdir facts an Elan body's contract is
+  # resolved from in this world. Only what the federation knows: body roots under the repo and where a body's gate runs. The repo
+  # itself is the waking parent's checkout (the minimal-world fact) and the eln is the parent's own entry — not named here.
+  workdir:
+    worktree_root: .worktrees/capsule
+    salvage_root: .worktrees/capsule-salvage
+    # where a body's pregate runs: the tool and the resource-facts host ROLE (the host itself = the resource-facts route at gate
+    # time · PREGATE-HOST-SPREAD) — no host literal here (RESOURCE-FACTS-RATCHET)
+    gate: { tool: pregate, host_role: gate, mode: light }
 
 # 신선도 — 수호자 KPI world_guide_age_min 의 목표(graphs/loop-agents/guardian/agent.yaml policies.world_guide_age_max_min 과 같은 값).
 freshness:

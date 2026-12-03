@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-REMOTE-HOST-SCHED-INVENTORY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 REMOTE-HOST-SCHED-INVENTORY (PR #41303)",
+      "reason": "Patrols remote hand hosts (crontab/launchd/systemd), auto-generates per-host Markdown inventory table, refuses unapproved unload fail-closed, absorbs both search-watch units into loop:guardian under OP approval with rc=0 unload receipts and re-probe verification (5 seeds · legacy+graph)"
+    }
+  }
+}

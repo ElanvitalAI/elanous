@@ -1,0 +1,22 @@
+# ELS-RIGHTCLICK-SPLIT (대표 12-03 17:5x «herdr 처럼 오른쪽 클릭 → 분할 · 창 경계를 끌면 크기 조절»).
+# The in-tab split's numbers (src/els/pane-split.ts). A malformed pack keeps the split menu off and says so.
+version: 1
+pane_split:
+  # A pane keeps at least this many columns / rows: a split that cannot give both halves this much is greyed out in the
+  # menu, and a divider drag stops here (a shell prompt and a short command need ~20 columns; 4 rows keep a prompt + output).
+  min_cols: 20
+  min_rows: 4
+  # Cells on each side of a divider that still grab it (0 = only the divider cell — 1 forgives a one-cell miss).
+  divider_grab_cells: 1
+  # Two presses on a divider this close together = a double click (equalize the split). Desktop OS default is 400–500 ms.
+  double_click_ms: 400
+  # The right-click menu's width (its longest label «Split down (horizontal)» + key hint + frame).
+  menu_cols: 30
+# DESKTOP-PANE-SPLIT (대표 12-03 «… els 와 데스크톱에») — the same split, in the desktop app's terminal page (PWA /term in Electron).
+# Pixels, not cells: a browser pane is sized in CSS px. double_click_ms above is shared.
+desktop_pane_split:
+  # ≈ min_cols × an 8 px xterm cell · ≈ min_rows × an 18 px line + the pane frame.
+  min_width_px: 160
+  min_height_px: 80
+  # The grab strip drawn over each 1 px divider (it is wider than the line so a mouse finds it).
+  handle_px: 6

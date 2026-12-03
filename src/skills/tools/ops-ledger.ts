@@ -83,7 +83,7 @@ import { getUserConfig, userConfigPath } from '../../user-config.js';
 import { hqFenceDecision, type HqDeps } from '../../hq/hq.js';
 import { fileLeaseStore } from '../../hq/lease.js';
 import { isIsolatedLedgerWriteRoot } from '../../hq/ledger-write-target.js';
-import { debug } from '../../debug/log.js';
+import { debug, redactSecretText } from '../../debug/log.js';
 import { boardVersion } from '../../release-loop/board-version.js';
 
 // ── shared helpers ──────────────────────────────────────────────────────────
@@ -355,10 +355,10 @@ export function buildMsgPostTool(): LLMToolSpec {
 export interface MsgPostResult extends Record<string, unknown> {
   output: string;
   ok: true;
-  /** The stored row — absent when MAIL-ANTI-FLOOD diverted the post (self-wake · coach-note · folded) or the question policy enforced it. */
+  /** The stored row — absent when MAIL-ANTI-FLOOD diverted the post (self-wake · coach-note · folded). */
   message?: Message;
-  /** QUESTION-TO-POLICY-GATE — the post was a question the policy answered: nothing stored, this receipt instead. */
-  policyEnforced?: { rule: string; door: string; owner: string; receipt: string };
+  /** QUESTION-GATE-NO-DROP — the post was a question the policy answered: STORED in the COS batch (`into`), the answer attached. */
+  policyBatched?: { rule: string; door: string; owner: string; into: string; receipt?: string };
   diverted?: 'self-wake' | 'coach-note' | 'folded' | 'retro-turn' | 'proxy-digest';
   followUp?: { commitmentId: string; wakerId: string; condition: string; merged: boolean; watch?: boolean } | { error: string };
   /** COND-WATCH — a watch the structured fields suggest when none was given (the reply-wait stays armed). */
@@ -377,12 +377,12 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
   const envelope = validateMessageEnvelope({
     from: requiredString(rawArgs.from, 'from'),
     to: requiredString(rawArgs.to, 'to'),
-    body: requiredString(rawArgs.body, 'body'),
+    body: redactSecretText(requiredString(rawArgs.body, 'body')),
     ...(filledString(rawArgs.kind, 'kind') === undefined ? {} : { kind: requiredString(rawArgs.kind, 'kind') }),
     ...(rawArgs.replyTo === undefined || rawArgs.replyTo === null || rawArgs.replyTo === 0
       ? {} : { replyTo: integerArg(rawArgs.replyTo, 'replyTo', 1, Number.MAX_SAFE_INTEGER) }),
     ...(filledString(rawArgs.intent, 'intent') === undefined ? {} : { intent: requiredString(rawArgs.intent, 'intent') }),
-    ...(filledString(rawArgs.doneWhen, 'doneWhen') === undefined ? {} : { doneWhen: requiredString(rawArgs.doneWhen, 'doneWhen') }),
+    ...(filledString(rawArgs.doneWhen, 'doneWhen') === undefined ? {} : { doneWhen: redactSecretText(requiredString(rawArgs.doneWhen, 'doneWhen')) }),
   });
   const waitForPr = rawArgs.waitForPr === undefined || rawArgs.waitForPr === null || rawArgs.waitForPr === 0
     ? undefined : integerArg(rawArgs.waitForPr, 'waitForPr', 1, Number.MAX_SAFE_INTEGER);
@@ -408,14 +408,10 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
   for (const move of moves) {
     try { debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : move.kind === 'dormant-reroute' ? 'msg.dormant-reroute' : 'msg.upward', 'rerouted', { from: envelope.from, to: move.to, into: move.into, kind: move.kind, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) }); } catch { /* fail-open */ }
   }
-  // QUESTION-TO-POLICY-GATE — a question the policy answered is never sent (0건 발신): no mail row is stored; the
-  // entrance wrote the enforcement receipt (events ledger) and the tool returns the policy answer + door.
-  const enforceMove = moves.find((m) => m.kind === 'policy-enforce');
-  if (enforceMove) {
-    try { store.close(); } catch { /* nothing was written to the mail store */ }
-    return { output: `MsgPost ${envelope.from} → ${enforceMove.note}`, ok: true,
-      policyEnforced: { rule: enforceMove.rule ?? '', door: enforceMove.door ?? '', owner: enforceMove.owner ?? '', receipt: enforceMove.receipt ?? '' } };
-  }
+  // QUESTION-GATE-NO-DROP — a question the policy answered is NOT dropped: the entrance re-addressed it to the COS
+  // doorkeeper's batch with the answer appended; it is stored below like any post and the result carries the answer.
+  const batchMove = moves.find((m) => m.kind === 'policy-batch');
+  const policyBatched = batchMove ? { rule: batchMove.rule ?? '', door: batchMove.door ?? '', owner: batchMove.owner ?? '', into: batchMove.into, ...(batchMove.receipt ? { receipt: batchMove.receipt } : {}) } : null;
   // UPWARD-MAIL ② — a sub-coordinator's status to the HQ is one bus status line in its own space (a refusal mails it as addressed).
   const busMove = moves.find((m) => m.kind === 'upward-bus');
   const upwardPolicy = busMove ? readUpwardMailPolicy() : null;
@@ -480,6 +476,7 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
     output: `${moves.map((move) => `${move.note} · `).join('')}${posted.digested !== undefined && posted.id === 0 ? `MsgPost ${posted.from} → OP · parked for the 30-min digest (item ${posted.digested})` : `MsgPost #${posted.id} ${posted.from} → ${posted.to}`}${posted.deduped ? ' · deduped: already stored, no new row' : ''}${followUp ? 'error' in followUp ? ' · follow-up failed; retry or schedule manually' : ` · ${followUp.watch ? 'watch' : 'follow-up'} ${followUp.condition}` : ''}${suggestedWatch ? ` · suggest watch ${suggestedWatch} (outcome instead of a reply)` : ''}${applyNote}`,
     ok: true,
     message: posted,
+    ...(policyBatched ? { policyBatched } : {}),
     ...(followUp ? { followUp } : {}),
     ...(suggestedWatch ? { suggestedWatch } : {}),
   };

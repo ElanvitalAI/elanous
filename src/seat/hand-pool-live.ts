@@ -26,7 +26,8 @@ export function paneSeatOf(pane: { seat?: unknown; cwd?: unknown }): string | un
 /** els panes → seat → {state, since}: the busiest pane wins when a seat has two. A pane still under a renamed seat's old
  *  name counts for the new name (HAND-NAME-GENERAL aliases · 11-29 16:2x: 14 renamed hands HAND-03~16 read as «no pane»
  *  while their TC-H-* tabs idled outside the pool). */
-export function paneStatesOf(panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[], aliases: ReadonlyMap<string, string> = new Map()): Map<string, PoolPane> {
+export function paneStatesOf(panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[],
+  aliases: ReadonlyMap<string, string> = new Map()): Map<string, PoolPane> {
   const rank = (state: string): number => (state === 'EXITED' ? 0 : state === 'IDLE' ? 1 : 2);
   const out = new Map<string, PoolPane>();
   for (const pane of panes) {
@@ -36,7 +37,15 @@ export function paneStatesOf(panes: readonly { seat?: unknown; cwd?: unknown; st
     if (!status || typeof status.state !== 'string' || typeof status.since !== 'number') continue;
     const seat = aliases.get(raw) ?? raw;
     const prev = out.get(seat);
-    if (!prev || rank(status.state) > rank(prev.state)) out.set(seat, { state: status.state, since: status.since });
+    // WORKER-UNIFY-V2 profile: the pane's host ⊕ observed model ⊕ last event ⊕ the origin's stall decision ride on the hand row.
+    const facts = {
+      ...(typeof pane.host === 'string' && pane.host ? { host: pane.host } : {}),
+      ...(typeof (pane as { address?: unknown }).address === 'string' && (pane as { address: string }).address ? { address: (pane as { address: string }).address } : {}),
+      ...(typeof pane.model === 'string' && pane.model ? { model: pane.model } : {}),
+      ...(typeof pane.lastEventAtMs === 'number' && Number.isFinite(pane.lastEventAtMs) ? { lastEventAtMs: pane.lastEventAtMs } : {}),
+      ...(typeof pane.stalled === 'boolean' ? { stalled: pane.stalled } : {}),
+    };
+    if (!prev || rank(status.state) > rank(prev.state)) out.set(seat, { state: status.state, since: status.since, ...facts });
   }
   return out;
 }
@@ -57,7 +66,7 @@ function idleCloseHours(): number | undefined {
   } catch { return undefined; }
 }
 
-export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[]; now?: number; cwd?: string; home?: string; stateRoot?: string;
+export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[]; now?: number; cwd?: string; home?: string; stateRoot?: string;
   /** FED-SNAPSHOT-SINGLE-FLIGHT light path: the landed PRs from a local source — given, no `git log` runs. */
   landedPrs?: ReadonlySet<number> } = {}): Promise<HandPoolEntry[]> {
   const now = input.now ?? Date.now();
@@ -88,7 +97,7 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; c
     if (git.status === 0) landedPrs = landedPrsFromSubjects(git.stdout);
   }
   // OWNER-IDLE-WAKE: an unreadable pane list (null) is «unknown», not «no panes» — the ledgers alone decide then.
-  let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[] | null | undefined = input.panes;
+  let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[] | null | undefined = input.panes;
   if (!panes) {
     try { panes = await (require('../cli/els-cli.js') as typeof import('../cli/els-cli.js')).federationPanesForPool(); } catch { panes = null; }
   }

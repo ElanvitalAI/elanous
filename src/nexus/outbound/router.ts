@@ -29,11 +29,11 @@
 
 import { createHash } from 'node:crypto';
 import { readPresence } from '../../away/presence.js';
-import { debug } from '../../debug/log.js';
+import { debug, redactSecretText } from '../../debug/log.js';
 import { sendTelegramReport } from '../../telegram-report.js';
 import { getPushcutClient } from '../../pushcut/client.js';
 import type { UserConfig } from '../../user-config/types.js';
-import { formatForChannel, type OutboundChannelType, type OutboundMsg } from './format.js';
+import { formatForChannel, type OutboundMsg } from './format.js';
 import { spillLongContent } from '../../storage/content-spill.js';
 import {
   openDeliveryDb, deliveryDedupKey, successfulDeliveryId, recordDelivery, type ChannelDelivery,
@@ -42,24 +42,18 @@ import {
 // 채널 타입·메시지·분할기는 format.ts가 단일 출처 — 기존 소비처(test 등) 호환 재export.
 export { chunkForDiscord } from './format.js';
 export type { OutboundChannelType, OutboundMsg } from './format.js';
+import type {
+  ChannelAdapterContract, ChannelCapabilities, ChannelEnvelope, ChannelResult, OutboundChannelConfig,
+} from './channel-adapter-types.js';
+// The connector contract lives in the type-only leaf (CHAIN-CUT-2); re-exported here unchanged.
+export type {
+  ChannelAdapterContract, ChannelCapabilities, ChannelEnvelope, ChannelResult, OutboundChannelConfig,
+} from './channel-adapter-types.js';
 
-/** The adapter's capability declaration is explicit: a feature is unavailable unless
- * the connector implements it. Send-only webhooks must not claim inbound support. */
-export interface ChannelCapabilities {
-  send: boolean;
-  receive: boolean;
-  thread: boolean;
-  topic: boolean;
-  persona: boolean;
-  channelLifecycle: boolean;
-  permissions: boolean;
-  commands: boolean;
-  attachments: boolean;
-  buttons: boolean;
-  choices: boolean;
-  deliveryConfirmation: boolean;
-  rateLimit: boolean;
-}
+/** Plugin contract; optional operations may only be advertised when implemented.
+ * `send` returns the same ChannelResult shape used by the existing delivery ledger. */
+export type ChannelAdapter = ChannelAdapterContract<UserConfig, RouterDeps>;
+
 
 const CHANNEL_CAPABILITY_KEYS = {
   send: true,
@@ -78,37 +72,7 @@ const CHANNEL_CAPABILITY_KEYS = {
 } satisfies Record<keyof ChannelCapabilities, true>;
 const CHANNEL_CAPABILITY_KEY_LIST = Object.keys(CHANNEL_CAPABILITY_KEYS) as (keyof ChannelCapabilities)[];
 
-export interface ChannelEnvelope {
-  text: string;
-  kind: string;
-  channel?: string;
-  senderId?: string;
-  messageId?: string | number;
-  threadId?: string;
-  topicId?: string;
-  persona?: { name: string; avatarUrl?: string };
-  attachments?: readonly { url: string; name?: string }[];
-  buttons?: readonly { label: string; value: string }[];
-  choices?: readonly { label: string; value: string }[];
-}
 
-/** Plugin contract; optional operations may only be advertised when implemented.
- * `send` returns the same ChannelResult shape used by the existing delivery ledger. */
-export interface ChannelAdapter {
-  readonly type: string;
-  readonly capabilities: ChannelCapabilities;
-  send(config: OutboundChannelConfig, message: OutboundMsg, cfg: UserConfig, deps: RouterDeps): Promise<ChannelResult>;
-  receive?: (payload: unknown) => ChannelEnvelope | null | Promise<ChannelEnvelope | null>;
-  createChannel?: (name: string) => Promise<string>;
-  archiveChannel?: (id: string) => Promise<void>;
-  checkPermission?: (action: string) => Promise<boolean>;
-  registerCommands?: (commands: readonly string[]) => Promise<void>;
-  confirmDelivery?: (messageId: string) => Promise<boolean>;
-  retryAfterMs?: (result: ChannelResult) => number | undefined;
-  /** Validate a plugin's channel entry before it becomes eligible for routing.
-   *  Unknown or invalid entries stay disabled rather than falling back to a different channel. */
-  parseConfig?: (raw: Record<string, unknown>) => OutboundChannelConfig | undefined;
-}
 
 /** Project adapter output onto the public envelope contract. Unknown keys and malformed optional fields are omitted; missing/non-string text or missing/empty/non-string kind rejects the event. Keep platform-specific data in the caller's raw tap instead. */
 function normalizeChannelEnvelope(envelope: ChannelEnvelope | null): ChannelEnvelope | null {
@@ -165,16 +129,6 @@ export async function receiveChannelEvent(type: string, payload: unknown): Promi
   }
 }
 
-export interface OutboundChannelConfig {
-  type: OutboundChannelType | (string & {});
-  /** discord: full webhook URL (required). pushcut: webhook URL — when
-   *  omitted the adapter falls back to the API-key client
-   *  (~/.elanous/pushcut.json) with `notification`. */
-  webhookUrl?: string;
-  /** pushcut API-key path: notification name — must be allowlisted in
-   *  ~/.elanous/pushcut.json `allowedNotificationNames`. */
-  notification?: string;
-}
 
 /** Connector providers register while the host is running; unregister on plugin
  * deactivation. Invalid contracts throw so the plugin host can fail activation
@@ -231,12 +185,6 @@ export interface OutboundFanoutConfig {
   roleRoutes?: Record<string, string[]>;
 }
 
-export interface ChannelResult {
-  type: string;
-  ok: boolean;
-  /** Failure reason — never contains webhook URLs (secret-safe). */
-  error?: string;
-}
 
 export interface RouteResult {
   delivered: boolean;
@@ -421,7 +369,10 @@ export const outboundAdapters: ReadonlyMap<string, ChannelAdapter> = new Map<str
  *  a throwing adapter records `{ok:false}` and never blocks siblings.
  *  구조: 채널별 포맷(format.ts) + 중복 발사 제어·배송 원장(delivery-ledger.ts).
  *  다채널 지원(config `outbound.channels`/`routes`)이나 config 없으면 telegram-only. */
-export async function routeOutbound(cfg: UserConfig, msg: OutboundMsg, deps: RouterDeps = {}): Promise<RouteResult> {
+export async function routeOutbound(cfg: UserConfig, rawMsg: OutboundMsg, deps: RouterDeps = {}): Promise<RouteResult> {
+  // RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: mask secrets at the central /v1/outbound fanout boundary
+  // BEFORE S3 spillLongContent, delivery ledger, and all channel adapters (Telegram/Discord/Pushcut).
+  const msg: OutboundMsg = { ...rawMsg, text: redactSecretText(rawMsg.text) };
   const outbound = normalizeOutbound((cfg.raw as Record<string, unknown> | undefined)?.outbound);
 
   // 롱콘텐츠 spill(공용) — 단일 수렴점이라 여기서 대체하면 전 메신저가 짧은 링크 버전 수신.

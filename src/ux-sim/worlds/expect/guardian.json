@@ -210,6 +210,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 GUARDIAN-HAND-SLA-ENV (this PR)",
       "reason": "synthetic 3 env reasons (TOOL_DENIED, PROVIDER_ERROR, APPROVAL_PENDING) and #199671/#199748 shapes close directly from guardian facts or hand off to TC via hand-routes.yaml loopHands within 10 min with 0 OP beacon cards on both legacy and graph engines"
+    },
+    "guardian/GRD-FUEL-KEYS-R3-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-01 FUEL-KEYS-R3-EDGES (this PR)",
+      "reason": "#40656 Terra r3 edges verified across 5 seeds × legacy/graph: undecodable exp+last_refresh→unknown, unrefreshedSoon scoped to codex-home credentials only (grok excluded), noModelFallback delete failure logged & recorded on case, first-candidate null usage emits explicit note, NONE routed via real claimModelDirective entry, tierOfPolicyModel honors policy tiers, YAML comments state explicit none"
     }
   }
 }

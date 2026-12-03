@@ -190,9 +190,9 @@ export function renderStatusRows(input: StatusRowsInput): StatusRows {
 }
 
 const PROVIDER_LABEL: Readonly<Record<LlmUsageAccount['provider'], string>> = {
-  codex: 'codex', openrouter: 'OR', zai: 'glm', claude: 'claude', grok: 'grok',
+  codex: 'codex', openrouter: 'OR', zai: 'glm', claude: 'claude', grok: 'grok', agy: 'agy',
 };
-const PROVIDER_ORDER: readonly LlmUsageAccount['provider'][] = ['codex', 'openrouter', 'zai', 'claude', 'grok'];
+const PROVIDER_ORDER: readonly LlmUsageAccount['provider'][] = ['codex', 'openrouter', 'zai', 'claude', 'agy', 'grok'];
 const GROUP_SEPARATOR = ' │ ';
 
 /** One provider's items: windows with a used share or a balance, then errors; accounts with no numbers are left out. */

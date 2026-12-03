@@ -15,7 +15,20 @@ import { assertCodexLeaseUsable, isCodexLeaseEntry } from '../secret/codex-lease
 export const CODEX_OWNER_MIRROR_RELATIVE_PATH = join('remote-parent-credentials', 'cli-mirror', 'auth.json');
 export const CODEX_OWNER_MIRROR_REQUIRED = 'Codex owner access mirror rejected — inspect llm.codex/owner-mirror-rejected for the precise reason';
 
-/** Only an explicit test child uses the host mirror outside its isolated root. */
+/** The host's operational owner access mirror exists (`<prod root>/remote-parent-credentials/cli-mirror/auth.json`) — a fleet
+ *  nonowner whose mirror was delivered carries it even when its config names no owner host (aws1 12-04: prod uses it from its
+ *  own root, a child universe could not see it). */
+export function hostOwnerMirrorExists(root: string = prodInstanceRoot()): boolean {
+  try {
+    const st = lstatSync(join(root, CODEX_OWNER_MIRROR_RELATIVE_PATH));
+    return st.isFile() && !st.isSymbolicLink();
+  } catch { return false; }
+}
+
+/** Only a test child — explicit (`--test-state-dir` · ELANOUS_TEST_HOME) or DERIVED by its harness parent
+ *  (`ELANOUS_STATE_DIR_SOURCE=derived`, the same rule as codexCredentialRoot) — uses the host mirror outside its isolated root.
+ *  HARNESS-CHILD-PROVIDER-BLOCKED (12-04 aws1 · `harness orchestrate --concurrency 8` → 10/12 children «openai-codex not
+ *  configured»): the host mirror counts when the config names an owner host OR the host's own mirror file exists. */
 export function shouldPreferHostCodexMirror(): boolean {
   if (
     process.env.ELANOUS_LLM_MODE !== 'real'
@@ -30,11 +43,13 @@ export function shouldPreferHostCodexMirror(): boolean {
   const explicitTestRoot = getTestStateRoot();
   const testUniverse = Boolean(process.env.ELANOUS_TEST_HOME?.trim())
     || (explicitTestRoot !== undefined && resolve(explicitTestRoot) === stateRoot)
-    || (process.env.NODE_ENV === 'test' && basename(stateRoot) === '.elanous-test');
+    || (process.env.NODE_ENV === 'test' && basename(stateRoot) === '.elanous-test')
+    || (process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'derived' && Boolean(process.env.ELANOUS_STATE_DIR?.trim())
+      && resolve(process.env.ELANOUS_STATE_DIR!.trim()) === resolve(stateRoot));
   return process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1'
     && testUniverse
     && stateRoot !== prodInstanceRoot()
-    && shouldUseCodexOwnerMirror();
+    && (shouldUseCodexOwnerMirror() || hostOwnerMirrorExists());
 }
 
 export function codexOwnerMirrorAuthPath(): string {

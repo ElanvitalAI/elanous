@@ -12,6 +12,7 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { HqConfig, HqFenceRole } from '../user-config/types.js';
 import { fenceOutcomeDir, recordFenceOutcome } from './fence-outcomes.js';
+import { declaredStandby } from './declaration.js';
 import { decideHqPriorityCandidate, HQ_PRIORITY, type HqHostObservation, type HqPriorityHost } from './arbiter.contract.js';
 import { localPromoteRunner, mirrorAgeLimits, promoteHq, proposeHqPromotion, writeOpSeatRequest } from './promote.js';
 import type { HqOpRequestWriter, PromoteResult } from './promote.js';
@@ -215,7 +216,8 @@ function resolve(deps: HqDeps = {}): Resolved {
   return {
     me,
     arbiter,
-    standby: config.standby ?? 'msb1',
+    // CLOUD-HQ-FORMAL: the configured standby, else the federation.yaml declaration — never a host literal ('' = none declared).
+    standby: config.standby ?? declaredStandby() ?? '',
     ttl: config.ttlSeconds ?? DEFAULT_TTL_SECONDS,
     failOpen: new Set(config.failOpenRoles ?? []),
     store: deps.store ?? sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : ssh),
@@ -398,7 +400,7 @@ export function hqLease(action: LeaseAction, deps: HqDeps = {}, opts: { host?: s
 }
 
 /**
- * Heartbeat (every 10 min on mbp and msb1). Holder → renew at the arbiter, or (arbiter down) confirm quorum through the standby.
+ * Heartbeat (every 10 min on the HQ and its standby). Holder → renew at the arbiter, or (arbiter down) confirm quorum through the standby.
  * Non-holder → report its view of the holder to the arbiter (rule ②) and adopt a generation the arbiter granted it.
  */
 export function hqHeartbeat(deps: HqDeps = {}) {
@@ -408,7 +410,7 @@ export function hqHeartbeat(deps: HqDeps = {}) {
   dropHeartbeatCache(r);
   let read: { now: number; raw: string | null };
   try { read = r.store.read(); } catch (error) {
-    const standbyUp = local.holder === r.me ? sshReachable(r.standby, r.ssh) : false;
+    const standbyUp = local.holder === r.me && r.standby !== '' ? sshReachable(r.standby, r.ssh) : false;
     if (local.holder === r.me && standbyUp) writeLocal(r.localPath, { ...local, confirmedAt: r.now() });
     const outcome = local.holder === r.me ? (standbyUp ? ('quorum-standby' as const) : ('arbiter-unreachable' as const)) : ('arbiter-unreachable' as const);
     observe(r, 'hq.lease', outcome, { error: String(error).slice(0, 200), standbyReachable: standbyUp });
@@ -484,7 +486,8 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
     // The existing two-host lease fixtures retain their configured standby. The three-host
     // office policy applies only to a lease whose holder belongs to that office.
     let standby = r.standby;
-    let eligible = true;
+    // CLOUD-HQ-FORMAL: no declared standby → nothing to promote to (never a guessed office host).
+    let eligible = standby !== '';
     if (HQ_PRIORITY.includes(record.holder as HqPriorityHost)) {
       const observations = deps.priorityObservations?.(now) ?? Object.fromEntries(
         HQ_PRIORITY.map((host) => [host, { reachable: probeReachable(host, r.probe).reachable, at: now }]),
@@ -574,7 +577,7 @@ export function hqFenceDecision(role: HqFenceRole, deps: HqDeps = {}) {
   try { record = parseLease(r.store.read().raw); } catch { record = 'unreachable'; }
   if (record !== 'unreachable') noteSeen(r, record);
   const seenGeneration = readSeenGeneration(r.seenPath);
-  const standbyUp = record === 'unreachable' && local.holder === r.me ? sshReachable(r.standby, r.ssh) : undefined;
+  const standbyUp = record === 'unreachable' && local.holder === r.me && r.standby !== '' ? sshReachable(r.standby, r.ssh) : undefined;
   const decided = decideFence({
     me: r.me, now: r.now(), local, record,
     ...(standbyUp !== undefined ? { standbyReachable: standbyUp } : {}),

@@ -1,0 +1,4 @@
+# Frozen per-file counts of prompt-mode LLM CLI lines (scripts/ratchets/llm-cli-direct.ts) — burn-down only (--update shrinks).
+schema: 1
+counts:
+  packs/image-first-shorts/skills/image-first-shorts/tools/imagegen_runner.py: 1

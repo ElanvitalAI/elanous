@@ -141,6 +141,10 @@ describe('sim scene: 10 hands — approval 2 · decision 3 · silent 1 · workin
       're_success_ratio 1 비율 (목표 ≥ 0.5) 충족',
       'hand_stall_p50_min 13 분 (목표 ≤ 10) 위반',
       'stalled_hands_over_10m 2 손 (목표 ≤ 0) 위반',
+      // RUN-DOCTOR-FULL-ELAN KPIs — read from the same hand-stall-kpi.json (never «?» while the views read)
+      'hands_stalled_min 13 분 (목표 ≤ 15) 충족',
+      'stall_to_resolve_p50 13 분 (목표 ≤ 15) 충족',
+      'hands_idle_with_work 0 손 (목표 ≤ 0) 충족',
     ]);
     const body2 = createBody({ stateRoot: root, card }, deps);
     await tickAgent(card, body2, ports, new Date(T0 + 5 * 60_000));
@@ -206,6 +210,7 @@ describe('sim scene: 10 hands — approval 2 · decision 3 · silent 1 · workin
     const rep3 = await tickAgent(card, createBody({ stateRoot: root3, card }, w3.deps), ports3, new Date(T0));
     expect(rep3.acted).toEqual([]);
     expect(w3.ledger).toEqual([]);
-    expect(Object.keys(mem3.readState().marks ?? {})).toEqual([]);
+    // no success mark (`stall:…`) — the Elan's own bookkeeping (elan:resolve · first-seen clocks) is not a success mark
+    expect(Object.keys(mem3.readState().marks ?? {}).filter(k => k.startsWith('stall:'))).toEqual([]);
   });
 });

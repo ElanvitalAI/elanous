@@ -1,0 +1,64 @@
+# GUARDIAN-VM-AUTOSCALE-ONOFF (0.4.5 P0 · 대표 12-03 23:48 «노는 VM 끄고 부하 늘면 더 켜라»)
+#
+# S: the guardian could stop VMs nobody leased (vm-roster · 15/30 min) but never started one when work piled up: aws2 sat
+#    stopped while the review/land stages waited on «host-room», and a VM with a lease idled until the lease ran out.
+# C: on/off was split across scripts (cloud-vm.sh · vm-stop-guard.py · golden-daily) with no single judge and no budget view.
+# Q: who decides «stop this idle VM / keep / start a stopped one» from facts, and where do the numbers live?
+# A: the guardian-vm-autoscale graph (graphs/triggers/guardian-vm-autoscale.yaml · src/res-graphs/vm-autoscale.ts):
+#    facts (code) → guard (code: protect · keep · lease · vm-stop-guard lanes · budget · cooldown) → decide (Jev closed choice
+#    stop | keep | start, with confidence · rule fallback) → act (RES actuator → cloud-vm.sh --apply) → verify (cloud state).
+#    Every number lives here. Live by default (대표 12-04 01:30 «그림자 모드 만들지 말라» · 11-25 sim-hardened → live) — safety =
+#    the guards ⊕ the budget ⊕ cloud-vm.sh refusals ⊕ a one-line revert PR, never a mode switch.
+schema: 1
+
+# Idle = a running, in-table, non-protected cloud VM whose 1-min load per core stayed under the line for idle_min with no
+# active lease (RES/graph-state/leases.json) and no keep lease («keep:» reason · endsAt in the future).
+idle:
+  load_per_cpu_max: 0.10
+  idle_min: 30
+
+# Pressure = a stage of the guardian's stage-slots snapshot waits for host room, or the routable gate hosts are loaded.
+pressure:
+  stages: [test, land, review]      # stages.<s>.kpi.waitPerSlot of {stateRoot}/loop-agents/guardian/stage-slots.json
+  wait_per_slot_min: 3              # a stage at/above this AND blocked = host-room → pressure
+  host_load_per_cpu_min: 0.85       # OR the mean load1/ncpu of the healthy non-HQ gate hosts at/above this
+  sustain_min: 10                   # pressure must hold this long before a start
+
+# Which stopped VMs the guardian may start: hosts of the guardian ledger with this role that are paid ⊕ approved ⊕ not HQ and
+# are cloud VMs of the host table (cloud-vm.sh map), in ledger order (today: aws2). No host name here — the ledger says.
+start_role: gate
+
+# One VM action per host per window (start → no stop of it for this long, and the reverse).
+cooldown_min: 45
+
+# A stop cloud-vm.sh refused (exit 3: keep-on label · PROTECT · a hold window) is not asked again for this long.
+refused_hold_min: 360
+
+# Ownership: only VMs the system started (the last confirmed start in OP/cloud-meter.jsonl has one of these `source`s) may be
+# stopped here. A VM a human started (source cloud-vm · unknown) is never touched — hand it over with a lease first.
+ownership:
+  system_start_sources: [res-graph, vm-roster-graph]
+
+# Facts older than this are not acted on (the vm-roster snapshot and the stage-slots snapshot).
+max_fact_age_min: 25
+
+# Monthly cloud VM budget (대표 12-01 «VM 예산 한 달 300만 원 안»). A start must fit: month-to-date VM spend (vm-roster cost
+# samples) ⊕ the candidate's hourly rate × start_horizon_h ≤ monthly_krw / krw_per_usd.
+budget:
+  monthly_krw: 3000000
+  krw_per_usd: 1400                 # 출처: 12-01 환율 근사 · 바뀌면 여기만
+  start_horizon_h: 4                # a started VM is assumed to run this long when checking the budget
+
+# The decision node (kit/jev-decide site `guardian.vm-autoscale` · graphs/policies/jev-sites.yaml).
+decide:
+  jev_site: guardian.vm-autoscale   # its threshold (Jev top probability below it → keep · recorded) lives in that row
+  # Jev unavailable (no key · 402 breaker · timeout) → the rule proposal stands, marked decidedBy: rule-fallback.
+  rule_fallback: true
+
+# Never touched by this graph (cloud-vm.sh refuses PROTECT and keep-on labels too — two layers).
+protect: [dream, members, relay, elanous-dream, elanous-members, relay-edge-seoul-1]   # HQ hosts are excluded by the ledger fact (hq), not by name
+
+incident:
+  owner: GUARDIAN
+  coordinator: OP
+  severity: P2

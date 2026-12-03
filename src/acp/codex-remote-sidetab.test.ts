@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import { ClientSideConnection, ndJsonStream, type ClientCapabilities } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
+import type { ClientCapabilities } from '@agentclientprotocol/sdk';
 import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
 import { EventEmitter } from 'node:events';
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -321,15 +322,15 @@ describe('HAND-CODEX-REMOTE-SHADOW', () => {
           await agent!.prompt(codexSessionId, [{ type: 'text', text: promptText }], (update) => updates.push(update));
         },
       });
-      const acpClient = new ClientSideConnection(() => ({
-        async sessionUpdate(notification) { acpUpdates.push(notification.update); },
-        async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-      }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+      const acpClient = acp.client({ name: 'test' })
+        .onNotification(acp.methods.client.session.update, ({ params }) => { acpUpdates.push(params.update); })
+        .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+        .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
       try {
         const awareCapabilities = { _meta: { elanous: { ui: { showToast: true } } } } as unknown as ClientCapabilities;
-        await acpClient.initialize({ protocolVersion: 1, clientCapabilities: awareCapabilities });
-        const { sessionId: acpSessionId } = await acpClient.newSession({ cwd: dir, mcpServers: [] });
-        const prompt = acpClient.prompt({ sessionId: acpSessionId, prompt: [{ type: 'text', text: 'Initial request' }] });
+        await acpClient.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: awareCapabilities });
+        const { sessionId: acpSessionId } = await acpClient.agent.request(acp.methods.agent.session.new, { cwd: dir, mcpServers: [] });
+        const prompt = acpClient.agent.request(acp.methods.agent.session.prompt, { sessionId: acpSessionId, prompt: [{ type: 'text', text: 'Initial request' }] });
         await turnStarted;
         await new Promise((resolve) => setTimeout(resolve, 0));
         await expect(agent!.steer(codexSessionId!, [{ type: 'text', text: 'Correction' }])).resolves.toBe(true);

@@ -1,5 +1,4 @@
 import type { Action, KeyEvent, RenderCtx } from '../plugins/core/types.js';
-import type { SurfaceInteractionClass } from './surface-interaction-policy.js';
 import type { HostChromeProfile } from './host-chrome-profile.js';
 
 export type { Action, KeyEvent, RenderCtx };
@@ -14,6 +13,13 @@ export type SurfaceKind =
   | 'scratch';
 
 export type SurfaceId = string;
+
+/** Declared here (not in surface-interaction-policy.ts, which re-exports it) so this type module never
+ *  imports a runtime module — CHAIN-CUT-2 keeps the display/plugin type cluster out of the import tangle. */
+export type SurfaceInteractionClass =
+  | 'workspace'
+  | 'blocking-modal'
+  | 'embedded-overlay';
 
 export type SurfaceOwner =
   | 'dashboard'

@@ -20,7 +20,7 @@ import {
 } from './feedback-block-accumulator';
 import type { FeedbackEnvelopeWire } from './feedback-envelope';
 import { parseElanousFeedbackEnvelope } from './elanous-feedback-envelope';
-import { forkSession } from './daemon-session';
+import { chatProjectId, forkSession } from './daemon-session';
 import { forkConversation, userTurns } from './chat-fork';
 import { SessionsStoreApi } from './sessions-store-api';
 import { debugLog } from './debug';
@@ -946,6 +946,7 @@ export async function runChatTurnStreaming(
     });
   };
   const personaId = chatPersonaId(ctx.sessionId);
+  const projectId = chatProjectId();
   const res = await ctx.client.promptStream(
     {
       sessionId: ctx.sessionId || undefined,
@@ -955,6 +956,7 @@ export async function runChatTurnStreaming(
         : {}),
       provider: ctx.provider || undefined,
       ...(personaId ? { personaId } : {}),
+      ...(projectId ? { projectId } : {}),
     },
     {
       onError: handlers.onError,
@@ -1727,12 +1729,14 @@ export async function runChatTurnAcp(
 
   try {
     const personaId = chatPersonaId(sessionId);
+    const projectId = chatProjectId();
     const res = (await acp.send('session/prompt', {
       sessionId,
       prompt: promptBlocks,
       // H-1 — the ACP debug envelope is opt-in like SSE `?debug-tap=on` (daemon still requires an operator).
-      ...(personaId || handlers.debugTap === true
-        ? { _meta: { elanous: { ...(personaId ? { pwaPersonaId: personaId } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } } }
+      // DESKTOP-PROJECT-CHAT-BIND — `projectId` names the project of a `/chat?project=<id>` conversation.
+      ...(personaId || projectId || handlers.debugTap === true
+        ? { _meta: { elanous: { ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } } }
         : {}),
     })) as { stopReason?: string } | undefined;
     const stopReason = res?.stopReason ?? 'end_turn';

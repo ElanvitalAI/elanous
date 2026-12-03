@@ -7,10 +7,7 @@
 // to the assistant's `agent_message_chunk` stream.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import {
-  ClientSideConnection,
-  ndJsonStream,
-} from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 
 import { runAcpServer } from '../src/acp/server.js';
 import { createInProcessAcpBridge } from '../src/tui-client/acp-transport-local.js';
@@ -22,7 +19,7 @@ import type {
 import { DualRoleManager } from '../src/acp/dual-role-manager.js';
 
 interface ClientChannel {
-  conn: ClientSideConnection;
+  conn: acp.ClientConnection;
   updates: Array<{ sessionId: string; update: unknown }>;
   disconnect: () => Promise<void>;
 }
@@ -80,15 +77,15 @@ async function bootFanoutServer(opts: {
 
   const channels: ClientChannel[] = bridges.map((b, i) => {
     const updates: ClientChannel['updates'] = [];
-    const stream = ndJsonStream(b.b.writable, b.b.readable);
-    const conn = new ClientSideConnection(() => ({
-      async sessionUpdate(notification: { sessionId: string; update: unknown }) {
+    const stream = acp.ndJsonStream(b.b.writable, b.b.readable);
+    const conn = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async ({ params: notification }) => {
         updates.push({ sessionId: notification.sessionId, update: notification.update });
-      },
-      async requestPermission() {
+      })
+      .onRequest(acp.methods.client.session.requestPermission, async () => {
         return { outcome: { outcome: 'cancelled' as const } };
-      },
-    }), stream);
+      })
+      .connect(stream);
     return {
       conn,
       updates,
@@ -102,15 +99,15 @@ async function bootFanoutServer(opts: {
 
   const initializeAndNewSession: FanoutHarness['initializeAndNewSession'] = async (idx) => {
     const ch = channels[idx]!;
-    await ch.conn.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const resp = await ch.conn.newSession({ cwd: process.cwd(), mcpServers: [] });
+    await ch.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const resp = await ch.conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
     return resp.sessionId;
   };
 
   const initializeAndLoadSession: FanoutHarness['initializeAndLoadSession'] = async (idx, sessionId) => {
     const ch = channels[idx]!;
-    await ch.conn.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    await ch.conn.loadSession({ sessionId, cwd: process.cwd(), mcpServers: [] });
+    await ch.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    await ch.conn.agent.request(acp.methods.agent.session.load, { sessionId, cwd: process.cwd(), mcpServers: [] });
   };
 
   return {
@@ -167,7 +164,7 @@ describe('runAcpServer — user_message_chunk broadcast (Phase 3)', () => {
     const sid = await harness.initializeAndNewSession(0);
     await harness.initializeAndLoadSession(1, sid);
 
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'what is 2+2?' }],
     });
@@ -191,7 +188,7 @@ describe('runAcpServer — user_message_chunk broadcast (Phase 3)', () => {
 
     const sid = await harness.initializeAndNewSession(0);
 
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'hello' }],
     });
@@ -222,7 +219,7 @@ describe('runAcpServer — user_message_chunk broadcast (Phase 3)', () => {
     });
 
     const sid = await harness.initializeAndNewSession(0);
-    await harness.channels[0]!.conn.prompt({
+    await harness.channels[0]!.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [],
     });

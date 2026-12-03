@@ -6,8 +6,8 @@ import { decideAcquire, decideRelease, fileLeaseStore, parseLease, serializeLeas
 import { promoteHq, type PromoteRunner } from './promote.js';
 import {
   checkStandbyServicePlists, defaultHqNexusPort, ensureStandbyServicePlists,
-  handoffPromoteNexusToLaunchd, renderStandbyServicePlist, resolveNexusPortOwnership,
-  standbyHqServiceSpecs,
+  handoffPromoteNexusToLaunchd, renderStandbyServicePlist, renderStandbyServiceSystemdUnit, resolveNexusPortOwnership,
+  standbyHqServiceSpecs, standbyServiceCodeFromSeatState,
 } from './standby-services.js';
 import { hqLeaseDrivenServices, transferHq, type HqServiceController } from './transfer.js';
 
@@ -211,5 +211,68 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('TRAIN-HELPER-FROM-INSTALL: Linux standby units run the installed package, never seat-state code', () => {
+    const home = '/home/standby';
+    const specs = standbyHqServiceSpecs({ home, platform: 'linux' });
+    const installed = `${home}/.local/share/elanous/current/node_modules/elanous/`;
+    for (const spec of specs) {
+      expect(spec.plistPath).toBe(`${home}/.config/systemd/user/${spec.label}.service`);
+      expect(standbyServiceCodeFromSeatState(spec)).toEqual([]);
+      const unit = renderStandbyServiceSystemdUnit(spec);
+      const execStart = unit.split('\n').find(l => l.startsWith('ExecStart='))!;
+      expect(execStart).toContain(installed);
+      expect(unit).not.toContain('seat-state');
+      expect(unit).toContain(`Environment=ELANOUS_STATE_DIR=${home}/.elanous-hqstate`);
+      expect(unit).not.toContain('[Install]'); // never enabled: the lease starts it
+      expect(unit).toContain(`Environment=PATH=${home}/.bun/bin:`);
+    }
+    const tm = specs.find(s => s.label === 'com.elanous.train-manager')!;
+    expect(renderStandbyServiceSystemdUnit(tm)).toContain(`ExecStart=/usr/bin/env bun ${installed}bin/elanous.mjs --config-dir ${home}/.elanous-hqstate loop run train-manager`);
+
+    const handWritten = { ...tm, programArguments: ['python3', `${home}/elanous-hq/seat-state/OP/tools/train-manager.py`, '--interval', '15'] };
+    expect(standbyServiceCodeFromSeatState(handWritten)).toEqual([`${home}/elanous-hq/seat-state/OP/tools/train-manager.py`]);
+  });
+
+  test('ensureStandbyServicePlists on Linux writes systemd units and rewrites a hand-written seat-state unit', () => {
+    const home = '/home/standby';
+    const files = new Map<string, string>();
+    const tmPath = `${home}/.config/systemd/user/com.elanous.train-manager.service`;
+    files.set(tmPath, [
+      '# ~/.elanous -> ~/.elanous-hqstate',
+      '[Service]',
+      `ExecStart=/usr/bin/python3 ${home}/elanous-hq/seat-state/OP/tools/train-manager.py --interval 15`,
+    ].join('\n'));
+    const cmds: string[] = [];
+    const run: SshRunner = (_host, cmd) => {
+      cmds.push(cmd);
+      if (cmd.startsWith('test -f ')) {
+        const path = /test -f '([^']+)'/.exec(cmd)?.[1] ?? '';
+        const content = files.get(path) ?? '';
+        const runsSeatStateCode = /(^|[ /="])seat-state\/[^ ]*\.(py|sh|mjs|js|ts)/m.test(content);
+        return { status: content.includes('.elanous-hqstate') && !runsSeatStateCode ? 0 : 1, stdout: '', stderr: '' };
+      }
+      if (cmd.includes('base64 -d >')) {
+        const b64 = /printf '%s' '([^']+)'/.exec(cmd)?.[1] ?? '';
+        const dest = /base64 -d > '([^']+)'/.exec(cmd)?.[1] ?? '';
+        files.set(dest, Buffer.from(b64, 'base64').toString('utf8'));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected' };
+    };
+
+    const first = ensureStandbyServicePlists({ host: 'gcp-standby', home, run, platform: 'linux' });
+    expect(first.ok).toBe(true);
+    expect(first.installed).toHaveLength(4);
+    expect(first.measurement).toContain('platform=linux');
+    expect(cmds.filter(c => c.includes('base64 -d >')).every(c => c.includes('systemctl --user daemon-reload'))).toBe(true);
+    expect([...files.keys()].some(k => k.includes('Library/LaunchAgents'))).toBe(false);
+    for (const content of files.values()) expect(content).not.toContain('seat-state');
+    expect(files.get(tmPath)).toContain('loop run train-manager');
+
+    const second = ensureStandbyServicePlists({ host: 'gcp-standby', home, run, platform: 'linux' });
+    expect(second.installed).toHaveLength(0);
+    expect(second.alreadyPresent).toHaveLength(4);
   });
 });

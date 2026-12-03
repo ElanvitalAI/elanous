@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ackCursor, busAck, busDigest, busPost, captureCeoLine, catchUp, readAcks, readBus, watchBus } from './bus.js';
+import { ackCursor, busAck, busDigest, busFile, busPost, captureCeoLine, catchUp, readAcks, readBus, watchBus } from './bus.js';
 import { checkBusClaim, registerBusCommands } from '../cli/bus-cli.js';
 import { verifyProxyCaller, writeProxyGrant, type ProcInfo, type ProcLookup } from '../proxy/proxy-identity.js';
 import { DEFAULT_ORG } from '../org/org-map.js';
@@ -137,14 +137,14 @@ describe('Terra r1 — torn line · read failure · CEO words never dropped', ()
     const r = root();
     busPost(r, { type: 'status', from: 'OP', body: 'first' }, { now: T0 });
     const { appendFileSync } = require('node:fs') as typeof import('node:fs');
-    appendFileSync(join(r, 'op-context-bus', 'OP.jsonl'), '{"id":"b-torn","at":"2026');
+    appendFileSync(busFile(r), '{"id":"b-torn","at":"2026');
     busPost(r, { type: 'status', from: 'OP', body: 'after the tear' }, { now: T0 + MIN });
     expect(readBus(r).map((i) => i.body)).toEqual(['first', 'after the tear']);
   });
   test('an unreadable bus file reads as empty (no throw) for tail/since/digest', () => {
     const r = root();
     const { mkdirSync } = require('node:fs') as typeof import('node:fs');
-    mkdirSync(join(r, 'op-context-bus', 'OP.jsonl'), { recursive: true }); // a directory where the file should be
+    mkdirSync(busFile(r), { recursive: true }); // a directory where the file should be
     expect(readBus(r)).toEqual([]);
     expect(busDigest(r, { forSeat: 'OP' })).toBe('');
   });
@@ -160,7 +160,7 @@ describe('Terra r1 — torn line · read failure · CEO words never dropped', ()
     const r = root();
     busPost(r, { type: 'status', from: 'OP', body: 'x' }, { now: T0 });
     const { writeFileSync } = require('node:fs') as typeof import('node:fs');
-    writeFileSync(join(r, 'op-context-bus', 'OP.jsonl.lock'), '2147483646'); // a pid that does not exist
+    writeFileSync(`${busFile(r)}.lock`, '2147483646'); // a pid that does not exist
     const id = readBus(r)[0]!.id;
     expect(busAck(r, id, 'OP', { now: T0 }).id).toBe(id);
     expect(() => busAck(r, 'b-missing', 'OP')).toThrow('bus ack: no item b-missing');
@@ -178,7 +178,7 @@ describe('concurrency — separate processes', () => {
     const ids = readBus(r).map((i) => i.id);
     expect(new Set(ids).size).toBe(12);
     expect([...ids].sort()).toEqual(ids);
-    const raw = readFileSync(join(r, 'op-context-bus', 'OP.jsonl'), 'utf8').trim().split('\n');
+    const raw = readFileSync(busFile(r), 'utf8').trim().split('\n');
     expect(raw.every((l) => { try { JSON.parse(l); return true; } catch { return false; } })).toBe(true);
     const r2 = root();
     const surfaces = ['telegram', 'tui', 'web', 'telegram', 'tui'];

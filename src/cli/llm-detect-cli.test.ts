@@ -28,12 +28,19 @@ function fixture() {
     resolve: (entry) => provider(entry.provider),
     save: (cfg) => saved.push(cfg),
     output: (text) => outputs.push(text),
+    // the shipped ladder order as an independent literal (uses.yaml subscription_fallback.order)
+    subscriptionPlan: () => ({ steps: [
+      { route: 'terra-default', provider: 'openai-codex', model: 'gpt-6.1-terra' },
+      { route: 'claude-acp', provider: 'acp:claude', model: 'claude:opus' },
+      { route: 'gemini-acp', provider: 'acp:agy', model: 'agy:gemini-4-hydrogen-high' },
+      { route: 'grok', provider: 'grok', model: 'grok-4.7' },
+    ] }),
   };
   return { outputs, saved, attempted, deps };
 }
 
 describe('llm detect CLI handler', () => {
-  test('agent-cli ranks first but cannot be resolved, probed or applied; guides both CLI backends', async () => {
+  test('a signed-in subscription CLI ahead of a paid key: the paid key is neither probed nor applied; guides both CLI backends', async () => {
     const f = fixture();
     f.deps.detect = async () => [
       { provider: 'claude-code', auth: 'agent-cli', source: 'claude-auth-status', available: true, rank: 0,
@@ -49,19 +56,49 @@ describe('llm detect CLI handler', () => {
     };
     f.deps.probeProvider = async (p) => ({ success: true, durationMs: 1, model: p.defaultModel });
     const result = await runLlmDetect({ probe: true, apply: true }, f.deps);
-    expect(f.attempted).toEqual(['openai']);
-    expect(result).toMatchObject({ selected: 'openai', applied: true });
-    expect(result.candidates.slice(0, 2).every((row) => row.probe === undefined)).toBe(true);
-    expect(f.saved[0]?.llm.provider).toBe('openai');
-    expect(f.outputs).toContain('agent  claude-code  logged-in (stored)  → elanous agent-mission … --backend claude');
-    expect(f.outputs.some((line) => line.includes('--backend gemini'))).toBe(true);
+    // A signed-in Claude plan comes before every paid key (ACP-FALLBACK-TOOLLESS); an explicit llm.model ('old-model') is kept.
+    expect(f.attempted).toEqual([]);
+    expect(result).toMatchObject({ selected: null, applied: false, subscriptionAhead: 'claude-code' });
+    expect(result.candidates.every((row) => row.probe === undefined)).toBe(true);
+    expect(f.saved).toEqual([]);
+    expect(f.outputs).toContain('Your signed-in Claude subscription comes before paid API keys, so no API key was set up; configuration unchanged.');
+    expect(f.outputs).toContain('agent  claude-code  logged-in (stored)  → elanous --model claude:sonnet');
+    expect(f.outputs.some((line) => line.includes('--model agy:gemini-4-hydrogen-high'))).toBe(true);
     const json = fixture();
     json.deps.detect = f.deps.detect;
     await runLlmDetect({ json: true }, json.deps);
     expect(JSON.parse(json.outputs[0]!).candidates[0]).toMatchObject({
       agent: { cli: 'claude', loggedIn: true, storedLoggedIn: true, method: 'claude.ai', via: 'claude-auth-status' },
-      command: 'elanous agent-mission … --backend claude',
+      command: 'elanous --model claude:sonnet',
     });
+  });
+
+  test('subscription logins come first in ladder order: grok sign-in is probed before a paid Anthropic key', async () => {
+    const f = fixture();
+    f.deps.detect = async () => [
+      { provider: 'anthropic', auth: 'apikey', source: 'env:ANTHROPIC_API_KEY', available: true, rank: 3 },
+      { provider: 'grok', auth: 'oauth', source: 'grok-auth', available: true, rank: 4 },
+      { provider: 'openai-codex', auth: 'apikey', source: 'env:OPENAI_API_KEY', available: true, rank: 1 },
+    ];
+    f.deps.resolve = (entry) => { f.attempted.push(`${entry.provider}/${entry.auth}`); return provider(entry.provider); };
+    f.deps.probeProvider = async (p) => ({ success: p.name === 'grok', durationMs: 1, model: p.defaultModel });
+    const result = await runLlmDetect({ probe: true }, f.deps);
+    expect(result.candidates.map((row) => `${row.provider}/${row.auth}`)).toEqual(['grok/oauth', 'openai-codex/apikey', 'anthropic/apikey']);
+    expect(f.attempted).toEqual(['grok/oauth']);
+    expect(result.selected).toBe('grok');
+  });
+
+  test('a Claude CLI signed in with an API key is not a subscription: the paid key path stays open', async () => {
+    const f = fixture();
+    f.deps.detect = async () => [
+      { provider: 'claude-code', auth: 'agent-cli', source: 'claude-auth-status', available: true, rank: -2,
+        agent: { cli: 'claude', loggedIn: true, storedLoggedIn: true, method: 'api_key', via: 'claude-auth-status' } },
+      { provider: 'anthropic', auth: 'apikey', source: 'env:ANTHROPIC_API_KEY', available: true, rank: 3 },
+    ];
+    f.deps.probeProvider = async (p) => ({ success: true, durationMs: 1, model: p.defaultModel });
+    const result = await runLlmDetect({ probe: true }, f.deps);
+    expect(result.selected).toBe('anthropic');
+    expect(result.subscriptionAhead).toBeUndefined();
   });
 
   test('Claude session-only login guides unattended use without changing JSON or other agent statuses', async () => {
@@ -73,8 +110,8 @@ describe('llm detect CLI handler', () => {
         agent: { cli: 'agy', loggedIn: null, via: 'install-dir' } },
     ];
     const result = await runLlmDetect({}, f.deps);
-    expect(f.outputs).toContain('agent  claude-code  session token only — run `claude` then `/login` in a normal terminal for unattended use  → elanous agent-mission … --backend claude');
-    expect(f.outputs).toContain('agent  antigravity  login unknown  → elanous agent-mission … --backend gemini');
+    expect(f.outputs).toContain('agent  claude-code  session token only — run `claude` then `/login` in a normal terminal for unattended use  → elanous --model claude:sonnet');
+    expect(f.outputs).toContain('agent  antigravity  login unknown  → elanous --model agy:gemini-4-hydrogen-high');
     expect(result.candidates[0]?.agent).toEqual({
       cli: 'claude', loggedIn: true, storedLoggedIn: false, method: 'oauth_token', via: 'claude-auth-status',
     });
@@ -96,9 +133,9 @@ describe('llm detect CLI handler', () => {
         agent: { cli: 'claude', loggedIn: null, storedLoggedIn: null, via: 'path:claude' } },
     ];
     await runLlmDetect({}, f.deps);
-    expect(f.outputs).toContain('agent  claude-code  logged-in (oauth)  → elanous agent-mission … --backend claude');
-    expect(f.outputs).toContain('agent  claude-logged-out  logged-out  → elanous agent-mission … --backend claude');
-    expect(f.outputs).toContain('agent  claude-unknown  login unknown  → elanous agent-mission … --backend claude');
+    expect(f.outputs).toContain('agent  claude-code  logged-in (oauth)  → elanous --model claude:sonnet');
+    expect(f.outputs).toContain('agent  claude-logged-out  logged-out  → elanous --model claude:sonnet');
+    expect(f.outputs).toContain('agent  claude-unknown  login unknown  → elanous --model claude:sonnet');
   });
 
   test('--apply never overwrites an explicit llm.provider; it says so and saves nothing', async () => {

@@ -32,10 +32,13 @@ import { MsgStore, type MessageEnvelope } from '../../../msg/msg-store.js';
 import { buildFederationLadder } from '../../../msg/hand-raise-ladder.js';
 import { handledBy, proxyAck, undoProxyAck } from '../../../msg/proxy-ack.js';
 import { busPost } from '../../../op-context-bus/bus.js';
+import { crownDigestCardRef, type CrownDigestItem } from '../../../op-context-bus/crown-digest-card.js';
+import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { readStewardMailPolicy, stewardRoute } from '../../../kit/mail-route/steward-mail.js';
 import { accountability, ownerLabels, readAgents } from '../../../kit/supervisor-index/owners.js';
 import { BUILTIN_MAIL_ADDRESSES_FILE, readMailAddressBook } from '../../../kit/mail-door/addresses.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { sceneAgentRoot } from './scene-agent-root.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
 const ID = 'steward-mail';
@@ -50,7 +53,8 @@ const OLD_CHIEF = 'STEWARD-MAIL';
 type Jev = (body: string) => { word: string | null; p: number } | null;
 interface World { store: MsgStore; stateRoot: string; tick: (min: number) => Promise<TickReport>; jevCalls: number; posts: string[]; close: () => void }
 
-function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; pack?: MailQueuePack; hands: readonly string[] }): World {
+/** `policies` = scene-scoped agent.yaml numbers (scene-agent-root.ts) · `recommend` = the upper model's answer (default: none). */
+function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; pack?: MailQueuePack; hands: readonly string[]; policies?: Readonly<Record<string, number>>; recommend?: (prompt: string) => string | null }): World {
   const root = join(ctx.universeRoot, tag); mkdirSync(root, { recursive: true });
   const stateRoot = join(root, 'state'); mkdirSync(stateRoot, { recursive: true });
   const storePath = join(root, 'msg', 'messages.db'); mkdirSync(join(root, 'msg'), { recursive: true });
@@ -65,13 +69,14 @@ function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; pack?: 
     ...(o.pack ? { pack: () => o.pack! } : {}),
     jev: async (item) => { w.jevCalls += 1; return o.jev(item.body); },
     stewardTick: async () => 'sorting tick (port)',
-    recommend: async () => null,
+    recommend: async (_role, prompt) => o.recommend?.(prompt) ?? null,
   };
   const body = createMailQueueBody({ stateRoot, card }, deps);
   const ports: AgentPorts = { memory: fileAgentMemory(stateRoot, ID, card.supervisor), post: (k, to) => { w.posts.push(`${to}:${k}`); return w.posts.length; }, beat: () => {} };
   // the ledger stamps rows with the wall clock, so the scene clock starts there (ticks move forward from it)
   const T0 = Date.now();
-  w.tick = async (min) => (await supervisorTick(card, body, ports, new Date(T0 + min * MIN))).report;
+  const agentRoot = o.policies ? sceneAgentRoot(root, ID, o.policies) : undefined;
+  w.tick = async (min) => (await supervisorTick(card, body, ports, new Date(T0 + min * MIN), ...(agentRoot ? [agentRoot] as const : []))).report;
   return w;
 }
 
@@ -80,6 +85,17 @@ const hand = (seat: string, n: number, refs: string[], line: string): MessageEnv
   refs: [`block:blk-${seat.toLowerCase()}-${n}`, `seat:${seat}`, ...refs], body: `[✋ NEED HUMAN · ${seat}] ${line} · 원하는 것: 이 막힘을 풀 결정·입력` });
 const opQueue = (s: MsgStore) => s.list('OP', s.getCursor('OP'), 1000);
 const outcomes = (s: MsgStore) => (s.db.query(`SELECT COUNT(*) AS n FROM msg_messages WHERE refs_json LIKE '%"hand-outcome:resolve"%'`).get() as { n: number }).n;
+/** CROWN-DIGEST-TO-BUS (#41385): the upper model's digest — one decision per original it was shown (the prompt's last line is the
+ *  originals' JSON) · the brief's one-line recommendation prompt gets none. */
+const crownModel = (calls: { n: number }) => (prompt: string): string | null => {
+  if (!prompt.startsWith('CEO 원문을')) return null;
+  calls.n += 1;
+  const originals = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as Array<{ sourceId: string; sourceText: string }>;
+  return JSON.stringify(originals.map(o => ({ sourceId: o.sourceId, kind: 'decision', target: 'TC', text: `소화: ${o.sourceText.slice(0, 40)}` })));
+};
+/** The «소화 초안» approval cards on the decision ledger (crown-digest-approval raiseCrownDigestCard) → their drafted items. */
+const crownCards = (stateRoot: string): CrownDigestItem[][] => new DecisionLedger({ stateDir: stateRoot }).list({ status: 'all' })
+  .filter(c => crownDigestCardRef(c)).map(c => (JSON.parse(c.pendingQuestion!) as { items: CrownDigestItem[] }).items);
 
 /** The 55-mail OP queue (seeded order) → the ids of each family. */
 function seed55(s: MsgStore, seed: number, rnd: () => number): { crown: number; planLimit: number[]; jevHands: number[] } {
@@ -105,7 +121,9 @@ function lcg(seed: number): () => number { let x = seed * 2654435761 % 2 ** 32; 
 
 async function scene55(ctx: SimWorldScenarioContext, jevDown: boolean): Promise<SimWorldScenarioOutcome> {
   for (const seed of seeds(ctx.seed)) {
-    const w = world(ctx, `${jevDown ? 'down' : 'mix'}-${seed}`, { hands: HANDS55, jev: () => (jevDown ? null : { word: 'decision', p: 0.9 }) });
+    // the 55-mail queue is classified in one tick (items_per_tick_max 55) — this scene is about triage; the per-tick item cap is
+    // the COS-V4-E* scenes' subject (cos-mail-tick-v4.ts)
+    const w = world(ctx, `${jevDown ? 'down' : 'mix'}-${seed}`, { hands: HANDS55, policies: { items_per_tick_max: 55 }, jev: () => (jevDown ? null : { word: 'decision', p: 0.9 }) });
     try {
       const fam = seed55(w.store, seed, lcg(seed));
       const before = opQueue(w.store).length;
@@ -225,31 +243,34 @@ async function sceneArrival(ctx: SimWorldScenarioContext): Promise<SimWorldScena
 
 async function sceneCrown(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   for (const seed of seeds(ctx.seed)) {
-    const w = world(ctx, `crown-${seed}`, { hands: [], jev: () => null });
+    const calls = { n: 0 };
+    const w = world(ctx, `crown-${seed}`, { hands: [], jev: () => null, recommend: crownModel(calls) });
     try {
-      busPost(w.stateRoot, { type: 'ceo-request', from: 'CEO', body: `s${seed} OP 비서실장 바로 착수 — 지능 있는 루프 에이전트여야`, source: 'telegram' }, { space: 'OP', now: Date.now() - 5 * MIN });
+      const r = busPost(w.stateRoot, { type: 'ceo-request', from: 'CEO', body: `s${seed} OP 비서실장 바로 착수 — 지능 있는 루프 에이전트여야`, source: 'telegram' }, { space: 'OP', now: Date.now() - 5 * MIN });
+      const busId = r.kind === 'posted' ? r.entry.id : '';
       const crownMail = post(w.store, { from: 'OP', to: 'OP', kind: 'request', crownDirective: 'CEO', body: `s${seed} CEO 원문` });
       await w.tick(0);
-      const drafts = opQueue(w.store).filter(m => (m.refs ?? []).includes('steward-mail:crown-draft'));
-      if (drafts.length !== 1 || !drafts[0]!.body.includes('eln bus post --as OP --type decision') || !drafts[0]!.body.includes('--type commitment')) return fail('one-draft', `seed ${seed}: ${drafts.length} ${drafts[0]?.body.slice(0, 160) ?? ''}`);
+      // CROWN-DIGEST-TO-BUS: the 소화 초안 is ONE approval card on the decision ledger (OP approves · the bus gets it only then)
+      const drafts = crownCards(w.stateRoot);
+      if (drafts.length !== 1 || JSON.stringify(drafts[0]!.map(i => i.sourceId)) !== JSON.stringify([busId]) || drafts[0]![0]!.kind !== 'decision') return fail('one-draft', `seed ${seed}: ${JSON.stringify(drafts)}`);
       await w.tick(3);
-      const again = opQueue(w.store).filter(m => (m.refs ?? []).includes('steward-mail:crown-draft')).length;
-      if (again !== 1) return fail('no-second-draft', `seed ${seed}: ${again}`);
+      if (crownCards(w.stateRoot).length !== 1 || calls.n !== 1) return fail('no-second-draft', `seed ${seed}: cards ${crownCards(w.stateRoot).length} · model ${calls.n}`);
       if (!opQueue(w.store).some(m => m.id === crownMail)) return fail('crown-mail-stays', `seed ${seed}`);
       const forced = proxyAck(w.store, { recipient: 'OP', ids: [crownMail], by: CHIEF, rule: 'test', stateRoot: w.stateRoot });
       if (forced.closed.length || !forced.refused[0]?.why.includes('crown')) return fail('door-refuses-crown', `seed ${seed}: ${JSON.stringify(forced)}`);
-      ctx.recorder.event('sup:chief-crown', { seed, draft: drafts[0]!.id });
+      ctx.recorder.event('sup:chief-crown', { seed, draft: busId });
     } finally { w.close(); }
   }
   return { ok: true };
 }
 
 /** COS-BATCH-OP-INBOUND (대표 11-30 08:0x «eln OP 에 노출되면 메시지 관리 보람이 없다»): 30 CEO originals on OP's bus, 25 already
- *  cited by a decision / commitment ⊕ 1 from the Claude OP's own conversation → ONE digest card listing the 5 left · 10 decisions →
- *  ONE «결정 대기 10» card · COS→OP 2 this hour · with 6 already sent this hour nothing more goes out (the decisions wait). */
+ *  cited by a decision / commitment ⊕ 1 from the Claude OP's own conversation → ONE digest approval card (decision ledger ·
+ *  CROWN-DIGEST-TO-BUS) listing the 5 left · 10 decisions → ONE «결정 대기 10» card · COS→OP mail 1 this hour · with 6 already sent
+ *  this hour nothing more goes out (the decisions wait). */
 async function sceneBatch(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   for (const seed of seeds(ctx.seed)) {
-    const w = world(ctx, `batch-${seed}`, { hands: [], jev: () => null });
+    const w = world(ctx, `batch-${seed}`, { hands: [], jev: () => null, recommend: crownModel({ n: 0 }) });
     try {
       const at = Date.now() - 30 * MIN;
       const ids: string[] = [];
@@ -259,21 +280,20 @@ async function sceneBatch(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
       const decisions = Array.from({ length: 10 }, (_, i) => post(w.store, { from: `HAND-${40 + i}`, to: 'OP', kind: 'request', intent: 'request', refs: [`reason:${['BUDGET', 'SECURITY'][i % 2]}`], body: `s${seed} 결정 필요 ${i}: 유료 VM · 키` }));
       await w.tick(0);
       const fromCos = opQueue(w.store).filter(m => m.from === 'COS');
-      const digests = fromCos.filter(m => (m.refs ?? []).includes('steward-mail:crown-draft'));
+      const digests = crownCards(w.stateRoot);
       const briefs = fromCos.filter(m => (m.refs ?? []).includes('steward-mail:brief'));
       ctx.recorder.event('sup:chief-batch', { seed, cos: fromCos.length, digests: digests.length, briefs: briefs.length });
-      if (digests.length !== 1 || digests[0]!.kind !== 'info') return fail('one-digest-card-info', `seed ${seed}: ${digests.length} ${digests[0]?.kind}`);
-      const listed = ids.slice(25).filter(id => digests[0]!.body.includes(`bus:${id}`)).length;
-      const decidedListed = ids.slice(0, 25).filter(id => digests[0]!.body.includes(`bus:${id} `)).length;
-      if (listed !== 5 || decidedListed !== 0 || digests[0]!.body.includes('Claude OP 대화의 원문')) return fail('digest-five-undecided', `seed ${seed}: listed ${listed} decided ${decidedListed}`);
+      if (digests.length !== 1) return fail('one-digest-card', `seed ${seed}: ${digests.length}`);
+      const drafted = digests[0]!.map(i => i.sourceId);
+      if (JSON.stringify(drafted) !== JSON.stringify(ids.slice(25)) || digests[0]!.some(i => i.sourceText.includes('Claude OP 대화의 원문'))) return fail('digest-five-undecided', `seed ${seed}: ${JSON.stringify(drafted)}`);
       if (briefs.length !== 1 || !briefs[0]!.body.includes('결정 대기 10건')) return fail('one-decision-card', `seed ${seed}: ${briefs.length} ${briefs[0]?.body.slice(0, 80) ?? ''}`);
       if (decisions.some(id => opQueue(w.store).some(m => m.id === id))) return fail('decisions-folded-into-card', `seed ${seed}`);
-      if (fromCos.length !== 2) return fail('cos-two-mails', `seed ${seed}: ${fromCos.length}`);
-      // the KPI is read at observe: the next tick sees this tick's two cards (and sends nothing new)
+      if (fromCos.length !== 1) return fail('cos-one-mail', `seed ${seed}: ${fromCos.length}`);
+      // the KPI is read at observe: the next tick sees this tick's card (and sends nothing new · no second digest)
       const r2 = await w.tick(3);
-      if (r2.acted.length || opQueue(w.store).filter(m => m.from === 'COS').length !== 2) return fail('second-tick-quiet', `seed ${seed}: ${JSON.stringify(r2.acted)}`);
+      if (r2.acted.length || opQueue(w.store).filter(m => m.from === 'COS').length !== 1 || crownCards(w.stateRoot).length !== 1) return fail('second-tick-quiet', `seed ${seed}: ${JSON.stringify(r2.acted)}`);
       const kpi = (JSON.parse(readFileSync(join(w.stateRoot, 'loop-agents', ID, 'mail-queue.json'), 'utf8')) as { kpi: { opInboundFromCosPerHour: number } }).kpi.opInboundFromCosPerHour;
-      if (kpi !== 2) return fail('kpi-inbound-2', `seed ${seed}: ${kpi}`);
+      if (kpi !== 1) return fail('kpi-inbound-1', `seed ${seed}: ${kpi}`);
     } finally { w.close(); }
     // the hourly cap: 6 mails from COS to OP already this hour → this tick's decisions wait (no 7th mail · originals stay)
     const w2 = world(ctx, `batch-cap-${seed}`, { hands: [], jev: () => null });
@@ -351,8 +371,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
   { id: 'SUP-CHIEF-AUTHORITY', title: 'runner-status → run-supervisor answer · work-refusal → A-release · re-raise → brief · beyond authority → brief', run: sceneAuthority },
   { id: 'SUP-CHIEF-PLAN-LIMIT', title: 'PLAN-LIMIT-NO-OP-MAIL via the writer-check door: cap 3× in the hour with no commit → 3 ✋ parked ⊕ 3 cards to DSP · OP queue 0', run: scenePlanLimit },
   { id: 'SUP-CHIEF-ARRIVAL', title: '211-line exception: fixed-cause ✋ record-only at arrival · money ✋ · no-cause ✋ · CEO still wake', run: sceneArrival },
-  { id: 'SUP-CHIEF-CROWN', title: 'ceo-request → one 소화 초안 card with approve commands · no second · proxy-ack refuses CEO', run: sceneCrown },
-  { id: 'SUP-CHIEF-BATCH', title: 'COS-BATCH-OP-INBOUND: CEO originals 30 (25 decided · 1 claude-code) → one digest card of 5 · decisions 10 → one card · COS→OP 2 · cap 6/h holds', run: sceneBatch },
+  { id: 'SUP-CHIEF-CROWN', title: 'ceo-request → one 소화 초안 approval card (decision ledger) · no second · proxy-ack refuses CEO', run: sceneCrown },
+  { id: 'SUP-CHIEF-BATCH', title: 'COS-BATCH-OP-INBOUND: CEO originals 30 (25 decided · 1 claude-code) → one digest card of 5 · decisions 10 → one card · COS→OP mail 1 · cap 6/h holds', run: sceneBatch },
   { id: 'SUP-CHIEF-OWNERS', title: 'eln loop owners: five KPIs → steward-mail · detector owned · no double owner · shown COS(steward-mail)', run: sceneOwners },
   { id: 'SUP-CHIEF-COS-ALIAS', title: 'COS-RENAME: old STEWARD-MAIL · loop:steward-mail → COS · old brief never triaged · answer from COS · legacy handled-by row reads back', run: sceneCosAlias },
 ];

@@ -107,3 +107,39 @@ test('newTarget is only consulted for the explicit --host value: a plain command
   expect(federation.newTarget('box-r')).toEqual({ host: viaRelay });
   expect(federation.newTarget('box-a/x/y')).toBeUndefined();
 });
+
+test('ELS-REMOTE-TAB-1 relay: relayJson plugs a relay route carrying new and close as envelopes; attach stays refused', async () => {
+  const sent: unknown[] = [];
+  const federation = createFederation({
+    localHost: 'here', askLocal: async () => ({ exitCode: 0, message: 'local' }),
+    registry: { hosts: [viaRelay], rejected: [] }, fetchJson: async () => { throw new Error('not used'); },
+    relayJson: async (host, path, payload) => { sent.push({ host: host.name, path, payload });
+      return (payload as { op: string }).op === 'new' ? { status: 200, body: { address: 'w1/t1/p7' } } : { status: 200, body: { message: 'closed p7' } }; },
+  });
+  const made = await federation.new({ host: viaRelay }, { ws: 'w1', cwd: '/tmp', command: ['sh'] }, 'OP');
+  expect(JSON.parse(made.message).address).toBe('box-r:w1/t1/p7');
+  expect(await federation.close('box-r/p7', 'OP')).toEqual({ exitCode: 0, message: 'closed p7' });
+  expect(sent).toEqual([
+    { host: 'box-r', path: '/els/relay', payload: { op: 'new', target: 'box-r', payload: { ws: 'w1', cwd: '/tmp', command: ['sh'], from: 'here/OP' } } },
+    { host: 'box-r', path: '/els/relay', payload: { op: 'close', target: 'box-r', payload: { address: 'p7', from: 'here/OP' } } },
+  ]);
+  expect(federation.attachTarget('box-r/p7')).toEqual({ refused: 'els attach: box-r route relay is not available in this build' });
+});
+
+test('ELS-REMOTE-TAB-1 worker: a remote new registers a registry worker on the remote host; close marks it done; mirror failure never fails the verb', async () => {
+  const rows = new Map<string, { host?: string; state: string }>();
+  const mirror = { getWorker: (id: string) => rows.get(id), registerWorker: (i: { id: string; host?: string }) => { rows.set(i.id, { host: i.host, state: 'registered' }); return i; },
+    setActualState: (id: string, s: string) => { rows.get(id)!.state = s; return rows.get(id); } } as never;
+  const make = (workerMirror: never) => createFederation({
+    localHost: 'here', askLocal: async () => ({ exitCode: 0, message: 'local' }),
+    registry: { hosts: [viaWindow], rejected: [] }, fetchJson: async () => { throw new Error('not used'); },
+    postJson: async (_h, path) => path === '/els/new' ? { status: 200, body: { address: 'w9/t9/p9' } } : { status: 200, body: { message: 'closed' } },
+    workerMirror });
+  const federation = make(mirror);
+  await federation.new({ host: viaWindow }, { ws: 'demo', cwd: '/tmp', command: ['eln', 'x'] }, 'OP');
+  expect(rows.get('box-a:w9/t9/p9')).toEqual({ host: 'box-a', state: 'registered' });
+  await federation.close('box-a/p9', 'OP');
+  expect(rows.get('box-a:w9/t9/p9')?.state).toBe('done');
+  const broken = make({ getWorker: () => { throw new Error('db'); }, registerWorker: () => { throw new Error('db'); }, setActualState: () => { throw new Error('db'); } } as never);
+  expect((await broken.new({ host: viaWindow }, { ws: 'demo', cwd: '/tmp', command: ['sh'] }, 'OP')).exitCode).toBe(0);
+});

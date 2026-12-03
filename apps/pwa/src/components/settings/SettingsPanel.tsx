@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { useTheme, THEMES } from '@/components/providers/ThemeProvider';
+import { useTheme, PWA_THEMES, THEME_LABELS } from '@/components/providers/ThemeProvider';
 import {
   MERMAID_THEME_PREFERENCES,
   readMermaidThemePreference,
@@ -1155,14 +1155,14 @@ export function SettingsPanel() {
       <section className="space-y-3">
         <h2 className="text-sm font-medium">Theme</h2>
         <div className="flex flex-wrap gap-2">
-          {THEMES.map((t) => (
+          {PWA_THEMES.map((t) => (
             <Button
               key={t}
               variant={t === theme ? 'default' : 'outline'}
               size="sm"
               onClick={() => setTheme(t)}
             >
-              {t}
+              {THEME_LABELS[t]}
             </Button>
           ))}
         </div>

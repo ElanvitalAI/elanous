@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Terminal } from '@xterm/headless';
 import type { AttachHandlers, Attached } from './attach-client.js';
 import { createAttachApp } from './attach-app.js';
@@ -6,6 +6,20 @@ import { createKeyRouter, type KeyAction } from './attach-keys.js';
 import { buildSidebar, composeView, parsePaneRows, parseRemoteRows, wordOfState } from './attach-view.js';
 import type { ElsResult } from './core.js';
 import type { ElsRequest } from './server.js';
+
+// The remote-pane mark (agent-entry.ts remoteMark) reads the ambient process env: TERM=linux / ELS_ASCII=1 / ELS_NO_EMOJI=1
+// turn «🌐» into «⇄». This file asserts the emoji form, so it pins those three and restores them after (no ambient leak).
+const AMBIENT_MARK_ENV = ['TERM', 'ELS_ASCII', 'ELS_NO_EMOJI'] as const;
+const savedMarkEnv = new Map<string, string | undefined>();
+beforeAll(() => {
+  for (const key of AMBIENT_MARK_ENV) savedMarkEnv.set(key, process.env[key]);
+  process.env.TERM = 'xterm-256color';
+  delete process.env.ELS_ASCII;
+  delete process.env.ELS_NO_EMOJI;
+});
+afterAll(() => {
+  for (const [key, value] of savedMarkEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+});
 
 const row = (ws: string, pane: string, title: string, state: string) => ({ address: `${ws}/t1/${pane}`, workspace: `name-${ws}`, pane, title, state });
 const listOf = (...panes: object[]): string => JSON.stringify({ workspaces: [], tabs: [], panes });
@@ -690,12 +704,12 @@ test('app: herdr panes join the left list under «⇄herdr …»; selecting one 
   const screens: string[] = [];
   await app.start();
   await Bun.sleep(20);
-  expect(screens.at(-1)!).toContain(' ⊞ HERDR · 1');               // FU3: herdr's spaces fold under one head on the left
+  expect(screens.at(-1)!).toContain(' ▸ HERDR · 1');               // FU3: herdr's spaces fold under one head on the left
   app.key('\u0002w');                                             // next space: the herdr one
   await Bun.sleep(20);
   expect(reads).toEqual(['herdr:w1/t2/p2']);
   expect(screens.at(-1)!).toContain('HERDR SCREEN of herdr:w1/t2/p2');
-  expect(screens.at(-1)!).toContain('│  ⇄herdr MSHQ 주 OP    +');                             // the remote pane's tab (FU3 form)
+  expect(screens.at(-1)!).toContain('│  MSHQ 주 OP 🌐    +');                             // the remote pane's tab (FU3 form)
   expect(screens.at(-1)!).toContain('read-only');
   app.key('rm -rf x\r');
   await Bun.sleep(5);
@@ -822,14 +836,14 @@ test('app: a host reported down keeps its space and tab marked «✕»; they com
   await app.start(); await Bun.sleep(20);
   expect(screens.at(-1)!).toContain(' ⇄MSB1 WA');
   app.key('\u0002w'); await Bun.sleep(20);                         // the msb1 space: its pane is the tab
-  expect(screens.at(-1)!).toContain('│  ⇄msb1 REVIEW 🟡    +');
+  expect(screens.at(-1)!).toContain('│  REVIEW 🌐 🟡    +');
   reach = 'down'; tick(); await Bun.sleep(30);
   expect(screens.at(-1)!).toContain('✕ ⇄MSB1 WA');             // the space stays, marked unreachable
-  expect(screens.at(-1)!).toContain('│  ⇄msb1 REVIEW ✕    +');                            // and so does its last known tab
+  expect(screens.at(-1)!).toContain('│  REVIEW 🌐 ✕    +');                            // and so does its last known tab
   expect(screens.at(-1)!).toContain('⇄msb1 ✕');                    // the status line says so too (#38616)
   reach = 'up'; tick(); await Bun.sleep(30);
-  expect(screens.at(-1)!).toContain('│  ⇄msb1 REVIEW 🟡    +');
-  expect(screens.at(-1)!).not.toContain('⇄msb1 REVIEW ✕');
+  expect(screens.at(-1)!).toContain('│  REVIEW 🌐 🟡    +');
+  expect(screens.at(-1)!).not.toContain('REVIEW 🌐 ✕');
 });
 
 // ELS-REMOTE-MARKER: every surface (list · tab title · status line) × wide / narrow shows ⇄host, and a down host shows ✕ (not «?»).
@@ -843,7 +857,7 @@ for (const [cols, name] of [[120, 'wide'], [40, 'narrow']] as const) {
     app.key('\u0002w'); await Bun.sleep(20);
     const up = screens.at(-1)!;
     expect(up).toContain('⇄msb1 wa');                    // list (wide: side list · narrow: dropdown line)
-    expect(up).toContain(cols >= 60 ? '│  ⇄msb1 REVIEW' : '⇄msb1 REVIEW');   // tab title
+    expect(up).toContain(cols >= 60 ? '│  REVIEW 🌐' : 'REVIEW 🌐');   // tab title
     expect(up).toContain('⇄msb1 wa ▸ review');            // status line
     expect(up).not.toContain('⇄msb1 ✕');
     expect(up).not.toContain('✕ ⇄msb1');
@@ -851,7 +865,7 @@ for (const [cols, name] of [[120, 'wide'], [40, 'narrow']] as const) {
     const down = screens.at(-1)!;
     expect(down).toContain('⇄msb1 ✕');  // status line host chip
     expect(down).not.toContain('⇄msb1 ?');
-    if (cols >= 60) { expect(down).toContain('✕ ⇄MSB1 WA'); expect(down).toContain('│  ⇄msb1 REVIEW ✕'); }
+    if (cols >= 60) { expect(down).toContain('✕ ⇄MSB1 WA'); expect(down).toContain('│  REVIEW 🌐 ✕'); }
   });
 }
 
@@ -1027,7 +1041,7 @@ test('narrow dropdown: width 120 keeps the side list; width 60 drops it for one 
   const wide = harness(narrowList, { cols: 120, rows: 24 });
   await wide.app.start();
   expect(wide.lastScreen()).toContain('NAME-W1');
-  expect(wide.lastScreen()).not.toContain('▾');
+  expect(wide.lastScreen().replace(' ▾ all ▸ all', '')).not.toContain('▾');   // the side list's fold-all control (#40164) is not the narrow «tab ▾»
   const size = { cols: 60, rows: 24 };
   const h = harness(narrowList, size);
   await h.app.start();
@@ -1082,7 +1096,7 @@ test('narrow dropdown: widening past the threshold closes the list and brings th
   size.cols = 120;
   h.app.resized();
   expect(h.lastScreen()).toContain('NAME-W1');
-  expect(h.lastScreen()).not.toContain('▾');
+  expect(h.lastScreen().replace(' ▾ all ▸ all', '')).not.toContain('▾');   // only the fold-all control (#40164) — no narrow «tab ▾»
   expect(h.attachments[0]!.resizes.at(-1)).toEqual([91, 22]);
   h.app.key('\u0002s');
   expect(h.lastScreen()).not.toContain('NAME-W1');

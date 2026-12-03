@@ -1,0 +1,316 @@
+// Fake ACP server for the ACP-as-LLM adapter (ACP-NATIVE-LLM). Frames are shaped
+// after real captures on 2026-12-03 (agy 1.5.20 · claude-agent-acp 0.81.2).
+// Behaviour is chosen per prompt by a marker in the prompt text, so one warm
+// process can serve several scenes; process-level faults come from env:
+//   FAKE_ACP_LLM_AUTH=1   session/new fails with the gcp1 claude 401 wording (12-03)
+//   FAKE_ACP_LLM_HANG=1   initialize is never answered
+//   FAKE_ACP_LLM_STATE=<dir>  scratch dir for «die once» bookkeeping and persisted sessions (resume/load across processes)
+//   FAKE_ACP_LLM_SERVER_SUFFIX=<hex>  agy labels our MCP server `<name>_<hex>` (its rename on a name clash)
+//   FAKE_ACP_LLM_FLAVOR=claude  initialize like claude-agent-acp 0.81.2 (mcp http · fork · steering · goal); default = agy 1.5.20
+// PR 2 scenes (ACP-LLM-PR2): MARK:mcp (the agent calls the session's MCP tools: get_weather, then get_time),
+// MARK:attach (echo the prompt block kinds), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const CLAUDE = process.env.FAKE_ACP_LLM_FLAVOR === 'claude';
+const STATE = process.env.FAKE_ACP_LLM_STATE;
+
+const out = (frame: unknown): void => { process.stdout.write(`${JSON.stringify(frame)}\n`); };
+const upd = (sessionId: string, update: Record<string, unknown>): void => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+const text = (sessionId: string, t: string): void => upd(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } });
+const answer = (id: unknown, result: unknown): void => out({ jsonrpc: '2.0', id, result });
+const fail = (id: unknown, code: number, message: string): void => out({ jsonrpc: '2.0', id, error: { code, message } });
+
+let sessionSeq = 0;
+type McpEntry = { type?: string; name: string; url?: string; headers?: Array<{ name: string; value: string }>; command?: string; args?: string[]; env?: Array<{ name: string; value: string }> };
+type FakeSession = { meta: unknown; model: string; prompts: number; first?: string; mcp: McpEntry[]; history: string[]; how: string; goal?: string; effort?: string; steer?: (text: string) => void; forkedFrom?: string };
+const sessions = new Map<string, FakeSession>();
+const persist = (sid: string, s: FakeSession): void => { if (STATE) writeFileSync(join(STATE, `session-${sid}.json`), JSON.stringify({ history: s.history, goal: s.goal ?? null })); };
+const restore = (sid: string): { history: string[]; goal: string | null } | null => {
+  const file = STATE ? join(STATE, `session-${sid}.json`) : '';
+  return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+};
+
+// ── minimal MCP client over the session's servers (http or stdio) ──
+const stdioClients = new Map<string, { child: ChildProcessWithoutNullStreams; waiting: Map<number, (v: unknown) => void>; seq: number }>();
+async function mcpRequest(entry: McpEntry, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (entry.url) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    for (const h of entry.headers ?? []) headers[h.name] = h.value;
+    const res = await fetch(entry.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }) });
+    return await res.json() as Record<string, unknown>;
+  }
+  const key = `${entry.command} ${(entry.args ?? []).join(' ')} ${JSON.stringify(entry.env)}`;
+  let c = stdioClients.get(key);
+  if (!c) {
+    const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+    for (const e of entry.env ?? []) env[e.name] = e.value;
+    const child = spawn(entry.command!, entry.args ?? [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const client = { child, waiting: new Map<number, (v: unknown) => void>(), seq: 0 };
+    let buf = '';
+    child.stdout.on('data', (d: Buffer) => {
+      buf += d.toString('utf8');
+      let i = buf.indexOf('\n');
+      while (i >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); i = buf.indexOf('\n');
+        if (!line) continue;
+        const m = JSON.parse(line) as { id?: number };
+        const w = typeof m.id === 'number' ? client.waiting.get(m.id) : undefined;
+        if (w) { client.waiting.delete(m.id!); w(m); }
+      }
+    });
+    stdioClients.set(key, client);
+    c = client;
+  }
+  const id = ++c.seq;
+  return await new Promise((resolve) => {
+    c!.waiting.set(id, resolve as (v: unknown) => void);
+    c!.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+}
+
+async function mcpTool(sid: string, s: FakeSession, name: string, args: Record<string, unknown>): Promise<string> {
+  const entry = s.mcp[0]!;
+  const toolCallId = `call_${name}_${s.prompts}`;
+  // FAKE_ACP_LLM_SERVER_SUFFIX: agy 1.5.22 renames a server whose name a continued session already holds (gcp3 12-03: `mcp_elanous_b5d263fa_MsgList`).
+  const shown = process.env.FAKE_ACP_LLM_SERVER_SUFFIX ? `${entry.name}_${process.env.FAKE_ACP_LLM_SERVER_SUFFIX}` : entry.name;
+  const label = CLAUDE ? { title: `mcp__${entry.name}__${name}`, _meta: { claudeCode: { toolName: `mcp__${entry.name}__${name}` } } } : { title: `Run mcp_${shown}_${name}` };
+  upd(sid, { sessionUpdate: 'tool_call', toolCallId, status: 'pending', kind: 'other', ...label });
+  if (!CLAUDE) {
+    // agy asks before running an MCP tool.
+    const verdict = await ask('session/request_permission', {
+      sessionId: sid, toolCall: { toolCallId, status: 'pending', kind: 'other', title: label.title, rawInput: { ...args, toolSummary: 'x' } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+    }) as { outcome?: { optionId?: string } };
+    if (verdict.outcome?.optionId !== 'allow') { upd(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' }); return 'DENIED'; }
+  }
+  await mcpRequest(entry, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' } });
+  const listed = await mcpRequest(entry, 'tools/list', {}) as { result?: { tools?: Array<{ name: string }> } };
+  if (!listed.result?.tools?.some((t) => t.name === name)) return `NO TOOL ${name}`;
+  const r = await mcpRequest(entry, 'tools/call', { name, arguments: args }) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
+  upd(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...label });
+  return `${r.result?.isError ? 'ERR:' : ''}${r.result?.content?.map((c) => c.text).join('') ?? ''}`;
+}
+const waiting = new Map<string, (result: unknown) => void>();
+let askSeq = 0;
+const ask = (method: string, params: unknown): Promise<unknown> => new Promise((resolve) => {
+  const id = `srv-${++askSeq}`;
+  waiting.set(id, resolve);
+  out({ jsonrpc: '2.0', id, method, params });
+});
+const USAGE = { inputTokens: 21654, outputTokens: 29, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 27, totalTokens: 21683 };
+const end = (id: unknown, stopReason = 'end_turn'): void => answer(id, { stopReason, usage: USAGE });
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Record<string, unknown>> }): Promise<void> {
+  const sid = params.sessionId;
+  const s = sessions.get(sid)!;
+  if (s.how === 'forked-unresumed') return fail(id, -32603, 'Internal error');
+  s.prompts++;
+  const text0 = params.prompt.filter((b) => b.type === 'text').map((b) => String(b.text)).join('\n');
+  s.history.push(text0);
+  persist(sid, s);
+  // A follow-up prompt in the same session (re-ask) keeps the scene of the first one.
+  s.first ??= text0;
+  const body = s.prompts > 1 ? `${s.first}\n${text0}` : text0;
+  upd(sid, { sessionUpdate: 'usage_update', used: 0, size: 1048576 });
+  if (text0.includes('MARK:attach')) {
+    text(sid, JSON.stringify({ text: text0, blocks: params.prompt.map((b) => (b.type === 'resource' ? `resource:${(b.resource as { mimeType: string }).mimeType}` : b.type === 'text' ? 'text' : `${b.type}:${b.mimeType}`)) }));
+    return end(id);
+  }
+  if (text0.includes('MARK:goal')) { text(sid, `goal=${s.goal ?? 'none'}`); return end(id); }
+  if (text0.includes('MARK:effort')) { text(sid, `effort=${s.effort ?? 'none'}`); return end(id); }
+  if (text0.includes('MARK:steer')) {
+    const steered = await new Promise<string | null>((resolve) => { s.steer = resolve; setTimeout(() => resolve(null), 3_000); });
+    delete s.steer;
+    text(sid, steered === null ? 'no steer' : `steered: ${steered}`);
+    return end(id);
+  }
+  if (body.includes('MARK:echo')) {
+    text(sid, JSON.stringify({ pid: process.pid, session: sid, meta: s.meta, model: s.model, prompt: body, last: text0, how: s.how, turns: s.history.length, mcp: s.mcp.length, forkedFrom: s.forkedFrom ?? null }));
+    return end(id);
+  }
+  if (text0.includes('MARK:mcp')) {
+    const weather = await mcpTool(sid, s, 'get_weather', { city: 'Seoul' });
+    const time = await mcpTool(sid, s, 'get_time', { city: 'Seoul' });
+    text(sid, `Seoul: ${weather} · ${time}`);
+    return end(id);
+  }
+  if (body.includes('MARK:stream')) {
+    for (const piece of ['one ', 'two ', 'three']) text(sid, piece);
+    return end(id);
+  }
+  if (body.includes('MARK:tool')) {
+    if (body.includes('[result of tool call')) text(sid, '{"type":"final","text":"Seoul is sunny, 21C."}');
+    else text(sid, '```json\n{"type":"tool_calls","calls":[{"name":"get_weather","arguments":{"city":"Seoul"}}]}\n```');
+    return end(id);
+  }
+  if (body.includes('MARK:perm')) {
+    if (s.prompts > 1) { text(sid, 'Answer without tools: 2'); return end(id); }
+    upd(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_1', name: 'run_command', status: 'pending', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' } });
+    const verdict = await ask('session/request_permission', {
+      sessionId: sid,
+      toolCall: { toolCallId: 'call_1', name: 'run_command', status: 'pending', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+    }) as { outcome?: { optionId?: string } };
+    const allowed = verdict.outcome?.optionId === 'allow';
+    upd(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: allowed ? 'completed' : 'failed', kind: 'execute', title: 'ls' });
+    if (allowed) text(sid, 'RAN THE TOOL');
+    return end(id); // agy: a refused tool ends the turn with no text
+  }
+  if (body.includes('MARK:quota')) return fail(id, -32603, 'RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 30s.');
+  if (body.includes('MARK:claude-limit')) {
+    upd(sid, { sessionUpdate: 'usage_update', used: 2636, size: 1000000, _meta: { '_claude/rateLimit': { status: 'rejected', resetsAt: 1796781600, rateLimitType: 'seven_day', utilization: 1 } } });
+    return end(id);
+  }
+  if (body.includes('MARK:badjson-once')) {
+    text(sid, s.prompts > 1 ? '{"type":"final","text":"fixed"}' : 'Sure! Here you go: weather looks fine.');
+    return end(id);
+  }
+  if (body.includes('MARK:badjson')) { text(sid, 'I would rather explain in prose.'); return end(id); }
+  if (body.includes('MARK:die-once')) {
+    const flag = join(process.env.FAKE_ACP_LLM_STATE ?? '/tmp', 'died-once');
+    if (!existsSync(flag)) { writeFileSync(flag, String(process.pid)); process.exit(3); }
+    text(sid, `revived pid=${process.pid}`);
+    return end(id);
+  }
+  const sleepMark = /MARK:sleep(\d+)/.exec(text0);
+  if (sleepMark) { await sleep(Number(sleepMark[1])); text(sid, `slept pid=${process.pid}`); return end(id); }
+  if (body.includes('MARK:slow')) { await sleep(300); text(sid, `slow-done pid=${process.pid}`); return end(id); }
+  if (body.includes('MARK:image')) {
+    const images = params.prompt.filter((b) => b.type === 'image');
+    text(sid, `images=${images.length} mime=${images.map((b) => b.mimeType).join(',')}`);
+    return end(id);
+  }
+  text(sid, '2');
+  end(id);
+}
+
+let buffer = '';
+process.stdin.on('data', (chunk: Buffer) => {
+  buffer += chunk.toString('utf8');
+  let index = buffer.indexOf('\n');
+  while (index >= 0) {
+    const line = buffer.slice(0, index).trim();
+    buffer = buffer.slice(index + 1);
+    index = buffer.indexOf('\n');
+    if (!line) continue;
+    const m = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown };
+    if (m.method === undefined && typeof m.id === 'string' && waiting.has(m.id)) {
+      const resolve = waiting.get(m.id)!;
+      waiting.delete(m.id);
+      resolve(m.result);
+      continue;
+    }
+    switch (m.method) {
+      case 'initialize':
+        if (process.env.FAKE_ACP_LLM_HANG === '1') break;
+        if (CLAUDE) {
+          // Shape of claude-agent-acp 0.81.2 (captured 12-03).
+          answer(m.id, {
+            protocolVersion: 1,
+            agentCapabilities: {
+              _meta: { claudeCode: { promptQueueing: true }, authStatus: {} },
+              loadSession: true,
+              promptCapabilities: { image: true, embeddedContext: true },
+              mcpCapabilities: { http: true, sse: true },
+              sessionCapabilities: { close: {}, fork: {}, list: {}, resume: {} },
+            },
+            agentInfo: { name: '@agentclientprotocol/claude-agent-acp', version: '0.81.2' },
+            authMethods: [{ id: 'claude-ai-login', name: 'Claude login' }],
+            _meta: { steering: { supported: true }, goal: { version: 1, controlMethod: '_session/goal', actions: ['set', 'clear'] } },
+          });
+          break;
+        }
+        answer(m.id, {
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+            sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} },
+            _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+          },
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+          authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
+        });
+        break;
+      case 'session/new': {
+        if (process.env.FAKE_ACP_LLM_AUTH === '1') { fail(m.id, -32000, 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth access token has been revoked"}}'); break; }
+        const sessionId = `fake-session-${process.pid}-${++sessionSeq}`;
+        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp: (m.params?.mcpServers ?? []) as McpEntry[], history: [], how: 'new' });
+        answer(m.id, {
+          sessionId,
+          models: {
+            availableModels: [
+              { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+              { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+              { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+            ],
+            currentModelId: 'gemini-4-neon-high',
+          },
+        });
+        break;
+      }
+      case 'session/set_model': {
+        const s = sessions.get(String(m.params?.sessionId));
+        if (s) s.model = String(m.params?.modelId);
+        answer(m.id, {});
+        break;
+      }
+      case 'session/set_config_option': {
+        // claude-agent-acp 0.114 publishes effort as a config option (configId `effort`).
+        const s = sessions.get(String(m.params?.sessionId));
+        if (process.env.FAKE_ACP_LLM_REFUSE_EFFORT === '1' && m.params?.configId === 'effort') { fail(m.id, -32602, 'effort is not offered'); break; }
+        if (s && m.params?.configId === 'effort') s.effort = String(m.params?.value);
+        answer(m.id, { configOptions: [] });
+        break;
+      }
+      case 'session/close': sessions.delete(String(m.params?.sessionId)); answer(m.id, {}); break;
+      case 'session/resume':
+      case 'session/load': {
+        const sid = String(m.params?.sessionId);
+        const live = sessions.get(sid);
+        const saved = live ? { history: live.history, goal: live.goal ?? null } : restore(sid);
+        if (!saved) { fail(m.id, -32002, `Resource not found: ${sid}`); break; }
+        const how = m.method === 'session/resume' ? 'resumed' : 'loaded';
+        const s: FakeSession = { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: saved.history.length, first: saved.history[0], mcp: (m.params?.mcpServers ?? []) as McpEntry[], history: [...saved.history], how, ...(saved.goal ? { goal: saved.goal } : {}) };
+        if (live?.forkedFrom) s.forkedFrom = live.forkedFrom;
+        sessions.set(sid, s);
+        answer(m.id, {});
+        break;
+      }
+      case 'session/fork': {
+        const from = String(m.params?.sessionId);
+        const src = sessions.get(from) ?? (() => { const r = restore(from); return r ? { history: r.history } as FakeSession : undefined; })();
+        if (!src) { fail(m.id, -32002, `Resource not found: ${from}`); break; }
+        const sessionId = `fake-fork-${process.pid}-${++sessionSeq}`;
+        // Like claude-agent-acp 0.81.2: the fork exists on disk; it must be resumed before a prompt.
+        if (STATE) writeFileSync(join(STATE, `session-${sessionId}.json`), JSON.stringify({ history: src.history, goal: null }));
+        sessions.set(sessionId, { meta: null, model: 'gemini-4-neon-high', prompts: src.history.length, first: src.history[0], mcp: [], history: [...src.history], how: 'forked-unresumed', forkedFrom: from });
+        answer(m.id, { sessionId });
+        break;
+      }
+      case '_session/goal': {
+        const s = sessions.get(String(m.params?.sessionId));
+        if (!s) { fail(m.id, -32002, 'Session not found'); break; }
+        if (m.params?.action === 'set') s.goal = String(m.params?.objective); else delete s.goal;
+        persist(String(m.params?.sessionId), s);
+        answer(m.id, {});
+        break;
+      }
+      case '_session/steering': {
+        const s = sessions.get(String(m.params?.sessionId));
+        const t = ((m.params?.prompt ?? []) as Array<{ text?: string }>).map((b) => b.text ?? '').join('');
+        if (s?.steer) { s.steer(t); answer(m.id, { outcome: 'injected' }); } else answer(m.id, { outcome: 'promptRequired', reason: 'noRunningTurn' });
+        break;
+      }
+      case 'session/prompt': void prompt(m.id, m.params as never); break;
+      case 'session/cancel': break;
+      default: if (m.id !== undefined) fail(m.id, -32601, `Method not found: ${m.method}`);
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+
+export {};

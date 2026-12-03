@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-DESKTOP-FIRST-5MIN, module: src/ux-sim/sim-world/supervisors/desktop-first-5min.ts }

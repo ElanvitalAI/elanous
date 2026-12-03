@@ -78,6 +78,14 @@ export function prependElanousBinToPath(
 
   const currentParts = (env.PATH ?? '').split(delimiter).filter(Boolean);
   const toPrepend = candidates.filter((dir) => !currentParts.includes(dir));
+  // ELAN-WORKDIR-CONTRACT: an Elan body's parent put its own eln shim dir first (ELANOUS_ELN_BIN_DIR) — it stays first, so a
+  // test-universe body never reaches the installed eln through the install bin prepended here (12-03 gcp4 universe leak).
+  const pinned = env.ELANOUS_ELN_BIN_DIR?.trim();
+  if (pinned && exists(join(pinned, 'eln'))) {
+    const nextPinned = [pinned, ...toPrepend, ...currentParts].filter((d, i) => i === 0 || d !== pinned).join(delimiter);
+    env.PATH = nextPinned;
+    return nextPinned;
+  }
   const nextPath = [...toPrepend, ...currentParts].join(delimiter);
   env.PATH = nextPath;
   return nextPath;

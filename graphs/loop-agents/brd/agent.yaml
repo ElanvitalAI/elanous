@@ -18,7 +18,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [rights-turn.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    node_kinds: [rights-turn.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, risk-report.respond]
     facts: []
   provides:
     agent: brd
@@ -115,13 +115,15 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: done, kind: gate }
   edges:
     - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: done } }
+    - { from: finish, on: outcome, map: { ok: risk-respond } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the turn runs the table itself (each row's undo = the table's opposite row)
   executes: [rights-turn]
   undo: { rights-turn: observe-only }

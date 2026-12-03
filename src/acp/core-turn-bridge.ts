@@ -833,22 +833,19 @@ export function bridgeCoreTurnToAcp(
                 }
               } catch { /* observation cannot interrupt a turn */ }
               if (!answerStreamed && supplement.answer.length > 0) {
-                void turnCtx.push('');
-                void turnCtx.push(needsFollowup ? `${supplement.answer}${followupSuffix}` : supplement.answer);
+                const answer = needsFollowup ? `${supplement.answer}${followupSuffix}` : supplement.answer;
+                if (streamedTextSum) void turnCtx.pushWithMeta(answer, { elanous: { textOperation: 'replace' } });
+                else { void turnCtx.push(''); void turnCtx.push(answer); }
               } else if (needsFollowup) {
                 void turnCtx.push(followupSuffix);
               }
             } else if (originalFinalStreamed) {
               void turnCtx.push(followupSuffix);
-            } else if (needsReSurface && needsFollowup) {
-              // A budget follow-up is an explicit replacement of the last assistant answer,
-              // not the legacy forced-synthesis boundary used by ordinary final answers.
-              void turnCtx.pushWithMeta(visibleFinalText!, { elanous: { textOperation: 'replace' } });
             } else if (needsReSurface) {
-              // Forced synthesis without a validation supplement retains the legacy clear+final
-              // boundary. Clients that treat an empty chunk as a round reset rely on this pair.
-              void turnCtx.push('');
-              void turnCtx.push(visibleFinalText!);
+              // Empty chunks are not a reset on every client. Replace the provisional
+              // answer explicitly so final synthesis cannot be appended a second time.
+              if (streamedTextSum || needsFollowup) void turnCtx.pushWithMeta(visibleFinalText!, { elanous: { textOperation: 'replace' } });
+              else { void turnCtx.push(''); void turnCtx.push(visibleFinalText!); }
             }
             if (deps.onTurnComplete) {
               await deps.onTurnComplete({

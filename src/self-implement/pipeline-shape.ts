@@ -31,12 +31,14 @@ type _EverySelfImplementStageIsDeclared = Assert<
 
 const PIPELINE_NODES = Object.keys(TERMINAL_STAGES_BY_NODE) as PipelineNodeId[];
 
-/** Directed control-flow declaration. Rework deliberately returns to implement. */
+/** Directed control-flow declaration. Rework deliberately returns to implement — or lands when the supervisor says
+ *  «proceed» (HARNESS-TO-GRAPH-COMPLETE 2c: that land is a graph edge now, not a loop after the run; the same holds for a
+ *  round-0 prep that already decided to land). */
 export const PIPELINE_EDGES_BY_NODE = {
-  implement: ['gate'],
+  implement: ['gate', 'main-sync', 'open-pr'],
   gate: ['review', 'rework', 'main-sync', 'open-pr'],
   review: ['rework', 'main-sync', 'open-pr'],
-  rework: ['implement'],
+  rework: ['implement', 'main-sync', 'open-pr'],
   'main-sync': ['regate', 'open-pr'],
   regate: ['open-pr'],
   'open-pr': ['merge'],

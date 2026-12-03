@@ -125,6 +125,14 @@ export function readSeatMailMessages(
 ): SeatMailMessageRead | null {
   const seat = resolveSeatId(cwd, { env: deps.env ?? process.env, ...(deps.home ? { home: deps.home } : {}) });
   if (seat === null) return null;
+  return readSeatMailMessagesForSeat(seat, afterId, deps.msgPath === undefined ? {} : { msgPath: deps.msgPath });
+}
+
+/**
+ * The same read for a named seat (no cwd) — REMOTE-SEAT-MAIL-HQ: HQ answers a remote seat's inbox with this
+ * (nexus `/hq/mail/stream` · the ssh door `seat-mail-read`), so a remote TUI sees exactly what a local one would.
+ */
+export function readSeatMailMessagesForSeat(seat: string, afterId: number, deps: { msgPath?: string } = {}): SeatMailMessageRead {
   const msgPath = deps.msgPath ?? join(elanousStateRoot(), 'msg', 'messages.db');
   try { statSync(msgPath); } catch { return { seat, messages: [] }; }
   // #38244 REVIEW-1: an open/read failure is NOT «no mail» — it throws, so the watcher reports `read-error` and does not

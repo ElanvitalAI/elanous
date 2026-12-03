@@ -4,6 +4,12 @@ export function authorizeSeatControl(input: { sender: string; target: string; sa
     && (input.sender === 'OP' || input.sender === 'RES-INFRA' || input.sender === input.target);
 }
 
+/** Provider changes are operational control: only GUARDIAN, OP, or CLAUDE-OP may target a live seat (TC #261636). */
+export function authorizeSeatProviderControl(input: { sender: string; target: string; sameHost: boolean }): boolean {
+  return input.sameHost && input.target.length > 0
+    && (input.sender === 'GUARDIAN' || input.sender === 'OP' || input.sender === 'CLAUDE-OP');
+}
+
 export type SeatControlMode = 'quit' | 'migrate' | 'force';
 type Pending = { mode: SeatControlMode; session?: string };
 export interface SeatControlPorts {

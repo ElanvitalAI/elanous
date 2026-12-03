@@ -19,7 +19,7 @@ test('auto with no usable route refuses the turn with the llm-unset kind before 
   try { preflightNextTuiLlmRoute('auto', () => false); } catch (error) { thrown = error; }
   expect(thrown).toBeInstanceOf(NextTuiAuthError);
   expect((thrown as NextTuiAuthError).kind).toBe('llm-unset');
-  expect((thrown as Error).message).toBe('No LLM is set up yet. Run `elanous login openai-codex` (ChatGPT plan) or add an API key with `elanous setup keys`, then resend.');
+  expect((thrown as Error).message).toBe('No LLM is set up yet. Run `elanous onboarding sign-in` to use your ChatGPT, Claude or Google subscription (no API key), or add an API key with `elanous setup keys`, then resend.');
 });
 
 test('a found route, another provider, or a judge that throws never blocks the turn', () => {
@@ -32,10 +32,10 @@ test('a found route, another provider, or a judge that throws never blocks the t
 test('the first-chat failure card names the next step in English instead of a bare failure', () => {
   expect(nextTuiErrorCard('anything', 'llm-unset')).toEqual([
     '✘ No LLM is set up yet.',
-    '  Next: run `elanous login openai-codex` or `elanous setup keys` → ↑ recall input → Enter resend',
+    "  Next: run `elanous onboarding sign-in` (ChatGPT · Claude · Google subscription, no API key) or `elanous setup keys` → ↑ recall input → Enter resend",
   ]);
   expect(turnReplyFailureMessage('t1', true, 'llm-unset', 'raw child error'))
-    .toBe('No LLM is set up yet. Run `elanous login openai-codex` (ChatGPT plan) or add an API key with `elanous setup keys`, then resend.');
+    .toBe('No LLM is set up yet. Run `elanous onboarding sign-in` to use your ChatGPT, Claude or Google subscription (no API key), or add an API key with `elanous setup keys`, then resend.');
   expect(nextTuiErrorCard('요청을 처리하지 못했습니다.')[0]).toBe('✘ Could not process the request.');
   for (const kind of Object.keys(NEXT_TUI_AUTH_FAILURE_TEXT) as (keyof typeof NEXT_TUI_AUTH_FAILURE_TEXT)[]) {
     expect(nextTuiErrorCard('x', kind).join('\n')).not.toMatch(HANGUL);
@@ -44,9 +44,9 @@ test('the first-chat failure card names the next step in English instead of a ba
 
 test('first-run LLM menu, prompt and skip line are English', () => {
   expect(FIRST_RUN_PROVIDER_SETUP_MENU_HEADING).toBe('First run: set up an LLM');
-  expect(FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES).toBe('1 Codex login with a ChatGPT plan (recommended) · 2 Use my OpenRouter key · 3 Enter another API key · Enter to skip');
+  expect(FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES).toBe('1 ChatGPT Plus/Pro (Codex) · 2 Claude Pro/Max · 3 Google AI Pro/Ultra (Gemini) · 4 SuperGrok / X Premium+ (Grok) · 5 Z.ai GLM Coding Plan · 6 OpenRouter (pay-as-you-go key) · 7 Another API key · Enter to skip');
   expect(FIRST_RUN_PROVIDER_SETUP_MENU_PROMPT).toBe('Choice: ');
-  expect(FIRST_RUN_NO_LLM_LINE).toBe('Opening without an LLM; chat will not answer yet. Set one up: `elanous login openai-codex` or `elanous setup keys`.');
+  expect(FIRST_RUN_NO_LLM_LINE).toBe('Opening without an LLM; chat will not answer yet. Set one up: `elanous onboarding sign-in` (ChatGPT, Claude or Google subscription) or `elanous setup keys`.');
 });
 
 test('Firecrawl skip during first setup is English and points to the resumable command', async () => {

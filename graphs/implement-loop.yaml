@@ -644,6 +644,14 @@ edges:
   - from: implement
     to: gate
     observed: 353
+    # HARNESS-GRAPH-SLICE-2C — «바로 착지»(감독 proceed · round-0 준비가 이미 착지)는 그래프 간선이다(옛 그래프 밖 착지 고리 삭제)
+    fallback:
+      - node: main-sync
+        requires: [mergeMain, commitWork]
+        observed: 0
+      - node: open-pr
+        requires: []
+        observed: 0
 
   # ⛔⭐ 실측(2026-09-08 · RFC 승격 게이트 ⑴): 이 저장소의 분기는 «결과»만으로 안 갈린다 —
   #   `review` 로 갈지 `main-sync` 로 갈지는 ***그 심이 «주입됐나»***(s.reviewDiff · s.mergeMain)로 정해진다.
@@ -675,6 +683,14 @@ edges:
   - from: rework
     to: implement
     observed: 194
+    # HARNESS-GRAPH-SLICE-2C — «바로 착지»(감독 proceed · round-0 준비가 이미 착지)는 그래프 간선이다(옛 그래프 밖 착지 고리 삭제)
+    fallback:
+      - node: main-sync
+        requires: [mergeMain, commitWork]
+        observed: 0
+      - node: open-pr
+        requires: []
+        observed: 0
 
   - from: main-sync
     on: outcome

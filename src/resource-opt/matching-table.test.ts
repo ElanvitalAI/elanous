@@ -2,7 +2,7 @@
 // idle seats × unowned / 2h-stalled 🟡 cells (P0 first), PRs without a same-head pregate receipt by author seat, and
 // the judge queue by age. Expected values are literals written here, not built with the module's own helpers.
 import { describe, expect, test } from 'bun:test';
-import { buildMatchingTable, exceptionTable, formatAssignmentPrompt, hasSameHeadReceipt, seatFromBranch, type MatchingInput } from './matching-table.js';
+import { buildMatchingTable, exceptionTable, formatAssignmentPrompt, hasSameHeadReceipt, seatFromBranch, type MatchingInput, type MatchingRow } from './matching-table.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -107,5 +107,44 @@ describe('buildMatchingTable', () => {
     writeResourceOptTrigger(dir, 'TRAFFIC', exceptions);
     expect(takePendingTable(dir)?.rows.map((row) => row.id)).toEqual(['RO-2', 'RO-6']);
     expect(takePendingTable(dir)).toBeNull();
+  });
+
+  test('STEWARD-MATCHING-POOL-AND-PREDECESSOR-GUARD: a cell owned by a pool:false coordinator never becomes an assign row — not back to the idle owner, not handed to another seat — and a predecessor-unmet cell neither; met cells and pool hands match as before', () => {
+    const input = fixture();
+    const cells = [...input.cells,
+      { id: 'CELL-TC-OWNED', title: 'coordinator own cell, stalled, owner idle', status: 'yellow', priority: 'P0', owner: 'TC', updatedAt: iso(200) },
+      { id: 'CELL-DEP-UNMET', title: 'unmet predecessor', status: 'yellow', priority: 'P1', updatedAt: iso(30), predecessors: ['CELL-P0-UNOWNED'] },
+      { id: 'CELL-DEP-MET', title: 'met predecessor', status: 'yellow', priority: 'P2', updatedAt: iso(30), predecessors: ['CELL-GREEN'] },
+    ];
+    const table = buildMatchingTable({ ...input, cells, panes: [...input.panes, { seat: 'TC', state: 'IDLE', since: min(60) }],
+      isPoolSeat: (seat) => seat !== 'TC',
+      seatFit: (seat) => (seat === 'TC' ? { ok: false } : { ok: true }) });
+    expect(table.rows.filter((row): row is Extract<MatchingRow, { kind: 'assign' }> => row.kind === 'assign')
+      .map((row) => `${row.seat}←${row.cell}(${row.why})`)).toEqual([
+      'MK←CELL-P0-UNOWNED(unowned)',
+      'TC-H-CX-3←CELL-P0-STALLED(stalled)',
+      'RES←CELL-P1-UNOWNED(unowned)',
+      'UX←CELL-UX-STALLED(owner-idle)',
+    ]);
+    expect(table.rows.some((row) => row.kind === 'assign' && (row.cell === 'CELL-TC-OWNED' || row.cell === 'CELL-DEP-UNMET'))).toBe(false);
+    expect(table.summary.unmatchedCells).toBe(2);
+    // the idle coordinator stays visible for OP — as an idle row, never as an assign target or an owner-idle hand-back
+    expect(table.rows.filter((row): row is Extract<MatchingRow, { kind: 'idle' }> => row.kind === 'idle').map((row) => row.seat)).toEqual(['TC']);
+  });
+
+  test('STEWARD-MATCHING-POOL-AND-PREDECESSOR-GUARD edges: a predecessor this board cannot see is fail-closed (never offered), a done predecessor counts as met, a throwing isPoolSeat is fail-soft (owner eligible)', () => {
+    const cells = [
+      { id: 'CELL-GHOST-DEP', title: 'ghost predecessor', status: 'yellow', priority: 'P0', updatedAt: iso(10), predecessors: ['NOT-ON-THIS-BOARD'] },
+      { id: 'CELL-DONE-PARENT', title: 'done parent', status: 'done', updatedAt: iso(300) },
+      { id: 'CELL-DONE-DEP', title: 'done predecessor met', status: 'yellow', priority: 'P1', updatedAt: iso(10), predecessors: ['CELL-DONE-PARENT'] },
+      { id: 'CELL-THROW-OWNED', title: 'owned, predicate throws', status: 'yellow', priority: 'P2', owner: 'REL', updatedAt: iso(200) },
+    ];
+    const base = { ...fixture(), cells, prs: [], judgeQueue: [], panes: [{ seat: 'MK', state: 'IDLE', since: min(30) }, { seat: 'UX', state: 'IDLE', since: min(20) }] };
+    const assigns = (table: ReturnType<typeof buildMatchingTable>) => table.rows
+      .filter((row): row is Extract<MatchingRow, { kind: 'assign' }> => row.kind === 'assign')
+      .map((row) => `${row.cell}(${row.why})`);
+    expect(assigns(buildMatchingTable(base))).toEqual(['CELL-DONE-DEP(unowned)', 'CELL-THROW-OWNED(stalled)']);
+    expect(assigns(buildMatchingTable({ ...base, isPoolSeat: () => { throw new Error('seat-roles unreadable'); } })))
+      .toEqual(['CELL-DONE-DEP(unowned)', 'CELL-THROW-OWNED(stalled)']);
   });
 });

@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseRecord, type LeaseStore, type SshRunner } from './lease.js';
+import { declaredHqHost, declaredStandby } from './declaration.js';
 import { checkPromotionMirror, hostNamesFor, promoteHq, type PromoteResult } from './promote.js';
-import { cronFenceVerdict } from './fence-audit.js';
+import { cronFenceVerdict, type HostTriggerRef } from './fence-audit.js';
 import { checkStandbyServicePlists, ensureStandbyServicePlists, handoffPromoteNexusToLaunchd } from './standby-services.js';
 
 /** HQ-LEASE-DRIVES-SERVICES (0.4.3 P0): launchd services driven strictly by HQ lease ownership (start order; bootout runs in reverse). */
@@ -190,9 +191,9 @@ export interface TransferDeps {
   promote: (host: string) => PromoteResult;
   journalDir: string;
   reallocatePools: (fromHost: string, toHost: string) => number | null;
-  /** Home HQ ssh alias (default mshq since the 11-11 move · the mbp-era default is gone). */
+  /** Home HQ ssh alias (default = the declared HQ: lease holder ⊕ federation.yaml hq.authorityLocation · CLOUD-HQ-FORMAL). */
   home?: string;
-  /** Standby ssh alias (default msb1). */
+  /** Standby ssh alias (default = the declared standby: config hq.standby ⊕ federation.yaml hq.standby · CLOUD-HQ-FORMAL). */
   standby?: string;
   /** Promote only: read-only mirror freshness on the target before the home HQ releases (default: promote runbook stage ②). */
   mirrorCheck?: (host: string) => { ok: boolean; measurement: string };
@@ -206,8 +207,20 @@ export interface TransferDeps {
   handoffPromoteNexus?: (host: string) => { ok: boolean; measurement: string };
 }
 
-/** The standby a planned transfer moves to (hq.standby · default msb1). */
-export const transferStandby = (): string => getUserConfig().hq?.standby ?? 'msb1';
+/** The standby a planned transfer moves to: config hq.standby, else federation.yaml hq.standby (CLOUD-HQ-FORMAL · no host
+ *  literal). Nothing declared → a clear refusal instead of a guessed office host. */
+export const transferStandby = (): string => {
+  const standby = getUserConfig().hq?.standby ?? declaredStandby();
+  if (!standby) throw new Error('hq transfer: no standby declared — set hq.standby.cloud (or hq.standby.warm) in federation.yaml');
+  return standby;
+};
+
+/** The HQ a transfer starts from (promote) or returns to (handback): the lease holder ⊕ federation.yaml hq.authorityLocation. */
+export const transferHome = (): string => {
+  const home = declaredHqHost();
+  if (!home) throw new Error('hq transfer: no HQ declared — no lease view on this host and no hq.authorityLocation in federation.yaml');
+  return home;
+};
 
 const valid = (alias: string, holder: string) => hostNamesFor(alias).includes(holder);
 
@@ -295,7 +308,7 @@ config=home/'.elanous-hqcfg/config.json'
 name=local.read_text().strip() if local.exists() else json.loads(config.read_text())['hq']['hostName']
 print(name)
 PY`;
-const cronCommand = `crontab -l && printf '\\n---HQ-AUDIT---\\n' && elanous hq fence-audit --json`;
+const cronCommand = `crontab -l && printf '\\n---HQ-AUDIT---\\n' && elanous hq fence-audit --json && printf '\\n---HQ-TRIGGERS---\\n' && (elanous loop trigger list --json 2>/dev/null || printf '[]\\n')`;
 const fenceCommand = `elanous hq fence --role cron -- sh -c 'printf "HQ_FENCE_ALLOWED:%s\\n" "$ELANOUS_HQ_GENERATION"'`;
 
 /** Shared production SSH command used for pool reassignment after host promotion. */
@@ -330,9 +343,10 @@ export function defaultTransferDeps(): TransferDeps {
     }),
     services: sshServiceController(defaultSshRunner),
     ensureStandbyPlists: (host) => {
-      const h = defaultSshRunner(host, 'printf "%s" "$HOME"');
-      if (h.status !== 0 || !h.stdout.trim()) return { ok: false, measurement: `home unreadable on ${host}` };
-      return ensureStandbyServicePlists({ host, home: h.stdout.trim(), run: defaultSshRunner });
+      const h = defaultSshRunner(host, 'printf "%s\\n%s" "$HOME" "$(uname -s)"');
+      const [home = '', os = ''] = h.stdout.trim().split('\n');
+      if (h.status !== 0 || !home.trim()) return { ok: false, measurement: `home unreadable on ${host}` };
+      return ensureStandbyServicePlists({ host, home: home.trim(), run: defaultSshRunner, platform: os.trim() === 'Linux' ? 'linux' : 'darwin' });
     },
     handoffPromoteNexus: (host) => handoffPromoteNexusToLaunchd(host, defaultSshRunner),
   };
@@ -355,7 +369,7 @@ function requireReadByte(buffer: Buffer, offset: number): number {
 }
 
 export function transferHq(direction: Direction, apply = false, deps: TransferDeps = defaultTransferDeps()): TransferResult {
-  const home = deps.home ?? 'mshq';
+  const home = deps.home ?? transferHome();
   const standby = deps.standby ?? transferStandby();
   const from = direction === 'promote' ? home : standby;
   const to = direction === 'promote' ? standby : home;
@@ -402,10 +416,22 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       const index = inventory.lastIndexOf(marker);
       if (index < 0) throw new Error(`${host}: missing cron audit`);
       const cron = inventory.slice(0, index);
-      const audit = JSON.parse(inventory.slice(index + marker.length)) as unknown;
-      // HOST-SCHEDULE-INTERNAL: the registry tick line (self-fenced HQ share) counts as fenced — see cronFenceVerdict.
+      const afterAudit = inventory.slice(index + marker.length);
+      const triggersMarker = '\n---HQ-TRIGGERS---\n';
+      const triggersIndex = afterAudit.lastIndexOf(triggersMarker);
+      const auditRaw = triggersIndex >= 0 ? afterAudit.slice(0, triggersIndex) : afterAudit;
+      const audit = JSON.parse(auditRaw) as unknown;
+      // HOST-SCHEDULE-INTERNAL ⊕ HQ-FENCE-HEARTBEAT-TRIGGER: the registry tick line (self-fenced HQ share) counts as fenced,
+      // and a registered active host-scoped hq-heartbeat trigger satisfies the heartbeat check when migrated out of crontab.
       if (!Array.isArray(audit)) { record(`③ cron fence ${host}`, 'failed', 'unfenced=invalid'); return result(false); }
-      const verdict = cronFenceVerdict(cron, audit);
+      let triggers: HostTriggerRef[] | undefined;
+      if (triggersIndex >= 0) {
+        try {
+          const parsed = JSON.parse(afterAudit.slice(triggersIndex + triggersMarker.length)) as unknown;
+          if (Array.isArray(parsed)) triggers = parsed as HostTriggerRef[];
+        } catch { /* fail-soft: unparseable trigger list falls back to crontab-only heartbeat check */ }
+      }
+      const verdict = cronFenceVerdict(cron, audit, triggers ? { triggers } : undefined);
       if (!verdict.ok) { record(`③ cron fence ${host}`, 'failed', verdict.measurement); return result(false); }
       record(`③ cron fence ${host}`, 'done', verdict.measurement);
     }

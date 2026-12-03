@@ -28,7 +28,7 @@ export type Target = 'lands' | 'greens';
 export interface Bottleneck { readonly id: string; readonly serves: Target; readonly stage: string; readonly owner: string; readonly knob: string; readonly dist: Ref | null; readonly key: string | null; readonly field: Ref | null; readonly of: Ref | null }
 export interface RiskPolicy {
   readonly schema: string; readonly owner: string; readonly decider: string; readonly dryrunBy: string;
-  readonly open: { readonly incidentKeyPrefix: string };
+  readonly open: { readonly incidentKey: string };
   readonly close: { readonly recoverConsecutive: number; readonly recoverRatio: number; readonly sampleGapMin: number };
   readonly report: { readonly deadlineMin: number; readonly respondents: readonly string[]; readonly form: readonly string[]; readonly voteWeight: number };
   readonly dryrun: { readonly jobKind: string; readonly skipPulsePhases: readonly string[]; readonly waitMaxMin: number; readonly weight: number; readonly stages: readonly DryrunStage[] };
@@ -40,6 +40,12 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 const ADDR_RE = /^[A-Z][A-Z0-9-]{1,31}$/u;
 const ID_RE = /^[a-z][a-z0-9_-]{0,47}$/u;
 const CMPS: readonly Cmp[] = ['eq', 'gt', 'lt', 'ge', 'le'];
+/** A bare incident key (the detector's own constant · e.g. kit/kpi-drop KPI_DROP_KEY) — never a prefix with a trailing colon. */
+const INCIDENT_KEY_RE = /^[a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9-]*)*$/u;
+
+/** RISK-PHASE-KEY (대표 12-03 17:3x «왜 동작이 안 되나요»): the listener hears the detector's key itself ⊕ its sub-keys (`kpi-drop` ·
+ *  `kpi-drop:greens`) — the 12-02 prefix `kpi-drop:` never matched the real key `kpi-drop`, so no phase ever opened. */
+export const listensTo = (incidentKey: string, listen: string): boolean => incidentKey === listen || incidentKey.startsWith(`${listen}:`);
 
 /** Parse risk-phase.yaml · a missing / invalid value throws (no invented number). */
 export function parseRiskPolicy(doc: unknown): RiskPolicy {
@@ -86,7 +92,7 @@ export function parseRiskPolicy(doc: unknown): RiskPolicy {
   });
   return {
     schema: RISK_SCHEMA, owner: addr(d.owner, 'owner'), decider: addr(d.decider, 'decider'), dryrunBy: addr(d.dryrun_by, 'dryrun_by'),
-    open: { incidentKeyPrefix: str(open.incident_key_prefix, 'open.incident_key_prefix') },
+    open: { incidentKey: typeof open.incident_key === 'string' && INCIDENT_KEY_RE.test(open.incident_key) ? open.incident_key : bad('open.incident_key (a bare incident key — no trailing colon)') },
     close: { recoverConsecutive: num(close, 'recover_consecutive', 'close', 1), recoverRatio: num(close, 'recover_ratio', 'close'), sampleGapMin: num(close, 'sample_gap_min', 'close') },
     report: { deadlineMin: num(report, 'deadline_min', 'report', 1), respondents, form, voteWeight: num(report, 'vote_weight', 'report') },
     dryrun: { jobKind: str(dr.job_kind, 'dryrun.job_kind'), skipPulsePhases: Array.isArray(dr.skip_pulse_phases) ? dr.skip_pulse_phases.map((p, i) => str(p, `dryrun.skip_pulse_phases[${i}]`)) : bad('dryrun.skip_pulse_phases'),
@@ -381,7 +387,7 @@ export function riskTick(io: RiskPorts, now: Date): TickOut {
   const add = (r: RiskRow): void => { io.append(r); };
   const rows = io.rows();
   let { active, phases } = foldPhases(rows);
-  const drops = io.incidents().filter(i => i.key.startsWith(pol.open.incidentKeyPrefix));
+  const drops = io.incidents().filter(i => listensTo(i.key, pol.open.incidentKey));
   const used = new Set(phases.flatMap(p => [`${p.open.incident}@${p.open.incidentAt}`, ...p.merged]));
   // ① open — a KPI-drop incident (new episode) opens one phase · while one is open, another drop merges into it (no second pass)
   if (!active) {

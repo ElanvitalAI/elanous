@@ -1,0 +1,5 @@
+decision_kinds: [decision, classify, judge, hitl]
+llm_kinds: [prompt, agent]
+deterministic_words: [copy, count, sort, rename, move, list-files, format-date, sum, parse-json, checksum]
+terminal_fail_nodes: [failed, fail, error]
+min_branch_targets: 2

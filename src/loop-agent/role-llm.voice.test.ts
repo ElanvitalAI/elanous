@@ -120,7 +120,8 @@ describe('loop voice super grade — subscription condition', () => {
     return { model: out.model, asked };
   };
   test('the shipped policy states the condition (L3 · 30 min)', () => {
-    expect(shipped.condition).toEqual({ fullAt: 'L3', maxAgeMin: 30 });
+    expect(shipped.condition).toEqual({ fullAt: 'L3', maxAgeMin: 45 });
+    expect(shipped.failedStepCooldownMin).toBe(10);
   });
   test('subscription window open → terra (subscription)', async () => {
     expect((await run({ default: 'L1', 'acct-b': 'L3' }, '2026-12-01T11:55:00Z')).model).toBe('openai-codex/m-terra');
@@ -299,5 +300,56 @@ describe('VOICE-PAY-ROUTE-WIRE — account env override & real credits_first pay
     expect(voiceStepSkip(step, shipped.condition, { levels: { 'acct-a': 'L3' }, at: '2026-12-01T10:00:00Z' }, NOW, levels)).toContain('min old');
     // Eligible -> selects acct-a
     expect(voiceStepSelect(step, shipped.condition, { levels: { 'acct-a': 'L3' }, at: FRESH, credits: { 'acct-a': { level: 'L3', creditFloor: 5, creditBalance: 25, dailyCreditBudget: 10, creditSpentToday: 1 } } }, NOW, levels)).toEqual({ ok: true, account: 'acct-a' });
+  });
+});
+
+describe('ELAN-BRAIN-ROUTE-COOLDOWN — a failed brain step is parked, not banned for the process', () => {
+  test('codex fails once → claude answers (trail says why) · after the cooldown codex is asked first again', async () => {
+    resetExhaustedVoiceProviders();
+    const ROUTES = {
+      'terra-a': { provider: 'codex', model: 'm-terra', accounts: ['acct-a'] },
+      'claude-acp': { provider: 'claude', model: 'm-opus', accounts: ['default'] },
+    };
+    const pol: LoopVoicePolicy = { ...loopVoicePolicy(), grades: { 'brain-high': ['route:terra-a@subscription_only', 'route:claude-acp'] }, agents: {}, failedStepCooldownMin: 10 };
+    let now = Date.parse('2026-12-03T09:12:00Z');
+    let codexDown = true;
+    const asked: string[] = [];
+    const deps: RoleLlmDeps = {
+      resolve: () => null,
+      provider: (name, model) => ({ name, model }),
+      stream: async (_m, o) => {
+        const m = String(o.model); asked.push(m);
+        if (m === 'm-terra' && codexDown) throw new Error('timeout');
+        return `ok:${m}`;
+      },
+    };
+    const { llm } = agentVoiceLlm({ id: 'dsp', voice: { role: 'coordinator', model: 'brain-high' } }, { site: 'loop-agent:dsp:brain' }, deps, pol, ROUTES,
+      { sample: () => ({ levels: { 'acct-a': 'L0' }, at: new Date(now - 60_000).toISOString() }), now: () => now });
+    const first = await llm!.complete('S', 'U');
+    expect(first.model).toBe('claude/m-opus');
+    expect(first.trail).toEqual(['openai-codex/m-terra: failed timeout']);
+    codexDown = false;
+    now += 60_000;   // inside the cooldown: parked, claude answers without asking codex
+    const second = await llm!.complete('S', 'U');
+    expect(second.model).toBe('claude/m-opus');
+    expect(asked).toEqual(['m-terra', 'm-opus', 'm-opus']);
+    now += 10 * 60_000;   // after it (uses.yaml failed_step_cooldown_min 10): the grade's own order again
+    const third = await llm!.complete('S', 'U');
+    expect(third.model).toBe('openai-codex/m-terra');
+    expect(third.trail).toBeUndefined();
+    resetExhaustedVoiceProviders();
+  });
+
+  test('a guardian sample 37 min old (inside levels.state_max_age_min 45) still lets the subscription step run — the 11:28Z live case', async () => {
+    resetExhaustedVoiceProviders();
+    const ROUTES = { 'terra-a': { provider: 'codex', model: 'm-terra', accounts: ['acct-a'] } };
+    const shipped = loopVoicePolicy();
+    const pol: LoopVoicePolicy = { ...shipped, grades: { 'brain-high': ['route:terra-a@subscription_only'] }, agents: {} };
+    const now = Date.parse('2026-12-03T11:28:00Z');
+    const deps: RoleLlmDeps = { resolve: () => null, provider: (n, m) => ({ n, m }), stream: async (_m, o) => `ok:${String(o.model)}` };
+    const { llm } = agentVoiceLlm({ id: 'guardian', voice: { role: 'coordinator', model: 'brain-high' } }, { site: 'loop-agent:guardian:brain' }, deps, pol, ROUTES,
+      { sample: () => ({ levels: { 'acct-a': 'L0' }, at: '2026-12-03T10:50:47Z' }), now: () => now });
+    expect((await llm!.complete('S', 'U')).model).toBe('openai-codex/m-terra');
+    resetExhaustedVoiceProviders();
   });
 });

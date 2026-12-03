@@ -48,6 +48,58 @@ function items(...ids: number[]): SeatMailItem[] {
 }
 
 describe('createSeatMailInbox — 턴 경계 자동 수신', () => {
+  test('failed delivery retries while idle after a rejected gate and acks only on success', async () => {
+    const store = new FakeStore();
+    store.messages = items(42);
+    const gate = { mode: [{ opened: true }, { opened: false }, { opened: true }] as Gate[], calls: [] as Array<{ text: string }> };
+    const inbox = createSeatMailInbox({ ...makeDeps(store, gate), retryDelayMs: 10 });
+    try {
+      inbox.noteTurnEnded();
+      inbox.noteTurnEnded({ failed: true });
+      expect(store.getCursor('OPC')).toBe(0);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(gate.calls.length).toBe(3);
+      expect(store.acked).toEqual([]);
+      expect(store.getCursor('OPC')).toBe(0);
+      inbox.noteTurnEnded();
+      expect(store.acked.map(x => x.id)).toEqual([42]);
+      expect(store.getCursor('OPC')).toBe(42);
+    } finally { inbox.stop(); }
+  });
+
+  test('stop cancels a pending idle retry without acknowledging mail', async () => {
+    const store = new FakeStore();
+    store.messages = items(42);
+    const gate = { mode: [] as Gate[], calls: [] as Array<{ text: string }> };
+    const inbox = createSeatMailInbox({ ...makeDeps(store, gate), retryDelayMs: 10 });
+    inbox.noteTurnEnded();
+    inbox.noteTurnEnded({ failed: true });
+    inbox.stop();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(gate.calls.length).toBe(1);
+    expect(store.acked).toEqual([]);
+    expect(store.getCursor('OPC')).toBe(0);
+  });
+  test('failed injected turn leaves mail unread and a later successful retry acks it', () => {
+    const store = new FakeStore();
+    store.messages = items(42);
+    const gate = { mode: [] as Gate[], calls: [] as Array<{ text: string }> };
+    const inbox = createSeatMailInbox(makeDeps(store, gate));
+    inbox.noteTurnEnded();
+    expect(gate.calls.length).toBe(1);
+    inbox.noteTurnEnded({ failed: true });
+    expect(store.acked).toEqual([]);
+    expect(store.getCursor('OPC')).toBe(0);
+    expect(gate.calls.length).toBe(1);
+    inbox.noteTurnEnded();
+    expect(gate.calls.length).toBe(2);
+    expect(gate.calls[1]!.text).toContain('msg:42');
+    expect(store.acked).toEqual([]);
+    inbox.noteTurnEnded();
+    expect(store.acked).toEqual([{ recipient: 'OPC', id: 42, status: 'acked' }]);
+    expect(store.getCursor('OPC')).toBe(42);
+    inbox.stop();
+  });
   test('① 주입 턴에는 ack 안 함 — 다음 경계에서 커서 이후 미읽음 ack+advanceCursor(mustFix)', () => {
     const store = new FakeStore();
     store.messages = items(1, 2, 3);

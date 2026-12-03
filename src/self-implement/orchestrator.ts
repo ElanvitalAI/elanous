@@ -35,6 +35,7 @@ import {
   type OpenPrStageResult,
 } from './stages/open-pr.js';
 import { runPreserveStage, type PreserveStageAsk, type PreserveStageResult } from './stages/preserve.js';
+import { runReviewStage, type ReviewStageAsk, type ReviewStageResult } from './stages/review.js';
 export {
   PR_EVIDENCE_AXES,
   composePrEvidenceArtifact,
@@ -135,8 +136,8 @@ import { enqueueControlMemo, readSoftStopRequestStatus, type SoftStopRequestRead
 import { debug, redactSecretText } from '../debug/log.js';
 import { enterJourneyNode, exitJourneyNode, journeyJoinFields, withJourneyNode } from '../self-dev/graph-journey-nodes.js';
 import { classifyGateEnvDeficit, DEFAULT_GATE_ENV_RETRY, GATE_ENV_DEFICIT_HARVESTABLE_MARK, type GateEnvDeficitKind } from './gate-env-retry.js';
-import { driveSiPipeline, resolveSelfImplementEngine, type SelfImplementEngine } from './stages/si-engine.js';
-import { recordLegacyEngineShadow, resolveEngineSelectionSource } from './stages/legacy-delete-prep.js';
+import { driveSiPipeline, type SelfImplementEngine } from './stages/si-engine.js';
+import { decideRetry, DEFAULT_MAX_RETRY_ATTEMPTS } from './retry-attempt-policy.js';
 import { recordFailureEvent } from './heal-intake.js';
 import { classifyReworkCapExhaustion, type ReworkCapHealDecision } from './heal-triage.js';
 import { releasePathHold, releasePathHoldComment, RELEASE_PATH_LABEL } from '../self-dev/release-path-guard.js';
@@ -2253,7 +2254,7 @@ export interface SelfImplementOptions {
   graphOverlays?: readonly GraphOverlaySpec[];
   /** Validated, run-local graph variant injected at launch; rejected plans never start the pipeline. */
   graphVariantPlan?: import('./graph-variant.js').GraphVariantPlan;
-  /** TA-GRAPH-1124 PR-3: pipeline driver (`'legacy'` default; `'graph'` drives `graphs/self-implement/si-pipeline.yaml`). */
+  /** The pipeline driver — `'graph'` only since HARNESS-TO-GRAPH-COMPLETE 2c (`graphs/units/si-pipeline/si-pipeline.yaml`). */
   engine?: SelfImplementEngine;
   /** Door this run was launched through. Absent means the ledger stamp reads `unknown`. */
   launch?: LaunchStamp;
@@ -2425,7 +2426,7 @@ export interface SelfImplementResult {
   walk?: readonly { node: string; round: number }[];
   /** Canonical run-identity join key; always present because resolveRunIdentity always mints or inherits one. */
   runId: string;
-  /** TA-GRAPH-1124 PR-3: pipeline driver that executed this run (`'legacy'` | `'graph'`). */
+  /** The pipeline driver that executed this run (`'graph'` since HARNESS-TO-GRAPH-COMPLETE 2c). */
   engine?: SelfImplementEngine;
   /** TA-GRAPH-1124 PR-3: `runGraph` run identifier for `si-pipeline` when `engine === 'graph'`. */
   graphRunId?: string;
@@ -4504,7 +4505,7 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
       });
     }
   };
-  const selectedEngine = resolveSelfImplementEngine(opts.engine, getUserConfig().tools.selfImplement.engine);
+  const selectedEngine: SelfImplementEngine = 'graph';
   let capturedGraphRunId: string | undefined;
   try {
     let evidenceCoverageSummary: { required: number; covered: number; uncovered: number } | undefined;
@@ -7073,6 +7074,8 @@ async function runSelfImplementInner(
     });
     return { terminationReason: 'blocked-by-baseline' };
   };
+  let salvageConsecutiveSameClass = 0;
+  let lastSalvageFailureClass: string | undefined;
   const salvageHardCap = async (hardCapBlockedExtend: boolean, pr?: { number: number }): Promise<'launched' | 'parked'> => {
     let evidence: ReworkSalvageEvidence | undefined;
     if (hardCapBlockedExtend) {
@@ -7116,6 +7119,22 @@ async function runSelfImplementInner(
     if (decision.action !== 'launch') {
       const reason = decision.reason;
       observe('rework-salvage', { action: 'parked', reason, branch: wt.branch, ...(decision.action === 'parked' && decision.evidence ? { clean: decision.evidence.clean, aheadCommits: decision.evidence.aheadCommits } : {}) }, { level: 'warn' });
+      await postSalvageStatus(pr, 'parked', reason);
+      return 'parked';
+    }
+    // 칸59 TA-RETRY-VISIBLE-NO-AUTO — launchReworkSalvage 직전 같은-클래스 판정: 연속 2회면
+    // 자동 재발사 대신 기존 'parked' 경로(사람 판단 대기)로 우회한다.
+    salvageConsecutiveSameClass = salvageClassification === lastSalvageFailureClass ? salvageConsecutiveSameClass + 1 : 1;
+    lastSalvageFailureClass = salvageClassification;
+    const salvageRetry = decideRetry({
+      lastFailureClass: salvageClassification,
+      consecutiveSameClass: salvageConsecutiveSameClass,
+      attempt: opts.salvageAttempt ?? 0,
+      maxAttempts: DEFAULT_MAX_RETRY_ATTEMPTS,
+    });
+    if (salvageRetry.action === 'halt-for-human') {
+      const reason = `retry-halt:${salvageRetry.reason}`;
+      observe('rework-salvage', { action: 'parked', reason, branch: wt.branch, classification: salvageClassification }, { level: 'warn' });
       await postSalvageStatus(pr, 'parked', reason);
       return 'parked';
     }
@@ -10096,17 +10115,8 @@ async function runSelfImplementInner(
   };
   };
 
-  // ⭐ PR-3 (TA-GRAPH-1124) — `selfImplement.engine` 선택에 따라 legacy 드라이버 또는 `runGraph(si-pipeline)` 드라이버로 8노드를 걷는다.
-  const selectedEngine = resolveSelfImplementEngine(opts.engine, selfImplementConfig.engine);
-  recordLegacyEngineShadow({
-    runId,
-    engine: selectedEngine,
-    source: resolveEngineSelectionSource(opts.engine, selfImplementConfig.engine),
-    recordedAt: new Date().toISOString(),
-    caller: 'runSelfImplement',
-  });
+  // ⭐ HARNESS-TO-GRAPH-COMPLETE 2c — 8노드는 `runGraph(si-pipeline)` 하나로 걷는다(옛 단계 사슬 드라이버 삭제).
   return driveSiPipeline({
-    engine: selectedEngine,
     runId,
     hasMainSync: () => Boolean(s.mergeMain && s.commitWork),
     reworkStep,
@@ -10141,6 +10151,15 @@ export async function executeOrchestratorPreserveStage(
   return runPreserveStage({ ask, context, prior });
 }
 
+/** W2 2b review stage bridge (`SI-STAGE-REVIEW`). */
+export async function executeOrchestratorReviewStage(
+  ask: ReviewStageAsk,
+  context: StageContext = {} as StageContext,
+  prior: StagePrior = {} as StagePrior,
+): Promise<StageOutput<ReviewStageResult>> {
+  return runReviewStage({ ask, context, prior });
+}
+
 /** W3 3a implementation stage bridge (`SI-STAGE-IMPLEMENT`). */
 export async function executeOrchestratorImplementStage(
   ask: ImplementStageAsk,
@@ -10149,7 +10168,6 @@ export async function executeOrchestratorImplementStage(
 ): Promise<StageOutput<ImplementStageResult>> {
   return runImplementStage({ ask, context, prior });
 }
-
 /** W3 3d open-pr stage bridge (`SI-STAGE-OPENPR-MERGE`). */
 export async function executeOrchestratorOpenPrStage(
   ask: OpenPrStageAsk,

@@ -1,0 +1,81 @@
+# KD-ELAN-DEMO-SCENARIO — «Event prep in one go» (경동기획 AI class 2027-01-04 · instructor demo · 대표 12-03 23:3x · 12-04 00:1x).
+# One exhibition RFP → the event-prep organ (organ.yaml) splits these nodes onto one Elan per department `lane`
+# (mice · design · admin · promo) ⊕ the captain. Every node names the department need it answers (the client's mail: 공통 ·
+# 마이스사업본부 · 디자인사업본부 · 행정) so the instructor can say «this one is the MICE team's ask».
+# Node kinds (대표 00:13 «그래프 러너 요소를 다 써야»):
+#   LLM    kind agent · handler:<name>  — an Elan thinks through the Elanous brain layer (ACP claude / agy) — scripts/demo-kd-event-prep/handlers.ts
+#   code   kind agent · cmd:<step>      — deterministic, no model (scripts/demo-kd-event-prep/code-steps.ts via recipes.yaml)
+#   human  kind hitl · approval:        — the person asks for a partial edit of the booth image (the run waits)
+#   judge  kind judge · handler         — the captain's 20 cross-department / RFP checks → ok | conflict
+#   gate   fan-out / join (branches · join)
+#   rfp-analyze → rfp-crosscheck ─┬─ proposal-draft ─┐
+#                                 ├─ booth-image ────┼─ gather-1 → workbook-write → edit-request(human) → booth-image-edit ─┬─ booth-3d-layout ─┐
+#                                 └─ budget-plan ────┘                                                                    └─ promo-video ─────┴─ gather-2
+#   gather-2 → booth-3d-render → consistency(judge) ─ ok ───────────────────────→ cover-note → package-build → publish → done
+#                                                   └ conflict → resolve-conflicts ┘ (send-back → booth-3d-rework → booth-3d-render → consistency · once)
+# The door: bun scripts/demo-kd-event-prep/run.ts (loads this graph ⊕ the organ, runs it, answers the human node).
+graph_id: kd-event-prep
+version: 2
+loop:
+  title: Event prep in one go
+  description: An exhibition RFP becomes a requirements table, a proposal draft, a booth image and its partial edit, a 3D booth mock-up, a budget/schedule sheet with live formulas and a promo video — checked against the RFP and shared, by an organ of department Elans.
+  inputs: [rfp, out, fixtures, replay, publish, slug]
+  trigger:
+    events: [manual]
+max_parallel_nodes: 3
+entry_node: rfp-analyze
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: rfp-analyze, kind: agent, recipe: 'handler:rfp-analyze', max_visits: 1, input: { step: llm, verb: research, lane: mice, dept: MICE, need: "RFP·과업지시서 분석 (마이스사업본부)" } }
+  - { node_id: rfp-crosscheck, kind: agent, recipe: 'cmd:rfp-crosscheck', max_visits: 1, input: { step: code, verb: verify, lane: mice, dept: MICE, need: "RFP 숫자 대조 (마이스사업본부)" } }
+  - { node_id: proposal-draft, kind: agent, recipe: 'handler:proposal-draft', max_visits: 1, input: { step: llm, verb: make, lane: mice, dept: MICE, need: "기획서 작성 (마이스사업본부)" } }
+  - { node_id: booth-image, kind: agent, recipe: 'handler:booth-image', max_visits: 1, input: { step: llm+tool, verb: make, lane: design, dept: DESIGN, need: "전시부스 이미지 시안 (디자인사업본부)" } }
+  - { node_id: budget-plan, kind: agent, recipe: 'handler:budget-plan', max_visits: 1, input: { step: llm, verb: decide, lane: admin, dept: ADMIN, need: "예산 항목·단가·일정 (행정)" } }
+  - { node_id: gather-1, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: workbook-write, kind: agent, recipe: 'cmd:workbook-write', max_visits: 1, input: { step: code, verb: make, lane: admin, dept: ADMIN, need: "엑셀 수식 — 면적×단가 · SUMIFS · XLOOKUP · 일정 역산 (행정)" } }
+  - { node_id: edit-request, kind: hitl, recipe: 'approval:edit-request', max_visits: 1, input: { step: human, verb: decide, lane: design, dept: DESIGN, need: "사람이 부분 수정을 요청 (디자인사업본부)" } }
+  - { node_id: booth-image-edit, kind: agent, recipe: 'handler:booth-image-edit', max_visits: 1, input: { step: llm+tool, verb: make, lane: design, dept: DESIGN, need: "전시부스 이미지 부분 수정 (디자인사업본부)" } }
+  - { node_id: booth-3d-layout, kind: agent, recipe: 'handler:booth-3d-layout', max_visits: 1, input: { step: llm, verb: make, lane: design, dept: DESIGN, need: "이미지·사진의 3D 변환 — 배치 (디자인사업본부)" } }
+  - { node_id: booth-3d-rework, kind: agent, recipe: 'handler:booth-3d-layout', max_visits: 1, input: { step: llm, verb: make, lane: design, dept: DESIGN, need: "캡틴이 돌려보낸 3D 배치 다시 하기 (디자인사업본부)" } }
+  - { node_id: promo-video, kind: agent, recipe: 'handler:promo-video', max_visits: 1, input: { step: llm+tool, verb: make, lane: promo, dept: COMMON, need: "AI 도구 간 연계 — 홍보 영상 (공통)" } }
+  - { node_id: gather-2, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: booth-3d-render, kind: agent, recipe: 'cmd:booth-3d-render', max_visits: 2, input: { step: code, verb: make, lane: design, dept: DESIGN, need: "3D 목업 앱·화면 (디자인사업본부)" } }
+  - { node_id: consistency, kind: judge, recipe: 'handler:consistency', max_visits: 2, input: { step: judge, verb: verify, lane: captain, dept: COMMON, need: "부서 간 일관성 · RFP 검증표 (공통)" } }
+  - { node_id: resolve-conflicts, kind: agent, recipe: 'handler:resolve-conflicts', max_visits: 2, input: { step: llm-decision, verb: decide, lane: captain, dept: COMMON, need: "캡틴의 충돌 결정 (공통)" } }
+  - { node_id: cover-note, kind: agent, recipe: 'handler:cover-note', max_visits: 1, input: { step: llm, verb: make, lane: captain, dept: COMMON, need: "제안 패키지 표지 글 (공통)" } }
+  - { node_id: package-build, kind: agent, recipe: 'cmd:package-build', max_visits: 1, input: { step: code, verb: make, lane: captain, dept: COMMON, need: "제안 패키지 취합 (공통)" } }
+  - { node_id: publish, kind: agent, recipe: 'cmd:publish', max_visits: 1, input: { step: code, verb: execute, lane: captain, dept: COMMON, need: "사내 공유 (공통)" } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: rfp-analyze, on: outcome, map: { ok: rfp-crosscheck, fail: failed, error: failed } }
+  # a number the RFP text does not carry is shown (the captain's table names it), not fatal
+  - from: rfp-crosscheck
+    on: outcome
+    branches:
+      ok: [proposal-draft, booth-image, budget-plan]
+      fail: [proposal-draft, booth-image, budget-plan]
+    map: { error: failed }
+    join: gather-1
+    # A department that cannot finish is shown as a need; the captain's check table names the missing artifact.
+    warning_branches: [proposal-draft, booth-image, budget-plan]
+  - { from: gather-1, on: outcome, map: { ok: workbook-write, fail: workbook-write, error: failed } }
+  - { from: workbook-write, on: outcome, map: { ok: edit-request, fail: edit-request, error: failed } }
+  - { from: edit-request, on: outcome, map: { approved: booth-image-edit, rejected: booth-image-edit, error: failed } }
+  - from: booth-image-edit
+    on: outcome
+    branches:
+      ok: [booth-3d-layout, promo-video]
+    map: { fail: failed, error: failed }
+    join: gather-2
+    # The promo needs paid generation; a promo that cannot run (no Higgsfield login or credits) is shown as a need, not fatal.
+    warning_branches: [booth-3d-layout, promo-video]
+  - { from: gather-2, on: outcome, map: { ok: booth-3d-render, fail: booth-3d-render, error: failed } }
+  - { from: booth-3d-render, on: outcome, map: { ok: consistency, fail: consistency, error: failed } }
+  - { from: consistency, on: outcome, map: { ok: cover-note, conflict: resolve-conflicts, fail: failed, error: failed } }
+  # send-back = the captain returns a design conflict to the Design Elan once (rework loop · render/judge/decide max_visits 2) — then re-render and re-judge
+  - { from: resolve-conflicts, on: outcome, map: { ok: cover-note, send-back: booth-3d-rework, fail: cover-note, error: failed } }
+  - { from: booth-3d-rework, on: outcome, map: { ok: booth-3d-render, fail: booth-3d-render, error: failed } }
+  - { from: cover-note, on: outcome, map: { ok: package-build, fail: package-build, error: failed } }
+  - { from: package-build, on: outcome, map: { ok: publish, fail: failed, error: failed } }
+  - { from: publish, on: outcome, map: { ok: done, fail: done, error: failed } }

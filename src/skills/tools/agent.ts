@@ -54,32 +54,41 @@ import {
   DEDUP_CASCADE_HALT_THRESHOLD, CONSECUTIVE_DEDUP_BLOCK_THRESHOLD,
 } from '../../session/cache.js';
 import {
+  ensureDefaultAgentWorkerBridge,
   getActiveAgentWorkerBridge,
   type AgentWorkerBridge,
 } from '../../nexus/worker-registry/agent-worker.js';
+import { loadWorkerCapabilityPolicy } from '../../worker/capability-policy.js';
+import { isHeavyLaunch, liveSubagentCeiling, loadSubagentScaleOutPolicy, placeSubagent, type SubagentEnvelope } from '../../worker/subagent-scale-out.js';
+import { activeSubagentOverflow, remoteTaskHosts, runRemoteWithRedispatch, sessionRemoteLedger, type RemoteRunOutcome } from '../../worker/subagent-overflow.js';
 
-/** Default maxTurns for sub-agents — much higher than the 6-turn
- *  chat default because a focused worker often needs 5–15 rounds of
- *  tool calls (read → search → analyze → format) to finish its task. */
-export const AGENT_TOOL_DEFAULT_MAX_TURNS = 20;
+/** CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x «서브에이전트도 끝까지 · 툴·미션 수행에 제약이 없어야») — the default and the
+ *  ceiling of a subagent's tool loop are policy values (graphs/policies/worker-capability.yaml `subagent`), not code
+ *  constants. 12-02 msb1: with the old 20/50 an eln subagent finished 0/11 code cells (a medium cell needs ~40 tool calls). */
+export function agentToolDefaultMaxTurns(): number {
+  return loadWorkerCapabilityPolicy().subagent.defaultMaxTurns;
+}
 
-/** Hard ceiling regardless of caller-supplied max_turns. Prevents a
- *  pathological skill prompt from spawning 200-turn workers. */
-export const AGENT_TOOL_TURNS_CEILING = 50;
+/** The most a caller may ask for with `max_turns` — runaway protection only (repeat guards stop a loop without progress). */
+export function agentToolMaxTurnsCeiling(): number {
+  return loadWorkerCapabilityPolicy().subagent.maxTurnsCeiling;
+}
 
-/** Numeric ceiling on concurrent `run_in_background` Agent-tool fan-out —
- *  CAPSULE-POOL-SHORT-LANE: the seat guard's short lane (8) plus long lane (3).
+/** Numeric ceiling on concurrent `run_in_background` Agent-tool fan-out per session.
+ *  SUBAGENT-SCALE-OUT (대표 12-04 01:09): sized from this host's RAM/CPU by graphs/policies/subagent-scale-out.yaml
+ *  (`local:` — floor = the old CAPSULE-POOL-SHORT-LANE 8 + 3 = 11), once per process. Past it a launch overflows to a worker
+ *  host when an overflow port is bound (src/worker/subagent-overflow.ts), else waits on the shared admission queue.
  *  Enforced at exactly one point in `dispatchAgent` (see the
  *  `background-fanout-limit` block: after dedup, before `noteSeen`). */
-export const AGENT_TOOL_BACKGROUND_FANOUT_CEILING = 11;
+export const AGENT_TOOL_BACKGROUND_FANOUT_CEILING: number = liveSubagentCeiling().ceiling;
 
-/** Clamp a caller-supplied `max_turns` onto `[1, AGENT_TOOL_TURNS_CEILING]`.
- *  Non-finite / omitted values fall back to `AGENT_TOOL_DEFAULT_MAX_TURNS`. */
+/** Clamp a caller-supplied `max_turns` onto `[1, policy ceiling]`.
+ *  Non-finite / omitted values fall back to the policy default. */
 export function resolveAgentToolMaxTurns(requested: unknown): number {
   if (typeof requested === 'number' && Number.isFinite(requested)) {
-    return Math.max(1, Math.min(AGENT_TOOL_TURNS_CEILING, Math.floor(requested)));
+    return Math.max(1, Math.min(agentToolMaxTurnsCeiling(), Math.floor(requested)));
   }
-  return AGENT_TOOL_DEFAULT_MAX_TURNS;
+  return agentToolDefaultMaxTurns();
 }
 
 /** Strip the Agent tool so nesting stays one level: children never see
@@ -242,6 +251,99 @@ function admitNextBackgroundAdmission(session: object): void {
   entry.admit();
 }
 
+/** SUBAGENT-SCALE-OUT — one launch past the local ceiling, sent with the same envelope to a worker host through the bound
+ *  overflow port. Returns the background receipt, or null when the launch stays local (no port · no free host · remote budget
+ *  or live cap spent). The registered task is completed exactly once (a terminal task is never re-completed), so the parent
+ *  receives one <task-notification> per child whichever body ran it; an offline host re-dispatches; with no host left the
+ *  launch falls back to an awaited local run (it waits for a local slot like any queued launch). */
+async function overflowSubagentLaunch(input: {
+  session: object;
+  args: Record<string, unknown>;
+  opts: DispatchAgentOpts;
+  description: string;
+  prompt: string;
+  requestedType: string;
+  cid: string;
+  maxTurns: number;
+  completionDelivery: 'follow-up' | 'supplement';
+  budgetMinutes?: number;
+}): Promise<AgentToolResult | null> {
+  const port = activeSubagentOverflow();
+  if (!port) return null;
+  const policy = loadSubagentScaleOutPolicy();
+  const ledger = sessionRemoteLedger(input.session);
+  let hosts;
+  try { hosts = await port.hosts(); } catch (error) {
+    debug.log('agent.spawn', 'overflow-hosts-unreadable', { cid: input.cid, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    return null;
+  }
+  const envelope: SubagentEnvelope = {
+    taskId: '', description: input.description, prompt: input.prompt, subagentType: input.requestedType, depth: 0,
+    ...(input.budgetMinutes !== undefined ? { budgetMinutes: input.budgetMinutes } : {}),
+  };
+  const placement = placeSubagent({
+    envelope, localLive: countSessionBackgroundFanout(input.session), localCeiling: AGENT_TOOL_BACKGROUND_FANOUT_CEILING,
+    hosts, tried: [], remoteLive: ledger.remoteLive, remoteDispatched: ledger.remoteDispatched, policy,
+  });
+  if (placement.kind !== 'remote') {
+    debug.log('agent.spawn', 'overflow-stays-local', { cid: input.cid, placement: placement.kind, reason: 'reason' in placement ? placement.reason : '' });
+    return null;
+  }
+  const task = globalAgentRegistry.register(FALLBACK_GENERAL_PURPOSE, input.prompt);
+  task.background = true;
+  task.label = input.description;
+  task.completionDelivery = input.completionDelivery;
+  task.state = 'running';
+  task.startedAt = Date.now();
+  if (input.opts.parentSessionId) task.parentSessionId = input.opts.parentSessionId;
+  task.correlationId = input.cid;
+  ledger.remoteLive++;
+  ledger.remoteDispatched++;
+  remoteTaskHosts.set(task.id, placement.host);
+  globalAgentRegistry.notifyTaskStart(task);
+  debug.log('agent.spawn', 'overflow-remote', {
+    cid: input.cid, taskId: task.id, host: placement.host, target: placement.target, reason: placement.reason,
+    remoteLive: ledger.remoteLive, remoteDispatched: ledger.remoteDispatched,
+  });
+  const finish = (ok: boolean, text: string): void => {
+    const t = globalAgentRegistry.get(task.id);
+    if (!t || t.state === 'done' || t.state === 'error' || t.state === 'aborted') return;
+    t.state = ok ? 'done' : 'error';
+    t.result = text;
+    if (!ok) t.error = text;
+    t.finishedAt = Date.now();
+    globalAgentRegistry.notifyTaskDone(t);
+  };
+  void (async () => {
+    let outcome: RemoteRunOutcome;
+    try {
+      outcome = await runRemoteWithRedispatch({
+        env: { ...envelope, taskId: task.id }, first: { host: placement.host, target: placement.target }, policy,
+        hosts: () => port.hosts(),
+        runRemote: (e, host, target) => port.runRemote(e, host, target, task.controller.signal),
+        onRedispatch: (from, to) => { if (to) remoteTaskHosts.set(task.id, to); debug.log('agent.spawn', 'overflow-redispatch', { cid: input.cid, taskId: task.id, from, to }, { level: 'warn' }); },
+      });
+    } catch (error) {
+      outcome = { kind: 'result', result: { ok: false, output: `child crashed on ${placement.host}: ${error instanceof Error ? error.message : String(error)}` }, ranOn: placement.host, redispatches: 0 };
+    } finally {
+      ledger.remoteLive = Math.max(0, ledger.remoteLive - 1);
+    }
+    if (outcome.kind === 'result') { finish(outcome.result.ok, outcome.result.output); return; }
+    remoteTaskHosts.set(task.id, 'local');
+    debug.log('agent.spawn', 'overflow-local-fallback', { cid: input.cid, taskId: task.id, reason: outcome.reason }, { level: 'warn' });
+    try {
+      const local = await dispatchAgent({ ...input.args, run_in_background: false }, { ...input.opts, awaitResult: true, signal: task.controller.signal });
+      finish(true, local.output);
+    } catch (error) {
+      finish(false, error instanceof Error ? error.message : String(error));
+    }
+  })();
+  return {
+    output: `(running on worker host ${placement.host} — taskId=${task.id})`, agent: input.requestedType, cid: input.cid,
+    durationMs: 0, maxTurns: input.maxTurns, taskId: task.id, background: true,
+  };
+}
+
 /** Fallback agent when subagent_type is missing or unresolvable. The
  *  loader picks this up from src/agents/general-purpose.md — built
  *  inline below as a defensive default in case that file is removed. */
@@ -384,7 +486,7 @@ export function buildAgentTool(): LLMToolSpec {
         },
         max_turns: {
           type: 'number',
-          description: `Optional tool-loop budget for the sub-agent. Default ${AGENT_TOOL_DEFAULT_MAX_TURNS}; capped at ${AGENT_TOOL_TURNS_CEILING}. Raise for complex multi-phase work, lower for quick lookups.`,
+          description: `Optional tool-loop budget for the sub-agent. Default ${agentToolDefaultMaxTurns()}; capped at ${agentToolMaxTurnsCeiling()}. Omit it for implementation work — the default runs to completion; lower only for quick lookups.`,
         },
         run_in_background: {
           type: 'boolean',
@@ -532,6 +634,8 @@ export interface DispatchAgentOpts {
   /** AGENT-AS-WORKER: optional Nexus worker registry bridge for inline-agent/pane-agent registration,
    *  background els child tab projection, and contract events. Defaults to getActiveAgentWorkerBridge(). */
   workerBridge?: AgentWorkerBridge;
+  /** Opt out of lazy default worker-registry bridge initialization in tests. */
+  allowDefaultBridge?: boolean;
   /** AGENT-AS-WORKER: calling turn id stamped as `parent` on the worker registry row. */
   parentTurnId?: string;
 }
@@ -595,7 +699,7 @@ async function dispatchAgentCore(
   let runInBackground = args.run_in_background !== false && opts.awaitResult !== true;
   const completionDelivery = args.completion_delivery === 'supplement' ? 'supplement' : 'follow-up';
   const requestedBudgetMinutes = typeof args.budget_minutes === 'number' && Number.isFinite(args.budget_minutes)
-    ? Math.max(1, Math.min(60, Math.floor(args.budget_minutes)))
+    ? Math.max(1, Math.min(loadWorkerCapabilityPolicy().subagent.budgetMinutesCeiling, Math.floor(args.budget_minutes)))
     : (completionDelivery === 'supplement' ? 8 : undefined);
   const waitsForSlot = args.wait_for_slot !== false;
   let queuedTaskId: string | undefined;
@@ -608,6 +712,16 @@ async function dispatchAgentCore(
 
   if (!description) throw new Error('Agent: description is required');
   if (!prompt)      throw new Error('Agent: prompt is required');
+  // SUBAGENT-SCALE-OUT nesting — a child harness run on a worker host IS a subagent (the overflow sets
+  // ELANOUS_SUBAGENT_DEPTH=1 on it): it does not fan out again, the same rule as the stripped Agent tool of a local child.
+  const inheritedDepth = Number(process.env.ELANOUS_SUBAGENT_DEPTH ?? '0');
+  const maxDepth = loadSubagentScaleOutPolicy().maxDepth;
+  if (Number.isFinite(inheritedDepth) && inheritedDepth >= maxDepth) {
+    return {
+      output: `NOT SPAWNED — nested fan-out refused: this process is a subagent (depth ${inheritedDepth}) and does not launch subagents (nesting.max_depth ${maxDepth}). Do the work here.`,
+      agent: requestedType, cid: randomUUID().slice(0, 8), durationMs: 0, maxTurns: requestedMaxTurns, taskId: 'nested-fan-out',
+    };
+  }
 
   // Minted up-front rather than at the `dispatch` log site so that EVERY
   // exit path — including the dedup short-circuit below, which never reaches
@@ -724,6 +838,18 @@ async function dispatchAgentCore(
     // identity (shared fallback bucket for cache-less callers), so a
     // busy OTHER session cannot starve this one's first launch.
     fanoutSession = opts.sessionCache ?? UNSCOPED_BACKGROUND_FANOUT_SESSION;
+    // SUBAGENT-SCALE-OUT — a heavy launch (subagent-scale-out.yaml overflow.heavy) goes to a worker host even with a free local
+    // slot; with no host it simply runs here.
+    if (runInBackground && opts.awaitResult !== true && !opts.parentTaskId && activeSubagentOverflow()
+      && countSessionBackgroundFanout(fanoutSession) < AGENT_TOOL_BACKGROUND_FANOUT_CEILING
+      && isHeavyLaunch({ taskId: '', description, prompt, subagentType: requestedType, depth: 0,
+        ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}) }, loadSubagentScaleOutPolicy())) {
+      const overflowed = await overflowSubagentLaunch({
+        session: fanoutSession, args, opts, description, prompt, requestedType, cid: debugCorrelationId,
+        maxTurns: requestedMaxTurns, completionDelivery, ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}),
+      });
+      if (overflowed) return overflowed;
+    }
     if (countSessionBackgroundFanout(fanoutSession) >= AGENT_TOOL_BACKGROUND_FANOUT_CEILING) {
       // Not spawned: no registry task, no provider call, no cache entry.
       // taskId is a sentinel (like 'dedup' above) so a caller can tell a
@@ -752,6 +878,17 @@ async function dispatchAgentCore(
           taskId: 'background-fanout-limit',
         };
       };
+
+      // SUBAGENT-SCALE-OUT — overflow before waiting: with an overflow port bound (TUI boot), a launch past the local ceiling
+      // runs with the same envelope as a child harness on a worker host. One registry task, one task-notification, addressed
+      // by its task id. No port / no free host / budget spent → the shared queue below, as before.
+      if (waitsForSlot && opts.awaitResult !== true && !opts.parentTaskId) {
+        const overflowed = await overflowSubagentLaunch({
+          session: fanoutSession, args, opts, description, prompt, requestedType, cid: debugCorrelationId,
+          maxTurns: requestedMaxTurns, completionDelivery, ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}),
+        });
+        if (overflowed) return overflowed;
+      }
 
       // Shared waiting queue — on by default. Only a launch that explicitly
       // passed `wait_for_slot=false` keeps the immediate refusal above, byte
@@ -1163,11 +1300,21 @@ async function dispatchAgentCore(
   // AGENT-AS-WORKER (WORKER-UNIFY §6-5): register every Agent spawn as 1 worker row
   // (inline-agent foreground / pane-agent background with els child tab) and mirror
   // tool/output/completion lifecycle into canonical contract events.
-  const workerBridge = opts.workerBridge ?? getActiveAgentWorkerBridge();
+  // A registry failure must never prevent the agent spawn itself.
+  let workerBridge: AgentWorkerBridge | null = opts.workerBridge ?? getActiveAgentWorkerBridge();
+  if (!workerBridge && opts.allowDefaultBridge !== false) {
+    try {
+      workerBridge = ensureDefaultAgentWorkerBridge();
+    } catch (error) {
+      debug.log('agent.worker', 'default-bridge-unavailable', {
+        error: error instanceof Error ? error.message : String(error),
+      }, { level: 'warn' });
+    }
+  }
   if (workerBridge) {
     const workerParent = opts.parentTurnId ?? opts.parentTaskId ?? opts.parentCorrelationId ?? debugCorrelationId;
     const workerGroup = opts.parentSessionId ?? debugCorrelationId;
-    workerBridge.spawnWorker(
+    try { workerBridge.spawnWorker(
       {
         workerId: handle.task.id,
         kind: runInBackground ? 'pane-agent' : 'inline-agent',
@@ -1175,7 +1322,11 @@ async function dispatchAgentCore(
         parent: workerParent,
         fanout: workerGroup,
         owner: opts.parentSessionId ?? opts.parentTaskId ?? null,
-        budget: JSON.stringify({ maxTurns: requestedMaxTurns }),
+        budget: JSON.stringify({
+          maxTurns: requestedMaxTurns,
+          ...(definition.model ? { tier: definition.model, model: definition.model } : {}),
+          ...(opts.provider?.name ? { provider: opts.provider.name } : {}),
+        }),
         isolation: appliedIsolation ?? (runInBackground ? 'isolated-session' : 'inline-isolated'),
         background: runInBackground,
         eventId: debugCorrelationId,
@@ -1183,25 +1334,33 @@ async function dispatchAgentCore(
       () => {
         globalAgentRegistry.abort(handle.task.id);
       },
-    );
+    ); } catch (error) {
+      debug.log('agent', 'worker-registry.spawn-failed', { taskId: handle.task.id, error: error instanceof Error ? error.message : String(error) });
+      workerBridge = null;
+    }
+  }
+  if (workerBridge) {
+    const bridge = workerBridge;
     const workerDoneSub = globalAgentRegistry.onTaskDone((doneTask) => {
       if (!doneTask || doneTask.id !== handle.task.id) return;
       workerDoneSub.dispose();
-      if (doneTask.result) {
-        workerBridge.recordOutputEvent(
-          handle.task.id,
-          doneTask.result,
-          doneTask.state === 'done' ? 'stdout' : 'stderr',
-        );
-      }
-      const termState = doneTask.state === 'done' || doneTask.state === 'error' || doneTask.state === 'aborted'
-        ? doneTask.state
-        : 'error';
-      workerBridge.recordCompletion(handle.task.id, {
-        state: termState,
-        ...(doneTask.result !== undefined ? { summary: doneTask.result } : {}),
-        ...(doneTask.error !== undefined ? { error: doneTask.error } : {}),
-      });
+      try {
+        if (doneTask.result) {
+          bridge.recordOutputEvent(
+            handle.task.id,
+            doneTask.result,
+            doneTask.state === 'done' ? 'stdout' : 'stderr',
+          );
+        }
+        const termState = doneTask.state === 'done' || doneTask.state === 'error' || doneTask.state === 'aborted'
+          ? doneTask.state
+          : 'error';
+        bridge.recordCompletion(handle.task.id, {
+          state: termState,
+          ...(doneTask.result !== undefined ? { summary: doneTask.result } : {}),
+          ...(doneTask.error !== undefined ? { error: doneTask.error } : {}),
+        });
+      } catch { /* a missed end write ages the row stale (heartbeat_stale_min) — it never holds the parent forever */ }
     });
   }
 
@@ -1261,9 +1420,9 @@ async function dispatchAgentCore(
             debug.log('turn-life', 'capsule-tool-start', { capsuleId: handle.task.id, callIdx: toolCount, tool: ev.name });
             globalAgentRegistry.emitToolCall({ agentId: handle.task.id, correlationId: debugCorrelationId,
               callIdx: toolCount, tool: ev.name, args: {}, phase: 'start', ts: Date.now() });
-            workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'start' });
+            try { workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'start' }); } catch { /* registry write miss never breaks the child */ }
           } else if (ev.type === 'tool_result') {
-            workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'end', ok: true });
+            try { workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'end', ok: true }); } catch { /* registry write miss never breaks the child */ }
           }
         }
         // ⭐ A0 (#7333) — the drain used to succeed with NO log at all, so a
@@ -1325,7 +1484,7 @@ async function dispatchAgentCore(
           tool: ev.name,
           callIdx: toolCalls,
         });
-        workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'start' });
+        try { workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'start' }); } catch { /* registry write miss never breaks the child */ }
         // Forward to the parent's log-pane renderer so the sub-agent's
         // tool activity appears nested under the `⏺ Agent(...)` header.
         // The callback is callback-tolerant: any exception in the
@@ -1356,7 +1515,7 @@ async function dispatchAgentCore(
           });
         }
       } else if (ev.type === 'tool_result') {
-        workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'end', ok: true });
+        try { workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'end', ok: true }); } catch { /* registry write miss never breaks the child */ }
         // P5.2: pair with the 'start' to compute durationMs. Only
         // fires when detail level saw the start, so trail/normal
         // remain zero-cost. Also captures a size-bounded stringified
@@ -1472,7 +1631,7 @@ async function dispatchAgentCore(
   const detached = new Promise<AgentToolResult>(resolve => {
     timer = setTimeout(() => {
       globalAgentRegistry.markBackground(handle.task.id);
-      workerBridge?.promoteToBackgroundTab(handle.task.id);
+      try { workerBridge?.promoteToBackgroundTab(handle.task.id); } catch { /* registry write miss never breaks the child */ }
       emitTurnLife('turn-life:capsule-detached', {
         capsuleId: handle.task.id, eventId: randomUUID(), correlationId: debugCorrelationId,
         reason: 'capsule-sync-cap', syncCapMs: CAPSULE_SYNC_CAP_MS,

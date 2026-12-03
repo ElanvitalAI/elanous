@@ -2,7 +2,7 @@ apiVersion: elanous.dev/loop/v1
 id: 'loop:run-supervisor@1'
 card:
   title: Run Supervisor Loop
-  supervises: [default-loop, implement-loop, run-supervisor-agent]
+  supervises: [default-loop, implement-loop]   # run-supervisor-agent = run-doctor (sole primary · HARNESS-TO-GRAPH-COMPLETE 3b)
   role: primary
   extensions: [elanous.dev/arg]
 trigger:
@@ -26,10 +26,11 @@ supervisor:
   kind: supervisor
   ref: 'loop:run-supervisor@1'
   role: primary
-  supervises: [default-loop, implement-loop, run-supervisor-agent]
+  supervises: [default-loop, implement-loop]   # run-supervisor-agent = run-doctor (sole primary · HARNESS-TO-GRAPH-COMPLETE 3b)
   signals:
-    - { signal: run.stalled, actor: final }
-    - { signal: run.failed, actor: final }
+    # 3b: run.stalled final = run-doctor · run.failed final = heal-loop — this loop observes (zombie reclaim = recover@1 node)
+    - { signal: run.stalled, actor: observer }
+    - { signal: run.failed, actor: observer }
     - { signal: scope.escape, actor: final }
     - { signal: goal.revision-requested, actor: observer }
   authority: [checkpoint, halt-run, reroute, repair, scope-revert, hitl]

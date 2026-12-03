@@ -41,7 +41,7 @@ describe('alloc-budget pack registration', () => {
     const repo = join(import.meta.dir, '../../../..');
     const pack = parseYaml(readFileSync(join(repo, 'src/ux-sim/worlds/sim-world-alloc-budget.yaml'), 'utf8')) as { world: string; scenarios: { id: string }[] };
     expect(pack.world).toBe('alloc-budget');
-    expect(pack.scenarios.map(s => s.id)).toEqual(['ALLOC-FLOOD', 'ALLOC-NEAR-CAP', 'ALLOC-CUT-RESERVE', 'ALLOC-TTL-RECLAIM', 'ALLOC-UNATTRIBUTED', 'ALLOC-MODE-SHIFT', 'ALLOC-METERING']);
+    expect(pack.scenarios.map(s => s.id)).toEqual(['ALLOC-GATE-LEASE', 'ALLOC-FLOOD', 'ALLOC-NEAR-CAP', 'ALLOC-CUT-RESERVE', 'ALLOC-TTL-RECLAIM', 'ALLOC-UNATTRIBUTED', 'ALLOC-MODE-SHIFT', 'ALLOC-METERING']);
     expect(simWorldScenarios.map(s => s.id)).toEqual(pack.scenarios.map(s => s.id));
     const table = JSON.parse(readFileSync(join(repo, 'src/ux-sim/worlds/expect/alloc-budget.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
     expect(Object.entries(table.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(pack.scenarios.map(s => `alloc-budget/${s.id}=green`));

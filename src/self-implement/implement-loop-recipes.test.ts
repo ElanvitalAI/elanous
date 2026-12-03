@@ -3,10 +3,10 @@
 //   - every non-subgraph node declares an executable `handler:<id>` recipe (31 nodes)
 //   - every subgraph node declares `call: <unit>@<v>` with `recipe: none` (4 nodes)
 //   - validateUnitCalls passes on the real graphs/implement-loop.yaml against graphs/units & graphs/review
-//   - core pipeline nodes match graphs/self-implement/si-pipeline.yaml (`handler:si-<node>`)
+//   - core pipeline nodes match graphs/units/si-pipeline/si-pipeline.yaml (`handler:si-<node>`)
 //   - catalog inspection reports 0 legacy unknown-role issues
 //   - real product handlers execute end-to-end via runGraph():
-//       1) driveSiPipeline(engine='graph') on graphs/self-implement/si-pipeline.yaml (handler:si-*)
+//       1) driveSiPipeline(engine='graph') on graphs/units/si-pipeline/si-pipeline.yaml (handler:si-*)
 //       2) real unit YAMLs graphs/review/{cell-review,pre-impl,post-impl}.yaml with createDevReviewHandlers
 //       3) real preLaunchGate (handler:pre-launch-gate) and admitLandingMerge (handler:landing-freeze-admission)
 import { describe, expect, test } from 'bun:test';
@@ -26,7 +26,7 @@ import { driveSiPipeline } from './stages/si-engine.js';
 
 const REPO = resolve(import.meta.dir, '../..');
 const IMPLEMENT_LOOP_PATH = join(REPO, 'graphs/implement-loop.yaml');
-const SI_PIPELINE_PATH = join(REPO, 'graphs/self-implement/si-pipeline.yaml');
+const SI_PIPELINE_PATH = join(REPO, 'graphs/units/si-pipeline/si-pipeline.yaml');
 const REVIEW_UNIT_PATH = (unit: 'cell-review' | 'pre-impl' | 'post-impl') =>
   join(REPO, 'graphs/review', `${unit}.yaml`);
 
@@ -69,7 +69,7 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
     const units = validateUnitCalls(template, IMPLEMENT_LOOP_PATH);
     expect([...units.keys()].sort()).toEqual(['cell-review', 'post-impl', 'pre-impl', 'recover']);
 
-    // Core 8 pipeline nodes match graphs/self-implement/si-pipeline.yaml (`handler:si-<node>`).
+    // Core 8 pipeline nodes match graphs/units/si-pipeline/si-pipeline.yaml (`handler:si-<node>`).
     const siDoc = parseYaml(readFileSync(SI_PIPELINE_PATH, 'utf8')) as {
       nodes: Array<{ node_id: string; recipe: string }>;
     };
@@ -94,7 +94,6 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
       const landResult = { ok: true, stage: 'merged', node: 'merge', outcome: 'merged', merged: true } as const;
 
       const out = await driveSiPipeline({
-        engine: 'graph',
         runId: 'w4-4e-si-real-1',
         graphStateRoot: root,
         graphPath: SI_PIPELINE_PATH,
@@ -292,5 +291,63 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
     expect(parsed.errors).toEqual([]);
     const issues = inspectRecipesAgainstCatalog(parsed.template!, loadNodeCatalog());
     expect(issues).toEqual([{ nodeId: 'step', recipe: 'bare-doc-only-recipe', problem: 'unknown-role' }]);
+  });
+
+  test('failure path: graph file read failure is observed, not silently passed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'implement-loop-read-fail-'));
+    try {
+      const missing = join(root, 'implement-loop.yaml');
+      expect(() => readFileSync(missing, 'utf8')).toThrow(/ENOENT/);
+      let err: unknown;
+      try {
+        await runGraph(missing, { runId: 'w4-4e-read-fail', quiet: true, input: {}, deps: { root } });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeDefined();
+      expect(String(err)).toMatch(/ENOENT|not found|no such file/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('failure path: run-ledger write failure is observed, not silently passed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'implement-loop-write-fail-'));
+    try {
+      // A plain file where the state root directory should be: every ledger mkdir/write under it fails (ENOTDIR), even as root.
+      const blockedRoot = join(root, 'state-root-is-a-file');
+      writeFileSync(blockedRoot, 'not a directory\n', 'utf8');
+      let err: unknown;
+      let status: string | undefined;
+      try {
+        const state = await driveSiPipeline({
+          runId: 'w4-4e-write-fail',
+          graphStateRoot: blockedRoot,
+          graphPath: SI_PIPELINE_PATH,
+          hasMainSync: () => true,
+          reworkStep: async () => 'implement',
+          implementStep: async () => 'gate',
+          gateStep: async () => 'review',
+          reviewStep: async () => 'land',
+          enterLandPhase: () => ({
+            mainSyncStep: async () => 'regate',
+            regateStep: async () => 'open-pr',
+            openPrStep: async () => 'merge',
+            mergeStep: async () => 'merged',
+            getLandResult: () => ({ ok: true, stage: 'merged', node: 'merge', outcome: 'merged', merged: true }),
+          }),
+          getIterationResult: () => undefined,
+        });
+        status = state.ok ? 'ok' : 'failed';
+      } catch (e) {
+        err = e;
+      }
+      expect(status).not.toBe('ok');
+      expect(err ?? status).toBeDefined();
+      if (err) expect(String(err)).toMatch(/ENOTDIR|EEXIST|EACCES|not a directory/i);
+      expect(existsSync(join(blockedRoot, 'graph-runs'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

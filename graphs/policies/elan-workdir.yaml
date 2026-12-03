@@ -1,0 +1,68 @@
+# ELAN-WORKDIR-CONTRACT (0.4.5 P0 · TC · 대표 12-03 21:09 «엘란 워크트리당 디렉토리 계약 · 우주 고려 · 정리된 형태로»).
+# Read by src/worker/workdir-contract.ts. Design = 내부 문서 `ELAN-WORKDIR-CONTRACT`.
+# Every Elan body (task Elan organ · child-harness capsule · fleet batch goal · mission worker) runs under ONE contract that its
+# parent resolved once: universe ⊕ roots ⊕ the eln entry ⊕ per-body dirs ⊕ sanitized env ⊕ cleanup. A body never re-derives
+# any of it from PATH / HOME. 12-03 incident (a test-universe host): a test-universe parent's child harness ran the INSTALLED eln (PATH had
+# ~/.local/share/elanous/bin first) — the universe leaked into production code.
+version: 1
+
+universes:
+  # Universes where a TREE parent's bodies must run that tree's eln — an installed eln there is a universe leak (refused).
+  # (An installed parent run with --config-dir keeps its own installed eln — same code as the parent.)
+  tree_only: [test, sim, replay]
+  # Universes whose eln argv carries `--config-dir <configDir>` explicitly (manual §7 ⓔ: the env stamp alone missed tasks.db).
+  config_dir_flag: [test, sim, replay]
+
+dirs:
+  # Under <stateRoot>: the eln shim dirs (one per eln entry · first on every body's PATH), per-run body dirs, Elan memory.
+  bin: elans/bin
+  runs: elans/runs
+  memory: elans/memory
+  # Under a run's body dir: scratch (TMPDIR) and artifacts/evidence.
+  scratch: tmp
+  artifacts: artifacts
+
+env:
+  # The ONLY parent env names a body inherits (everything else is dropped · secrets arrive as `eln secret` leases, never env).
+  keep:
+    - HOME
+    - USER
+    - LOGNAME
+    - SHELL
+    - LANG
+    - LC_ALL
+    - LC_CTYPE
+    - TERM
+    - TZ
+    - XDG_CONFIG_HOME
+    - XDG_DATA_HOME
+    - XDG_CACHE_HOME
+    - XDG_RUNTIME_DIR
+    - SSH_AUTH_SOCK
+    - CODEX_HOME
+    - CLAUDE_CONFIG_DIR
+    - ELANOUS_HOME
+    - ELANOUS_NEST_DEPTH
+  # Names the contract itself writes (the validator allows these on top of `keep`). PATH is rebuilt (shim dir first).
+  contract_vars:
+    - PATH
+    - TMPDIR
+    - ELANOUS_STATE_DIR
+    - ELANOUS_STATE_DIR_SOURCE
+    - ELANOUS_RUNTIME_ROOT
+    - ELANOUS_ELN_BIN_DIR
+    - ELANOUS_ELAN_UNIVERSE
+    - ELANOUS_ELAN_RUN
+    - ELANOUS_ELAN_BODY
+    - ELANOUS_ELAN_ARTIFACTS
+    - ELANOUS_HARNESS_POLICY
+    # the brain a live organ chose for this Elan (kit/elan-organ brain.ts · `eln agent` reads it as its model) — ELAN-ORGAN-LIVE-STARTELAN
+    - ELANOUS_LLM_MODEL
+
+cleanup:
+  # A body that ended done: salvage (patches) then remove its worktree.
+  on_done: remove
+  # A body that FAILED by itself (not stopped by its supervisor): salvage, then KEEP the worktree for autopsy.
+  on_failed: keep
+  # A kept autopsy worktree older than this is removed by the next spawn's sweep (its salvage stays).
+  autopsy_max_age_h: 72

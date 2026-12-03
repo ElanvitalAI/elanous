@@ -120,3 +120,24 @@ describe('land-time tsc follows the land lane host', () => {
     expect(landTscFirstHost({}, [])).toBeUndefined();
   });
 });
+
+// RATCHET-UNMEASURED rotation (12-03: a retry on the same head kept re-entering the same host-not-allowed lane host —
+// land:ratchet-unmeasured repeated 8x on pr:41512 pr:40767 pr:42167 pr:42165 pr:42168 pr:42149). A retry's ratchetAttempt
+// must shift the lane-host index, not just the per-tick landN counter, so the same head does not re-enter the same host.
+describe('land-time ratchet host rotates by the retry attempt (RATCHET-UNMEASURED)', () => {
+  test('a higher ratchetAttempt at the same landN picks a different lane host', () => {
+    const lane = ['lane-a', 'lane-b', 'lane-c'];
+    const landN = 0;
+    const first = ratchetEnv(lane, landN + 0).LAND_RATCHET_HOST;
+    const retry = ratchetEnv(lane, landN + 1).LAND_RATCHET_HOST;
+    expect(first).toBe('lane-a');
+    expect(retry).not.toBe(first);
+    expect(retry).toBe('lane-b');
+  });
+  test('each unmeasured refusal advances the rotation one more host, never looping back within the lane size', () => {
+    const lane = ['lane-a', 'lane-b', 'lane-c'];
+    const hosts = [0, 1, 2].map(ratchetAttempt => ratchetEnv(lane, 0 + ratchetAttempt).LAND_RATCHET_HOST);
+    expect(hosts).toEqual(['lane-a', 'lane-b', 'lane-c']);
+    expect(new Set(hosts).size).toBe(lane.length); // RATCHET-UNMEASURED: 8 same-head retries must not keep hammering lane-a
+  });
+});

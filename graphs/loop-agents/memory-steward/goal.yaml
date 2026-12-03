@@ -42,6 +42,7 @@ heartbeat_every_min: 60
 voice:
   per_hour_max: 2
   role: coordinator
+  timeout_s: 40
 escalate_after_min: 60
 policies:
   canary_recall_hit_rate_min: 0.95
@@ -52,6 +53,7 @@ policies:
   max_card_bytes: 32768
   max_seats_per_tick: 8
   dedup_similarity_floor: 0.85
+  series_keep_latest: 12
   max_per_tick: 10
   cooldown_min: 5
   escalate_after_min: 60

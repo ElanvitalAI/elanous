@@ -2,9 +2,9 @@
 // Connects all 7 worker scenarios (STALL · DEATH · APPROVAL · REORDER · FLOOD · MIXED · BINDINGS)
 // directly to the production Nexus WorkerRegistryStore, els-report frame consumer, REST/SSE fronts,
 // UnifiedWorkerRegistry projection, and authenticated direct-message channel bindings, while keeping WIRE-ACCEPT & WIRE-REJECT green.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { simWorldUnixSocketDir } from '../../world.js';
 import { canonicalEnvelopeJson, createDirectMessageListener, type DirectMessageFrame } from '../../../agent-events/direct-message.js';
 import { parseEventFrame } from '../../../agent-events/protocol.js';
 import {
@@ -85,10 +85,9 @@ export const wireScenarios: readonly SimWorldScenario[] = [
 async function runDirectMessageBindings(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const seed = ctx.seed;
   const sockName = `dm-${seed}-${ctx.engine}.sock`;
-  const candidatePath = join(ctx.universeRoot, sockName);
-  // 출처: POSIX/macOS sockaddr_un.sun_path 104-byte bound — fall back to a short tmp dir when universeRoot is deep.
-  const shortTmpDir = Buffer.byteLength(candidatePath) <= 95 ? null : mkdtempSync(join(tmpdir().length > 40 ? '/tmp' : tmpdir(), 'dm-')); // Source: POSIX sun_path 104-byte limit
-  const socketPath = shortTmpDir ? join(shortTmpDir, sockName) : candidatePath;
+  // 출처: ELN-TUI-ELSCONTROL-TOOL & darwinNetworkZeroProfile — network-zero allows unix sockets only under simWorldUnixSocketDir().
+  const sockDir = simWorldUnixSocketDir('dm');
+  const socketPath = join(sockDir, sockName);
   const authSecret = `sim-dm-auth-seed-${seed}`;
   const pane = `eln-worker-op-${seed}`;
   const ws = 'SIM-WORKER';
@@ -235,7 +234,7 @@ async function runDirectMessageBindings(ctx: SimWorldScenarioContext): Promise<S
     return { ok: true };
   } finally {
     await listener.close();
-    if (shortTmpDir) rmSync(shortTmpDir, { recursive: true, force: true });
+    rmSync(sockDir, { recursive: true, force: true });
   }
 }
 

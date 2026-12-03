@@ -6,7 +6,7 @@
 import type { ElsResult } from '../els/core.js';
 import type { ElsRequest } from '../els/server.js';
 import type { WorkerRow } from '../nexus/worker-registry/types.js';
-import type { FleetDriver, FleetDriverPolicy } from './fleet.js';
+import { fillRuntimeArgv, type FleetDriver, type FleetDriverPolicy } from './fleet.js';
 
 export type HandElsRequest = Extract<ElsRequest, { readonly op: 'new' | 'do' | 'send' | 'read' | 'close' }>;
 /** One els request → its answer. Production: the els socket (elsSocketRequester) · test universe: an in-process core. */
@@ -45,7 +45,8 @@ export function createHandFleetDriver(els: HandElsRequester): FleetDriver {
         const runtime = text(params.runtime) ?? policy.defaultRuntime;
         const argv = runtime ? policy.runtimes[runtime] : undefined;
         if (!argv || argv.length === 0) throw new Error(`no hand runtime ${runtime ?? '(none)'} — known: ${Object.keys(policy.runtimes).join(' · ')}`);
-        command = argv;
+        // {model} = params.model (the fleet validated it and refused a {model} runtime without one)
+        command = fillRuntimeArgv(argv, { model: text(params.model) });
       }
       const title = text(params.title) ?? (input.cellId ? `${input.cellId}` : undefined);
       const opened = await ask(els, { op: 'new', ws, cwd, command, ...(title ? { title } : {}) });

@@ -39,6 +39,8 @@ export interface CapsuleDoneEvent {
   readonly status: CapsuleStatus;
   /** Short, already-redacted summary for the notice turn — never raw tool output. */
   readonly summary: string;
+  /** CAPSULE-DONE-WAKES-HAND — a parent-chosen `supplement` result is a chat line, never a turn (absent = follow-up). */
+  readonly delivery?: 'supplement';
 }
 
 export type CapsuleEvent = CapsuleProgressEvent | CapsuleDoneEvent;

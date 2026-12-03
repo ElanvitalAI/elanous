@@ -37,6 +37,9 @@ const original = {
 };
 
 beforeEach(() => {
+  // ⛔ 모든 시험이 기본으로 새 임시 뿌리를 쓴다(12-03) — isolatedRoot 를 안 부르는 시험이 자리 패널이 내보낸
+  //   운영 ELANOUS_STATE_DIR(~/.elanous)에 resource-facts 적용 보고를 남겼다. isolatedRoot 는 그 위에 다시 세운다.
+  isolatedRoot('codex-account-store-');
   delete process.env.ELANOUS_CODEX_ACCOUNT;
   delete process.env.ELANOUS_RUN_ID;
   _setCodexAccountOutboundSenderForTesting(() => true);
@@ -97,16 +100,19 @@ test('window selection uses one changing quota observation per home through the 
       : { fresh: true, observedAtMs: now, usedPercent: 20, resetsAtMs: now + 60_000, creditBalance: 200, hasCredits: true };
   };
   const inspected = inspectCodexRotation({ CODEX_HOME: defaultHome }, { storePath: store, now, quotaRead });
-  const snapshot = readAccountWindowSnapshot('openai-codex', {
-    now: () => now, config: () => ({ harness: { windowAccounts: 'on' } }), inspectCodex: () => inspected,
-  });
   // jud-39528 ② · COST-OPTIMIZER-WINDOW-AWARE(ROSTER-0334 P2-11) — 창 인지 계정 전환(등급 배정 반영 포함)은
   // router.subscription_window_aware(프로+ 게이트) 안이다. 실경로 시험에 자격(pro)을 주입한다 —
   // 기본(free)이면 활성 계정 고정으로 team 전환을 못 한다(선재 실패의 정체 · 2026-11-23 재실행 원문으로 실측).
+  // ⛔ 게이트는 «스냅샷을 읽을 때» 선다(account-window-snapshot.ts `authorizeRouterFeatureAtEntry`) —
+  // 자격을 planWorkRoute 앞에서만 주면 스냅샷이 이미 shadow 로 강등돼 있다(main 선재 실패 · 12-03).
   const previousRouterTier = process.env.ELANOUS_ROUTER_TIER;
   process.env.ELANOUS_ROUTER_TIER = 'pro';
   let plan: ReturnType<typeof planWorkRoute>;
   try {
+    const snapshot = readAccountWindowSnapshot('openai-codex', {
+      now: () => now, config: () => ({ harness: { windowAccounts: 'on' } }), inspectCodex: () => inspected,
+    });
+    expect(snapshot?.selection).toBe('on');
     plan = planWorkRoute('대상 경로: src/self-implement/run-ledger.ts', 'openai-codex', snapshot);
   } finally {
     if (previousRouterTier === undefined) delete process.env.ELANOUS_ROUTER_TIER;
@@ -136,7 +142,10 @@ describe('회전 임계 관측 — 설정에서 판정까지', () => {
     writeQuotaSignal(undefined, 85, thirdHome);
     _setRotationConfigReaderForTesting(() => ({ llm: {
       codexAccountRotationThresholdPercent: 90,
-      codexAccountRotationThresholdPercentByAccount: { default: 75, team: 80, third: 0 },
+      // third = 범위 밖 값(101) → 무효 override 라 전역(90)으로 접힌다.
+      // ⛔ 0 이 아니다 — 0 은 CODEX-ACCOUNT-EXCLUDE-DEFAULT(#41624)부터 «제외 계정» 명시값이다
+      //   (codex-account-rotation.ts codexAccountRotationThresholdOverridePercent · 0 = excluded account).
+      codexAccountRotationThresholdPercentByAccount: { default: 75, team: 80, third: 101 },
     } }));
     const originalLog = debug.log;
     const recorded: Record<string, unknown>[] = [];
@@ -878,4 +887,6 @@ test('codex-account-store defers the claude-pty maturity loader until that chain
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(expected);
   }
-});
+  // 자식 둘이 각 15s 상한(spawnSync timeout)인데 bun 기본 시험 상한은 5s — 상한이 서로 모순이라
+  // 부하 걸린 호스트에서 콜드 기동 두 번이 5s 를 넘으면 자식이 null 로 끊긴다(12-03 load 60 실측).
+}, 2 * 15_000 + 5_000); // 출처: 위 자식 두 번의 spawnSync 상한(15 s) 합 + 여유

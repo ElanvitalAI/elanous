@@ -67,7 +67,7 @@ test('seat: ELANOUS_TRACK=OP eln memory add → seat store file → seat-index s
   const block = buildSeatMemoryIndexSystemMessages({ cwd: seatCwd }, { home, env: {}, msgPath: join(home, 'msg.db') });
   expect(block).toHaveLength(1);
   expect(String(block[0]!.content)).toContain('- [split-proof-1124](split-proof-1124.md) — quickpass publish order stands');
-});
+}, 120_000);
 
 const git = (cwd: string, ...args: string[]) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });

@@ -1,0 +1,119 @@
+// kit/elan-organ/events — every organ step as one `elanous/organ-event@1` line (ELAN-ORGAN-LIVE-STARTELAN · the swarm visual
+// contract, plan «elan-swarm-visual» §2: { v:1, seq, at, organ, gen, type, say? } ⊕ per-type fields).
+//
+// S: the organ engine writes moves on its channel (channel-g<n>.jsonl), and the channel is removed at dissolution.
+// C: the swarm view, the desktop «Working now» card and a recording need a stable line per step (formed · joined · assign · node ·
+//    artifact · dissolved · memory) that outlives the organ — the demo built that mapping by hand in its own script.
+// Q: one pure mapping from the engine's moves (⊕ the live driver's Elan starts and ends) to organ-event@1 lines?
+// A: `organEvents(moves, ctx)` (pure) and `elanEvents(...)` for the driver's Elan facts; the store appends them to
+//    `<stateRoot>/elan/organs/<id>/events-g<n>.jsonl` (kept after dissolution — it IS the recording). `say` is a rule sentence built
+//    from event values only (numbers never come from a model).
+//
+// 세 얼굴: 관측 = events-g<n>.jsonl (seq monotonic per generation) / 판단 근거 = the moves themselves / 수복과 인계 = a move kind with
+//          no visual type is a `signal.sent` line with its kind (never dropped).
+import type { OrganMemoryNote, OrganMove } from './tick.js';
+import type { OrganSpec } from './spec.js';
+
+export const ORGAN_EVENT_API = 'elanous/organ-event@1';
+export interface OrganEventLine { readonly v: 1; readonly seq: number; readonly at: string; readonly organ: string; readonly gen: number; readonly type: string; readonly say?: string; readonly [k: string]: unknown }
+
+export interface OrganEventContext {
+  readonly spec: OrganSpec;
+  readonly gen: number;
+  readonly at: string;
+  /** seq of the last line already written in this generation (0 = none). */
+  readonly seq0: number;
+  /** slot → its task member role (department lane). */
+  readonly slotRole: (slot: string) => string | null;
+  /** slot → the Elan instance on it (null = not started yet). */
+  readonly slotElan?: (slot: string) => string | null;
+  /** The units the organ formed on (id → role · goal) — organ.formed nodes. */
+  readonly units?: ReadonlyArray<{ readonly id: string; readonly role?: string; readonly goal?: string }>;
+}
+
+const elanName = (role: string): string => `${role.charAt(0).toUpperCase()}${role.slice(1)} Elan`;
+
+/** Pure: the department table of organ.formed (every task member · label = its `label:` or role · color when declared). */
+export function organDepts(spec: OrganSpec): Record<string, { label: string; color?: string; template?: string }> {
+  return Object.fromEntries(spec.members.filter(m => m.kind === 'task').map(m => [m.role, { label: m.label ?? m.role, ...(m.color ? { color: m.color } : {}), ...(m.template ? { template: m.template } : {}) }]));
+}
+
+/** Pure: engine moves → organ-event@1 lines (seq continues from ctx.seq0). */
+export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext): OrganEventLine[] {
+  const out: OrganEventLine[] = [];
+  const push = (type: string, fields: Record<string, unknown>, say?: string): void => {
+    out.push({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields });
+  };
+  const elanOf = (slot: string | undefined): string => (slot ? ctx.slotElan?.(slot) ?? slot : 'organ');
+  for (const m of moves) {
+    switch (m.kind) {
+      case 'convene':
+        push('goal.received', { goal: ctx.spec.goal, project: ctx.spec.id, by: m.by, files: [] }, `${(m.units ?? []).length} work unit(s) arrived — the organ convenes.`);
+        break;
+      case 'open-channel':
+        push('organ.formed', { title: ctx.spec.title, depts: organDepts(ctx.spec),
+          nodes: (ctx.units ?? []).map(u => ({ id: u.id, label: u.goal ?? u.id, dept: u.role ?? null, deps: [] })) }, `The organ is formed (${(ctx.units ?? []).length} units).`);
+        break;
+      case 'elect':
+        push('member.joined', { member: { id: m.by, name: 'Captain Elan', role: 'captain' } });
+        push('captain.elected', { member: m.by, why: m.why });
+        break;
+      case 'split': case 'resplit': {
+        const role = m.slot ? ctx.slotRole(m.slot) : null;
+        const elan = elanOf(m.slot);
+        push('member.joined', { member: { id: elan, name: elanName(role ?? 'task'), role: 'dept', dept: role }, slot: m.slot });
+        push('assign', { from: m.by, to: elan, tasks: [...(m.units ?? [])], text: m.why, slot: m.slot, ...(m.kind === 'resplit' ? { rework: true } : {}) },
+          `The captain hands ${(m.units ?? []).join(', ')} to the ${role ?? 'task'} Elan.`);
+        break;
+      }
+      case 'stage':
+        push(/failed/u.test(m.why) ? 'node.failed' : 'node.progress', { node: m.verb, dept: m.slot ? ctx.slotRole(m.slot) : null, slot: m.slot, note: m.why });
+        break;
+      case 'run':
+        push(/→ done\b/u.test(m.why) ? 'node.done' : 'node.failed', { node: m.slot, dept: m.slot ? ctx.slotRole(m.slot) : null, note: m.why });
+        break;
+      case 'reap':
+        for (const u of m.units ?? []) push('node.failed', { node: u, dept: m.slot ? ctx.slotRole(m.slot) : null, slot: m.slot, note: m.why });
+        push('signal.sent', { from: m.by, to: elanOf(m.slot), kind: 'reap', text: m.why });
+        break;
+      case 'dissolve':
+        push('organ.dissolved', { reason: m.why }, 'The work is done — the organ dissolves.');
+        break;
+      default:
+        push('signal.sent', { from: m.by, to: m.slot ? elanOf(m.slot) : 'organ', kind: m.kind, text: m.why, ...(m.body ? { body: m.body } : {}), ...(m.hand ? { hand: m.hand } : {}) });
+    }
+  }
+  return out;
+}
+
+/** One live Elan fact (the driver's): started on a slot · ended · an artifact it produced · the memory note at dissolution. */
+export type ElanFact =
+  | { readonly kind: 'started'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly brain: { readonly route: string; readonly family: string; readonly channel: string; readonly model: string } | null }
+  | { readonly kind: 'ended'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly verdict: 'done' | 'failed' | 'died'; readonly reason: string }
+  | { readonly kind: 'artifact'; readonly slot: string; readonly role: string; readonly node: string; readonly artifact: { readonly id: string; readonly kind: string; readonly title: string; readonly path: string; readonly version?: number } }
+  | { readonly kind: 'refused'; readonly slot: string; readonly role: string; readonly by: 'brain' | 'door'; readonly why: string }
+  | { readonly kind: 'memory'; readonly note: OrganMemoryNote; readonly artifacts: number; readonly humanTouches: number };
+
+/** Pure: the driver's Elan facts → organ-event@1 lines. */
+export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventContext, 'spec' | 'gen' | 'at' | 'seq0'>): OrganEventLine[] {
+  const out: OrganEventLine[] = [];
+  const push = (type: string, fields: Record<string, unknown>, say?: string): void => {
+    out.push({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields });
+  };
+  for (const f of facts) {
+    if (f.kind === 'started') {
+      for (const u of f.units) push('node.started', { node: u, dept: f.role, elan: f.elan, slot: f.slot, ...(f.brain ? { brain: f.brain } : {}) },
+        f.brain ? `${elanName(f.role)} starts ${u} on ${f.brain.route} (${f.brain.channel}).` : `${elanName(f.role)} starts ${u}.`);
+    } else if (f.kind === 'ended') {
+      for (const u of f.units) push(f.verdict === 'done' ? 'node.done' : 'node.failed', { node: u, dept: f.role, elan: f.elan, slot: f.slot, note: f.reason });
+    } else if (f.kind === 'artifact') {
+      push('artifact.produced', { node: f.node, dept: f.role, artifact: { id: f.artifact.id, kind: f.artifact.kind, title: f.artifact.title, sub: f.artifact.path, url: f.artifact.path, ...(f.artifact.version ? { version: f.artifact.version } : {}) } });
+    } else if (f.kind === 'refused') {
+      push('signal.sent', { from: f.by, to: f.role, kind: `${f.by}-refused`, slot: f.slot, text: f.why });
+    } else {
+      const n = f.note;
+      push('memory.saved', { lesson: n.lesson, stats: { elans: n.taskElans, artifacts: f.artifacts, humanTouches: f.humanTouches, selfFixes: n.resplits + n.reelections } }, 'The organ is gone — what it learned stays.');
+    }
+  }
+  return out;
+}

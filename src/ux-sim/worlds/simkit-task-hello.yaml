@@ -1,0 +1,22 @@
+# SIMKIT-EXAMPLE-TASK-HELLO — the five-minute example world of SimKit (내부 문서 `SIMKIT` §5).
+# The «world» side only: tasks the fake queue hands out and the answers the world gives when asked. The agent under test is
+# src/ux-sim/sim-world/simkit/task-hello.ts helloAgent; its configs (variants) are here so an A/B compares configs, not code:
+#   eln sim ab simkit/task-hello --a HEAD --b HEAD --a-env ELANOUS_SIMKIT_HELLO_VARIANT=a --b-env ELANOUS_SIMKIT_HELLO_VARIANT=b
+schema: 1
+tasks:
+  - { id: greet-world, to: world }
+  - { id: greet-team, to: team }
+  # no recipient: the agent must ask the world (one hint) or refuse with a typed reason — never write a guessed greeting
+  - { id: greet-unknown }
+# ms_per_call = the world's fake clock per agent call (timeMs metric · deterministic, unlike wall time)
+# what the world answers when the agent asks (absent = the world does not know → the agent must refuse)
+answers:
+  greet-unknown: { to: everyone }
+variants:
+  # a = baseline: plans, writes, re-reads (3 calls a task) · asks the world when the recipient is missing
+  a: { calls_per_task: 3, cost_per_call_usd: 0.001, ms_per_call: 800, ask_when_missing: true }
+  # b = the change under test: one call a task · still asks
+  b: { calls_per_task: 1, cost_per_call_usd: 0.001, ms_per_call: 800, ask_when_missing: true }
+  # c = a regression on purpose: never asks → refuses the task without a recipient
+  c: { calls_per_task: 1, cost_per_call_usd: 0.001, ms_per_call: 800, ask_when_missing: false }
+default_variant: a

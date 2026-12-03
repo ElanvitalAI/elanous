@@ -169,6 +169,22 @@ test('shell plan: knowhow ⊕ active lesson ⊕ fallback → swap (that kind onl
   expect(refused.lines.map(l => [l.refused ?? false, l.by])).toEqual([[true, 'soul'], [true, 'soul']]);
 });
 
+test('KNOWHOW-PROBE: a swap lesson on 3 targets → one probe keeps the original action on a target its cause does not name · the rest swap', () => {
+  const three = [
+    { action: 'end-zombie-pregate', target: 'pregate:a', why: 'zombie', kind: 'pregate-zombie' },
+    { action: 'end-zombie-pregate', target: 'pregate:b', why: 'zombie', kind: 'pregate-zombie' },
+    { action: 'end-zombie-pregate', target: 'pregate:c', why: 'zombie', kind: 'pregate-zombie' },
+  ];
+  const l = { ...lesson('active'), cause: 'a: pid <defunct> · gcp3 timeout' };
+  const p = shellPlan({ cfg: shellCfg(), planned: three, lessons: [l], knowhowId: kh, human: [], failedOn: () => false });
+  expect(p.lines.map(x => [x.action, x.target, x.by])).toEqual([
+    ['close-stale-record', 'pregate:a', 'knowhow'],   // named in the cause → swapped
+    ['end-zombie-pregate', 'pregate:b', 'body'],      // the one probe
+    ['close-stale-record', 'pregate:c', 'knowhow'],
+  ]);
+  expect(p.lines[1]!.cites.some(c => c.includes('탐침'))).toBe(true);
+});
+
 test('human memory: learned.md items without a v3 marker and not by the agent · seat lessons (not outcome/silence)', () => {
   const learnedText = [
     '## K-RUN-SUPERVISOR-001 [v3:0123456789] end-zombie-pregate 반복 실패 (x) (2026-11-27)', '- 처방(힐링): a', '- 출처: RUN-SUPERVISOR · 상태: active', '',

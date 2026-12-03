@@ -11,6 +11,7 @@
 // ⛔ 가격 미관측 — monthlyPriceUsd 는 null(등급간 가격표 비공개 · JUD-B #125712 estRatio=null 과 같은 계약).
 
 import { readAccountWindowSnapshot } from './account-window-snapshot.js';
+import { ACP_BRAIN_PROVIDERS, LLM_USAGE_STALE_MS, acpWindowRows, readLlmUsageSnapshot, type LlmUsageSnapshot } from '../statusline/sources/llm-usage.js';
 import type { LogQuery, LogStoreRow } from '../mss/logging/log-store.js';
 import type { SubscriptionPlanPricing, SubscriptionUsage, SubscriptionWindow } from './subscription-advisor.js';
 
@@ -24,6 +25,24 @@ export interface SubscriptionAdvisorLedgerDeps {
   readonly provider?: string;
   /** SUBSCRIPTION-ADVISOR-SAVINGS-FU: 근거 있는 플랜 가격표(provider 키). 미제공 시 금액 비공개 유지. */
   readonly planPricing?: Readonly<Record<string, SubscriptionPlanPricing>>;
+  /** ACP-PARITY-FUEL-LEDGER(SUB-QUOTA-SENSE): 사용량 스냅숏 심(<state>/status/llm-usage.json — #42189 가 claude·agy `/usage` 창을
+   *  싣는 그 파일) · 기본 = 파일 읽기 · 시험은 스텁. */
+  readonly readUsageSnapshot?: () => LlmUsageSnapshot | null;
+}
+
+/** ACP 두뇌(claude · agy)의 원장 provider 이름 — llm-usage 행의 billingProvider(`acp:<backend>` · billingRouteForProvider)와 같다. */
+const acpLedgerProvider = (brain: string): string => `acp:${brain}`;
+
+/** SUB-QUOTA-SENSE: 스냅숏의 ACP 창 → 조언자 창. 스냅숏이 낡았으면(LLM_USAGE_STALE_MS) remaining 은 «모름»(합성 금지 → 제안 제외). */
+export function acpSubscriptionWindows(snapshot: LlmUsageSnapshot | null, nowMs: number): SubscriptionWindow[] {
+  if (!snapshot) return [];
+  const fresh = nowMs - snapshot.ts <= LLM_USAGE_STALE_MS;
+  return acpWindowRows(snapshot.accounts).map((r) => ({
+    provider: acpLedgerProvider(r.brain),
+    account: r.key,
+    ...(fresh && r.usedPercent !== null ? { remaining: Math.max(0, Math.min(1, (100 - r.usedPercent) / 100)) } : {}),
+    ...(fresh && r.usedPercent !== null && r.resetsAt !== undefined ? { resetsAtMs: r.resetsAt } : {}),
+  }));
 }
 
 export interface SubscriptionAdvisorCostLedgerSummary {
@@ -174,10 +193,22 @@ export function subscriptionAdvisorLedgerInput(deps: SubscriptionAdvisorLedgerDe
     const age = nowMs - row.ts_ms;
     if (age >= 0 && age <= WEEK_WINDOW_MS) weeklyCalls += 1;
   }
+  // SUB-QUOTA-SENSE(ACP-PARITY-FUEL-LEDGER): the ACP brains' windows (the same snapshot rows the guardian fuel ledger reads) ⊕
+  // their subscription calls (billingProvider acp:<brain>) — the advisor judges claude · agy like codex. No snapshot = no rows.
+  const acpWindows = acpSubscriptionWindows((deps.readUsageSnapshot ?? readLlmUsageSnapshot)(), nowMs).filter((w) => w.provider !== provider);
+  const acpUsage = ACP_BRAIN_PROVIDERS.map(acpLedgerProvider).filter((p) => p !== provider).flatMap((p) => {
+    const cost = summarizeCostLedgerForProvider(usageRows, nowMs, p);
+    return subscriptionUsageFromLedgerRows(usageRows, nowMs, p).map((row) => ({
+      ...row,
+      ...(cost.knownCostCalls > 0 ? { measuredMonthlyApiUsd: cost.measuredMonthlyUsd } : {}),
+      ...(cost.unknownCostCalls > 0 ? { unpricedMonthlyCalls: cost.unknownCostCalls } : {}),
+      ...(deps.planPricing?.[p] ? { pricing: deps.planPricing[p], monthlyPriceUsd: deps.planPricing[p]!.currentMonthlyUsd } : {}),
+    }));
+  });
   // ⛔ 거절 수를 계정 usage 에 부착하지 않는다(JUD-B #126547) — observed 에만 관측치로 낸다.
   return {
-    windows,
-    usage: base,
+    windows: [...windows, ...acpWindows],
+    usage: [...base, ...acpUsage],
     observed: {
       weeklyCalls,
       monthlyCalls: base[0]?.monthlyCalls ?? 0,

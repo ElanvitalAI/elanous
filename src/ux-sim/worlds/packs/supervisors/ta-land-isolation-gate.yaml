@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TA-LAND-LAND-ISOLATION-GATE, module: src/ux-sim/sim-world/supervisors/ta-land-isolation-gate.ts }

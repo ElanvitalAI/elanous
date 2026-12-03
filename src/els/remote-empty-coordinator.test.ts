@@ -25,16 +25,17 @@ test('empty remote coordinator travels HTTP → federation → real sidebar with
   const rows = parseRemoteRows(result.message);
   const empty = emptyRemoteCoordinators(result.message, rows);
   const layout = layoutSpaceList(rows, undefined, 28, 10, undefined, 0, empty);
-  expect(plain(layout.lines[1]!)).toContain('🎼 ⇄R BOSS');
+  expect(plain(layout.lines[1]!)).toContain('⭐ ⇄R BOSS');
   expect(plain(layout.lines[2]!)).toContain('⇄R OTHER');
-  expect(layout.spaces.map(x => x.ws)).toEqual(['r:other']);
+  expect(layout.spaces.map(x => x.ws)).toEqual(['r:other', 'remote-group:R', 'r:other']);   // space line + its agents group head and row (#40164) — never r:chief
+  expect(layout.emptySpaces.map(x => x.ws)).toEqual(['r:chief']);
   const screens: string[] = [], attached: string[] = [];
   const app = createAttachApp({ request: async () => ({ exitCode: 0, message: JSON.stringify(local) }), remote: { list: () => fed.list(), read: async () => ({ exitCode: 0, message: '' }) },
     attach: p => { attached.push(p); return { input() {}, resize() {}, scroll() {}, detach() {} }; },
     write: s => screens.push(plain(s)), size: () => ({ cols: 100, rows: 12 }), cwd: '/x', env: {},
     setInterval: () => 0, clearInterval() {}, pollMs: 1000, chatCommand: [], memory: { load: () => ({}), save() {} } });
   await app.start('l'); await Bun.sleep(30);
-  expect(screens.at(-1)).toContain('🎼 ⇄R BOSS');
+  expect(screens.at(-1)).toContain('⭐ ⇄R BOSS');
   app.key('\u0002q');
   expect(attached).toEqual(['l']);
 });

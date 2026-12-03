@@ -15,7 +15,7 @@ import type { LLMToolSpec } from '../src/llm/tool-spec.js';
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import {
-  buildAgentTool, dispatchAgent, AGENT_TOOL_DEFAULT_MAX_TURNS, applySpawnToolFilter, subagentHonorsModelAllow,
+  buildAgentTool, dispatchAgent, applySpawnToolFilter, subagentHonorsModelAllow,
 } from '../src/skills/tools/agent';
 import { globalAgentRegistry } from '../src/agent/registry';
 import type { AgentDefinition } from '../src/agent/types';
@@ -528,13 +528,13 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
 // ── Budget ──
 
 describe('dispatchAgent — max_turns budget', () => {
-  test('default budget is AGENT_TOOL_DEFAULT_MAX_TURNS', async () => {
+  test('default budget is the policy default (200)', async () => {
     const provider = fakeProvider([[{ type: 'text', delta: 'k' }]]);
     const r = await dispatchAgent(
       { description: 'd', prompt: 'p' },
       { provider, resolveAgentDef: () => stubDef },
     );
-    expect(r.maxTurns).toBe(AGENT_TOOL_DEFAULT_MAX_TURNS);
+    expect(r.maxTurns).toBe(200);
   });
 
   test('caller-supplied max_turns honoured', async () => {
@@ -546,13 +546,13 @@ describe('dispatchAgent — max_turns budget', () => {
     expect(r.maxTurns).toBe(7);
   });
 
-  test('max_turns clamped to ceiling (50)', async () => {
+  test('max_turns clamped to the policy ceiling (400)', async () => {
     const provider = fakeProvider([[{ type: 'text', delta: 'k' }]]);
     const r = await dispatchAgent(
       { description: 'd', prompt: 'p', max_turns: 9999 },
       { provider, resolveAgentDef: () => stubDef },
     );
-    expect(r.maxTurns).toBe(50);
+    expect(r.maxTurns).toBe(400);
   });
 
   test('max_turns clamped to floor (1)', async () => {
@@ -605,7 +605,7 @@ describe('dispatchAgent — result shape', () => {
     );
     expect(r.output).toBe('hello world');
     expect(r.agent).toBe('value-investor');
-    expect(r.maxTurns).toBe(AGENT_TOOL_DEFAULT_MAX_TURNS);
+    expect(r.maxTurns).toBe(200);
     expect(typeof r.taskId).toBe('string');
     expect(r.taskId.length).toBeGreaterThan(0);
     expect(r.durationMs).toBeGreaterThanOrEqual(0);

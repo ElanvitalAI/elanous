@@ -4,7 +4,7 @@ import { parse as parseYaml } from 'yaml';
 import { PIPELINE_EDGES_BY_NODE, TERMINAL_STAGES_BY_NODE } from './pipeline-shape.js';
 import { parseGraphTemplateYaml } from './graph-yaml.js';
 
-const text = readFileSync(new URL('../../graphs/self-implement/si-pipeline.yaml', import.meta.url), 'utf8');
+const text = readFileSync(new URL('../../graphs/units/si-pipeline/si-pipeline.yaml', import.meta.url), 'utf8');
 const graph = parseYaml(text) as {
   graph_id: string; entry_node: string; terminal_nodes: string[];
   nodes: { node_id: string; recipe: string }[];

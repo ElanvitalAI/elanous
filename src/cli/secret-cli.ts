@@ -28,6 +28,8 @@ import { registerSecretInventoryCommand } from './secret-inventory-cli.js';
 import { registerSecretOauthLeaseCommands } from './secret-oauth-lease-cli.js';
 import { registerSecretLeaseCommands } from './secret-lease-cli.js';
 import { registerSecretSupplyCommand } from './secret-supply-cli.js';
+import { registerSecretSiteCommand } from './secret-site-cli.js';
+import { registerSecretShellKeysCommand } from './secret-shell-keys.js';
 import { appSecretId, appSecretIdForExistingApp } from '../nexus/config/secrets/app-secret-ledger.js';
 import type { SecretBackendId } from '../nexus/config/secrets/types.js';
 import { revokeAppSecretValues, setAppSecretValue, type AppSecretRevokeResult } from '../nexus/config/secrets/file-backend.js';
@@ -222,6 +224,21 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
   registerSecretLeaseCommands(secret);
   // SECRET-SUPPLY-TARGETS — 대상 꼴(pod·ta·host·config-dir) 한 길. 임대는 위 두 길에 위임, 허용 목록은 기본 거부.
   registerSecretSupplyCommand(secret);
+  // BROWSER-SECRET-INJECT — the desktop app reads a saved site sign-in through a pipe (agents never see it).
+  registerSecretSiteCommand(secret);
+  // DESKTOP-ZERO-SETUP-DAEMON — the desktop first-run imports the keys a person already exports in their login shell (names only).
+  registerSecretShellKeysCommand(secret, {
+    isImportable: isImportableEnvName,
+    listSecrets: cli.listSecrets,
+    saveSecret: cli.saveSecret,
+    persistProviderKeys: (env) => {
+      const { persistProviderKeysToCache } = require('../nexus/install/launchd.js') as typeof import('../nexus/install/launchd.js');
+      return persistProviderKeysToCache(env as NodeJS.ProcessEnv).written;
+    },
+    initializeBackend: cli.initializeBackend,
+    output: cli.output,
+    setExitCode: cli.setExitCode,
+  });
 
   const slots = secret.command('slot').description('Inspect shared credential slots without displaying their values.');
   slots.command('list')

@@ -294,6 +294,21 @@ export const globalTaskNotificationQueue = new TaskNotificationQueue(
   taskNotificationPaths.resultDir, 10_000_000, taskNotificationPaths.persistencePath,
 );
 
+/**
+ * CAPSULE-DONE-WAKES-HAND — a read-only look at the persisted queue file (no drain · no instance state touched).
+ * The TUI process reads it to find completions its chat child persisted but whose live frame never reached a reader
+ * (the child or the TUI was replaced in between). Missing or unreadable file = nothing pending.
+ */
+export function readPersistedTaskNotifications(persistencePath: string = taskNotificationPaths.persistencePath): PendingTaskNotification[] {
+  try {
+    const value: unknown = JSON.parse(readFileSync(persistencePath, 'utf8'));
+    const queue = value && typeof value === 'object' ? (value as { version?: unknown; queue?: unknown }).queue : undefined;
+    if ((value as { version?: unknown } | null)?.version !== 1 || !Array.isArray(queue)) return [];
+    return queue.filter((item): item is PendingTaskNotification => Boolean(item) && typeof item === 'object'
+      && typeof (item as PendingTaskNotification).taskId === 'string' && typeof (item as PendingTaskNotification).finishedAt === 'number');
+  } catch { return []; }
+}
+
 /** Wake a parent as soon as a SelfImplement run records its terminal stop, even if post-stop cleanup stalls. */
 export function enqueueSelfImplementRunStopNotification(
   input: { runId: string; taskId: string; feature: string; stop: RunStopRecord; parentSessionId?: string },

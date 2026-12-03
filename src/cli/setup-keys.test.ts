@@ -27,7 +27,7 @@ test('first-run OpenRouter BYOK selects one Solar profile from catalog and store
   const key = 'onboarding-fixture-key-never-print';
   const solar = OPENROUTER_ONBOARDING_CHOICES.findIndex((model) => model.id === 'solar-demo') + 1;
   const io: SetupKeysIO = {
-    ask: async (prompt) => prompt.startsWith('Choice:') ? '2' : prompt.startsWith('Key source:') ? '3' : String(solar),
+    ask: async (prompt) => prompt.startsWith('Choice:') ? '6' : prompt.startsWith('Key source:') ? '3' : String(solar),
     askSecret: async () => key,
     print: (line) => output.push(line),
   };
@@ -219,7 +219,7 @@ test('first-run menu offers a direct OpenRouter path and saves the chosen catalo
   const lines: string[] = [];
   const env: NodeJS.ProcessEnv = {};
   const qwen = OPENROUTER_ONBOARDING_CHOICES.findIndex((model) => model.id === 'qwen/qwen3.8-flash') + 1;
-  const io: SetupKeysIO = { ask: async (prompt) => prompt.startsWith('Choice:') ? '2'
+  const io: SetupKeysIO = { ask: async (prompt) => prompt.startsWith('Choice:') ? '6'
     : prompt.startsWith('Use this key?') ? 'y' : String(qwen), print: line => lines.push(line) };
   try {
     const result = await runFirstRun({
@@ -246,7 +246,7 @@ test('first-run API-key setup selects the detected provider and keeps the key ou
   let selectingProvider = false;
   const io: SetupKeysIO = {
     ask: async prompt => {
-      if (prompt.startsWith('Choice:')) return '3';
+      if (prompt.startsWith('Choice:')) return '7';
       if (prompt.startsWith('Default provider number')) { selectingProvider = true; return '1'; }
       return '';
     },
@@ -281,7 +281,7 @@ test('first-run API-key setup selects the detected provider and keeps the key ou
 test('first-run setup menu re-asks parser misses, then asks for setup without recording ready; blank Enter still skips', async () => {
   const root = mkdtempSync(join(tmpdir(), 'setup-keys-menu-misses-'));
   const output: string[] = [];
-  const answers = ['5', '1e0', '１'];
+  const answers = ['8', '1e0', '１'];
   const io: SetupKeysIO = {
     ask: async () => answers.shift() ?? '',
     askSecret: async () => '',
@@ -301,7 +301,7 @@ test('first-run setup menu re-asks parser misses, then asks for setup without re
     expect(result).toEqual({ outcome: 'needs-llm', inputs: 1 });
     expect(output.filter(line => line === FIRST_RUN_PROVIDER_SETUP_MENU_HEADING)).toHaveLength(FIRST_RUN_PROVIDER_SETUP_MENU_MAX_MISSES);
     expect(output.some(line => line.includes('eln setup llm'))).toBe(true);
-    expect(output).not.toContain('Opening without an LLM; chat will not answer yet. Set one up: `elanous login openai-codex` or `elanous setup keys`.');
+    expect(output).not.toContain('Opening without an LLM; chat will not answer yet. Set one up: `elanous onboarding sign-in` (ChatGPT, Claude or Google subscription) or `elanous setup keys`.');
     expect(config.onboarding.ready).toBeUndefined();
 
     const skipPath = join(root, 'skip.json');

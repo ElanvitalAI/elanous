@@ -28,16 +28,18 @@ import { capChangeAllowed, CAP_REQUIREMENT, type CapLevel } from '../../graph-ru
 import type { GraphMemoryPort } from '../../graph-runner/graph-memory-port.js';
 import type { GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
 import type { FleetCleanup, WorkerFleet } from '../../worker/fleet.js';
+import { batchSlots, liveBatchHost, loadFleetBatchPolicy } from '../../worker/fleet-batch.js';
 import type { CompiledAgent } from '../v3/agent-yaml.js';
 import { createElanLedger, type ElanLedger } from './elan-ledger.js';
 import { createElanMemory, type ElanMemory } from './elan-memory.js';
 import { applyElanAddNode, currentElanGraph, markElanGraphHelped, rollbackElanGraph, type ElanAddNode, type ElanGraphReceipt } from './elan-graph.js';
-import { approvalCardOf, growElanPack, loadElanPack, parseElanPack, parseElanWorkflow, recipesFor, skillOf, workflowSkills, workUnitsOf, type ElanPack, type ElanPackBase, type ElanRecipe } from './elan-pack.js';
+import { approvalCardOf, bodyGraphOf, growElanPack, loadElanPack, parseElanPack, parseElanWorkflow, recipesFor, skillOf, workflowSkills, workUnitsOf, type ElanPack, type ElanPackBase, type ElanRecipe } from './elan-pack.js';
 export { DEFAULT_ELAN_WORKFLOW, parseElanWorkflow, workflowSkills } from './elan-pack.js';
 import type { ElanLease, SecretLeasePort } from './secrets.js';
 import { createSignalPort, type ElanSignal, type ElanSignalPort } from './signals.js';
 import { ELAN_WEIGHTS, type ElanSignalKind, type ElanWeight, type TaskSpec } from './task-spec.js';
 import { areaOf, askWorld, sanitizedEnv, type ElanWorld, type WorldGuidePort } from './world.js';
+import { elanWorkdirRefusalLine, validateElanWorkdirContract, type ElanWorkdirContract, type ElanWorkdirPolicy } from '../../worker/workdir-contract.js';
 
 // ---------- ports ----------
 
@@ -67,7 +69,13 @@ export interface ElanRequest {
   readonly parentCap?: CapLevel;
   /** Wake this dormant instance (eln elan wake) instead of any warm one. */
   readonly reuse?: string | null;
+  /** ELAN-HINT-FREE-KPI: what a person / OP injected OUTSIDE the world guide for this run (a CLI approval · an explicit workdir …).
+   *  The Elan adds its own: request area keys and every steer note. Recorded in the envelope `hints` (hint-free = []). */
+  readonly hints?: readonly ElanHint[];
 }
+
+/** One piece of information given to the Elan outside its world (대표 12-03 21:3x «힌트를 많이 주면 적응형이 떨어진다»). */
+export interface ElanHint { readonly kind: 'area' | 'steer' | 'approval' | 'workdir' | 'other'; readonly from: string; readonly text: string }
 
 export interface ElanDeps {
   readonly template: CompiledAgent;
@@ -94,7 +102,29 @@ export interface ElanDeps {
   /** The supervise tick's graph judgement at hibernate after a failed run (a lesson · a recipe · a voice turn): an add-node on the
    *  Elan's own workflow, gated by the ARG ceiling (in the vocabulary = L2 · applied with a receipt · outside = a proposal). */
   readonly graphChange?: (view: { readonly template: string; readonly graphText: string; readonly reason: string; readonly organs: readonly { unit: string; organ: string; ok: boolean | null }[] }) => ElanAddNode | null;
+  /** ELAN-WORKDIR-CONTRACT: the run's workdir contract, resolved ONCE by this parent for the claimed instance (universe · repo ·
+   *  the eln entry · env · cleanup) — validated at wake, passed to every organ as params.workdir, recorded in the envelope.
+   *  Absent = organs resolve their own (a sim world with in-process organs only). */
+  readonly workdir?: { readonly resolve: (run: { readonly id: string; readonly world: ElanWorld }) => ElanWorkdirContract; readonly policy: ElanWorkdirPolicy };
+  /** ELAN-MISSION-VIA-HARNESS-GRAPH: the body port of `handler:elan-graph` nodes — runs one unit of the mission through a graph YAML
+   *  (the harness graph) under the graph's own supervisor (kit/elan-mission/harness-body). Absent = such a node fails, named. */
+  readonly graphBody?: ElanGraphBodyPort;
 }
+
+/** One unit through a body graph (the harness graph): world facts ride in `world` (receptor) — the ask is the request alone. */
+export interface ElanGraphBodyRun {
+  readonly ok: boolean;
+  /** The terminal the body ended on (done · failed · needs-human · rework). */
+  readonly outcome: string;
+  readonly summary: string;
+  readonly path: readonly string[];
+  readonly autopsies: readonly string[];
+  readonly supervisor: string;
+  readonly minutes?: number;
+  readonly calls?: number;
+}
+export type ElanGraphBodyPort = (req: { readonly elan: string; readonly unit: string; readonly ask: string; readonly graph: string; readonly world: ElanWorld;
+  readonly workdir: ElanWorkdirContract | null; readonly attempt: number }) => Promise<ElanGraphBodyRun>;
 
 export interface ElanCleanseReceipt {
   readonly organsStopped: number;
@@ -104,6 +134,8 @@ export interface ElanCleanseReceipt {
   /** Lease values that appeared anywhere in the envelope (always 0 — the Elan never holds one). */
   readonly values: 0;
   readonly residue: readonly string[];
+  /** Organ worktrees kept on purpose for autopsy (failed bodies · ELAN-WORKDIR-CONTRACT) — not residue. */
+  readonly autopsyKept?: readonly string[];
 }
 export interface ElanDeviceCalls {
   world: number; secrets: number; memoryRead: number; memoryWrite: number; promote: number; packGrowth: number; signals: number; skills: number;
@@ -122,7 +154,7 @@ export interface ElanResult {
   /** Organs grown (the «steps» a lesson saves). */
   readonly steps: number;
   readonly ticks: number;
-  readonly organs: readonly { readonly unit: string; readonly organ: string; readonly ok: boolean | null }[];
+  readonly organs: readonly { readonly unit: string; readonly organ: string; readonly ok: boolean | null; readonly refused?: string }[];
   readonly units: readonly { readonly unit: string; readonly done: boolean; readonly evidence: string }[];
   readonly recalled: readonly string[];
   /** A recalled lesson changed what this instance did (lesson apply KPI). */
@@ -137,6 +169,12 @@ export interface ElanResult {
   readonly selfDestruct: boolean;
   /** The workflow version this run walked · what the supervise tick did to the graph after it (receipts carry before/after hashes). */
   readonly graph: { readonly version: number; readonly hash: string; readonly changes: readonly { readonly applied: boolean; readonly receipt?: ElanGraphReceipt; readonly why?: string }[] };
+  /** The run's workdir contract every organ got (null = none resolved — organs resolved their own). */
+  readonly workdir?: ElanWorkdirContract | null;
+  /** Everything injected outside the world guide (request hints ⊕ area keys ⊕ steer notes) — [] = a hint-free run (ELAN-HINT-FREE-KPI). */
+  readonly hints?: readonly ElanHint[];
+  /** `handler:elan-graph` runs: one row per unit attempt through the body graph (path length · autopsy routes · who supervised). */
+  readonly bodies?: readonly { readonly unit: string; readonly graph: string; readonly outcome: string; readonly steps: number; readonly autopsies: readonly string[]; readonly supervisor: string; readonly minutes: number; readonly calls: number }[];
 }
 
 export interface ElanHandle {
@@ -216,6 +254,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     world = asked.world; worldReason = asked.reason;
     worldCache.set(t.id, world);
   }
+  const slots = batchSlots(world.host ?? liveBatchHost(), loadFleetBatchPolicy());
+  if (slots.slots < 1) return { refused: `no organ capacity on world host (${slots.limitedBy}: 0 slots)` };
   const area = areaOf(spec.memory.areaKey, world, req.area ?? {});
   if ('missing' in area) return { refused: `area key ${area.missing.join(' · ')} unknown in world ${world.name} — pass --area ${area.missing[0]}=…` };
   // the Elan's own graph now: the template's, or the version its supervise tick grew (elan-graph.ts · receipts · rollback)
@@ -233,6 +273,22 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   if (!claim.ok) return { refused: `${claim.refused}: ${claim.detail}` };
   const row = claim.row;
   const id = row.id;
+  // ── the workdir contract: resolved once here, validated before any organ (a refused contract starts nothing) ──
+  let workdir: ElanWorkdirContract | null = null;
+  if (deps.workdir) {
+    try { workdir = deps.workdir.resolve({ id, world }); } catch (error) {
+      const why = `workdir contract: ${error instanceof Error ? error.message : String(error)}`;
+      ledger.end(id, deps.holder, 'failed', why, null, spec.pool.maxWarm);
+      return { refused: why };
+    }
+    const v = validateElanWorkdirContract(workdir, { scope: 'run', policy: deps.workdir.policy });
+    if (!v.ok) {
+      const why = elanWorkdirRefusalLine(v);
+      deps.log('elan.workdir.refused', { elan: id, reasons: v.reasons });
+      ledger.end(id, deps.holder, 'failed', why, null, spec.pool.maxWarm);
+      return { refused: why };
+    }
+  }
   const signals: ElanSignalPort = createSignalPort({ world, elan: id, template: t.id, now: deps.now, log: deps.log });
   const signal = (kind: ElanSignalKind, body: string, always = false): void => {
     if (!always && !cls().signals.includes(kind)) return;
@@ -241,6 +297,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   };
 
   const notes: string[] = [];
+  const hints: ElanHint[] = [...(req.hints ?? []),
+    ...Object.entries(req.area ?? {}).map(([k, v]): ElanHint => ({ kind: 'area', from: req.owner, text: `${k}=${v}` }))];
   let stopReason: string | null = null;
   let stage = 'wake'; let steps = 0; let ticks = 0;
   const live = new Map<string, string>(); // unit → worker id
@@ -248,9 +306,11 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   const done = (async (): Promise<ElanResult> => {
     const startedMs = deps.now().getTime();
     const effCap = Math.min(req.parentCap ?? 3, spec.cap) as CapLevel;
+    // a world fact the receptor could not read is named (typed · never guessed): one need.resource «unobservable» signal each
+    for (const m of workdir?.missing ?? []) signal('need.resource', `unobservable: world fact workdir.${m.fact} — ${m.why}`, true);
     let verdict: 'done' | 'failed' = 'failed'; let reason = ''; let selfDestruct = false;
     const needsApproval: string[] = []; const skillsRun: string[] = []; const recalled: string[] = []; let lessonApplied = false;
-    const organs: { unit: string; organ: string; ok: boolean | null }[] = [];
+    const organs: { unit: string; organ: string; ok: boolean | null; refused?: string }[] = [];
     const cleanups: FleetCleanup[] = [];
     const leases: ElanLease[] = [];
     let memory: ElanMemory | null = null;
@@ -330,6 +390,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
         // notes from any surface (eln elan steer · a fleet send from another process) reach the next organ ⊕ the live ones
         for (const n of ledger.takeNotes(id, deps.holder)) {
           notes.push(`${n.from}: ${n.text}`);
+          hints.push({ kind: 'steer', from: n.from, text: n.text.slice(0, 200) });
           for (const wid of live.values()) await deps.fleet.steer(wid, n.text).catch(() => undefined);
         }
         if (stopReason || ledger.get(id)?.stopRequested) { reason = `stopped: ${stopReason ?? ledger.get(id)?.stopRequested}`; selfDestruct = true; return 'fail'; }
@@ -374,19 +435,63 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
         // spawn inside the tick budget (a heavy call starts only with heavy_floor_sec left)
         for (const u of mine) {
           if (u.done || live.has(u.unit)) continue;
-          if (live.size >= cls().parallel) break;
+          if (live.size >= Math.min(cls().parallel, slots.slots)) break;
           if (budgetOver()) break;
           const usedSec = (deps.now().getTime() - tickStart) / 1000;
           if (spec.tick.budgetSec - usedSec < spec.tick.heavyFloorSec) break;
           const rung = ladder[u.rung]!;
           const r = await deps.fleet.spawn({ target: rung, goal: composeGoal(u.unit), owner: id, parent: `elan:${id}`,
-            params: { env, leases: leases.map(l => ({ name: l.name, leaseId: l.leaseId })), locations: world.locations, weight, elan: id } });
+            // ELAN-ORGAN-REPO-PARAM (12-03 land-repair-task on gcp3: 8 child-harness spawns refused «a child harness needs
+            // params.repo» → budget suicide): the world's repo location is the organ's repo (the driver's own key).
+            // ELAN-WORKDIR-CONTRACT: the run contract rides along — the organ's body derives its own dirs from it, never from PATH/HOME
+            params: { env, leases: leases.map(l => ({ name: l.name, leaseId: l.leaseId })), locations: world.locations, weight, elan: id,
+              ...(world.locations.repo ? { repo: world.locations.repo } : {}), ...(workdir ? { workdir } : {}) } });
           steps += 1;
           if (r.ok) live.set(u.unit, r.workerId);
-          else { organs.push({ unit: u.unit, organ: rung, ok: null }); u.consec += 1; totalFailures += 1; deps.log('elan.organ.refused', { elan: id, rung, refused: r.refused }); }
+          else { organs.push({ unit: u.unit, organ: rung, ok: null, ...(r.refused ? { refused: String(r.refused).slice(0, 200) } : {}) }); u.consec += 1; totalFailures += 1; deps.log('elan.organ.refused', { elan: id, rung, refused: r.refused }); }
         }
         ledger.update(id, deps.holder, { lastTickAt: deps.now().toISOString(), steps, weight });
         if (units.some(u => !u.done)) await deps.sleep(spec.tick.everySec * 1000);
+      }
+      return 'ok';
+    };
+
+    /** The graph body step (ELAN-MISSION-VIA-HARNESS-GRAPH): each unit walks the body graph once per attempt — the graph's own
+     *  autopsy routes repair inside the run; a failed body counts as one failure; needs-human names the world question once. */
+    const bodies: NonNullable<ElanResult['bodies']>[number][] = [];
+    const bodyStep = async (graphRef: string | null, scope: readonly string[] | null): Promise<'ok' | 'fail'> => {
+      if (!graphRef) { reason = 'workflow: an elan-graph node names no input.graph'; return 'fail'; }
+      if (!deps.graphBody) { reason = `workflow: no graph body port for ${graphRef} in this process`; return 'fail'; }
+      const mine = scope ? units.filter(u => scope.includes(u.unit)) : units;
+      for (const u of mine) {
+        let attempt = 0;
+        while (!u.done) {
+          ticks += 1;
+          const over = budgetOver();
+          for (const n of ledger.takeNotes(id, deps.holder)) { notes.push(`${n.from}: ${n.text}`); hints.push({ kind: 'steer', from: n.from, text: n.text.slice(0, 200) }); }
+          if (stopReason || ledger.get(id)?.stopRequested) { reason = `stopped: ${stopReason ?? ledger.get(id)?.stopRequested}`; selfDestruct = true; return 'fail'; }
+          if (over) { reason = over; selfDestruct = true; return 'fail'; }
+          attempt += 1; steps += 1;
+          const b = await deps.graphBody({ elan: id, unit: u.unit, ask: composeGoal(u.unit), graph: graphRef, world, workdir, attempt });
+          bodies.push({ unit: u.unit, graph: graphRef, outcome: b.outcome, steps: b.path.length, autopsies: [...b.autopsies], supervisor: b.supervisor, minutes: b.minutes ?? 0, calls: b.calls ?? 0 });
+          let pass = b.ok; const ev: string[] = [];
+          if (pass) for (const check of doneWhen) {
+            const j = await (deps.judge ?? defaultDoneWhenJudge)(check, { unit: u.unit, result: { ok: b.ok, summary: b.summary }, pack, world });
+            ev.push(j.evidence);
+            if (j.ok !== true) pass = false;
+          }
+          organs.push({ unit: u.unit, organ: `graph:${graphRef}`, ok: pass });
+          ledger.update(id, deps.holder, { lastTickAt: deps.now().toISOString(), steps, weight });
+          if (pass) { u.done = true; u.evidence = ev.join(' · ') || b.summary; break; }
+          totalFailures += 1; u.evidence = ev.join(' · ') || b.summary;
+          if (b.outcome === 'needs-human') {
+            // the body asked the world a question it cannot answer from inside — one card, the run stops here (the world may answer it)
+            const card = `${u.unit}: ${b.summary}`;
+            needsApproval.push(card); signal('proposal', `${card} — the body graph ended at needs-human`, true);
+            reason = `needs approval: ${card}`; return 'fail';
+          }
+          if (totalFailures >= spec.selfDestruct.maxFailures) { reason = `repeated failure ${totalFailures} ≥ max_failures ${spec.selfDestruct.maxFailures}`; selfDestruct = true; return 'fail'; }
+        }
       }
       return 'ok';
     };
@@ -406,6 +511,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
         visits.set(node, (visits.get(node) ?? 0) + 1);
         if (visits.get(node)! > n.maxVisits) { reason = `workflow: ${node} over max_visits ${n.maxVisits}`; outcome = 'fail'; break; }
         if (n.recipe === 'handler:elan-work') outcome = await workStep(workUnitsOf(n));
+        else if (n.recipe === 'handler:elan-graph') { outcome = await bodyStep(bodyGraphOf(n), workUnitsOf(n)); if (outcome === 'fail' && needsApproval.length) break; }
         else if (n.recipe === 'handler:elan-approval') {
           const card: ElanApprovalCard = { elan: id, template: t.id, node: node, card: approvalCardOf(n) ?? node };
           const answer = deps.approval ? await deps.approval.ask(card) : null;
@@ -509,9 +615,11 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       world: { name: world.name, minimal: world.minimal, reason: worldReason }, area: area.id, steps, ticks, organs,
       units: units.map(u => ({ unit: u.unit, done: u.done, evidence: u.evidence })), recalled, lessonApplied,
       recipes: recipes.map(r => r.id), skillsRun, needsApproval, packVersion: pack.version,
-      cleanse: { organsStopped: stopped, worktreesLeft: cleanups.reduce((n, c) => n + c.left.length, 0), leases: leases.length, revoked, values: 0, residue },
+      cleanse: { organsStopped: stopped, worktreesLeft: cleanups.reduce((n, c) => n + c.left.length, 0), leases: leases.length, revoked, values: 0, residue,
+        autopsyKept: cleanups.flatMap(c => (c.kept ?? []).map(k => k.path)) },
       signals: signals.sent, devices, selfDestruct,
       graph: { version: graphNow.version, hash: graphNow.hash, changes: graphChanges },
+      workdir, hints, ...(bodies.length ? { bodies } : {}),
     };
     deps.log('elan.end', { elan: id, verdict, reason, weight, steps, ticks, warm: claim.warm, residue: residue.length });
     return result;
@@ -521,6 +629,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     id, done,
     async note(text) {
       notes.push(text);
+      hints.push({ kind: 'steer', from: 'note', text: text.slice(0, 200) });
       for (const wid of live.values()) await deps.fleet.steer(wid, text).catch(() => undefined);
     },
     stop(r) { stopReason = r; },

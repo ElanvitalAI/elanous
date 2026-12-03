@@ -1,0 +1,98 @@
+# Department Elan template — admin-sheet (ELAN-DEPT-TEMPLATES · 0.4.5 · 대표 12-03 경동기획 «전시 행사 준비 한 번에»). One instance makes its
+# department's artifact for one RFP and writes an elanous/elan-artifact@1 envelope (graphs/loop-agents/_shared/elan-artifact.yaml) into
+# $ELANOUS_ELAN_ARTIFACTS — the event-prep organ's captain aggregates the envelopes (aggregate@1). Body = the shared kind elan.life
+# (src/loop-agent/v5/elan-life.ts · no template code). `brain:` = a uses.yaml loop-voice grade or route id (kit/elan-organ/brain.ts).
+# Run alone: eln elan run admin-sheet --goal "…" · in an organ: graphs/loop-agents/_organs/event-prep/organ.yaml (level live).
+apiVersion: elanous/loop-agent@3
+mode: task
+brain: brain-base
+manifest:
+  name: admin-sheet
+  version: 0.1.0
+  description: "행정 엘란 — 예산·일정 엑셀(살아 있는 수식) · 부스 면적·총액·기간을 봉투 facts 로 · elan-artifact@1 봉투"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: admin-sheet
+    kpis: [elan_done_ratio, elan_residue, elan_feather_share]
+identity:
+  id: admin-sheet
+  address: ADMIN-SHEET
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+goal: "예산 시트 산출물과 elan-artifact@1 봉투를 $ELANOUS_ELAN_ARTIFACTS 에 쓰고 마지막 요약을 elan-artifact@1 <envelope path> 로 끝낸다"
+policies:
+  wall_min: 90                 # one instance's wall budget
+  ticks_max: 40                # supervise ticks of one instance
+  organs_max: 8                # organs grown by one instance
+  climb_after: 2               # failures of one organ before the next is grown — 2: a department body retries its organ once (12-04 real run: the minimal world offers one rung, so 1 = one failed capsule killed the Elan)
+  max_failures: 4              # self-destruct after this many failures
+  recall_top_k: 6
+  forget_after_d: 30
+  max_lessons: 4
+  pack_promote_areas: 2        # a verified lesson joins the Elan pack after this many areas
+  max_active: 3
+  max_warm: 2
+  warm_ttl_min: 120
+  tick_budget_sec: 90          # v4 main-tick budget
+  heavy_floor_sec: 15
+  tick_every_sec: 20
+  parallel_one: 1
+  parallel_heavy: 3
+  feather_words_max: 12
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 0.8
+  residue_max: 0
+  feather_share_min: 0.2
+task:
+  done_when: ["probe:artifact"]
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, child-harness], start: subagent, climb_after_failures: $policies.climb_after }
+  secret_scope: []
+  memory_scope: { area_key: [repo], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L2
+  domain_pack: pack.yaml
+  signals: [need.resource, state.health, result.evidence, proposal]
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: one-recipe, secrets: false, world: cached, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, result.evidence], parallel: $policies.parallel_one, proposals: false }
+    heavy: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, state.health, result.evidence, proposal], parallel: $policies.parallel_heavy, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "비율" }
+done_when:
+  - "산출물 파일과 elan-artifact@1 봉투 기록"
+never_auto:
+  - "근거 없는 사실을 만들지 않는다"
+soul:
+  purpose: "예산 시트 제작"
+  values: ["산출물의 실제 값만 기록", "누락은 명시"]
+  do_not: ["없는 결과를 성공으로 보고"]
+  voice: "산출물과 근거를 짧게 보고"
+  serves: ["행사 준비"]
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: $policies.residue_max
+levels:
+  start: live
+  values: [live, shadow, off]

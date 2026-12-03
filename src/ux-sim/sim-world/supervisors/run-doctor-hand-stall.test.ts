@@ -39,6 +39,6 @@ describe('SIM-WORLD supervisors · RUN-DOCTOR-HAND-STALL-OWNER', () => {
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
-    });
+    }, 60_000); // 출처: #41657 scene · 2 engines in-process — bun 기본 5초는 부하 호스트에서 6~24초 실측(gcp1 load 110+ · seed 1 = 콜드 import)
   }
 });

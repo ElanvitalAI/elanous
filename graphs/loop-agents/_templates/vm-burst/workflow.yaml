@@ -1,0 +1,23 @@
+# The VM burst life (graph runner v2 YAML) — every failure still walks to ttl-stop: a burst never ends with its VM left running.
+# No approval card: the money decision was the guardian's ladder rung ③ (inside res-budget.yaml ⊕ fire_vm_burst_per_day_max). Step
+# texts = pack.yaml recipes. cap L1 — no self-grown graph change while a paid VM runs.
+graph_id: elan-vm-burst
+version: 1
+entry_node: lease-active
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: lease-active, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [lease-active] } }
+  - { node_id: host-ready, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [host-ready] } }
+  - { node_id: hand-onboard, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [hand-onboard] } }
+  - { node_id: ttl-stop, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [ttl-stop] } }
+  - { node_id: receipt, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [receipt] } }
+  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+edges:
+  - { from: lease-active, on: outcome, map: { ok: host-ready, fail: ttl-stop } }
+  - { from: host-ready, on: outcome, map: { ok: hand-onboard, fail: ttl-stop } }
+  - { from: hand-onboard, on: outcome, map: { ok: ttl-stop, fail: ttl-stop } }
+  - { from: ttl-stop, on: outcome, map: { ok: receipt, fail: failed } }
+  - { from: receipt, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: done, fail: failed } }

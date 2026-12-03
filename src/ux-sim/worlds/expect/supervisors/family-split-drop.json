@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-FAMILY-SPLIT-DROP": {
+      "expect": "green",
+      "greenSince": "2026-12-01 FAMILY-SPLIT-DROP (PR #41308)",
+      "reason": "Unified seat turn policy (400, repeat stop 12, no forced exploration cut, drops measured-family discipline), member chat cap 24 (cap 12 forbidden), design-driven exemption for gpt & open-weight while keeping gemini/local tamed and provider wire guards intact (5 seeds · legacy+graph)"
+    }
+  }
+}

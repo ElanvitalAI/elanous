@@ -4,7 +4,7 @@ import { debug } from '../src/debug/log.js';
 
 type DebugEvent = { category: string; event: string; data: Record<string, unknown> | undefined };
 type ExtensionClient = {
-  extNotification?: (method: string, params: Record<string, unknown>) => Promise<void>;
+  extNotification?: (method: string, params: Record<string, unknown>) => void;
   extMethod?: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
 };
 
@@ -14,7 +14,8 @@ afterEach(() => logSpy?.mockRestore());
 
 function clientForTest(): ExtensionClient {
   const agent = new AcpAgent({ backendId: 'claude', cwd: process.cwd(), log: () => {} });
-  return (agent as unknown as { buildClient(): ExtensionClient }).buildClient();
+  // ACP-SDK-2X — the link host AcpAgent hands the SDK app (vendor notifications arrive through `onNotification('*')`).
+  return (agent as unknown as { linkHost(): ExtensionClient }).linkHost();
 }
 
 describe('AcpAgent vendor extension notifications', () => {
@@ -26,7 +27,7 @@ describe('AcpAgent vendor extension notifications', () => {
     const params = { mcpServers: [], prompt: 'must-not-appear-in-observation' };
     const client = clientForTest();
 
-    await expect(client.extNotification?.('_x.ai/mcp/servers_updated', params)).resolves.toBeUndefined();
+    expect(client.extNotification?.('_x.ai/mcp/servers_updated', params)).toBeUndefined();
 
     const notification = events.find(({ category, event }) => category === 'acp.client' && event === 'ext-notification');
     expect(notification?.data).toEqual({

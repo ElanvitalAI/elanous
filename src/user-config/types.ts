@@ -47,10 +47,10 @@ export type LLMProviderName =
   // route through the existing 'local' provider — these `kimi/qwen/glm`
   // entries name the *cloud* surface only.
   | 'kimi' | 'qwen' | 'glm'
-  // 대표 2026-09-23 — OpenAI 호환 게이트웨이. kimi·qwen·glm 의 «첫 실제 경로»(모델 id `openrouter/<vendor>/<model>`).
+  // CEO 2026-09-23 — OpenAI 호환 게이트웨이. kimi·qwen·glm 의 «첫 실제 경로»(모델 id `openrouter/<vendor>/<model>`).
   | 'openrouter'
   | 'opengateway' | 'timelyrouter'
-  // 대표 2026-10-10 (BEDROCK-PROVIDER) — AWS Bedrock 의 Claude. 자격 = AWS 기본 자격 체인 · 명시 선택 전용(auto·폴백 후보 아님).
+  // CEO 2026-10-10 (BEDROCK-PROVIDER) — AWS Bedrock 의 Claude. 자격 = AWS 기본 자격 체인 · 명시 선택 전용(auto·폴백 후보 아님).
   | 'bedrock' | 'hq-proxy';
 
 /** Provider-agnostic reasoning intensity. The HUD click cycle and the
@@ -62,7 +62,7 @@ export type LLMProviderName =
  *  in granularity (codex has effort + summary, anthropic has
  *  budget_tokens, etc.) but the user-facing surface stays a single
  *  level for cross-provider muscle memory. */
-/** ⭐ `xhigh` 추가(대표 2026-09-23). 📏 Codex API 가 400 으로 직접 답한 지원값은
+/** ⭐ `xhigh` 추가(CEO 2026-09-23). 📏 Codex API 가 400 으로 직접 답한 지원값은
  *  `none·minimal·low·medium·high·xhigh·max` 일곱이고, 실호출로 `xhigh`·`max` 수용을 확인했다.
  *  ⛔ 이 타입은 «provider 공통» 축이다 — `xhigh` 를 못 받는 provider·모델(anthropic·gemini·grok,
  *  그리고 `reasoningEffortCeiling` 이 high 이하인 모델)에서는 «high 로 깎인다»(wire 변환에서).
@@ -100,7 +100,7 @@ export interface LLMConfig {
    *  = no rotation configured (no `next` to advance to). */
   rotation?: RotationEntry[];
   /** ⭐⭐ codex «계정» 자동 회전 — 주간 리밋에 걸린 계정에서 다른 계정으로 넘긴다(`S4`).
-   *  ⛔ **기본 ON** (대표 결정 2026-08-05) — `false` 일 때만 꺼진다.
+   *  ⛔ **기본 ON** (CEO 결정 2026-08-05) — `false` 일 때만 꺼진다.
    *  ⛔ 이것은 provider 회전(`rotation`)과 «다른 축»이다: 저 축은 provider·모델을 바꾸고,
    *    이 축은 «같은 provider 안에서 어느 계정의 토큰을 쓸지»를 바꾼다.
    *  리셋 크레딧 자동 소비는 별도 일일 상한으로 제한한다. */
@@ -110,7 +110,7 @@ export interface LLMConfig {
   podHostAcpReview?: boolean;
   /** ⭐⭐ codex 계정 «알림» — 회전·리셋크레딧 소비를 텔레그램 등 outbound 로 보낼지.
    *  ⛔ **기본 ON** — `false` 일 때만 조용해진다.
-   *  ⛔⭐ 위 `codexAccountRotation` 과 «다른 축»이다(대표 지시 2026-08-17 *"회전을 끄라는 게
+   *  ⛔⭐ 위 `codexAccountRotation` 과 «다른 축»이다(CEO 지시 2026-08-17 *"회전을 끄라는 게
    *    아니라 텔레그램 알림만"*). 종전엔 노브가 회전 하나뿐이라 알림을 끄면 «구독 과금 경로»까지
    *    죽었고, 그러자 한도 100% 계정에 고정되는 반대편 사고로 갔다(실측 30분 133건 → 회전 정지).
    *  ⛔ 꺼도 «조용히» 사라지지 않는다 — `oauth.codex-account / outbound-suppressed` 로 남는다. */
@@ -130,29 +130,29 @@ export interface LLMConfig {
   codexAccountHostWeights?: Record<string, Record<string, number>>;
   /** Automatic reset-credit uses across all Codex accounts per UTC day; default 1, 0 disables. */
   codexResetAutoConsumePerDay?: number;
-  /** 대표 2026-09-28 «크레딧 사용 허가» — 주간 한도가 찬 codex 계정도 «선불 크레딧으로 계속» 쓴다(서버가 한도 소진 시 크레딧으로 넘긴다).
+  /** CEO 2026-09-28 «크레딧 사용 허가» — 주간 한도가 찬 codex 계정도 «선불 크레딧으로 계속» 쓴다(서버가 한도 소진 시 크레딧으로 넘긴다).
    *  켜면 회전이 «후보 없음»(→ grok 폴백) 대신 지금 계정에 머물고, Pod 배분도 찬 계정을 사용률 낮은 순으로 쓴다.
    *  순서는 여전히 «구독 잔량이 남은 계정 먼저». 기본 꺼짐(크레딧은 돈이다). */
   codexCreditsAllowed?: boolean;
-  /** 대표 2026-09-28 codex «한도 정책» — 한도가 차면 무엇을 하나(`src/oauth/codex-quota-policy.ts` 가 canonical):
+  /** CEO 2026-09-28 codex «한도 정책» — 한도가 차면 무엇을 하나(`src/oauth/codex-quota-policy.ts` 가 canonical):
    *  `within-quota`(한도 안에서만 · 전부 차면 멈춤) · `fallback`(한도 안 ⊕ 폴백 체인 · 기본) · `credits`(크레딧까지).
    *  회전·Pod 배분·폴백·매시 한도 알림이 «이 한 값»을 같이 읽는다. 없으면 옛 `codexCreditsAllowed` 를 읽는다. */
   codexQuotaPolicy?: 'within-quota' | 'fallback' | 'credits';
   /** SUBSCRIPTION-EXHAUST-REROUTE (0.2.24) — codex 선불 크레딧 «예비분». 잔액이 이 값 이하로 «알려지면» 크레딧을 쓰지 않고
    *  회전이 `no-candidate` 를 내 폴백(우선 openrouter)으로 넘긴다. 잔액을 모르면 종전. 없으면 2000(`DEFAULT_CODEX_CREDIT_RESERVE`). */
   codexCreditReserve?: number;
-  /** CODEX-CREDIT-ACCOUNTS (대표 11-27 15:1x) — 유료 크레딧을 쓸 수 있는 codex 계정만(예 `["default"]`). 목록 밖 계정은 구독 전용
+  /** CODEX-CREDIT-ACCOUNTS (CEO 11-27 15:1x) — 유료 크레딧을 쓸 수 있는 codex 계정만(예 `["default"]`). 목록 밖 계정은 구독 전용
    *  (창이 차면 멈춘다). 없으면 종전(잔액 확인된 모든 계정). resource facts `creditAccounts.openai-codex` 가 있으면 그것이 먼저다.
    *  ⛔ 크레딧의 문은 여전히 `codexQuotaPolicy` 다 — 이 목록은 그 안에서 좁히기만 한다. */
   codexCreditAccounts?: string[];
   /** Grok weekly launch usage ceiling (percent); defaults to 80. */
   grokWeeklyCapPct?: number;
-  /** 대표 2026-10-11 ZAI-CODING-PLAN-PROVIDER — `glm` 직결(Z.ai 코딩 엔드포인트 · `ZAI_API_KEY` 가 있을 때만 선다).
+  /** CEO 2026-10-11 ZAI-CODING-PLAN-PROVIDER — `glm` 직결(Z.ai 코딩 엔드포인트 · `ZAI_API_KEY` 가 있을 때만 선다).
    *  `overage` = 플랜 창이 차면 무엇을 하나(codex `codexQuotaPolicy` 와 같은 축 · `src/llm/zai-coding-plan.ts` 가 canonical):
    *  `stop`(멈춤 · 기본) · `balance`(계정 잔액 «extra usage» 로 계속 · 잔액/월 상한이면 OpenRouter) · `openrouter`(바로 OpenRouter).
    *  `maxConcurrent` = 프로세스당 동시 호출 상한(기본 3). */
   zaiCodingPlan?: { overage?: 'stop' | 'balance' | 'openrouter'; maxConcurrent?: number };
-  /** ⭐⭐ codex 가 «소진된 뒤» 갈 곳을 «순서»로 정한다 (대표 2026-08-13).
+  /** ⭐⭐ codex 가 «소진된 뒤» 갈 곳을 «순서»로 정한다 (CEO 2026-08-13).
    *
    *  값: `['codex-rotate', 'grok']` 등 — 아는 칸은 `FALLBACK_STEPS`, 모르는 이름은 버린다(관측에 남는다).
    *  `openrouter` 는 명시적 체인·`llm.openrouter.fallbackModel`·API 키가 모두 있어야 한다(유료).
@@ -454,7 +454,7 @@ export interface DefaultSkillDirsOptions {
 
 export interface ObsidianConfig {
   vault: string;
-  /** 격리(test) 우주의 «쓰기 시험» 볼트(예 `elantest`) — 읽기는 늘 `vault`. 볼트 쓰기 가드의 허용 목록에 든다(대표·🅞 2026-09-26). */
+  /** 격리(test) 우주의 «쓰기 시험» 볼트(예 `elantest`) — 읽기는 늘 `vault`. 볼트 쓰기 가드의 허용 목록에 든다(CEO·🅞 2026-09-26). */
   testVault?: string;
 }
 
@@ -715,8 +715,6 @@ export interface SelfImplementToolConfig {
   draftSweepCloseCap?: unknown;
   /** RUN-TTL sweep step: `shadow` (default) only logs; `live` sends the resync memo / adds `elanous:needs-rebase`. Cap absent or invalid = 30. */
   runTtl?: { mode: 'shadow' | 'live'; cap?: number };
-  /** TA-GRAPH-1124 PR-3: self-implement pipeline driver (`'legacy'` default, `'graph'` runs `si-pipeline.yaml`). */
-  engine?: 'legacy' | 'graph';
   /** STOP-AUTOHEAL: `shadow` (default) only records what the stop dispatcher would do (`event='autoheal'`); `live` runs the injected heal seams once per run per stop class. */
   autoheal?: { mode: 'shadow' | 'live' };
   /** 사용자 자식 모델 선호. 없으면 해석기가 auto + fallbackChain 으로 만든다.
@@ -756,11 +754,11 @@ export interface RunDevHarnessToolConfig {
 
 /** `SelfOrchestrate` 툴 표면.
  *
- *  ⛔⭐⭐ **왜 «기본 off» 인가**(대표 결정 2026-08-20 · RFC-one-door-many-entrances P5):
+ *  ⛔⭐⭐ **왜 «기본 off» 인가**(CEO 결정 2026-08-20 · RFC-one-door-many-entrances P5):
  *  ***흡수가 이미 끝났다.*** `SelfImplement` 가 `goals[]`·`concurrency`·`decompose`·`auto_merge` 를
  *  전부 받고, 그 인자가 있으면 ***`SelfOrchestrate` 와 «같은 함수»***(`runSelfOrchestrateCliCommand`)로 간다.
  *  ⇒ 🔑 두 툴이 같은 곳으로 가므로 «둘째 문»은 능력이 아니라 ***파편화***다.
- *  ⛔ 이것은 「덜 쓰니까 내린다」가 «아니다» — 호출 수와 무관한 «결정»이다(대표).
+ *  ⛔ 이것은 「덜 쓰니까 내린다」가 «아니다» — 호출 수와 무관한 «결정»이다(CEO).
  *  ⚠️ CLI(`elanous self orchestrate`)는 «남는다» — 모델 표면만 내린다(RunDevHarness 선례와 동형).
  *  🩹 되돌리려면 `tools.selfOrchestrate.modelSurface = true`. */
 export interface SelfOrchestrateToolConfig {
@@ -875,7 +873,7 @@ export interface ShellConfig {
   allowDashboardRunShell: boolean;
 }
 
-/** ER1 — 액티브 덤퍼(오류 자동 보고). 기본 켬(첫 실행 안내 한 번 · 대표 10-01) · 신원(email/telegramUser)은 따로 «예»일 때만. */
+/** ER1 — 액티브 덤퍼(오류 자동 보고). 기본 켬(첫 실행 안내 한 번 · CEO 10-01) · 신원(email/telegramUser)은 따로 «예»일 때만. */
 export interface ErrorReportsConfig {
   /** false = never send. Absent retains the feature but sending waits for the first-run notice. */
   enabled?: boolean;
@@ -911,10 +909,6 @@ export interface DashboardConfig {
    *  to passing `--benchmark` on every invocation. CLI `--benchmark`
    *  still forces it on regardless of this setting. */
   benchmark?: boolean;
-  /** Whether global virtual-window switching keys are registered.
-   *  Defaults off so optional window navigation does not occupy keys
-   *  required by essential input, reading, and escape controls. */
-  enableVirtualWindowSwitchKeys: boolean;
   /** First-screen boot banner. Absent = `minimal`: only failures and first-run
    *  guidance reach the transcript; healthy daemon/PWA/hitl-port rows move to
    *  `/status`. `full` restores the historical band. */
@@ -948,16 +942,12 @@ export type VwKnownName = 'acp' | 'sim' | 'iul';
 
 export interface VwEntryConfig {
   resident: boolean;
-  foregroundOnStartup: boolean;
 }
 
 export interface VwConfig {
   windowNames: Record<string, string>;
   paneNames: Record<string, string>;
   entries: Record<VwKnownName, VwEntryConfig>;
-  simResident: boolean;
-  iulResident: boolean;
-  iulForegroundOnStartup: boolean;
   order: VwKnownName[];
 }
 
@@ -1138,7 +1128,7 @@ export interface TasteConfig {
 
 /** 웹 검색 프로바이더 게이트(sparse · 기본 OFF).
  *
- *  ⛔⭐ **왜 「기본 OFF」인가** — 대표 2026-08-06: tavily 는 콜당 싸지만(basic 1cr·~1s)
+ *  ⛔⭐ **왜 「기본 OFF」인가** — CEO 2026-08-06: tavily 는 콜당 싸지만(basic 1cr·~1s)
  *  **상시 경로에 켜져 있어** 크론 디깅·deep 리서치가 돌 때마다 고정비가 됐다.
  *  ***「싸다」와 「늘 켜 둔다」는 다른 축이다.*** 그래서 «능력은 남기고 상시성만» 끈다 —
  *  구현(`src/web-search/tavily.ts`)은 그대로 두고 등록만 이 스위치가 정한다.

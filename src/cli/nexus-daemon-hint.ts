@@ -42,7 +42,8 @@ export function isNexusDaemonLive(opts: NexusDaemonHintOpts = {}): boolean {
 /** One-line boot banner shown when the dashboard launches while a NEXUS
  *  daemon is live on this host. Pure formatter; never thrown. */
 export function nexusDaemonLiveHint(): string {
-  return '[elanous] entry: dashboard (a NEXUS daemon is live — `elanous nexus pwa show`)';
+  // SUB-ONBOARDING-ZERO-FRICTION (Windows recording 12-03): the first line a new user sees — plain English, no internal words.
+  return '[elanous] Elanous is also running in the background — open the web app with `elanous nexus pwa show`';
 }
 
 /** Production lock probe — reads the NEXUS lock, verifies the holder

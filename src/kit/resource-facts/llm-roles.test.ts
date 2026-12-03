@@ -36,7 +36,7 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
   // TC-SUPER-AGENT is TC's shadow — the same tier as TC (CEO 12-01 18:3x)
   for (const a of ['TC', 'UX', 'MK', 'TC-SUPER-AGENT']) {
     expect(aliases(p, { address: a }, 'subscription')).toEqual(['terra']);
-    expect(aliases(p, { address: a }, 'no-subscription')).toEqual(['or-neon', '|', 'grok']);
+    expect(aliases(p, { address: a }, 'no-subscription')).toEqual(['or-hydrogen', '|', 'grok']);
   }
   // super / high / base loops come from the loop-voice grades (LLM-COST-DOWN CEO 12-01 23:1x «상을 grok 구독, 중을 glm 구독, 하를 luna 로»)
   expect(aliases(p, { address: 'GUARDIAN' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:luna-openrouter']);
@@ -47,7 +47,7 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
   expect(aliases(p, { address: 'RUN-DOCTOR' }, 'subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:luna-openrouter']);
   expect(aliases(p, { address: 'ADMIN' }, 'subscription')).toEqual(['route:luna-openrouter', '|', 'route:glm-plan']);
   // hands · review · author
-  expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'luna', 'glm', 'grok', 'or-neon']);
+  expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'luna', 'glm', 'grok', 'or-hydrogen']);
   expect(aliases(p, { use: 'hand-medium' }, 'no-subscription')).toEqual(['glm', 'glm-flash', '|', 'grok', 'or-glm']);
   expect(modelForIn(p, { use: 'hand-medium' }, 'no-subscription')!.mix).toEqual({ glm: 50, 'glm-flash': 50 });
   expect(modelForIn(p, { use: 'review' }, 'no-subscription')!.mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
@@ -104,8 +104,8 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
   expect(said.length).toBe(1);
   // the views follow the phase
   const tiers = (ph: SubscriptionPhase) => (composeLlmAccounts(p, ph).hand_models as { tiers: Record<string, string[]> }).tiers;
-  expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-neon'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
-  expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-neon'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash'] });
+  expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
+  expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-hydrogen'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash'] });
   expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
   expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 50, 'claude-acp': 50 });
   expect(aliases(p, { address: 'TC' }, now.phase)).toEqual(['terra']);
@@ -135,8 +135,8 @@ test('lint refusals: eln OP not sol · an actor with no tier / two tiers · a mi
   p = clone(); roles(p).tiers.author!.subscription = { order: ['or-glm'] };
   expect(lintLlmPack(p)).toContain('roles.yaml tiers.author.subscription: GLM is never an author (CEO 11-01) — or-glm');
   expect(lintLlmPack(p).some(e => e.startsWith('roles.yaml tiers (author).subscription: the author runs codex sol while codex is there (CEO 12-01 18:3x) — got or-glm='))).toBe(true);
-  p = clone(); roles(p).tiers.author!['no-subscription'] = { order: ['or-neon'] };
-  expect(lintLlmPack(p).some(e => e.startsWith('roles.yaml tiers (author).no-subscription: the author runs Claude opus over ACP without codex (CEO 12-01 18:3x) — got or-neon=openrouter/'))).toBe(true);
+  p = clone(); roles(p).tiers.author!['no-subscription'] = { order: ['or-hydrogen'] };
+  expect(lintLlmPack(p).some(e => e.startsWith('roles.yaml tiers (author).no-subscription: the author runs Claude opus over ACP without codex (CEO 12-01 18:3x) — got or-hydrogen=openrouter/'))).toBe(true);
   p = clone(); roles(p).tiers.review!.subscription!.fallback = ['glm'];
   expect(lintLlmPack(p)).toContain('roles.yaml tiers.review.subscription: GLM is never a reviewer (CEO 11-01) — glm');
   p = clone(); roles(p).tiers.seat!['no-subscription'] = { order: ['terra'] };
@@ -189,10 +189,14 @@ test('LLM-POLICY-PHASE-HAND-ORDER: codex return switches hand order + implement 
   for (const t of ['medium', 'easy'] as const) {
     expect(subPlan.protect?.tiers).toContain(t);
     expect(subPlan.protect?.payers).toContain('openai-codex');
-    const got = pickHandModel(t, healthy, { plan: subPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk });
+    // a codex window burning at/over pace 1.0 → protected; HAND-BRAIN-KEEP-SUB (대표 12-03): an unknown pace is not protected.
+    const got = pickHandModel(t, healthy, { plan: subPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk, paceOf: () => 1.2 });
     expect(got.via).toBe('subscription-headroom');
     expect(got.provider).not.toBe('openai-codex');   // codex protection: the subscription pick in a protected tier is never codex
     expect(got.model).toBe(expectedPick(subPlan, t, 'subscription-headroom'));
+    const unknownPace = pickHandModel(t, healthy, { plan: subPlan, paysBySubscription: paysSub, creditsAllowed: creditsOk, paceOf: () => null });
+    expect(unknownPace.via).toBe('subscription-headroom');
+    expect(unknownPace.provider).toBe(subPlan.tiers[t].find(x => x.uses.implementation !== false && paysSub(x.accounts))!.provider);
   }
 
   const subShow = llmPolicyShowLines(p, { dir: PACK, lint: [], nowMs: T0, phase: { phase: 'subscription', since: '2026-12-02T07:00:00.000Z', why: 'L0', changed: false, held: false, from: null } });

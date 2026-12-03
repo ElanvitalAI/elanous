@@ -7,7 +7,8 @@
 //     FIFO queue when steer is absent / returns false / throws.
 
 import { afterEach, describe, test, expect, beforeEach, mock, spyOn } from 'bun:test';
-import { AgentSideConnection, ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
+import { openAcpLink } from '../src/acp/acp-client-link.js';
 import { AcpAgent } from '../src/acp/client.js';
 import { DualRoleManager } from '../src/acp/dual-role-manager.js';
 import { runAcpServer } from '../src/acp/server.js';
@@ -61,7 +62,7 @@ describe('DualRoleManager · clientSessionSteer', () => {
 });
 
 interface SteerHarness {
-  conn: ClientSideConnection;
+  conn: acp.ClientConnection;
   shutdown(): Promise<void>;
 }
 
@@ -84,10 +85,10 @@ async function bootSteerHarness(): Promise<SteerHarness> {
     shutdownSignal: shutdownCtrl.signal,
   });
   serverDone.catch(() => { /* shutdown */ });
-  const conn = new ClientSideConnection(() => ({
-    async sessionUpdate() {},
-    async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-  }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+  const conn = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, () => {})
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
   const transport: AcpTransportConnection = {
     readable: bridge.a.readable,
     writable: bridge.a.writable,
@@ -124,9 +125,9 @@ describe('AcpAgent elanous/session/steer', () => {
     logSpy = spyOn(debug, 'log').mockImplementation((category, event, data) => {
       events.push({ category, event, data });
     });
-    await harness.conn.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const { sessionId } = await harness.conn.newSession({ cwd: process.cwd(), mcpServers: [] });
-    const response = await harness.conn.extMethod('elanous/session/steer', { sessionId, text: 'turn addition' }) as { accepted: boolean };
+    await harness.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await harness.conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    const response = await harness.conn.agent.request('elanous/session/steer', { sessionId, text: 'turn addition' }) as { accepted: boolean };
     expect(response).toEqual({ accepted: true });
     expect(drainPendingUserInput(sessionId)).toEqual(['turn addition']);
     expect(events).toContainEqual({ category: 'acp.steer', event: 'accepted', data: { sessionId } });
@@ -138,17 +139,17 @@ describe('AcpAgent elanous/session/steer', () => {
     logSpy = spyOn(debug, 'log').mockImplementation((category, event, data) => {
       events.push({ category, event, data });
     });
-    await harness.conn.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    await expect(harness.conn.extMethod('elanous/session/steer', { sessionId: 'missing', text: 'x' }))
-      .resolves.toEqual({ accepted: false });
+    await harness.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    // Awaited directly: bun's `.resolves` does not turn the loop an SDK 2.x round trip needs.
+    expect(await harness.conn.agent.request<{ accepted: boolean }, Record<string, unknown>>('elanous/session/steer', { sessionId: 'missing', text: 'x' })).toEqual({ accepted: false });
     expect(events).toContainEqual({ category: 'acp.steer', event: 'unknown-session', data: { sessionId: 'missing' } });
   });
 
   test('AcpAgent sends text blocks to the extension and preserves their whitespace', async () => {
     const agent = new AcpAgent({ backendId: 'claude', cwd: process.cwd(), log: () => {} });
     let call: { method: string; params: unknown } | undefined;
-    (agent as unknown as { connection: { extMethod(method: string, params: unknown): Promise<unknown> } }).connection = {
-      async extMethod(method, params) {
+    (agent as unknown as { connection: { request(method: string, params: unknown): Promise<unknown> } }).connection = {
+      async request(method, params) {
         call = { method, params };
         return { accepted: true };
       },
@@ -160,19 +161,25 @@ describe('AcpAgent elanous/session/steer', () => {
   test('AcpAgent returns false for a real ACP peer that does not register the extension', async () => {
     const bridge = createInProcessAcpBridge();
     const agent = new AcpAgent({ backendId: 'claude', cwd: process.cwd(), log: () => {} });
-    (agent as unknown as { connection: ClientSideConnection }).connection = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(bridge.a.writable, bridge.a.readable));
-    new AgentSideConnection(() => ({
-      async initialize() {
-        return { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'unsupported-peer', version: '1' } };
+    // A real peer (SDK 2.x AgentApp) that serves the protocol methods and no extension (`*` unregistered).
+    acp.agent({ name: 'unsupported-peer' })
+      .onRequest(acp.methods.agent.initialize, async () =>
+        ({ protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'unsupported-peer', version: '1' } }))
+      .onRequest(acp.methods.agent.authenticate, async () => ({}))
+      .onRequest(acp.methods.agent.session.new, async () => ({ sessionId: 'peer-session' }))
+      .onRequest(acp.methods.agent.session.prompt, async () => ({ stopReason: 'end_turn' as const }))
+      .onNotification(acp.methods.agent.session.cancel, async () => {})
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+    (agent as unknown as { connection: unknown }).connection = await openAcpLink(acp.ndJsonStream(bridge.a.writable, bridge.a.readable), {
+      clientInfo: { name: 'steer-test', version: '1' },
+      clientCapabilities: {},
+      host: {
+        sessionUpdate() {},
+        async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
+        extNotification() {},
       },
-      async authenticate() { return {}; },
-      async newSession() { return { sessionId: 'peer-session' }; },
-      async prompt() { return { stopReason: 'end_turn' as const }; },
-      async cancel() {},
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+      backendId: 'claude',
+    });
     const events: Array<{ category: string; event: string; data: unknown }> = [];
     logSpy = spyOn(debug, 'log').mockImplementation((category, event, data) => {
       events.push({ category, event, data });
@@ -185,12 +192,12 @@ describe('AcpAgent elanous/session/steer', () => {
 
   test('AcpAgent recognizes structured unknown-method errors but preserves other failures', async () => {
     const agent = new AcpAgent({ backendId: 'claude', cwd: process.cwd(), log: () => {} });
-    (agent as unknown as { connection: { extMethod(): Promise<unknown> } }).connection = {
-      async extMethod() { throw { code: -32603, message: 'Internal error', data: { details: 'Method not found: elanous/session/steer' } }; },
+    (agent as unknown as { connection: { request(): Promise<unknown> } }).connection = {
+      async request() { throw { code: -32603, message: 'Internal error', data: { details: 'Method not found: elanous/session/steer' } }; },
     };
     await expect(agent.steer('session-a' as never, [{ type: 'text', text: 'x' }])).resolves.toBe(false);
-    (agent as unknown as { connection: { extMethod(): Promise<unknown> } }).connection = {
-      async extMethod() { throw { code: -32603, message: 'Internal error', data: { details: 'database unavailable' } }; },
+    (agent as unknown as { connection: { request(): Promise<unknown> } }).connection = {
+      async request() { throw { code: -32603, message: 'Internal error', data: { details: 'database unavailable' } }; },
     };
     await expect(agent.steer('session-a' as never, [{ type: 'text', text: 'x' }])).rejects.toEqual({ code: -32603, message: 'Internal error', data: { details: 'database unavailable' } });
   });

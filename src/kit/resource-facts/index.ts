@@ -3,7 +3,7 @@
 export * from './types.js';
 export { resourceFacts, resolveFacts, resetResourceFactsCache, policyPath, expiryOf, capOf, acceptReviewModel, acceptReviewRecord, reviewMixFacts, FACTS_TTL_MS } from './facts.js';
 export type { ReviewMixFacts } from './facts.js';
-export { pickHost, pulseProbeHosts, hostsFor, hostAllowed, filterRoutable, paidHostsFor, localHosts, hqHosts, eligibility, leaseFullHosts, ROUTE_PURPOSES, PURPOSE_ROLE, isRoutePurpose, type RoutePurpose, type PickResult, type PickOptions } from './route.js';
+export { pickHost, pulseProbeHosts, sanitizeHosts, hostsFor, hostAllowed, filterRoutable, paidHostsFor, localHosts, hqHosts, eligibility, leaseFullHosts, ROUTE_PURPOSES, PURPOSE_ROLE, isRoutePurpose, type RoutePurpose, type PickResult, type PickOptions } from './route.js';
 export {
   hostSpreadPolicyPath, parseHostSpreadPolicy, liveHostSpreadPolicy, isReviewHandPriorityHost,
   pickHostWithSpread, hostDispatchLedgerPath, recordHostDispatch, readRecentDispatchCounts, liveHostSpreadState,

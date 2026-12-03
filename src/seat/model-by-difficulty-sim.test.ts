@@ -63,8 +63,8 @@ describe('SIM model routing — seeds 1–5', () => {
       for (const tier of ['hard', 'medium', 'easy'] as const) {
         const m = pickHandModel(tier, share);
         expect(m.tier).toBe(tier);
-        if (tier === 'easy') expect([m.provider, m.model, m.note]).toEqual(['glm', 'glm-5.3-flash', undefined]);
-        if (tier === 'medium') expect([m.provider, m.model, m.note]).toEqual(['glm', 'glm-5.3', undefined]);
+        if (tier === 'easy') expect([m.provider, m.model, m.note]).toEqual(['glm', 'glm-5.3-flash', 'budget: glm/glm-5.3-flash (subscription — usage unknown)']);
+        if (tier === 'medium') expect([m.provider, m.model, m.note]).toEqual(['glm', 'glm-5.3', 'budget: glm/glm-5.3 (subscription — usage unknown)']);
         if (tier === 'hard' && used >= 0.95) { expect(m.model).toBe('glm-5.3'); expect(m.note).toContain('budget: openai-codex at'); }
         if (tier === 'hard' && used < 0.95) expect(m.model).toBe('gpt-6.1-terra');
       }
@@ -157,7 +157,7 @@ describe('easy tier under the Z.ai glm quota', () => {
   });
   test('unknown usage is said as unknown, never as headroom', () => {
     const m = pickHandModel('medium', () => null, noCodexCredits);
-    expect([m.provider, m.model, m.via, m.note]).toEqual(['glm', 'glm-5.3', 'subscription-headroom', undefined]);
+    expect([m.provider, m.model, m.via, m.note]).toEqual(['glm', 'glm-5.3', 'subscription-headroom', 'budget: glm/glm-5.3 (subscription — usage unknown)']);
     const n = pickHandModel('hard', (p) => (p === 'openai-codex' ? 1 : null), noCodexCredits);
     expect(n.note).toBe('budget: openai-codex at 100% (cap 95%) → glm/glm-5.3 (subscription — usage unknown)');
     const o = pickHandModel('medium', (p) => (p === 'glm' ? 1 : null), noCodexCredits);

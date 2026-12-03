@@ -40,6 +40,12 @@ import { createUnifiedWorkerRegistry, type UnifiedWorkerRegistry } from './worke
 import { createLiveElsWorkerReporter, livePaneFacts } from './worker-ledger-live.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { PodTabStopHandler, PodWorkerRegistryMirror } from './pod-tab-worker.js';
+import {
+  createShellWorkerSessionBridge,
+  getShellRegistry,
+  type ShellRegistry,
+  type ShellWorkerSessionBridge,
+} from '../shell-runner/index.js';
 import { elsJournalPath, loadJournal, saveJournal } from './journal.js';
 import { LAYOUT_OPS, recordLayout } from './layout-audit.js';
 import { warmLoginEnv } from './login-env-handoff.js';
@@ -174,7 +180,7 @@ export type ElsRequest =
   // control bytes stay raw by design. A top-level input names its pane; an attach stream supplies the attached pane.
   | { readonly op: 'input'; readonly bytes: string; readonly pane?: string }
   | { readonly op: 'resize'; readonly cols: number; readonly rows: number }
-  /** Attach connection only: move this view `lines` up (positive) or down into the pane's scrollback; any typed input — or new pane output — returns to the bottom. */
+  /** Attach connection only: move this view `lines` up (positive) or down into the pane's scrollback; any typed input returns to the bottom; new pane output does not move a scrolled view (ELS-SCROLLUP-NO-SNAP). */
   | { readonly op: 'scroll'; readonly lines: number }
   | { readonly op: 'coordinator'; readonly ws: string; readonly seat?: string }
   | { readonly op: 'hq-coordinator'; readonly seat: string }
@@ -196,7 +202,7 @@ export type ElsRequest =
   | { readonly op: 'seat-bind'; readonly seat: string; readonly pane: string }
   | { readonly op: 'child'; readonly action: 'start' | 'progress' | 'status' | 'end' | 'scene' | 'pin' | 'unpin' | 'dismiss' | 'tree' | 'summary';
       readonly id?: string; readonly ws?: string; readonly cwd?: string; readonly source?: ChildSource; readonly label?: string;
-      readonly parent?: string; readonly line?: string; readonly state?: 'working' | 'blocked' | 'idle'; readonly ok?: boolean; readonly summary?: string;
+      readonly parent?: string; readonly immediateTab?: boolean; readonly line?: string; readonly state?: 'working' | 'blocked' | 'idle'; readonly ok?: boolean; readonly summary?: string;
       readonly scene?: ChildScene }
   | { readonly op: 'capsule'; readonly action: 'list' | 'open' | 'close' | 'steer' | 'promote' | 'read';
       readonly workerId?: string; readonly pane?: string; readonly input?: string; readonly from?: string; readonly ws?: string };
@@ -533,7 +539,7 @@ export function dispatchChild(tabs: ChildTabs, r: Extract<ElsRequest, { op: 'chi
   const id = r.id ?? '';
   switch (r.action) {
     case 'start': return tabs.start({ id, ws: r.ws ?? '', source: r.source ?? 'harness', label: r.label ?? '',
-      ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.parent ? { parent: r.parent } : {}) });
+      ...(r.cwd ? { cwd: r.cwd } : {}), ...(r.parent ? { parent: r.parent } : {}), ...(r.immediateTab ? { immediateTab: true } : {}) });
     case 'progress': return tabs.progress(id, r.line ?? '');
     case 'status': return tabs.status(id, r.state ?? 'working', r.line ?? '');
     case 'end': return typeof r.ok === 'boolean' ? tabs.end(id, r.ok, r.summary ?? '') : { exitCode: 2, message: 'els child: end needs ok true|false' };
@@ -578,6 +584,7 @@ function dispatchChildEvent(
       op: 'child', action: 'start', id: ev.id, ws, source: ev.source ?? 'graph', label: ev.label ?? ev.id,
       ...(ev.parent ? { parent: ev.parent } : {}),
       ...(ev.cwd ? { cwd: ev.cwd } : {}),
+      ...(ev.immediateTab ? { immediateTab: true } : {}),
     };
   } else {
     const ownerWs = workspaceId(tabs.workspaceOf(ev.id));
@@ -1272,8 +1279,15 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
   let seq = 0;
   let acknowledged = 0;
   let lastKey: string | undefined;
-  let shownBack = 0;
-  let back = 0;                  // how far this view is scrolled above the live bottom
+  let back = 0;                  // how far this view is scrolled above the live bottom (as last shown)
+  // ELS-SCROLLUP-NO-SNAP (대표 12-03 «스크롤업 하면 계속 하단으로 다시 내려옵니다»): a scrolled view holds its TEXT, not its
+  // offset — `anchor` is the history line address (PtyHandle.historyLines) of the view's top row, so the pane printing
+  // (a Claude Code spinner, a build log) grows the offset under it instead of dragging the view back to the bottom.
+  // Follow resumes only when the person scrolls back down to the live bottom or types. A pane that cannot tell its
+  // history (an older holder) keeps the offset from the bottom — it may drift with output but never snaps down.
+  let anchor: number | undefined;
+  let pendingScroll = 0;         // wheel / ctrl+b [ ] lines asked since the last frame (positive = older)
+  let returns = 0;               // typing's return-to-bottom count — a return that lands mid-render wins over that render's offset
   let busy = false;
   // ELS-TYPING-LATENCY: a poke that lands while a frame is in flight (or while the socket is backed up) is remembered,
   // not dropped — otherwise the echo of the last typed key waited for the pane's NEXT output (an idle pane: forever).
@@ -1346,8 +1360,13 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     dirty = false;
     busy = true;
     try {
-      const asked = back;
-      const screen = await core.frame(paneId, asked);
+      const lines = pendingScroll;
+      const returnsAsked = returns;
+      pendingScroll = 0;
+      const historyBefore = core.historyLines?.(paneId);
+      if (historyBefore === undefined) { anchor = undefined; back = Math.max(0, back + lines); }
+      else if (lines !== 0 || anchor !== undefined) anchor = (anchor ?? historyBefore) - lines;
+      const screen = await core.frame(paneId, historyBefore !== undefined && anchor === undefined ? 0 : back, anchor);
       if (closed) return;
       if (screen.exitCode !== 0) { send({ type: 'end', exitCode: 1, message: screen.message }); socket.end(); return; }
       const size = core.paneSize(paneId);
@@ -1358,8 +1377,10 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       const wheelRoute = core.wheelRoute?.(paneId) ?? 'host';
       // A resize alone is a change too: the client repaints at the new size even when the text is the same.
       const shown = Number(/^\[screen \d+x\d+ scrolled-back=(\d+)\]\n/.exec(screen.message)?.[1] ?? 0);
-      shownBack = shown;
-      back = Math.max(0, back - (asked - shown));   // the emulator clamps to what it kept; scrolls that arrived meanwhile stay
+      // The emulator resolved the anchor (clamped to what it kept): re-anchor on the row actually shown; at the live bottom, follow.
+      const historyAfter = core.historyLines?.(paneId);
+      if (returns !== returnsAsked) { back = 0; anchor = undefined; }   // typed meanwhile: the next frame (already poked) is live
+      else { back = shown; anchor = shown > 0 && historyAfter !== undefined && anchor !== undefined ? historyAfter - shown : undefined; }
       const key = `${size.cols}x${size.rows}\n${wheelRoute}\n${screen.message}`;
       if (key !== lastKey) {
         lastKey = key;
@@ -1380,15 +1401,14 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       if (attachState.stopping) { send({ type: 'end', exitCode: 1, message: 'the server is stopping' }); socket.end(); return; }
       if (!core.paneIsLive(paneId)) { send({ type: 'end', exitCode: 0, message: 'pane exited' }); socket.end(); }
     } finally { busy = false; }
-    if (!closed && (dirty || back !== shownBack)) poke();      // output or a scroll arrived while this frame was rendering
+    if (!closed && (dirty || pendingScroll !== 0)) poke();      // output or a scroll arrived while this frame was rendering
   };
   const poke = (): void => { tick().catch(() => { busy = false; }); };
   // 출처: seat-state/OP/orders/ELS-FIRST-RUN-UX-1119.md ④ p95 ≤ 50ms — PTY 데이터 이벤트 즉시 푸시 (attach 연결 = pane 스트림 구독)
-  // ELS-WHEEL-SCROLLBACK completion (JUD-C #137142 / JUD-B #137144): a scrolled view returns to the live bottom when
-  // the pane prints — the person is reading history and new output means the story moved on without them. Typed input
-  // already returns (the scroll contract); this is the pane's own voice getting the same return, the offset dropped
-  // before the push so the next frame renders the live bottom whatever a mid-render tick had asked for.
-  const sub = core.onOutput?.(paneId, () => { if (back > 0) back = 0; poke(); });
+  // ELS-SCROLLUP-NO-SNAP (대표 12-03): new pane output repaints but no longer returns a scrolled view to the bottom (the old
+  // ELS-WHEEL-SCROLLBACK completion rule did — a pane that prints every second, like a Claude Code spinner, made reading
+  // history impossible). The anchored frame renders the same text, so its key matches and nothing is sent while scrolled.
+  const sub = core.onOutput?.(paneId, () => { poke(); });
   // ELS-PTY-SNAPSHOT (내부 문서 `DESKTOP-APP` §4.3): subscribe before snapshot capture so bytes arriving during
   // render are queued (bounded by store.maxBytes), aligned atomically with screen capture, deduplicated against
   // snap.toOffset, and streamed strictly in offset order (0 duplicates · 0 gaps).
@@ -1586,9 +1606,9 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       const pending = typeof message.id === 'string' ? attachState.focusPending?.get(message.id) : undefined;
       if (pending?.socket === socket && typeof message.accepted === 'boolean') pending.resolve(message.accepted);
     } else if (message.op === 'scroll') {
-      if (Number.isInteger(message.lines)) { back = Math.max(0, back + message.lines); poke(); }
+      if (Number.isInteger(message.lines)) { pendingScroll += message.lines; poke(); }
     } else if (message.op === 'input') {
-      if (back > 0) { back = 0; poke(); }                   // typing returns to the live bottom
+      if (back > 0 || anchor !== undefined || pendingScroll !== 0) { back = 0; anchor = undefined; pendingScroll = 0; returns += 1; poke(); }   // typing returns to the live bottom
       // ELS-OP-INPUT-FLICKER (herdr semantics): typing in a view that is not the size owner makes it the owner and moves
       // the PTY to its rect once; typing again in the owner changes nothing.
       const claimed = claimSizeOwner(core, paneId, socket);
@@ -2577,6 +2597,15 @@ export interface ElsServerOptions {
   readonly workerLedger?: WorkerRegistryStore;
   /** CAPSULE-VISIBLE-IN-ELS-TAB: custom spectator manager override for isolated tests. */
   readonly capsules?: CapsuleSpectatorManager;
+  /** SHELL-WORKER-SESSION: session shell = 1 els tab = 1 Nexus worker bridge (wired when workerLedger or store is set; false disables). */
+  readonly shellWorkerSession?: {
+    readonly shellRegistry?: ShellRegistry;
+    readonly store?: WorkerRegistryStore;
+    readonly ws?: string;
+    readonly cwd?: string;
+    readonly owner?: string | null;
+    readonly bindOnRegister?: 'all' | 'explicit';
+  } | false;
 }
 
 /** OP #128343(OP 승인 #128469): 입양 pane 의 workspace 이름 — 저널 tabId → workspaceId → name(재기동 전 서버가 적은 값). */
@@ -2592,7 +2621,7 @@ function adoptedWorkspaceName(journalPath: string, tabId: string): string {
  *  `lost` resolves (after this owner has closed itself) when a bound socket disappears at runtime —
  *  a Unix socket file can be removed without any event reaching this process, so without the guard
  *  a serve that lost its socket lingered forever with every pane holder still attached. */
-export async function startElsServer(options: ElsServerOptions = {}): Promise<{ server: Server; core: ElsCore; close: () => Promise<void>; lost: Promise<string>; workerRegistry: UnifiedWorkerRegistry; capsules: CapsuleSpectatorManager; httpV1?: Server } | ElsResult> {
+export async function startElsServer(options: ElsServerOptions = {}): Promise<{ server: Server; core: ElsCore; close: () => Promise<void>; lost: Promise<string>; workerRegistry: UnifiedWorkerRegistry; capsules: CapsuleSpectatorManager; shellWorkerSession?: ShellWorkerSessionBridge; httpV1?: Server } | ElsResult> {
   const stateRoot = options.stateRoot ?? elanousStateRoot();
   const socketPath = elsSocketPath(stateRoot);
   const toolSocketPath = elsToolSocketPath(stateRoot);
@@ -3022,6 +3051,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   let stallAlert: StallAlert | undefined;
   // ELS-CODEX-SEAT-MAIL-WAKE: the unread-mail knock watcher, same lifetime as the stall watcher.
   let mailWakeWatcher: MailWakeWatcher | undefined;
+  let shellWorkerSession: ShellWorkerSessionBridge | undefined;
   let httpV1Server: Server | undefined;
   // Queued `do` lines go out once a pane's turn is no longer running.
   const drainTimer = setInterval(() => { void core.drain(); }, 1_000);
@@ -3059,6 +3089,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     clearInterval(socketGuardTimer);
     stallAlert?.stop();
     mailWakeWatcher?.stop();
+    shellWorkerSession?.dispose();
     core.stopAll();
     // ELS-SERVE-EXIT-NOW (JUD-B #127564 ② · OP #127681): an idle client holds `close()` forever (idle 연결이
     // 소켓 삭제 뒤 3.5s 생존) — every remaining open connection is cut now; attach sockets keep the queued
@@ -3143,6 +3174,23 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   // 주기 폴링·env 스위치 없음(OP #132156) · idle pane only · one per episode · receipt.
   // `mailWake: false`(시험 솔기) disables the watcher outright.
   if (options.mailWake !== false) mailWakeWatcher = startMailWakeWatcher(core, { receiptsPath: join(dirname(socketPath), 'mail-wake.jsonl'), ...(options.mailWake ?? {}) });
+  // SHELL-WORKER-SESSION: reuse the shared workerLedger whenever provided unless caller explicitly disables it.
+  if (options.shellWorkerSession !== false) {
+    const resolvedStore = (options.shellWorkerSession && options.shellWorkerSession.store) ?? options.workerLedger;
+    if (resolvedStore) {
+      const swOpts = options.shellWorkerSession;
+      shellWorkerSession = createShellWorkerSessionBridge({
+        shellRegistry: swOpts?.shellRegistry ?? getShellRegistry(),
+        elsCore: core,
+        store: resolvedStore,
+        ws: swOpts?.ws ?? 'HQ',
+        cwd: swOpts?.cwd ?? stateRoot,
+        owner: swOpts?.owner ?? null,
+        ...(options.now ? { now: options.now } : {}),
+        bindOnRegister: swOpts?.bindOnRegister ?? 'explicit',
+      });
+    }
+  }
   // 3. The read window for federated hosts, when asked for: it answers from this owner's journal in memory.
   if (options.http) {
     try { httpServer = await startElsHttp(core, options.hostName ?? elsHostName(), options.http, doPolicy(stateRoot)); trackSockets(httpServer); }
@@ -3202,5 +3250,5 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     return { exitCode: 1, message: lostReason };
   }
   markReady(core);
-  return { server, core, close, lost, workerRegistry, capsules, ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
+  return { server, core, close, lost, workerRegistry, capsules, ...(shellWorkerSession ? { shellWorkerSession } : {}), ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
 }

@@ -1,8 +1,8 @@
 # COS 문 — OP 앞 우편 3단 (대표 11-30 08:1x «메일 주도도 COS 로» · «중요 내용은 묶어서 등 정책을 세워라» · 정본 seat-state/OPS/OPS-RULES.md
 # «OP 우편 3단 정책 — COS 문»). Read by src/kit/mail-door/cos-door.ts at the msg store's one write path.
 #   ① 긴급 = OP 로 즉시·건별·깨움 ⊕ COS 가 같은 건에 추천 한 줄로 따라감 — router wake-now with reason in urgent_reasons (crown · p0)
-#   ② 중요 = OP 를 깨우지 않음: COS 상자로(door-tier:important) → COS 가 brief_window_min(15분) 묶음 카드 1장(«결정 대기 N» ·
-#      같은 꼴 한 줄 · 상위 3 ⊕ 추천 ⊕ 근거 id · brief_overdue_min(30분) 넘은 건 맨 위 · 정해진 답으로 닫을 수 있으면 닫고 뺌) —
+#   ② 중요 = OP 를 깨우지 않음: COS 상자로(door-tier:important) → COS 가 brief_window_min(30분 · CROWN 12-03) 묶음 카드 1장(«결정 대기 N» ·
+#      같은 꼴 한 줄 · 상위 3 ⊕ 추천 ⊕ 근거 id · brief_overdue_min(45분) 넘은 건 맨 위 · 정해진 답으로 닫을 수 있으면 닫고 뺌) —
 #      router wake-now with reason in important_reasons (✋ hand · decision · hq-reason)
 #   ③ 일상 = COS 만 (OP 대기열 0 · door-tier:routine): every non-wake verdict (digest · record-only — info · status · report · coord ·
 #      digest · notice · a fixed-answer ✋ · progress) → COS folds them into its card

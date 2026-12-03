@@ -79,6 +79,14 @@ export interface UnifiedUsageDeps {
   readonly fetchClaude?: () => Promise<UsageSnapshot>;
   /** 캐시 «아래»의 원 조회 심 — 주면 15분/5분 캐시를 거친다(`fetchClaude` 는 캐시를 우회한다). */
   readonly fetchClaudeUncached?: () => Promise<UsageSnapshot>;
+  /** ACP-PARITY-METERING — the subscription windows a vendor CLI reports (`agy -p /usage` · `claude -p /usage`).
+   *  Absent = the real CLI when it is installed (never in the test runtime). */
+  readonly readAcpUsage?: (backend: 'agy' | 'claude') => Promise<AcpUsagePools | null>;
+}
+
+/** What `readAcpSubscriptionUsage` returns that the rows need (structural — no import of the ACP provider here). */
+export interface AcpUsagePools {
+  readonly pools: readonly { readonly pool: string; readonly window: 'five_hour' | 'week' | 'other'; readonly remainingPct: number; readonly resetAt?: string }[];
 }
 
 /** 공급자별 실패 격리(2026-10-11) — collector 가 «try 밖에서» 던지면 그 공급자만 한 error 행으로 바꾼다.
@@ -113,13 +121,15 @@ function isolateProviderRows(
 }
 
 export async function collectUnifiedUsage(deps: UnifiedUsageDeps = {}): Promise<UnifiedUsageReport> {
-  const [codexSettled, claudeSettled, grokSettled, openRouterSettled, zaiSettled] = await Promise.allSettled([
+  const [codexSettled, claudeSettled, grokSettled, openRouterSettled, zaiSettled, agySettled] = await Promise.allSettled([
     collectCodexRows(deps),
     collectClaudeRows(deps),
     collectGrokRows(deps),
     collectOpenRouterRows(deps),
     collectZaiRows(deps),
+    collectAcpRows('agy', deps),
   ]);
+  const agy = isolateProviderRows('agy', agySettled);
   const codex = isolateProviderRows('codex', codexSettled);
   const claude = isolateProviderRows('claude', claudeSettled);
   const grok = isolateProviderRows('grok', grokSettled);
@@ -127,7 +137,7 @@ export async function collectUnifiedUsage(deps: UnifiedUsageDeps = {}): Promise<
   const zai = isolateProviderRows('zai', zaiSettled);
   const zaiRows = zai.zai?.rows ?? zai.rows;
   return {
-    rows: [...codex.rows, ...claude.rows, ...grok.rows, ...openRouter.rows, ...zaiRows],
+    rows: [...codex.rows, ...claude.rows, ...grok.rows, ...openRouter.rows, ...zaiRows, ...agy.rows],
     accountCounts: {
       codex: codex.rows.length,
       grok: grok.rows.length,
@@ -137,9 +147,72 @@ export async function collectUnifiedUsage(deps: UnifiedUsageDeps = {}): Promise<
       // ⛔ 키가 없으면 칸 자체를 안 싣는다 — 종전 JSON·문면과 바이트 동일.
       // 종전과 같게: 조회가 성공했으면(창이 비어도) zai 1 · 실패해 error 행만 남았어도 1(실패 행도 센다).
       ...(zai.zai || zai.rows.length > 0 ? { zai: 1 } : {}),
+      ...(agy.rows.length > 0 ? { agy: agy.rows.length } : {}),
     },
     ...(zai.zai ? { zaiCodingPlan: zai.zai.view } : {}),
   };
+}
+
+/** ACP-PARITY-METERING — vendor CLI `/usage` reads are slow (a CLI start); reuse a read as long as a Claude OAuth read (15 min), a failure 5. */
+const acpUsageCache = new Map<'agy' | 'claude', { at: number; ok: boolean; value: AcpUsagePools | null }>();
+
+/** 시험 전용 — ACP 사용량 캐시를 비운다. */
+export function resetAcpUsageCacheForTest(): void {
+  acpUsageCache.clear();
+}
+
+async function liveAcpUsage(backend: 'agy' | 'claude'): Promise<AcpUsagePools | null> {
+  const { ACP_LLM_BACKENDS, acpBackendInstalled } = await import('../llm/acp-llm/backends.js');
+  const profile = ACP_LLM_BACKENDS[backend];
+  // The status command is the vendor CLI itself (`agy` · `claude`), not the ACP adapter.
+  if (!acpBackendInstalled({ ...profile, bin: { command: profile.usage.command, extra: profile.bin.extra } })) return null;
+  const { readAcpSubscriptionUsage } = await import('../llm/acp-llm/provider.js');
+  return await readAcpSubscriptionUsage(backend);
+}
+
+/** One row per vendor pool: the five-hour window on the credits axis, the weekly window on the subscription axis.
+ *  No CLI (or the test runtime without a seam) = no rows (0 rows ≠ 0% used). */
+async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps): Promise<AccountUsageRow[]> {
+  const read = deps.readAcpUsage ?? (process.env.NODE_ENV === 'test' ? async () => null : liveAcpUsage);
+  const nowMs = (deps.now ?? Date.now)();
+  let value: AcpUsagePools | null;
+  const cached = deps.readAcpUsage ? undefined : acpUsageCache.get(backend);
+  if (cached && nowMs - cached.at < (cached.ok ? CLAUDE_USAGE_CACHE_MS : CLAUDE_USAGE_FAILURE_CACHE_MS)) value = cached.value;
+  else {
+    try { value = await read(backend); acpUsageCache.set(backend, { at: nowMs, ok: true, value }); }
+    catch (err) {
+      acpUsageCache.set(backend, { at: nowMs, ok: false, value: null });
+      const detail = err instanceof Error ? err.message : String(err);
+      debug.log('usage', 'acp-usage-failed', { backend, detail });
+      return [{ provider: backend, accountName: 'default', accountCount: 1, soleAccount: true, credits: { status: 'error', detail },
+        subscription: { status: 'unavailable', reason: 'query-does-not-supply' }, resetCredits: { status: 'not-applicable' } }];
+    }
+  }
+  if (!value) return [];
+  const names = [...new Set(value.pools.map((p) => p.pool))];
+  return names.map((pool) => {
+    const five = value!.pools.find((p) => p.pool === pool && p.window === 'five_hour');
+    const week = value!.pools.find((p) => p.pool === pool && p.window === 'week');
+    const resetMs = (w: typeof five): number | null => (w?.resetAt ? Date.parse(w.resetAt) : null);
+    const lead = five ?? week;
+    const leadReset = resetMs(lead);
+    return {
+      provider: backend,
+      accountName: pool,
+      accountCount: names.length,
+      soleAccount: names.length === 1,
+      credits: {
+        status: 'ok', usedPercent: lead ? Math.max(0, 100 - lead.remainingPct) : null, periodType: five ? 'session' : week ? 'weekly' : null,
+        periodStart: null, periodEnd: leadReset !== null && Number.isFinite(leadReset) ? new Date(leadReset).toISOString() : null,
+        monthlyLimit: null, used: lead ? Math.max(0, 100 - lead.remainingPct) : null, onDemandCap: null, onDemandUsed: null,
+        prepaidBalance: null, balance: null, hasCredits: null, unlimited: null,
+      },
+      subscription: week && resetMs(week) !== null && Number.isFinite(resetMs(week)!)
+        ? { status: 'available', remainingPercent: week.remainingPct, resetsAt: resetMs(week)!, windowKind: 'weekly' }
+        : { status: 'unavailable', reason: 'query-does-not-supply' },
+      resetCredits: { status: 'not-applicable' },
+    } satisfies AccountUsageRow;
+  });
 }
 
 /** 실 OAuth usage 엔드포인트는 5~10분 간격에도 429 를 낸다(fetchers/claude.ts 머리말 · 기본 주기 15분).
@@ -189,7 +262,8 @@ async function collectClaudeRows(deps: UnifiedUsageDeps): Promise<AccountUsageRo
     debug.log('usage', 'claude-token-resolve-failed', { detail: err instanceof Error ? err.message : String(err) });
     token = null;
   }
-  if (!token) return [];
+  // No readable OAuth token (a login the CLI keeps elsewhere): the CLI's own `/usage` — the same subscription the ACP brain uses.
+  if (!token) return await collectAcpRows('claude', deps);
   const base = {
     provider: 'claude' as const,
     accountName: 'default',

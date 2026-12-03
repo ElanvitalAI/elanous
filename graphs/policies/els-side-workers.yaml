@@ -1,0 +1,7 @@
+# ELS-SIDE-WORKER-GROUPS (대표 12-03 13:5x «워커 행이 탭 사이에 섞이고 DSP·BRD 도 pane-agent 라고 표시된다»)
+# The els side list draws worker-registry rows that are not a pane of this server as one folded line per parent
+# («JUDGE-BUTLER ▸ 8 e4-run capsules (2 running)») under the tabs. Read by src/els/side-workers.ts (loadSideWorkersPolicy).
+version: 1
+# A done/failed worker row leaves the side list this long after it finished. Display only — the registry record stays
+# (graphs/policies/els-worker-ledger.yaml decides when a record leaves the registry). Computed on each listing — no timer.
+finished_grace_minutes: 5

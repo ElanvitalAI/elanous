@@ -11,6 +11,7 @@ import type { UsageAccount } from './fuel.js';
 import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
 import { planFuelPhase, prepaidBalances, type FuelPhasePlan } from './fuel-phase.js';
 import { gp } from './def.js';
+import { acpWindowRows } from '../statusline/sources/llm-usage.js';
 
 /** How many recent llm-state rows the pace trend reads (each row's `at` = its observation time) — policy key
  *  `fuel_pace_history_rows` (15 min window ÷ 5 min poll ≈ 3–4 rows, ×4 margin for a slower cadence). */
@@ -53,13 +54,15 @@ export interface FuelPhaseResult {
   readonly weeklyPacing?: WeeklyPacingSummary;
 }
 
-function capsFromAccountPack(pack: LlmAccountPack): Record<string, number | null> {
+function capsFromAccountPack(pack: LlmAccountPack, usage: readonly UsageAccount[] | null): Record<string, number | null> {
   const caps: Record<string, number | null> = {};
   for (const [provider, pp] of Object.entries(pack.providers)) {
     for (const [account, ap] of Object.entries(pp.accounts)) {
       caps[`${provider}:${account}`] = ap.capPercent;
     }
   }
+  // ACP-PARITY-FUEL-LEDGER: an ACP pool is paced against its brain's cap (the pace rows key it by the pool name as reported).
+  for (const r of acpWindowRows(usage ?? [], Object.keys(pack.acpWindows ?? {}))) caps[`${r.brain}:${r.account}`] = pack.acpWindows![r.brain]!.capPercent;
   return caps;
 }
 
@@ -191,7 +194,7 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
     p.mark(key, now.toISOString());
     rows.push(row(p, 'failed', 'stale-consumer', v.consumer, `decides with an old policy revision`, v.why, v.report.revision, loaded.revision));
   }
-  const weeklyPacing = evaluateWeeklySubscriptionPacing(usage, capsFromAccountPack(loaded.pack), now, null);
+  const weeklyPacing = evaluateWeeklySubscriptionPacing(usage, capsFromAccountPack(loaded.pack, usage), now, null);
   for (const ex of weeklyPacing.exceptions) {
     const key = `llm-weekly-pacing:${ex.kind}:${ex.target}:${p.day}`;
     if (p.sent[key]) continue;
@@ -202,7 +205,8 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   if (plan.noFact.length) { try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.fuel', 'no-usage-fact', { accounts: plan.noFact }, { level: 'warn' }); } catch { /* */ } }
   const l3 = Object.entries(plan.state.levels).filter(([, v]) => v.level !== 'L0').map(([k, v]) => `${k} ${v.level}`);
   return {
-    kpi: { value: `phase ${d.phase.value}${plan.state.pendingPhase ? ` (⏳ ${plan.state.pendingPhase})` : ''} · ${l3.join(' · ') || 'all L0'} · overrides ${d.overrides.active.length}${plan.noFact.length ? ` · no fact ${plan.noFact.join(',')} (holds last known)` : ''}${stale.length ? ` · stale consumers ${stale.map(s => s.consumer).join(',')}` : ''}`,
+    kpi: { value: `phase ${d.phase.value}${plan.state.pendingPhase ? ` (⏳ ${plan.state.pendingPhase})` : ''} · ${l3.join(' · ') || 'all L0'} · overrides ${d.overrides.active.length}${
+      plan.windowOrder?.length ? ` · 남은 창 ${plan.windowOrder.map(w => `${w.brain} ${w.remainingPercent ?? '?'}%`).join(' > ')}` : ''}${plan.noFact.length ? ` · no fact ${plan.noFact.join(',')} (holds last known)` : ''}${stale.length ? ` · stale consumers ${stale.map(s => s.consumer).join(',')}` : ''}`,
       ok: stale.length === 0 && !plan.state.pendingPhase },
     actions: acts, plan, weeklyPacing,
   };

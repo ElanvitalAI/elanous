@@ -1,0 +1,42 @@
+# CAPSULE-REUSE-LAUNDER policy SSOT (0.4.5 P0 · WORKER-UNIFY).
+# 읽는 곳 = src/worker/capsule-launder-policy.ts (YAML-FIRST-RATCHET · 잘못된 팩은 조용한 기본값 없이 오류).
+# 웜 재사용(subagent · child-harness · hand-tab · elanous-organ) 전 7종 잔해 세탁 + 잔해 스캔 0 게이트 + 실패 시 destroy 강등.
+version: 1
+
+capsule_kinds:
+  - subagent
+  - child-harness
+  - hand-tab
+  - elanous-organ
+
+modes:
+  - reuse-warm
+  - destroy
+  - dormant
+
+residue_classes:
+  - context-memo
+  - process
+  - worktree
+  - temp-cache-port-socket
+  - env-secret-lease
+  - browser-mcp-session
+  - registry-claim
+
+scan_fail_action: downgrade-to-destroy
+
+dormancy:
+  require_zero_residue: true
+  unified_with_cleanup: true
+
+profiles:
+  single-machine-16gb:
+    machine_ram_mb: 16384
+    capsule_soft_rss_mb: 384
+    capsule_hard_rss_mb: 512
+    max_warm_capsules: 4
+    max_warm_reuses: 4
+    process_stop_grace_ms: 250
+    process_stop_poll_ms: 25
+    port_probe_timeout_ms: 150
+    salvage_dir_name: .worktrees/capsule-salvage

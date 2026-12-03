@@ -8,7 +8,8 @@
 // main sync.db so budget retention doesn't compete with sync history
 // for TTL scans. State (current snapshot) + limits use plain JSON.
 //
-// File: `~/.config/elanous/budget/history.sqlite` · 56-day retention to
+// File: `<state-root>/budget/history.sqlite` (elanousStateRoot · same dir as
+// limits.json / state.json · legacy `~/.config/elanous/budget` migrated) · 56-day retention to
 // match CodexBar's `HistoricalUsageHistoryStore` · WAL mode for
 // concurrent read during write (the refresher runs on one thread · UI
 // queries on another).
@@ -20,20 +21,21 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { homedir } from 'node:os';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { migrateLegacyXdgSubdir } from '../storage/legacy-elanous-dir-migrate.js';
 import type { TurnSummary, UsageProvider } from './types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_RETENTION_MS = 56 * DAY_MS;
 
-/** Default path used by production. Overridable via opts for tests. */
-export const DEFAULT_HISTORY_DB_PATH = join(
-  homedir(),
-  '.config',
-  'elanous',
-  'budget',
-  'history.sqlite',
-);
+/** Default path used by production — resolved at call time under the state root (the budget dir
+ *  limits.ts / usage-store.ts already use). Tests pass their own path or set ELANOUS_STATE_DIR.
+ *  TEST-ISOLATION-HOLES: the old module-level `~/.config/elanous/budget` literal ignored isolation and
+ *  pointed at the pre-migration dir. */
+export function defaultHistoryDbPath(): string {
+  migrateLegacyXdgSubdir('budget');
+  return join(elanousStateRoot(), 'budget', 'history.sqlite');
+}
 
 interface TurnRow {
   turn_id: string;
@@ -70,7 +72,7 @@ export class BudgetHistoryStore {
   private readonly db: Database;
   private readonly insertStmt: ReturnType<Database['prepare']>;
 
-  constructor(dbPath: string = DEFAULT_HISTORY_DB_PATH) {
+  constructor(dbPath: string = defaultHistoryDbPath()) {
     const dir = dirname(dbPath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     this.db = new Database(dbPath);

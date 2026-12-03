@@ -86,16 +86,16 @@ export const VERDICTS: Verdict[] = [];
 export const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   S1: ['S1.a PASS partial', 'S1.b PASS now', 'S1.c PASS now', 'S1.d PASS proto', 'S1.e PASS partial', 'S1.f FAIL partial', 'S1.g PASS now', 'S1.h PASS now'],
   S2: ['S2.a PASS now', 'S2.b PASS now', 'S2.c PASS partial'],
-  S3: ['S3.a PASS proto', 'S3.b PASS now', 'S3.c FAIL partial', 'S3.d PASS partial', 'S3.e PASS proto'],
+  S3: ['S3.a PASS proto', 'S3.b PASS now', 'S3.c PASS partial', 'S3.d PASS partial', 'S3.e PASS proto'],
   S4: ['S4.a PASS now', 'S4.b PASS proto'],
   S5: ['S5.a PASS partial', 'S5.b PASS now', 'S5.c PASS partial'],
-  S6: ['S6.a FAIL partial', 'S6.b PASS proto', 'S6.c PASS proto'],
+  S6: ['S6.a PASS partial', 'S6.b PASS proto', 'S6.c PASS proto'],
   S7: ['S7.a PASS now', 'S7.b PASS now', 'S7.c PASS partial', 'S7.d PASS now', 'S7.e PASS now', 'S7.f PASS partial', 'S7.g PASS proto'],
   S8: ['S8.a PASS proto', 'S8.b PASS partial', 'S8.c PASS partial', 'S8.d PASS proto', 'S8.e FAIL missing'],
-  S9: ['S9.a PASS now', 'S9.b PASS now', 'S9.c FAIL partial', 'S9.d FAIL partial', 'S9.e PASS now', 'S9.f PASS now', 'S9.g PASS now', 'S9.h PASS now'],
+  S9: ['S9.a PASS now', 'S9.b PASS now', 'S9.c PASS now', 'S9.d PASS now', 'S9.e PASS now', 'S9.f PASS now', 'S9.g PASS now', 'S9.h PASS now'],
   S10: ['S10.a PASS now', 'S10.b PASS now', 'S10.c PASS partial', 'S10.d PASS proto'],
   S11: ['S11.a PASS proto', 'S11.b PASS proto', 'S11.c PASS proto'],
-  S12: ['S12.a PASS now', 'S12.b PASS now', 'S12.c FAIL partial'],
+  S12: ['S12.a PASS now', 'S12.b PASS now', 'S12.c PASS partial'],
   S13: ['S13.a PASS partial', 'S13.b PASS now', 'S13.c PASS proto'],
   S14: ['S14.a PASS partial', 'S14.b PASS proto', 'S14.c PASS partial'],
   S15: ['S15.a PASS proto', 'S15.b PASS now', 'S15.c PASS now'],
@@ -316,13 +316,18 @@ const S3 = async (seed: number, root: string): Promise<Verdict[]> => {
   const responders = ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'TRAIN-MANAGER', 'JUDGE-BUTLER'];
   const answered = Object.fromEntries(responders.map(r => [r, board1.filter(b => b.to === r).length]));
   writeFileSync(join(root, 'board.jsonl'), board1.map(b => JSON.stringify(b)).join('\n') + '\n');
-  // org change: 착지 A moves to LAND-STEWARD and the R&R map gains «연방 용량: A COS» → the NEXT wake follows (no elan change)
-  const changed = text.replace(/(\n    착지:\n(?:      .*\n)*?      A: )TRAIN-MANAGER/u, '$1LAND-STEWARD')
-    .replace('\n  domains:\n', '\n  domains:\n    연방 용량:\n      kind: resource\n      A: COS\n');
+  // org change: 착지 A moves to LAND-STEWARD and the R&R map gains «연방 용량: A COS» → the NEXT wake follows (no elan change).
+  // The live map carries «연방 용량» since RNR-REFRESH-1203 (#42182) — inject it only when absent (a duplicate key = unreadable map).
+  const moved = text.replace(/(\n    착지:\n(?:      .*\n)*?      A: )TRAIN-MANAGER/u, '$1LAND-STEWARD');
+  const changed = /\n    연방 용량:\n/u.test(moved) ? moved : moved.replace('\n  domains:\n', '\n  domains:\n    연방 용량:\n      kind: resource\n      A: COS\n');
   const world2 = worldFromGuide(federationGuide(liveMap(changed)));
   const board2 = SIGNAL_KINDS.map(k => signalRow(world2, `elan-${seed}`, k, `s${seed}`));
   const own = (b: BoardRow[], k: SignalKind) => b.find(x => x.signal === k)!;
-  const firstClass1 = board1.filter(b => b.firstClass);
+  // the ownerless path (S3.e): the live map now owns every signal (#42182 closed S3.c) — so the orphan is made on purpose: the same
+  // map without «연방 용량» (the pre-#42182 state) leaves the capacity signal ownerless → exactly one first-class case to OP
+  const orphanText = text.replace(/\n    연방 용량:\n(?: {6}.*\n)*/u, '\n');
+  const board0 = SIGNAL_KINDS.map(k => signalRow(worldFromGuide(federationGuide(liveMap(orphanText))), `elan-${seed}`, k, `s${seed}`));
+  const firstClass1 = board0.filter(b => b.firstClass);
   return [
     v('S3.a', '세계 안내 질의 → 정규화 세계 모델 → 신호 주인(엘란 코드에 주소 0)', own(board1, 'need-resource').to === 'GUARDIAN' && own(board1, 'pr-ready').to === 'TRAIN-MANAGER' && own(board1, 'evidence').to === 'JUDGE-BUTLER' && own(board1, 'health').to === 'RUN-DOCTOR',
       'proto', '넥서스 «세계 안내» 질의 API(world-guide/1 · 주인 수호자) + 신호→R&R 도메인 표 YAML(M)', '', `owners ${board1.map(b => `${b.signal}→${b.to}`).join(' ')}`),
@@ -414,7 +419,7 @@ const S6 = async (seed: number, root: string): Promise<Verdict[]> => {
   ];
 };
 
-const VERB_VOCABULARY = (): string[] => readdirSync(join(REPO, 'graphs/units/verbs')).filter(f => f.endsWith('.yaml') && f !== 'recipes.yaml').map(f => f.replace(/\.yaml$/u, ''));
+const VERB_VOCABULARY = (): string[] => readdirSync(join(REPO, 'graphs/units/verbs')).filter(f => f.endsWith('.yaml') && f !== 'recipes.yaml' && f !== 'verbs.yaml').map(f => f.replace(/\.yaml$/u, ''));
 const S7 = async (seed: number, root: string): Promise<Verdict[]> => {
   const policy = loadOpsWorkPolicy();
   const header: OpsHeader = { owner: 'OP', purpose: 'v5 elan flow', replaces: [], supervisor: `ELAN-${seed}`, arg: { cap: 2, nodes: {}, frozen: ['land'] } };
@@ -427,8 +432,11 @@ const S7 = async (seed: number, root: string): Promise<Verdict[]> => {
   const policyFor = (kind: string) => (nodeAddLevel(kind, vocab) === 2 ? l2Policy : policy);
   const shipped = opsArgDecision(header, ch({ kind: 'add-node', node: 'fix' }), policy, 3);
   const p3 = opsArgDecision(header, ch({ kind: 'add-node', node: 'fix' }), policyFor('verify'), 3);
-  const p3out = opsArgDecision({ ...header, arg: { ...header.arg!, cap: 3 } }, ch({ kind: 'add-node', node: 'fix' }), policyFor(`teleport-s${seed}`), 3);
-  const p3cap3 = opsArgDecision({ ...header, arg: { ...header.arg!, cap: 3 } }, ch({ kind: 'add-node', node: 'fix' }), policy, 3);
+  // out of the vocabulary: since #42100 the shipped gate itself splits add-node by vocabulary (a recipe the graph does not use = replan
+  // · L3 · proposal) and the shipped add-node row is L2 apply — so the L3 claim goes through the product gate with the vocabulary
+  const header3 = { ...header, arg: { ...header.arg!, cap: 3 } };
+  const p3out = opsArgDecision(header3, ch({ kind: 'add-node', node: 'fix', newNode: { id: `teleport-s${seed}`, kind: 'execute', recipe: `teleport-s${seed}` } }), policy, 3, vocab);
+  const p3cap3 = opsArgDecision(header3, ch({ kind: 'replan', node: 'fix' }), policy, 3);
   const inherit = opsArgDecision(header, ch({ kind: 'bypass-edge', node: 'fix', to: 'retry-fix' }), policy, 1);
   const env = parseArgOpenProposal({ apiVersion: 'elanous.dev/arg-proposal/v1', verb: 'replan', rationale: `seed ${seed}: the fix loop needs a new verify node`,
     changes: [{ kind: 'node', node: { node_id: `verify-s${seed}`, kind: 'gate' } }, { kind: 'edge', from: 'fix', to: `verify-s${seed}`, condition: 'ok' }], rollbackWhen: [`verify-s${seed} red twice`] });
@@ -455,7 +463,7 @@ const S7 = async (seed: number, root: string): Promise<Verdict[]> => {
     v('S7.c', 'L2 «동사 어휘 안 노드 추가» = 스스로 적용 · 영수(무엇·왜·증거 신호·그래프 해시 전후)(대표 20:5x)', p3.disposition === 'apply' && r1 !== null && receiptComplete(r1) && r1.before === h0 && r1.after === h1 && goodTick === null, 'partial',
       'ops-work.yaml add-node 를 «어휘 안 = L2 apply · 밖 = L3 propose» 로 나눔(분류 = graphs/units/verbs 목록) + 지속 판 원장(판 해시 · 영수 칸 what/why/signal/before/after)(S)', '',
       `shipped add-node = L${policy.arg.changes['add-node'].level} ${policy.arg.changes['add-node'].disposition} (cap2 ${shipped.disposition}) → vocab rule: verify L${nodeAddLevel('verify', vocab)} ${p3.disposition} · receipt ${r1 ? `${r1.before}→${r1.after}` : 'none'} · vocab ${vocab.length}`),
-    v('S7.d', 'L3 넘는 변경(어휘 밖 노드) = 그래프 diff 제안 봉투', p3cap3.disposition === 'propose' && p3out.disposition === 'propose' && env !== null && env.changes.length === 2, 'now', '', '', `cap3 add-node ${p3cap3.disposition} · out-of-vocab ${p3out.disposition} · envelope ${env ? 'arg-proposal/v1 ok' : 'null'}`),
+    v('S7.d', 'L3 넘는 변경(어휘 밖 노드) = 그래프 diff 제안 봉투', p3cap3.disposition === 'propose' && p3out.disposition === 'propose' && env !== null && env.changes.length === 2, 'now', '', '', `cap3 replan ${p3cap3.disposition} · out-of-vocab add-node ${p3out.disposition} · envelope ${env ? 'arg-proposal/v1 ok' : 'null'}`),
     v('S7.e', '부모 상한 상속(effectiveCap = min(부모, 선언))', inherit.disposition === 'refuse', 'now', '', '', JSON.stringify(inherit)),
     v('S7.f', '나쁜 재배선 → 감독 틱이 효과 나쁨 판정 → 자동 롤백 → 영수 둘(적용·되돌림 · 해시 원복)', roll !== null && autoRows.length === 2 && autoRows.every(receiptComplete) && roll.after === h1 && book.receipts().length >= 3
       && shippedRows.filter(r => r.phase === 'applied' || r.phase === 'rolled-back').length === 3, 'partial',

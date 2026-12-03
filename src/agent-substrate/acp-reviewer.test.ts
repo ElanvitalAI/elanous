@@ -330,7 +330,7 @@ describe('ACP review timeout diagnosis', () => {
     const agent = reviewAgent({ backendId: 'claude' });
     agent.prompt = (async () => new Promise(() => {})) as AcpAgent['prompt'];
     await expect(makeAcpReviewLLM({ cwd: '.', backend: 'claude', timeoutMs: 30, createAgent: () => agent })('review'))
-      .rejects.toThrow('ACP 리뷰 타임아웃(30ms·툴콜 0)');
+      .rejects.toThrow('ACP 리뷰 타임아웃(30ms·툴콜 0·허가 0·거부 0)');
   });
 
   it('counts ACP tool updates once per tool ID even without a permission request', async () => {
@@ -651,6 +651,24 @@ describe('ACP reviewer reports the responding model', () => {
     await expect(makeAcpReviewLLM({ cwd: '.', backend: 'claude', ...turn, createAgent: () => refused, onResolved })('review'))
       .rejects.toThrow('ECONNREFUSED');
     expect(seen).toHaveLength(before);
+  });
+
+  it('uses the selected model when session state still reports the generic default sentinel', async () => {
+    const turn = { timeoutMs: 1_000 };
+    const seen: Array<[string, string | undefined]> = [];
+    const agent = reviewAgent({ backendId: 'claude' });
+    const selected: Array<[string, string]> = [];
+    agent.selectSessionModel = (async (sessionId: string, model: string) => {
+      selected.push([sessionId, model]);
+      return { modelId: model, name: model };
+    }) as AcpAgent['selectSessionModel'];
+    (agent as unknown as { getSessionModels: () => unknown }).getSessionModels = () => ({ currentModelId: 'default', availableModels: [] });
+
+    await makeAcpReviewLLM({ cwd: '.', backend: 'claude', model: 'claude-opus-4-5', ...turn,
+      createAgent: () => agent, onResolved: (provider, model) => { seen.push([provider, model]); } })('review');
+
+    expect(selected).toEqual([['session-1', 'claude-opus-4-5']]);
+    expect(seen).toEqual([['acp:claude', 'claude-opus-4-5']]);
   });
 });
 

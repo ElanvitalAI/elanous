@@ -64,6 +64,17 @@ export interface GuideSecretScope { readonly scope: string; readonly owner: stri
 export interface GuideContractStage { readonly id: string; readonly owner: string | null; readonly kpi: string | null }
 export interface GuideContract { readonly id: string; readonly stages: readonly GuideContractStage[] }
 export interface GuideSource { readonly name: string; readonly hash: string | null }
+/** ELAN-WORKDIR-CONTRACT · the workdir facts of this world an Elan's receptor reads (대표 12-03 21:3x «세포 수용체처럼») — every
+ *  key optional: a fact the adapter does not know is left out (the Elan names it «unobservable», never guesses). Relative roots
+ *  are under the repo. `gate` = where bodies run their pregate (tool · hosts · mode). */
+export interface GuideWorkdir {
+  readonly repo?: string | null;
+  readonly worktreeRoot?: string | null;
+  readonly salvageRoot?: string | null;
+  readonly eln?: readonly string[] | null;
+  /** hosts = named hosts (may be empty) · hostRole = the resource-facts role the gate host is routed from (null = none). */
+  readonly gate?: { readonly tool: string; readonly hosts: readonly string[]; readonly hostRole?: string | null; readonly mode: string | null } | null;
+}
 
 export interface WorldModel {
   readonly schema: 'world-model/1';
@@ -81,6 +92,8 @@ export interface WorldModel {
   /** Named numeric limits (caps · budgets) — names are the adapter's, values are numbers. */
   readonly limits: Readonly<Record<string, number>>;
   readonly contracts: readonly GuideContract[];
+  /** Optional workdir facts (ELAN-WORKDIR-CONTRACT) — absent = the adapter gives none. */
+  readonly workdir?: GuideWorkdir;
 }
 
 // ── validation (the JSON Schema world-model.schema.json says the same — this is the runtime check) ──────────────────────
@@ -122,6 +135,18 @@ export function validateWorldModel(v: unknown): string[] {
   if (!Array.isArray(v.secretScopes)) e.push('secretScopes: array required');
   if (!isObj(v.limits) || Object.values(v.limits).some(n => typeof n !== 'number' || !Number.isFinite(n))) e.push('limits: object of finite numbers required');
   if (!Array.isArray(v.contracts)) e.push('contracts: array required');
+  if (v.workdir !== undefined) {
+    const w = v.workdir;
+    if (!isObj(w)) e.push('workdir: object required');
+    else {
+      for (const k of ['repo', 'worktreeRoot', 'salvageRoot'] as const) if (w[k] !== undefined && w[k] !== null && (typeof w[k] !== 'string' || !w[k])) e.push(`workdir.${k}: non-empty string|null`);
+      if (w.eln !== undefined && w.eln !== null && (!Array.isArray(w.eln) || !w.eln.length || w.eln.some(x => typeof x !== 'string'))) e.push('workdir.eln: non-empty string[]|null');
+      if (w.gate !== undefined && w.gate !== null) {
+        const g = w.gate;
+        if (!isObj(g) || typeof g.tool !== 'string' || !g.tool || !Array.isArray(g.hosts) || g.hosts.some(h => typeof h !== 'string') || (g.mode !== null && typeof g.mode !== 'string')) e.push('workdir.gate: {tool, hosts[], mode|null}');
+      }
+    }
+  }
   return e;
 }
 

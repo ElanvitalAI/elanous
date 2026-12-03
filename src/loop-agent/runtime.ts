@@ -50,6 +50,8 @@ export interface ActionResult {
 export interface BodyCtx { readonly now: Date; readonly card: AgentCard; readonly state: AgentState; readonly recall: Recall | null; readonly level: AgentLevel }
 export interface ActionDef {
   readonly describe: string;
+  /** Optional policy-backed cooldown for this target; absent uses the card's default. */
+  cooldownMin?(target: string, ctx: BodyCtx): number | undefined;
   run(target: string, ctx: BodyCtx & { readonly obs: Observation; readonly by: string }): Promise<ActionResult> | ActionResult;
 }
 /** The L1 body: deterministic, LLM 0. */
@@ -57,6 +59,8 @@ export interface AgentBody {
   observe(ctx: BodyCtx): Promise<Observation> | Observation;
   plan(obs: Observation, ctx: BodyCtx): readonly PlannedAction[];
   readonly actions: Readonly<Record<string, ActionDef>>;
+  /** Observe actual tick outcomes after the rights gate, including shadow and deferred actions. */
+  onTickEnd?(ctx: BodyCtx, acted: readonly string[]): void;
   /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
   readback?(rb: import('../kit/incident/index.js').Readback, ctx: BodyCtx & { readonly obs: Observation }): boolean | null;
   /** BRD-LOOP-AGENT (대표 12-01 «실행에 제약이 없도록»): a declared rights table (kit/agent-rights) the voice may pick from — its
@@ -64,7 +68,7 @@ export interface AgentBody {
   readonly rights?: { readonly text: string; run(cmd: Record<string, unknown>, from: string): Promise<{ readonly status: 'done' | 'refused' | 'denied'; readonly line: string; readonly refs: readonly string[] } | null> };
 }
 
-export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string }> }
+export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string; trail?: readonly string[]; runtime?: string }> }
 export interface AgentPorts {
   readonly memory: AgentMemory;
   /** Durable mail, deduped by key (null = already sent). */
@@ -87,6 +91,9 @@ export interface AgentPorts {
   /** COORDINATOR-RIGHTS-PROFILE: the shared rights profile's ports (kit/agent-rights/profile · exec · hosts · backup · ledger).
    *  With agent.yaml `rights: { profile: … }` the voice runs any command the profile allows instead of «권한 밖». Absent = closed set. */
   readonly profile?: import('../kit/agent-rights/profile.js').ProfilePorts;
+  /** DSP-TO-ELAN: the resident Elan organs' ports (kit/elan-resident · brain LLM · receipts) — with agent.yaml `elan:` the tick
+   *  wraps the body in self-check ⊕ brain. Absent (sims · tests) = the body runs as a plain v3 body. */
+  elanOrgans?(existence: string): import('../kit/elan-resident/index.js').ElanOrganDeps;
 }
 
 export interface TickReport {
@@ -223,8 +230,10 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
     }
   }
   const last = ctx.state.acted[key];
-  if (!opts.ignoreCooldown && last && ctx.now.getTime() - Date.parse(last) < card.rights.cooldownMin * 60_000)
-    return { status: 'cooldown', line: `${key}: ${card.rights.cooldownMin}분 쿨다운 안 (마지막 ${last.slice(11, 16)}Z)` };
+  const override = def.cooldownMin?.(pa.target, ctx);
+  const cooldownMin = override !== undefined && Number.isFinite(override) && override >= 0 ? override : card.rights.cooldownMin;
+  if (!opts.ignoreCooldown && last && ctx.now.getTime() - Date.parse(last) < cooldownMin * 60_000)
+    return { status: 'cooldown', line: `${key}: ${cooldownMin}분 쿨다운 안 (마지막 ${last.slice(11, 16)}Z)` };
   const streaks = (ctx.state.failStreak ??= {});
   if (!opts.ignoreCooldown && isParked(ctx.state, key, ctx.now))
     return { status: 'parked', line: `${key}: ${streaks[key]!.n}번 연속 실패로 멈춤(${streaks[key]!.parkedAt!.slice(5, 16)}Z · ${PARK_RETRY_H}h 뒤 한 번 다시)` };
@@ -556,6 +565,9 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
       const next = g.edges.find(e => e.from === node)?.map[out];
       if (!next) break;
       node = next;
+    }
+    if (r.ctx && r.obs) {
+      try { body.onTickEnd?.(r.ctx, r.acted); } catch { /* accountability must not interrupt the tick */ }
     }
     const base = { id: card.id, at, level: r.lvl, candidates: r.candidates, promoted: r.promoted };
     if (r.lvl === 'off') return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false };

@@ -8,6 +8,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { LandTickReport } from './land-graph-kind.js';
+import { liveRiskReportRespond } from '../../kit/risk-phase/live.js';
 
 export interface KindRunResult { readonly summary: unknown; readonly text: string }
 export type KindRunner = (o: { stateRoot: string; agentId?: string }) => Promise<KindRunResult>;
@@ -259,6 +260,14 @@ const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {
   } finally { store.close(); }
 };
 
+/** risk-report.respond — RISK-REPORT-RESPONDERS: one agentId's own risk-phase respondent address → an unanswered
+ *  report request in the active phase closed through recordReport (kit/risk-phase/live.ts). Fail-open by construction. */
+const riskReportRespond: KindRunner = async ({ stateRoot, agentId }) => {
+  if (!agentId) throw new Error('risk-report.respond needs the agent id (run it through runAgentBody)');
+  const r = liveRiskReportRespond(stateRoot, agentId);
+  return { summary: r, text: `risk-report.respond: ${r.line}` };
+};
+
 /** node kind → runner. A kind not here runs only through its own door (KIND_DOORS). */
 export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'judge-butler.tick': judgeButlerTick,
@@ -266,6 +275,7 @@ export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'loop-scale-out.dispatch': scaleOutDispatch,
   'shadow-agreement.observe': shadowAgreementObserve,
   'gate-desk.scale': gateDeskScale,
+  'risk-report.respond': riskReportRespond,
 };
 
 export interface BodyNodeRun { readonly node: string; readonly kind: string; readonly outcome: 'ok' | 'error' | 'skip'; readonly summary?: unknown; readonly text?: string; readonly error?: string }

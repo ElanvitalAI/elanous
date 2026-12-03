@@ -7,10 +7,10 @@
 // The lane's completion line (JUD-C #137142 → JUD-B #137144 교차 판정): the two tests above route the
 // wheel (app level); the server-level tests below run the real lane end to end — a 1000-line shell
 // reaches its FIRST line, the ring stays memory-bounded (only the newest 1000 lines kept), and new
-// pane output returns a scrolled view to the bottom. The scroll-position indicator while scrolled is
+// pane output leaves a scrolled view where it is (ELS-SCROLLUP-NO-SNAP — it used to return it to the bottom). The scroll-position indicator while scrolled is
 // the app status line (attach-app.test.ts: '스크롤백 N줄 위').
 import { afterAll, afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attachEls, type AttachFrame, type AttachHandlers, type Attached } from './attach-client.js';
@@ -102,18 +102,34 @@ afterAll(() => { for (const [name, value] of scrubbedElsEnv) process.env[name] =
 // their 15 s waits (#39847 gate r1/r2 RED; E1/E3 vs E2 repro — OP #137617). Hand the capture a login shell
 // while this file's tests run — only when the environment came without one; removed again after.
 const shellEnvWasMissing = process.env.SHELL === undefined;
-if (shellEnvWasMissing) process.env.SHELL = '/bin/zsh';
+// PREGATE-VM-LOGIN-SHELL (#42174): the stand-in shell must be one whose login rc exports PATH from an empty env — the
+// capture rejects a login env without PATH. macOS /etc/zprofile (path_helper) does; on Linux VMs zsh does NOT (aws2:
+// `env -i … zsh -l -i -c printenv` has no PATH) or is not installed at all (gcp3) — both left the holder fail-closed and
+// every real-pane test timed out. Linux login bash reads /etc/profile, which exports PATH.
+const loginShellStandIn = process.platform === 'darwin' ? '/bin/zsh' : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+if (shellEnvWasMissing) process.env.SHELL = loginShellStandIn;
 afterAll(() => { if (shellEnvWasMissing) delete process.env.SHELL; });
 
 const serverCleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of serverCleanups.splice(0).reverse()) await cleanup(); await reapElsProcesses(); });
-const until = async (check: () => boolean, ms = 15_000): Promise<void> => {
+// ELS-SCROLL-TEST-SIGNAL: a deadline, not a delay — the wait returns on the first matching frame. 15 s starved on a host
+// at load 150 (server boot + login-env capture alone took ~16 s), so the ceiling is generous; a pass costs nothing extra.
+const until = async (check: () => boolean, ms = 45_000, seen?: () => string): Promise<void> => {
   const stop = Date.now() + ms;
-  while (!check()) { if (Date.now() > stop) throw new Error('timed out waiting'); await new Promise((resolve) => setTimeout(resolve, 20)); }
+  while (!check()) {
+    if (Date.now() > stop) throw new Error(`timed out waiting${seen ? ` — ${seen()}` : ''}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+/** What the lane showed when a wait ran out: frame count · last back · the last non-blank screen row. */
+const seenOf = (frames: AttachFrame[]) => (): string => {
+  const last = frames[frames.length - 1];
+  const rows = last ? last.screen.split('\n').map((r) => r.trimEnd()).filter(Boolean) : [];
+  return `frames=${frames.length} back=${last?.back ?? '-'} lastRow=${JSON.stringify(rows[rows.length - 1] ?? '')}`;
 };
 
 /** Boots a throwaway server and one real /bin/sh pane running `script`; everything it leaves is cleaned up after. */
-async function shPane(script: string): Promise<{ socket: string; pane: string }> {
+async function shPane(script: string): Promise<{ socket: string; pane: string; root: string }> {
   const root = mkdtempSync(join(tmpdir().length > 40 ? '/tmp' : tmpdir(), 'els-wheelsb-'));
   serverCleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const started = await startElsServer({ stateRoot: root });
@@ -124,7 +140,7 @@ async function shPane(script: string): Promise<{ socket: string; pane: string }>
   if (created.exitCode !== 0) throw new Error(created.message);
   const { pane } = JSON.parse(created.message) as { pane: string };
   serverCleanups.push(async () => { await requestEls(socket, { op: 'close', pane }); });
-  return { socket, pane };
+  return { socket, pane, root };
 }
 
 /** Watches the pane through a real attach — every frame the server pushes lands in `frames`. */
@@ -138,36 +154,96 @@ async function watchLane(socket: string, pane: string): Promise<{ frames: Attach
 test('a 1000-line shell: scrolling up reaches the FIRST line of the history (the lane holds the whole shell)', async () => {
   const { socket, pane } = await shPane('i=1; while [ "$i" -le 1000 ]; do printf "SHELL-LINE-%04d\\n" "$i"; i=$((i+1)); done; sleep 30');
   const { frames, attached } = await watchLane(socket, pane);
-  await until(() => frames.some((f) => f.screen.includes('SHELL-LINE-1000')));
+  await until(() => frames.some((f) => f.screen.includes('SHELL-LINE-1000')), undefined, seenOf(frames));
   attached.scroll(100_000);                                // far past the top — the server clamps to what the ring kept
   await until(() => frames.some((f) => (f.back ?? 0) >= 900));   // clamped at the ring top (1001 buffer lines − 10 rows = 991)
   const top = frames.find((f) => (f.back ?? 0) >= 900)!;
   expect(top.back).toBeLessThanOrEqual(1000);               // the ring never reports more than it keeps
   expect(top.screen).toContain('SHELL-LINE-0001');         // the FIRST line is on screen
   expect(top.screen).not.toContain('SHELL-LINE-1000');
-}, 30_000);
+}, 90_000);
 
 test('a pane past the cap: the ring keeps only the newest 1000 lines — memory stays bounded', async () => {
   const { socket, pane } = await shPane('i=1; while [ "$i" -le 2600 ]; do printf "SHELL-LINE-%04d\\n" "$i"; i=$((i+1)); done; sleep 30');
   const { frames, attached } = await watchLane(socket, pane);
-  await until(() => frames.some((f) => f.screen.includes('SHELL-LINE-2600')));
+  await until(() => frames.some((f) => f.screen.includes('SHELL-LINE-2600')), undefined, seenOf(frames));
   attached.scroll(100_000);
   await until(() => frames.some((f) => f.back === 1000));   // clamped at the ring size — never 2590
   const top = frames.find((f) => f.back === 1000)!;
   expect(top.screen).toContain('SHELL-LINE-1592');         // the oldest line the ring still keeps (2601 − 1010 + 1)
   expect(top.screen).not.toContain('SHELL-LINE-1590');     // everything older dropped
   expect(top.screen).not.toContain('SHELL-LINE-0001');
-}, 30_000);
+}, 90_000);
 
-test('new pane output returns a scrolled view to the bottom (nothing typed — the pane itself printed)', async () => {
-  // `sleep 8` keeps the pane alive past the assertion window: the exit frame (a final bottom render on pane
-  // death) must not satisfy the return — only the pane's own new output while it still runs can (probe: the
-  // pre-fix view sticks at back=11 with the late line off-screen until exit, and only the exit frame is bottom).
-  const { socket, pane } = await shPane('i=1; while [ "$i" -le 20 ]; do printf "HISTORY-LINE-%02d\\n" "$i"; i=$((i+1)); done; sleep 0.4; printf "LATE-NEW-OUTPUT\\n"; sleep 8');
+// ELS-SCROLLUP-NO-SNAP (대표 12-03 «스크롤업 하면 계속 하단으로 다시 내려옵니다»): the pane printing no longer drags a scrolled
+// view back to the bottom — the view holds its text while the history grows and trims under it, and follows again only
+// when the person scrolls back down (or types). Expectations are literal pane lines, not anything the product computes.
+const rowsOf = (frame: AttachFrame): string[] => frame.screen.split('\n').slice(1).map((row) => row.replace(/\u001b\[[0-9;]*m/g, '').trimEnd());
+const latest = (frames: AttachFrame[]): AttachFrame => frames[frames.length - 1]!;
+// ELS-SCROLL-TEST-SIGNAL: the pane's later bursts are gated on files the test creates (`go` · `go2`) and the pane
+// touches `burst-done` after each burst — never `sleep N` races against a loaded machine (the scroll could land after
+// the burst, or the assertion before it). The pane's cwd is the server root, so the names are relative.
+const WAIT_GO = (name: string): string => `while [ ! -e ${name} ]; do sleep 0.05; done; `;
+const go = (root: string, name: string): void => { writeFileSync(join(root, name), ''); };
+const doneFile = (root: string, name: string): (() => boolean) => () => existsSync(join(root, name));
+
+test('a scrolled-up view keeps its first line while the pane prints; scrolling back to the bottom follows again', async () => {
+  const { socket, pane, root } = await shPane('i=1; while [ "$i" -le 20 ]; do printf "HISTORY-LINE-%02d\\n" "$i"; i=$((i+1)); done; '
+    + WAIT_GO('go') + 'for n in 1 2 3 4 5; do printf "LATE-OUTPUT-%d\\n" "$n"; done; : > burst-done; '
+    + WAIT_GO('go2') + 'printf "AFTER-RETURN\\n"; sleep 30');
   const { frames, attached } = await watchLane(socket, pane);
   await until(() => frames.some((f) => f.screen.includes('HISTORY-LINE-20')));
-  attached.scroll(15);                                     // clamps to 11 (21 buffer lines − 10 rows): the view is scrolled up
-  await until(() => frames.some((f) => f.back === 11));
-  // 0.4 s later the pane prints on its own — the lane returns to the live bottom, the late line on screen.
-  await until(() => frames.some((f) => f.back === 0 && f.screen.includes('LATE-NEW-OUTPUT')), 4_000);
-}, 30_000);
+  attached.scroll(5);                                      // 21 buffer lines, 10 rows: the view shows HISTORY-LINE-07..16
+  await until(() => latest(frames).back === 5);
+  expect(rowsOf(latest(frames))[0]).toBe('HISTORY-LINE-07');
+  // The pane prints five lines on its own: the view holds — 5 lines further from the bottom, same first line.
+  go(root, 'go');
+  await until(doneFile(root, 'burst-done'));
+  // held at 10 lines from the bottom — or snapped back to it (back 0 · LATE-OUTPUT-5 on screen): either ends the wait
+  await until(() => latest(frames).back === 10 || latest(frames).screen.includes('LATE-OUTPUT-5'));
+  const held = latest(frames);
+  expect(held.back).toBe(10);
+  expect(rowsOf(held)[0]).toBe('HISTORY-LINE-07');
+  expect(rowsOf(held)[9]).toBe('HISTORY-LINE-16');
+  expect(held.screen).not.toContain('LATE-OUTPUT-5');
+  // Scrolling back down to the live bottom resumes follow: the next line the pane prints is on screen.
+  attached.scroll(-100);
+  await until(() => latest(frames).back === 0 && latest(frames).screen.includes('LATE-OUTPUT-5'));
+  go(root, 'go2');
+  await until(() => latest(frames).back === 0 && latest(frames).screen.includes('AFTER-RETURN'));
+}, 90_000);
+
+test('scrollback trim while scrolled up: the view keeps its text and never jumps to the bottom', async () => {
+  const { socket, pane, root } = await shPane('i=1; while [ "$i" -le 1200 ]; do printf "TRIM-LINE-%04d\\n" "$i"; i=$((i+1)); done; '
+    + WAIT_GO('go') + 'while [ "$i" -le 1500 ]; do printf "TRIM-LINE-%04d\\n" "$i"; i=$((i+1)); done; : > burst-done; sleep 30');
+  const { frames, attached } = await watchLane(socket, pane);
+  await until(() => frames.some((f) => f.screen.includes('TRIM-LINE-1200')));
+  attached.scroll(50);                                     // 1201 lines, rows 1192..1201 live → top row 1142 at back 50
+  await until(() => latest(frames).back === 50);
+  expect(rowsOf(latest(frames))[0]).toBe('TRIM-LINE-1142');
+  // 300 more lines: the ring (1000 kept) trims 300 off its far end while the view is scrolled — the text stays put.
+  go(root, 'go');
+  await until(doneFile(root, 'burst-done'));
+  await until(() => latest(frames).back === 350 || latest(frames).back === 0);   // held — or snapped to the bottom
+  const held = latest(frames);
+  expect(held.back).toBe(350);
+  expect(rowsOf(held)[0]).toBe('TRIM-LINE-1142');
+  expect(held.screen).not.toContain('TRIM-LINE-1500');
+}, 90_000);
+
+test('a view at the oldest kept line stays at the oldest kept line while trims pass it (no snap to the bottom)', async () => {
+  const { socket, pane, root } = await shPane('i=1; while [ "$i" -le 1200 ]; do printf "EDGE-LINE-%04d\\n" "$i"; i=$((i+1)); done; '
+    + WAIT_GO('go') + 'while [ "$i" -le 1300 ]; do printf "EDGE-LINE-%04d\\n" "$i"; i=$((i+1)); done; : > burst-done; sleep 30');
+  const { frames, attached } = await watchLane(socket, pane);
+  await until(() => frames.some((f) => f.screen.includes('EDGE-LINE-1200')));
+  attached.scroll(100_000);                                // clamps to the ring top: 1000 kept
+  await until(() => latest(frames).back === 1000);
+  expect(rowsOf(latest(frames))[0]).toBe('EDGE-LINE-0192');
+  go(root, 'go');                                          // the second burst trims the lines the view was showing
+  await until(doneFile(root, 'burst-done'));
+  // the view lands on the ring's new oldest line — or leaves the top (a snap): either ends the wait
+  await until(() => latest(frames).back !== 1000 || rowsOf(latest(frames))[0] === 'EDGE-LINE-0292');
+  const held = latest(frames);
+  expect(held.back).toBe(1000);                            // still at the top of the ring — not 0
+  expect(rowsOf(held)[0]).toBe('EDGE-LINE-0292');          // the oldest line the ring now keeps (1301 − 1010 + 1)
+}, 90_000);

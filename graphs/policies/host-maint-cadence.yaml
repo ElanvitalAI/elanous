@@ -1,0 +1,34 @@
+# HOST-MAINT-WINDOW-CADENCE (0.4.6 P1) — policy SSOT for rotating 2h host maintenance windows.
+# Numbers live here instead of hardcoded TypeScript constants (POLICY-CONSTANTS-RATCHET).
+version: 1
+cadence_days: 7
+window_duration_min: 120
+disk_alert_threshold_pct: 90
+worktree_gc_age_days: 3
+registry_keep_latest: 5
+release_window_start_kst: "04:00"
+release_window_end_kst: "06:30"
+vm_supplement:
+  golden_ami: "ami-elanous-maint-golden-v1"
+  max_active: 1
+  cost_cap_usd_per_week: 25
+  hourly_cost_usd: 1.25
+  train_slots: 4
+  pod_capacity: 6
+required_gc_steps:
+  - worktrees-3d
+  - registry-keep-5
+  - docker-prune
+  - tmp-clean
+  - bun-cache
+required_repo_steps:
+  - ref-prune
+  - repack
+  - commit-graph
+required_stages:
+  - drain
+  - disk-gc
+  - repo-maint
+  - rail
+  - verify
+  - undrain

@@ -8,6 +8,7 @@
 //   llmPolicyShowLines   the one table `eln llm policy show` prints (대표 report)
 import { createHash } from 'node:crypto';
 import { DEFAULT_LLM } from './defaults.js';
+import { planSubscriptionFallback, subscriptionFallbackOrderOf } from '../../llm/acp-llm/subscription-fallback.js';
 import { HAND_FALLBACK_STEPS, lintPack } from './llm-accounts.js';
 import { composeAuthoring, composeClaudeHands, composeLlmAccounts, composeReviewMix, difficultyRulesOf, pausedKinds, runtimeRouteOf, type LlmPackRaw } from './llm-pack.js';
 import { parseAuthoringPolicy } from '../authoring-llm/index.js';
@@ -315,12 +316,22 @@ export function lintLlmPack(p: LlmPackRaw, input: LlmPackLintInput = {}): string
       at('uses', `uses.loop-voice.alerts[${i}]`, '{ provider: <accounts.yaml provider>, balance_below: <positive>, raise: guardian-incident }');
   }
   for (const [a, g] of Object.entries(isObj(lv.agents) ? lv.agents : {})) if (typeof g !== 'string' || !grades[g]) at('uses', `uses.loop-voice.agents.${a}`, `unknown grade ${String(g)} (${Object.keys(grades).join(' · ') || 'no grades'})`);
-  // HAND-ACTIVE-POOL (대표 12-01 11:3x): the active eln hand-tab pool names tier models and sums to its size.
+  // ACP-FALLBACK-SUBSCRIPTION (대표 12-03 13:2x «subscription → subscription only»): every subscription_fallback step is an LLM
+  // route billed by a subscription (never credits / paid) on a provider the router can switch to.
+  if (p.uses.subscription_fallback !== undefined) {
+    const sf = isObj(p.uses.subscription_fallback) ? p.uses.subscription_fallback : {};
+    if (!Array.isArray(sf.order)) at('uses', 'subscription_fallback.order', 'a list of route ids (may be empty = pinned)');
+    else for (const r of planSubscriptionFallback(subscriptionFallbackOrderOf(p.uses), routes).rejected)
+      at('uses', 'subscription_fallback.order', `step ${r.route}: ${r.reason === 'not-subscription' ? 'not a subscription route — a subscription brain never falls back to a paid API' : r.reason === 'unknown-route' ? 'does not resolve (route id of the LLM routes)' : 'provider is not claude · agy · codex · grok'}`);
+  }
+  // HAND-ACTIVE-POOL (대표 12-01 11:3x): the active eln hand-tab pool names tier models and its caps cover its size.
   if (p.hands.active_pool !== undefined) {
     const ap = isObj(p.hands.active_pool) ? p.hands.active_pool : {};
     const size = ap.size; const models = isObj(ap.models) ? ap.models : {};
     const sum = Object.values(models).reduce<number>((a, n) => a + (typeof n === 'number' ? n : 0), 0);
-    if (typeof size !== 'number' || size <= 0 || sum !== size) at('hands', 'active_pool', `models must sum to size (size ${String(size)} · sum ${sum})`);
+    // HANDS-POOL-DYNAMIC: size = max seats · models = per-brain caps (Σ ≥ size) — the live pool is GUARDIAN's state record
+    if (typeof size !== 'number' || size <= 0 || sum < size) at('hands', 'active_pool', `model caps must cover size (size ${String(size)} · caps ${sum})`);
+    if (ap.paid !== undefined && ap.paid !== 'off' && ap.paid !== 'allow') at('hands', 'active_pool.paid', 'off | allow');
     const tierIds = new Set([...Object.values(isObj(p.hands.tiers) ? p.hands.tiers : {}), ...PHASES.flatMap(ph => Object.values(derivedHandTiers(p, ph) ?? {}))].flatMap(strs));
     for (const id of Object.keys(models)) {
       if (!tierIds.has(id)) at('hands', `active_pool.models.${id}`, 'not in any hands tier');

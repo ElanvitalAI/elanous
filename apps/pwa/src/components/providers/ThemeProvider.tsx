@@ -13,14 +13,55 @@ export const THEMES = [
   'elanous-pastel-default',
 ] as const;
 
-export type ThemeName = (typeof THEMES)[number];
+export type RegistryThemeName = (typeof THEMES)[number];
+
+/** DESKTOP-THEME-BRAND-POLISH — the Elanous brand themes (globals.css `[data-theme='elanous-dark'|'elanous-light']`).
+ *  PWA-only: the shared registry (`dashboard.theme.active`, TUI) does not know them, so they stay in localStorage.
+ *  The light theme is the default (2026-12-03); `elanous` = «Match system» follows the OS. */
+export const BRAND_THEMES = ['elanous-light', 'elanous-dark', 'elanous'] as const;
+export type BrandThemeName = (typeof BRAND_THEMES)[number];
+export type ThemeName = BrandThemeName | RegistryThemeName;
+export const PWA_THEMES: readonly ThemeName[] = [...BRAND_THEMES, ...THEMES];
+export const THEME_LABELS: Readonly<Record<ThemeName, string>> = {
+  elanous: 'Match system',
+  'elanous-dark': 'Dark',
+  'elanous-light': 'Light',
+  'catppuccin-mocha': 'Catppuccin Mocha',
+  'mocha-pastel-accent': 'Mocha Pastel',
+  'catppuccin-latte': 'Catppuccin Latte',
+  'rose-pine-dawn': 'Rosé Pine Dawn',
+  'nord-light': 'Nord Light',
+  'elanous-pastel-default': 'Pastel',
+};
 
 const STORAGE_KEY = 'elanous.pwa.theme';
 const SWITCH_ID = 'dashboard.theme.active';
-const DEFAULT_THEME: ThemeName = 'catppuccin-mocha';
+const DEFAULT_THEME: ThemeName = 'elanous-light';
+/** The registry default the daemon handed every client before the brand themes; reading it back means «never chosen». */
+const LEGACY_DEFAULT: RegistryThemeName = 'catppuccin-mocha';
+
+function isRegistryTheme(value: unknown): value is RegistryThemeName {
+  return typeof value === 'string' && THEMES.includes(value as RegistryThemeName);
+}
+
+function isBrandTheme(value: unknown): value is BrandThemeName {
+  return typeof value === 'string' && BRAND_THEMES.includes(value as BrandThemeName);
+}
 
 function isThemeName(value: unknown): value is ThemeName {
-  return typeof value === 'string' && THEMES.includes(value as ThemeName);
+  return isRegistryTheme(value) || isBrandTheme(value);
+}
+
+function prefersDark(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)').matches
+    : true;
+}
+
+/** The `data-theme` value a choice paints with — `elanous` resolves to the OS light/dark variant. */
+export function resolveThemeAttribute(theme: ThemeName, dark = prefersDark()): string {
+  if (theme === 'elanous') return dark ? 'elanous-dark' : 'elanous-light';
+  return theme;
 }
 
 interface ThemeContextValue {
@@ -39,25 +80,39 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const applyTheme = useCallback((next: ThemeName): void => {
     setThemeState(next);
     if (typeof window !== 'undefined') {
-      document.documentElement.dataset.theme = next;
+      document.documentElement.dataset.theme = resolveThemeAttribute(next);
     }
   }, []);
 
   useEffect(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-    const next = isThemeName(saved) ? saved : DEFAULT_THEME;
+    // A saved legacy default was the daemon's default, not a choice — the brand theme replaces it.
+    const next = isThemeName(saved) && saved !== LEGACY_DEFAULT ? saved : DEFAULT_THEME;
     applyTheme(next);
     debugLog('webterm.provider.theme.init', { theme: next });
   }, [applyTheme]);
 
+  // `elanous` follows the OS: repaint when the system switches between light and dark.
+  useEffect(() => {
+    if (theme !== 'elanous' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia('(prefers-color-scheme: dark)');
+    const repaint = (): void => { document.documentElement.dataset.theme = resolveThemeAttribute('elanous', query.matches); };
+    query.addEventListener?.('change', repaint);
+    return () => query.removeEventListener?.('change', repaint);
+  }, [theme]);
+
   useEffect(() => {
     if (!client) return;
+    // A brand theme (or no choice yet) is local to this app — only an explicit registry choice follows the shared switch.
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+    if (!isRegistryTheme(saved) || saved === LEGACY_DEFAULT) return;
     let active = true;
     const generation = daemonThemeGeneration.current;
 
     void client.getSwitch(SWITCH_ID)
       .then(({ switch: themeSwitch }) => {
-        if (!active || generation !== daemonThemeGeneration.current || !isThemeName(themeSwitch.value)) return;
+        if (!active || generation !== daemonThemeGeneration.current || !isRegistryTheme(themeSwitch.value)) return;
+        if (themeSwitch.value === LEGACY_DEFAULT) return;
         applyTheme(themeSwitch.value);
         localStorage.setItem(STORAGE_KEY, themeSwitch.value);
       })
@@ -76,11 +131,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem(STORAGE_KEY, next);
     }
     debugLog('webterm.provider.theme.set', { theme: next });
-    void client?.putSwitch(SWITCH_ID, { value: next }).catch(() => undefined);
+    if (isRegistryTheme(next)) void client?.putSwitch(SWITCH_ID, { value: next }).catch(() => undefined);
   }, [applyTheme, client]);
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, themes: THEMES }}>
+    <ThemeContext.Provider value={{ theme, setTheme, themes: PWA_THEMES }}>
       {children}
     </ThemeContext.Provider>
   );

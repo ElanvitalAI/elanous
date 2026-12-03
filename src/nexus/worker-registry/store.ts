@@ -300,6 +300,11 @@ export class WorkerRegistryStore {
     return this.getWorker(id);
   }
 
+  /** SUBAGENT-WIP-INVISIBLE — a live worker's heartbeat: updated_at only (no watch event · like heartbeatHost). */
+  touchWorker(id: string): void {
+    this.db.query('UPDATE workers SET updated_at = ? WHERE id = ?').run(nowIso(this.now), id);
+  }
+
   /** 원하는 상태 설정(좌석/사람). */
   setDesiredState(id: string, state: WorkerState): WorkerRow | undefined {
     return this.atomic(() => this.setDesiredStateInTransaction(id, state));
@@ -475,7 +480,7 @@ export class WorkerRegistryStore {
   appendEvent(input: {
     workerId: string; type: WorkerWatchEvent['type'];
     fromState?: WorkerState | null; toState?: WorkerState | null;
-    paneId?: string | null; eventId?: string | null;
+    paneId?: string | null; eventId?: string | null; detail?: string | null;
   }): WorkerWatchEvent {
     return this.atomic(() => this.appendEventInTransaction(input));
   }
@@ -483,13 +488,13 @@ export class WorkerRegistryStore {
   private appendEventInTransaction(input: {
     workerId: string; type: WorkerWatchEvent['type'];
     fromState?: WorkerState | null; toState?: WorkerState | null;
-    paneId?: string | null; eventId?: string | null;
+    paneId?: string | null; eventId?: string | null; detail?: string | null;
   }): WorkerWatchEvent {
     const at = nowIso(this.now);
-    const result = this.db.query(`INSERT INTO worker_watch (worker_id, type, from_state, to_state, pane_id, event_id, at)
-                                  VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    const result = this.db.query(`INSERT INTO worker_watch (worker_id, type, from_state, to_state, pane_id, event_id, detail, at)
+                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(input.workerId, input.type, input.fromState ?? null, input.toState ?? null,
-        input.paneId ?? null, input.eventId ?? null, at);
+        input.paneId ?? null, input.eventId ?? null, input.detail ?? null, at);
     const event: WorkerWatchEvent = {
       seq: Number(result.lastInsertRowid),
       workerId: input.workerId,
@@ -498,6 +503,7 @@ export class WorkerRegistryStore {
       toState: input.toState ?? null,
       paneId: input.paneId ?? null,
       eventId: input.eventId ?? null,
+      ...(input.detail != null ? { detail: input.detail } : {}),
       at,
     };
     this.pending!.push(event);
@@ -571,6 +577,7 @@ export class WorkerRegistryStore {
       toState: (row.to_state as WorkerState | null) ?? null,
       paneId: (row.pane_id as string | null) ?? null,
       eventId: (row.event_id as string | null) ?? null,
+      ...(row.detail != null ? { detail: row.detail as string } : {}),
       at: row.at as string,
     };
   }

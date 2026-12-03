@@ -14,7 +14,7 @@ import { debug } from '../debug/log.js';
 import { encodeSgrMouse, mouseModeOffReason, type PtyMouseInput } from './pty-mouse.js';
 import { startPtyRecording, stopPtyRecording } from './pty-recording.js';
 import { withExternalKeyCommand } from '../input/external-input-queue.js';
-import { authorizeSeatControl, type SeatControlMode } from '../seat/seat-control.js';
+import { authorizeSeatControl, authorizeSeatProviderControl, type SeatControlMode } from '../seat/seat-control.js';
 import {
   checkSeatStopRateLimit,
   confirmSeatForceStop,
@@ -27,9 +27,11 @@ import {
   requestSeatStop,
   resetSeatStopGuardForTesting,
 } from '../tui/seat-stop-port.js';
+import { requestSeatModel } from '../tui/seat-model-port.js';
+import { resolveSeatIdentity } from '../seat/seat-identity.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 
-const OWNER_PTY_CONTROL_ACTIONS = ['takeover', 'release', 'input-text', 'input-key', 'input-mouse', 'resize', 'snapshot', 'rename', 'terminate', 'stop-turn', 'capabilities', 'record-start', 'record-stop', 'seat-stop'] as const;
+const OWNER_PTY_CONTROL_ACTIONS = ['takeover', 'release', 'input-text', 'input-key', 'input-mouse', 'resize', 'snapshot', 'rename', 'terminate', 'stop-turn', 'capabilities', 'record-start', 'record-stop', 'seat-stop', 'seat-model'] as const;
 export type PtyControlAction = typeof OWNER_PTY_CONTROL_ACTIONS[number];
 type PtyControlStatus = 'success' | 'unknown-pty' | 'denied' | 'failed' | 'write-failed' | 'owner-unreachable';
 
@@ -61,13 +63,16 @@ export type PtyControlPayload =
   | { readonly mode: SeatControlMode; readonly sender: string;
       readonly requesterPid?: number;
       readonly requesterCwd?: string;
-      readonly expected?: { readonly id: string; readonly ownerPid: number; readonly sessionId: string; readonly workdir: string } };
+      readonly expected?: { readonly id: string; readonly ownerPid: number; readonly sessionId: string; readonly workdir: string } }
+  | { readonly targetSeat: string; readonly expectedSessionId: string; readonly provider: string; readonly model?: string };
 
 export interface PtyControlRequestOptions {
   /** 요청자가 주장하는 쓰기 주체. `'agent'` 는 run-identity 일치를 요구한다(`resolveRemoteControlActor`). */
   readonly actor?: PtyWriteActor;
   /** Bound child identity for an agent-originated control message (e.g. mission HandReply). */
   readonly requesterRunId?: string;
+  /** Verified caller seat derived by the control CLI transport, persisted outside payload_json for owner-side authorization. */
+  readonly requesterSeat?: string;
   readonly timeoutMs?: number;
   /** 대상 PTY를 발견한 매니페스트 뿌리. 연합 조회는 이 DB에 제어 요청을 남겨 그 행의 owner가 처리하게 한다. */
   readonly manifestDbPath?: string;
@@ -112,12 +117,14 @@ interface ControlRow {
   actor: string | null;
   /** 요청 프로세스의 K run anchor(`''` 가능) — owner 가 대상 PTY 의 run 과 대조한다. */
   requester_run_id: string | null;
+  /** Transport-derived sender identity; never read from the action payload. */
+  requester_seat: string | null;
   owner_pid: number;
   status: 'pending' | 'processing' | PtyControlStatus;
   result_json: string | null;
 }
 
-const ROW_COLUMNS = 'request_id, pty_id, action, payload_json, actor, requester_run_id, owner_pid, status, result_json';
+const ROW_COLUMNS = 'request_id, pty_id, action, payload_json, actor, requester_run_id, requester_seat, owner_pid, status, result_json';
 
 export const PTY_CONTROL_STALE_MS = 30_000;
 const PTY_CONTROL_PROCESSING_STALE_MS = 120_000;
@@ -129,6 +136,7 @@ export function migratePtyControlSchema(d: Database): void {
   // F3 `agent` 슬라이스 — 주체와 그 주체의 run anchor. NULL 인 기존 행은 'human'/'' 로 읽혀 종전 동작 유지.
   try { d.run('ALTER TABLE pty_control_requests ADD COLUMN actor TEXT'); } catch { /* existing database */ }
   try { d.run('ALTER TABLE pty_control_requests ADD COLUMN requester_run_id TEXT'); } catch { /* existing database */ }
+  try { d.run('ALTER TABLE pty_control_requests ADD COLUMN requester_seat TEXT'); } catch { /* existing database */ }
   try { d.run('ALTER TABLE pty_takeover_previous_modes ADD COLUMN taken_over_at INTEGER NOT NULL DEFAULT 0'); } catch { /* existing database or table not yet created */ }
 }
 
@@ -139,7 +147,7 @@ function openDb(path: string): Database {
   next.run('PRAGMA busy_timeout = 2000');
   next.run(`CREATE TABLE IF NOT EXISTS pty_control_requests (
     request_id TEXT PRIMARY KEY, pty_id TEXT NOT NULL, action TEXT NOT NULL,
-    payload_json TEXT, actor TEXT, requester_run_id TEXT,
+    payload_json TEXT, actor TEXT, requester_run_id TEXT, requester_seat TEXT,
     owner_pid INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
     result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   )`);
@@ -488,6 +496,10 @@ export async function requestRemotePtyControl(id: string, action: PtyControlActi
     // ⭐ 요청자의 run anchor 를 요청에 실어 보낸다 — 인가는 **owner 가** 자기 PTY 의 run 과 대조해 내린다
     //    (요청자 자기 신고를 그대로 믿지 않는다는 뜻이 아니라, 판정 지점이 자원 소유자라는 뜻).
   const requesterRunId = actor === 'agent' ? (options.requesterRunId?.trim() || getHarnessRunId(process.env)) : getHarnessRunId(process.env);
+  let requesterSeat: string | null = options.requesterSeat?.trim() || null;
+  if (!requesterSeat && action === 'seat-model') {
+    try { requesterSeat = resolveSeatIdentity({ cwd: process.cwd(), env: process.env })?.seat || null; } catch { requesterSeat = null; }
+  }
   // CTL-SENDER-SPOOF-SAME-UID: attach requester pid/cwd provenance on seat-stop rows without mutating caller payload.
   const persistedPayload = action === 'seat-stop' && payload && typeof payload === 'object' && !Array.isArray(payload)
     ? {
@@ -496,7 +508,7 @@ export async function requestRemotePtyControl(id: string, action: PtyControlActi
         requesterCwd: 'requesterCwd' in payload && typeof payload.requesterCwd === 'string' ? payload.requesterCwd : process.cwd(),
       }
     : payload;
-  d.run(`INSERT INTO pty_control_requests (request_id, pty_id, action, payload_json, actor, requester_run_id, owner_pid, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [requestId, targetId, action, persistedPayload ? JSON.stringify(persistedPayload) : null, actor, requesterRunId, ownerPid, 'pending', now, now]);
+  d.run(`INSERT INTO pty_control_requests (request_id, pty_id, action, payload_json, actor, requester_run_id, requester_seat, owner_pid, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [requestId, targetId, action, persistedPayload ? JSON.stringify(persistedPayload) : null, actor, requesterRunId, requesterSeat, ownerPid, 'pending', now, now]);
     // ⭐ 깊은 유휴 감속 중인 owner 를 즉시 깨운다 — 행을 넣은 «뒤» 표식을 남기므로 그 재읽기가 이 행을 본다.
     //    표식은 그 행의 `ownerPid` «별» 파일이다 — 같은 원장을 공유하는 다른 owner 가 가져가지 못한다.
     signalPtyControlWake(queuePath ?? ptyManifestDbPath(), ownerPid);
@@ -750,6 +762,33 @@ async function processPtyControlRequestsOnce(getHandle: (id: string) => PtyContr
           requesterPid,
           spoofSuspected,
         });
+      }
+      else if (row.action === 'seat-model') {
+        const payload = parsePayload(row);
+        const target = getPtyManifest(row.pty_id);
+        const targetSeat = payload && typeof payload === 'object' && 'targetSeat' in payload ? payload.targetSeat : undefined;
+        const expectedSessionId = payload && typeof payload === 'object' && 'expectedSessionId' in payload ? payload.expectedSessionId : undefined;
+        const provider = payload && typeof payload === 'object' && 'provider' in payload ? payload.provider : undefined;
+        const model = payload && typeof payload === 'object' && 'model' in payload ? payload.model : undefined;
+        if (!row.requester_seat || !authorizeSeatProviderControl({ sender: row.requester_seat, target: target?.seat || 'TARGET', sameHost: true })) {
+          result = { status: 'denied', reason: 'seat-provider-control-not-authorized' };
+        } else if (!target || row.pty_id !== `tui:${process.pid}` || target.kind !== 'tui' || !target.seat || targetSeat !== target.seat || !target.sessionId || expectedSessionId !== target.sessionId) {
+          result = { status: 'denied', reason: 'target-changed' };
+        } else if (typeof provider !== 'string' || (model !== undefined && typeof model !== 'string')) {
+          result = { status: 'denied', reason: 'invalid-seat-model-payload' };
+        } else {
+          try {
+            const { parseSessionProvider } = await import('../tui-client/session-provider.js');
+            const selection = parseSessionProvider(provider, model as string | undefined);
+            const applied = await requestSeatModel({ requestId: row.request_id, provider: selection.provider, ...(selection.model ? { model: selection.model } : {}) });
+            result = applied === 'applied-next-turn' || applied === 'deferred-until-turn-boundary'
+              ? { status: 'success', reason: applied }
+              : { status: 'denied', reason: applied };
+          } catch {
+            result = { status: 'denied', reason: 'invalid-seat-model-payload' };
+          }
+        }
+        emitTurnLife('turn-life:seat-provider-request', { eventId: row.request_id, requesterSeat: row.requester_seat, targetSeat: target?.seat ?? null, provider: typeof provider === 'string' ? provider : null, outcome: result.reason });
       }
       else if (row.action === 'stop-turn') {
         const payload = parsePayload(row);

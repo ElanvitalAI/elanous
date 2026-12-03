@@ -27,6 +27,8 @@ rights:
     - unassign
     - claim-for
     - unclaim
+    - release-unhealthy-lease
+    - risk-report-answer
   never_auto:
     - 칸 주인 강제 변경(claim --force)
     - 판정 손(JUD*)에 구현 칸
@@ -58,6 +60,7 @@ policies:
   claim_start_min: 10
   idle_floor_hands: 3
   idle_floor_min: 30
+  working_hands_ratio_min: 0.8
   blocked_hands_max: 0
   blocked_hands_incident_min: 30
   hand_switch_p50_max_min: 3
@@ -74,15 +77,33 @@ policies:
   plan_llm_per_hour: 0
   retro_every_h: 6
   cost_act: 0
+  self_check_after_min: 15
+  brain_per_hour_max: 6
+  brain_timeout_sec: 90
+  brain_picks_max: 3
+  brain_choice_cells_max: 5
+  brain_choice_hands_max: 3
+  brain_periodic_every_min: 30
+  brain_outcomes_kept: 10
+  brain_no_effect_exclude_after: 2
+  contract_silence_bus_every_min: 60
+  activation_grace_min: 20
+  elan_contract_defects_max: 0
+  unhealthy_lease_stale_min: 20
+  unhealthy_lease_release_min: 30
 authority:
   executes:
     - assign
     - claim-for
     - unclaim
+    - release-unhealthy-lease
+    - risk-report-answer
   undo:
     assign: unassign
     claim-for: unclaim
     unclaim: claim-for
+    release-unhealthy-lease: claim-for
+    risk-report-answer: observe-only
   limits:
     - claim_after_hint_min
     - claim_hold_min

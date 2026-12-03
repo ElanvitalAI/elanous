@@ -135,6 +135,44 @@ describe('ThemeProvider daemon theme switch', () => {
     expect(storage.get('elanous.pwa.theme')).toBe('rose-pine-dawn');
   });
 
+  test('defaults to the Elanous light theme and does not adopt the legacy daemon default', async () => {
+    let lookups = 0;
+    const putCalls: string[] = [];
+    client = {
+      getSwitch: async () => { lookups += 1; return { switch: themeSwitch('catppuccin-mocha') }; },
+      putSwitch: async (id) => { putCalls.push(id); return hotSwitchWrite(id); },
+    };
+
+    const value = await renderThemeProvider();
+
+    expect(value.theme).toBe('elanous-light');
+    expect(documentElement.dataset.theme).toBe('elanous-light');
+    expect(lookups).toBe(0);
+    harness.act(() => (value.setTheme as (theme: string) => void)('elanous-dark'));
+    await harness.settle();
+    expect(documentElement.dataset.theme).toBe('elanous-dark');
+    expect(storage.get('elanous.pwa.theme')).toBe('elanous-dark');
+    expect(putCalls).toEqual([]);
+  });
+
+  test('a saved legacy default is replaced by the light theme', async () => {
+    storage.set('elanous.pwa.theme', 'catppuccin-mocha');
+
+    const value = await renderThemeProvider();
+
+    expect(value.theme).toBe('elanous-light');
+    expect(documentElement.dataset.theme).toBe('elanous-light');
+  });
+
+  test('«Match system» stays a choice and resolves by the OS appearance', async () => {
+    storage.set('elanous.pwa.theme', 'elanous');
+
+    const value = await renderThemeProvider();
+
+    expect(value.theme).toBe('elanous');
+    expect(documentElement.dataset.theme).toBe('elanous-dark');
+  });
+
   test('keeps local theme changes when the daemon lookup fails', async () => {
     client = {
       getSwitch: async (): Promise<{ switch: SwitchWire }> => { throw new Error('daemon unavailable'); },

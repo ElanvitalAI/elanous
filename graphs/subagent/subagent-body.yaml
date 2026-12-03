@@ -1,0 +1,36 @@
+# SUBAGENT-GRAPH-BODY — the body graph of a structured eln subagent (src/agent/graph-body.ts · policy
+# graphs/policies/subagent-graph-body.yaml). The subagent's own LLM and tools run inside `work` (handler); `route` is a rule
+# decision node over the work node's result (exit · continues_left · the caps live in the handler, read from
+# graphs/policies/worker-capability.yaml); `verify` checks the declared outputs and may send the work back.
+# max_visits are structural ceilings — the handler's continue cap (worker-capability.yaml) and max_reworks stop earlier.
+graph_id: subagent-body
+version: 1
+entry_node: work
+# the runner's terminals are done · failed — `stopped` is a pass-through marker on the way to done (the answer surfaces
+# under «[subagent incomplete · reason: …]»)
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: work, kind: agent, recipe: 'handler:subagent-work', max_visits: 24 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 24
+    decision:
+      mode: rule
+      choices: [continue, verify, finish, stop]
+      rules:
+        - { when: 'exit == same-reply', choice: stop, rationale: 'the same reply twice — no progress' }
+        - { when: 'exit == abnormal', choice: finish, rationale: 'blocked / needs a person — surface as is' }
+        - { when: 'exit == cap-spent', choice: stop, rationale: 'continue-inside cap spent (worker-capability.yaml)' }
+        - { when: 'exit == incomplete', choice: continue, rationale: 'interim report — continue inside' }
+        - { when: 'exit == preface', choice: continue, rationale: 'announcement without tool calls — do it now' }
+      default_choice: verify
+  - { node_id: verify, kind: gate, recipe: 'handler:subagent-verify', max_visits: 8 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: stopped, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: work, on: outcome, map: { ok: route, fail: failed } }
+  - { from: route, on: outcome, map: { continue: work, verify: verify, finish: done, stop: stopped, failed: failed, hitl: stopped } }
+  - { from: verify, on: outcome, map: { ok: done, rework: work, incomplete: stopped, fail: failed } }
+  - { from: stopped, to: done }

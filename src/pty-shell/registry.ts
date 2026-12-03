@@ -81,6 +81,10 @@ export interface PtyScreenRenderOptions {
   readonly ansi?: boolean;
   /** Show the screen this many lines above the live bottom (clamped to what the emulator kept); the header then carries `scrolled-back=N`. */
   readonly scrollBack?: number;
+  /** ELS-SCROLLUP-NO-SNAP: show the screen whose top is this absolute history line (see `historyLines`) — the emulator turns
+   *  it into a scroll-back in the same moment it renders, so output that arrived since does not move a scrolled view.
+   *  Wins over `scrollBack`; a line at or past the live top renders the live bottom, one already trimmed clamps to the oldest kept. */
+  readonly anchor?: number;
 }
 
 type XtermCell = {
@@ -110,7 +114,7 @@ type XtermCell = {
   isUnderlineColorDefault?: () => boolean;
 };
 
-type XtermInternals = { _core?: { coreService?: { isCursorHidden?: boolean } } };
+type XtermInternals = { _core?: { coreService?: { isCursorHidden?: boolean }; buffers?: { normal?: { lines?: { onTrim?: (cb: (amount: number) => void) => unknown } } } } };
 
 /** 팔레트 색을 SGR 로 낸다.
  *
@@ -287,6 +291,9 @@ export interface PtyHandle extends PtyControlTarget {
   wheelPassthrough?(): boolean;
   /** ELS-WHEEL-HISTORY: where a wheel over this pane goes, from the pane's current terminal modes (see WheelRoute). */
   wheelRoute?(): WheelRoute;
+  /** ELS-SCROLLUP-NO-SNAP: lines that have ever scrolled off the top of the normal screen (trimmed + kept scrollback) — a
+   *  monotonic line address, so `anchor` names the same text while new output arrives and old lines are trimmed. */
+  historyLines?(): number;
   /** Render the current screen as a PNG (xterm grid → SVG → PNG). Returns
    *  null when the emulator or the SVG→PNG renderer is unavailable. For
    *  VISUAL delivery — e.g. a Telegram photo attachment when the user asks
@@ -604,9 +611,20 @@ export function startPty(opts: StartOpts): PtyHandle {
     }
     return rows;
   };
+  // ELS-SCROLLUP-NO-SNAP: lines the scrollback ring dropped off its far end (xterm keeps 1000) — with baseY this makes the
+  // monotonic history address a scrolled view anchors on. xterm exposes the trim only on its buffer's line list; a reset
+  // (RIS) builds a new list, so the subscription follows the list it is reading.
+  let trimmed = 0;
+  let trimSource: unknown;
+  const historyLines = (t: XtermHeadless): number => {
+    const lines = (t as unknown as XtermInternals)._core?.buffers?.normal?.lines;
+    if (lines && lines !== trimSource && typeof lines.onTrim === 'function') { trimSource = lines; lines.onTrim((amount) => { trimmed += amount; }); }
+    return trimmed + t.buffer.normal.baseY;
+  };
   const cursorOf = (t: XtermHeadless): string => `row ${t.buffer.active.cursorY}, col ${t.buffer.active.cursorX}, visible ${!(t as unknown as XtermInternals)._core?.coreService?.isCursorHidden}`;
   if (term) {
     const t = term;
+    historyLines(t);   // ELS-SCROLLUP-NO-SNAP: count trims from the first byte
     const handles2026 = (params: readonly (number | number[])[]): boolean => params.some((param) => param === 2026);
     t.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => { if (handles2026(params) && !syncFrame) syncFrame = { at: Date.now(), plain: grid(t, false), ansi: grid(t, true), cursor: cursorOf(t) }; trackWheelModes(params, true); return false; });
     t.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => { if (handles2026(params)) syncFrame = null; trackWheelModes(params, false); return false; });
@@ -764,7 +782,8 @@ export function startPty(opts: StartOpts): PtyHandle {
       // (write callbacks fire in order after the parser drains).
       await new Promise<void>(resolve => t.write('', () => resolve()));
       const active = t.buffer.active;
-      const back = Math.min(Math.max(0, Math.floor(options.scrollBack ?? 0)), active.baseY);
+      const asked = options.anchor !== undefined && Number.isFinite(options.anchor) ? historyLines(t) - Math.floor(options.anchor) : options.scrollBack ?? 0;
+      const back = Math.min(Math.max(0, Math.floor(asked)), active.baseY);
       // A synchronized-update hold (DECSET 2026) is the live viewport's last complete frame: scrolled back, the view reads history, so no hold.
       const held = back === 0 && syncFrame && Date.now() - syncFrame.at < SYNC_UPDATE_MAX_HOLD_MS ? syncFrame : null;
       const lines = held ? [...(options.ansi ? held.ansi : held.plain)] : grid(t, options.ansi === true, back);
@@ -794,6 +813,7 @@ export function startPty(opts: StartOpts): PtyHandle {
     // this per frame and stamps it on the attach frames; the view routes the wheel accordingly.
     wheelPassthrough(): boolean { return wheelRoute().startsWith('mouse'); },
     wheelRoute: () => wheelRoute(),
+    historyLines(): number { return term ? historyLines(term) : 0; },
     async renderScreenPng(): Promise<Buffer | null> {
       if (!term) return null;
       const t = term;

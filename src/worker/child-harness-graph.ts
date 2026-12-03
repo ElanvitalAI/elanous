@@ -1,0 +1,220 @@
+// CHILD-HARNESS-RUNS-GRAPH (0.4.5 P0 · 대표 12-04 01:08 «하니스 그래프 러너 통합을 끝까지 된 상황에서 서브에이전트·하니스 자식이 쓰이게»).
+//
+// S: since #42322 the harness graph (si-pipeline via runGraph) is the default self-implement engine, and every capsule of a
+//    fleet batch has its own worktree, process, lease and run-to-completion loop (src/worker/fleet-child-harness.ts).
+// C: the capsule's runtime was `eln agent --json '{goal}'` — one core turn plus same-session continues. The harness graph never
+//    ran inside a child: no run ledger graph events, no node-kind distribution, no gate/review/open-pr from a child.
+// Q: how does a capsule run the harness graph — in parallel with its siblings (never the per-seat harness queue), with the
+//    capsule semantics kept, and with the driver choice declared rather than flagged?
+// A: an ENGINE per runtime, declared in graphs/policies/worker-fleet.yaml `drivers.child-harness.engines`. Engine `graph` = the
+//    capsule process is the harness-internal self-implement door (one process, one goal file, runGraph over si-pipeline in
+//    that process — not queued) and its end is the graph's terminal: the JSON `{stage, ok, runId}` it prints, judged by the
+//    graph YAML's own `terminal_status` (no second list of «good» stages). Engine `agent` = the old continue loop. The
+//    default runtime is `graph`, so a batch runs the graph by default (no flag).
+// 세 얼굴: 관측 = the run ledger of the child's runId (graph events · node kinds · launch door fleet-batch) ⊕ the capsule's end line
+//          `graph <stage> · run <id> · pr <url>` · 판단 근거 = the graph YAML's terminal_status ⊕ the policy's engines map ·
+//          수복과 인계 = a failed terminal is an incomplete end naming the stage and run id (run-doctor reads that run's ledger).
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import type { ChildHarnessContinueResult } from './child-harness-continue.js';
+
+export const CHILD_HARNESS_ENGINES = ['agent', 'graph'] as const;
+export type ChildHarnessEngine = (typeof CHILD_HARNESS_ENGINES)[number];
+
+/** drivers.child-harness `engines:` ⊕ `graph_engine:` — every value lives in the policy file. */
+export interface ChildHarnessEngineSettings {
+  /** runtime name → engine. A runtime the map does not name runs on `agent` (the continue loop). */
+  readonly engines: Readonly<Record<string, ChildHarnessEngine>>;
+  /** The graph the `graph` engine walks (repo-relative) — its terminal_status says which terminal is done. */
+  readonly graph: string;
+  /** Launch entrance the child's run ledger stamps (src/harness/launch-stamp.ts ENTRANCE_TO_DOOR). */
+  readonly entrance: string;
+  /** Goal file name inside the capsule's scratch dir (the `{goal_file}` argv slot). */
+  readonly goalFile: string;
+  /** CHILD-HARNESS-DONE-NEEDS-ARTIFACT: what a «done» must leave behind — graph terminal → artifact · agent engine done → artifact. */
+  readonly doneArtifact: { readonly graph: Readonly<Record<string, DoneArtifact>>; readonly agent: DoneArtifact | null };
+}
+
+export const DONE_ARTIFACTS = ['pr'] as const;
+export type DoneArtifact = (typeof DONE_ARTIFACTS)[number];
+
+export function parseChildHarnessEngineSettings(raw: unknown): { settings: ChildHarnessEngineSettings | null; errors: string[] } {
+  const d = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const errors: string[] = [];
+  const engines: Record<string, ChildHarnessEngine> = {};
+  if (d.engines !== undefined) {
+    if (!d.engines || typeof d.engines !== 'object' || Array.isArray(d.engines)) errors.push('drivers.child-harness.engines: a mapping runtime → engine is required');
+    else for (const [rt, eng] of Object.entries(d.engines as Record<string, unknown>)) {
+      if (typeof eng === 'string' && (CHILD_HARNESS_ENGINES as readonly string[]).includes(eng)) engines[rt] = eng as ChildHarnessEngine;
+      else errors.push(`drivers.child-harness.engines.${rt}: one of ${CHILD_HARNESS_ENGINES.join(' | ')} is required`);
+    }
+  }
+  const g = (d.graph_engine && typeof d.graph_engine === 'object' ? d.graph_engine : {}) as Record<string, unknown>;
+  const str = (k: string): string => {
+    const v = g[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    errors.push(`drivers.child-harness.graph_engine.${k}: a non-empty string is required`);
+    return '';
+  };
+  const graph = str('graph');
+  const entrance = str('entrance');
+  const goalFile = str('goal_file');
+  if (goalFile && (goalFile.includes('/') || goalFile.includes('..'))) errors.push('drivers.child-harness.graph_engine.goal_file: a bare file name is required');
+  const da = (d.done_artifact && typeof d.done_artifact === 'object' ? d.done_artifact : {}) as Record<string, unknown>;
+  const isArtifact = (v: unknown): v is DoneArtifact => typeof v === 'string' && (DONE_ARTIFACTS as readonly string[]).includes(v);
+  const graphArtifacts: Record<string, DoneArtifact> = {};
+  if (da.graph !== undefined) {
+    if (!da.graph || typeof da.graph !== 'object' || Array.isArray(da.graph)) errors.push('drivers.child-harness.done_artifact.graph: a mapping terminal → artifact is required');
+    else for (const [t, a] of Object.entries(da.graph as Record<string, unknown>)) {
+      if (isArtifact(a)) graphArtifacts[t] = a; else errors.push(`drivers.child-harness.done_artifact.graph.${t}: one of ${DONE_ARTIFACTS.join(' | ')} is required`);
+    }
+  }
+  let agentArtifact: DoneArtifact | null = null;
+  if (da.agent !== undefined && da.agent !== null) {
+    if (isArtifact(da.agent)) agentArtifact = da.agent; else errors.push(`drivers.child-harness.done_artifact.agent: one of ${DONE_ARTIFACTS.join(' | ')} is required`);
+  }
+  return errors.length > 0 ? { settings: null, errors }
+    : { settings: { engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact } }, errors };
+}
+
+export function loadChildHarnessEngineSettings(path: string): ChildHarnessEngineSettings {
+  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
+  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, unknown> } | null;
+  const parsed = parseChildHarnessEngineSettings(doc?.drivers?.['child-harness']);
+  if (!parsed.settings) throw new Error(parsed.errors.join('; '));
+  return parsed.settings;
+}
+
+export function childHarnessEngineFor(settings: ChildHarnessEngineSettings, runtime: string): ChildHarnessEngine {
+  return settings.engines[runtime] ?? 'agent';
+}
+
+/** The graph's terminal_status: terminal node → done | failed. Read from the graph YAML (repo-relative to `root`). */
+export function graphTerminalStatus(graphPath: string, root: string): Readonly<Record<string, 'done' | 'failed'>> {
+  const abs = isAbsolute(graphPath) ? graphPath : join(root, graphPath);
+  if (!existsSync(abs)) throw new Error(`child-harness graph engine: graph ${graphPath} not found under ${root}`);
+  const doc = parseYaml(readFileSync(abs, 'utf8')) as { terminal_status?: unknown } | null;
+  const ts = doc?.terminal_status;
+  if (!ts || typeof ts !== 'object') throw new Error(`child-harness graph engine: ${graphPath} declares no terminal_status`);
+  const out: Record<string, 'done' | 'failed'> = {};
+  for (const [k, v] of Object.entries(ts as Record<string, unknown>)) if (v === 'done' || v === 'failed') out[k] = v;
+  return out;
+}
+
+/** Fill the graph runtime's argv: `{goal_file}` = the capsule's goal file · `{goal}` is refused (a goal never rides argv here). */
+export function fillGraphRuntimeArgv(argv: readonly string[], goalFilePath: string): string[] {
+  if (argv.some((a) => a.includes('{goal}'))) throw new Error('graph engine runtime: use {goal_file}, not {goal} (a goal is a file, never an argv word)');
+  if (!argv.some((a) => a.includes('{goal_file}'))) throw new Error('graph engine runtime: the argv has no {goal_file} slot');
+  return argv.map((a) => a.split('{goal_file}').join(goalFilePath));
+}
+
+/** What the graph run printed: the last JSON line with a string `stage` (self implement --json). */
+export interface GraphRunEnd {
+  readonly stage: string | null;
+  readonly ok: boolean;
+  readonly runId: string | null;
+  readonly prUrl: string | null;
+  readonly prNumber: number | null;
+  readonly branch: string | null;
+  readonly detail: string | null;
+  /** `graph` when the run walked runGraph (the default since #42322) · `legacy` when something asked for the old chain. */
+  readonly engine: string | null;
+  /** The runGraph ledger id (`si-<run>`) — `<stateRoot>/graph-runs/<graph>/<id>.json` holds the walked path. */
+  readonly graphRunId: string | null;
+}
+
+export function parseGraphRunEnd(out: string): GraphRunEnd {
+  for (const line of out.trim().split('\n').reverse()) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const j = JSON.parse(t) as Record<string, unknown>;
+      if (typeof j.stage !== 'string') continue;
+      const s = (k: string): string | null => (typeof j[k] === 'string' && (j[k] as string) ? (j[k] as string) : null);
+      return { stage: j.stage, ok: j.ok === true, runId: s('runId'), prUrl: s('prUrl'), branch: s('branch'),
+        prNumber: typeof j.prNumber === 'number' ? j.prNumber : null, detail: s('detail') ?? s('error'), engine: s('engine'), graphRunId: s('graphRunId') };
+    } catch { /* not JSON */ }
+  }
+  return { stage: null, ok: false, runId: null, prUrl: null, prNumber: null, branch: null, detail: null, engine: null, graphRunId: null };
+}
+
+// ---------- node-kind distribution (the run ledger's walked path × the graph's node kinds) ----------
+
+/** Pure: how many steps of each node kind a walked path took (path = node ids in order · kinds = node id → kind). Terminal
+ *  nodes count under their own kind too; an id the graph does not name counts as `unknown`. Keys sorted. */
+export function nodeKindDistribution(path: readonly string[], kinds: Readonly<Record<string, string>>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const id of path) { const k = kinds[id] ?? 'unknown'; out[k] = (out[k] ?? 0) + 1; }
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** node id → kind from a graph YAML (`nodes: [{node_id, kind}]`). */
+export function graphNodeKinds(graphPath: string, root: string): Record<string, string> {
+  const abs = isAbsolute(graphPath) ? graphPath : join(root, graphPath);
+  const doc = parseYaml(readFileSync(abs, 'utf8')) as { nodes?: unknown } | null;
+  const out: Record<string, string> = {};
+  for (const n of Array.isArray(doc?.nodes) ? (doc.nodes as unknown[]) : []) {
+    const r = n as { node_id?: unknown; kind?: unknown };
+    if (typeof r?.node_id === 'string' && typeof r.kind === 'string') out[r.node_id] = r.kind;
+  }
+  return out;
+}
+
+/** The walked path of one runGraph ledger (`<stateRoot>/graph-runs/<graphId>/<graphRunId>.json` · field `path`) — null when unreadable. */
+export function readGraphRunPath(stateRoot: string, graphId: string, graphRunId: string): string[] | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(graphId) || !/^[A-Za-z0-9._-]+$/.test(graphRunId)) return null;
+  try {
+    const j = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', graphId, `${graphRunId}.json`), 'utf8')) as { path?: unknown };
+    return Array.isArray(j.path) && j.path.every((x) => typeof x === 'string') ? (j.path as string[]) : null;
+  } catch { return null; }
+}
+
+/** `kinds agent 2 · gate 2 · git 2 · judge 1` — the one-line distribution the capsule end carries. */
+export function nodeKindLine(dist: Readonly<Record<string, number>>): string {
+  const parts = Object.entries(dist).map(([k, n]) => `${k} ${n}`);
+  return parts.length > 0 ? `kinds ${parts.join(' · ')}` : 'kinds none';
+}
+
+/** The capsule's one end line for a graph run (the batch envelope summary). */
+export function graphEndLine(end: GraphRunEnd, kinds?: string | null): string {
+  return [`graph ${end.stage ?? 'no-terminal'}`, `engine ${end.engine ?? 'unknown'}`, `run ${end.runId ?? 'none'}`,
+    ...(end.graphRunId ? [`graph-run ${end.graphRunId}`] : []), ...(kinds ? [kinds] : []), ...(end.prUrl ? [`pr ${end.prUrl}`] : []),
+    ...(end.detail ? [end.detail.split('\n')[0]!.slice(0, 200)] : [])].join(' · ');
+}
+
+/** Judge a graph run's end by the graph's own terminal_status: done terminal → done · failed terminal / none → blocked. */
+export function judgeGraphRunEnd(end: GraphRunEnd, exitCode: number | null, terminals: Readonly<Record<string, 'done' | 'failed'>>, stopped: string | null, kinds?: string | null): ChildHarnessContinueResult {
+  const reply = graphEndLine(end, kinds);
+  const base = { turns: 1, sessionId: end.runId, reply };
+  if (stopped !== null) return { ...base, state: 'blocked', reason: `stopped: ${stopped}` };
+  if (end.stage === null) return { ...base, state: 'blocked', reason: `graph run printed no terminal (exit ${exitCode ?? 'signal'})` };
+  const status = terminals[end.stage];
+  if (status === 'done') return { ...base, state: 'done', reason: `terminal ${end.stage} (done)` };
+  if (status === 'failed') return { ...base, state: 'blocked', reason: `terminal ${end.stage} (failed)` };
+  return { ...base, state: 'blocked', reason: `stage ${end.stage} is not a terminal of the graph` };
+}
+
+// ---------- done needs its artifact (CHILD-HARNESS-DONE-NEEDS-ARTIFACT) ----------
+
+/** The PR a reply names: the last `…/pull/<n>` URL, else the last `#<n>` (n ≥ 2 digits) — null when it names none. */
+export function prRefInReply(reply: string): string | null {
+  const urls = [...reply.matchAll(/https?:\/\/[^\s)>\]]+\/pull\/(\d+)/g)];
+  if (urls.length > 0) return urls.at(-1)![1]!;
+  const nums = [...reply.matchAll(/(?:^|[\s(])#(\d{2,})\b/g)];
+  return nums.length > 0 ? nums.at(-1)![1]! : null;
+}
+
+/** Does a PR exist? true · false · null (cannot check — gh missing / offline). */
+export type PrExists = (ref: string) => boolean | null;
+
+/** Pure: a «done» end whose required artifact is missing becomes blocked (the capsule then keeps its worktree for autopsy).
+ *  Not done, or no artifact required → unchanged. PR named and exists → done. PR named but cannot be checked → done, reason
+ *  says unverified. PR named and absent, or no PR named → blocked «done without artifact: …». */
+export function requireDoneArtifact(end: ChildHarnessContinueResult, artifact: DoneArtifact | null, prRef: string | null, prExists: PrExists): ChildHarnessContinueResult {
+  if (end.state !== 'done' || artifact === null) return end;
+  if (prRef === null) return { ...end, state: 'blocked', reason: `done without artifact: no PR named (${end.reason})` };
+  const seen = prExists(prRef);
+  if (seen === false) return { ...end, state: 'blocked', reason: `done without artifact: PR ${prRef} not found (${end.reason})` };
+  return seen === null ? { ...end, reason: `${end.reason} · PR ${prRef} unverified` } : { ...end, reason: `${end.reason} · PR ${prRef}` };
+}

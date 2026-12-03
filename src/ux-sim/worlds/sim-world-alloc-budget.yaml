@@ -3,6 +3,7 @@
 schema: 1
 world: alloc-budget
 scenarios:
+  - { id: ALLOC-GATE-LEASE, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }
   - { id: ALLOC-FLOOD, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }
   - { id: ALLOC-NEAR-CAP, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }
   - { id: ALLOC-CUT-RESERVE, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }

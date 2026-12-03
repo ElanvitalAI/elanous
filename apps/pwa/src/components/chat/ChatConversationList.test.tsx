@@ -52,10 +52,10 @@ test('이름 변경 saves through the stored-session API and updates the visible
   const { calls } = await mount();
   await act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
   await act(async () => tree!.root.findAllByProps({ role: 'menuitem' })
-    .find((item) => item.children.join('').includes('이름 변경'))!.props.onClick());
+    .find((item) => item.children.join('').includes('Rename'))!.props.onClick());
   const input = tree!.root.findByProps({ 'aria-label': '대화 이름' });
   await act(async () => input.props.onChange({ target: { value: '내 새 이름' } }));
-  await act(async () => tree!.root.findAllByType('button').find((button) => button.children.join('') === '저장')!.props.onClick());
+  await act(async () => tree!.root.findAllByType('button').find((button) => button.children.join('') === 'Save')!.props.onClick());
   expect(calls.some(({ path, init }) => path === '/v1/sessions/store/current' && init?.method === 'PATCH'
     && init.body === '{"title":"내 새 이름"}')).toBe(true);
   expect(JSON.stringify(tree!.toJSON())).toContain('내 새 이름');
@@ -67,9 +67,9 @@ test('recent conversations use title, preview fallback, relative time and curren
   expect(items.map((b) => b.findAllByType('span')[0]?.children.join(''))).toEqual(['첫 줄', '프로젝트 이야기']);
   expect(items[0]!.props['aria-current']).toBe('page');
   expect(items[1]!.props['aria-current']).toBeUndefined();
-  expect(items[0]!.findAllByType('span')[1]!.children.join('')).toContain('분 전');
-  expect(conversationTime(new Date(now - 180_000).toISOString(), now)).toBe('3분 전');
-  expect(conversationTitle({ id: 'x', msgCount: 0, lastTurnAt: '' })).toBe('대화');
+  expect(items[0]!.findAllByType('span')[1]!.children.join('')).toContain('m ago');
+  expect(conversationTime(new Date(now - 180_000).toISOString(), now)).toBe('3m ago');
+  expect(conversationTitle({ id: 'x', msgCount: 0, lastTurnAt: '' })).toBe('Chat');
   expect(JSON.stringify(tree!.toJSON())).not.toContain('세션');
 });
 
@@ -78,7 +78,7 @@ test('unknown title remains neutral when the title request fails and no preview 
   const { buttons, requests } = await mount(untitled, true);
   expect(requests()).toBeGreaterThan(1);
   const item = buttons().find((b) => b.findAllByType('span').length > 0)!;
-  expect(item.findAllByType('span')[0]!.children.join('')).toBe('대화');
+  expect(item.findAllByType('span')[0]!.children.join('')).toBe('Chat');
   expect(JSON.stringify(tree!.toJSON())).not.toContain('제목 없는 대화');
 });
 
@@ -96,7 +96,7 @@ test('search filters both title and preview; choosing an item switches to its id
 
 test('one «새 대화» (no duplicate in the empty list) switches to a fresh id; no project controls', async () => {
   const { buttons, selected, saved } = await mount([]);
-  expect(JSON.stringify(tree!.toJSON())).toContain('아직 대화가 없습니다');
+  expect(JSON.stringify(tree!.toJSON())).toContain('No chats yet');
   expect(buttons()).toHaveLength(1);
   expect(JSON.stringify(tree!.toJSON())).not.toContain('프로젝트');
   await act(async () => buttons()[0]!.props.onClick());
@@ -135,7 +135,7 @@ test('삭제 asks first, deletes through the session store, and an open conversa
     await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ChatConversationList /></DaemonContext.Provider>); });
     await act(async () => { await getSessionsService(client as never).forceRefresh(); });
     await act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
-    await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+    await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
     expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
     const confirm = () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!;
     // A failed delete keeps the dialog and says why; nothing switches.
@@ -183,7 +183,7 @@ test('a delete that answers after the user switched conversations keeps the swit
     await act(async () => { await getSessionsService(client as never).forceRefresh(); });
     // Delete the open conversation «current» …
     await act(async () => tree!.root.findAllByProps({ 'aria-label': '대화 관리' })[0]!.props.onClick());
-    await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+    await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
     await act(async () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!.props.onClick());
     // … switch to «old» while the delete is in flight, then the answer arrives.
     await act(async () => { setActive!('old'); });
@@ -228,11 +228,11 @@ const keydown = (key: string) => Object.assign(new Event('keydown'), { key });
 test('a delete that finds the conversation already gone says so (not an error, not silent) and closes the dialog', () => withDocument(async () => {
   const { selected } = await mountWithDocument(async () => ({ ok: true, id: 'current', deleted: false }));
   await openMenu();
-  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
   await act(async () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!.props.onClick());
   expect(tree!.root.findAllByProps({ role: 'alertdialog' })).toHaveLength(0);
   expect(tree!.root.findAllByProps({ 'data-elanous-delete-error': true })).toHaveLength(0);
-  expect(tree!.root.findByProps({ 'data-elanous-delete-notice': true }).children.join('')).toBe('이미 지워진 대화예요 · 목록을 새로 고쳤어요');
+  expect(tree!.root.findByProps({ 'data-elanous-delete-notice': true }).children.join('')).toBe('Already deleted · the list is refreshed');
   // It was the open conversation: it is gone either way, so a new one takes its place.
   expect(selected).toHaveLength(1);
 }));
@@ -240,7 +240,7 @@ test('a delete that finds the conversation already gone says so (not an error, n
 test('a delete that removed the conversation shows no «already gone» notice', () => withDocument(async () => {
   await mountWithDocument(async () => ({ ok: true, id: 'current', deleted: true }));
   await openMenu();
-  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
   await act(async () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!.props.onClick());
   expect(tree!.root.findAllByProps({ 'data-elanous-delete-notice': true })).toHaveLength(0);
 }));
@@ -267,7 +267,7 @@ test('the delete dialog cancels on Esc and on the backdrop, not on a press insid
   await mountWithDocument(async () => ({ ok: true, deleted: true }));
   const openDialog = async () => {
     await openMenu();
-    await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+    await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
   };
   const dialogs = () => tree!.root.findAllByProps({ role: 'alertdialog' }).length;
   await openDialog();
@@ -333,7 +333,7 @@ test('menu → 삭제 → one Esc pressed in the page closes the confirm dialog,
   doc.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') drawerClosed += 1; });
   await mountWithDocument(async () => ({ ok: true, deleted: true }));
   await openMenu();
-  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
   expect(tree!.root.findAllByProps({ role: 'alertdialog' })).toHaveLength(1);
   await act(async () => { doc.pressInPage('Escape'); });
   expect(tree!.root.findAllByProps({ role: 'alertdialog' })).toHaveLength(0);
@@ -366,7 +366,7 @@ test('an Esc that ends an IME composition closes neither the menu nor the confir
   const send = (event: Event) => doc.pressEvent(event);
   await act(async () => { send(composingEsc()); });
   expect(menuCount()).toBe(1);
-  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+  await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
   await act(async () => { send(composingEsc()); });
   expect(tree!.root.findAllByProps({ role: 'alertdialog' })).toHaveLength(1);
   await act(async () => { doc.pressInPage('Escape'); });
@@ -388,7 +388,7 @@ test('the «already gone» notice clears after 5 s, a failed next delete clears 
     await mountWithDocument(() => answer());
     const deleteFirst = async () => {
       await openMenu();
-      await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('삭제')))!.props.onClick());
+      await act(async () => tree!.root.findByProps({ role: 'menu' }).findAllByType('button').find((b) => b.children.some((child) => typeof child === 'string' && child.includes('Delete')))!.props.onClick());
       await act(async () => tree!.root.findByProps({ role: 'alertdialog' }).findAllByType('button').at(-1)!.props.onClick());
     };
     const notices = () => tree!.root.findAllByProps({ 'data-elanous-delete-notice': true }).length;

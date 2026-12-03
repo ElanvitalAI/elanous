@@ -21,6 +21,25 @@ describe('gate capacity lease replay', () => {
     expect(new GateLeaseReplay(hosts).tick({ ...input(), pressures: [] }, size)).toEqual({ outcome: 'no-increase', slots: 0 });
     expect(() => new GateLeaseReplay(hosts).tick(input(), { ...size, ttlMin: 0 })).toThrow();
   });
+  test('invalid tick does not expire an existing lease', () => {
+    const world = new GateLeaseReplay(hosts);
+    const granted = world.tick(input(), size);
+    if (granted.outcome !== 'granted') throw Error('expected grant');
+    expect(() => world.tick(input(new Date(now.getTime() + 600_000)), { ...size, ttlMin: 0 })).toThrow();
+    expect(world.release(granted.lease.id)).toBe(true);
+    expect(() => world.tick(input(new Date(NaN)), size)).toThrow();
+  });
+  test('refusal, grant, and expiry preserve each waiting item in order until dispatch', () => {
+    const world = new GateLeaseReplay(hosts, ['job-a', 'job-b', 'job-c']);
+    expect(world.tick(input(), size).outcome).toBe('granted');
+    expect(world.waitingItems()).toEqual(['job-a', 'job-b', 'job-c']);
+    expect(world.tick(input(), size).outcome).toBe('refused');
+    expect(world.waitingItems()).toEqual(['job-a', 'job-b', 'job-c']);
+    expect(world.activeSlots(new Date(now.getTime() + 600_000))).toBe(0);
+    expect(world.waitingItems()).toEqual(['job-a', 'job-b', 'job-c']);
+    expect(world.dispatch()).toBe('job-a');
+    expect(world.waitingItems()).toEqual(['job-b', 'job-c']);
+  });
   test('release exact lease restores simulated host and slot', () => {
     const world = new GateLeaseReplay(hosts);
     const r = world.tick(input(), size);

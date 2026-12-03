@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MARKET-CORE-MY-MACHINES-ADMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MARKET-CORE-MY-MACHINES",
+      "reason": "Consumer 'Connect My Machine' pipeline enforces sanitize -> 1 real trial task -> admit into personal machine pool, rejects internal seat names and HQ paths fail-closed, and supports clean disconnect across 5 seeds x legacy+graph"
+    }
+  }
+}

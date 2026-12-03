@@ -93,6 +93,26 @@ export function probeOk(probe: ProbeSpec, now: number = Date.now()): boolean {
   return false;
 }
 
+/** In-line check for a probe whose answer is a cheap synchronous fact — an env var, or a custom function that returns a
+ *  boolean (e.g. «is the desktop app's bridge file there»). A caller that lists tools at the moment a turn starts (the
+ *  daemon chat join) uses this so a fact that flipped a second ago is seen now: probeOk answers «false» on a cache miss
+ *  and then holds its answer for the TTL, which hid a just-opened desktop app for five minutes. A custom function that
+ *  returns a Promise, and the cli/http kinds, keep probeOk's cached semantics. Not cached. */
+export function probeOkInline(probe: ProbeSpec): boolean {
+  if (probe.kind === 'env') return runEnvProbeSync(probe).ok;
+  if (probe.kind === 'custom') {
+    let value: boolean | Promise<boolean>;
+    try {
+      value = probe.custom();
+    } catch {
+      return false;
+    }
+    if (typeof value === 'boolean') return value;
+    void Promise.resolve(value).catch(() => { /* the cached path below re-runs it */ });
+  }
+  return probeOk(probe);
+}
+
 /** Async variant used by startup priming and /probe refresh <tool>. */
 export async function ensureProbed(probe: ProbeSpec): Promise<ProbeResult> {
   if (probe.kind === 'env') {

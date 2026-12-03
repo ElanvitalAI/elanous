@@ -51,15 +51,23 @@ export interface PhaseSample { readonly at: string | null; readonly levels: Read
 
 /** Pure: the phase the sample wants. subscription = a fresh sample with at least one subscription account of the provider
  *  under full_at · no-subscription = a FRESH sample whose every account is full (a confirmed exhaustion) · no sample at all /
- *  no account of the provider sampled = no-subscription (nothing says there is one).
+ *  no account of the provider sampled = subscription when this host holds a usable account of the provider (`localAccounts` —
+ *  a valid access mirror counts), else no-subscription (nothing says there is one).
  *  GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): a STALE sample is unknown, not «exhausted» — the guardian stopped measuring
  *  (12-02: its llm-state froze at «all L3» for 5 h after the codex windows reset, and this judge kept the hands and the review
  *  mix on the paid «no-subscription» column). Unknown → subscription first; credits only on a confirmed exhaustion.
  *  Only the subscription accounts count — `<p>:<a>:credits` and its `:credits:pace` trend are credit rows, never a window. */
-export function judgePhase(pol: PhasePolicy, sample: PhaseSample | null, nowMs: number): { want: SubscriptionPhase; why: string } {
-  if (!sample?.at) return { want: 'no-subscription', why: 'no guardian level sample' };
+export function judgePhase(pol: PhasePolicy, sample: PhaseSample | null, nowMs: number, localAccounts: number | null = null): { want: SubscriptionPhase; why: string } {
+  // HAND-BRAIN-KEEP-SUB (대표 12-03 17:5x CROWN-20261203-1750-HAND-MIX «codex 사용량을 거의 안 썼다»): a host without its own guardian
+  // (mbp · minih — the guardian samples on HQ only) read «no sample» as «no subscription» and walked every hand onto paid
+  // OpenRouter GLM while three mirrored codex accounts sat there. No sample = unknown, not exhausted: the host's own usable
+  // accounts of the provider (a valid owner access mirror counts) say there is a subscription.
+  const local = (what: string) => (localAccounts !== null && localAccounts > 0
+    ? { want: 'subscription' as const, why: `${what} — ${localAccounts} local ${pol.provider} account(s) usable (mirror counts) — subscription first` }
+    : { want: 'no-subscription' as const, why: what });
+  if (!sample?.at) return local('no guardian level sample');
   const rows = Object.entries(sample.levels).filter(([id]) => id.startsWith(`${pol.provider}:`) && !id.includes(':credits'));
-  if (!rows.length) return { want: 'no-subscription', why: `no ${pol.provider} account in the sample` };
+  if (!rows.length) return local(`no ${pol.provider} account in the sample`);
   const age = (nowMs - Date.parse(sample.at)) / 60_000;
   if (!(age <= pol.sampleMaxAgeMin)) return { want: 'subscription', why: `guardian sample ${Number.isFinite(age) ? Math.round(age) : '?'} min old (> ${pol.sampleMaxAgeMin}) — unknown: subscription first (credits only on a confirmed exhaustion)` };
   const full = LEVEL_ORDER.indexOf(pol.fullAt as typeof LEVEL_ORDER[number]);
@@ -90,6 +98,8 @@ export interface PhasePorts {
   readonly readPrev: () => PhaseHeld | null;
   readonly writeNow: (h: PhaseHeld) => void;
   readonly announce: (from: SubscriptionPhase | null, to: PhaseHeld) => void;
+  /** Usable subscription accounts of the phase provider on THIS host (owner store ⊕ valid access mirror) · null = unknown. */
+  readonly localAccounts?: () => number | null;
 }
 /** One phase pass: judge ⊕ hold ⊕ (on a change) persist and announce. Never throws. */
 export function runPhase(pol: PhasePolicy, ports: PhasePorts): PhaseNow {
@@ -98,14 +108,22 @@ export function runPhase(pol: PhasePolicy, ports: PhasePorts): PhaseNow {
   try { prev = ports.readPrev(); } catch { prev = null; }
   let sample: PhaseSample | null = null;
   try { sample = ports.sample(); } catch { sample = null; }
-  const h = holdPhase(prev, judgePhase(pol, sample, nowMs), nowMs, pol);
+  let localAccounts: number | null = null;
+  try { localAccounts = ports.localAccounts?.() ?? null; } catch { localAccounts = null; }
+  const h = holdPhase(prev, judgePhase(pol, sample, nowMs, localAccounts), nowMs, pol);
   const from = prev?.phase ?? (h.changed ? pol.default : null);
   if (!prev || h.changed) { try { ports.writeNow({ phase: h.phase, since: h.since, why: h.why }); } catch { /* the next pass retries */ } }
   if (h.changed) { try { ports.announce(from, h); } catch { /* observation only */ } }
   return { ...h, from };
 }
 
-function livePorts(): PhasePorts {
+/** The host's usable codex accounts (owner store ⊕ a valid access mirror · an expired mirror is not counted). */
+function liveLocalAccounts(provider: string): number | null {
+  if (provider !== 'openai-codex') return null;
+  try { return (require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js')).listCodexAccountsInStore().length; } catch { return null; }
+}
+
+function livePorts(pol: PhasePolicy = PHASE_FALLBACK): PhasePorts {
   const { elanousStateRoot } = require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js');
   const root = elanousStateRoot();
   const path = phaseStatePath(root);
@@ -127,6 +145,7 @@ function livePorts(): PhasePorts {
       writeFileSync(tmp, JSON.stringify(h));
       renameSync(tmp, path);
     },
+    localAccounts: () => liveLocalAccounts(pol.provider),
     announce: (from, to) => {
       const line = `LLM phase ${from ?? '-'} → ${to.phase} (${to.why}) — hand tiers · implement order · review mix · role models follow graphs/policies/llm/roles.yaml`;
       try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('llm-phase', 'phase-changed', { from, to: to.phase, since: to.since, why: to.why.slice(0, 200) }); } catch { /* fail-open */ }
@@ -145,7 +164,7 @@ export function currentSubscriptionPhase(p: RolesPackRaw | null, ports?: PhasePo
   const pol = p ? phasePolicyOf(p) : PHASE_FALLBACK;
   if (!ports && memo && Date.now() - memo.at < memoTtlMs) return memo.v;
   let v: PhaseNow;
-  try { v = runPhase(pol, ports ?? livePorts()); } catch (e) { v = { phase: pol.default, since: new Date().toISOString(), why: `phase unreadable (${String(e).slice(0, 80)})`, changed: false, held: false, from: null }; }
+  try { v = runPhase(pol, ports ?? livePorts(pol)); } catch (e) { v = { phase: pol.default, since: new Date().toISOString(), why: `phase unreadable (${String(e).slice(0, 80)})`, changed: false, held: false, from: null }; }
   if (!ports) memo = { at: Date.now(), v };
   return v;
 }

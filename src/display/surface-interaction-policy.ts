@@ -1,10 +1,7 @@
 import { preservesHostChromeInput } from './host-chrome-profile.js';
-import type { DisplaySurface } from './types.js';
+import type { DisplaySurface, SurfaceInteractionClass } from './types.js';
 
-export type SurfaceInteractionClass =
-  | 'workspace'
-  | 'blocking-modal'
-  | 'embedded-overlay';
+export type { SurfaceInteractionClass } from './types.js';
 
 export interface SurfaceInteractionPolicy {
   interactionClass: SurfaceInteractionClass;

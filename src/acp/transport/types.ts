@@ -39,7 +39,7 @@ export interface AcpTransportServer {
 }
 
 /** Per-transport event sink. Called once per inbound connection.
- *  Consumers typically set up `ndJsonStream` + `AgentSideConnection`
+ *  Consumers typically set up `ndJsonStream` + an SDK `AgentApp`
  *  per invocation. Errors in the handler must not bring down the
  *  listener — transports swallow + log. */
 export type AcpConnectionHandler = (conn: AcpTransportConnection) => void | Promise<void>;

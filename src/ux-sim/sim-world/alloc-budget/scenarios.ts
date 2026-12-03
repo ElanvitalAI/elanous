@@ -3,6 +3,8 @@
 // (LLM 0 · no network · no probes). Each scenario draws its numbers from the seed (ctx.random) and pins one property:
 // flood capped at its share while P0 is granted · near-cap step-down / queue / P0 override · cut window reserve · TTL reclaim
 // · unattributed caller metered and flagged (never blocked) · mode shift / VM only when saturated / repair · metering chain.
+import { GateLeaseReplay } from '../../../loops/burst-gate-lease-replay.js';
+import { DEFAULT_BURST_CONFIG, type ScaleInput } from '../../../loops/op-pulse-burst.js';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { adviseBudget, type AdvisorHost } from '../../../allocation/advisor.js';
@@ -50,6 +52,28 @@ const between = (r: () => number, lo: number, hi: number) => lo + Math.floor(r()
 const llmProvider = (t: { resource: { type: string; provider?: string } }) => (t.resource.type === 'llm' ? t.resource.provider : '-');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'ALLOC-GATE-LEASE',
+    title: 'synthetic gate pressure leases sized capacity, expires, and keeps waiting when resources are absent',
+    devices: [DEVICE],
+    async run(ctx) {
+      const input: ScaleInput = { levels: {}, lastChangeAt: {}, pressures: [{ lane: 'pregate', pressure: 3, why: 'synthetic waiting queue' }], forecastMisses: true, now: T0, config: DEFAULT_BURST_CONFIG, spentUsd: 0, budgetUsd: 100, cloudApprovedUsd: 0, hoursLeft: 4 };
+      const size = { ramGiBPerSlot: 16, cpuPerSlot: 4, ttlMin: 10 };
+      const normal = new GateLeaseReplay([{ id: 'synthetic-only', ramGiB: 32, cpu: 8 }]);
+      const grant = normal.tick(input, size);
+      const beforeExpiry = normal.activeSlots(min(T0, 9));
+      const atExpiry = normal.activeSlots(min(T0, 10));
+      const shortage = new GateLeaseReplay([], ['pregate-a', 'pregate-b', 'pregate-c']);
+      const waiting = shortage.tick(input, size);
+      const waitingItems = shortage.waitingItems();
+      ctx.recorder.event('alloc:gate-lease', { grant, beforeExpiry, atExpiry, waiting, waitingItems });
+      if (JSON.stringify(waitingItems) !== JSON.stringify(['pregate-a', 'pregate-b', 'pregate-c'])) return fail('waiting-items-lost', JSON.stringify(waitingItems));
+      if (grant.outcome !== 'granted' || grant.slots !== 1 || grant.request.count !== 1 || grant.request.ramGiB !== 16 || grant.request.cpu !== 4 || grant.lease.slots !== 1) return fail('lease-grant', JSON.stringify(grant));
+      if (beforeExpiry !== 1 || atExpiry !== 0) return fail('lease-expiry', `${beforeExpiry} -> ${atExpiry}`);
+      if (waiting.outcome !== 'refused' || waiting.slots !== 0) return fail('resource-shortage', JSON.stringify(waiting));
+      return { ok: true };
+    },
+  },
   {
     id: 'ALLOC-FLOOD',
     title: 'one seat floods a scarce account → capped at its share (stepped down); its P0 is still granted on the account',

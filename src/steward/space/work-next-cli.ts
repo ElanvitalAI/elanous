@@ -8,16 +8,18 @@ import { recordFact } from '../../fed-state/ledger.js';
 import { liveSeatUsage } from '../../fed-state/work-event.js'; // HAND-POOL-LEDGER-SCALE — runtime on the claim row
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { readActiveIncident } from '../../ops/incident-mode.js';
 import { loadFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { livePullRequiresDoneWhen } from '../../seat/seat-assign-wip1.js';
 import { listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
-import { acquireLease, fileLeaseStore, sweepSilent, writerLeaseSilenceMin } from '../../nexus/cell-writer-lease.js';
+import { acquireLease, activeLease, fileLeaseStore, releaseLease, sweepSilent, writerLeaseSilenceMin, type CellWriterLease } from '../../nexus/cell-writer-lease.js';
+import { claimCell, loadAssignPolicy, offerable } from '../../worker/assign.js';
 import type { WorkingVersion } from '../../release-loop/working-version.js';
 import { cellWaitOf, prDoneTodo, prNamesCell, type AuthorTree, type CellLanes, type CellWait } from './cell-wait.js';
 import { autoParkOf, type AutoPark } from '../../kit/work-pull/autopark.js';
@@ -41,20 +43,52 @@ const claimModelDirective = (...a: Parameters<typeof import('../../seat/model-by
 let writerPolicyMemo: { p: ReturnType<typeof liveWriterPolicy> } | undefined;
 const writerPolicy = (): ReturnType<typeof liveWriterPolicy> => (writerPolicyMemo ??= { p: liveWriterPolicy() }).p;
 
-/** CELL-WRITER-LEASE-LEDGER — one nexus row per claim (seat · worktree · head · start). A second live seat refuses the claim. */
-function noteCellWriterLease(version: string, cell: string, seat: string): { ok: true } | { ok: false; holder: string } {
+/** CELL-WRITER-LEASE-LEDGER — one nexus row per claim (seat · worktree · head · start). A second live seat refuses the claim.
+ *  WORKER-UNIFY-ONE-DOOR — through the one door (src/worker/assign.ts claimCell): the row names worker ⊕ brain ⊕ host ⊕ door
+ *  (`hand-pull` — DSP's claimFor rides this same pull). An unreadable door policy keeps the pre-door lease (no assignment). */
+function noteCellWriterLease(version: string, cell: BoardCell, seat: string, takeOverFrom?: string): { ok: true } | { ok: false; holder: string } {
   const root = join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl');
   const store = fileLeaseStore(root);
   const nowMs = Date.now();
-  try { sweepSilent(store, nowMs, writerLeaseSilenceMin()); } catch { /* a sweep miss only delays the return */ }
+  const silenceMin = writerLeaseSilenceMin();
+  try { sweepSilent(store, nowMs, silenceMin); } catch { /* a sweep miss only delays the return */ }
+  // WORK-NEXT-LEASE-PRECHECK — an orphan lease (work-next.ts leaseBinding) is closed for its holder before this seat acquires.
+  if (takeOverFrom) { try { releaseLease(store, { version, cell: cell.id, seat: takeOverFrom, nowMs }); } catch { /* acquire below still refuses a live holder */ } }
   const worktree = process.env.ELANOUS_WORKTREE?.trim() || process.cwd();
   let head = 'unknown';
   try {
     const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8', timeout: 5_000 });
     if (git.status === 0 && git.stdout.trim()) head = git.stdout.trim();
   } catch { /* head unknown still records the seat and worktree */ }
-  const got = acquireLease(store, { version, cell, seat, worktree, head, nowMs });
-  return got.ok ? { ok: true } : { ok: false, holder: got.holder.seat };
+  const policy = assignPolicy();
+  if (!policy) {
+    const got = acquireLease(store, { version, cell: cell.id, seat, worktree, head, nowMs }, silenceMin);
+    return got.ok ? { ok: true } : { ok: false, holder: got.holder.seat };
+  }
+  // the pull door has already filtered never-offer kinds (umbrella · decision) out of its candidates — the lease is the check here.
+  const got = claimCell(store, {
+    cell: { id: cell.id, version }, seat, worktree, head,
+    assignment: { worker: seat, brain: process.env.ELANOUS_MODEL?.trim() || null, host: hostname(), door: 'hand-pull' },
+  }, { nowMs, silenceMin, policy });
+  return got.ok ? { ok: true } : { ok: false, holder: got.why === 'lease-held' ? got.holder : 'never-offer' };
+}
+
+let assignPolicyMemo: { p: ReturnType<typeof loadAssignPolicy> } | undefined;
+const assignPolicy = (): ReturnType<typeof loadAssignPolicy> => (assignPolicyMemo ??= { p: loadAssignPolicy() }).p;
+
+/** WORKER-UNIFY-ONE-DOOR — the door's offer rule over ONE read of the lease ledger per work-next call. */
+function leaseHeldReader(version: string, nowMs: number): (cell: BoardCell, seat: string) => string | undefined {
+  let rows: readonly CellWriterLease[] | undefined;
+  let silenceMin = 0;
+  return (cell, seat) => {
+    const policy = assignPolicy();
+    if (!policy) return undefined;
+    if (rows === undefined) {
+      try { silenceMin = writerLeaseSilenceMin(); rows = fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')).read(); } catch { rows = []; }
+    }
+    const o = offerable({ id: cell.id, version }, { rows, nowMs, silenceMin, policy, asker: seat });
+    return !o.ok && o.why === 'lease-held' ? o.holder : undefined;
+  };
 }
 
 /** Sender of the block exception mail — the steward's own address (tick.ts STEWARD_SENDER). */
@@ -181,11 +215,22 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     versionReason: working ? working.reason : 'explicit',
     ...(working && working.reason !== 'board' ? { versionLine: working.line } : {}),
     cells: boardCells,
+    ...(ctx.crossVersionStatus ? { crossVersionStatus: ctx.crossVersionStatus } : {}),
     lanes: laneMap,
     policy: () => pull.policy,
     rosterRank: () => rosterRank(ctx.roster(), version),
     setWriter: (id, input) => setWriterIf(version, id, input),
-    noteLease: (cell, hand) => noteCellWriterLease(version, cell.id, hand),
+    noteLease: (cell, hand, opts) => noteCellWriterLease(version, cell, hand, opts?.takeOverFrom),
+    leaseHeldBy: leaseHeldReader(version, now),
+    leaseOf: (() => {
+      // one read of the lease ledger per pull (WORK-NEXT-LEASE-PRECHECK) — the claim's own noteLease re-reads before writing
+      let rows: ReturnType<ReturnType<typeof fileLeaseStore>['read']> | undefined;
+      return (cell: BoardCell) => {
+        rows ??= fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')).read();
+        const held = activeLease(rows, version, cell.id, Date.now());
+        return held ? { seat: held.seat, startedAt: held.startedAt } : undefined;
+      };
+    })(),
     prUpdatedMs,
     prProtected: (cell) => {
       try {
@@ -304,14 +349,46 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work next: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
+  // SUBAGENT-WIP-INVISIBLE — a seat waiting on its own live subagents (this host's registry) continues: exit 4, never a claim.
+  const { liveSeatWaitingOn, waitingOnLine } = await import('../../worker/waiting-on-children.js');
+  const waiting = liveSeatWaitingOn(seat);
+  if (waiting && waiting.waitingOn > 0) {
+    const line = waitingOnLine(waiting);
+    recordFact({ type: 'work', seat, state: 'continue', source: 'work-next' });
+    console.log(opts.json ? JSON.stringify({ code: 4, line, waitingOn: waiting.waitingOn, childIds: waiting.childIds }) : line);
+    return 4;
+  }
   // WORK-NEXT-CURRENT-BOARD-FIRST — the working board first, the next scheduled boards only when it has 0 claimable.
-  const result = liveWorkNext(seat, { ...(opts.version ? { version: opts.version } : {}), ...(opts.scope ? { scope: opts.scope } : {}) });
+  const pullStartedMs = Date.now();
+  const walkCtx = liveWorkNextContext(pullStartedMs);
+  const result = liveWorkNext(seat, { ...(opts.version ? { version: opts.version } : {}), ...(opts.scope ? { scope: opts.scope } : {}), ctx: walkCtx });
   // HAND-TAB-ONE-CONTRACT ⓒ — a claim's `claimed` event is written by the pull row (liveWorkNextDeps record · every door);
   // empty / continue stay pull outcomes here.
   if (result.code !== 0) recordFact({ type: 'work', seat, state: result.code === 3 ? 'empty' : 'continue', ...('cell' in result ? { cell: result.cell.id } : {}), source: 'work-next' });
   // DEV-REVIEW-COMMON: a claim starts cell-review@1 ⊕ pre-impl@1 on the claimed cell — detached, the hand never waits for it
   // (graphs/policies/dev-review.yaml cell_review.max_block_ms · once per criterion text · results on the board ⊕ dev-review ledger).
   try { (await import('../../kit/dev-review/live.js')).onWorkClaimed(result, result.version); } catch { /* review never blocks a claim */ }
+  // PREDICTIVE-PREFETCH (0.4.7): consume/discard any prefetched bundle for the chosen cell and pre-bundle next candidate context.
+  let prefetchHitLine: string | null = null;
+  let prefetchedRecallLine: string | null = null;
+  if (result.code === 0) {
+    try {
+      const pf = await import('../../kit/predictive-prefetch/live.js');
+      const candidates = pf.boardCellsToPrefetchCandidates(walkCtx.cells(result.version), result.version);
+      const pref = pf.consumeOrPrepareWorkPrefetchLive({
+        stateRoot: elanousStateRoot(),
+        handSeat: seat,
+        chosenCellId: result.cell.id,
+        candidates,
+        ...(result.cell.owner ? { preferredOwner: result.cell.owner } : {}),
+      });
+      if (pref.evaluation.outcome === 'hit') {
+        prefetchHitLine = `⚡ [prefetch hit · bundle ready · est -${pref.evaluation.savedLatencyMs}ms · kpi ${(pref.kpi.hitRate * 100).toFixed(0)}%]`;
+        const hint = pref.consumedBundle?.context.recallHints.find((h) => !h.startsWith('pointer:'));
+        if (hint) prefetchedRecallLine = hint;
+      }
+    } catch { /* predictive prefetch never blocks a claim */ }
+  }
   // PRINCIPLES-LINT claim stage (구현 전 점검) — the one principles checker on the claimed cell; a finding here is a line the
   // hand reads before it starts (the policy's claim column is warn · the cell door already refuses new violations).
   let principleLines: string[] = [];
@@ -351,12 +428,13 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
     if (modelLine) console.log(modelLine);
     for (const line of principleLines) console.log(`⚠ ${line}`);
     if (hotLine) console.log(`🔥 ${hotLine}`);
+    if (prefetchHitLine) console.log(prefetchHitLine);
     if (result.code === 3 && result.breakdown) console.log(`(${result.breakdown})`);
     if (result.code === 0 && result.lentTo) console.log(`(pool.lend — borrowed into ${result.lentTo}; you return to the pool when the cell closes)`);
     if (result.code === 0 && result.waiting?.length) console.log(`(handed to land line: ${result.waiting.join(' · ')} — the land line takes the receipt and the main merge; you come back only if it is refused)`);
-    // RECIPE-REACH — every hand (eln · agy · Claude Code) reads this output: the recipes for the live signals ⊕ this result line,
-    // else the «막히면 eln recipe find» door (kit/recipe-book/live · fail-open).
-    try { console.log((await import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: result.line, door: true })); } catch { /* fail-open */ }
+    // RECIPE-REACH — every hand (eln · agy · Claude Code) reads this output: prefer pre-action recall hints on prefetch hit,
+    // else resolve live signals ⊕ this result line (kit/recipe-book/live · fail-open).
+    try { console.log(prefetchedRecallLine ?? (await import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: result.line, door: true })); } catch { /* fail-open */ }
   }
   return result.code;
 }

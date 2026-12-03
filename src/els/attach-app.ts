@@ -17,10 +17,11 @@ import { readActiveBaton } from './baton.js';
 import { isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachFrame, type AttachHandlers, type Attached } from './attach-client.js';
 import { createKeyRouter, type KeyAction } from './attach-keys.js';
 import { AFTER_PREFIX, tileActionOf, type ShortcutContext } from './key-bindings.js';
-import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, NARROW_BELOW_COLS, SIDE_HIDDEN_HINT, parsePaneRows, parseRemoteRows, hostReachVerdict, sidebarWidthFor, type PaneRow } from './attach-view.js';
+import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, maxSubagentHeaderRows, NARROW_BELOW_COLS, SIDE_HIDDEN_HINT, parsePaneRows, parseRemoteRows, hostReachVerdict, sidebarWidthFor, type DialogBox, type PaneRow } from './attach-view.js';
 import { withLoopStates } from './loop-agents.js';
 import { createActiveIdleGrace } from './active-idle-grace.js';
-import { buildTabDropdown, layoutSpaceList, isActiveSeat, spaceTabKey, buildTabRow, dropdownTargets, logicalSpaceRows, withCommands, type DropdownTarget } from './space-tabs-view.js';
+import { buildTabDropdown, layoutSpaceList, isActiveSeat, isSideWorkerRow, spaceTabKey, buildTabRow, dropdownTargets, logicalSpaceRows, withCommands, type DropdownTarget } from './space-tabs-view.js';
+import { WORKER_GROUP_FOLDED_BY_DEFAULT, workerGroupKey } from './side-workers.js';
 import { interpretMouse, wheelBytes, type MouseLayout, type MouseReport } from './attach-mouse.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
 import { clampCell, copyText, highlightSelection, selectionText, type PaneSelection } from './pane-selection.js';
@@ -39,10 +40,17 @@ import { SIDE_SHELL_TITLE, SIDE_SHELL_WS } from './right-views/shell.js';
 import { missionLine, type MissionSummary } from './side-mission.js';
 import { createPopupTerm, isPopupRow } from './popup-term-client.js';
 import { POPUP_WS } from './elements/term.js';
+import { canSplit, treeMinCols, dividerAt, dragDivider, equalize, leafAt, leavesOf, parseSplitTree, pruneTree, removeLeaf, splitGeometry, splitLeaf, SPLIT_WS, type DividerRect, type PaneSplitPolicy, type SplitGeometry, type SplitSide, type SplitTree } from './pane-split.js';
+import { loadPaneSplitPolicy } from './pane-split-policy.js';
+import { openPaneMenu, paneMenuBox, paneMenuHit, paneMenuItems, paneMenuKey, type PaneMenuAction, type PaneMenuState } from './pane-menu.js';
+import { createSplitPanes } from './split-panes-client.js';
+import { loadLayoutModes, resolveLayoutModes, type LayoutModeAnswer, type LayoutModesTable } from './layout-modes.js';
+import { splitKeys } from './list-scroll.js';
 import { resolveRect, shownIn } from './overlay-stack.js';
 import { nextAutoPageState, spaceFocusForWorkspace, stepPage, visibleSpaceIds } from './tile-space-paging.js';
 import { assignSlots, drawTileFrame, modelOf, parseStageFeed, spaceTile, stageHeader, stageLane, stageRibbon, tileLayout, type StageFeed, moveFocus, tileGrid, MAX_TILES, TILE_REFRESH_MS, type TileFrameInput, type TileGridSpec, type TileInput, filterTileRows, tileFilterTags, tileScopeCycle, tileScopeStepUp, type TileScopeLevel } from './tile-view.js';
 import { boundTileScreen, createTileFpsTuner } from './tile-fps.js';
+import { createRemoteTilePoller } from './tile-remote-live.js';
 
 /** ELS-STALE-CLIENT: the one-line hint while this client is older than the server it talks to. */
 export const STALE_CLIENT_HINT = '새 빌드 있음 · q 로 나갔다 다시 els';
@@ -98,7 +106,13 @@ export interface AttachAppDeps {
   /** ELS-VOICE-CONTROL-POPUP: a cheap one-shot model call for ctrl+b : (absent = the rules read the words). */
   readonly voiceModel?: (prompt: string) => Promise<string | null>;
   /** The view's own memory (side list open or closed, the last pane) — read once at start, written when it changes. */
-  readonly memory: { readonly load: () => { sidebar?: boolean; lastPane?: string; groupFolds?: Record<string, boolean>; activeOnly?: boolean }; readonly save: (state: { sidebar: boolean; lastPane?: string; groupFolds?: Record<string, boolean>; activeOnly?: boolean }) => void };
+  readonly memory: { readonly load: () => { sidebar?: boolean; lastPane?: string; groupFolds?: Record<string, boolean>; activeOnly?: boolean; splits?: Record<string, unknown> }; readonly save: (state: { sidebar: boolean; lastPane?: string; groupFolds?: Record<string, boolean>; activeOnly?: boolean; splits?: Record<string, unknown> }) => void };
+  /** ELS-RIGHTCLICK-SPLIT: the in-tab split's numbers (absent = graphs/policies/els-pane-split.yaml). */
+  readonly splitPolicy?: PaneSplitPolicy;
+  /** ELS-LAYOUT-MODES: how the modes combine (absent = graphs/policies/els-layout-modes.yaml). */
+  readonly layoutModes?: LayoutModesTable;
+  /** Operator log (elanous logs · surface els): the split menu and the side tab say what they did and from which input. */
+  readonly log?: (event: string, data: Record<string, unknown>) => void;
   /** ELS-RIGHT-SIDETAB: the right slot's views (default RIGHT_VIEWS), the one it shows first (config els.rightView) and the
    *  remote file reads for a remote tab (the popup's ssh source; absent = «remote — not available»). */
   readonly rightViews?: readonly RightViewDef[];
@@ -120,6 +134,8 @@ export interface AttachAppDeps {
     /** ALL mode (every pane of every space, space→tab order) · SPACES mode (one tile per space) · --active (working only) ·
      *  remote false = local panes only · autoPageMs = ① auto-advance pages. */
     readonly all?: boolean; readonly spaces?: boolean; readonly active?: boolean; readonly remote?: boolean; readonly autoPageMs?: number;
+    /** ELS-TILE-REMOTE-LIVE: optional per-pane remote polling cadence & timeout overrides (defaults from els-tile-fps.yaml). */
+    readonly remotePollIntervalMs?: number; readonly remoteReadTimeoutMs?: number;
     /** ELS-TILE-STAGE: staged demo layout; `readFeed` returns the conductor's feed file text (JSON lines), polled with the tiles. */
     readonly stage?: { readonly readFeed?: () => string | undefined } };
   readonly now?: () => number;
@@ -128,6 +144,8 @@ export interface AttachAppDeps {
   readonly stageWatch?: (workspaces: readonly string[]) => { readonly key: string; readonly ws: string; readonly readFeed: () => string | undefined } | undefined;
   /** SIDETAB-LOOP-AGENTS-UNDER-SPACE: loop-agent facts for the heartbeat rows (cached registry read; absent = plain rows). */
   readonly loopFacts?: import('./loop-agents.js').LoopFactsSource;
+  /** SUBAGENT-WORKING-UX: canonical Worker Registry projection shared across header, left list, TUI, and PWA. */
+  readonly subagentUx?: () => import('../nexus/worker-registry/subagent-ux.js').SubagentUxProjection | undefined;
   /** ELS-ZAXIS S2: the els server's overlay stack, pushed on change (never polled). The client draws it and routes input through
    *  it but never edits its copy: a click or Esc goes back to the server as an act. Absent = no overlays (an older server, tests). */
   readonly overlays?: OverlayDeps;
@@ -202,6 +220,24 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let rightPolicyError = '';
   try { rightPolicy = deps.rightPolicy ?? loadRightPanelPolicy(); } catch (error) { rightPolicyError = error instanceof Error ? error.message : String(error); }
   let rightOpen = false;
+  // ELS-RIGHTCLICK-SPLIT (대표 12-03 17:5x · herdr): a tab holds a split tree — its own pane top-left, shell panes (SPLIT_WS)
+  // split off to the right / below. Right-click on a pane opens the split menu; a drag on a divider resizes; the tree (with
+  // its ratios) is remembered in ui.json so a reattach or a restart shows the same layout.
+  let splitPolicy: PaneSplitPolicy | undefined;
+  let splitPolicyError = '';
+  try { splitPolicy = deps.splitPolicy ?? loadPaneSplitPolicy(); } catch (error) { splitPolicyError = error instanceof Error ? error.message : String(error); }
+  let layoutModes: LayoutModesTable | undefined;
+  try { layoutModes = deps.layoutModes ?? loadLayoutModes(); } catch (error) { splitPolicy = undefined; splitPolicyError = error instanceof Error ? error.message : String(error); }
+  /** The input that drove the current action (logged with every split-menu action and side-tab open / close). */
+  let inputSource: 'mouse' | 'key' = 'key';
+  const log = (event: string, data: Record<string, unknown>): void => { try { deps.log?.(event, { ...data, source: inputSource }); } catch { /* logging never breaks the view */ } };
+  const splits = new Map<string, SplitTree>();
+  for (const [main, raw] of Object.entries(remembered.splits ?? {})) { const tree = parseSplitTree(raw, main); if (tree) splits.set(main, tree); }
+  let splitRows: PaneRow[] = [];                                 // the split-off shells (SPLIT_WS — never listed, tabbed or tiled)
+  let splitFocus: string | undefined;                            // a split-off pane that has the keys (undefined = the tab's own pane)
+  let paneMenu: { state: PaneMenuState; target: string } | undefined;
+  let dividerDrag: DividerRect | undefined;
+  let lastDividerPress: { split: string; index: number; at: number } | undefined;
   let rightWant = rightPolicy?.defaultCols ?? 0;
   let rightFocus = false;
   let rightShown = 0;                                            // the slot's width as last rendered (0 = not on screen)
@@ -239,7 +275,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let resolveDone: (result: { code: number; message: string }) => void = () => {};
   const done = new Promise<{ code: number; message: string }>((resolve) => { resolveDone = resolve; });
 
-  const paneSize = (): { cols: number; rows: number } => {
+  /** The whole pane area (the tab's own pane when there is no split). */
+  const areaSize = (): { cols: number; rows: number } => {
     const { cols, rows: height } = deps.size();
     const left = sidebarWidthFor(cols, sidebarOpen);
     // ELS-ONE-SPACE: one row for the tab row over the pane whenever there is a pane to show.
@@ -247,10 +284,27 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const right = rightLayout(cols).width;
     return { cols: Math.max(10, cols - (left ? left + 1 : 0) - (right ? right + 1 : 0)), rows: Math.max(3, height - 1 - tabRow) };
   };
+  /** ELS-RIGHTCLICK-SPLIT: the selected tab's split (undefined = one pane) laid out over the pane area. */
+  const splitGeo = (): SplitGeometry | undefined => {
+    const tree = selected ? splits.get(selected) : undefined;
+    if (!tree) return undefined;
+    const area = areaSize();
+    return splitGeometry(tree, area.cols, area.rows);
+  };
+  /** The tab's own pane: its leaf when split, else the whole area. */
+  const paneSize = (): { cols: number; rows: number } => {
+    const main = splitGeo()?.leaves.find((one) => one.pane === selected);
+    return main ? { cols: main.w, rows: main.h } : areaSize();
+  };
   /** ELS-RIGHT-SIDETAB: the slot's width for this terminal width (0 = collapsed or hidden because the main pane needs the room). */
   const rightLayout = (cols: number): { width: number; forced: boolean } => {
     const left = sidebarWidthFor(cols, sidebarOpen);
-    return rightPolicy ? rightWidthFor(cols, left ? left + 1 : 0, rightOpen, rightWant, NARROW_BELOW_COLS, rightPolicy) : { width: 0, forced: false };
+    if (!rightPolicy) return { width: 0, forced: false };
+    // ELS-LAYOUT-MODES side_yields_to_split: with a split tab the main area must keep the whole tree at its minimum — the side
+    // tab is hidden (forced, with its usual «needs N columns» note) before any split shell goes below min_cols.
+    const tree = selected ? splits.get(selected) : undefined;
+    const keep = tree && splitPolicy && layoutModes?.sideYieldsToSplit ? Math.max(rightPolicy.mainMinCols, treeMinCols(tree, splitPolicy)) : rightPolicy.mainMinCols;
+    return rightWidthFor(cols, left ? left + 1 : 0, rightOpen, rightWant, NARROW_BELOW_COLS, keep === rightPolicy.mainMinCols ? rightPolicy : { ...rightPolicy, mainMinCols: keep });
   };
   // REMOTE-PANE-SIZE: the focused viewer's pane area goes to the remote holder on select and on every terminal resize,
   // debounced (a drag fires many SIGWINCHes); the same size is not sent twice for the same pane.
@@ -274,7 +328,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const sizeReassert = createSizeReassert({ send: (size) => { const now = paneSize(); if (attached && now.cols === size.cols && now.rows === size.rows) attached.resize(size.cols, size.rows); } });
   const remember = (): void => {
     if (selected && !remoteRows.some((row) => row.pane === selected)) lastLocal = selected;
-    try { deps.memory.save({ sidebar: sidebarOpen, ...(lastLocal ? { lastPane: lastLocal } : {}), ...(groupFolds.size > 0 ? { groupFolds: Object.fromEntries(groupFolds) } : {}), ...(activeOnly ? { activeOnly } : {}) }); } catch { /* the view works without its memory */ }
+    try { deps.memory.save({ sidebar: sidebarOpen, ...(lastLocal ? { lastPane: lastLocal } : {}), ...(groupFolds.size > 0 ? { groupFolds: Object.fromEntries(groupFolds) } : {}), ...(activeOnly ? { activeOnly } : {}), ...(splits.size > 0 ? { splits: Object.fromEntries(splits) } : {}) }); } catch { /* the view works without its memory */ }
   };
   // SIDETAB-LOOP-AGENTS-FU: a loop tab's state = its trigger's (exception → failed/red) in the side list, tab row and tiles.
   // REMOTE-HAND-HND-POOL ③: the display name rides on the row (the view draws it instead of the id · the id stays the key).
@@ -322,6 +376,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const paneTracksMouse = (): boolean => wheelRoute === 'mouse-sgr' || wheelRoute === 'mouse-x10';
   const paneRect = (): { left: number; top: number; cols: number; rows: number } => {
     const left = mouseLayout.sidebarWidth > 0 ? mouseLayout.sidebarWidth + 1 : 0;
+    const main = splitGeo()?.leaves.find((one) => one.pane === selected);   // ELS-RIGHTCLICK-SPLIT: a selection stays in the tab's own leaf
+    if (main) return { left, top: paneTop, cols: main.w, rows: main.h };
     return { left, top: paneTop, cols: Math.max(1, mouseLayout.cols - left - (rightShown ? rightShown + 1 : 0)), rows: Math.max(1, mouseLayout.rows - 1 - paneTop) };
   };
   const paneCell = (report: MouseReport) => { const rect = paneRect(); return clampCell({ row: report.y - 1 - rect.top, col: report.x - 1 - rect.left }, rect.cols, rect.rows); };
@@ -332,6 +388,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const layerView = (): { cols: number; rows: number } => ({ cols: deps.size().cols, rows: deps.size().rows - 1 });
   const handleMouse = (report: MouseReport): void => {
     const motion = (report.button & 0x20) !== 0 && (report.button & 0x40) === 0;
+    // ELS-RIGHTCLICK-SPLIT: the open menu, a divider drag, a split-off pane and a right-click on a pane come first.
+    if (!dropdown && splitMouse(report, motion, (report.button & 0x40) !== 0)) return;
     // ELS-RIGHT-SIDETAB: a press on the slot's border moved by the pointer (tmux / vim: drag the separator), released anywhere.
     if (rightDrag) {
       if (report.release) { rightDrag = false; pressConsumed = false; return; }
@@ -411,7 +469,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         pressConsumed = !wheel;
         const view = rightViews.current();
         if (!view || (!wheel && report.button !== 0)) return;   // the slot takes the press; only a left click or a wheel acts
-        if (!wheel && !rightFocus) { rightFocus = true; view.focus?.(); }
+        if (!wheel && !rightFocus) { rightFocus = true; splitFocus = undefined; view.focus?.(); }
         if (!wheel && view.select && report.y - 1 >= 1) { view.select('start', { row: report.y - 1, col: report.x - border - 1 }); rightSel = true; }
         const answer = view.mouse?.({ row: report.y - 1, col: report.x - border - 1 }, wheel ? ((report.button & 1) ? 1 : -1) : 0, { w: rightShown, h: mouseLayout.rows - 1 });
         if (answer && typeof answer === 'object') void openFromElement(answer.open);
@@ -459,6 +517,13 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const action = interpretMouse(report, mouseLayout);
     pressConsumed = !wheel && action?.kind !== 'passthrough';
     if (!action) return;
+    const leftEdge = chrome?.width ? chrome.width + 1 : 0;
+    const rightEdge = rightShown > 0 ? (chrome?.cols ?? deps.size().cols) - rightShown - 1 : (chrome?.cols ?? deps.size().cols);
+    if (!wheel && report.button === 0 && report.x > leftEdge && report.x <= rightEdge && chrome?.tabs.subagentHeaderHits?.length) {
+      const hitRow = report.y - 2; // 1-based screen y=1 is tabRow; header starts at y=2 (offset 0 is badge, >=1 are rows)
+      const hit = chrome.tabs.subagentHeaderHits.find((h) => h.yOffset === hitRow);
+      if (hit) { pressConsumed = true; select(hit.pane); return; }
+    }
     if (action.kind === 'new-tab') { renameTarget = undefined; steerCapsuleTarget = undefined; dropdown = false; if (!current()?.remote && !selectedEmptySpace()?.remote) newTab.openPrompt(); }
     else if (action.kind === 'select') select(action.pane);
     else if (action.kind === 'list-scroll') scrollList((listScroll?.start ?? 0) + action.delta);
@@ -481,7 +546,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     else { note = '원격 pane은 마우스 통과 불가'; render(); }
   };
   const foldGroup = (ws: string, folded: boolean): void => { groupFolds.set(ws, folded); listTop = undefined; remember(); render(); };
-  const groupWsIds = (): string[] => [...new Set(everyRow().map((row) => row.wsId))];
+  const groupWsIds = (): string[] => [...new Set(everyRow().map((row) => isSideWorkerRow(row) ? workerGroupKey(row.capsuleGroup ?? '') : row.wsId))];
   const foldEvery = (folded: boolean): void => { for (const ws of groupWsIds()) groupFolds.set(ws, folded); listTop = undefined; remember(); render(); };
   const toggleActive = (): void => {
     activeOnly = !activeOnly; listTop = undefined; remember();
@@ -545,7 +610,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   // ELS-TYPING-LATENCY: a pane frame (every echo of a typed key) changes only the pane area. The sidebar, tab row and
   // dropdown come from the listing poll and the person's own actions — those renders recompute them; a frame render
   // reuses the last computed chrome (no listing walk, no baton file read on the typing path).
-  let chrome: { cols: number; height: number; width: number; tabs: { line?: string }; overlay?: readonly string[]; sidebar: readonly string[] | null } | undefined;
+  let chrome: { cols: number; height: number; width: number; tabs: { line?: string; subagentHeaderLines?: readonly string[]; subagentHeaderHits?: readonly { readonly yOffset: number; readonly pane: string }[] }; overlay?: readonly string[]; sidebar: readonly string[] | null } | undefined;
   // ---- ELS-TILE-MODE: the live grid. Screens come from the server's memory (`tile-frame`), ~2 fps, single-flight; the
   // frame writer repaints only changed rows. Tile mode is read-only: arrows/hjkl move the focus, Enter zooms in.
   let tileMode = false;
@@ -572,6 +637,167 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let overlayWatch: { close: () => void } | undefined;
   let overlayServerRev = -1;
   let baseFocus = false;                                          // A2: ctrl+b Tab gave this view's keys to the pane under the layers
+  // ---- ELS-RIGHTCLICK-SPLIT: split-off shells beside the tab's own pane (the menu, the divider drag, the paint).
+  const splitPanes = createSplitPanes({
+    attach: (pane, size, handlers) => deps.attach(pane, size, handlers),
+    render: () => { if (!finished) render(true); },
+    ended: (pane) => { if (!finished) dropSplitPane(pane, false); },
+    note: (text) => { note = text; if (!finished) render(); },
+    read: (pane) => deps.request({ op: 'read', pane }).then((answer) => answer.exitCode === 0 ? answer.message : undefined),
+  });
+  /** The tab whose tree holds `pane` (a split-off pane belongs to exactly one tab). */
+  const splitOwner = (pane: string): string | undefined => [...splits].find(([, tree]) => leavesOf(tree).includes(pane))?.[0];
+  /** Take a split-off pane out of its tab (`close` = also end its shell). */
+  const dropSplitPane = (pane: string, close: boolean): void => {
+    const owner = splitOwner(pane);
+    if (owner) { const next = removeLeaf(splits.get(owner), pane); if (next) splits.set(owner, next); else splits.delete(owner); }
+    if (splitFocus === pane) splitFocus = undefined;
+    if (close) void deps.request({ op: 'close', pane, confirmed: true }).catch(() => undefined);
+    remember(); relayout();
+  };
+  /** The leaf `pane` of the selected tab (the whole area when the tab is not split). */
+  const splitLeafOf = (pane: string) => (splitGeo()?.leaves ?? (selected ? [{ pane: selected, x: 0, y: 0, w: areaSize().cols, h: areaSize().rows }] : [])).find((one) => one.pane === pane);
+  /** Split `target` (a leaf of the selected tab): a new shell in the target's folder, to its right or below it. */
+  const splitPane = async (target: string, side: SplitSide): Promise<void> => {
+    const main = selected;
+    if (!main || !splitPolicy) { note = splitPolicyError ? `Split unavailable: ${splitPolicyError}` : 'Select a tab to split'; render(); return; }
+    const leaf = splitLeafOf(target);
+    if (!leaf || !canSplit(leaf, side, splitPolicy)) { note = 'Not enough room to split this pane — widen the terminal'; render(); return; }
+    const row = target === main ? current() : splitRows.find((one) => one.pane === target);
+    const cwd = row && !row.remote && row.cwd ? row.cwd : deps.env.HOME || deps.cwd;
+    const made = await deps.request({ op: 'new', ...withNewDefaults({ command: [], ws: SPLIT_WS, title: 'split' }, deps.env, cwd) })
+      .catch((error: unknown): ElsResult => ({ exitCode: 1, message: error instanceof Error ? error.message : String(error) }));
+    if (finished) return;
+    let pane: unknown;
+    try { pane = made.exitCode === 0 ? (JSON.parse(made.message) as { pane?: unknown }).pane : undefined; } catch { pane = undefined; }
+    if (typeof pane !== 'string') { note = made.exitCode === 0 ? 'Split failed: no pane' : `Split failed: ${made.message}`; render(); return; }
+    // The tab may have changed meanwhile, or its tree with it: split the tree as it is now (the target may be gone).
+    const tree = splits.get(main);
+    if (!(tree ? leavesOf(tree) : [main]).includes(target)) { void deps.request({ op: 'close', pane, confirmed: true }).catch(() => undefined); note = 'Split cancelled: the pane closed'; render(); return; }
+    splits.set(main, splitLeaf(tree, main, target, side, pane));
+    if (selected === main) splitFocus = pane;
+    await refresh(true).catch(() => false);
+    remember(); relayout();
+  };
+  const runPaneMenu = (action: PaneMenuAction, target: string): void => {
+    log('els.pane-menu', { action, target, own: target === selected });
+    if (action === 'side-shell') { showRight('shell'); return; }   // the side tab is its own slot — never a split
+    if (action === 'split-right' || action === 'split-down') { void splitPane(target, action === 'split-right' ? 'right' : 'down'); return; }
+    if (action === 'rename') { act('rename-tab'); return; }
+    if (target !== selected) { dropSplitPane(target, true); return; }   // a split-off shell closes at once (like its exit)
+    splitFocus = undefined; act('close');                              // the tab's own pane: the usual «close?» confirm
+  };
+  /** ELS-LAYOUT-MODES: the declared answer for the screen as it is now (the one place combinations are decided). */
+  const modeAnswer = (onSplitShell: boolean): LayoutModeAnswer => resolveLayoutModes(layoutModes!, {
+    view: tileMode ? 'tile' : 'tab', popup_focused: overlayFocused(), pane_mouse: paneTracksMouse(), on_split_shell: onSplitShell, narrow: narrow(),
+  });
+  /** Right-click: the menu for the leaf under the pointer (screen cell 0-based). */
+  const openSplitMenu = (target: string, x: number, y: number): void => {
+    const main = selected;
+    if (!main || !splitPolicy) { note = splitPolicyError ? `Split menu unavailable: ${splitPolicyError}` : ''; render(); return; }
+    const leaf = splitLeafOf(target);
+    const row = current();
+    const own = target === main;
+    const modes = modeAnswer(!own);
+    const items = paneMenuItems({
+      canSplitRight: modes.split.enabled && !!leaf && canSplit(leaf, 'right', splitPolicy), canSplitDown: modes.split.enabled && !!leaf && canSplit(leaf, 'down', splitPolicy),
+      canRename: own && !!row && !row.remote && !!row.tabId, canClose: !own || (!!row && !row.remote),
+      canSideShell: modes.side.enabled && !!rightPolicy,
+    });
+    paneMenu = { state: openPaneMenu(items, x, y), target };
+    log('els.pane-menu', { action: 'open', target, row: modes.row });
+    if (modes.split.reason) note = modes.split.reason;             // a greyed split says why, on the status line
+    render();
+  };
+  const menuView = (): { cols: number; rows: number } => ({ cols: deps.size().cols, rows: deps.size().rows - 1 });
+  const splitLeft = (): number => mouseLayout.sidebarWidth > 0 ? mouseLayout.sidebarWidth + 1 : 0;
+  /** The split-off panes and the dividers as boxes over the pane area (the tab's own pane is the frame under them). */
+  const splitBoxes = (): DialogBox[] => {
+    const geo = splitGeo();
+    const left = splitLeft();
+    const boxes: DialogBox[] = [];
+    if (!geo) { splitPanes.sync([]); return boxes; }
+    const others = geo.leaves.filter((one) => one.pane !== selected);
+    splitPanes.sync(others);
+    for (const one of others) boxes.push({ x: left + one.x, y: paneTop + one.y, width: one.w, lines: splitPanes.render(one.pane, one.w, one.h) });
+    for (const line of geo.dividers) {
+      const style = dividerDrag && dividerDrag.split === line.split && dividerDrag.index === line.index ? '\u001b[36m' : '\u001b[2m';
+      boxes.push(line.orient === 'v'
+        ? { x: left + line.x, y: paneTop + line.y, width: 1, lines: Array.from({ length: line.len }, () => `${style}│\u001b[0m`) }
+        : { x: left + line.x, y: paneTop + line.y, width: line.len, lines: [`${style}${'─'.repeat(line.len)}\u001b[0m`] });
+    }
+    return boxes;
+  };
+  const menuBoxes = (): DialogBox[] => paneMenu && splitPolicy ? [paneMenuBox(paneMenu.state, menuView(), splitPolicy.menuCols)] : [];
+  /** The focused split-off pane's cursor (screen cell), hidden while the menu is open. undefined = the tab's own cursor. */
+  const splitCursor = (): { cursorAt: { x: number; y: number } } | { hideCursor: true } | undefined => {
+    if (paneMenu) return { hideCursor: true };
+    if (!splitFocus) return undefined;
+    const leaf = splitGeo()?.leaves.find((one) => one.pane === splitFocus);
+    const at = leaf ? splitPanes.cursor(leaf.pane) : undefined;
+    return leaf && at ? { cursorAt: { x: splitLeft() + leaf.x + at.x, y: paneTop + leaf.y + at.y } } : { hideCursor: true };
+  };
+  /** A mouse report for the split: the open menu, a divider press / drag, a click or wheel in a split-off pane, a right-click on
+   *  any pane. true = handled (the rest of handleMouse is skipped). */
+  const splitMouse = (report: MouseReport, motion: boolean, wheel: boolean): boolean => {
+    if (dividerDrag) {
+      if (report.release) { dividerDrag = undefined; pressConsumed = false; remember(); relayout(); return true; }
+      if (motion && splitPolicy && selected) {
+        const tree = splits.get(selected);
+        const pointer = dividerDrag.orient === 'v' ? report.x - 1 - splitLeft() : report.y - 1 - paneTop;
+        if (tree) { const next = dragDivider(tree, dividerDrag, pointer, splitPolicy); if (next !== tree) { splits.set(selected, next); relayout(); } }
+        return true;
+      }
+      dividerDrag = undefined;
+    }
+    if (paneMenu) {
+      if (report.release) { pressConsumed = false; return true; }
+      if (wheel || motion) return true;
+      pressConsumed = true;
+      const menu = paneMenu;
+      const hit = paneMenuHit(paneMenuBox(menu.state, menuView(), splitPolicy?.menuCols ?? menuView().cols), menu.state.items, report.x - 1, report.y - 1);
+      if (hit.kind === 'frame') return true;
+      paneMenu = undefined;                                       // a pick or a press outside closes it (the press goes nowhere else)
+      const item = hit.kind === 'item' ? menu.state.items[hit.index] : undefined;
+      if (item?.enabled && report.button === 0) runPaneMenu(item.action, menu.target); else render();
+      return true;
+    }
+    if (report.release || motion || !selected || report.y >= mouseLayout.rows) return false;
+    if (overlay.layers.length && overlayMouse(overlay, { cols: mouseLayout.cols, rows: mouseLayout.rows - 1 }, report.x, report.y, overlayWs())) return false;
+    const area = areaSize();
+    const ax = report.x - 1 - splitLeft(), ay = report.y - 1 - paneTop;
+    if (ax < 0 || ay < 0 || ax >= area.cols || ay >= area.rows) return false;
+    const geo = splitGeo();
+    if (geo && splitPolicy && !wheel && report.button === 0) {
+      const line = dividerAt(geo, ax, ay, splitPolicy.dividerGrab);
+      if (line) {
+        pressConsumed = true;
+        const now = Date.now();
+        const again = lastDividerPress !== undefined && lastDividerPress.split === line.split && lastDividerPress.index === line.index && now - lastDividerPress.at <= splitPolicy.doubleClickMs;
+        lastDividerPress = again ? undefined : { split: line.split, index: line.index, at: now };
+        const tree = splits.get(selected);
+        if (again && tree) { splits.set(selected, equalize(tree, line.split)); remember(); relayout(); return true; }
+        dividerDrag = line; render(true); return true;
+      }
+    }
+    const leaf = geo ? leafAt(geo, ax, ay) : splitLeafOf(selected);
+    if (!leaf) return false;
+    const own = leaf.pane === selected;
+    // Right-click = the split menu. On the tab's own pane only while its program does not take the mouse itself (vim with its
+    // mouse on keeps its right-click; shift+right-click still reaches the terminal's own menu). A remote tab has one too.
+    // Right-click: the declared table decides — the els menu, or the pane program as before (vim with its mouse on keeps its
+    // right-click; shift+right-click still reaches the terminal's own menu), or nothing of ours.
+    if (!wheel && report.button === 2) {
+      if (!layoutModes || modeAnswer(!own).rightClick !== 'menu') return false;
+      pressConsumed = true; openSplitMenu(leaf.pane, report.x - 1, report.y - 1); return true;
+    }
+    if (own) { if (!wheel && splitFocus) { splitFocus = undefined; render(true); } return false; }   // the tab's own pane: the usual routing
+    pressConsumed = !wheel;
+    if (wheel) { splitPanes.scroll(leaf.pane, (report.button & 1) ? -3 : 3); return true; }
+    if (report.button === 0 && rightFocus) { rightFocus = false; rightViews.current()?.blur?.(); }   // the side tab lets go of the keys
+    if (report.button === 0 && splitFocus !== leaf.pane) { splitFocus = leaf.pane; render(true); }
+    return true;
+  };
   // ELS-POPUP-TERM: the popup terminal's attach stream, its renderer (the live screen) and its cursor.
   const popupTerm = createPopupTerm({
     attach: (pane, size, handlers) => deps.attach(pane, size, handlers),
@@ -661,11 +887,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const was = rightOpen;
     rightOpen = true;
     if (rightLayout(deps.size().cols).forced) { rightOpen = was; if (was) { render(); return; } const left = sidebarWidthFor(deps.size().cols, sidebarOpen); note = `Side panel needs ${rightNeedsCols(left ? left + 1 : 0, NARROW_BELOW_COLS, rightPolicy)} columns — widen the terminal`; render(); return; }
-    rightFocus = true; rightWhere = '';
+    rightFocus = true; rightWhere = ''; splitFocus = undefined;
     rightViews.current()?.focus?.();
+    log('els.side-tab', { action: 'open', view: rightViews.currentId(), wasOpen: was });
     relayout();
   };
-  const hideRight = (): void => { rightOpen = false; rightFocus = false; rightDrag = false; rightViews.current()?.blur?.(); rightViews.current()?.park?.(); relayout(); };
+  const hideRight = (): void => { log('els.side-tab', { action: 'close', view: rightViews.currentId() }); rightOpen = false; rightFocus = false; rightDrag = false; rightViews.current()?.blur?.(); rightViews.current()?.park?.(); relayout(); };
   const resizeRight = (delta: number): void => {
     if (!rightVisible() || !rightPolicy) { note = 'Side panel is not shown — ctrl+b e'; render(); return; }
     rightWant = resizedWant(rightLayout(deps.size().cols).width, delta, rightPolicy);
@@ -748,6 +975,16 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const activeIdleGrace = createActiveIdleGrace(now);
   // ELS-TILE-FPS-SOAK: adaptive FPS tuner + bounded screen retention for 12-pane burst stress.
   const tileFps = createTileFpsTuner(undefined, now);
+  // ELS-TILE-REMOTE-LIVE: independent non-blocking per-pane remote tile poller (never blocks local tileBusy).
+  const remoteTiles = createRemoteTilePoller({
+    ...(deps.remote ? { read: deps.remote.read } : {}),
+    now,
+    ...(deps.tile?.remotePollIntervalMs !== undefined ? { pollIntervalMs: deps.tile.remotePollIntervalMs } : {}),
+    ...(deps.tile?.remoteReadTimeoutMs !== undefined ? { readTimeoutMs: deps.tile.remoteReadTimeoutMs } : {}),
+    maxScreenBytes: tileFps.policy.maxScreenBytes,
+    maxScreenLines: tileFps.policy.maxScreenLines,
+    onUpdate: () => { if (tileMode && !finished) renderTile(); },
+  });
   const tileFirstSeen = new Map<string, number>();
   let stageFeed: StageFeed | undefined;
   let stageSpot: { pane: string; until: number; key: string } | undefined;
@@ -816,13 +1053,14 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     for (const row of tileRows()) { const g = groups.get(row.wsId) ?? { wsId: row.wsId, name: row.workspace, rows: [] }; g.rows.push(row); groups.set(row.wsId, g); }
     return [...groups.values()];
   };
-  const repOf = (rows: readonly PaneRow[]): PaneRow | undefined => rows.find((row) => row.state === 'working' && !row.remote) ?? rows.find((row) => !row.remote);
+  const repOf = (rows: readonly PaneRow[]): PaneRow | undefined => rows.find((row) => row.state === 'working' && !row.remote) ?? rows.find((row) => !row.remote) ?? rows.find((row) => row.state === 'working' && !row.stale) ?? rows[0];
   const lastLine = (screen: string | undefined): string | undefined => screen?.replace(/\u001b\[[0-9;:?]*[A-Za-z]/g, '').split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('[screen')).at(-1);
   const tileInputs = (): TileInput[] => {
     if (tileLevel === 'spaces') return spaceGroups().map((g) => {
       const coordinator = g.rows.find((row) => row.role === 'coordinator' || row.spaceCoordinator);
       const rep = repOf(g.rows);
-      const line = lastLine(rep ? tileScreens.get(rep.pane) : undefined);
+      const repScreen = rep ? (rep.remote ? remoteTiles.screen(rep.pane) : tileScreens.get(rep.pane)) : undefined;
+      const line = lastLine(repScreen);
       return spaceTile({ id: g.wsId, name: g.name, ...(coordinator ? { coordinator: titleOf(coordinator) } : {}), panes: g.rows.map((row) => ({ title: titleOf(row), state: row.state })), ...(line ? { line } : {}) });
     });
     const rows = tileRows();
@@ -834,10 +1072,11 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     return tileSlots.map((pane): TileInput => {
       const row = pane !== undefined ? byPane.get(pane) : undefined;
       if (!row) return { pane: `hole:${tileSlots.indexOf(pane)}`, title: '', state: 'idle', hole: true };
-      const screen = tileScreens.get(row.pane);
+      const screen = row.remote ? remoteTiles.screen(row.pane) : tileScreens.get(row.pane);
+      const offline = row.remote ? (row.stale === true || remoteTiles.isOffline(row.pane)) : false;
       const model = modelOf(row.title, row.seat, row.cwd, screen?.slice(0, 2_000));
       return { pane: row.pane, title: titleOf(row), state: row.state, ...(row.seat ? { tag: row.seat } : {}),
-        ...(row.remote ? { remote: true } : {}), ...(row.state === 'exited' ? { closed: true } : {}), ...(model ? { model } : {}),
+        ...(row.remote ? { remote: true } : {}), ...(offline ? { offline: true } : {}), ...(row.state === 'exited' ? { closed: true } : {}), ...(model ? { model } : {}),
         ...(tileLevel === 'all' ? { space: row.workspace } : {}), ...(screen !== undefined ? { screen } : {}) };
     });
   };
@@ -863,10 +1102,20 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (tileFocus >= layout.visible.length) { tileFocus = Math.max(0, layout.visible.length - 1); view = { ...view, focus: tileFocus }; }
     deps.write(drawTileFrame(view, layerBoxes(view.cols, view.rows)));
   };
-  const pollTiles = async (): Promise<void> => {
-    if (!tileMode || tileBusy || finished) return;
+  const syncRemoteTiles = (): void => {
+    if (!tileMode || finished) return;
+    const shownPanes = tileLevel === 'spaces' ? new Set(spaceGroups().map((g) => repOf(g.rows)?.pane))
+      : new Set(frameLayout(frameInput()).visible.map((tile) => tile?.pane));
+    const visibleRemote = tileRows().filter((row) => shownPanes.has(row.pane) && Boolean(row.remote));
+    // ELS-TILE-REMOTE-LIVE: fire-and-forget independent per-pane remote polling so remote timeouts never block local tiles.
+    remoteTiles.sync(visibleRemote);
+  };
+  const pollTiles = async (force = false): Promise<void> => {
+    if (!tileMode || finished) return;
+    syncRemoteTiles();
+    if (tileBusy) return;
     const pollAt = now();
-    if (!stageCfg && !tileFps.shouldPoll(pollAt)) {
+    if (!force && !stageCfg && !tileFps.shouldPoll(pollAt)) {
       tileFps.recordSkip();
       return;
     }
@@ -897,6 +1146,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         ? new Set(spaceGroups().filter((g) => shownSpaceIds!.has(g.wsId)).map((g) => repOf(g.rows)?.pane))
         : new Set(postLayout.visible.map((tile) => tile?.pane));
       const wanted = tileRows().filter((row) => shownPanes.has(row.pane) && !row.remote && row.state !== 'exited');
+      syncRemoteTiles();
       totalWanted = wanted.length;
       const keep = new Set(wanted.map((row) => row.pane));
       for (const pane of tileScreens.keys()) if (!keep.has(pane)) tileScreens.delete(pane);   // flat memory: gone panes leave
@@ -967,6 +1217,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     tileMode = false;
     if (tileTimer !== undefined) { deps.clearInterval(tileTimer); tileTimer = undefined; }
     tileScreens.clear();
+    remoteTiles.clear();
     tileWs = row.workspace;
     note = 'ctrl+b t back to tile';
     if (row.pane === selected) { selected = undefined; }
@@ -1106,6 +1357,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const at = termCursor(cols, height);
     if (at) return { cursorAt: at };
     if (overlayFocused()) return { hideCursor: true };
+    const split = splitCursor();                                  // ELS-RIGHTCLICK-SPLIT: the menu · a focused split-off pane
+    if (split) return split;
     // ELS-RIGHT-SIDETAB: the focused slot owns the cursor (the shell's own, or none) — the tab's is not shown.
     if (rightFocus && rightShown > 0) { const own = rightViews.current()?.cursor?.(); return own ? { cursorAt: { x: cols - rightShown + own.x, y: own.y } } : { hideCursor: true }; }
     return {};
@@ -1308,7 +1561,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const { cols, rows: height } = deps.size();
     if (frameOnly && chrome && chrome.cols === cols && chrome.height === height && !newTab.isOpen() && !movePicker) {
       const kept = chrome;
-      const layers = layerBoxes(cols, height);
+      const layers = [...splitBoxes(), ...layerBoxes(cols, height), ...menuBoxes()];
       const right = rightBox(cols, height);
       deps.write(composeView({ cols, rows: height, sidebar: kept.sidebar, frame: shownFrame(), status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
         ...(kept.tabs.line !== undefined ? { tabRow: kept.tabs.line } : {}), ...(kept.overlay ? { overlay: kept.overlay } : {}), ...(layers.length ? { layers } : {}), ...(right ? { right } : {}), ...cursorProps(cols, height) }));
@@ -1323,7 +1576,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     syncRightWhere();
     const rightW = rightLayout(cols).width;
     if (!rightW && rightOpen) { if (rightFocus) { rightFocus = false; rightViews.current()?.blur?.(); } rightViews.current()?.park?.(); }   // hidden by size: keys back to the tab, no live stream
-    let tabs: ReturnType<typeof buildTabRow> = empty ? { line: ` ⭐ ${empty.name} `, tabs: [] } : buildTabRow(shown, selected, Math.max(10, cols - (width ? width + 1 : 0) - (rightW ? rightW + 1 : 0)), tabFirst);
+    const subUx = deps.subagentUx?.();
+    if (selected?.startsWith('spectate:')) {
+      frame = subUx?.spectatorScreen(selected) ?? frame;
+    }
+    const maxHeaderRows = maxSubagentHeaderRows(height, !empty);
+    let tabs: ReturnType<typeof buildTabRow> = empty ? { line: ` ⭐ ${empty.name} `, tabs: [] } : buildTabRow(shown, selected, Math.max(10, cols - (width ? width + 1 : 0) - (rightW ? rightW + 1 : 0)), tabFirst, subUx, maxHeaderRows);
     let overlay: readonly string[] | undefined;
     dropHits = [];
     if (cols < NARROW_BELOW_COLS && (shown.length > 0 || emptySpaces().length > 0)) {
@@ -1335,7 +1593,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     let actingSeat: string | undefined;
     try { actingSeat = deps.actingSeat ? deps.actingSeat() : readActiveBaton(dirname(elsJournalPath()), Date.now())?.acting; } catch { /* unavailable is not an active badge */ }
     const recentlyIdle = new Set(shown.filter((row) => activeIdleGrace.has(row)).map(spaceTabKey));
-    const list = width ? layoutSpaceList(shown, selected, width, height - 1, deps.env.HOME, ceoSideUnavailable ? -1 : ceoPendingRed, [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty], selectedEmpty, agentsGrouped ? 'grouped' : 'status', actingSeat, listTop, groupFolds, activeOnly, spacesTop, deps.loopFacts?.facts(), recentlyIdle, ceoOldestAgeMs) : undefined;
+    const list = width ? layoutSpaceList(shown, selected, width, height - 1, deps.env.HOME, ceoSideUnavailable ? -1 : ceoPendingRed, [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty], selectedEmpty, agentsGrouped ? 'grouped' : 'status', actingSeat, listTop, groupFolds, activeOnly, spacesTop, deps.loopFacts?.facts(), recentlyIdle, ceoOldestAgeMs, subUx) : undefined;
     listMarks = { heads: list?.groupHeads ?? [], ...(list?.foldAll ? { foldAll: list.foldAll } : {}), ...(list?.activeBox ? { active: list.activeBox } : {}) };
     listScroll = list?.scroll;
     spacesScroll = list?.spacesScroll;
@@ -1344,11 +1602,11 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     mouseLayout = { cols, rows: height, sidebarWidth: width, sidebar: list?.spaces ?? [], ...(list?.newBox ? { sidebarNew: list.newBox } : {}), tabs: tabs.tabs, ...(tabs.plus ? { plus: tabs.plus } : {}),
       ...(list?.scroll ? { sidebarScroll: list.scroll } : {}), ...(list?.spacesScroll ? { spacesScroll: list.spacesScroll } : {}), ...(list?.agentsTop !== undefined ? { agentsTop: list.agentsTop } : {}), ...(tabs.prev ? { tabPrev: tabs.prev } : {}), ...(tabs.next ? { tabNext: tabs.next } : {}) };
     chrome = { cols, height, width, tabs, ...(overlay ? { overlay } : {}), sidebar: list ? list.lines : null };
-    const layers = layerBoxes(cols, height);
-    paneTop = tabs.line !== undefined ? 1 : 0;
+    paneTop = (tabs.line !== undefined ? 1 : 0) + (tabs.subagentHeaderLines?.length ?? 0);
+    const layers = [...splitBoxes(), ...layerBoxes(cols, height), ...menuBoxes()];
     const right = rightBox(cols, height);
     const screen = composeView({ cols, rows: height, sidebar: list ? list.lines : null, frame: shownFrame(), status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
-      ...(tabs.line !== undefined ? { tabRow: tabs.line } : {}), ...(overlay ? { overlay } : {}), ...(layers.length ? { layers } : {}), ...(right ? { right } : {}), ...cursorProps(cols, height),
+      ...(tabs.line !== undefined ? { tabRow: tabs.line } : {}), ...(tabs.subagentHeaderLines?.length ? { subagentHeader: tabs.subagentHeaderLines } : {}), ...(overlay ? { overlay } : {}), ...(layers.length ? { layers } : {}), ...(right ? { right } : {}), ...cursorProps(cols, height),
       // ELS-APP-RENDER-SINGLE-FRAME: the dialog is spliced into the same frame — one write, never a second overlay pass.
       ...(newTab.isOpen() ? { dialog: newTab.box(cols, height, width ? width + 1 : 0) } : movePicker ? { dialog: movePicker.picker.box(cols, height, width ? width + 1 : 0) } : {}) });
     deps.write(screen);
@@ -1360,8 +1618,10 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     escapePending = '';
     deps.clearInterval(timer);
     if (tileTimer !== undefined) { deps.clearInterval(tileTimer); tileTimer = undefined; }
+    remoteTiles.dispose();
     overlayWatch?.close(); overlayWatch = undefined;
     popupTerm.dispose();
+    splitPanes.dispose();                                         // split-off shells keep running (the next els reattaches)
     rightViews.dispose();                                         // the side shell keeps running (the next els reuses it)
     generation++;
     attached?.detach();
@@ -1460,6 +1720,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     }
     selectedEmpty = undefined;
     emptyFocusPending = undefined;
+    splitFocus = undefined; paneMenu = undefined; dividerDrag = undefined;   // ELS-RIGHTCLICK-SPLIT: the keys go to the new tab's own pane
     wrapped = false;                                             // any move other than the wrap itself ends the wrap
     generation++;
     const mine = generation;
@@ -1479,6 +1740,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (pane && remoteRows.some((row) => row.pane === pane)) {
       pushRemoteSize();
       void showRemote(mine);                                    // read-only: a polled screen, no live attach
+    } else if (pane && pane.startsWith('spectate:') && !everyRow().some((row) => row.pane === pane)) {
+      frame = deps.subagentUx?.()?.spectatorScreen(pane) ?? `Subagent spectator · ${pane.slice('spectate:'.length)}`;
     } else if (pane) {
       attached = wire(mine);
     }
@@ -1578,7 +1841,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         select(next); return;
       }
       if (wasRemote && selected && !everyRow().some((row) => row.pane === selected)) { select(rows.find((row) => row.state !== 'exited')?.pane ?? rows[0]?.pane); return; }
-      if (current()?.remote) await showRemote(generation); else render();
+      if (tileMode) { renderTile(); syncRemoteTiles(); }
+      else if (current()?.remote) await showRemote(generation); else render();
     } finally {
       remoteBusy = false;
       if (remoteAgain && !finished) { remoteAgain = false; void refreshRemote(); }
@@ -1606,6 +1870,22 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     rows = rows.filter((row) => !isPopupRow(row));
     sideShellRows = rows.filter((row) => row.workspace === SIDE_SHELL_WS);   // ELS-RIGHT-SIDETAB: the side shell is never a tab
     rows = rows.filter((row) => row.workspace !== SIDE_SHELL_WS);
+    // ELS-RIGHTCLICK-SPLIT: split-off shells are never tabs. A split pane that is gone leaves its tab's tree; a local tab that
+    // closed (listed before, not now) takes its split-off shells with it.
+    splitRows = rows.filter((row) => row.workspace === SPLIT_WS);
+    rows = rows.filter((row) => row.workspace !== SPLIT_WS);
+    if (splits.size > 0) {
+      const alive = new Set(splitRows.filter((row) => row.state !== 'exited').map((row) => row.pane));
+      let changed = false;
+      for (const [main, tree] of [...splits]) {
+        const closedTab = before.some((row) => row.pane === main) && !rows.some((row) => row.pane === main && row.state !== 'exited');
+        if (closedTab) { for (const pane of leavesOf(tree).slice(1)) void deps.request({ op: 'close', pane, confirmed: true }).catch(() => undefined); splits.delete(main); changed = true; continue; }
+        const next = pruneTree(tree, (pane) => pane === main || alive.has(pane));
+        if (next !== tree) { changed = true; if (next) splits.set(main, next); else splits.delete(main); }
+      }
+      if (splitFocus && !alive.has(splitFocus)) splitFocus = undefined;
+      if (changed) { remember(); const size = paneSize(); attached?.resize(size.cols, size.rows); }
+    }
     activeIdleGrace.observe([...rows, ...remoteRows]);
     lsAnswer = answer.message;
     staleClient = deps.ownBuild ? clientIsStale(deps.ownBuild, answer.message) : false;
@@ -1976,7 +2256,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       case 'expand-all': foldEvery(false); return;
       case 'collapse-all': foldEvery(true); return;
       case 'toggle-active': toggleActive(); return;
-      case 'toggle-group': { const ws = row ? logicalSpaceRows(everyRow()).find((one) => one.pane === row.pane)?.wsId ?? row.wsId : undefined; if (ws) { const head = listMarks.heads.find((one) => one.ws === ws); foldGroup(ws, !(head?.folded ?? groupFolds.get(ws) ?? false)); } return; }
+      // ELS-SIDE-WORKER-GROUPS: on a worker row the key folds its parent group (default folded), like a space group.
+      case 'toggle-group': { if (row && isSideWorkerRow(row)) { const key = workerGroupKey(row.capsuleGroup ?? ''); const head = listMarks.heads.find((one) => one.ws === key); foldGroup(key, !(head?.folded ?? groupFolds.get(key) ?? WORKER_GROUP_FOLDED_BY_DEFAULT)); return; } const ws = row ? logicalSpaceRows(everyRow()).find((one) => one.pane === row.pane)?.wsId ?? row.wsId : undefined; if (ws) { const head = listMarks.heads.find((one) => one.ws === ws); foldGroup(ws, !(head?.folded ?? groupFolds.get(ws) ?? false)); } return; }
       case 'tabs-left': scrollTabs(-1); return;
       case 'tabs-right': scrollTabs(1); return;
     }
@@ -2009,6 +2290,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (wasSavingAtInput && !newTab.isSaving()) router.resetPrefix();
       router.feed(text, () => newTab.isOpen() && !newTab.isSaving(), (event) => {
         if (finished) return;
+        inputSource = event.kind === 'mouse' ? 'mouse' : 'key';
         if (event.kind === 'paste-incomplete') { note = 'Paste incomplete; waiting for end or reconnect ELS'; render(); return; }
         if (event.kind === 'paste-discarded') { note = 'Paste discarded; please retry'; render(); return; }
         if (movePicker) {
@@ -2045,6 +2327,18 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
           return;
         }
         if (dropdown && event.kind === 'input') { dropdownKey(event.bytes); return; }
+        if (paneMenu && event.kind === 'input') {                  // ELS-RIGHTCLICK-SPLIT: the menu owns the keys while open
+          const menu = paneMenu;
+          let state = menu.state;
+          for (const key of splitKeys(event.bytes)) {               // one read may hold several keys («jj» · ↓↓)
+            const answer = paneMenuKey(state, key);
+            state = answer.state;
+            if (answer.close) { paneMenu = undefined; if (answer.pick) runPaneMenu(answer.pick, menu.target); else render(); return; }
+          }
+          paneMenu = { ...menu, state };
+          render();
+          return;
+        }
         if (layerMoving && event.kind === 'input') { layerMoveKeys(event.bytes); return; }   // ELS-POPUP-MOVE: ctrl+b r mode
         let input = event;                                              // ELS-ZAXIS S2: the focus stack's top layer first
         if (event.kind === 'input') {
@@ -2059,7 +2353,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         else if (event.kind === 'input') {
           const cur = current();
           const rawBytes = input.kind === 'input' ? input.bytes : event.bytes;
-          if (cur?.remote) { note = `⇄${cur.remote} pane 은 읽기 전용 — 입력은 els do ${cur.pane} <글>`; render(); }
+          if (splitFocus && splitPanes.input(splitFocus, rawBytes)) { /* ELS-RIGHTCLICK-SPLIT: the focused split-off shell */ }
+          else if (cur?.remote) { note = `⇄${cur.remote} pane 은 읽기 전용 — 입력은 els do ${cur.pane} <글>`; render(); }
           else if (cur?.capsuleWorkerId) {
             if (rawBytes === '\r' || rawBytes === '\n') {
               renameTarget = undefined;

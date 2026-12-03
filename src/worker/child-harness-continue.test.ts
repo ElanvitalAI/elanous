@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test';
+import { join } from 'node:path';
 import {
   childHarnessArgv,
+  childHarnessContinueCap,
+  loadChildHarnessContinueSettings,
+  parseChildHarnessBudget,
+  parseChildHarnessContinueSettings,
   childHarnessEndState,
   childHarnessReplyIsInterim,
   continueChildHarness,
@@ -59,6 +64,51 @@ test('CH-2 shape: first turn is an interim report, the same session continues to
   expect(argvSeen[1]?.includes('s1')).toBe(true);
 });
 
+test('tool budget exhaustion followed by blocked continues the same session', async () => {
+  const calls: string[][] = [];
+  const result = await continueChildHarness({
+    goal: 'finish the cell',
+    policy: POLICY,
+    run: async (argv) => {
+      calls.push([...argv]);
+      const reply = calls.length === 1
+        ? '도구 사용 예산 소진으로 도구 호출 중단\nCHILD_HARNESS_END blocked 도구 사용 예산 소진'
+        : 'CHILD_HARNESS_END done PR opened';
+      return { out: JSON.stringify({ sessionId: 'toolcap-session', reply }), exitCode: 0 };
+    },
+  });
+  expect(result.state).toBe('done');
+  expect(result.turns).toBe(2);
+  expect(calls[1]).toEqual(['eln', 'agent', '--session', 'toolcap-session', '--json',
+    'finish the cell\n\ndone-when is not met. Continue the SAME session. When you finish, end with exactly one line: CHILD_HARNESS_END done <one line>. If you are blocked, end with: CHILD_HARNESS_END blocked <one line>. Do not end with an interim report.']);
+});
+
+test('tool-cap blocked still respects the continue cap and missing session', async () => {
+  const reply = 'CHILD_HARNESS_END blocked 도구 호출 중단';
+  const capped = await continueChildHarness({
+    goal: 'cell', policy: { continueCap: 0, argv: POLICY.argv },
+    run: async () => ({ out: JSON.stringify({ sessionId: 's', reply }), exitCode: 0 }),
+  });
+  expect(capped.state).toBe('budget');
+  expect(capped.turns).toBe(1);
+  const lost = await continueChildHarness({
+    goal: 'cell', policy: POLICY,
+    run: async () => ({ out: JSON.stringify({ reply }), exitCode: 0 }),
+  });
+  expect(lost.state).toBe('budget');
+  expect(lost.reason).toBe('session lost — no session id to continue');
+});
+
+test('a historical tool cap does not override a different blocker', async () => {
+  const result = await continueChildHarness({
+    goal: 'cell', policy: POLICY,
+    run: async () => ({ out: JSON.stringify({ sessionId: 's', reply: 'Earlier: 도구 사용 예산 소진\nCHILD_HARNESS_END blocked waiting for owner approval' }), exitCode: 0 }),
+  });
+  expect(result.state).toBe('blocked');
+  expect(result.turns).toBe(1);
+  expect(result.reason).toBe('waiting for owner approval');
+});
+
 test('cap spent while still interim ends as budget, not a silent stop', async () => {
   const result = await continueChildHarness({
     goal: 'never finishes',
@@ -92,4 +142,65 @@ test('continueCap 0 is one shot — an interim reply becomes budget', async () =
   });
   expect(calls).toBe(1);
   expect(result.state).toBe('budget');
+});
+
+test('the end line must start a line — an echoed instruction mid-sentence is not an end', () => {
+  expect(childHarnessEndState('end with one line that starts with CHILD_HARNESS_END done and a summary')).toBeNull();
+  expect(childHarnessEndState('notes\n`CHILD_HARNESS_END done` PR 7')).toBe('done');
+});
+
+test('a lost session never continues as a fresh one — incomplete budget with the reason', async () => {
+  let calls = 0;
+  const result = await continueChildHarness({
+    goal: 'no session',
+    policy: POLICY,
+    run: async () => { calls += 1; return { out: '중간 보고\n', exitCode: 0 }; },
+  });
+  expect(calls).toBe(1);
+  expect(result.state).toBe('budget');
+  expect(result.reason).toBe('session lost — no session id to continue');
+});
+
+test('a stop between turns ends the loop as blocked, no further turn', async () => {
+  let calls = 0;
+  const result = await continueChildHarness({
+    goal: 'stopped cell',
+    policy: POLICY,
+    run: async () => { calls += 1; return { out: '{"sessionId":"s5","reply":"중간 보고"}\n', exitCode: null }; },
+    stopped: () => 'cell moved',
+  });
+  expect(calls).toBe(1);
+  expect(result.state).toBe('blocked');
+  expect(result.reason).toBe('stopped: cell moved');
+});
+
+test('a non-zero exit with a plain reply is not done — the same session continues', async () => {
+  const exits = [1, 0];
+  const result = await continueChildHarness({
+    goal: 'crashy',
+    policy: POLICY,
+    run: async () => ({ out: '{"sessionId":"s6","reply":"wrote two files"}\n', exitCode: exits.shift() ?? 0 }),
+  });
+  expect(result.state).toBe('done');
+  expect(result.turns).toBe(2);
+});
+
+test('cap = min(policy, budget wall / per-turn wall, budget turns - 1)', () => {
+  // 출처: 내부 문서 `WORKER-UNIFY` §19-3 rule 5 — a fixture policy (4 continues · 15-minute turns), not the live YAML
+  const settings = { maxContinues: 4, perTurnWallMs: 900_000 };
+  expect(childHarnessContinueCap(settings, null).cap).toBe(4);
+  expect(childHarnessContinueCap(settings, { wallClockMs: 1_500_000 }).cap).toBe(1);
+  expect(childHarnessContinueCap(settings, { wallClockMs: 60_000 }).cap).toBe(0);
+  expect(childHarnessContinueCap(settings, { wallClockMs: 36_000_000, turns: 3 }).cap).toBe(2);
+  expect(parseChildHarnessBudget('{"wallClockMs":1500000,"turns":3}')).toEqual({ wallClockMs: 1500000, turns: 3 });
+  expect(parseChildHarnessBudget('not json')).toBeNull();
+});
+
+test('the policy continue block is read from YAML; a missing number is an error, not a guess', () => {
+  const parsed = parseChildHarnessContinueSettings({ max_continues: 3, per_turn_wall_min: 10 }); // 출처: 내부 문서 `WORKER-UNIFY` §19-3 (fixture)
+  expect(parsed.settings).toEqual({ maxContinues: 3, perTurnWallMs: 600_000 }); // 출처: 내부 문서 `WORKER-UNIFY` §19-3 (10 min = 600 000 ms)
+  expect(parseChildHarnessContinueSettings({ per_turn_wall_min: 10 }).settings).toBeNull();
+  const live = loadChildHarnessContinueSettings(join(import.meta.dir, '..', '..', 'graphs', 'policies', 'worker-fleet.yaml'));
+  expect(Number.isInteger(live.maxContinues)).toBe(true);
+  expect(Number.isFinite(live.perTurnWallMs)).toBe(true);
 });

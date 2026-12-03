@@ -1,11 +1,19 @@
 import type { GraphEvent } from './graph-events.js';
 import type { HandlerMemoryRequest } from './graph-memory-port.js';
+import { kitMailRouteHandler } from './kit-mail-route-handler.js';
+import { kitHostPickHandler } from './kit-host-pick-handler.js';
+import { kitReapSimulationHandler } from './kit-reap-simulation-handler.js';
+import { kitTriggerLockSimulationHandler, kitSecretLeaseSimulationHandler } from './kit-lock-lease-simulation-handler.js';
 import type { GraphSupervisorObservationInput } from './graph-progress-observation.js';
 import type { KgsPackNodeContext } from './kgs-pack-binding.js';
 import type { GraphNodeProgress } from './node-progress.js';
 import { taRememberHandler } from './ta-remember-handler.js';
 import { taExecuteHandler } from './ta-execute-handler.js';
 import { taDecideHandler, taMakeHandler } from './ta-decide-make-handlers.js';
+import { classifyFailureHandler } from './classify-failure-handler.js';
+import { organAggregateHandler } from '../kit/elan-organ/aggregate.js';
+import { runRecoverHandler } from './run-recover-handler.js';
+import { mapReduceDecideHandler, mapReduceMapHandler } from './map-reduce-handlers.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
 export interface InProcessHandlerContext {
@@ -89,6 +97,13 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'ta-remember': taRememberHandler,
     'ta-decide': taDecideHandler,
     'ta-make': taMakeHandler,
+    'classify-failure': classifyFailureHandler,
+    // ELAN-ORGAN-AGGREGATE — graphs/units/aggregate.yaml (the organ captain's merge ⊕ consistency checks)
+    'organ-aggregate': organAggregateHandler,
+    'run-recover-decide': runRecoverHandler,
+    // MAP-REDUCE@1 — graphs/units/map-reduce.yaml (SUBAGENT-SCALE-OUT core: split → fan-out → fan-in → reduce → decide)
+    'map-reduce-map': mapReduceMapHandler,
+    'map-reduce-decide': mapReduceDecideHandler,
   };
 }
 
@@ -103,8 +118,21 @@ export function requireInProcessHandler(recipe: string, nodeId: string,
   registry: InProcessHandlerRegistry | undefined): InProcessHandler | undefined {
   const name = inProcessHandlerName(recipe);
   if (name === undefined) return undefined;
-  const effective = registry ?? defaultProductionInProcessHandlers();
-  const handler = Object.hasOwn(effective, name) ? effective[name] : undefined;
+  const builtin: InProcessHandlerRegistry = {
+    'kit-mail-route': kitMailRouteHandler,
+    'kit-host-pick': kitHostPickHandler,
+    'kit-reap-simulation': kitReapSimulationHandler,
+    'kit-trigger-lock-simulation': kitTriggerLockSimulationHandler,
+    'kit-secret-lease-simulation': kitSecretLeaseSimulationHandler,
+  };
+  const defaults = registry === undefined ? defaultProductionInProcessHandlers() : undefined;
+  const handler = registry && Object.hasOwn(registry, name)
+    ? registry[name]
+    : Object.hasOwn(builtin, name)
+      ? builtin[name]
+      : defaults && Object.hasOwn(defaults, name)
+        ? defaults[name]
+        : undefined;
   if (typeof handler !== 'function') throw new Error(`unknown in-process handler for ${nodeId}: ${name}`);
   return handler;
 }

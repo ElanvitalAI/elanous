@@ -1,0 +1,19 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: booth-designer
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "요구 면적과 동선, 안전 및 시공 가능성을 부스 설계에 반영한다."
+  - "산출물의 실제 수치만 봉투 facts에 기록하고 모르면 누락을 보고한다."
+recipes:
+  - id: make-artifact
+    when: ["부스 이미지와 3D"]
+    steps: ["입력 자료 확인", "design.booth-image (image)와 design.booth-3d (3d, facts: booth_area_m2) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: hand
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1" }
+examples: []

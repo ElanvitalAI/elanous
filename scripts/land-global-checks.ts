@@ -161,9 +161,22 @@ export function shouldExemptNextMdGateForDevBump(
     const args = prIdentity.base ? ['diff', '-U0', `${prIdentity.base}...HEAD`] : ['diff', '-U0', 'HEAD'];
     const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     diff = !r.error && r.status === 0 ? r.stdout : '';
+    let fromWorktree = !prIdentity.base;
     if (!diff.trim() && prIdentity.base) {
       const worktreeDiff = spawnSync('git', ['diff', '-U0', 'HEAD'], { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-      if (!worktreeDiff.error && worktreeDiff.status === 0) diff = worktreeDiff.stdout;
+      if (!worktreeDiff.error && worktreeDiff.status === 0) {
+        diff = worktreeDiff.stdout;
+        fromWorktree = true;
+      }
+    }
+    // RELEASE-TAIL-DEVBUMP-B11: when reading an uncommitted worktree diff, fail closed if any untracked
+    // file exists so an uninspected untracked draft or stray artifact can never slip past version_bump_only.
+    if (fromWorktree) {
+      const status = spawnSync('git', ['status', '--porcelain=v1', '--untracked-files=all'], {
+        cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+      });
+      if (status.error || status.status !== 0) return { exempt: false, reason: 'worktree git status failed' };
+      if (status.stdout.split(/\r?\n/).some((line) => line.startsWith('?? '))) return { exempt: false, reason: 'untracked files present in dev-bump worktree' };
     }
   }
   const verdict = isReleaseDevBumpPrIdentity({ diff, branch: prIdentity.branch, title: prIdentity.title }, policy);

@@ -1,0 +1,36 @@
+# MAP-REDUCE@1 (SUBAGENT-SCALE-OUT core · 대표 12-04 01:55 «map reduce 를 돌릴 수 있는 구조를 만들어야 지금의 사슬을 더 빨리 끊고
+# 개선할 수 있습니다»). Read by src/worker/map-reduce.ts — the shard policy of graphs/units/map-reduce.yaml. Where a shard runs
+# (local subagent slots → worker host child harness → Pod) is graphs/policies/subagent-scale-out.yaml; this file says how input
+# becomes shards, how a failed shard is retried, and when the reduce passes, refuses or falls back.
+version: 1
+
+split:
+  # items  = input.items chunked into shards of shard_size (at most max_shards shards — larger chunks when there are more)
+  # groups = input.groups as given (each group = one shard · e.g. tsc affected-root groups)
+  # given  = input.shards as an upstream node (code or LLM) produced them — {id, payload}
+  default_strategy: items
+  shard_size: 1
+  max_shards: 200
+
+# a shard that failed is run again up to this many more times, never on a worker host it already failed on.
+retry:
+  per_shard: 1
+  avoid_failed_host: true
+
+# fan-in: the first ok result per shard id wins (idempotent · later copies dropped and counted).
+# decision after the reduce:
+#   pass     = ok shards ÷ shards ≥ pass_at_least
+#   refuse   = ok shards ÷ shards < refuse_below (the run is not usable)
+#   fallback = in between (the caller's fallback edge — e.g. run the failed shards serially, or the old single-process path)
+decision:
+  pass_at_least: 1.0
+  refuse_below: 0.5
+
+# reduce: concat = the shard outputs in shard order (code) · aggregate = aggregate@1 (graphs/units/aggregate.yaml checks
+# all-parts-done ⊕ units-covered over the shards as parts) · none = rows only.
+reduce:
+  default: concat
+
+# progress: one node-progress event per this many settled shards (and the last) — the desktop Work canvas reads it.
+progress:
+  every_shards: 1

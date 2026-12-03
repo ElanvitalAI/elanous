@@ -8,6 +8,13 @@ import { registerMachineSetupApplyCommand } from './machine-setup-apply.js';
 import { registerMachineApplyFromCaptureCommand } from './machine-apply-from-capture.js';
 import { registerMachineWslDiagnosisCommand } from './machine-wsl-diagnosis.js';
 import { registerMachineSetupPlanCommand } from './machine-setup-plan.js';
+import {
+  connectMyMachine,
+  disconnectMyMachine,
+  formatConnectMyMachineReport,
+  listMyMachines,
+  type MyMachinePlatform,
+} from '../machines/my-machines.js';
 import { registerMachineMembershipCommands } from './machine-membership.js';
 
 export function registerMachineCommands(program: Command, root?: string): void {
@@ -71,4 +78,37 @@ export function registerMachineCommands(program: Command, root?: string): void {
   registerMachineWslDiagnosisCommand(machine.command('diagnose'));
   registerMachineCaptureCommand(machine.command('capture').description('Capture a machine profile without reading credential values'));
   registerMachineMembershipCommands(machine, { root });
+  machine.command('connect <id>').description('Connect a personal machine: sanitize -> 1 real trial task -> admit')
+    .option('--workspace <dir>', 'Workspace directory on this machine')
+    .option('--platform <platform>', 'Platform (macos|linux|wsl)')
+    .option('--json', 'Print JSON output')
+    .action(async (id: string, opts: { workspace?: string; platform?: string; json?: boolean }) => {
+      const platform = opts.platform === 'macos' || opts.platform === 'linux' || opts.platform === 'wsl'
+        ? (opts.platform as MyMachinePlatform)
+        : undefined;
+      const result = await connectMyMachine({ id, workspaceDir: opts.workspace, platform, stateRoot: root });
+      console.log(opts.json ? JSON.stringify(result, null, 2) : formatConnectMyMachineReport(result));
+      if (!result.ok) process.exitCode = 1;
+    });
+  machine.command('connected').description('List connected personal machines')
+    .option('--json', 'Print JSON output')
+    .action((opts: { json?: boolean }) => {
+      const rows = listMyMachines(root);
+      if (opts.json) {
+        console.log(JSON.stringify(rows, null, 2));
+      } else if (rows.length === 0) {
+        console.log('No connected machines yet. Run "elanous machine connect <name>" to add one.');
+      } else {
+        for (const row of rows) {
+          console.log(`${row.id}\t${row.platform}\t${row.status}\t${row.workspaceDir}`);
+        }
+      }
+    });
+  machine.command('disconnect <id>').description('Disconnect a personal machine from your pool')
+    .option('--json', 'Print JSON output')
+    .action((id: string, opts: { json?: boolean }) => {
+      const res = disconnectMyMachine(id, root);
+      console.log(opts.json ? JSON.stringify(res) : res.removed ? `Disconnected machine: ${res.id}` : `Machine not found: ${res.id}`);
+      if (!res.removed) process.exitCode = 1;
+    });
 }

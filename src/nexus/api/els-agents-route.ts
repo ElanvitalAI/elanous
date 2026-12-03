@@ -15,7 +15,9 @@
 import { loadRemoteLsPolicy } from '../../els/remote-ls-policy.js';
 import { dirname } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { agentsHandAnswer } from '../../els/agents-hand-view.js';
 import { agentsListView, type AgentsListRow, type AgentsListView } from '../../els/agents-list-view.js';
+import { readResourceLedger, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { requestEls } from '../../els/client.js';
 import { audit } from '../../els/control.js';
 import type { ElsResult } from '../../els/core.js';
@@ -25,6 +27,7 @@ import { withHerdrHost } from '../../els/herdr-host.js';
 import { elsHostsPath, fetchHostJson, loadHostRegistry } from '../../els/hosts.js';
 import { elsHostName, elsSocketPath } from '../../els/server.js';
 import { approvalCardDir, FileApprovalCardStore, isApprovalId, type CardAnswerOutcome } from '../../hitl/store.js';
+import type { SubagentUxProjection } from '../worker-registry/subagent-ux.js';
 
 import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH } from './rest-route-paths.js';
 
@@ -40,6 +43,12 @@ export interface ElsAgentsRouteDeps {
   readonly refuse: (entry: Record<string, unknown>) => void;
   /** This host's approval card store (`<state>/hitl/cards`): open cards by pane, and the single answer door. */
   readonly cards?: Pick<FileApprovalCardStore, 'openByPane' | 'answer' | 'card'>;
+  /** SUBAGENT-WORKING-UX: canonical Worker Registry projection shared across all 4 UX surfaces. */
+  readonly subagentUx?: () => SubagentUxProjection | undefined;
+  /** DESKTOP-HAND-TAB: this host's hand ledger §1d column (resource-ledger events). When it carries hand
+   *  events the Agents tab reads THIS column (agentsHandAnswer) — els state is the fallback for a host
+   *  whose ledger has no hand sessions yet (today's behaviour preserved for shells-only hosts). */
+  readonly handEvents?: () => readonly unknown[];
 }
 
 export interface ElsAgentsAnswer { readonly status: number; readonly body: unknown }
@@ -56,6 +65,10 @@ export function defaultElsAgentsDeps(stateRoot: string = elanousStateRoot()): El
     stop: (pane) => runElsControl({ action: 'stop', pane }, { socketPath, stateDir }),
     refuse: (entry) => audit(stateDir, entry),
     cards: new FileApprovalCardStore(approvalCardDir(stateRoot)),
+    handEvents: () => {
+      const path = resourceLedgerPath(stateRoot);
+      return readResourceLedger(path).filter((event) => event.event === 'hand-event');
+    },
   };
 }
 
@@ -65,13 +78,24 @@ const str = (value: unknown): string => typeof value === 'string' ? value.trim()
 export function createElsAgentsRoute(deps: ElsAgentsRouteDeps) {
   let lastKnown: readonly AgentsListRow[] = [];
   const view = async (): Promise<AgentsListView | { readonly problem: string }> => {
+    // DESKTOP-HAND-TAB: when this host's hand ledger carries §1d hand events, the tab's read source is the
+    // hand ledger column (agentsHandAnswer) — the els federated list stays the fallback for hosts whose
+    // ledger has no hand sessions yet (shells-only hosts keep today's behaviour).
+    let handRows: AgentsListView | undefined;
+    try {
+      const events = deps.handEvents?.() ?? [];
+      if (events.length > 0) handRows = agentsHandAnswer(events, elsHostName());
+    } catch { handRows = undefined; } // a unreadable ledger falls through to the els path (never blanks the tab)
+    if (handRows) return handRows;
     let listed: ElsResult;
     try { listed = await deps.list(); }
     catch (error) { return { problem: error instanceof Error ? error.message : String(error) }; }
     if (listed.exitCode !== 0) return { problem: listed.message };
     let cards: ReturnType<FileApprovalCardStore['openByPane']> | undefined;
     try { cards = deps.cards?.openByPane(); } catch { cards = undefined; }
-    const answer = agentsListView(listed.message, { lastKnown, ...(cards ? { cards } : {}) });
+    let subagentUx: SubagentUxProjection | undefined;
+    try { subagentUx = deps.subagentUx?.(); } catch { subagentUx = undefined; }
+    const answer = agentsListView(listed.message, { lastKnown, ...(cards ? { cards } : {}), ...(subagentUx ? { subagentUx } : {}) });
     lastKnown = answer.agents;
     return answer;
   };
@@ -140,8 +164,10 @@ export function createElsAgentsRoute(deps: ElsAgentsRouteDeps) {
 }
 
 let shared: ReturnType<typeof createElsAgentsRoute> | undefined;
+let sharedSubagentUx: (() => SubagentUxProjection | undefined) | undefined;
 /** One route object per Nexus process (lazy, nothing runs until a request arrives). */
-export function elsAgentsRoute(): ReturnType<typeof createElsAgentsRoute> {
-  shared ??= createElsAgentsRoute(defaultElsAgentsDeps());
+export function elsAgentsRoute(subagentUx?: () => SubagentUxProjection | undefined): ReturnType<typeof createElsAgentsRoute> {
+  if (subagentUx) sharedSubagentUx = subagentUx;
+  shared ??= createElsAgentsRoute({ ...defaultElsAgentsDeps(), subagentUx: () => sharedSubagentUx?.() });
   return shared;
 }

@@ -20,6 +20,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { isMachineSender, opDigestUrgent, UPWARD_FOLD, type DigestCandidate } from '../../msg/op-machine-digest.js';
+import { redactSecretText } from '../../debug/log.js';
 import { readHandRoutes } from './hand-routes.js';
 
 export const UPWARD_MAIL_FILE = resolve(import.meta.dir, '../../../graphs/policies/upward-mail.yaml');
@@ -225,7 +226,7 @@ export function postUpwardStatus(stateRoot: string, p: UpwardMailPolicy, m: { re
   /* eslint-disable-next-line @typescript-eslint/no-require-imports */
   const { busPost } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');
   const refs = [...(m.refs ?? []), `upward-from-mail:${p.hq}`];
-  const r = busPost(stateRoot, { type: 'status', from: up(m.from), body: m.body.slice(0, 8_000), refs }, { space, ...(nowMs === undefined ? {} : { now: nowMs }) });
+  const r = busPost(stateRoot, { type: 'status', from: up(m.from), body: redactSecretText(m.body).slice(0, 8_000), refs }, { space, ...(nowMs === undefined ? {} : { now: nowMs }) });
   return r.kind === 'posted' ? r.entry.id : r.id;
 }
 

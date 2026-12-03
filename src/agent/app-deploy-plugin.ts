@@ -7,7 +7,8 @@ import { parsePluginManifest } from '../plugins/core/manifest.js';
 import { runRegisteredAppSimulation } from '../nexus/apps/app-simulation-runner.js';
 import type { AppSimulationResult } from '../nexus/apps/app-simulation.js';
 import { requestConfirmation } from '../hitl/confirm.js';
-import type { ToolRuntimeContext } from '../tool-runtime/types.js';
+import type { AppDeployPublishHook, ToolRuntimeContext } from '../tool-runtime/types.js';
+export type { AppDeployPublishHook, DynamicAppDeployHook } from '../tool-runtime/types.js';
 import { resolveAppDeploymentOwner } from '../nexus/apps/app-deployment-owner.js';
 import type { AppLifecycleEventInput } from '../nexus/apps/app-lifecycle-ledger.js';
 import { verifiedAppDeploymentUrl } from '../nexus/apps/app-publish.js';
@@ -19,17 +20,6 @@ export type AppDeployOutput = {
   simulationReceipt?: string;
   error?: string;
 };
-
-export interface AppDeployPublishHook {
-  publish(input: { appId: string; ownerUserId: string; simulationReceipt: string; owner: NonNullable<ToolRuntimeContext['appDeploymentOwner']> }): Promise<{ publicUrl: string }>;
-  verifyPublicUrl(publicUrl: string): Promise<boolean>;
-}
-
-/** Request-bound generated app publisher. The server, never tool arguments, binds the member session. */
-export interface DynamicAppDeployHook {
-  inspect(input: { appId: string; runId: string }): Promise<{ artifactDigest: string }>;
-  publish(input: { appId: string; runId: string }): Promise<{ publicUrl: string }>;
-}
 
 export interface AppDeployUpgradeInput {
   readonly appId: string;

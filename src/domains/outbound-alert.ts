@@ -17,7 +17,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import type { UserConfig } from '../user-config/types.js';
 import { resolveChannelBotToken } from '../channel-bot-token.js';
 import { explainReportRoute, isOperationalKind, kindRouteTarget, logKindRouteFallback, mainHomeTarget } from './telegram-kind-route.js';
-import { debug } from '../debug/log.js';
+import { debug, redactSecretText } from '../debug/log.js';
 import type { AddBriefItem } from '../briefing/brief-items.js';
 import { registerLogStoreSink, setLogInstanceName } from '../mss/logging/log-store.js';
 import type { LogSink } from '../mss/logging/sink.js';
@@ -175,7 +175,8 @@ export function userRecentlyActive(now: Date = new Date()): boolean {
 
 /** 야간 보류 적재 (jsonl append — 크론 동시 실행에 안전). origin 있으면 함께 적재 —
  *  아침 flush 가 그 origin(발신 채널)으로 되돌려 발송(없으면 report 묶음). */
-export function deferOutbound(text: string, kind: string, origin?: MissionOrigin | null, path = DEFERRED_PATH): boolean {
+export function deferOutbound(rawText: string, kind: string, origin?: MissionOrigin | null, path = DEFERRED_PATH): boolean {
+  const text = redactSecretText(rawText);
   assertNotTestWritingOps(path, 'append the deferred-alert queue');
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -206,7 +207,8 @@ function resolveBotToken(botId?: string): string | null {
 }
 
 /** origin(발신 채널)으로 직접 발송. 실패하면 호출자가 report 폴백/재시도한다. */
-function deliverToOrigin(origin: MissionOrigin, text: string, onBot?: (bot: string) => void): boolean {
+function deliverToOrigin(origin: MissionOrigin, rawText: string, onBot?: (bot: string) => void): boolean {
+  const text = redactSecretText(rawText);
   if (origin.channel === 'discord') {
     if (!origin.channelId) return false;
     let token: string | undefined;
@@ -523,7 +525,8 @@ function curlPost(url: string, body: string, headers: string[], what = 'send a r
 /** 크로스서피스 기억 P0 — 발송 사실을 검색 가능한 원장에 기록. fail-soft(발송을
  *  절대 막지 않음). 논리적 발송 1건 = 1회 기록(전송 재시도 deliver/flush엔 미배선).
  *  내부 문서 `PLAN-cross-surface-memory-2026-07-07`. */
-export function recordOutbound(text: string, kind: string): void {
+export function recordOutbound(rawText: string, kind: string): void {
+  const text = redactSecretText(rawText);
   try {
     const db = openSurfaceEventsDb();
     try { recordEvent(db, { surface: 'outbound', direction: 'outbound', kind, text }); }
@@ -534,7 +537,9 @@ export function recordOutbound(text: string, kind: string): void {
 /** 발송 진입점 — 야간 무음 게이트(00:00~06:30 KST 보류) + 보류분 자동 플러시.
  *  origin(발신 채널) 이 주어지면 그 채널(메인 Q&A 봇 등)로 되돌려 발송 — 무음이면 origin 을
  *  함께 보류했다가 아침에 그 채널로 flush. origin 없거나 발송 실패 시 report 폴백(기존 동작). */
-export function sendOutbound(text: string, kind = 'alert', origin?: (MissionOrigin & { surface?: string }) | null): boolean {
+export function sendOutbound(rawText: string, kind = 'alert', origin?: (MissionOrigin & { surface?: string }) | null): boolean {
+  // RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: mask secrets at the outbound web/channel egress boundary.
+  const text = redactSecretText(rawText);
   // Prefer the producer's surface; otherwise keep the caller's repository-relative path
   // so two producers named index.ts cannot collapse into one sender.
   const caller = new Error().stack?.split('\n')[2] ?? '';
@@ -617,7 +622,8 @@ let inProcessOutbound: InProcessOutbound | null = null;
 export function setInProcessOutbound(send: InProcessOutbound | null): void { inProcessOutbound = send; }
 
 /** elanous `/v1/outbound` 우선 → 실패 시 텔레그램 직접. 성공 경로 반환(원장 중복방지용). */
-export function deliver(text: string, kind = 'alert', onBot?: (bot: string) => void, source?: string): 'daemon' | 'direct' | false {
+export function deliver(rawText: string, kind = 'alert', onBot?: (bot: string) => void, source?: string): 'daemon' | 'direct' | false {
+  const text = redactSecretText(rawText);
   // 0) inside the daemon — route in-process, asynchronously; the caller's synchronous answer is «accepted».
   if (inProcessOutbound && process.env.SEND_VIA_ELANOUS !== '0') {
     assertTestSendFaked('route through the in-process daemon sender', false);
@@ -740,10 +746,11 @@ function sendTelegramRaw(token: string, chatId: string | number, text: string, t
 
 /** 텔레그램 직접 발송. 운영 kind 는 메인 봇/홈 밖의 env 로 내려가지 않는다. */
 export function sendTelegramDirect(
-  text: string, kind?: string,
+  rawText: string, kind?: string,
   deps: { config?: UserConfig; sendRaw?: typeof sendTelegramRaw; legacyEnv?: typeof conatusEnv } = {},
   onBot?: (bot: string) => void,
 ): boolean {
+  const text = redactSecretText(rawText);
   const sendRaw = (token: string, chatId: string | number, body: string): boolean => {
     // The transport is checked only after a route is eligible; injected transports must themselves be test doubles.
     assertTestSendFaked('send a real Telegram message', true, deps.sendRaw);

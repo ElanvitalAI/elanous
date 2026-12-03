@@ -60,6 +60,9 @@ export interface SimWorldRunOptions extends Omit<SimWorldPackRequest, 'world' | 
   readonly mainRefRoot?: string;
   /** Sandbox pack runner; defaults to the OS network-zero runner (tests inject a failing one). */
   readonly runPack?: (request: SimWorldPackRequest) => Promise<{ readonly rows: (SimWorldVerdictRecord & { readonly dir: string; readonly wallMs: number })[]; readonly events: SimWorldKernelEvent[] }>;
+  /** SIMKIT-PORT-FIXTURES: extra env for the sandboxed pack process (the run's config dir and port block). Inline mode applies it
+   *  to this process for the run and restores it after. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 export const isReservedSimWorldId = (id: string, packRoot: string = SIM_WORLD_PACK_ROOT): id is SimWorldReservedId =>
@@ -247,13 +250,22 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
   return { rows, events };
 }
 
+/** Apply `env` to this process for one inline pack run and restore every key after (also on throw). */
+async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, run: () => Promise<T>): Promise<T> {
+  if (!env) return run();
+  const prior = new Map(Object.keys(env).map((key) => [key, process.env[key]] as const));
+  Object.assign(process.env, env);
+  try { return await run(); }
+  finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+}
+
 /** Same JSON request through the network-zero runner (scripts/sim-world-runner.ts). */
-function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
+function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
   const runner = join(REPO_ROOT, 'scripts/sim-world-runner.ts');
   const { command, args } = sandboxedRunnerCommand(stateRoot, process.cwd());
   return new Promise((resolveRun, reject) => {
     const child = spawn(command, [...args, runner], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
+      env: { ...process.env, ...extraEnv, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
@@ -345,9 +357,9 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
     if (pack.scenarios.length === 0) {
       kernelEvent(local, 'pack-empty', world, `sim-world-${world}.yaml has no scenarios`);
       result = { rows: [], events: local };
-    } else if (inline) result = await runSimWorldPackInProcess(request, options.recorderFs);
+    } else if (inline) result = await withEnv(options.env, () => runSimWorldPackInProcess(request, options.recorderFs));
     else {
-      try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot)))(request); }
+      try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot, options.env)))(request); }
       catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         kernelEvent(local, 'sandbox-failed', world, detail);

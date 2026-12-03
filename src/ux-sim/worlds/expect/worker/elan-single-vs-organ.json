@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/ELAN-SINGLE-VS-ORGAN": {
+      "expect": "green",
+      "greenSince": "2026-12-04 ELAN-SINGLE-VS-ORGAN-KPI",
+      "reason": "ELAN-SINGLE-VS-ORGAN-KPI: the same missions (nine catalog worlds + two real small cells + a hidden-overlap mission) as one dev-mission Elan whose body is the harness graph vs an organ with a captain who aggregates (aggregate@1) — the single Elan finishes every mission hint-free, the escalation rule forms organs at the policy's precision and its justified: table equals the measurement; the per-mission literal table lives in elan-single-vs-organ.sim.test.ts."
+    }
+  }
+}

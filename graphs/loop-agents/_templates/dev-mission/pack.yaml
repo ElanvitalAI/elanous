@@ -1,0 +1,32 @@
+# Elan pack — dev mission (ELAN-MISSION-VIA-HARNESS-GRAPH). The body is the harness graph (workflow.yaml `handler:elan-graph`).
+# Places come from the world: repo (where the code is) · gate (where pregate runs) · train (where a ready PR lands).
+version: 1
+domain: dev-mission
+workflow: workflow.yaml
+needs: [repo, gate, train]
+knowledge:
+  - "몸 = 하니스 그래프 한 바퀴(저작 → 저작 대화 → 디스패치 → si-pipeline → 수확 → 착지 → 회고 → 초록 → 기억)"
+  - "실패 출구는 전부 부검(autopsy@1)으로 — recover · re-author · split · land-repair · needs-human 이 다음 수"
+  - "needs-human 은 세계에게 한 번 묻는 카드 — 같은 거부를 반복하지 않는다"
+recipes:
+  - id: small-fix
+    when: [fix, bug, 버그, 고쳐]
+    steps: ["author the goal from the ask", "walk the harness graph once", "land on the train"]
+  - id: land-repair
+    when: [refused, stale-head, stale-base, 거절]
+    steps: ["author a repair goal per refused PR", "walk the harness graph (derail-repair on a land refusal)", "ready → the train lands"]
+verbs:
+  make: make-code
+  verify: pregate-light
+  execute: pr-ready
+capabilities: []
+tools: [git, gh]
+judges:
+  mission-done:
+    describe: "the harness graph ended on its done terminal (landed · green · remembered)"
+    result_contains: "done"
+  pr-ready:
+    describe: "the harness graph ended done — the PR passed its gate, was ready and the train took it"
+    result_contains: "done"
+examples:
+  - { goal: "fix the off-by-one in the release cut window", done_when: ["probe:mission-done"] }

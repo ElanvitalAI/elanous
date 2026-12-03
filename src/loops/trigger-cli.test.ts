@@ -103,3 +103,41 @@ describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.ya
     expect(r.calls).toEqual([['ls']]);
   });
 });
+
+// RAIL-REGISTER-FIX (12-03): plain `register` (no --update) once threw on the first changed declaration and aborted the batch —
+// 15 new triggers stayed unregistered for a day. A changed row is now skipped and named; the new rows still register.
+test('register without --update: a changed declaration is skipped and named · new declarations still register', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { listTriggers } = await import('./trigger-registry.js');
+  const root = join(dir, 'pkg');
+  const stateRoot = join(dir, 'state');
+  mkdirSync(join(root, 'graphs', 'triggers'), { recursive: true });
+  mkdirSync(join(root, 'graphs', 'loop-agents', 'sim-owner'), { recursive: true });
+  writeFileSync(join(root, 'graphs', 'loop-agents', 'sim-owner', 'agent.yaml'), 'id: sim-owner\n');
+  const yaml = (id: string, cron: string): string => [
+    `graph_id: ${id}`, 'version: 1', 'supervisors:', "  - { ref: 'loop:sim-owner@1', role: primary, scope: run }",
+    'loop:', '  title: t', '  owner: OP', `  trigger: { cron: '${cron}' }`, "  goal: { kind: file-mtime, path: '/tmp/x.done' }", '',
+  ].join('\n');
+  const run = async (args: string[]): Promise<string[]> => {
+    const errs: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => { errs.push(a.join(' ')); };
+    const prior = process.exitCode;
+    try {
+      const p = new Command().exitOverride();
+      registerTriggerCommands(p.command('loop'), { root, stateRoot, reconcileTabs: async () => {} });
+      await p.parseAsync(['loop', 'trigger', 'register', ...args], { from: 'user' });
+      expect(process.exitCode ?? 0).toBe(prior ?? 0);
+    } finally { console.error = origErr; process.exitCode = prior ?? 0; }
+    return errs;
+  };
+  const crons = (): string[][] => { const db = openTriggerRegistry(stateRoot); try { return listTriggers(db).map(r => [r.graphId, r.cron ?? '']).sort(); } finally { db.close(); } };
+  writeFileSync(join(root, 'graphs', 'triggers', 'old-one.yaml'), yaml('old-one', '*/10 * * * *'));
+  expect(await run(['--json'])).toEqual([]);
+  writeFileSync(join(root, 'graphs', 'triggers', 'old-one.yaml'), yaml('old-one', '*/20 * * * *'));
+  writeFileSync(join(root, 'graphs', 'triggers', 'new-one.yaml'), yaml('new-one', '*/5 * * * *'));
+  expect(await run(['--json'])).toEqual(['skipped graphs/triggers/old-one.yaml (old-one): registered declaration differs — re-register with --update']);
+  expect(crons()).toEqual([['new-one', '*/5 * * * *'], ['old-one', '*/10 * * * *']]);
+  expect(await run(['--update', '--json'])).toEqual([]);
+  expect(crons()).toEqual([['new-one', '*/5 * * * *'], ['old-one', '*/20 * * * *']]);
+});

@@ -1,0 +1,30 @@
+# Elan organ — the captain frame (ELAN-ORGAN-AGGREGATE · 대표 12-03 23:41 «지휘·취합하는 캡틴 — 병합 · 일관성 교차 확인 · 충돌 해소»).
+# Every organ that declares `aggregate:` in its organ.yaml gets this captain graph (kit/elan-organ/aggregate.ts compileCaptainGraph):
+#   aggregate (subgraph · organ.yaml aggregate.call) --done--> done | --conflict--> resolve (serialize) or needs-human | --needs-human-->
+#   resolve (the captain re-runs the conflicting parts one after another) --ok--> aggregate again (≤ aggregate.resolve.max_rounds).
+# The compiler fills: the aggregate node's `call` and max_visits (rounds + 1) · the resolve node's max_visits (rounds) · the
+# conflict route (resolve.conflict: serialize → resolve · needs-human → needs-human) · the supervisor ref (loop:<organ>-captain@1).
+graph_id: organ-captain
+version: 1
+entry_node: aggregate
+terminal_nodes: [done, needs-human, failed]
+terminal_status: { done: done, needs-human: failed, failed: failed }
+supervisors:
+  - { ref: 'loop:organ-captain@1', role: primary, scope: run, authority: [repair], requires: [elanous.dev/arg] }
+nodes:
+  - node_id: aggregate
+    kind: subgraph
+    recipe: none
+    call: aggregate@1
+    max_visits: 2
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: resolve, kind: agent, recipe: 'handler:organ-resolve', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: aggregate, on: outcome, map: { done: done, conflict: resolve, needs-human: needs-human } }
+  - { from: resolve, on: outcome, map: { ok: aggregate, fail: needs-human } }
+# compiler roles (which node is which) — the TS reads these words, never node names of its own
+roles: { aggregate: aggregate, resolve: resolve, conflict_exit: conflict, human: needs-human }

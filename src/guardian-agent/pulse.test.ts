@@ -47,20 +47,20 @@ function harness(fuel: { snap?: UsageSnapshot | null; fresh?: UsageSnapshot | nu
 }
 
 describe('guardian thin body — pulse aggregates, spawns sub-agents (one line each), decides the route', () => {
-  test('first pulse at 10:00 (msb1 135/32 · a dead and a bad supervisor): all 8 spawn once, each in its own line; the body writes the route', () => {
+  test('first pulse at 10:00 (msb1 135/32 · a dead and a bad supervisor): all 10 spawn once (+ 신경 neuron · GUARDIAN-TO-ELAN · VM 감각 vm · GUARDIAN-FULL-ELAN), each in its own line; the body writes the route', () => {
     const h = harness();
     const r = runResidentPulse(h.deps(T0));
-    expect(r.spawned.map(s => s.split('(')[0]).sort()).toEqual(['fuel', 'host-baseline', 'keys', 'lease', 'macrophage', 'patrol', 'post', 'pulse']);
+    expect(r.spawned.map(s => s.split('(')[0]).sort()).toEqual(['fuel', 'host-baseline', 'keys', 'lease', 'macrophage', 'neuron', 'patrol', 'post', 'pulse', 'vm']);
     expect(r.spawned).toContain('lease(event host-overload)');
     expect(r.spawned).toContain('pulse(event supervisor-dead)');
     // LOOP-AGENTS-AS-PLUGINS P1: a dead trigger is the registry's (refire · retry · owner card) — the 맥박 only counts it
     expect(h.posts.some(p => p.body.includes('감독자 재기동'))).toBe(false);
-    expect(h.posts.some(p => p.to === 'OP' && p.body.includes('재부착 제안') && p.body.includes('judge-butler'))).toBe(true); // bad 90m → reattach, never retire
+    expect(h.posts.some(p => p.to === 'COS' && p.body.includes('원래 OP') && p.body.includes('재부착 제안') && p.body.includes('judge-butler'))).toBe(true); // bad 90m → reattach, never retire · GUARDIAN-FULL-ELAN: not first-class → the COS door
     expect(h.killed.sort()).toEqual([500, 501, 502, 503, 504]); // 대식세포 reaped the orphans
     expect(h.routes).toEqual(['minim5']); // final load-switch decision by the body
     expect(r.route).toBe('minim5');
     const snap = readPulseSnapshot(h.root)!;
-    expect(snap.kpi).toHaveLength(8);
+    expect(snap.kpi).toHaveLength(10);
     // STATE-CONVERGE: this world has no target ports → the 기준선관 says so (never ssh from a sim)
     expect(renderKpiTable(snap.kpi)).toContain('host-baseline: 수렴 포트 없음 (이 우주)');
     expect(renderKpiTable(snap.kpi)).toContain('✘ 맥박(pulse) — 감독자·호스트 heartbeat 결손 0: 감독자 결손 2/3');
@@ -70,8 +70,8 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     expect(renderWorld(snap.world)).toContain('msb1 overloaded 4.22');
     // every spawn is one line, opened and closed
     const lines = h.memory.cases().filter(c => c.kind === 'spawn');
-    expect(lines.filter(c => c.why.startsWith('open')).length).toBe(8);
-    expect(lines.filter(c => c.why.startsWith('close')).length).toBe(8);
+    expect(lines.filter(c => c.why.startsWith('open')).length).toBe(10);
+    expect(lines.filter(c => c.why.startsWith('close')).length).toBe(10);
     expect(memorySpawnLedger(h.memory).openLines()).toEqual([]);
   });
 
@@ -80,7 +80,7 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     runResidentPulse(h.deps(T0));
     expect(runResidentPulse(h.deps(new Date(T0.getTime() + 60_000))).spawned).toEqual([]);
     const r3 = runResidentPulse(h.deps(new Date(T0.getTime() + 5 * 60_000)));
-    expect(r3.spawned.map(s => s.split('(')[0]).sort()).toEqual(['lease', 'macrophage', 'pulse']);
+    expect(r3.spawned.map(s => s.split('(')[0]).sort()).toEqual(['lease', 'macrophage', 'neuron', 'pulse']);
   });
 
   test('a spawn line left open past its TTL is reaped by the parent', () => {
@@ -116,7 +116,7 @@ describe('world · sub-agent units', () => {
     const ev = worldEvents([{ kind: 'host', id: 'msb1', owner: null, status: 'overloaded', lastSeen: null, facts: {} }, { kind: 'account', id: 'codex:team', owner: null, status: 'low', lastSeen: null, facts: { used: 0.93 } }]);
     expect([...ev].sort()).toEqual(['fuel-90', 'host-overload']);
     const all = Object.fromEntries(SUB_AGENTS.map(s => [s.id, T0.toISOString()]));
-    expect(dueSubAgents(ev, all, T0.getTime() + 3 * 60_000).map(d => `${d.spec.id}:${d.why}`)).toEqual(['lease:event host-overload', 'fuel:event fuel-90', 'macrophage:event host-overload']);
+    expect(dueSubAgents(ev, all, T0.getTime() + 3 * 60_000).map(d => `${d.spec.id}:${d.why}`)).toEqual(['lease:event host-overload', 'fuel:event fuel-90', 'macrophage:event host-overload', 'neuron:cadence 2m']);
     expect(diffWorld([{ kind: 'host', id: 'msb1', owner: null, status: 'ok', lastSeen: null, facts: {} }], [{ kind: 'host', id: 'msb1', owner: null, status: 'overloaded', lastSeen: null, facts: {} }], 'now')).toEqual([{ at: 'now', kind: 'host', id: 'msb1', from: 'ok', to: 'overloaded' }]);
   });
 });
@@ -184,7 +184,7 @@ describe('연료관 — accounts from the status snapshot · alerts before the 9
 describe('열쇠지기 — credential metadata rows · stopped refresh = stale · exposure = one 🚨 per row', () => {
   test('a token that stopped refreshing spawns the keys sub-agent; exposures carded once; values never handled', () => {
     const creds: CredentialIn[] = [
-      { provider: 'openai-codex', connected: true, expiresAt: T0.getTime() + H, lastRefresh: new Date(T0.getTime() - H).toISOString() },
+      { provider: 'openai-codex', connected: true, home: '/h/codex-default', expiresAt: T0.getTime() + H, lastRefresh: new Date(T0.getTime() - H).toISOString() },
       { provider: 'grok', connected: true, expiresAt: T0.getTime() - 9 * 24 * H, lastRefresh: new Date(T0.getTime() - 9 * 24 * H).toISOString() },
       { provider: 'gws', connected: false, expiresAt: null, lastRefresh: null },
     ];
@@ -194,7 +194,8 @@ describe('열쇠지기 — credential metadata rows · stopped refresh = stale �
     expect(h.posts.filter(p => p.key.startsWith('guardian-key-stale')).map(p => p.key.split(':').slice(1, 3).join(':')).sort()).toEqual(['oauth:grok', 'oauth:gws']);
     const card = h.posts.find(p => p.key.startsWith('guardian-expose'))!;
     expect(card.body).toContain('logs 행 9912'); expect(card.body).toContain('길이 51'); expect(card.body).toContain('값은 옮기지 않았다');
-    expect(readPulseSnapshot(h.root)!.kpi.find(k => k.agent === 'keys')).toMatchObject({ ok: false, value: '자격 3 · 만료/정지 oauth:grok,oauth:gws · 노출 1 · 만료 48h 이내 미갱신 2 (oauth:openai-codex,oauth:grok)' });
+    // FUEL-KEYS-R3-EDGES (#40656 r3): unrefreshedSoon KPI is scoped to codex-home credentials only (excludes grok).
+    expect(readPulseSnapshot(h.root)!.kpi.find(k => k.agent === 'keys')).toMatchObject({ ok: false, value: '자격 3 · 만료/정지 oauth:grok,oauth:gws · 노출 1 · 만료 48h 이내 미갱신 1 (oauth:openai-codex)' });
     runResidentPulse(h.deps(new Date(T0.getTime() + 5 * 60_000)));
     expect(h.posts.filter(p => p.key.startsWith('guardian-expose'))).toHaveLength(1);
   });

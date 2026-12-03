@@ -253,3 +253,5 @@ export function createMemoryIncidentClaimStore(): IncidentClaimStore {
 }
 export * from '../kit/supervision/definition-loader.js';
 export * from '../kit/supervision/signals.js';
+export * from '../kit/supervision/supervisor-base.js';
+export * from '../kit/supervision/requests.js';

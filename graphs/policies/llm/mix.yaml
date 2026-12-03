@@ -69,7 +69,7 @@ payers:
   grok: grok
   or-glm: openrouter
   or-glm-flash: openrouter
-  or-neon: openrouter
+  or-hydrogen: openrouter
   luna-openrouter: openrouter
   glm-openrouter: openrouter
   gemini-openrouter: openrouter
@@ -105,8 +105,8 @@ dated:
 # them here (payers: claude-hand · agy-hand · codex-hand). Review and authoring keep their own tables (roles.yaml review mix is PR-sticky · uses.yaml author pays credits) — not mixed here.
 mix:
   hand-hard:
-    subscription:    { terra: 35, luna: 15, glm: 25, grok: 15, or-neon: 10 }   # 대표 12-02 17:1x codex terra + luna
-    no-subscription: { glm: 55, grok: 30, or-glm: 10, or-neon: 5 }
+    subscription:    { terra: 35, luna: 15, glm: 25, grok: 15, or-hydrogen: 10 }   # 대표 12-02 17:1x codex terra + luna
+    no-subscription: { glm: 55, grok: 30, or-glm: 10, or-hydrogen: 5 }
   hand-medium:
     # 대표 12-02 17:2x «중간 난이도는 glm 으로도 섞게»: codex terra 40 · GLM 정액 40 (glm 25 + glm-flash 15) · luna 10 · grok 10.
     # agy's share of medium cells is the DSP worker kind (dispatch.yaml mix medium agy-hand) — a hand model row names models only.

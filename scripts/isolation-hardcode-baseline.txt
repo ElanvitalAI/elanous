@@ -1,7 +1,7 @@
 # 격리 하드코딩 baseline (homedir()+.elanous 라인 수 · 파일별) — Phase C ratchet 게이트.
 # 신규/증가만 CI 실패. 위반 수복(resolver 이동) 후 `--update` 로 ratchet down.
 # 정당한 resolver 정의(memory-db-path·session/index·state-paths·fleet·pty-manifest 등)는 영구 잔류.
-# total=78 · files=64
+# total=77 · files=63
 1	src/acp/codex-app-server-thread-index.ts
 1	src/agent/definition-registry.ts
 1	src/auth/token-store.ts
@@ -19,7 +19,6 @@
 1	src/cli/pwa-global.ts
 1	src/cli/pwa-registry.ts
 1	src/cli/pwa-show.ts
-1	src/compact/archive.ts
 2	src/config.ts
 1	src/discord-test-runner.ts
 1	src/domains/community-buzz/parse-reddit.ts
@@ -41,7 +40,6 @@
 1	src/llm/local-manager/preset-registry.ts
 1	src/mission-templates/devices-json-source.ts
 1	src/model-tier/router-decision-log.ts
-1	src/mss/identity-store.ts
 2	src/mss/logging/instance-registry.ts
 1	src/nexus/api/connect-info.ts
 1	src/nexus/api/dist.ts
@@ -57,6 +55,7 @@
 1	src/registry/discovery/cache.ts
 1	src/registry/loader.ts
 1	src/session/index.ts
+1	src/setup/cred-import-scan.ts
 1	src/skills/url-route-exec.ts
 1	src/ssh/ssh-hosts.ts
 1	src/telegram-test-runner.ts

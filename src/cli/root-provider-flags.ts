@@ -1,3 +1,5 @@
+import { parseAcpModelRef } from '../llm/acp-llm/backends.js';
+
 export interface RootProviderFlags {
   readonly args: string[];
   readonly provider?: string;
@@ -46,6 +48,8 @@ export function extractRootProviderFlags(raw: readonly string[], rootValueOption
       if (raw[i + 1] && !raw[i + 1]!.startsWith('-')) args.push(raw[++i]!);
     }
   }
+  // ACP-LLM-PR3-TUI-ROUTE — an `agy:`/`claude:` model ref names its own route, so it needs no provider (`auto` carries it).
+  if (model && !provider && parseAcpModelRef(model)) return { args, provider: 'auto', model };
   if (model && !provider) return { args, error: 'elanous: --model requires --provider' };
   return { args, ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
 }

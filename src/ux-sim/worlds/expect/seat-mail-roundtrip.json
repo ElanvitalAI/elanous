@@ -65,6 +65,16 @@
       "expect": "green",
       "reason": "SIGNAL-ATTENTION-CHANNEL R5: one wake produces one panel signal and zero new mail; failed panel delivery never falls back to mail; existing request mail remains unchanged",
       "greenSince": "SIGNAL-ATTENTION-CHANNEL R5 (this PR)"
+    },
+    "seat-mail-roundtrip/R-BULLETIN-ACK": {
+      "expect": "green",
+      "reason": "SIGNAL-BULLETIN-ACK",
+      "greenSince": "SIGNAL-BULLETIN-ACK"
+    },
+    "seat-mail-roundtrip/R-BULLETIN-REMIND": {
+      "expect": "green",
+      "reason": "SIGNAL-BULLETIN-ACK",
+      "greenSince": "SIGNAL-BULLETIN-ACK"
     }
   }
 }

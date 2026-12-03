@@ -21,14 +21,21 @@ export const PURPOSE_ROLE: Readonly<Record<RoutePurpose, HostRole>> = {
 /** Purposes that are heavy (never on the HQ host whatever its roles say). */
 const HEAVY: ReadonlySet<RoutePurpose> = new Set(['pregate', 'full-gate', 'tsc', 'test-run', 'review', 'burst']);
 
-/** Pure: the hosts the guardian pulse probes — the given local hosts, then every paid VM the facts approve and do not
- *  reserve (VM-ROLES 12-02 · 대표 «부하 분산을 위해서 vm 에 역할을 나눠주세요»). Before, only the local hosts were probed, so an
- *  approved VM never got a load row and every lane room counted it «unmeasured → 1 slot» (16 idle cores behind 1 slot).
- *  A reserved VM (standby HQ · stopped) is not probed: no ssh timeout per pulse, no «unreachable» noise. An unhealthy one
- *  still is, so it can come back by itself. The HQ host is never added. */
-export function pulseProbeHosts(local: readonly string[], facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'paidApproved' | 'health' | 'hq'>>): string[] {
-  const vms = facts.filter(f => f.paid && f.paidApproved && f.health !== 'reserved' && !f.hq && !local.includes(f.host)).map(f => f.host);
-  return [...local, ...new Set(vms)];
+/** Pure: the hosts the guardian pulse probes — every host the facts know that is not the HQ: each unpaid (capacity) host,
+ *  whatever its health (an unhealthy or reserved one must be able to come back by itself — CLOUD-HQ-FORMAL: no office host
+ *  list), then every paid VM the facts approve and do not reserve (VM-ROLES 12-02 · 대표 «부하 분산을 위해서 vm 에 역할을
+ *  나눠주세요»: an approved VM with no load row counted «unmeasured → 1 slot»). A reserved VM (standby · stopped) is not
+ *  probed: no ssh timeout per pulse. The HQ host is never added (it is probed locally by whoever needs it). */
+export function pulseProbeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'paidApproved' | 'health' | 'hq'>>): string[] {
+  const capacity = facts.filter(f => !f.paid && !f.hq).map(f => f.host);
+  const vms = facts.filter(f => f.paid && f.paidApproved && f.health !== 'reserved' && !f.hq).map(f => f.host);
+  return [...new Set([...capacity, ...vms])];
+}
+
+/** Pure: the hosts the guardian sanitizes (orphan reap · baseline) — every unpaid host and the HQ (its orphans are reaped
+ *  too, though it never takes heavy work). Replaces the office host list (CLOUD-HQ-FORMAL). */
+export function sanitizeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'hq'>>): string[] {
+  return [...new Set([...facts.filter(f => !f.paid).map(f => f.host), ...facts.filter(f => f.hq).map(f => f.host)])];
 }
 
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }

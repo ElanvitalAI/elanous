@@ -700,6 +700,8 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
       signal: verdict.binding.signal.slice(0, 240), actor: verdict.lever.actor, owner: verdict.lever.owner, sent: n('did'), inflight: n('skip', 'sent in the last 6 h'), failed: n('failed') })}\n`);
     // OP-TURN-KPI-FIRST ③ — the KPI-tree root below target × drop.below_ratio on drop.consecutive rows = ONE OP incident (fail-open)
     try { (await import('../kit/kpi-drop/live.js')).syncKpiDrop(roots.stateRoot, { slots: snap.land?.slots ?? null, idleHands: situation?.idleHands ?? null }, now); } catch { /* fail-open */ }
+    // KPI-WHY «왜?» 카드 — the same tick asks the weakest stage's owner WHY (ask · answer · escalate · upstream · recover · fail-open)
+    try { (await import('../kit/kpi-drop/why-live.js')).syncKpiWhy(roots.stateRoot, now); } catch { /* fail-open */ }
   }
   // OP-TURN-KPI-FIRST ② (pulse) — the pulse turn's fixed first line(s): the same verdict, the lever's owner, a wake line for a machine lever
   let head = line;

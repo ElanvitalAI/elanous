@@ -43,34 +43,39 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
     expect(prWorkFingerprint({ title: 'chore: polish docs' })).toBeNull();
   });
 
-  test('findDuplicateWorkPrs keeps newest PR and marks older duplicates superseded (respecting keep labels)', () => {
+  test('findDuplicateWorkPrs supersedes an older PR only with duplicate evidence (respecting keep labels)', () => {
     const prs = [
       { pr: 40537, title: 'self-impl mail route', headRef: 'self-impl/mail-route-digest' },
       { pr: 40551, title: 'self-impl mail route v2', headRef: 'self-impl/mail-route-digest' },
-      { pr: 40954, title: 'feat: lease (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE' } },
-      { pr: 41152, title: 'feat: lease v2 (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE' } },
+      { pr: 40954, title: 'feat: lease (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE' }, files: ['src/nexus/lease.ts', 'test/lease.test.ts'] },
+      { pr: 41152, title: 'feat: lease v2 (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE' }, files: ['src/nexus/lease.ts', 'test/lease.test.ts'] },
       { pr: 40862, title: 'feat: decision card (MEM-BUS-DECISION)', labels: ['elanous:keep'] },
       { pr: 41194, title: 'feat: decision card v2 (MEM-BUS-DECISION)' },
+      { pr: 41300, title: 'feat: a (STACK-CELL)', files: ['src/a.ts'] },
+      { pr: 41301, title: 'feat: b (STACK-CELL)', files: ['src/b.ts'] },
     ];
-    const groups = findDuplicateWorkPrs(prs);
-    expect(groups).toHaveLength(3);
-    expect(groups.find(g => g.id === 'mail-route-digest')).toMatchObject({ winner: 40551, superseded: [40537], kept: [] });
+    const groups = findDuplicateWorkPrs(prs, { minFileOverlap: 0.8 });
+    expect(groups).toHaveLength(4);
+    expect(groups.find(g => g.id === 'mail-route-digest')).toMatchObject({ winner: 40551, superseded: [40537], stacked: [], kept: [] });
+    expect(groups.find(g => g.id === 'mail-route-digest')!.evidence[40537]).toEqual({ by: 40551, why: 'same branch as #40551' });
     expect(groups.find(g => g.id === 'CELL-WRITER-LEASE')).toMatchObject({ winner: 41152, superseded: [40954], kept: [] });
+    expect(groups.find(g => g.id === 'CELL-WRITER-LEASE')!.evidence[40954]).toEqual({ by: 41152, why: 'changed files overlap #41152 1.00 ≥ 0.8' });
     expect(groups.find(g => g.id === 'MEM-BUS-DECISION')).toMatchObject({ winner: 41194, superseded: [], kept: [40862] });
-    expect(countDuplicateWorkPairs(prs).pairs).toBe(2);
+    expect(groups.find(g => g.id === 'STACK-CELL')).toMatchObject({ winner: 41301, superseded: [], stacked: [41300] });
+    expect(countDuplicateWorkPairs(prs, { minFileOverlap: 0.8 }).pairs).toBe(2);
   });
 
-  test('triageRows + applyTriage auto-closes older duplicate PRs while leaving winner alive -> 0 duplicate pairs', () => {
+  test('triageRows + applyTriage closes an older duplicate draft with evidence while leaving the winner alive -> 0 duplicate pairs', () => {
     const pol = livePrTriagePolicy()!;
     const mk = (o: Partial<TriagePr> & { pr: number }): TriagePr => ({
       head: hx(o.pr),
       base: 'main',
-      draft: false,
+      draft: true,
       title: `pr ${o.pr}`,
       labels: [],
       headAt: { at: NOW - 60_000, source: 'pr-updated' },
       held: false,
-      green: 'LIGHT_PASS_NOT_FULL_GATE',
+      green: null,
       olderReceipt: false,
       redSteps: [],
       landRefusals: [],
@@ -78,19 +83,20 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
       ...o,
     });
     const openPrs: TriagePr[] = [
-      mk({ pr: 40954, title: 'old lease (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE', status: 'yellow' } }),
-      mk({ pr: 41152, title: 'new lease (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE', status: 'yellow' } }),
+      mk({ pr: 40954, title: 'old lease (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE', status: 'yellow' }, files: ['src/nexus/lease.ts', 'test/lease.test.ts'] }),
+      mk({ pr: 41152, title: 'new lease (CELL-WRITER-LEASE)', cell: { id: 'CELL-WRITER-LEASE', status: 'yellow' }, files: ['src/nexus/lease.ts', 'test/lease.test.ts'], draft: false }),
       mk({ pr: 40537, title: 'old goal', headRef: 'self-impl/mail-route-digest' }),
-      mk({ pr: 40551, title: 'new goal', headRef: 'self-impl/mail-route-digest' }),
+      mk({ pr: 40551, title: 'new goal', headRef: 'self-impl/mail-route-digest', draft: false }),
     ];
+    const opts = { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap };
 
-    expect(countDuplicateWorkPairs(openPrs, { keepLabels: pol.keepLabels }).pairs).toBe(2);
+    expect(countDuplicateWorkPairs(openPrs, opts).pairs).toBe(2);
     const rows = triageRows(openPrs, pol, NOW);
     expect(rows.find(r => r.pr === 40954)).toMatchObject({ cls: 'close' });
-    expect(rows.find(r => r.pr === 40954)?.why).toContain('#41152');
+    expect(rows.find(r => r.pr === 40954)?.why).toBe('superseded by #41152 (same cell CELL-WRITER-LEASE · changed files overlap #41152 1.00 ≥ 0.8)');
     expect(rows.find(r => r.pr === 41152)).toMatchObject({ cls: 'land' });
     expect(rows.find(r => r.pr === 40537)).toMatchObject({ cls: 'close' });
-    expect(rows.find(r => r.pr === 40537)?.why).toContain('#40551');
+    expect(rows.find(r => r.pr === 40537)?.why).toContain('same branch as #40551');
     expect(rows.find(r => r.pr === 40551)).toMatchObject({ cls: 'land' });
 
     const closed: Array<{ pr: number; comment: string }> = [];
@@ -106,10 +112,10 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
 
     const closedSet = new Set(closed.map(c => c.pr));
     const remaining = openPrs.filter(p => !closedSet.has(p.pr));
-    expect(countDuplicateWorkPairs(remaining, { keepLabels: pol.keepLabels }).pairs).toBe(0);
+    expect(countDuplicateWorkPairs(remaining, opts).pairs).toBe(0);
   });
 
-  test('gh pr create injects Supersedes: #N and auto-closes older same-cell PR through governed door', () => {
+  test('gh pr create notes «Same cell as open #N» and never closes the older same-cell PR', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dup-gh-create-'));
     try {
       const govDir = join(dir, 'gh-governor');
@@ -151,7 +157,6 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
       const bodyFile = join(dir, 'pr-body.md');
       writeFileSync(bodyFile, 'Summary for CELL-WRITER-LEASE\n\n칸: CELL-WRITER-LEASE\n작성: worker-b\n');
 
-      // Pure planner check first
       const planned = planPrCreateSupersede(
         ['pr', 'create', '--head', 'worker-b/cell-writer-lease', '--title', 'feat(nexus): cell writer lease v2 (CELL-WRITER-LEASE)', '--body-file', bodyFile],
         [{ pr: 40954, title: 'feat(nexus): cell writer lease (CELL-WRITER-LEASE)', body: '칸: CELL-WRITER-LEASE\n', headRef: 'worker-a/cell-writer-lease' }],
@@ -159,10 +164,11 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
       expect(planned.injected).toBe(true);
       expect(planned.supersedes).toEqual([40954]);
       const idx = planned.args.indexOf('--body-file');
-      expect(readFileSync(planned.args[idx + 1]!, 'utf8')).toContain('Supersedes: #40954');
+      const injected = readFileSync(planned.args[idx + 1]!, 'utf8');
+      expect(injected).toContain('Same cell as open #40954 (CELL-WRITER-LEASE)');
+      expect(injected).not.toContain('Supersedes');
       planned.cleanup();
 
-      // End-to-end governed gh pr create -> creates #41152 and auto-closes #40954
       const res = runGhCliWithResult(
         ['pr', 'create', '--head', 'worker-b/cell-writer-lease', '--title', 'feat(nexus): cell writer lease v2 (CELL-WRITER-LEASE)', '--body-file', bodyFile],
         { bin: fakeGh, env: { ...process.env, ELANOUS_STATE_DIR: dir, ELANOUS_TRACK: 'worker-b' } },
@@ -170,8 +176,7 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
       expect(res.ok).toBe(true);
       const calls = readFileSync(logFile, 'utf8');
       expect(calls).toContain('[pr] [create]');
-      expect(calls).toContain('[pr] [close] [40954] [--comment]');
-      expect(calls).toContain('Superseded by #41152 (same cell: CELL-WRITER-LEASE)');
+      expect(calls).not.toContain('[pr] [close]');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

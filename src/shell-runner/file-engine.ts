@@ -39,7 +39,7 @@ import {
   type SpawnOptions,
 } from 'node:child_process';
 import { spawnGateway, type SpawnFunction } from '../shell-primitive/spawn-gateway.js';
-import { mkdtempSync, createWriteStream, type WriteStream } from 'node:fs';
+import { chmodSync, closeSync, mkdtempSync, openSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -304,28 +304,39 @@ function createStreamSink(
   let head = '';
   let tail = '';
   let allBytes = 0;
-  let spillStream: WriteStream | null = null;
+  let spillFd: number | null = null;
+  let spilled = false;
   let spillPath: string | undefined;
   let partialLine = '';
 
+  const writeAllSync = (fd: number, text: string) => {
+    const buf = Buffer.from(text, 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = writeSync(fd, buf, offset, buf.length - offset);
+      if (written <= 0) break;
+      offset += written;
+    }
+  };
+
   const openSpill = () => {
-    if (spillStream) return;
+    if (spilled) return;
     const dir = mkdtempSync(join(tmpDirFn(), 'shell-runner-'));
+    chmodSync(dir, 0o700);
     spillPath = join(dir, `${kind}.log`);
-    spillStream = createWriteStream(spillPath, { encoding: 'utf8' });
-    if (head) spillStream.write(head);
+    spillFd = openSync(spillPath, 'wx', 0o600);
+    spilled = true;
+    if (head) writeAllSync(spillFd, head);
   };
 
   return {
     append(bytes) {
       allBytes += Buffer.byteLength(bytes, 'utf8');
-      if (spillStream) {
-        spillStream.write(bytes);
+      if (spillFd !== null) {
+        writeAllSync(spillFd, bytes);
       } else if (allBytes > maxMemoryBytes) {
         openSpill();
-        // Re-read the variable after openSpill() since tsc's
-        // narrowing of `spillStream` is stale across the call.
-        (spillStream as WriteStream | null)?.write(bytes);
+        if (spillFd !== null) writeAllSync(spillFd, bytes);
       } else {
         head += bytes;
       }
@@ -341,19 +352,23 @@ function createStreamSink(
       tail = [...lines, partialLine].join('\n');
     },
     close() {
-      try { spillStream?.end(); } catch { /* ignore */ }
+      if (spillFd !== null) {
+        const fd = spillFd;
+        spillFd = null;
+        try { closeSync(fd); } catch { /* ignore */ }
+      }
     },
     get allBytes() { return allBytes; },
     toStream(maxBytes) {
       if (allBytes <= maxBytes) {
-        return { text: spillStream ? tail : head };
+        return { text: spilled ? tail : head };
       }
       // Head + tail preserve halves when output exceeds the cap.
       const half = Math.floor(maxBytes / 2);
-      const headBytes = spillStream
+      const headBytes = spilled
         ? tail.slice(0, half)
         : Buffer.from(head, 'utf8').subarray(0, half).toString('utf8');
-      const tailBytes = spillStream
+      const tailBytes = spilled
         ? tail.slice(Math.max(0, tail.length - half))
         : Buffer.from(head, 'utf8').subarray(Math.max(0, allBytes - half)).toString('utf8');
       return { text: headBytes, truncatedAfterBytes: half, tail: tailBytes };

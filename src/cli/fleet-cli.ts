@@ -85,4 +85,100 @@ export function registerFleetCommands(program: Command): void {
         console.log(stripScreenAnsi(row.frame));
       }
     });
+
+  // CHILD-HARNESS-PARALLEL-BATCH — N goals as N capsules through the one fleet (src/worker/fleet-batch.ts).
+  fleetCmd
+    .command('batch')
+    .description('Run N goals in parallel as child-harness capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
+    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?} or one goal per line («-» = stdin)')
+    .option('--kind <driver>', 'Fleet driver', 'child-harness')
+    .option('--repo <abs>', 'Repo the capsules branch from (absolute · default: current directory)')
+    .option('--llm-slots <n>', 'LLM calls that may run at once (default: not limiting)')
+    .option('--dry-run', 'Print the plan (slots · lanes · placement) without spawning')
+    .option('--json', 'Print the plan and the envelopes as JSON')
+    .action(async (opts: { goalsFile: string; kind: string; repo?: string; llmSlots?: string; dryRun?: boolean; json?: boolean }) => {
+      const { readFileSync } = await import('node:fs');
+      const { join, resolve } = await import('node:path');
+      const batch = await import('../worker/fleet-batch.js');
+      const text = readFileSync(opts.goalsFile === '-' ? 0 : opts.goalsFile, 'utf8');
+      const goals = parseGoalsText(text);
+      if (goals.length === 0) { console.error('eln fleet batch: no goals in the goals file'); process.exitCode = 1; return; }
+      const policy = batch.loadFleetBatchPolicy();
+      const host = batch.liveBatchHost();
+      const { declaredHqHost } = await import('../hq/declaration.js');
+      let hqHost: string | null = null;
+      try { hqHost = declaredHqHost(); } catch { /* no declaration = no HQ rule */ }
+      let byHost: Record<string, { idle: number; working: number }> = {};
+      if (hqHost && host.hostname.toLowerCase().split('.')[0] === hqHost.toLowerCase().split('.')[0]) {
+        try { byHost = (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost; } catch { /* refused below with the reason */ }
+      }
+      const llmSlots = opts.llmSlots !== undefined && /^\d+$/.test(opts.llmSlots) ? Number(opts.llmSlots) : null;
+      const repo = resolve(opts.repo ?? process.cwd());
+      // ELAN-WORKDIR-CONTRACT: one run contract for the whole batch (universe · eln · env from this process, never PATH)
+      const wd = await import('../worker/workdir-contract.js');
+      const { loadWorkerFleetPolicy } = await import('../worker/fleet.js');
+      const wpolicy = wd.loadElanWorkdirPolicy();
+      const ch = loadWorkerFleetPolicy().drivers['child-harness'];
+      const contract = wd.resolveCurrentElanWorkdir({ run: `batch-${process.pid}-${Date.now().toString(36)}`, repo,
+        worktreeRoot: ch?.workspaceDir ?? null, salvageRoot: ch?.salvageDir ?? null }, wpolicy);
+      const common = { goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo },
+        ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
+      let result;
+      if (opts.dryRun) result = await batch.runFleetBatch({ ...common, dryRun: true, fleet: { spawn: async () => ({ ok: false, refused: 'dry run', selection: null }), collect: async () => ({ refused: 'dry run' }), stop: async () => ({ ok: false, refused: 'dry run' }) } });
+      else {
+        const { createWorkerFleet } = await import('../worker/fleet.js');
+        const { createChildHarnessFleetDriver } = await import('../worker/fleet-child-harness.js');
+        const { WorkerRegistryStore } = await import('../nexus/worker-registry/store.js');
+        const { nexusRootDir } = await import('../nexus/paths.js');
+        const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'));
+        const abort = new AbortController();
+        const onSig = (): void => abort.abort();
+        process.once('SIGINT', onSig);
+        try {
+          const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver()] });
+          // FLEET-BATCH-CELL-CLAIM-DEDUPE — goals naming a cell claim it through the one assignment door (nexus lease ledger);
+          // the door's stale-lease scan runs first so a batch that died holding a cell does not block it.
+          let cellDoor: import('../worker/fleet-batch.js').BatchCellDoor | undefined;
+          if (goals.some((g) => g.cellId)) {
+            const { fleetDoor, liveAssignParts, releaseStale } = await import('../worker/assign.js');
+            const parts = liveAssignParts();
+            if (parts.policy) {
+              let census = null;
+              try { census = await (await import('../worker/census.js')).liveWorkerCensus(); } catch { /* a failed read never releases a holder */ }
+              releaseStale(parts.store, census, Date.now(), parts.policy);
+              cellDoor = fleetDoor({ policy: parts.policy, store: parts.store, silenceMin: parts.silenceMin, now: () => Date.now() });
+            }
+          }
+          const { hostname } = await import('node:os');
+          result = await batch.runFleetBatch({ ...common, fleet, owner: 'cli', signal: abort.signal,
+            ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` });
+        } finally { process.off('SIGINT', onSig); store.close(); }
+      }
+      if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
+      else {
+        const s = result.plan.slots;
+        console.log(`slots ${s.slots} (limited by ${s.limitedBy}) · ram ${s.ramSlots} (${Math.round(s.usableRamMb)} MiB ÷ ${s.perCapsuleMb}) · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'} · max ${s.maxParallel}`);
+        for (const l of result.plan.lanes) console.log(`  ${l.serial ? 'serial' : 'single'} ${l.lane}: ${l.goals.join(' → ')}`);
+        for (const e of result.envelopes) console.log(`  [${e.state}] ${e.id} ${e.workerId ?? '-'} · ${e.summary.split('\n')[0]}${e.left.length ? ` · left ${e.left.join(' · ')}` : ''}`);
+        console.log(result.summary);
+      }
+      if (result.envelopes.some((e) => e.state === 'failed' || e.state === 'refused' || e.state === 'timeout') || result.worktreesLeft > 0) process.exitCode = 1;
+    });
+}
+
+/** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?} (or strings), else one goal per non-empty line (# = comment). */
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string }[] {
+  const t = text.trim();
+  if (t.startsWith('[')) {
+    const arr = JSON.parse(t) as unknown[];
+    return arr.flatMap((x) => {
+      if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
+      if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown };
+      const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
+      return [{ goal: o.goal, ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
+        ...(cell ? { cellId: cell } : {}) }];
+    });
+  }
+  return t.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((goal) => ({ goal }));
 }

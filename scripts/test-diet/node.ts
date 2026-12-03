@@ -7,6 +7,7 @@ import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../../src/debug/log.js';
+import { hostsFor } from '../../src/kit/resource-facts/route.js';
 import { effectiveInstanceRoot, releaseLedgerRoot } from '../../src/instance/resolve.js';
 import { CardStore } from '../../src/task-cards/card-store.js';
 import { GATE_NIGHTLY_AUDITS } from '../release-loop/gate-nightly-audits.js';
@@ -181,7 +182,9 @@ function pick(ctx: Context, sweep = false): number {
 function measure(ctx: Context, audit = false, effectiveness = false): number {
   const picked = audit ? [...GATE_NIGHTLY_AUDITS] : ctx.outputs.pick?.files;
   if (!Array.isArray(picked) || picked.length === 0) return emit({ outcome: 'fail', summary: 'nothing picked' });
-  const host = typeof ctx.input.remote === 'string' ? ctx.input.remote : 'msb1';
+  // CLOUD-HQ-FORMAL: no office default — the first test-run host the resource facts route (available · never the HQ).
+  const host = typeof ctx.input.remote === 'string' ? ctx.input.remote : hostsFor('test-run')[0];
+  if (!host) return emit({ outcome: 'fail', summary: 'no test-run host is routable (resource facts) — pass input.remote' });
   const mirror = typeof ctx.input.mirror === 'string' ? ctx.input.mirror : '~/mirror/elanous-agent.git';
   const script = [
     'set -u', 'export PATH="$HOME/.bun/bin:$PATH"',

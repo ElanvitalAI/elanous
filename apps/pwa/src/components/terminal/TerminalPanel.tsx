@@ -58,6 +58,8 @@ import { ptyTerminalRowSummary } from './pty-terminal-row-summary';
 import { renameOutcomeMessage } from './rename-outcome';
 import { panePlan } from './pane-plan';
 import { paneLayout, paneLayoutForSelection, type PaneLayoutResult } from './pane-layout';
+import { SplitDividers, usePaneSplits, type PaneSplitControl } from './SplitPanes';
+import { leavesOf, splitGeometry } from './pane-split-state';
 import {
   nextTerminalPanelView,
   terminalPanelViewState,
@@ -96,6 +98,9 @@ export function fetchPtyFrameDetail(
   return client.fetchTerminalFrame(terminal.id, terminalDetailOptions(terminal));
 }
 
+/** The pane area's padding (Tailwind p-2) — split panes are placed inside it. */
+const SPLIT_INSET = 8;
+
 export function TerminalPaneLayout({
   layout,
   sessionId,
@@ -104,6 +109,7 @@ export function TerminalPaneLayout({
   activeId = null,
   visible = true,
   clearRequests,
+  split = null,
 }: {
   layout: PaneLayoutResult;
   sessionId: string;
@@ -112,30 +118,60 @@ export function TerminalPaneLayout({
   activeId?: string | null;
   visible?: boolean;
   clearRequests?: Readonly<Record<string, number>>;
+  /** DESKTOP-PANE-SPLIT — right-click split + drag-to-resize of the active tab (null = off: policy unreadable). */
+  split?: PaneSplitControl | null;
 }) {
   const [sharedFontSize, setSharedFontSize] = useState<number | null>(null);
   useEffect(() => subscribeTermFontSize(setSharedFontSize), []);
+  // The split area = this container's content box (p-2 = SPLIT_INSET px each side), measured.
+  const areaRef = useRef<HTMLDivElement | null>(null);
+  const [area, setArea] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  useEffect(() => {
+    const node = areaRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const measure = (): void => setArea((current) => {
+      const w = Math.max(0, node.clientWidth - SPLIT_INSET * 2);
+      const h = Math.max(0, node.clientHeight - SPLIT_INSET * 2);
+      return current.w === w && current.h === h ? current : { w, h };
+    });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
   const slots = layout.layouts.flatMap((entry) => entry.slots);
   const slotById = new Map(slots.map((slot) => [slot.terminalId, slot]));
   const runStartIds = new Set(layout.layouts.map((entry) => entry.slots[0]?.terminalId).filter((id): id is string => Boolean(id)));
+  // A split applies to a plain tab view only (a run's placement keeps its own grid).
+  const splitTree = slots.length === 0 && activeId && split ? split.treeFor(activeId) : undefined;
+  const splitIds = leavesOf(splitTree);
+  const geometry = splitTree && area.w > 0 && area.h > 0 ? splitGeometry(splitTree, area.w, area.h) : null;
+  const rectById = new Map((geometry?.leaves ?? []).map((one) => [one.pane, one]));
+  // Split shells of every tab stay mounted (like tabs) so switching tabs keeps their screens.
+  const allSplitIds = terminalIds === undefined || !split ? [] : terminalIds.flatMap((tab) => leavesOf(split.treeFor(tab)).filter((id) => id !== tab));
   const mountedIds = terminalIds === undefined
     ? slots.map((slot) => slot.terminalId)
-    : [...new Set([...terminalIds, ...(activeId ? [activeId] : []), ...slots.map((slot) => slot.terminalId)])];
-  const visibleIds = new Set(slots.length > 0 ? slots.map((slot) => slot.terminalId) : activeId ? [activeId] : []);
+    : [...new Set([...terminalIds, ...(activeId ? [activeId] : []), ...slots.map((slot) => slot.terminalId), ...splitIds, ...allSplitIds])];
+  const visibleIds = new Set(slots.length > 0 ? slots.map((slot) => slot.terminalId) : splitIds.length > 0 ? splitIds : activeId ? [activeId] : []);
 
   return (
-    <div className={visible ? 'grid h-full min-h-0 grid-cols-2 gap-2 p-2' : 'hidden'} aria-label="런별 터미널 배치">
+    <div ref={areaRef} className={visible ? `${geometry ? 'relative ' : ''}grid h-full min-h-0 grid-cols-2 gap-2 p-2` : 'hidden'} aria-label="런별 터미널 배치">
       {layout.layouts.map(({ runId }) => (
         <section key={runId} className="sr-only" aria-label={`런 ${runId} 터미널`} />
       ))}
       {mountedIds.map((terminalId) => {
         const slot = slotById.get(terminalId);
         const shown = visible && visibleIds.has(terminalId);
-        const position = slot?.position ?? (terminalId === activeId ? 'single' : 'inactive-tab');
+        const rect = shown ? rectById.get(terminalId) : undefined;
+        const position = slot?.position ?? (rect ? 'split-pane' : terminalId === activeId ? 'single' : 'inactive-tab');
         return (
           <div
             key={terminalId}
-            className={shown
+            style={rect ? { position: 'absolute', left: SPLIT_INSET + rect.x, top: SPLIT_INSET + rect.y, width: rect.w, height: rect.h } : undefined}
+            onContextMenu={split && activeId && shown && slots.length === 0
+              ? (event) => split.onPaneContextMenu(activeId, terminalId, event, area)
+              : undefined}
+            className={rect ? 'min-h-0 overflow-hidden' : shown
               ? `${runStartIds.has(terminalId) ? 'col-start-1 ' : ''}${slot?.position === 'split'
                 ? 'min-h-0 border border-emerald-600'
                 : slot?.position === 'tab'
@@ -150,6 +186,7 @@ export function TerminalPaneLayout({
               key={terminalId}
               sessionId={sessionId}
               terminalId={terminalId}
+              cwd={split?.cwdFor(terminalId)}
               clearRequest={clearRequests?.[terminalId] ?? 0}
               sharedFontSize={sharedFontSize}
               onFontSizeChange={publishTermFontSize}
@@ -158,6 +195,9 @@ export function TerminalPaneLayout({
           </div>
         );
       })}
+      {geometry && splitTree && activeId && split && visible && (
+        <SplitDividers tab={activeId} tree={splitTree} geometry={geometry} inset={SPLIT_INSET} control={split} />
+      )}
       {layout.unknown.map(({ id, reason }) => (
         <p key={id} className="text-xs text-muted-foreground" data-terminal-id={id} data-pane-relationship={reason}>
           터미널 {id}: 관계를 알 수 없어 배치하지 않았습니다.
@@ -404,6 +444,16 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
     () => ptyTerminalLineageModel(selectedPtyId, ptyLineage),
     [ptyLineage, selectedPtyId],
   );
+  // DESKTOP-PANE-SPLIT — right-click Split right / Split down / Close pane · drag a divider to resize (per tab, remembered).
+  const ptyRowsRef = useRef(ptyRows);
+  ptyRowsRef.current = ptyRows;
+  const { control: paneSplit, menu: paneSplitMenu } = usePaneSplits({
+    destroyShell: useCallback((id: string) => {
+      void client.connectAcp({ sessionId }).send('terminal/destroy', { sessionId, terminalId: id })
+        .catch((e: unknown) => debugLog('webterm.split.destroy-error', { id, reason: String(e) }));
+    }, [client, sessionId]),
+    workdirOf: useCallback((id: string) => ptyRowsRef.current.find((row) => row.id === id)?.workdir, []),
+  });
   // ⛔⭐ 선택이 «화면»을 정한다 (대표 2026-08-17: *"아이디를 선택한 순간 터미널 화면도
   //  바뀌어야 하고 전체 select 가 바뀌어야 합니다"*).
   //  📏 그 전 실물 — 아래 렌더는 배치에 항목이 «하나라도» 있으면 그 배치를 그리고,
@@ -776,7 +826,9 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
           clearRequests={clearRequests}
           visible={terminalId !== null && panelView === 'terminal' && livePty === null && (!initialPtyId || liveDismissed)}
           onForeignInputActivity={() => setForeignActivityTick((n) => n + 1)}
+          split={paneSplit}
         />
+        {paneSplitMenu}
         {livePty && <PtyLiveView key={ptyRowKey(livePty)} terminal={livePty} client={client} onClose={() => { setLiveDismissed(true); setLivePty(null); selectPanelView('terminal'); }} />}
         {!livePty && panelView === 'terminal' && (!terminalId || (initialPtyId && !liveDismissed)) ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground" role="status" aria-live="polite">

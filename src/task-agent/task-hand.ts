@@ -32,7 +32,6 @@ import { checkCompletionEvidence, deliverableReceiptEvidence } from './completio
 import { judgeNextMove } from './judge.js';
 import { listChecklist } from '../release-loop/checklist.js';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
-import { resolveSelfImplementEngine } from '../self-implement/stages/si-engine.js';
 import { POD_DISTRIBUTOR_ENTRY_ENV, TASK_HAND_POD_DISTRIBUTOR_ENTRY } from './pod-distributor-entry.js';
 // Keep doctor-visit recording synchronous: updateTaskCard callers observe it before the transition returns.
 import { recordTaskAgentNeedsOwnerVisit } from '../self-implement/doctor-visit.js';
@@ -1148,7 +1147,7 @@ function resolveTaskHandEngine(input: {
   graphRun: boolean;
   makeCodeGraph: boolean;
   launcher?: 'harness-say' | 'graph-run';
-  selfImplementEngine: 'legacy' | 'graph';
+  selfImplementEngine: 'graph';
 }): string {
   if (input.makeCodeGraph) return `graph-run:${input.selfImplementEngine}`;
   if (input.graphRun) return 'graph-run';
@@ -1553,7 +1552,7 @@ export async function handTask(opts: HandTaskOptions): Promise<HandTaskResult> {
         ? `조합 실행기 없음: ${selected.composition.file} — ${completion} 은 «실행·조사» 손이라 코드 하니스(harness-say)를 쓰지 않는다(개발자 팩 전용)`
         : selected.launcher === undefined
           ? `조합 실행기 없음: ${selected.composition.file} (발사 가능한 launcher: harness-say · graph-run)` : undefined);
-  const selfImplementEngine = resolveSelfImplementEngine(undefined, getUserConfig().tools.selfImplement.engine);
+  const selfImplementEngine = 'graph' as const; // HARNESS-TO-GRAPH-COMPLETE 2c — the only self-implement engine
   const launchEngine = resolveTaskHandEngine({
     graphRun: Boolean(graphRun && graphRunPath),
     makeCodeGraph: Boolean(makeCodeGraph),

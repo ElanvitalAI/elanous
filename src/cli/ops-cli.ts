@@ -215,6 +215,22 @@ opsCmd.command('overview').description('흐름 한 장 — 저작→구현→착
     const { runOpsOverview } = await import('./ops-overview-cli.js');
     process.exitCode = await runOpsOverview(o);
   });
+// SUBAGENT-SCALE-OUT KPI (대표 12-04 01:09) — background subagents per session: running now (local · worker hosts) · peak ·
+// outputs/hour over subagent-scale-out.yaml kpi.window_min · read from <instance root>/subagents/kpi.jsonl.
+opsCmd.command('subagents').description('Background subagents per session — running now (local · on worker hosts) · peak · outputs/hour (graphs/policies/subagent-scale-out.yaml kpi:)')
+  .option('--json')
+  .action(async (o: { json?: boolean }) => {
+    const kpi = await import('../worker/subagent-kpi.js');
+    const { loadSubagentScaleOutPolicy, liveSubagentCeiling } = await import('../worker/subagent-scale-out.js');
+    const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+    const p = loadSubagentScaleOutPolicy();
+    const rows = kpi.foldSubagentKpi(kpi.readSubagentKpi(kpi.subagentKpiPath(effectiveInstanceRoot())), Date.now(), p.kpiWindowMin, p.kpiStaleMin);
+    const ceiling = liveSubagentCeiling();
+    if (o.json) { console.log(JSON.stringify({ localCeiling: ceiling, sessions: rows })); return; }
+    console.log(`local ceiling ${ceiling.ceiling} per session (limited by ${ceiling.limitedBy} · RAM ${ceiling.ramSlots} · CPU ${ceiling.cpuSlots})`);
+    if (!rows.length) { console.log(`no background subagents in the last ${p.kpiWindowMin} min`); return; }
+    for (const k of rows) console.log(kpi.formatSessionKpiLine(k));
+  });
 opsCmd.command('health').description('이상 판정만(blocked·errored·stale)').option('--json')
   .action((o: OpsOpts) => runOps('health', o));
 opsCmd.command('timeline').description('상태 전이 최근순 통합')

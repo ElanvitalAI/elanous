@@ -204,7 +204,9 @@ async function runRunDoctorHandStall(ctx: SimWorldScenarioContext): Promise<SimW
       },
     };
     const wfRep = await tickAgent(card, createBody({ stateRoot: wfRoot, card }, wfDeps), wfPorts, new Date(T0));
-    const wfMarks = Object.keys(wfMem.readState().marks ?? {});
+    // `elan:resolve` = the resident Elan's stall→resolve p50 tracker (#42228 · run-doctor.ts) — an observation, written every tick
+    // whatever the actions did; it holds no action key, so it never suppresses the retry. Every other mark = an action mark → must be 0.
+    const wfMarks = Object.keys(wfMem.readState().marks ?? {}).filter((k) => k !== 'elan:resolve');
     if (wfRep.acted.length !== 0 || wfLedger.length !== 0 || wfMarks.length !== 0) {
       return fail('receipt-write-failure-not-fail-closed', { acted: wfRep.acted, wfLedger, wfMarks });
     }

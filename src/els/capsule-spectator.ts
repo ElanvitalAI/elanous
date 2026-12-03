@@ -16,6 +16,7 @@ import type { CapsuleStatus } from '../turn-capsule/contract.js';
 import type { WorkerState } from '../worker/contract.js';
 import type { ElsResult } from './core.js';
 import type { PaneState, SpaceJournal } from './space.js';
+import { finishedPastGrace, loadLoopAgentBodies, loadSideWorkersPolicy, workerKindLabel, type LoopAgentBodies, type SideWorkersPolicy } from './side-workers.js';
 
 export const CAPSULE_PANE_PREFIX = 'capsule:';
 
@@ -150,6 +151,12 @@ export interface CapsuleSidebarRow {
   readonly promotedPane?: string;
   readonly headless: boolean;
   readonly hasResult: boolean;
+  /** ELS-SIDE-WORKER-GROUPS: the row's real body (hand · loop agent · elan · capsule · harness child · mission · pod …) — never «pane-agent». */
+  readonly kindLabel: string;
+  /** ELS-SIDE-WORKER-GROUPS: set when the parent is not a pane of this server — the side list folds rows by this (parent id · owner · '' = none). */
+  readonly group?: string;
+  /** The registry fanout word (a scale-out lease's work kind: e4-run · security-review …). */
+  readonly fanout?: string;
 }
 
 export interface CapsuleCorePort {
@@ -179,6 +186,9 @@ export interface CapsuleSpectatorOpts {
   readonly core: CapsuleCorePort;
   readonly store?: WorkerRegistryStore;
   readonly now?: () => number;
+  /** ELS-SIDE-WORKER-GROUPS: tests pass these; the server reads graphs/policies/els-side-workers.yaml and graphs/loop-agents once. */
+  readonly sideWorkersPolicy?: SideWorkersPolicy;
+  readonly loopAgentBodies?: LoopAgentBodies;
   readonly defaultPromoteCommand?: readonly string[];
 }
 
@@ -361,6 +371,9 @@ export function projectCapsuleSidebarRows(input: {
   readonly capsules?: ReadonlyMap<string, InternalCapsuleState>;
   readonly listed: ReturnType<typeof parseListedPanes>;
   readonly nowMs: number;
+  /** ELS-SIDE-WORKER-GROUPS: drop done/failed rows this long after they finished (side list only); absent = keep every row. */
+  readonly finishedGraceMs?: number;
+  readonly loopAgentBodies?: LoopAgentBodies;
 }): CapsuleSidebarRow[] {
   const ptyPanes = new Set(input.listed.panes.filter((p) => p.kind !== 'harness-child').map((p) => p.pane));
   const spectatorByWorker = new Map<string, string>();
@@ -378,7 +391,7 @@ export function projectCapsuleSidebarRows(input: {
   const rawList: {
     workerId: string; kind: string; title: string; state: WorkerState; tier?: string;
     startedAt: number; endedAt?: number; rawParent?: string | null; owner?: string | null; ws?: string | null; cwd?: string | null;
-    promotedPane?: string | null; hasResult: boolean;
+    promotedPane?: string | null; hasResult: boolean; kindLabel: string; finishedAt?: number; fanout?: string | null;
   }[] = [];
 
   for (const row of input.storeRows ?? []) {
@@ -400,6 +413,9 @@ export function projectCapsuleSidebarRows(input: {
       cwd: live?.worktreePath ?? live?.cwd ?? null,
       promotedPane: live?.promotedPane ?? null,
       hasResult: Boolean(live?.completion),
+      kindLabel: workerKindLabel(row, input.loopAgentBodies, live?.kind),
+      finishedAt: live?.completion?.endedAt ?? (Date.parse(row.updatedAt) || undefined),
+      fanout: row.fanout,
     });
   }
   if (input.capsules) {
@@ -420,11 +436,15 @@ export function projectCapsuleSidebarRows(input: {
         cwd: c.worktreePath ?? c.cwd,
         promotedPane: c.promotedPane,
         hasResult: Boolean(c.completion),
+        kindLabel: VALID_REGISTRY_KINDS.has(c.kind) ? workerKindLabel({ id: c.workerId, kind: c.kind as WorkerKind, goal: c.label, owner: c.owner, paneId: null, eventId: null, capabilitiesJson: null }, input.loopAgentBodies) : c.kind.replace(/-/gu, ' '),
+        ...(c.completion ? { finishedAt: c.completion.endedAt } : {}),
       });
     }
   }
 
-  return rawList.map((item) => {
+  const grace = input.finishedGraceMs;
+  const shown = grace === undefined ? rawList : rawList.filter((item) => !finishedPastGrace(item.state, item.finishedAt, input.nowMs, grace));
+  return shown.map((item) => {
     const spectatorPane = spectatorByWorker.get(item.workerId);
     const parentRef = resolveParentPaneRef(item.rawParent, ptyPanes, spectatorByWorker);
     const parentPaneRow = parentRef.parentPane ? input.listed.panes.find((p) => p.pane === parentRef.parentPane) : undefined;
@@ -452,6 +472,12 @@ export function projectCapsuleSidebarRows(input: {
       ...(item.promotedPane ? { promotedPane: item.promotedPane } : {}),
       headless: !spectatorPane,
       hasResult: item.hasResult,
+      kindLabel: item.kindLabel,
+      // ELS-SIDE-WORKER-GROUPS: a parent that is a pane here (or its spectator) keeps the row nested under it; any other parent
+      // (a loop agent leasing capsules · an Elan · a row of another host) becomes the row's group — no parent: its owner.
+      ...(parentRef.parentPane && (ptyPanes.has(parentRef.parentPane) || [...spectatorByWorker.values()].includes(parentRef.parentPane))
+        ? {} : { group: item.rawParent ?? item.owner ?? '' }),
+      ...(item.fanout ? { fanout: item.fanout } : {}),
     };
   });
 }
@@ -479,6 +505,8 @@ export interface CapsuleSpectatorManager {
 export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): CapsuleSpectatorManager {
   const now = opts.now ?? Date.now;
   const policy = loadCapsuleSpectatorPolicy();
+  const sidePolicy = opts.sideWorkersPolicy ?? loadSideWorkersPolicy();
+  const loopAgentBodies = opts.loopAgentBodies ?? loadLoopAgentBodies();
   const capsules = new Map<string, InternalCapsuleState>();
   let storeSub: (() => void) | undefined;
 
@@ -687,6 +715,8 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
         capsules,
         listed: parseListedPanes(opts.core),
         nowMs,
+        finishedGraceMs: sidePolicy.finishedGraceMs,
+        loopAgentBodies,
       });
     },
 

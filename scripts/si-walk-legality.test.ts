@@ -9,7 +9,7 @@ import {
   loadSiPipelineAdjacency,
 } from './si-walk-legality.js';
 
-const PIPELINE_PATH = resolve(import.meta.dir, '..', 'graphs', 'self-implement', 'si-pipeline.yaml');
+const PIPELINE_PATH = resolve(import.meta.dir, '..', 'graphs', 'units', 'si-pipeline', 'si-pipeline.yaml');
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 describe('si-walk-legality shadow checker', () => {
-  test('accepts legal walks along declared graphs/self-implement/si-pipeline.yaml edges', () => {
+  test('accepts legal walks along declared graphs/units/si-pipeline/si-pipeline.yaml edges', () => {
     const pipeline = loadSiPipelineAdjacency(PIPELINE_PATH);
     expect(pipeline.entryNode).toBe('implement');
     expect(pipeline.terminalNodes.has('merged')).toBe(true);

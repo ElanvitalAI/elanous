@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-NODE-SUBSCRIBE-EXTERNAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-NODE-SUBSCRIBE-EXTERNAL: graph-wide external node-change subscriptions deliver via webhook and SSE with node/outcome filtering"
+    }
+  }
+}

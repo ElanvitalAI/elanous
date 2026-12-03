@@ -194,6 +194,56 @@ test('falls back to /v1/apps for Personal Space when /v1/space/home is unavailab
   expect(host.textContent).toContain('Daemon not connected');
 });
 
+test('DESKTOP-MY-APP-RUN: Run opens a web app and shows success, then shows a retryable error with Retry when the open fails', async () => {
+  const snapshot: SpaceHomeSnapshot = {
+    defaultSpaceId: 'personal',
+    spaces: [
+      {
+        id: 'personal',
+        kind: 'personal',
+        slug: 'personal',
+        displayName: 'Personal Space',
+        storage: null,
+        apps: [
+          {
+            slug: 'memo-board',
+            name: 'Memo Board',
+            href: 'https://memo-board--alex.elanous.app',
+            kind: 'web-app',
+            status: 'live',
+          },
+        ],
+      },
+    ],
+  };
+  await mount(async (path) => {
+    if (path === '/v1/space/home') return snapshot;
+    throw new Error(`unexpected ${path}`);
+  });
+
+  const runBtn = host.querySelector('[data-testid="app-run-memo-board"]') as HTMLButtonElement;
+  expect(runBtn).not.toBeNull();
+  expect(runBtn.textContent).toBe('Run');
+
+  // Success: window.open returns a window handle.
+  (window as unknown as { open: (...args: unknown[]) => unknown }).open = () => ({});
+  await act(async () => { runBtn.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  expect(host.querySelector('[data-testid="app-run-status-memo-board"]')?.textContent).toBe('Opened');
+
+  // Retryable error: window.open returns null (e.g. popup blocked).
+  (window as unknown as { open: (...args: unknown[]) => unknown }).open = () => null;
+  await act(async () => { runBtn.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  const errorStatus = host.querySelector('[data-testid="app-run-status-memo-board"]');
+  expect(errorStatus?.textContent).toContain("Couldn't open");
+  const retryBtn = host.querySelector('[data-testid="app-run-retry-memo-board"]') as HTMLButtonElement;
+  expect(retryBtn).not.toBeNull();
+
+  // Retry succeeds once window.open starts returning a handle again.
+  (window as unknown as { open: (...args: unknown[]) => unknown }).open = () => ({});
+  await act(async () => { retryBtn.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  expect(host.querySelector('[data-testid="app-run-status-memo-board"]')?.textContent).toBe('Opened');
+});
+
 test('pure helpers compute byte labels, storage levels, and trial countdown deterministically', () => {
   expect(formatBytes(0)).toBe('0 B');
   expect(formatBytes(512 * 1024)).toBe('512.0 KB');

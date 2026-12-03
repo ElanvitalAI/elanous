@@ -12,6 +12,9 @@ import { buildCommitTime, versionLabel } from '../../version/build-stamp.js';
 export interface NextTuiStatusSnapshot {
   readonly provider: string;
   readonly model: string;
+  /** ACP-PARITY-STATUS-TIER: the session's explicit tier (`/model deep` → `best`) when it is what picks the model — shown
+   *  next to the model, so «a tier» and «the model ref it resolved to» (`claude:opus` on a subscription brain) read apart. */
+  readonly tier?: string;
   readonly auth: AuthKind;
   readonly account?: { readonly name: string; readonly source: string } | null;
   /** `0.3.27 · official` · `0.3.28-dev.0 · 261117_1925 · dev` (src/version/build-stamp.ts) */
@@ -49,7 +52,7 @@ function displayValue(value: string): string {
 export function renderNextTuiStatus(snapshot: NextTuiStatusSnapshot): readonly string[] {
   return [
     'Model · connection · account status',
-    `Model: ${displayValue(snapshot.provider) || 'unknown'} / ${displayValue(snapshot.model) || 'unknown'}`,
+    `Model: ${displayValue(snapshot.provider) || 'unknown'} / ${displayValue(snapshot.model) || 'unknown'}${snapshot.tier ? ` · tier ${displayValue(snapshot.tier)}` : ''}`,
     `Connection: ${connectionLabel(snapshot.auth)}`,
     `Account: ${accountLabel(snapshot.account)}`,
     ...(snapshot.version ? [`Version: ${displayValue(snapshot.version)}`] : []),
@@ -66,11 +69,16 @@ function selectedCredentialPresent(config: ReturnType<typeof getUserConfig>, pro
 
 function readStatusSnapshot(sessionId?: string): NextTuiStatusSnapshot {
   const config = getUserConfig();
-  const runtimeModel = sessionId ? explicitTurnTier(config, sessionId)?.model : undefined;
-  // The session's own provider/model (e.g. `--provider glm --model glm-5`) is what the next request uses, so
-  // `/status` reads the same selection as the status bar instead of the global default.
+  const tier = sessionId ? explicitTurnTier(config, sessionId) : undefined;
+  // The session's own provider/model (e.g. `--provider glm --model glm-5` · `/model claude:sonnet`) is what the next request
+  // uses, so `/status` reads the same selection as the status bar instead of the global default.
   const selected = sessionId ? getSessionProvider(sessionId) : undefined;
   const selection = selected ? resolveNextTuiSelection(sessionId) : undefined;
+  // ACP-PARITY-STATUS-TIER: a model the session picked by name beats a tier (resolveNextTuiSelection · the turn passes it as
+  // its model, so the tier is not consulted). The tier model used to override it here, so `/model claude:sonnet` then
+  // `/model deep` showed the HTTP tier model while the turn ran on the subscription brain.
+  const tierApplies = tier !== undefined && !selected?.model;
+  const runtimeModel = selection ? selection.model : tier?.model;
   const provider: ActiveProviderInfo = selection
     ? inspectActiveProvider({ ...config, llm: { ...config.llm, provider: selection.provider as typeof config.llm.provider, model: selection.model } }, runtimeModel)
     : inspectActiveProvider(config, runtimeModel);
@@ -92,7 +100,9 @@ function readStatusSnapshot(sessionId?: string): NextTuiStatusSnapshot {
     ? (selection.provider === 'openai-codex' ? 'oauth' : 'apikey') : provider.auth;
   const build = runningBuild();
   const version = versionLabel(build, buildCommitTime(build)).label;
-  return { provider: selection?.provider ?? provider.provider, model: provider.model, auth, account, version };
+  // An ACP model ref names its own route (`acp:claude`) whatever provider token the session carries (`auto`).
+  const shownProvider = provider.provider.startsWith('acp:') ? provider.provider : selection?.provider ?? provider.provider;
+  return { provider: shownProvider, model: provider.model, ...(tierApplies ? { tier: tier!.tier } : {}), auth, account, version };
 }
 
 /** The registry resolves `/status` and `/st` here; extra text is ignored because this is a fixed view. */

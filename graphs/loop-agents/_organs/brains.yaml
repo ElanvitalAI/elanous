@@ -1,0 +1,16 @@
+# Elan brains of an organ (ELAN-ORGAN-LIVE-STARTELAN · 대표 12-04 «each Elan chooses its brain · Elanous brain layer: codex native,
+# claude/agy via ACP — never a raw CLI»). Read by src/kit/elan-organ/brain.ts — the ONE map from an LLM catalog route
+# (graphs/policies/llm/catalog.yaml `provider`) to the assignment door's brain family (graphs/policies/worker-fleet.yaml assign.family_order).
+# A task member's `brain:` (organ.yaml) or its template's `brain:` (agent.yaml) names a uses.yaml loop-voice grade (apex · brain-high ·
+# brain-base …) or a route id (claude-acp …). The grade's steps are walked in order; a step is taken when its route's provider is listed
+# here and its family is not blocked this tick. A provider not listed (openrouter · glm — metered or plan keys) is skipped with a reason:
+# an Elan body never runs on a paid metered route by itself.
+#   channel native = our own provider call on the subscription (codex OAuth · the grok session proxy)
+#   channel acp    = the vendor CLI behind the ACP adapter (claude-agent-acp · agy) — the ONLY sanctioned way to a Claude / agy subscription
+#   prefix         = how the fleet names that brain in params.model (`claude:opus` · `agy:gemini-…`) — the same prefixes as assign.spawn_brains
+apiVersion: elanous/elan-organ-brains@1
+families:
+  openai-codex: { family: codex, channel: native, prefix: '' }
+  claude: { family: 'acp:claude', channel: acp, prefix: 'claude:' }
+  agy: { family: 'acp:agy', channel: acp, prefix: 'agy:' }
+  grok: { family: grok, channel: native, prefix: '' }

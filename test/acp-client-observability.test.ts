@@ -42,7 +42,9 @@ function setConnection(agent: AcpAgent, connection: Record<string, unknown>): vo
 }
 
 function clientForTest(agent: AcpAgent): { sessionUpdate(params: { sessionId: string; update: unknown }): Promise<void> } {
-  return (agent as unknown as { buildClient(): { sessionUpdate(params: { sessionId: string; update: unknown }): Promise<void> } }).buildClient();
+  // ACP-SDK-2X — the link calls back into AcpAgent with (sessionId, update).
+  const host = (agent as unknown as { linkHost(): { sessionUpdate(sessionId: string, update: unknown): void } }).linkHost();
+  return { async sessionUpdate(params) { host.sessionUpdate(params.sessionId, params.update); } };
 }
 
 async function emitText(client: ReturnType<typeof clientForTest>, sessionId: string, text: string): Promise<void> {

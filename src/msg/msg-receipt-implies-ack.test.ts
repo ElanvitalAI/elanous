@@ -22,7 +22,7 @@ const APPROVAL = '[승인 요청 · TC] Bash · 이유 network\n명령(비밀 �
 
 test('rejected receipt on an approval request → ack row exists and the counter drops 1 → 0', () => {
   const store = open();
-  const request = store.post({ from: 'TC', to: 'OP', body: APPROVAL, intent: 'request' });
+  const request = store.post({ from: 'TC', to: 'OP', body: APPROVAL, kind: 'request', intent: 'request' });
   expect(store.actionableUnreadCount('OP')).toBe(1);
   expect(store.unreadCount('OP')).toBe(1);
   expect(store.recordReceipt({ messageId: request.id, recipient: 'OP', state: 'rejected', source: 'cli', reason: 'no network' }).recorded).toBe(true);
@@ -33,8 +33,8 @@ test('rejected receipt on an approval request → ack row exists and the counter
 
 test('accepted straight after delivered (no seen) also acks · done raises the ack to done', () => {
   const store = open();
-  const a = store.post({ from: 'TC', to: 'OP', body: APPROVAL, intent: 'request' });
-  const b = store.post({ from: 'UX', to: 'OP', body: 'ship the footer fix?', intent: 'request' });
+  const a = store.post({ from: 'TC', to: 'OP', body: APPROVAL, kind: 'request', intent: 'request' });
+  const b = store.post({ from: 'UX', to: 'OP', body: 'ship the footer fix?', kind: 'request', intent: 'request' });
   store.recordReceipt({ messageId: a.id, recipient: 'OP', state: 'delivered', source: 'tui-queue' });
   expect(ackRows(store)).toEqual([]);
   store.recordReceipt({ messageId: a.id, recipient: 'OP', state: 'accepted', source: 'cli' });
@@ -55,23 +55,23 @@ test('info-only backlog → actionable counter 0 while the raw unread total stay
   expect(store.actionableUnreadCount('OP')).toBe(0);
 });
 
-test('actionable mail without a terminal receipt is counted: request · decision · alert · info with needsAck', () => {
+test('only request-kind mail without a terminal receipt is actionable', () => {
   const store = open();
-  store.post({ from: 'TC', to: 'OP', body: APPROVAL, intent: 'request' });
+  store.post({ from: 'TC', to: 'OP', body: APPROVAL, kind: 'request', intent: 'request' });
   store.post({ from: 'UX', to: 'OP', body: 'pick A or B', intent: 'decision' });
   store.post({ from: 'RES', to: 'OP', body: 'msb1 down', intent: 'alert' });
   store.post({ from: 'REL', to: 'OP', body: 'read and confirm', intent: 'info', needsAck: true });
   store.post({ from: 'JUD', to: 'OP', body: 'FYI', intent: 'info' });
-  const seen = store.post({ from: 'MK', to: 'OP', body: 'review deck?', intent: 'request' });
+  const seen = store.post({ from: 'MK', to: 'OP', body: 'review deck?', kind: 'request', intent: 'request' });
   // A non-terminal receipt (delivered) leaves it actionable and unacked.
   store.recordReceipt({ messageId: seen.id, recipient: 'OP', state: 'delivered', source: 'tui-queue' });
-  expect(store.actionableUnreadCount('OP')).toBe(5);
+  expect(store.actionableUnreadCount('OP')).toBe(2);
   expect(store.unreadCount('OP')).toBe(6);
 });
 
 test('backfill: pre-fix terminal receipts without an ack are acked once (idempotent) · done keeps done', () => {
   const store = open();
-  for (const from of ['TC', 'UX', 'MK']) store.post({ from, to: 'OP', body: `${APPROVAL} ${from}`, intent: 'request' });
+  for (const from of ['TC', 'UX', 'MK']) store.post({ from, to: 'OP', body: `${APPROVAL} ${from}`, kind: 'request', intent: 'request' });
   // Rows exactly as the pre-fix writer left them: receipt present, no ack.
   const insert = store.db.query("INSERT INTO msg_receipts (message_id, recipient, state, at, source, reason, evidence) VALUES (?, 'OP', ?, '2026-11-23T10:00:00.000Z', 'cli', ?, ?)");
   insert.run(1, 'accepted', null, null);
@@ -101,8 +101,8 @@ test('eln msg ack --to OP --receipted acks the decided mail and reports the ids'
   const path = join(dir, 'messages.db');
   const seed = new MsgStore(path);
   try {
-    seed.post({ from: 'TC', to: 'OP', body: APPROVAL, intent: 'request' });
-    seed.post({ from: 'UX', to: 'OP', body: 'still open', intent: 'request' });
+    seed.post({ from: 'TC', to: 'OP', body: APPROVAL, kind: 'request', intent: 'request' });
+    seed.post({ from: 'UX', to: 'OP', body: 'still open', kind: 'request', intent: 'request' });
     seed.db.query("INSERT INTO msg_receipts (message_id, recipient, state, at, source, reason) VALUES (1, 'OP', 'rejected', '2026-11-23T10:00:00.000Z', 'cli', 'no')").run();
   } finally { seed.close(); }
   const stdout: string[] = [];

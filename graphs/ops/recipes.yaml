@@ -54,3 +54,7 @@ ops-step:
 ops-script-census:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/census.ts"'
   timeout_ms: 120000 # crontab -l · plutil per LaunchAgent · one ps · ≤ max_per_tick incident raises
+
+tab-utilization-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/ops/tab-utilization.ts"'
+  timeout_ms: 120000

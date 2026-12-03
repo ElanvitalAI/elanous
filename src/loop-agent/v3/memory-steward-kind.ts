@@ -21,8 +21,8 @@ import { agentHome } from '../memory.js';
 import { pn } from '../policy-context.js';
 import { seatMemoryDir } from '../../seat-memory/seat-memory.js';
 import {
-  computeStewardKpi, consolidateSeatMemory, foldSeatResultIntoState, inspectSeatHygiene, memoryStewardPolicy,
-  parseMemoryStewardPack, readStewardState, writeStewardState,
+  computeStewardKpi, consolidateSeatMemory, foldSeatResultIntoState, inspectSeatHygieneWithSeries, memoryStewardPolicy,
+  parseMemoryStewardPack, readStewardState, seriesRetentionOf, writeStewardState,
   type CanaryQuestion, type MemoryStewardPack, type MemoryStewardPolicy, type MemoryStewardState,
   type SeatConsolidationResult, type StewardFsOps,
 } from '../../kit/memory-steward/index.js';
@@ -70,9 +70,18 @@ export function createMemoryStewardBody(env: BodyEnv, deps: MemoryStewardDeps = 
     pack = deps.pack();
     policy = memoryStewardPolicy(pn);
     st = readStewardState(home, pack.stateFile);
+    // Breach episode: the L0 card is keyed on the episode start, so a breach that lasts 23 ticks is ONE card, not 23
+    // (12-03: 23 identical «기억 위생 경고» to COS, all unacked). Recovery closes the episode; the next breach opens a new one.
+    const breached = isBreached(st, policy);
+    const nextSince = breached ? (st.breachSince ?? st.lastRunAt ?? ctx.now.toISOString()) : null;
+    if ((st.breachSince ?? null) !== nextSince) {
+      st.breachSince = nextSince;
+      writeStewardState(home, st, pack.stateFile);
+    }
     tickResults = [];
+    const series = seriesRetentionOf(pack, policy);
     const targetSeats = pack.seats.slice(0, Math.max(1, Math.floor(policy.maxSeatsPerTick)));
-    const inspections = targetSeats.map(seat => inspectSeatHygiene(seat, deps.seatDir(seat), ctx.now.getTime(), policy!));
+    const inspections = targetSeats.map(seat => inspectSeatHygieneWithSeries(seat, deps.seatDir(seat), ctx.now.getTime(), { ...policy!, ...(series ? { series } : {}) }));
     pendingSeats = inspections.filter(i => i.needsConsolidation).map(i => i.seat);
     const totalStale = inspections.reduce((s, i) => s + i.staleTotal, 0);
     const subjects: Subject[] = inspections
@@ -98,10 +107,10 @@ export function createMemoryStewardBody(env: BodyEnv, deps: MemoryStewardDeps = 
       target: seat,
       why: `${seat} 자리 수면 정리(중복 합치기·대체/만료 정리·상한 재작성·카나리 검증)`,
     }));
-    if (st.kpi.seats_failed > 0 || st.kpi.canary_recall_hit_rate < (policy?.canaryRecallHitRateMin ?? 0)) {
+    if (policy && isBreached(st, policy)) {
       out.push({
         action: 'alert-card',
-        target: `breach:${st.lastRunAt ?? 'init'}`,
+        target: `breach:${st.breachSince ?? st.lastRunAt ?? 'init'}`,
         why: `카나리 적중률 ${st.kpi.canary_recall_hit_rate} 또는 실패 자리 ${st.kpi.seats_failed} — L0 보고`,
       });
     }
@@ -148,7 +157,7 @@ export function createMemoryStewardBody(env: BodyEnv, deps: MemoryStewardDeps = 
         }
         return {
           ok: true,
-          line: `${target} 정리 완료 · dup-${res.deduplicated} sup-${res.supersededArchived} exp-${res.expiredArchived} active=${res.activeSurviving} canary=${res.canary.hits}/${res.canary.total} (${res.canary.hitRate}) stale=${res.staleRemaining} cap=${res.coreBlockWithinCap ? 'ok' : 'over'}${res.recoveredCrash ? ' crash-recovered' : ''}`,
+          line: `${target} 정리 완료 · dup-${res.deduplicated} sup-${res.supersededArchived} exp-${res.expiredArchived} ser-${res.seriesArchived ?? 0} active=${res.activeSurviving} canary=${res.canary.hits}/${res.canary.total} (${res.canary.hitRate}) stale=${res.staleRemaining} cap=${res.coreBlockWithinCap ? 'ok' : 'over'}${res.recoveredCrash ? ' crash-recovered' : ''}`,
           undo: `아카이브 ${pack.archiveDir} 에서 복원 가능`,
         };
       },
@@ -176,6 +185,10 @@ export function createMemoryStewardBody(env: BodyEnv, deps: MemoryStewardDeps = 
   };
 
   return { observe, plan, actions };
+}
+
+function isBreached(st: MemoryStewardState, policy: MemoryStewardPolicy): boolean {
+  return st.kpi.seats_failed > 0 || st.kpi.canary_recall_hit_rate < policy.canaryRecallHitRateMin;
 }
 
 export function liveMemoryStewardDeps(env: BodyEnv): MemoryStewardDeps {

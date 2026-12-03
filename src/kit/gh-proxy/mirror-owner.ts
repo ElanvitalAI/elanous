@@ -589,7 +589,14 @@ export function retireLegacyMirrorWriters(opts: RetireLegacyMirrorWritersOptions
   };
 
   if (opts.writeReceipt !== false && !dryRun) {
-    writeJsonAtomic(mirrorOwnerReceiptPath(opts.stateRoot), receipt);
+    const existing = readMirrorOwnerReceipt(opts.stateRoot);
+    // Idempotence: a no-op green re-run (nothing left to retire) must not clobber the receipt of
+    // the run that actually retired the writers — e.g. after a process restart the persisted
+    // receipt stays the audit trail of record.
+    const isNoOpGreen = actions.length === 0 && failedCount === 0 && after.singleOwner && mirrorGuardStopped;
+    if (!(isNoOpGreen && existing?.ok === true)) {
+      writeJsonAtomic(mirrorOwnerReceiptPath(opts.stateRoot), receipt);
+    }
   }
   return receipt;
 }
