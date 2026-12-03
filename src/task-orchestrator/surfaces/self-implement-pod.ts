@@ -2283,6 +2283,15 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         retryFromMemoryLimit = typeof intent.data.from === 'string' ? intent.data.from : undefined;
       }
     } catch (error) { recoveryError = `OOM 재시도 원장 판독 실패: ${error instanceof Error ? error.message : String(error)}`; }
+    if (oomRetried) {
+      // 칸59 TA-RETRY-VISIBLE-NO-AUTO — 재발사(OOM 재시도 회수)마다 원장 행: launch 전에 회수 자체를 3289 패턴(appendRunLedgerEntry + ledgerDir,
+      //   attempt 필드는 3345-3347 의 oomRetried ? 2 : 1 패턴)으로 남긴다. 실제 재발사는 기존 started 행(POD_LAUNCH_STARTED_EVENT)이
+      //   attempt: 2 로 다시 기록한다. POD_LAUNCH_STARTED_EVENT 를 여기에 재사용하면 pod-launch-history 시작/종료 짝이 깨지므로 별도 이벤트로 남긴다.
+      try {
+        appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-oom-retry-recall', timestamp: new Date((options.now ?? Date.now)()).toISOString(),
+          data: { job: name, childRunId, attempt: oomRetried ? 2 : 1, fromChildRunId: retryFromChildRunId, ...(retryFromMemoryLimit ? { from: retryFromMemoryLimit } : {}), ...(memoryLimit ? { to: memoryLimit } : {}) } }, ledgerDir);
+      } catch (error) { debug.log('self-implement.pod', 'oom-retry-recall-ledger-unavailable', { job: name, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
+    }
     const args = [
       ...(input.base ? ['--base', input.base] : []),
       ...(input.autoMerge ? ['--merge-by-host'] : []),

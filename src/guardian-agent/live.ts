@@ -8,11 +8,10 @@ import { appendOnce } from '../msg/hand-raise-ladder.js';
 import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView, type HandIn } from './body.js';
-import { LOCAL_HOSTS, probeHost, type HostProbe } from './hosts.js';
+import { probeHost, type HostProbe } from './hosts.js';
+import { pulseProbeHosts, resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
 import { auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
 
-/** Hosts the guardian sanitizes (HQ included — it is never a routing target, but its orphans are reaped too). */
-export const SANITIZE_HOSTS = [...LOCAL_HOSTS, 'mshq'] as const;
 export const routePath = (stateRoot: string): string => join(stateRoot, 'res', 'route.json');
 export const ROUTE_FRESH_MS = 15 * 60_000;
 
@@ -29,10 +28,12 @@ export interface GuardianLive { readonly view: GuardianView; readonly ports: Gua
 export function guardianLive(now: Date = new Date()): GuardianLive {
   const stateRoot = effectiveInstanceRoot();
   const me = hostname().split('.')[0]!.toLowerCase();
-  const probes: HostProbe[] = LOCAL_HOSTS.map(h => probeHost(h));
+  // CLOUD-HQ-FORMAL: probe and sanitize sets come from resource facts (capacity hosts ⊕ the HQ) — no office host list.
+  const facts = resourceFacts().hosts;
+  const probes: HostProbe[] = pulseProbeHosts(facts).map(h => probeHost(h));
   const procs = new Map<string, readonly Proc[] | null>();
   const registry = new Map<string, readonly Registration[]>();
-  for (const h of SANITIZE_HOSTS) {
+  for (const h of sanitizeHosts(facts)) {
     procs.set(h, listProcs(h));
     registry.set(h, h === me ? readLocalRegistry(stateRoot) : remoteRegistry(h));
   }

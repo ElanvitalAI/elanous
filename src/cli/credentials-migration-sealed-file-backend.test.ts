@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, fsyncSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
@@ -46,4 +46,54 @@ test('occupied aliases, unrelated values and partial marker state all refuse wit
       expect(readFileSync(path, 'utf8')).toBe(before);
     } finally { resetElanousConfigDir(); rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+test('CRED-MOVE-OUTCOME-AMBIGUITY: pre-rename fsync/rename failure reports not-applied and leaves store empty for clean retry', async () => {
+  for (const mode of ['temp-fsync', 'rename'] as const) {
+    const root = mkdtempSync(join(tmpdir(), `sealed-file-${mode}-`));
+    try {
+      setElanousConfigDir(root);
+      selectBackendFromConfig();
+      const path = join(root, 'secrets.json');
+      const faulty = defaultFileSealedBackend(mode === 'temp-fsync'
+        ? { fsyncSync: () => { throw new Error('EIO temp fsync'); } }
+        : { renameSync: () => { throw new Error('EIO rename'); } });
+
+      expect(await faulty!.commitEmptyStaticBatch(first)).toBe('not-applied');
+      expect(existsSync(path)).toBe(false);
+      expect(readdirSync(root).some((name) => name.endsWith('.sealed.tmp'))).toBe(false);
+
+      // Retrying with a healthy backend applies cleanly.
+      expect(await defaultFileSealedBackend()!.commitEmptyStaticBatch(first)).toBe('applied');
+      const saved = JSON.parse(readFileSync(path, 'utf8'));
+      expect(saved.secrets.exa).toBe('synthetic-only-value');
+      expect(saved.secrets[`migration:sealed:${first.bundleId}`]).toBe(first.envelopeSha256);
+    } finally { resetElanousConfigDir(); rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('CRED-MOVE-OUTCOME-AMBIGUITY: post-rename dir fsync failure reports needs-verification and retry confirms already-applied', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sealed-file-dir-fsync-'));
+  try {
+    setElanousConfigDir(root);
+    selectBackendFromConfig();
+    const path = join(root, 'secrets.json');
+    let fsyncCalls = 0;
+    const faultyDirFsync = defaultFileSealedBackend({
+      fsyncSync: (fd) => {
+        fsyncCalls += 1;
+        if (fsyncCalls === 2) throw new Error('EIO dir fsync');
+        return fsyncSync(fd);
+      },
+    });
+
+    expect(await faultyDirFsync!.commitEmptyStaticBatch(first)).toBe('needs-verification');
+    // Atomic rename already persisted static value + marker together.
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    expect(saved.secrets.exa).toBe('synthetic-only-value');
+    expect(saved.secrets[`migration:sealed:${first.bundleId}`]).toBe(first.envelopeSha256);
+
+    // Idempotent retry confirms exact readback match as already-applied.
+    expect(await defaultFileSealedBackend()!.commitEmptyStaticBatch(first)).toBe('already-applied');
+  } finally { resetElanousConfigDir(); rmSync(root, { recursive: true, force: true }); }
 });

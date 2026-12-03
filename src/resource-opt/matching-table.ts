@@ -18,7 +18,7 @@ export const RESOURCE_OPT_JUDGE_AGE_MS = 30 * 60_000;
 export const RESOURCE_OPT_ROW_CAP = 20;
 
 export interface PaneIn { seat?: string; state: string; since?: number }
-export interface CellIn { id: string; title: string; status: string; owner?: string; priority?: string; updatedAt: string; evidence?: string; reserve?: true; updatedBy?: string; writer?: { seat: string; at: string } }
+export interface CellIn { id: string; title: string; status: string; owner?: string; priority?: string; updatedAt: string; evidence?: string; reserve?: true; updatedBy?: string; writer?: { seat: string; at: string }; predecessors?: readonly string[] }
 export interface PrIn { number: number; headSha: string; branch: string; title?: string; isDraft: boolean }
 export interface JudgeIn { id: string; owner?: string | null; sinceMs: number; pr?: number }
 
@@ -59,6 +59,13 @@ export interface MatchingInput {
    * through to the next idle seat. Absent = every pair fits (the pre-policy table). A throw = fits.
    */
   seatFit?: (seat: string, cellId: string) => { readonly ok: boolean; readonly area?: boolean };
+  /**
+   * STEWARD-MATCHING-POOL-AND-PREDECESSOR-GUARD — may this seat be handed cells (seat-roles `pool` flag)? A cell owned
+   * by a pool:false seat is its owner's own disposition (the coordinator lends it via pool.lend when it chooses), so it
+   * never becomes an assign row — not back to the idle owner, not handed to another seat. Absent = the pre-guard table
+   * (every owner eligible). A throw = eligible (fail-soft, like seatFit).
+   */
+  isPoolSeat?: (seat: string) => boolean;
 }
 
 export type MatchingRow =
@@ -137,8 +144,18 @@ export function buildMatchingTable(input: MatchingInput): MatchingTable {
     if (!w || !pull) return false;
     return liveWriter(cell, { nowMs: input.now, ...(idlePane.has(w) ? {} : { activityMs: input.now }) }, pull.policy) !== undefined;
   };
+  // STEWARD-MATCHING-POOL-AND-PREDECESSOR-GUARD: a cell whose predecessors are not all green (or done — the same
+  // every-met rule the work door uses, kit/work-pull) is not claimable yet, and a cell owned by a pool:false seat is
+  // its owner's own disposition — neither is the steward's to auto-assign, so neither becomes an assign row. A
+  // predecessor this board cannot see is fail-closed (never offered).
+  const poolOf = (seat: string): boolean => { try { return input.isPoolSeat?.(seat) !== false; } catch { return true; } };
+  const statusById = new Map(input.cells.map((cell) => [cell.id, cell.status] as const));
+  const predecessorsMet = (cell: CellIn): boolean => (cell.predecessors ?? []).every((p) => { const s = statusById.get(p); return s === 'green' || s === 'done'; });
   const open = input.cells.filter((cell) => cell.status === 'yellow' && !judgeIds.has(cell.id))
-    .filter((cell) => !pull || (pullClass(cell, pull.policy) !== 'never' && !writing(cell))).flatMap((cell) => {
+    .filter((cell) => !pull || (pullClass(cell, pull.policy) !== 'never' && !writing(cell)))
+    .filter(predecessorsMet)
+    .filter((cell) => { const owner = ownerSeat(cell.owner); return owner === null || poolOf(owner); })
+    .flatMap((cell) => {
     const owner = ownerSeat(cell.owner);
     const updated = Date.parse(cell.updatedAt);
     const stalled = Number.isFinite(updated) && input.now - updated >= RESOURCE_OPT_STALL_MS;

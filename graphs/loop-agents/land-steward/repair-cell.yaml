@@ -1,0 +1,27 @@
+# LAND-REPAIR-CELL-AUTO (OP 12-03) — policy of the land steward's repair-cell step (src/land-graph/repair-cell.ts).
+# A refused PR whose finisher path is exhausted (no finisher kind for its class · or the finisher job for this head ended
+# failed / conflict) becomes one hand-pullable board cell LAND-REPAIR-<PR> on the current board — `eln work next` hands it
+# out (owner = a coordinator → a hand claims it as WRITER · graphs/policies/work-pull.yaml coordinator_depths).
+# Before: only an incident mail to the author seat (usually a gone hand) — ~110 refused PRs, 23+ idle hands.
+# Read by name; change a value here, not in TS. There is no on/off switch — scope is the class list below.
+version: 1
+# Most new cells per land tick (live adds and plan/shadow would-adds alike).
+per_tick_max: 5
+cell:
+  id_prefix: LAND-REPAIR-
+  priority: P0
+  dispatch_kind: code
+  # A coordinator seat: work-pull hands it to a hand as WRITER.
+  owner: OP
+# Refusal class → the prescription line written into the cell body. A class not listed never gets a cell.
+classes:
+  no-receipt: "the finisher's pregate --light ended without a green receipt — read the PREGATE-RED receipt, fix the red steps, push"
+  stale-head: "the finisher's pregate --light on the new head ended without a green receipt — read the PREGATE-RED receipt, fix, push"
+  pregate-red: "pregate RED on non-mechanical steps (autofix declined) — fix the red steps the receipt names, push"
+  merge-conflict: "smart-merge (rerere · structural · LLM capsule) could not merge origin/main — merge it by hand, resolve, push (never force)"
+  stale-base-revert: "the merge result would revert main — merge origin/main into the branch by hand, keep main's lines, push"
+  ratchet-preflight: "a repo ratchet refuses the merge result — run the named ratchet (scripts/ratchets/*) on the branch, fix or lower the count, push"
+  test-interference: "test-interference ratchet — fix the named pattern in the PR's test files (shared state · real timers · global mocks), push"
+  tsc: "typecheck fails on the merge result — merge origin/main, fix the type errors of the PR's files, push"
+  baseline-failing-focused: "focused tests fail on the head and not on main — fix the failing tests the receipt names, push"
+  isolation-gate: "the TA isolation gate refuses the head — fix the isolation finding the receipt names, push"

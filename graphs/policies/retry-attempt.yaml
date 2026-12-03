@@ -1,0 +1,3 @@
+# TA-RETRY-VISIBLE-NO-AUTO: stop automatic relaunch after repeated failures.
+max_consecutive_same_class: 2
+max_retry_attempts: 3

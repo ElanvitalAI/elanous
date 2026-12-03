@@ -48,6 +48,30 @@ import { answerMemberBoardSessionCall, isMemberBoardSessionCall, type MemberBoar
 
 const STATUS_PREFIX = 'ELANOUS_TUI_BG_STATUS\t';
 const capsuleListeners = new Map<string, Set<(event: CapsuleEvent) => void>>();
+/** CAPSULE-DONE-WAKES-HAND — a session's chat child exited (its detached capsules die or finish into a closed pipe). */
+const childExitListeners = new Map<string, Set<(exit: LocalChatChildExit) => void>>();
+
+/** CAPSULE-DONE-WAKES-HAND — what one exiting chat child leaves behind: ONLY its own capsules still running (a newer
+ *  child of the same session that started during this child's stderr drain is not touched — JUD #42260 must ②). */
+export interface LocalChatChildExit {
+  readonly capsuleIds: readonly string[];
+}
+
+/** Per-child bookkeeping of the capsules a child reported (progress → running · done → gone). Exported for tests. */
+export function createChildCapsuleLedger() {
+  const running = new Set<string>();
+  return {
+    accept(event: CapsuleEvent): void {
+      if (event.type === 'capsule-progress') running.add(event.capsuleId);
+      else running.delete(event.capsuleId);
+    },
+    exit(): LocalChatChildExit {
+      const capsuleIds = [...running];
+      running.clear();
+      return { capsuleIds };
+    },
+  };
+}
 let nextSidetabHandler: NextSidetabHandler | null = null;
 let nextSidetabIpcEnabled = false;
 let nextRunShellCardHandler: ((command: string, callId: string) => Promise<ApprovalOutcome>) | null = null;
@@ -182,6 +206,8 @@ class LocalChatSession {
   private readonly writeInput: (payload: string) => Promise<void>;
   private waiting: WaitingTurn | null = null;
   private stderrTail = '';
+  /** CAPSULE-DONE-WAKES-HAND — this child's own running capsules (its exit orphans only these). */
+  private readonly capsules = createChildCapsuleLedger();
   private closed = false;
   private closing: Promise<void> | null = null;
   private invalidated = false;
@@ -315,6 +341,7 @@ class LocalChatSession {
           emitTurnLife('turn-life:capsule-done-received', { sessionId, capsuleId: event.capsuleId, kind: event.kind,
             status: event.status, listeners: capsuleListeners.get(sessionId)?.size ?? 0 });
         }
+        if (event) this.capsules.accept(event);
         if (event) for (const listener of capsuleListeners.get(sessionId) ?? []) {
           try { listener(event); } catch { /* capsule observers cannot break the child */ }
         }
@@ -488,6 +515,12 @@ class LocalChatSession {
       this.invalidate();
       if (sessions.get(sessionId) === this) sessions.delete(sessionId);
       await drainStderrAfterExit();
+      // CAPSULE-DONE-WAKES-HAND — after the last frame this child could still deliver (bounded drain above). The notice
+      // names THIS child's capsules only: a replacement child spawned meanwhile keeps its own (JUD #42260 must ②).
+      const exit = this.capsules.exit();
+      for (const listener of childExitListeners.get(sessionId) ?? []) {
+        try { listener(exit); } catch { /* exit observers cannot break teardown */ }
+      }
       this.fail(new Error(this.stderrTail || (stdoutClosedWhileAlive ? 'REPL stdout closed' : `chat exit ${code}`)));
     });
   }
@@ -739,6 +772,17 @@ export function onLocalChatCapsuleEvent(sessionId: string, listener: (event: Cap
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) capsuleListeners.delete(sessionId);
+  };
+}
+
+/** CAPSULE-DONE-WAKES-HAND — this session's chat child exited (after its stderr drain). Returns the unsubscribe. */
+export function onLocalChatChildExit(sessionId: string, listener: (exit: LocalChatChildExit) => void): () => void {
+  const listeners = childExitListeners.get(sessionId) ?? new Set();
+  listeners.add(listener);
+  childExitListeners.set(sessionId, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) childExitListeners.delete(sessionId);
   };
 }
 

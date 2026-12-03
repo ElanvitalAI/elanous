@@ -233,7 +233,7 @@ export function runHqMoveSimulation(root: string, fault: HqMoveFault = 'none', r
     return { status: 2, stdout: '', stderr: `unexpected simulated SSH command: ${command.slice(0, 80)}` };
   };
   const transfer = transferHq('promote', true, {
-    store, run, confirm: () => true, home: SOURCE_ALIAS,
+    store, run, confirm: () => true, home: SOURCE_ALIAS, standby: TARGET_ALIAS,
     mirrorCheck: (host) => checkPromotionMirror(host, promotionRunner(store, fault, fixture, { ok: false }, runtime)),
     promote: (host) => promoteHq(host, true, promotionRunner(store, fault, fixture, copied, runtime)),
     reallocatePools: (from, to) => fault === 'stale-pool' ? null : reallocatePoolsThroughRunner(from, to, (host, command) => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-TRAIN-CLEANUP-COMPLETION-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Detached train cleanup watchers record SSH failures, non-zero exit codes, and timeouts in tmp-cleanup.json without blocking the verdict path"
+    }
+  }
+}

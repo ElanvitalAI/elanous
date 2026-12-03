@@ -1,6 +1,6 @@
 // 수호자 — rotating maintenance windows (CEO 11-27 11:3x «머신 자원들은 정비 작업을 위해 2시간씩 유휴 시간»).
 import { describe, expect, test } from 'bun:test';
-import { DEFAULT_MAINTENANCE_POLICY, inMaintenance, maintStateOf, overlapsCut, planMaintenance, POOL, resolveMaintenancePolicy, runMaintenanceTick, scheduleLines, type MaintHostIn, type MaintPorts, type MaintState } from './maintenance.js';
+import { DEFAULT_MAINTENANCE_POLICY, digestLine, inMaintenance, maintStateOf, MAINT_STEPS, overlapsCut, planMaintenance, POOL, resolveMaintenancePolicy, runMaintenanceSteps, runMaintenanceTick, scheduleLines, type MaintHostIn, type MaintPorts, type MaintState } from './maintenance.js';
 import { maintStateEvent } from './maintenance.js';
 import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
@@ -127,5 +127,20 @@ describe('runMaintenanceTick', () => {
     const applied: string[] = [];
     runMaintenanceTick({ ...ports, policy: () => ({ ...P, apply: true }), run: (_h, c) => { applied.push(c); return { ok: true, out: '' }; } }, now);
     expect(applied.some(c => c.includes('branch -d'))).toBe(true);
+  });
+});
+
+describe('codex-version drift step (CODEX-VERSION-PIN-ALL-HOSTS)', () => {
+  test('non-destructive sanitize step compares PATH codex with the highest codex-pin and its report flows into the digest', () => {
+    const step = MAINT_STEPS.find(s => s.id === 'codex-version');
+    expect(step).toBeDefined();
+    expect(step!.dry).toBeUndefined(); // report only — never a destructive step, so no dry variant either
+    expect(step!.cmd).toContain('codex --version');
+    expect(step!.cmd).toContain('codex-pin');
+    // runs even under the default dry-count policy (non-destructive) and the drift line reaches the digest
+    const steps = runMaintenanceSteps('msb1', P, () => ({ ok: true, out: 'DRIFT pin=0.173.0 actual=codex-cli 0.167.1' }));
+    expect(steps.find(s => s.id === 'codex-version')).toMatchObject({ ok: true, out: 'DRIFT pin=0.173.0 actual=codex-cli 0.167.1', dry: false });
+    const line = digestLine({ host: 'msb1', kind: 'begin', why: 'drained — sanitize · health · rail check', next: POOL }, steps);
+    expect(line).toContain('codex-version DRIFT pin=0.173.0 actual=codex-cli 0.167.1');
   });
 });

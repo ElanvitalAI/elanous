@@ -18,6 +18,13 @@ const standbyManagedServices: readonly HqManagedServiceLabel[] = [
 
 const standbyPlistPathFor = (label: string): string => `$HOME/Library/LaunchAgents/${label}.plist`;
 
+/** Service manager of the standby host: macOS launchd plist or Linux systemd --user unit. */
+export type StandbyServicePlatform = 'darwin' | 'linux';
+
+/** Same location `sshServiceController` (transfer.ts) starts and stops on Linux. */
+const standbyServiceFilePath = (home: string, label: string, platform: StandbyServicePlatform): string =>
+  platform === 'linux' ? `${home}/.config/systemd/user/${label}.service` : `${home}/Library/LaunchAgents/${label}.plist`;
+
 export interface StandbyHqServiceSpec {
   readonly label: HqManagedServiceLabel;
   readonly plistPath: string;
@@ -35,6 +42,7 @@ export interface StandbyPlistOptions {
   readonly execPath?: string;
   readonly pathEnv?: string;
   readonly nexusPort?: number;
+  readonly platform?: StandbyServicePlatform;
 }
 
 function xmlEscape(text: string): string {
@@ -62,7 +70,9 @@ export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServi
   const execPath = opts.execPath ?? 'bun';
   const port = opts.nexusPort ?? defaultHqNexusPort;
   const binDir = `${home}/.local/bin`;
-  const pathEnv = opts.pathEnv ?? `${binDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+  const pathEnv = opts.pathEnv ?? (opts.platform === 'linux'
+    ? `${home}/.bun/bin:${binDir}:/usr/local/bin:/usr/bin:/bin`
+    : `${binDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`);
 
   const baseEnv: Record<string, string> = {
     HOME: home,
@@ -85,9 +95,10 @@ export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServi
     }
   };
 
+  const platform = opts.platform ?? 'darwin';
   return standbyManagedServices.map(label => ({
     label,
-    plistPath: `${home}/Library/LaunchAgents/${label}.plist`,
+    plistPath: standbyServiceFilePath(home, label, platform),
     stateDir,
     programArguments: argsFor(label),
     environment: baseEnv,
@@ -127,6 +138,41 @@ export function renderStandbyServicePlist(spec: StandbyHqServiceSpec): string {
     '  <true/>',
     '</dict>',
     '</plist>',
+    '',
+  ].join('\n');
+}
+
+/**
+ * TRAIN-HELPER-FROM-INSTALL: a service must run code from the installed package. `seat-state/` holds operational
+ * state (queues, journals); a service that executes a script from there breaks when that folder lacks its helpers.
+ */
+export function standbyServiceCodeFromSeatState(spec: StandbyHqServiceSpec): string[] {
+  return spec.programArguments.filter(arg => /(^|\/)seat-state\//u.test(arg));
+}
+
+function systemdQuote(arg: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/u.test(arg) ? arg : `"${arg.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+/**
+ * Render a systemd --user unit for an inactive standby HQ service. No [Install] section: the unit is never enabled,
+ * it starts only when the HQ lease drives `systemctl --user start` (transfer ⑧b) — the Linux twin of RunAtLoad=false.
+ */
+export function renderStandbyServiceSystemdUnit(spec: StandbyHqServiceSpec): string {
+  const env = Object.entries(spec.environment)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `Environment=${systemdQuote(`${k}=${v}`)}`);
+  return [
+    '[Unit]',
+    `Description=elanous HQ ${spec.label} (standby · lease-driven · installed package)`,
+    'After=network-online.target',
+    '',
+    '[Service]',
+    ...env,
+    // systemd resolves a bare ExecStart name in its own fixed dirs, not Environment=PATH (bun lives in ~/.bun/bin).
+    `ExecStart=${spec.programArguments[0]?.startsWith('/') ? '' : '/usr/bin/env '}${spec.programArguments.map(systemdQuote).join(' ')}`,
+    'Restart=always',
+    'RestartSec=5',
     '',
   ].join('\n');
 }
@@ -193,9 +239,12 @@ export function ensureStandbyServicePlists(input: {
   readonly cliPath?: string;
   readonly execPath?: string;
   readonly nexusPort?: number;
+  readonly platform?: StandbyServicePlatform;
 }): StandbyPlistInstallResult {
+  const platform = input.platform ?? 'darwin';
   const specs = standbyHqServiceSpecs({
     home: input.home,
+    platform,
     ...(input.stateDir ? { stateDir: input.stateDir } : {}),
     ...(input.cliPath ? { cliPath: input.cliPath } : {}),
     ...(input.execPath ? { execPath: input.execPath } : {}),
@@ -206,16 +255,23 @@ export function ensureStandbyServicePlists(input: {
   const failed: string[] = [];
 
   for (const spec of specs) {
-    const existsRes = input.run(input.host, `test -f ${shellQuote(spec.plistPath)} && grep -q ${shellQuote(spec.stateDir)} ${shellQuote(spec.plistPath)}`);
+    if (standbyServiceCodeFromSeatState(spec).length > 0) {
+      failed.push(spec.label);
+      continue;
+    }
+    // A file that runs code from seat-state/ (hand-written before this writer existed) is rewritten, not kept.
+    const existsRes = input.run(input.host, `test -f ${shellQuote(spec.plistPath)} && grep -q ${shellQuote(spec.stateDir)} ${shellQuote(spec.plistPath)} && ! grep -Eq '(^|[ /="])seat-state/[^ ]*\\.(py|sh|mjs|js|ts)' ${shellQuote(spec.plistPath)}`);
     if (existsRes.status === 0) {
       alreadyPresent.push(spec.label);
       continue;
     }
-    const xml = renderStandbyServicePlist(spec);
-    const b64 = Buffer.from(xml, 'utf8').toString('base64');
+    const body = platform === 'linux' ? renderStandbyServiceSystemdUnit(spec) : renderStandbyServicePlist(spec);
+    const b64 = Buffer.from(body, 'utf8').toString('base64');
+    const dir = spec.plistPath.slice(0, spec.plistPath.lastIndexOf('/'));
+    const reload = platform === 'linux' ? ' && { systemctl --user daemon-reload || true; }' : '';
     const writeRes = input.run(
       input.host,
-      `mkdir -p ${shellQuote(`${input.home.replace(/\/+$/u, '')}/Library/LaunchAgents`)} && printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(spec.plistPath)} && chmod 644 ${shellQuote(spec.plistPath)}`,
+      `mkdir -p ${shellQuote(dir)} && printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(spec.plistPath)} && chmod 644 ${shellQuote(spec.plistPath)}${reload}`,
     );
     if (writeRes.status === 0) installed.push(spec.label);
     else failed.push(spec.label);
@@ -223,7 +279,7 @@ export function ensureStandbyServicePlists(input: {
 
   const ok = failed.length === 0;
   const measurement = ok
-    ? `host=${input.host} installed=${installed.length} existing=${alreadyPresent.length} total=${specs.length} (inactive)`
+    ? `host=${input.host} platform=${platform} installed=${installed.length} existing=${alreadyPresent.length} total=${specs.length} (inactive)`
     : `host=${input.host} failed=${failed.join(',')}`;
   return { ok, host: input.host, installed, alreadyPresent, failed, measurement };
 }

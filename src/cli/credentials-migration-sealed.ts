@@ -21,6 +21,28 @@ interface SealedMetadata {
 interface SealedEnvelope extends SealedMetadata { ciphertext: string }
 interface SealedContents extends SealedMetadata { staticSecrets: Record<string, string> }
 
+export type SealedBatchCommitStatus =
+  | 'applied'
+  | 'already-applied'
+  | 'conflict'
+  | 'not-applied'
+  | 'needs-verification';
+
+export type SealedImportUncommittedOutcome = 'not-applied' | 'needs-verification' | 'conflict';
+
+/** Carries the readback-verified storage outcome without ever leaking secret values. */
+export class SealedImportOutcomeError extends Error {
+  readonly outcome: SealedImportUncommittedOutcome;
+  readonly bundleId: string;
+
+  constructor(outcome: SealedImportUncommittedOutcome, bundleId: string) {
+    super('SEALED_MIGRATION_REFUSED');
+    this.name = 'SealedImportOutcomeError';
+    this.outcome = outcome;
+    this.bundleId = bundleId;
+  }
+}
+
 /** The backend must compare empty slots and commit the entire batch plus marker in one transaction. */
 export interface AtomicSealedStaticBackend {
   readonly atomicBatchAndMarker: true;
@@ -28,7 +50,7 @@ export interface AtomicSealedStaticBackend {
     readonly bundleId: string;
     readonly envelopeSha256: string;
     readonly staticSecrets: Readonly<Record<string, string>>;
-  }): Promise<'applied' | 'already-applied' | 'conflict'>;
+  }): Promise<SealedBatchCommitStatus>;
 }
 
 export interface SealedImportApproval {
@@ -143,11 +165,14 @@ export async function importSealedStaticMigration(input: {
   validateStaticSecrets(contents.staticSecrets);
   // The backend's single transaction must reject occupied aliases, changed markers and partial state.
   const envelopeSha256 = sha256(input.serialized);
-  let status: 'applied' | 'already-applied' | 'conflict';
+  let status: SealedBatchCommitStatus;
   try {
     status = await input.backend.commitEmptyStaticBatch({ bundleId: contents.bundleId,
       envelopeSha256, staticSecrets: contents.staticSecrets });
   } catch { reject(); }
+  if (status === 'not-applied' || status === 'needs-verification' || status === 'conflict') {
+    throw new SealedImportOutcomeError(status, contents.bundleId);
+  }
   if (status !== 'applied' && status !== 'already-applied') reject();
   return { bundleId: contents.bundleId, envelopeSha256, staticCount: Object.keys(contents.staticSecrets).length, status };
 }

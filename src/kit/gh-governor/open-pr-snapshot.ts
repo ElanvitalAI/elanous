@@ -38,6 +38,10 @@ export interface SnapshotDeps {
   readonly alive?: (pid: number) => boolean;
   /** Per-call timeout of one gh child (ms). */
   readonly timeoutMs?: number;
+  /** OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF: the local git repo whose synced refs answer >100-file heads (API 0). Absent = REST paginate as before. */
+  readonly localRepo?: string;
+  /** Local git runner for the files shortcut (default spawnSync git). */
+  readonly git?: LocalGitRunner;
 }
 
 /** A PR left out of one snapshot: its head moved between the list and the files read, or its files were unreadable. */
@@ -164,9 +168,12 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
       if (sameHead && node!.files?.pageInfo?.hasNextPage === false && Array.isArray(nodes)) {
         files.set(keyOf(m.number, m.head), nodes.map(f => String(f?.path ?? '')).filter(Boolean)); continue;
       }
-      // > 100 files: REST pages for that PR · pushed between the list and this read / unreadable: that PR is left out of this
-      // snapshot (no partial file set) and its files are read again on the next refresh (not cached).
-      const paged = sameHead && node!.files?.pageInfo?.hasNextPage === true ? restFiles(d, m.number, opts) : null;
+      // > 100 files: the synced local ref answers first (OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF · API 0); REST pages only when the
+      // local diff is unavailable. Pushed between the list and this read / unreadable: that PR is left out of this snapshot
+      // (no partial file set) and its files are read again on the next refresh (not cached).
+      const paged = sameHead && node!.files?.pageInfo?.hasNextPage === true
+        ? (localPrFiles(d, m.number, 'origin/main', d.policy.localGitLatest.prRefPrefix, opts) ?? restFiles(d, m.number, opts))
+        : null;
       if (!paged) { skipped.push({ number: m.number, head: m.head, why: node && !sameHead ? 'head-moved' : 'files-unreadable' }); continue; }
       files.set(keyOf(m.number, m.head), paged);
     }
@@ -186,6 +193,20 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
 function restFiles(d: SnapshotDeps, n: number, opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): string[] | null {
   const r = d.run(['api', `repos/{owner}/{repo}/pulls/${n}/files?per_page=100`, '--paginate', '--jq', '.[].filename'], opts);
   return r.ok ? text(r.stdout).split('\n').map(s => s.trim()).filter(Boolean) : null;
+}
+
+/**
+ * OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF: > 100 files answered from the synced local ref
+ * (`git diff --name-only <mainRef>...<prRefPrefix>/<n>` — the latest-refresh already synced every open head, API 0).
+ * null = no local repo / diff failed → the caller falls back to REST paginate.
+ */
+function localPrFiles(d: SnapshotDeps, n: number, mainRef: string, prRefPrefix: string, opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): string[] | null {
+  const repo = d.localRepo;
+  if (!repo) return null;
+  const ref = `${prRefPrefix.replace(/\/+$/, '')}/${n}`;
+  const diff = (d.git ?? defaultLocalGitRunner)(repo, ['diff', '--name-only', `${mainRef}...${ref}`], opts.timeoutMs);
+  if (diff.status !== 0) return null;
+  return [...new Set(diff.stdout.split('\n').map(s => s.trim()).filter(Boolean))].sort();
 }
 
 const fromFile = (f: SnapshotFile, source: 'cache' | 'stale'): SnapshotRead =>

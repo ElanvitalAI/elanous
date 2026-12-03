@@ -68,12 +68,14 @@ nodes:
     recipe: 'cmd:ops-step'
     max_visits: 1
     # .md-only diffs skip the type check (same rule as the old chain)
-    input: { run: 'M=$(git rev-parse origin/main); test -z "$(git diff --name-only "$M...$OPS_IN_HEAD" | grep -v "\.md$" | head -1)" || zsh "$OPS_SEAT_STATE/OP/tools/enqueue-tsc-preflight.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" "$PWD"', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+    # LAND-CHECKS-REMOTE-BY-CAPACITY: tsc and isolation run on the host with the most free capacity (src/land-graph/land-checks-remote.ts ·
+    # one bundle → scp → ssh bash -s scripts/land/*-remote.sh · graphs/policies/land-checks-remote.yaml) — HQ only does the git merge.
+    input: { run: 'M=$(git rev-parse origin/main); test -z "$(git diff --name-only "$M...$OPS_IN_HEAD" | grep -v "\.md$" | head -1)" || bun src/land-graph/land-checks-remote.ts tsc "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo .', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
   - node_id: isolation
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
-    input: { run: 'zsh "$OPS_SEAT_STATE/OP/tools/isolation-merge-check.sh" "$OPS_IN_HEAD" "$(git rev-parse origin/main)"', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+    input: { run: 'bun src/land-graph/land-checks-remote.ts isolation "$OPS_IN_PR" "$OPS_IN_HEAD" "$(git rev-parse origin/main)" --repo .', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
   - node_id: waiver
     kind: agent
     recipe: 'cmd:ops-step'

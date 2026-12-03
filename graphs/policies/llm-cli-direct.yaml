@@ -1,0 +1,20 @@
+# LLM-CLI-DIRECT ratchet policy (GRAPH-SCRIPT-LOGIC-RATCHET · 0.4.5 P0 · 대표 12-04 00:13 «코드·판단·LLM 노드를 다 써야»)
+# Read by scripts/ratchets/llm-cli-direct.ts. A script or Elan pack that runs an LLM CLI in prompt mode (`claude -p`,
+# `codex exec`, `gemini -p`, `agy -p`) skips the graph runner (no node, no ledger, no budget) and the Elanous brain layer
+# (no pacing, no account rotation). The door instead: a graph `prompt` / `agent` / `decision` node run by `eln graph run`,
+# or for Elans the brain layer (uses.yaml · src/loop-agent/role-llm.ts agentVoiceLlm · src/llm/acp-llm).
+version: 1
+# repo-relative directories scanned (tracked and untracked files under them)
+scopes: [scripts, seat-state, tools, graphs/loop-agents, packs]
+extensions: [.sh, .bash, .zsh, .ts, .js, .mjs, .cjs, .py, .yaml, .yml]
+# a file whose name matches one of these is not scanned (tests describe calls; this ratchet's own files name them)
+skip_name_markers: [.test., .spec., llm-cli-direct.]
+# CLI → the arguments that put it in one-shot prompt mode (interactive / login / version calls are not counted)
+clis:
+  claude: [-p, --print]
+  codex: [exec]
+  gemini: [-p, --prompt]
+  agy: [-p, --prompt, --print]
+# how many tokens after the CLI name the prompt-mode argument may appear (e.g. `codex -p seat exec` = 3)
+flag_window: 4
+door: "a graph prompt / agent / decision node (eln graph run) · Elans: the brain layer (role-llm agentVoiceLlm · acp-llm)"

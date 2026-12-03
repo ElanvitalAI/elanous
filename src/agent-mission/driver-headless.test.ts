@@ -56,7 +56,7 @@ describe('runAgentMission Claude headless execution', () => {
     expect(calls).toEqual(['auth', 'headless', 'evidence', 'commit']);
     expect(received?.cwd).toBe(dir);
     expect(received?.prompt).toBe('verbatim\nmission');
-    expect(received?.maxTurns).toBe(16);
+    expect(received?.maxTurns).toBe(200); // CAPSULE-RUN-TO-COMPLETION: worker-capability.yaml mission.headless_max_turns (was 16)
     expect(received?.env.ELANOUS_RUN_ID).toBeTruthy();
     expect(missionResult).toMatchObject({ ok: true, rounds: 2, evidencePath: join(dir, 'docs', 'PLAN-new.md'), committed: true, usedOmniCrawl: false });
     expect(missionResult.ptyId).toBeUndefined();

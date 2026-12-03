@@ -49,7 +49,14 @@ export interface PoolLadder {
   depthOf(seat: string): number;
 }
 
-export interface PoolPane { readonly state: string; readonly since: number }
+export interface PoolPane {
+  readonly state: string; readonly since: number;
+  /** WORKER-UNIFY-V2 profile (§19): the pane's own facts, carried onto the hand's row — the host it runs on, the OBSERVED model
+   *  (`els ls` model · decided at the origin host), its last event and the origin server's stall decision. */
+  readonly host?: string; readonly model?: string; readonly lastEventAtMs?: number; readonly stalled?: boolean;
+  /** WORKER-UNIFY census: the pane's federation address (`<host>:<local>` for a remote pane) — the one handle every supervisor reads/types through. */
+  readonly address?: string;
+}
 
 export interface HandPoolInput {
   readonly now: number;
@@ -87,6 +94,13 @@ export interface HandPoolEntry {
   readonly pane?: string;
   /** OWNER-IDLE-WAKE: the live pane is IDLE ≥ {@link OWNER_IDLE_WAKE_MS} while this hand owns the open `cell` — wake it. */
   readonly ownerIdle?: boolean;
+  /** WORKER-UNIFY-V2 profile (§19) — from the live pane (absent when the pane list was not read or the pane says none). */
+  readonly host?: string;
+  readonly model?: string;
+  readonly heartbeatAt?: number;
+  readonly stalled?: boolean;
+  /** WORKER-UNIFY census: the live pane's federation address (absent = no pane read). */
+  readonly address?: string;
 }
 
 const up = (s: string): string => s.trim().toUpperCase();
@@ -109,6 +123,13 @@ function cellLanded(evidence: string | undefined, landed: ReadonlySet<number> | 
 export function poolHands(seats: ReadonlySet<string>, ladder: PoolLadder): string[] {
   const hq = up(ladder.hq);
   return [...seats].map(up).filter((s) => s && s !== hq && !NOT_HANDS.has(s) && !isJudgeHand(s) && ladder.depthOf(s) >= 3).sort();
+}
+
+/** The pane facts a hand row carries (WORKER-UNIFY-V2 profile) — only the ones the pane list said. */
+function paneFacts(pane: PoolPane | undefined): Pick<HandPoolEntry, 'host' | 'model' | 'heartbeatAt' | 'stalled' | 'address'> {
+  if (!pane) return {};
+  return { ...(pane.host ? { host: pane.host } : {}), ...(pane.address ? { address: pane.address } : {}), ...(pane.model ? { model: pane.model } : {}),
+    ...(pane.lastEventAtMs !== undefined ? { heartbeatAt: pane.lastEventAtMs } : {}), ...(pane.stalled !== undefined ? { stalled: pane.stalled } : {}) };
 }
 
 export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
@@ -143,7 +164,7 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     if (input.panes && (!pane || pane.state === 'EXITED')) {
       const since = lastSeen(seat, owned, pane);
       out.push({ seat, home, state: 'no-pane', ...(cell ? { cell: cell.id } : {}), ...(since !== undefined ? { since } : {}), lent: false,
-        closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}) });
+        closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}), ...paneFacts(pane) });
       continue;
     }
     if (cell) {
@@ -152,16 +173,16 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
       const since = ms(claim?.at) ?? ms(cell.updatedAt);
       const ownerIdle = pane?.state === 'IDLE' && input.now - pane.since >= OWNER_IDLE_WAKE_MS;
       out.push({ seat, home, state: 'working', scope, cell: cell.id, ...(since !== undefined ? { since } : {}), lent: scope !== home, closeCandidate: false,
-        ...(pane ? { pane: pane.state } : {}), ...(ownerIdle ? { ownerIdle: true } : {}) });
+        ...(pane ? { pane: pane.state } : {}), ...(ownerIdle ? { ownerIdle: true } : {}), ...paneFacts(pane) });
       continue;
     }
     if (pane && BUSY_PANE.has(pane.state)) {
-      out.push({ seat, home, state: 'working', scope: home, since: pane.since, lent: false, closeCandidate: false, pane: pane.state });
+      out.push({ seat, home, state: 'working', scope: home, since: pane.since, lent: false, closeCandidate: false, pane: pane.state, ...paneFacts(pane) });
       continue;
     }
     const since = lastSeen(seat, owned, pane);
     out.push({ seat, home, state: 'idle', ...(since !== undefined ? { since } : {}), lent: false,
-      closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}) });
+      closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}), ...paneFacts(pane) });
   }
   return out;
 }

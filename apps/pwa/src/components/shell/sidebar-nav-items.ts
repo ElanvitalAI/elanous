@@ -1,8 +1,8 @@
-import { BookOpen, GitBranch, LayoutGrid, MessageSquare, Palette, Settings, TerminalSquare, type LucideIcon } from 'lucide-react';
+import { BookOpen, GitBranch, Home, Hash, LayoutGrid, MessageSquare, Palette, Settings, TerminalSquare, type LucideIcon } from 'lucide-react';
 import type { PwaRole } from '@/lib/pwa-role';
 import { visibleForRole } from '@/lib/route-maturity';
 
-export type NavGroupId = 'talk' | 'work' | 'make' | 'files' | 'settings';
+export type NavGroupId = 'talk' | 'rooms' | 'work' | 'make' | 'files' | 'settings';
 export type NavVisibility = 'public' | 'labs' | 'hidden';
 
 export interface SidebarNavItem {
@@ -17,6 +17,8 @@ export interface SidebarNavItem {
 
 export const NAV_GROUPS: readonly { id: NavGroupId; label: string; icon: LucideIcon; bottomTab: boolean }[] = [
   { id: 'talk', label: '대화', icon: MessageSquare, bottomTab: true },
+  // ROOMS-PWA-VIEW (12-04 00:06 «네 보이게») — its own tab, so «대화» stays one tap to Chat.
+  { id: 'rooms', label: 'Rooms', icon: Hash, bottomTab: true },
   { id: 'work', label: '실행', icon: GitBranch, bottomTab: true },
   { id: 'make', label: '만들기', icon: TerminalSquare, bottomTab: true },
   { id: 'files', label: '자료', icon: BookOpen, bottomTab: false },
@@ -105,6 +107,9 @@ export const NON_MENU_SIDEBAR_ROUTES: readonly NonMenuSidebarRoute[] = [
   { href: '/scraps', category: 'member-scraps', reason: '공유 완료 화면에서 여는 회원 본인의 저장한 스크랩 목록.' },
   { href: '/intake', category: 'beta-direct-link', reason: '소원 접수(intake) 화면 직접 진입점.' },
   { href: '/space', category: 'beta-direct-link', reason: '개인·기업 공간 홈 (데스크톱·PWA 같은 라우트 · ENT-SPACE-HOME).' },
+  { href: '/work', category: 'workflow-subflow', reason: '데스크톱 Home «Working now» 의 Watch 가 여는 Work 화면 — 칸반 · 캔버스 · 결과물 선반 (DESKTOP-WORK-CANVAS).' },
+  { href: '/home', category: 'workflow-subflow', reason: '데스크톱 첫 화면 Home — 데스크톱 레일·메뉴(⌘0)만 연다 (DESKTOP-HOME-FIRST-SCREEN).' },
+  { href: '/project', category: 'workflow-subflow', reason: '데스크톱 메뉴 Project(Cmd+5)가 여는 프로젝트 지침·지식 파일 패널 (DESKTOP-PROJECT-KNOWLEDGE).' },
   { href: '/agents', category: 'beta-direct-link', reason: '데스크톱 메뉴 Agents(Cmd+4)가 여는 연방 에이전트 목록 화면.' },
   { href: '/setup', category: 'provider-onboarding', reason: 'LLM provider 온보딩 진입점.' },
   { href: '/setup/done', category: 'provider-onboarding-complete', reason: 'LLM provider 온보딩 완료 화면.' },
@@ -114,6 +119,7 @@ export const NON_MENU_SIDEBAR_ROUTES: readonly NonMenuSidebarRoute[] = [
 
 export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = [
   { group: 'talk', href: '/chat', label: '채팅', hint: '채팅 (스트리밍 · multimodal · mic)', icon: MessageSquare },
+  { group: 'rooms', href: '/rooms', label: 'Rooms', hint: 'Rooms — members of your space and invited agents (@codex · @claude)', icon: Hash },
   { group: 'work', href: '/live-run', label: '런 장면', hint: '하니스 런 하나가 도는 장면 — 노드·간선 (라이브 · 리플레이)', icon: GitBranch },
   { group: 'work', href: '/board', label: '내 보드', hint: '회원 본인 앱의 진행 상태와 브리핑', icon: LayoutGrid },
   { group: 'make', href: '/term', label: '터미널', hint: '터미널 + agent dock', icon: TerminalSquare },
@@ -125,3 +131,8 @@ export const SIDEBAR_NAV_ITEMS: readonly SidebarNavItem[] = [
   { group: 'settings', href: '/settings', label: '설정', hint: '환경 + provider + theme', icon: Settings },
   { group: 'settings', href: '/credentials', label: '자격', hint: '넥서스 금고의 자격 슬롯 상태', icon: Settings },
 ] as const;
+
+/** DESKTOP-HOME-FIRST-SCREEN — rail items only the desktop window shows (its policy decides · a browser tab never lists them). */
+export const DESKTOP_RAIL_EXTRA_ITEMS: readonly SidebarNavItem[] = [
+  { group: 'talk', href: '/home', label: 'Home', hint: 'Home', icon: Home },
+];

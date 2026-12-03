@@ -52,6 +52,7 @@ export interface LedgerBoundPolicy {
   readonly pregateLookbackMin: number;
   readonly replyLookbackMin: number;
   readonly remoteIdleRetargetMin: number;
+  readonly idleReminderMin: number;
   readonly unblockReceiptGreenText: string;
   readonly unblockReceiptRedText: string;
   readonly unblockReplyText: string;
@@ -92,6 +93,7 @@ export function parseLedgerBoundPolicy(raw: unknown): LedgerBoundPolicy {
     pregateLookbackMin: num('pregate_lookback_min'),
     replyLookbackMin: num('reply_lookback_min'),
     remoteIdleRetargetMin: num('remote_idle_retarget_min'),
+    idleReminderMin: num('idle_reminder_min'),
     unblockReceiptGreenText: str('unblock_receipt_green_text'),
     unblockReceiptRedText: str('unblock_receipt_red_text'),
     unblockReplyText: str('unblock_reply_text'),

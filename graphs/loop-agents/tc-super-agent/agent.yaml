@@ -15,7 +15,7 @@ manifest:
   requires:
     executor: loop-agent@3.2
     kits: [kpi, loop-scale-out]
-    node_kinds: [shadow-agreement.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    node_kinds: [shadow-agreement.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: tc-super-agent
@@ -120,6 +120,7 @@ body:
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: reflect, kind: reflect, optional: true }
     - { node_id: plan, kind: plan, optional: true }
     - { node_id: learn_kh, kind: learn-knowhow, optional: true }
@@ -131,7 +132,8 @@ body:
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: done } }
+    - { from: finish, on: outcome, map: { ok: risk-respond } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:
   - { id: record-shadow, channel: self, target: self, serves: [shadow_agreement_pct], cost: $policies.cost_act, default: true }
   - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }

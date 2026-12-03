@@ -19,7 +19,7 @@ export interface SeatMailInboxWiringDeps extends Pick<Parameters<typeof createSe
 }
 
 export interface SeatMailInboxWiring {
-  noteTurnEnded(): void;
+  noteTurnEnded(options?: { failed?: boolean }): void;
   stop(): void;
 }
 
@@ -57,7 +57,7 @@ export function createSeatMailInboxWiring(deps: SeatMailInboxWiringDeps): SeatMa
     return inbox;
   };
   return {
-    noteTurnEnded() { try { ensure()?.noteTurnEnded(); } catch { /* fail-soft */ } },
+    noteTurnEnded(options) { try { ensure()?.noteTurnEnded(options); } catch { /* fail-soft */ } },
     stop() { try { ensure()?.stop(); } catch { /* fail-soft */ } },
   };
 }

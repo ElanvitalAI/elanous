@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { clearSessionProvider, parseSessionProvider, setSessionProvider } from '../../tui-client/session-provider.js';
 import { readNextTuiStatusModel, resolveNextTuiSelection } from '../chat/status-model.js';
-import { runNextTuiStatusBranchRoute } from './status.js';
+import { renderNextTuiStatus, runNextTuiStatusBranchRoute } from './status.js';
+import { clearSessionTierOverride, setSessionTierOverride } from '../../model-tier/session-override.js';
 
 test('/status shows the same session provider/model as the status bar (TUI-MODEL-DISPLAY-CONSISTENT)', async () => {
   const sessionId = 'model-display-consistent-session';
@@ -38,4 +39,35 @@ test('/status 연결 설정 judges the selected provider\'s own credential, not 
     if (previous === undefined) delete process.env[key]; else process.env[key] = previous;
     clearSessionProvider(sessionId);
   }
+});
+
+test('ACP-PARITY-STATUS-TIER: a subscription model picked by name beats a later tier — /status agrees with the footer', async () => {
+  const sessionId = 'acp-parity-status-tier-picked';
+  try {
+    setSessionProvider(sessionId, parseSessionProvider('auto', 'claude:sonnet'));
+    setSessionTierOverride(sessionId, { llm: 'best', rationale: 'test /model deep' });
+    const lines: string[] = [];
+    await runNextTuiStatusBranchRoute('/status', { addLines: (...next: string[]) => { lines.push(...next); }, sessionId } as never);
+    expect(readNextTuiStatusModel(sessionId)).toBe('acp:claude/claude:sonnet');
+    expect(lines).toContain('Model: acp:claude / claude:sonnet');
+    expect(lines).toContain('Connection: OAuth configured · no live connection check');
+  } finally { clearSessionProvider(sessionId); clearSessionTierOverride(sessionId); }
+});
+
+test('ACP-PARITY-STATUS-TIER: a tier that picks the model is named next to the model it resolved to', async () => {
+  const sessionId = 'acp-parity-status-tier-only';
+  try {
+    setSessionTierOverride(sessionId, { llm: 'budget', rationale: 'test /model fast' });
+    const lines: string[] = [];
+    await runNextTuiStatusBranchRoute('/status', { addLines: (...next: string[]) => { lines.push(...next); }, sessionId } as never);
+    const model = lines.find((line) => line.startsWith('Model: '));
+    expect(model?.endsWith(' · tier budget')).toBe(true);
+  } finally { clearSessionTierOverride(sessionId); }
+});
+
+test('ACP-PARITY-STATUS-TIER: the status screen renders the tier after the model', () => {
+  expect(renderNextTuiStatus({ provider: 'acp:agy', model: 'agy:gemini-4-hydrogen-low', tier: 'budget', auth: 'oauth' })[1])
+    .toBe('Model: acp:agy / agy:gemini-4-hydrogen-low · tier budget');
+  expect(renderNextTuiStatus({ provider: 'acp:agy', model: 'agy:gemini-4-hydrogen-high', auth: 'oauth' })[1])
+    .toBe('Model: acp:agy / agy:gemini-4-hydrogen-high');
 });

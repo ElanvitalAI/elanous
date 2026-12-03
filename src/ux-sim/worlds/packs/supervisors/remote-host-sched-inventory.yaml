@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-REMOTE-HOST-SCHED-INVENTORY, module: src/ux-sim/sim-world/supervisors/remote-host-sched-inventory.ts }

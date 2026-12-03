@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, statSync, rmSync, symlinkSync, renameSync, writeFileSync, lstatSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, statSync, rmSync, symlinkSync, renameSync, writeFileSync, lstatSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep } from 'node:path';
 import { homedir, platform, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -354,7 +354,75 @@ function checkoutPackageVersion(checkout: string): string {
  * 판 사이 dev 빌드 — versions/<판>-dev.<sha12> 를 만들고 current 를 옮긴다.
  * install.json 에 channel:'dev' 와 이전 versionDir(previous) 를 남긴다. 실제 설치기·재시작은 부르지 않는다.
  */
-export function installDevBuild(checkout: string, commit: string, deps: Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion'> & { runInstaller?: () => { status: number | null; stderr: string } } = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord } {
+/** The installed package's PWA app dir inside a version directory. */
+function installedPwaDir(root: string, versionName: string): string {
+  return join(root, 'versions', versionName, 'node_modules', 'elanous', 'apps', 'pwa');
+}
+
+/** A servable PWA export: `out` resolves (through any symlink) to a directory holding a regular index.html. */
+function pwaOutServable(outDir: string): boolean {
+  try {
+    return statSync(outDir).isDirectory() && statSync(join(outDir, 'index.html')).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export type DevPwaOutcome =
+  | { kind: 'present' }
+  | { kind: 'carried'; from: string; generation: string }
+  | { kind: 'missing'; reason: string };
+
+/**
+ * LATENT-UPDATE-PWA (gcp1 12-03 06:08Z): `--dev --skip-pwa-build` laid down a version whose
+ * apps/pwa/out was a symlink to a `.pwa-generations/generation-…` that was never copied into it.
+ * `nexus --headless` then refuses («setup incomplete: PWA build») and systemd crash-loops it.
+ *
+ * Make the new version's `out` servable or say it is not: a dangling/broken `out` is removed;
+ * when `carry` is set, the previous version's served PWA (the directory its `out` resolves to)
+ * is copied into the new version's `.pwa-generations/` and `out` is pointed at that copy with a
+ * relative link inside the new version. Never leaves a dangling `out`.
+ */
+export function ensureDevInstallPwa(root: string, versionName: string, previousName: string | null, carry: boolean): DevPwaOutcome {
+  const pwa = installedPwaDir(root, versionName);
+  const out = join(pwa, 'out');
+  if (pwaOutServable(out)) return { kind: 'present' };
+  let present = false;
+  try { lstatSync(out); present = true; } catch { /* nothing at out */ }
+  if (present) {
+    // A dangling symlink or an unservable directory: never keep it as the served path.
+    if (lstatSync(out).isSymbolicLink()) rmSync(out, { force: true });
+    else renameSync(out, join(pwa, `.out-invalid-${process.pid}-${Date.now()}`));
+  }
+  if (!carry) return { kind: 'missing', reason: 'new version has no PWA build (apps/pwa/out/index.html)' };
+  if (!previousName || previousName === versionName) return { kind: 'missing', reason: 'no previous version to carry the PWA from' };
+  const previousOut = join(installedPwaDir(root, previousName), 'out');
+  if (!pwaOutServable(previousOut)) return { kind: 'missing', reason: `previous version ${previousName} has no servable PWA either` };
+  const source = realpathSync(previousOut);
+  const generations = join(pwa, '.pwa-generations');
+  mkdirSync(generations, { recursive: true });
+  const name = basename(source).startsWith('generation-') ? basename(source) : `generation-carried-${Date.now()}-${process.pid}`;
+  const generation = join(generations, name);
+  const staging = join(generations, `.carry-${process.pid}-${Date.now()}`);
+  const link = join(pwa, `.out-link-${process.pid}-${Date.now()}`);
+  try {
+    cpSync(source, staging, { recursive: true, dereference: true });
+    rmSync(generation, { recursive: true, force: true });
+    renameSync(staging, generation);
+    symlinkSync(join('.pwa-generations', name), link, 'dir');
+    renameSync(link, out);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+    rmSync(link, { force: true });
+  }
+  if (!pwaOutServable(out)) {
+    rmSync(out, { force: true });
+    return { kind: 'missing', reason: `carried PWA from ${previousName} is not servable` };
+  }
+  return { kind: 'carried', from: previousName, generation: join('.pwa-generations', name) };
+}
+
+export function installDevBuild(checkout: string, commit: string, deps: Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion'> & { runInstaller?: () => { status: number | null; stderr: string }; carryPreviousPwa?: boolean } = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
   const sha12 = commit.trim().toLowerCase().slice(0, 12);
   if (!/^[0-9a-f]{12}$/.test(sha12)) throw new Error(`dev 설치 커밋이 12자가 아님: ${commit}`);
   const root = deps.installRoot ?? defaultInstallRoot();
@@ -377,6 +445,15 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
   const versionName = versionDirName(after?.versionDir);
   if (result.status !== 0) return restore(`설치기 실패(rc=${result.status}: ${result.stderr.slice(0, 200)})`, versionName);
   if (!versionName || !installEntryExists(root, versionName)) return restore('빈 판(진입 파일 없음)', versionName);
+  // A version nexus cannot serve the PWA from is not switched to: headless boot refuses it
+  // («setup incomplete: PWA build») and the service manager crash-loops (gcp1 12-03).
+  let pwa: DevPwaOutcome;
+  try { pwa = ensureDevInstallPwa(root, versionName, versionDirName(previous), deps.carryPreviousPwa === true); }
+  catch (error) { return restore(`PWA 이월 실패(${String(error).slice(0, 200)})`, versionName); }
+  if (pwa.kind === 'missing') return restore(`PWA 없음(${pwa.reason})`, versionName);
+  if (pwa.kind === 'carried') {
+    try { debug.log('self-update', 'pwa-carried', { versionName, from: pwa.from, generation: pwa.generation }); } catch { /* 관측 실패가 막지 않는다 */ }
+  }
   const versionDir = `versions/${versionName}`;
   const record: InstallRecord = {
     ...(after ?? {}),
@@ -386,7 +463,7 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
   };
   writeFileSync(join(root, versionDir, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
   writeFileSync(join(root, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
-  return { versionName, versionDir, previous, record };
+  return { versionName, versionDir, previous, record, pwa };
 }
 
 /** install.json.previous 의 판으로 current 를 되돌린다. previous 가 없으면 거부(exit 2). */
@@ -1393,6 +1470,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       try {
         const installed = installDevBuild(checkout, head.stdout.trim(), {
           ...deps,
+          carryPreviousPwa: options.skipPwaBuild === true,
           runInstaller: () => run(
             'bash',
             [join(checkout, 'scripts/install.sh'), '--no-modify-path', '--yes', ...(deps.installRoot ? ['--prefix', deps.installRoot] : [])],
@@ -1409,7 +1487,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
           current: installed.versionDir,
           channel: 'dev',
           previous: installed.previous || undefined,
-          reason: `dev 설치: current → ${installed.versionName}${stagedArtifact ? ` (isolated-artifact sha256:${stagedArtifact.sha256.slice(0, 12)}@${stagedArtifact.buildHost})` : ''}`,
+          reason: `dev 설치: current → ${installed.versionName}${installed.pwa.kind === 'carried' ? ` (pwa 이월 ← ${installed.pwa.from})` : ''}${stagedArtifact ? ` (isolated-artifact sha256:${stagedArtifact.sha256.slice(0, 12)}@${stagedArtifact.buildHost})` : ''}`,
         });
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);

@@ -122,6 +122,7 @@ import { discoverWorkflows as discoverWorkflowsForDaemon } from '../workflow-run
 import { buildDefaultWorkflowDeps as buildWorkflowDaemonDeps } from './api/workflows.js';
 import { startNexusHttpServer, type NexusHttpServer, type NexusWsBridgeInit } from './api/http-server.js';
 import { WorkerRegistryStore } from './worker-registry/store.js';
+import { readSubagentUxFromStore } from './worker-registry/subagent-ux.js';
 import { createNexusScrapsRouteOptions } from './api/scraps-web-digest.js';
 import { trustedTlsEdgeFromEnv } from './api/tls-edge.js';
 import { createGeneratedAppPublisher, createGeneratedAppPublishRoute, withGeneratedAppsPrivateIngress, type GeneratedAppPublisher } from './apps/generated-app-publish.js';
@@ -3597,6 +3598,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         if (!workerRegistryStore) throw new Error('worker registry unavailable');
         return workerRegistryStore.snapshot();
       },
+      subagentUx: () => workerRegistryStore ? readSubagentUxFromStore(workerRegistryStore) : undefined,
       state,
       registry,
       eventBus,

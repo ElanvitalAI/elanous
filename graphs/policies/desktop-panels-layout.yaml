@@ -1,0 +1,90 @@
+# DESKTOP-PANELS-LAYOUT (대표 12-03 23:52 «오른쪽 공간에 브라우저 혹은 파일 탐색기 · 둘 다 뜨면 탭 · 아니면 위아래 스플릿 ·
+# 가운데는 채팅 · 스플릿해서 터미널»).
+# The desktop window, left to right: the app (chat in the center) → the right panel (Browser · Files). Every number of that
+# layout lives here. Read by apps/desktop/src/panels-layout.ts (Electron main: the right panel) and by
+# apps/pwa/src/lib/center-terminal-split.ts (the page: chat ⊕ terminal) — the same file, so both sides agree.
+#
+# `rows` uses the same model as graphs/policies/els-layout-modes.yaml (ELS-LAYOUT-MODES #42261): a row matches when every
+# `when` key equals the state, the FIRST matching row wins, and the last row is a catch-all. A state no row matches is a pack
+# error (the panel stays closed and the log says why). `mode` = what the right panel shows:
+#   hidden = no right panel · browser / files = that one pane under the strip · tabs = one pane at a time, strip tabs switch ·
+#   split = browser on top, files below (a draggable divider between them).
+# `split` on = the strip's «Split» toggle works · off = greyed out with `reason` (one English line, the toggle's tooltip).
+version: 1
+right:
+  # Share of the window width the right panel takes when it opens (the app keeps the rest). Drag the divider to change it.
+  width_ratio: 0.42
+  # The app (chat) never gets narrower than this; the right panel never narrower than min_width_px.
+  min_app_width_px: 420
+  min_width_px: 360
+  # The strip above the right panel: tabs (Browser · Files) · Split/Tabs toggle · close.
+  strip_height_px: 34
+  # Draggable dividers (app | right panel, and browser / files in split mode): the grab zone, in px.
+  divider_px: 6
+  # Split mode: share of the right panel's height the browser (top) takes, and the least each half keeps.
+  split_ratio: 0.5
+  min_split_pane_px: 160
+  # Both panes open: tabs unless the person picked split for this project.
+  default_both: tabs
+  # Below this window height a split would squeeze both halves: the panel falls back to tabs (row `short`).
+  min_split_window_height_px: 520
+  # The per-project layout memory (right panel + center terminal) lives in <userData>/<this>.
+  state_file: panels-layout.json
+  # At most this many projects are remembered (the oldest is dropped).
+  max_projects: 200
+rows:
+  - id: closed
+    when: { browser: false, files: false }
+    mode: hidden
+    split: off
+    reason: "Open the browser (⌘⇧B) or the files (⌘⇧E) first"
+  - id: browser-only
+    when: { browser: true, files: false }
+    mode: browser
+    split: off
+    reason: "Open the files too (⌘⇧E) to split the panel"
+  - id: files-only
+    when: { browser: false, files: true }
+    mode: files
+    split: off
+    reason: "Open the browser too (⌘⇧B) to split the panel"
+  - id: short
+    when: { short: true }
+    mode: tabs
+    split: off
+    reason: "Make the window taller to split the panel"
+  - id: both-split
+    when: { layout: split }
+    mode: split
+    split: on
+    reason: ""
+  - id: both-tabs
+    when: {}
+    mode: tabs
+    split: on
+    reason: ""
+center:
+  terminal:
+    # «Split» below the chat (bottom) or beside it (right). The person flips it from the terminal's header.
+    default_placement: bottom
+    # Share of the center the terminal takes when it opens, and the least the chat / terminal keep while dragging.
+    ratio: 0.4
+    min_chat_px: 220
+    min_terminal_px: 120
+    divider_px: 6
+    # localStorage key (per project: <key>.<projectId>, «none» without a project).
+    storage_key: elanous.desktop.centerTerminal.v1
+files:
+  # Names never listed (the tree stays readable; reveal in Finder still shows them).
+  hidden_names: [.git, node_modules, .DS_Store, .next, dist, .turbo, __pycache__, .venv]
+  # One folder lists at most this many entries (the rest: «N more not shown»).
+  max_entries_per_folder: 500
+  # Preview limits: text over this many bytes shows its first part; images / PDFs over the max open in Finder instead.
+  text_preview_bytes: 200000
+  image_preview_max_bytes: 15000000
+  pdf_preview_max_bytes: 50000000
+  # Attach to chat: files over this size are refused (the chat's own attachment limit is 10 MiB).
+  attach_max_bytes: 10485760
+  text_extensions: [txt, md, markdown, json, yaml, yml, toml, ts, tsx, js, jsx, mjs, cjs, py, rb, go, rs, java, kt, swift, c, h, cpp, hpp, cs, sh, zsh, bash, css, scss, html, xml, sql, csv, tsv, ini, env, log, gitignore, dockerfile, makefile, lock]
+  image_extensions: [png, jpg, jpeg, gif, webp, svg, bmp, ico, avif]
+  pdf_extensions: [pdf]

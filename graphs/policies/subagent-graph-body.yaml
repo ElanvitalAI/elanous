@@ -1,0 +1,14 @@
+# SUBAGENT-GRAPH-BODY (0.4.5 P0 · 대표 12-04 00:23 «서브에이전트 안에서도 작업을 할 때 그래프를 이용해서 진행할 수 있지 않나요?»)
+# Read by src/agent/graph-body.ts. An eln subagent whose task is STRUCTURED runs its body as a graph (runGraph): its own
+# LLM + tools are the work node, the «keep going / verify / stop» choice is a decision node, the declared-output check is a
+# verify (gate) node — every step lands in the graph run ledger (`eln graph runs`). A plain question keeps the tool loop.
+version: 1
+enabled: true
+# the body graph (repo-relative)
+template: graphs/subagent/subagent-body.yaml
+# a task is structured when it has at least this many numbered / checklist step lines …
+min_step_lines: 3
+# … or when it declares outputs under one of these line markers (case-insensitive; the marker starts the line)
+output_markers: ['outputs:', 'deliverables:', 'done when:', 'done-when:', '산출:', '산출물:', '완료선:']
+# how many times the verify node may send the work back for missing declared outputs
+max_reworks: 2

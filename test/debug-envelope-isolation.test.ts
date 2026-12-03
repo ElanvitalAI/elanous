@@ -6,7 +6,7 @@
 // serialized updates this client received.
 
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 
 import '../src/nexus/index.js';
 import { runAcpServer } from '../src/acp/server.js';
@@ -30,7 +30,7 @@ const TAP = { elanous: { debugTap: true } };
 // Test-owned table: prompt word → marker the fake logs. Markers share nothing with the prompt.
 const MARKER_FOR: Record<string, string> = { alpha: 'A-OWN-91d0', gamma: 'C-OWN-4b2e', beta: 'M-OWN-3c7a' };
 
-type Client = { conn: ClientSideConnection; updates: Array<{ sessionId: string; update: unknown }> };
+type Client = { conn: acp.ClientConnection; updates: Array<{ sessionId: string; update: unknown }> };
 let streamImpl: (word: string) => Promise<void> = async () => {};
 let shutdown: (() => Promise<void>) | null = null;
 const records: LogRecord[] = [];
@@ -85,21 +85,21 @@ async function boot(audiences: Array<AcpAudience | undefined>): Promise<Client[]
   };
   return bridges.map((b) => {
     const updates: Client['updates'] = [];
-    const conn = new ClientSideConnection(() => ({
-      async sessionUpdate(n: { sessionId: string; update: unknown }) { updates.push(n); },
-      async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-    }), ndJsonStream(b.b.writable, b.b.readable));
+    const conn = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, async ({ params: n }) => { updates.push(n); })
+      .onRequest(acp.methods.client.session.requestPermission, async () => { return { outcome: { outcome: 'cancelled' as const } }; })
+      .connect(acp.ndJsonStream(b.b.writable, b.b.readable));
     return { conn, updates };
   });
 }
 
 async function openSession(c: Client): Promise<string> {
-  await c.conn.initialize({ protocolVersion: 1, clientCapabilities: AWARE_CAPS });
-  return (await c.conn.newSession({ cwd: process.cwd(), mcpServers: [] })).sessionId;
+  await c.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: AWARE_CAPS });
+  return (await c.conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] })).sessionId;
 }
 
 function prompt(c: Client, sessionId: string, word: string, meta?: Record<string, unknown>) {
-  return c.conn.prompt({ sessionId, prompt: [{ type: 'text', text: word }], ...(meta ? { _meta: meta } : {}) });
+  return c.conn.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: word }], ...(meta ? { _meta: meta } : {}) });
 }
 
 /** Every debug.line frame exactly as it arrived on the wire (ACP text) with its parsed envelope. */
@@ -169,8 +169,8 @@ describe('H-1 web debug envelope · per-peer delivery on one shared session', ()
     const [op1, member, unknown, op2] = await boot(['operator', 'member', undefined, 'operator']);
     const sid = await openSession(op1!);
     for (const c of [member!, unknown!, op2!]) {
-      await c.conn.initialize({ protocolVersion: 1, clientCapabilities: AWARE_CAPS });
-      await c.conn.loadSession({ sessionId: sid, cwd: process.cwd(), mcpServers: [] });
+      await c.conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: AWARE_CAPS });
+      await c.conn.agent.request(acp.methods.agent.session.load, { sessionId: sid, cwd: process.cwd(), mcpServers: [] });
     }
     streamImpl = async () => {
       debug.log('chat.assistant-text', 'final', { preview: 'PEER-OWN-5d5d' });

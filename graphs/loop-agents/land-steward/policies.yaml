@@ -48,7 +48,7 @@ incident:
   # AUTHOR-RESOLVE (12-01): the refusal owner chain = PR body «작성:» → branch_owners → the PR's cell writer → its owner → this seat.
   # Was coordinator_default (TC): 150 of 222 cases on 11-30/12-01 fell there — every hand branch matched no rule.
   owner_fallback: DSP
-  skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout, ratchet-unmeasured]
+  skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout, ratchet-unmeasured, waits-on-base, base-not-main]
   # INCIDENT-MAIL-KIND-EVENT (0.4.3 P0): refusal classes where the owner hand must fix/push code go as `request` (+ deadline clock);
   # all other refusal notifications (e.g. review-required, awaiting-pregate, land-wait, informational alerts) go as `event`.
   action_required_classes:

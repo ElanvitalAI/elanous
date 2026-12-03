@@ -61,12 +61,52 @@ export function registerGuardianCommands(loop: Command): void {
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
         const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
-        const d = livePulseDeps();
+        // GUARDIAN-FULL-ELAN · WORKER-UNIFY: idle = the census — the ONE worker census (hand pool ⊕ els panes ⊕ worker registry ·
+        // async) is read once before the sync pulse — VM hands and ACP harness children count · unreadable = unknown (null)
+        const census = await (await import('../worker/census.js')).liveWorkerCensus().catch(() => null);
+        const d = { ...livePulseDeps(), census: () => census };
         // OP-PHASE-LEDGER: after the pulse, one observed ⊕ capacity row and the signature of any pending resource plan (kit/op-phase)
         const phase = (await import('../kit/op-phase/live.js')).phaseTickBegin('GUARDIAN', (await import('./def.js')).guardianDef().policies);
         try {
           const r = runResidentPulse(d);
           phase.finish();
+          // GUARDIAN-TO-ELAN: the judge organ — one brain-grade turn per new fire (kit/fire judgeFires · picks only from the declared
+          // table · no step left = blocked → the next pulse cards the first-class owner; rung 1 already ran)
+          try {
+            const def = (await import('./def.js')).guardianDef();
+            for (const s of def.subs) if (s.kind === 'fire' && s.fire?.brain) {
+              // GUARDIAN-FULL-ELAN: the one brain port of the shared resident form (kit/elan-resident liveElanBrain — a uses.yaml grade,
+              // a route id or an ACP ref · no silent fallback to the coordinator LLM)
+              const llm = (await import('../kit/elan-resident/live.js')).liveElanBrain(GUARDIAN_ID, s.fire.brain.grade, (await import('./def.js')).gp('brain_timeout_sec') * 1000);
+              const existence = [def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${def.goal}`].filter(Boolean).join('\n');
+              const kpiTree = def.kpis.map(k => `- ${k.name}${k.target !== null && k.target !== undefined ? ` 목표 ${String(k.target)}` : ''}`).join('\n');
+              Object.assign(r, { fire: await (await import('../kit/fire/index.js')).judgeFires(s.fire, { stateRoot: d.stateRoot, agent: GUARDIAN_ID, sub: s.id, now: d.now, existence, kpiTree, llm }) });
+            }
+          } catch (e) { Object.assign(r, { fireJudge: { error: e instanceof Error ? e.message : String(e) } }); }
+          // GUARDIAN-FULL-ELAN — the shared resident organs (kit/elan-resident withElanOrgans via ./pulse: self-check ⊕ budgeted brain)
+          // over this pulse: «every sub green while the world shows idle hands / broken VM hosts / stale drains» past
+          // elan.self_check.after_min = one contradiction line through the voice door ⊕ one brain turn picking this body's own
+          // (action, target) pairs — the next pulse runs them through its ports. No brain = the rules alone.
+          try {
+            const def = (await import('./def.js')).guardianDef();
+            const spec = def.compiled?.elan ?? null;
+            if (spec && r.elan) {
+              const { runPulseElan } = await import('../kit/elan-resident/pulse.js');
+              const { liveElanOrganDeps } = await import('../kit/elan-resident/live.js');
+              const { withVoiceDoor } = await import('../kit/mail-door/voice-door.js');
+              const { gp } = await import('./def.js');
+              const existence = [def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${def.goal}`].filter(Boolean).join('\n');
+              const res = await runPulseElan(spec, liveElanOrganDeps(GUARDIAN_ID, d.stateRoot, existence), {
+                agentId: GUARDIAN_ID, address: 'GUARDIAN', supervisor: 'OP', now: d.now,
+                kpi: { name: 'subs_kpi_breached', target: gp('subs_kpi_breached_max'), dir: 'at_most', unit: '서브' },
+                value: r.elan.value, unobservable: r.elan.unobservable, facts: r.elan.facts, facet: r.elan.facet, acted: r.elan.acted,
+                actions: ['assign-proposal', 'review-cap-raise', 'register-graph', 'flap-hold', 'catalog-mark', 'lease-close', 'swarm-reclaim', 'input-cut', 'vm-burst', 'route-away', 'reap', 'refresh-key', 'refresh-fuel', 'mirror-push', 'lease-renew'],
+              }, d.stateRoot);
+              const post = withVoiceDoor(def.compiled?.voice.door ?? null, ['OP'], d.post);
+              for (const i of res.incidents) post(`${i.key}:${d.now.toISOString().slice(0, 10)}`, i.owner, i.detail);
+              Object.assign(r, { elanOrgans: { kpi: res.kpi, picks: res.picks.map(p => `${p.action} ${p.target}`), incidents: res.incidents.map(i => i.key) } });
+            }
+          } catch (e) { Object.assign(r, { elanOrgans: { error: e instanceof Error ? e.message : String(e) } }); }
           // GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6): answer the desk's scale requests — signed resource plan ⊕ res-budget.yaml ⊕
           // flap cooldown → lease / release → one room row (kit/gate-desk capacity.ts decideCapacity) · never blocks the pulse
           try {
@@ -81,6 +121,18 @@ export function registerGuardianCommands(loop: Command): void {
           console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}`);
         } finally { d.close(); }
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+  // GUARDIAN-V4: one sub as its own process — the detached pulse launches this; the last stdout line is the result JSON
+  g.command('sub <id>').description('GUARDIAN-V4 child: run ONE sub-agent of agent.yaml and print its result {kpi, actions} as the last line (the pulse harvests it)')
+    .action(async (id: string) => {
+      const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
+      const d = { ...livePulseDeps(), onlySub: id as import('./subagents.js').SubAgentId };
+      try {
+        const r = runResidentPulse(d);
+        if (!r.subResult) throw new Error(`sub ${id} gave no result`);
+        process.stdout.write(`${JSON.stringify(r.subResult)}\n`);
+      } catch (e) { console.error(`guardian sub ${id}: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+      finally { d.close(); }
     });
   // KEYS-PROACTIVE-REFRESH: the 열쇠지기's action — the CLI's own refresh of ONE codex home, verified on disk (times only, never values)
   g.command('key-refresh').description('열쇠지기: refresh one CODEX_HOME by the codex CLI\'s own flow (app-server account/read refreshToken) and verify last_refresh advanced — prints times only')
@@ -204,12 +256,12 @@ export function registerReapCommands(res: Command): void {
   const reap = res.command('reap').description('TEST-UNIVERSE-REAPER — kill expired / orphaned (>2h) test universes by exact PID (the guardian runs this each tick)')
     .option('--apply', 'kill (default: dry run — list only)').option('--dry-run', 'list only (default)').option('--host <h>', 'one host (default: all sanitized hosts)').option('--json')
     .action(async (o: { apply?: boolean; host?: string; json?: boolean }) => {
-      const { SANITIZE_HOSTS } = await import('./live.js');
+      const { resourceFacts, sanitizeHosts } = await import('../kit/resource-facts/index.js');
       const r = await import('./reaper.js');
       const { hostname } = await import('node:os');
       const me = hostname().split('.')[0]!.toLowerCase();
       const out: Array<{ host: string; candidates: number; killed: number[]; skipped: number[]; error?: string }> = [];
-      for (const host of o.host ? [o.host] : SANITIZE_HOSTS) {
+      for (const host of o.host ? [o.host] : sanitizeHosts(resourceFacts().hosts)) {
         const procs = r.listProcs(host);
         if (!procs) { out.push({ host, candidates: 0, killed: [], skipped: [], error: 'could not list processes' }); continue; }
         const cands = r.planReap(procs, host === me ? r.readLocalRegistry(stateRoot()) : r.remoteRegistry(host), Date.now(), { self: host === me ? new Set([process.pid, process.ppid]) : new Set() });

@@ -6,7 +6,7 @@ import { getSecretAsync, listSecretIdsAsync, selectBackendFromConfig } from '../
 import { isExportableMigrationStaticId, migrationStaticSlots } from './credentials-migration-bundle.js';
 import { writeBundleNoReplace } from './credentials-migration-cli.js';
 import { defaultFileSealedBackend } from './credentials-migration-sealed-file-backend.js';
-import { importSealedStaticMigration, sealStaticMigration, type AtomicSealedStaticBackend } from './credentials-migration-sealed.js';
+import { importSealedStaticMigration, SealedImportOutcomeError, sealStaticMigration, type AtomicSealedStaticBackend } from './credentials-migration-sealed.js';
 
 const MAX_BUNDLE_BYTES = 1024 * 1024;
 const fingerprintPattern = /^[a-f0-9]{64}$/;
@@ -139,7 +139,18 @@ export function registerSealedMoveCommand(secret: Command, deps: SealedMoveCliDe
           io.log(`sealed import ${result.status} · static=${result.staticCount} · bundleId=${result.bundleId} · no source deletion`);
         }
         exit(0);
-      } catch {
+      } catch (error) {
+        if (error instanceof SealedImportOutcomeError) {
+          if (error.outcome === 'not-applied') {
+            io.error(`sealed import not-applied · bundleId=${error.bundleId} · destination store remains empty; safe to retry · no values displayed`);
+          } else if (error.outcome === 'needs-verification') {
+            io.error(`sealed import needs-verification · bundleId=${error.bundleId} · rename may have landed without confirmed directory fsync; inspect store or rerun import to confirm already-applied · no values displayed`);
+          } else {
+            io.error(`secret move refused · conflict · bundleId=${error.bundleId} · destination store unchanged · no values displayed or partial restore authorized`);
+          }
+          exit(1);
+          return;
+        }
         io.error('secret move refused · no values displayed or partial restore authorized');
         exit(1);
       }

@@ -750,8 +750,18 @@ export function registerMissionOutCommand(program: Command, deps: {
           const entry = process.argv[1];
           if (!entry) throw new Error('CLI 엔트리 경로를 확인할 수 없습니다');
           const stateRoot = await root();
+          const handEnv = missionChildEnv(stateRoot, record.missionId, process.env, handLine && nexusUrl && lineAgent ? { ...handLine, agent: lineAgent, nexusUrl } : undefined);
+          // ELAN-WORKDIR-CONTRACT (mission scope): the hand's `eln mission reply` must reach THIS universe's eln, not the first
+          // `eln` on PATH (12-03 gcp4: a test-universe child ran the installed eln). The contract's eln shim dir goes first on PATH;
+          // a universe/stamp mismatch refuses the mission before any worker starts.
+          const wd = await import('../worker/workdir-contract.js');
+          const wpolicy = wd.loadElanWorkdirPolicy();
+          const body = wd.elanWorkdirBody(wd.resolveCurrentElanWorkdir({ run: `mission-${record.missionId}`, repo: null }, wpolicy), record.missionId, { worktree: false });
+          const verdict = wd.validateElanWorkdirContract({ ...body, env: { ...body.env, ELANOUS_STATE_DIR: handEnv.ELANOUS_STATE_DIR ?? '' } }, { scope: 'mission', policy: wpolicy });
+          if (!verdict.ok) throw new Error(wd.elanWorkdirRefusalLine(verdict));
+          wd.materializeElanWorkdir(body);
           const child = spawn(process.execPath, [entry, 'mission', '__worker', record.missionId], {
-            cwd: record.cwd, detached: true, stdio: 'ignore', env: missionChildEnv(stateRoot, record.missionId, process.env, handLine && nexusUrl && lineAgent ? { ...handLine, agent: lineAgent, nexusUrl } : undefined),
+            cwd: record.cwd, detached: true, stdio: 'ignore', env: { ...handEnv, PATH: body.env.PATH, ELANOUS_ELN_BIN_DIR: body.eln.binDir },
           });
           if (!child.pid) throw new Error('미션 워커 PID 생성 실패');
           child.unref();

@@ -380,6 +380,18 @@ function runtimeToMcpTool(rt: ToolRuntime, surface: ToolSurface) {
 }
 
 function toMcpToolCallResult(out: ToolRunResult): Record<string, unknown> {
+  // Image-bearing results (ToolRunResult convention: top-level `mediaType: image/*` + `dataB64`) go out as an MCP
+  // image block so a vision model sees the picture (DESKTOP-BROWSER-AGENT-TOOLS screenshot); the bytes are not repeated
+  // in the text or structuredContent.
+  const record = out as Record<string, unknown>;
+  if (typeof record.mediaType === 'string' && record.mediaType.startsWith('image/') && typeof record.dataB64 === 'string') {
+    const { dataB64, ...rest } = record;
+    const text = typeof rest.output === 'string' ? rest.output : JSON.stringify(rest);
+    return {
+      content: [{ type: 'image', data: dataB64, mimeType: record.mediaType }, { type: 'text', text }],
+      structuredContent: rest,
+    };
+  }
   // MCP tool-call result convention: { content: [ { type:'text', text } ] }.
   // For tools whose result has a summary `output` we surface that as
   // the text; the full structured payload lives in `structuredContent`

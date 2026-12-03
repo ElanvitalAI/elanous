@@ -84,6 +84,7 @@ export function migrateWorkerRegistry(db: Database): void {
       to_state  TEXT,
       pane_id   TEXT,
       event_id  TEXT,
+      detail    TEXT,
       at        TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS worker_watch_worker_idx ON worker_watch(worker_id);
@@ -97,6 +98,7 @@ export function migrateWorkerRegistry(db: Database): void {
       if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl};`);
     }
   };
+  addMissing('worker_watch', [['detail', 'TEXT']]);
   addMissing('workers', [
     ['generation', 'INTEGER NOT NULL DEFAULT 1'],
     ['role', "TEXT CHECK (role IS NULL OR role IN ('king','op','coord','peer','child'))"],

@@ -1407,6 +1407,49 @@ hqCmd.command('lease').argument('<action>', 'acquire|renew|status|release')
       if (!result.ok) process.exitCode = 2;
     } catch (error) { if (error instanceof CliUserError) throw error; console.error(`hq lease: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
   });
+// REMOTE-SEAT-MAIL-HQ — mail a remote host's own ledger trapped (before its TUIs used HQ) → HQ once (`hq` is never forwarded).
+hqCmd.command('mail-replay').description('원격 호스트 원장에 갇힌 우편을 HQ 로 한 번 재전송 (기본 dry-run · --apply 일 때만 전송 · 보낸 자리의 .hq-bin/eln 경유)')
+  .option('--since <iso>', '이 시각 이후 행만 (기본: 48시간 전 · hq-mail.yaml trappedReplayMaxAgeHours)')
+  .option('--seat <seat>', '이 자리가 보낸 행만')
+  .option('--seats-root <dir>', '자리 폴더 뿌리 (기본 = HQ 폴더 아래 seats · resource-facts 기본값)')
+  .option('--apply', '실제로 HQ 에 보낸다 (없으면 계획만)')
+  .option('--json', 'JSON 출력')
+  .action(async (opts: { since?: string; seat?: string; seatsRoot?: string; apply?: boolean; json?: boolean }) => {
+    const replay = await import('./kit/remote-hand/trapped-mail-replay.js');
+    const { callHqTool } = await import('./kit/remote-hand/hq-ledger.js');
+    const { liveHqMailPolicy } = await import('./kit/remote-hand/hq-mail-policy.js');
+    const { existsSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { homedir, hostname } = await import('node:os');
+    const sinceMs = opts.since ? Date.parse(opts.since) : Date.now() - liveHqMailPolicy().trappedReplayMaxAgeMs;
+    if (!Number.isFinite(sinceMs)) { console.error(`hq mail-replay: bad --since ${opts.since}`); process.exitCode = 1; return; }
+    const paths = replay.liveTrappedPaths();
+    const marker = replay.fileReplayMarker(paths.markerPath);
+    const rows = replay.selectTrapped(replay.readLocalRows(paths.msgPath, new Date(sinceMs).toISOString()), { replayed: marker.read(), sinceMs, ...(opts.seat ? { seat: opts.seat } : {}) });
+    const { DEFAULT_SEAT_STATE_SEGMENTS } = await import('./kit/resource-facts/defaults.js');
+    const seatsRoot = opts.seatsRoot ?? join(homedir(), DEFAULT_SEAT_STATE_SEGMENTS[0]!, 'seats');
+    const wrapperOf = (seat: string): string | null => { const p = join(seatsRoot, seat.toUpperCase(), '.hq-bin', 'eln'); return existsSync(p) ? p : null; };
+    const anyWrapper = (): string | null => {
+      try { for (const d of (require('node:fs') as typeof import('node:fs')).readdirSync(seatsRoot)) { const w = wrapperOf(d); if (w) return w; } } catch { /* none */ }
+      return null;
+    };
+    const host = hostname().split('.')[0] ?? 'remote';
+    const outcome = await replay.replayTrapped(rows, {
+      host, marker, dryRun: !opts.apply,
+      post: async (row, args) => {
+        const via = wrapperOf(row.from) ?? anyWrapper();
+        if (!via) throw new Error(`no .hq-bin/eln wrapper under ${seatsRoot} — this host has no remote seat`);
+        return callHqTool(via, 'msg_post', args, { surface: 'tui' });
+      },
+    });
+    const plan = rows.map((r) => ({ id: r.id, from: r.from, to: r.to, createdAt: r.createdAt, body: r.body.slice(0, 80) }));
+    if (opts.json) console.log(JSON.stringify({ apply: opts.apply === true, host, plan, ...outcome }, null, 2));
+    else {
+      for (const p of plan) console.log(`${outcome.replayed.includes(p.id) ? '✓' : opts.apply ? '·' : '→'} #${p.id} ${p.from}→${p.to} ${p.createdAt} ${p.body}`);
+      console.log(opts.apply ? `hq mail-replay: ${outcome.replayed.length}/${rows.length} → HQ${outcome.refused.length ? ` · refused ${outcome.refused.length}` : ''}${outcome.stoppedAt ? ` · HQ unreachable at #${outcome.stoppedAt}` : ''}` : `hq mail-replay: ${rows.length} rows planned (dry-run · --apply to send)`);
+    }
+    if (outcome.stoppedAt !== null || outcome.refused.length > 0) process.exitCode = 2;
+  });
 hqCmd.command('promote').description('HQ 승격 런북 — 원천 = 대기 본부의 ~/.elanous-hqstate-mirror (기본 dry-run · --apply 일 때만 변경)')
   .option('--to <host>', '임대를 이미 쥔 대상의 승격(비상) · 생략하면 본부 → 대기 본부 계획 전환')
   .option('--partial', '부분 승격: 임대·우편·칸·착지 쓰기 주인만 (자리 탭·federation up 없음 · 전체 승격은 OP 승인 런북 A3)')
@@ -1582,7 +1625,11 @@ hqCmd.command('fence').description('이 호스트가 임대를 쥐었을 때만 
   });
 const seatCmd = program.command('seat').description('분배된 자리의 하루 루프와 보고');
 registerSeatBootCommands(seatCmd);
-if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') (require('./cli/seat-control-cli.js') as typeof import('./cli/seat-control-cli.js')).registerSeatControlCommand(seatCmd);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') {
+  const seatControlCli = require('./cli/seat-control-cli.js') as typeof import('./cli/seat-control-cli.js');
+  seatControlCli.registerSeatControlCommand(seatCmd);
+  seatControlCli.registerSeatProviderCommand(seatCmd);
+}
 // SEAT-QUEUE-RESET (대표 11-30 06:0x) — `eln seat queue reset <seat>`: the outside door for a blocked seat mail queue.
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') (require('./cli/seat-queue-reset-cli.js') as typeof import('./cli/seat-queue-reset-cli.js')).registerSeatQueueCommand(seatCmd);
 registerSeatRequestsCommands(seatCmd);
@@ -1915,6 +1962,47 @@ workCmd.command('select <cell>').description('Select TA vs Hand tab (`kind: auto
   .option('--json', 'JSON output')
   .action(async (cell: string, opts: { version?: string; kind?: string; record?: boolean; by?: string; json?: boolean }) => {
     process.exitCode = await (await import('./worker/selector-cli.js')).runWorkSelectCli(cell, opts);
+  });
+// WORKER-UNIFY-V2 census — every worker (local/VM hand tabs · ACP brains · harness children · Elans · missions · Pod · TA) as one
+// row, one idle count, one KPI line: the same join every supervisor reads (src/worker/census.ts).
+workCmd.command('workers').description('Every worker as one row — hand tabs (local and VM, ACP brains included) ⊕ the worker registry (harness children · Elans · missions · Pod · TA): one KPI line (idle · working · stalled · unobserved · per brain) and the idle order a cell goes to')
+  .option('--json', 'JSON output')
+  .action(async (opts: { json?: boolean }) => {
+    const { liveWorkerCensus, formatKpiLine } = await import('./worker/census.js');
+    const c = await liveWorkerCensus();
+    if (opts.json) { const { panes: _panes, ...rest } = c; console.log(JSON.stringify(rest)); return; }
+    console.log(formatKpiLine(c.kpi));
+    if (c.sourceErrors.length > 0) console.log(`⚠ source read failed — counts below may be fewer facts, not the real total: ${c.sourceErrors.join(' · ')}`);
+    for (const p of c.profiles) {
+      if (p.state === 'done' || p.state === 'failed') continue;
+      // brain per worker: the model id ⊕ «(desired)» when the pane reported none and the seat-model directive named it
+      const brain = p.brain ? `${p.brain.family}/${p.brain.billing} ${p.brain.model}${p.brainFrom === 'directive' ? ' (desired)' : ''}` : '-';
+      console.log(`${p.id.padEnd(28)} ${p.body.padEnd(13)} ${p.state.padEnd(14)} ${brain.padEnd(52)} ${(p.host ?? 'local').padEnd(8)} ${p.cell ?? ''}`);
+    }
+    for (const u of c.unobserved) console.log(`${u.seat.padEnd(28)} hand          unobserved     -                          ${u.host}`);
+    if (c.assignable.length) console.log(`assign order: ${c.assignable.map((p) => p.id).join(' → ')}`);
+  });
+// WORKER-UNIFY-ONE-DOOR — «who is doing what»: the one assignment ledger (nexus cell-writer lease rows · worker ⊕ brain ⊕ host ⊕
+// door), and the door's stale-lease release (holder gone / idle past worker-fleet.yaml assign.stale_lease.holder_idle_min).
+workCmd.command('leases').description('Who is doing what — every live lease of the one assignment door (worker · brain · host · door · cell) · --release-stale closes leases whose holder is gone or idle (the same rule the door applies before it offers cells)')
+  .option('--release-stale', 'close stale leases (census-checked · never on a failed census read)')
+  .option('--json', 'JSON output')
+  .action(async (opts: { releaseStale?: boolean; json?: boolean }) => {
+    const { assignmentsNow, liveAssignParts, releaseStale, staleLeases } = await import('./worker/assign.js');
+    const parts = liveAssignParts();
+    if (!parts.policy) { console.error('eln work leases: graphs/policies/worker-fleet.yaml assign/profile block unreadable'); process.exitCode = 1; return; }
+    const now = Date.now();
+    const { liveWorkerCensus } = await import('./worker/census.js');
+    const census = await liveWorkerCensus({ now });
+    const stale = opts.releaseStale ? releaseStale(parts.store, census, now, parts.policy) : staleLeases(parts.store.read(), census, now, parts.policy);
+    const live = assignmentsNow(parts.store.read(), now, parts.silenceMin);
+    if (opts.json) { console.log(JSON.stringify({ live, stale, released: !!opts.releaseStale, sourceErrors: census.sourceErrors })); return; }
+    console.log(`leases ${live.length} · door-written ${live.filter((l) => l.assignment).length} · stale ${stale.length}${opts.releaseStale ? ' (released)' : ''}`);
+    for (const l of live) {
+      const a = l.assignment;
+      console.log(`${l.cell.padEnd(36)} ${l.version.padEnd(8)} ${(a?.worker ?? l.seat).padEnd(24)} ${(a?.brain ?? '-').padEnd(28)} ${(a?.host ?? '-').padEnd(10)} ${a?.door ?? 'pre-door'}`);
+    }
+    for (const s of stale) console.log(`stale ${s.lease.cell} (${s.lease.version}) · ${s.lease.seat} · ${s.why}`);
   });
 // BLOCK-AUTO-ANSWER ③ — the awaited seat answers its open blocks in a batch (the mail steward's table by pattern) or one by one.
 workCmd.command('answer [cells...]').description('Answer the open `work block` rows waiting on me: no args = list them by pattern (A WIP · B receipt · C writer · D launch path · E runner status · F canonical board · the rest = real decisions) · --pattern <A–F> --all = answer every block of that pattern by the mail steward table · <cell…> --text "<answer>" = my own answer (a ledger row bound to the block — it survives later cell changes)')
@@ -6869,7 +6957,12 @@ selfCmd
       //   명시 `--model` 이면 provider 를 그 모델의 것으로 «고정»한다 — 라우터 폴백(grok 등)으로 조용히 넘어가지 않고 오류로 낸다.
       makeApiLlm: (model, o) => {
         const effort = reviewReasoningEffort(resolveRoleLlm('review'));
-        return (prompt: string) => {
+        return async (prompt: string) => {
+          // REVIEW-NATIVE-ACP-CHANNELS — a native-channel review runs on the subscription or not at all (fail visible).
+          if (o?.subscriptionOnly) {
+            const { assertNativeReviewSubscription } = await import('./agent-substrate/review-channel.js');
+            assertNativeReviewSubscription(o.providerName ?? '');
+          }
           let configuredProvider;
           if (o?.providerName) {
             try {
@@ -6890,6 +6983,8 @@ selfCmd
             ...(configuredProvider ? { provider: configuredProvider } : o?.pinProvider ? { provider: getProvider(model) } : {}),
             ...(o?.onResolved ? { onResolvedProvider: o.onResolved } : {}),
             ...(effort ? { reasoningEffort: effort } : {}),
+            // Text-only turn: no tools are offered, nothing is executed (read-only by construction · review-channel.ts).
+            ...(o?.subscriptionOnly ? { subscriptionOnly: true } : {}),
           });
         };
       },
@@ -7685,7 +7780,7 @@ agentCmd
   .option('--doc-glob <re>', 'doc 모드: 파일명 정규식 (기본 ^PLAN-.*\\.md$)')
   .option('--test-path <p>', 'test 모드: bun test 대상 경로')
   .option('--file <rel>', 'test 모드: 존재 확인할 산출 파일(rel)')
-  .option('--max-rounds <n>', 'RFC 최대 라운드 (기본 16)', '16')
+  .option('--max-rounds <n>', 'RFC 최대 라운드 (기본 = graphs/policies/worker-capability.yaml mission.default_max_rounds)')
   .option('--no-commit', '완료 시 자동 commit 생략')
   .option('--screens <dir>', '스크린 캡처 디렉토리')
   .option('--backend <id>', `외부 에이전트 backend (${agentBackendHelpList}). 각 CLI auto-approve 모드로 PTY 구동. 미등록 지정 시 명시 에러(조용한 codex 폴백 없음·애그노스틱)`)
@@ -7711,6 +7806,15 @@ agentCmd
     try {
       outcome = await runAgentMissionCliCommand(textParts, opts as import('./agent-mission/mission-cli.js').MissionCliOpts,
         { resolveBackend, detectAgentCli, onStatus: (line) => console.error(`[agent-mission] ${line}`), signal: controller.signal,
+          // WORKER-UNIFY-ONE-DOOR — the mission's row in the one assignment ledger (who is doing what).
+          noteAssignment: ({ branch, backends }) => {
+            const { liveAssignParts, missionDoor } = require('./worker/assign.js') as typeof import('./worker/assign.js');
+            const parts = liveAssignParts();
+            if (!parts.policy) return;
+            const door = missionDoor({ policy: parts.policy, store: parts.store, silenceMin: parts.silenceMin, now: () => Date.now() });
+            const { hostname } = require('node:os') as typeof import('node:os');
+            for (const backend of backends) door.note({ branch: backends.length > 1 ? `${branch}-${backend}` : branch, backend, owner: process.env.ELANOUS_SEAT?.trim() || 'MISSION', host: hostname() });
+          },
           prepareAgentCli: (agent) => prepareAgentCli(agent, {
             onStatus: (line) => console.error(`[agent-mission] ${line}`),
             confirmInstall: async (prompt) => {
@@ -7745,7 +7849,7 @@ agentCmd.command('duo [text...]')
   .option('--doc-glob <re>', 'doc evidence filename pattern')
   .option('--test-path <p>', 'test evidence test path')
   .option('--file <rel>', 'test evidence output file')
-  .option('--max-rounds <n>', 'maximum PTY control rounds', '16')
+  .option('--max-rounds <n>', 'maximum PTY control rounds (default: worker-capability.yaml mission.default_max_rounds)')
   .option('--no-commit', 'do not commit completed worktrees')
   .action(async (textParts: string[], opts: import('./agent-mission/duo.js').DuoOptions) => {
     try {
@@ -8374,7 +8478,7 @@ const selfDevCmd = program
   .option('--doc-dir <rel>', 'external+pty: evidence doc 디렉토리(기본 docs/plans)')
   .option('--doc-glob <re>', 'external+pty: evidence doc 파일 정규식')
   .option('--test-path <p>', 'external+pty: evidence test 대상 경로(--evidence test 필수)')
-  .option('--max-rounds <n>', 'external+pty: 최대 라운드(기본 16)')
+  .option('--max-rounds <n>', 'external+pty: 최대 라운드(기본 = worker-capability.yaml mission.default_max_rounds)')
   .option('--no-commit', 'external+pty: 완료 시 자동 commit 생략')
   .option('--deliverable <hint>', 'external+pty: 산출물 유형 힌트')
   .option('--screens <dir>', 'external+pty: 스크린 캡처 디렉토리')
@@ -9443,10 +9547,14 @@ if (!INDEX_FAST_ROOT) {
 registerTasksCommands(program);
 registerBriefCommands(program);
 if (!INDEX_FAST_ROOT) (await import('./cli/burst-board-cli.js')).registerBurstBoardCommand(program);
+if (!INDEX_FAST_ROOT) (await import('./cli/workers-board-cli.js')).registerWorkersBoardCommand(program);
 if (!INDEX_FAST_ROOT) (await import('./cli/invest-board-cli.js')).registerInvestBoardCommand(program);
 if (!INDEX_FAST_ROOT) (await import('./cli/orchestrate-cli.js')).registerOrchestrateCommand(program);
 registerLabelsCommands(program);
 registerMsgCommands(program);
+// ROOMS-LEDGER-P0 — `room create|list|post|tail|invite|members` (내부 문서 `ELANOUS-ROOMS`).
+if (!INDEX_FAST_ROOT) (require('./cli/room-cli.js') as typeof import('./cli/room-cli.js')).registerRoomCommands(program);
+if (!INDEX_FAST_ROOT) (require('./cli/work-canvas-cli.js') as typeof import('./cli/work-canvas-cli.js')).registerWorkCanvasCommands(program);
 // CROWN-GOAL-APPLY — `autopilot goal set --seat <SEAT> "<goal>" --from OP`: a structured goal mail the seat's TUI applies.
 if (!INDEX_FAST_ROOT) (require('./cli/autopilot-goal-cli.js') as typeof import('./cli/autopilot-goal-cli.js')).registerAutopilotGoalCommands(program);
 // ANNOUNCE-UPTAKE — `announce status`: per-seat uptake of one federation announce.
@@ -9626,11 +9734,26 @@ async function runInteractiveSetup(action: () => Promise<unknown>): Promise<void
 
 // ── onboarding wizard ──
 program
-  .command('onboarding [step]')
-  .description('Run the first-run wizard. Pass a step name (llm|skills|obsidian|telegram|discord|voice-ai) to run only that step.')
+  .command('onboarding [step] [service]')
+  .description('Run the first-run wizard. Pass a step name (llm|skills|obsidian|telegram|discord|voice-ai) to run only that step. `sign-in [chatgpt|claude|google|grok|glm|openrouter]` signs in with what you already have and makes it the brain.')
   .option('--config <path>', 'Load answers from a JSON answer file (overrides interactive prompts)')
   .option('--non-interactive', 'Run without prompts — resolve all answers from --config + env vars')
-  .action(async (step: string | undefined, opts: { config?: string; nonInteractive?: boolean }) => {
+  .option('--events', 'sign-in only: JSON lines for the desktop app (questions on stdout, answers on stdin; pages open in the app)')
+  .option('--again', 'sign-in --events only: ask which subscription even when a brain is set (desktop «Connect AI Subscription…»)')
+  .action(async (step: string | undefined, service: string | undefined, opts: { config?: string; nonInteractive?: boolean; events?: boolean; again?: boolean }) => {
+    // SUB-ONBOARDING-ZERO-FRICTION — one browser sign-in → a working brain (also what the Windows kit runs inside WSL).
+    if (step === 'sign-in' && opts.events) {
+      // DESKTOP-ZERO-SETUP-DAEMON — the desktop first-run drives the same sign-in; pages open in the app's browser pane.
+      const { runSignInEvents } = await import('./onboarding/subscription-sign-in-events.js');
+      const result = await runSignInEvents(service, { again: opts.again === true });
+      process.exitCode = result === null || result.ok ? 0 : 1;
+      return;
+    }
+    if (step === 'sign-in') {
+      const { runSignInCommand } = await import('./onboarding/subscription-sign-in-cli.js');
+      await runSignInCommand(service, opts.nonInteractive ? { isTTY: false } : {});
+      return;
+    }
     const { runOnboarding, runOnboardingStep, runOnboardingNonInteractive } = await import('./onboarding.js');
     // C-4e (cleanup ROADMAP 2026-05-08) restricted `elanous setup <step>`
     // to llm/skills/obsidian. Telegram/Discord setup migrated to NEXUS
@@ -9639,12 +9762,15 @@ program
     // — NEXUS is in-process so no separate control-plane setup exists.
     const stepIds: OnboardingStepId[] = ['llm', 'skills', 'obsidian', 'telegram', 'discord', 'voice-ai'];
     if (step && !stepIds.includes(step as OnboardingStepId)) {
-      console.error(`Unknown step "${step}". Valid: ${stepIds.join(', ')}.`);
+      console.error(`Unknown step "${step}". Valid: ${stepIds.join(', ')}, sign-in.`);
       process.exit(2);
     }
     if (opts.nonInteractive) {
       try {
-        await runOnboardingNonInteractive({ answerFilePath: opts.config });
+        const saved = await runOnboardingNonInteractive({ answerFilePath: opts.config });
+        // SUB-ONBOARDING-ZERO-FRICTION: no brain after a run without a person → the subscription check, not silence.
+        const { nonInteractiveSubscriptionCheck } = await import('./onboarding/subscription-sign-in-cli.js');
+        for (const line of await nonInteractiveSubscriptionCheck(saved)) process.stderr.write(`${line}\n`);
       } catch (error) {
         if (opts.config && error instanceof Error && /^Failed to (?:read|parse) answer file /.test(error.message)) {
           let cause: unknown = error;
@@ -9693,6 +9819,23 @@ export function codexLoginSuccessMessage(mirrorResult?: CodexMirrorResult): stri
 
 const loginCmd = program.command('login').description('Authenticate to an LLM provider via OAuth');
 
+// SUB-ONBOARDING-ZERO-FRICTION — subscription sign-ins that end with a verified brain: Claude (Claude Code's own sign-in · bundled),
+// Google (Antigravity's own sign-in · official installer), ChatGPT (elanous's own OAuth), Grok (grok CLI's own sign-in), GLM plan key,
+// OpenRouter key (pay-as-you-go, with a model picker).
+for (const [name, aliases, what] of [
+  ['claude', ['anthropic'], 'Sign in with your Claude subscription (Pro/Max) and make it the brain — no API key'],
+  ['google', ['gemini', 'agy'], 'Sign in with Google (Gemini via Antigravity) and make it the brain — no API key'],
+  ['chatgpt', [], 'Sign in with your ChatGPT subscription (Codex) and make it the brain — no API key'],
+  ['grok', ['supergrok'], 'Sign in with Grok (SuperGrok / X Premium+) and make it the brain — no API key'],
+  ['glm', ['zai'], 'Use your Z.ai GLM Coding Plan key and make it the brain'],
+  ['openrouter', [], 'Use an OpenRouter key (pay-as-you-go) and pick the model'],
+] as const) {
+  loginCmd.command(name).aliases([...aliases]).description(what).action(async () => {
+    const { runSignInCommand } = await import('./onboarding/subscription-sign-in-cli.js');
+    await runSignInCommand(name);
+  });
+}
+
 loginCmd
   .command('openai-codex')
   .description('Sign in to OpenAI Codex via the ChatGPT device-code flow')
@@ -9701,14 +9844,17 @@ loginCmd
     // OB5d — say why there is no browser (ssh · no display) and what to do instead; otherwise try the browser first.
     const { browserUnavailableReason } = await import('./oauth/browser-availability.js');
     const { formatCodexDeviceLoginFailure, runCodexDeviceLoginWait } = await import('./cli/codex-device-login-wait.js');
-    const noBrowser = browserUnavailableReason();
+    // SUB-ONBOARDING-ZERO-FRICTION — WSL has no DISPLAY, but the Windows browser is right there: use it (wslview / PowerShell).
+    const signInKit = await import('./onboarding/subscription-sign-in.js');
+    const wsl = signInKit.isWsl();
+    const noBrowser = wsl ? null : browserUnavailableReason();
     let browserState: Awaited<ReturnType<typeof import('./oauth/codex-browser-login.js')['loginWithCodexBrowser']>> | null = null;
     if (!noBrowser) {
       ui.header('OpenAI Codex — 브라우저 로그인');
       console.log('  브라우저에서 로그인을 마치세요 — 끝나면 자동으로 이어집니다.');
       try {
         const { loginWithCodexBrowser } = await import('./oauth/codex-browser-login.js');
-        browserState = await loginWithCodexBrowser();
+        browserState = await loginWithCodexBrowser(wsl ? { openBrowser: (url) => signInKit.openInWindowsBrowser(url) } : {});
       } catch {
         console.log('  브라우저 로그인이 안 됐습니다 — 코드로 이어갑니다.');
       }
@@ -9717,7 +9863,12 @@ loginCmd
     try {
       let state = browserState;
       if (!state) {
-        const outcome = await runCodexDeviceLoginWait(loginWithCodex, {
+        const { openCodePageOnWsl, isCodexDeviceCodeExpired, CODEX_CODE_EXPIRED_LINE, CODEX_NEW_CODE_QUESTION } = await import('./oauth/codex-login-assist.js');
+        const deviceLogin = openCodePageOnWsl(loginWithCodex, wsl, (url) => signInKit.openInWindowsBrowser(url), (line) => console.log(`  ${line}`));
+        let outcome: Awaited<ReturnType<typeof runCodexDeviceLoginWait>>;
+        // An expired code offers a new one (in a terminal) instead of ending signed out.
+        for (;;) {
+        outcome = await runCodexDeviceLoginWait(deviceLogin, {
           print: line => console.log(`  ${line}`),
           ...(process.stdout.isTTY ? {
             updateLine: line => process.stdout.write(`\r\x1b[2K  ${line}`),
@@ -9732,6 +9883,13 @@ loginCmd
           headless: noBrowser !== null,
           ...(noBrowser ? { introMessage: `${noBrowser.split(' — ')[0]} — 아래 주소와 코드로 로그인하세요.` } : {}),
         });
+        if (outcome.kind !== 'failed' || !isCodexDeviceCodeExpired(outcome.error) || !process.stdin.isTTY) break;
+        console.log(`  ${CODEX_CODE_EXPIRED_LINE}`);
+        const { createInterface } = await import('node:readline/promises');
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        const again = (await rl.question(`  ${CODEX_NEW_CODE_QUESTION}`).finally(() => rl.close())).trim().toLowerCase();
+        if (again !== '' && again !== 'y' && again !== 'yes') break;
+        }
         if (outcome.kind === 'cancelled') {
           ui.info('Codex 로그인을 취소했습니다. 나중에 elanous login openai-codex로 다시 시작할 수 있습니다.');
           process.exitCode = 130;
@@ -9991,19 +10149,23 @@ sessionCmd
     if (!id) { ui.error('no session'); process.exit(1); }
     const loaded = loadSession(id);
     if (!loaded) { ui.error(`not found: ${id}`); process.exit(1); }
-    const { compactSessionHistory } = await import('./session/compact-session.js');
+    const { compactSessionHistory, releaseCompactSessionHandles } = await import('./session/compact-session.js');
     const { getUserConfig } = await import('./user-config.js');
     const cfg = getUserConfig();
     ui.header(`Compact ${id}  (${loaded.messages.length} messages · mode: ${opts.auto ? 'auto' : 'force'})`);
-    const r = await compactSessionHistory(id, {
-      config: cfg.chat.autoCompact,
-      ...(cfg.llm.model ? { modelId: cfg.llm.model } : {}),
-      force: !opts.auto,
-    });
-    if (r.fired) {
-      console.log(`✓ compacted: ${r.before} → ${r.after} messages · Layer3=${r.layer3Applied} · ratio was ${r.ratio.toFixed(2)} · overflow-retries=${r.overflowRetries}`);
-    } else {
-      console.log(`· no-op: ${r.reason} · ${r.before} messages · ratio ${r.ratio.toFixed(2)}`);
+    try {
+      const r = await compactSessionHistory(id, {
+        config: cfg.chat.autoCompact,
+        ...(cfg.llm.model ? { modelId: cfg.llm.model } : {}),
+        force: !opts.auto,
+      });
+      if (r.fired) {
+        console.log(`✓ compacted: ${r.before} → ${r.after} messages · Layer3=${r.layer3Applied} · ratio was ${r.ratio.toFixed(2)} · overflow-retries=${r.overflowRetries}`);
+      } else {
+        console.log(`· no-op: ${r.reason} · ${r.before} messages · ratio ${r.ratio.toFixed(2)}`);
+      }
+    } finally {
+      releaseCompactSessionHandles();
     }
   });
 
@@ -10512,15 +10674,20 @@ program
       // banner there corrupts the stream (`invalid REPL JSONL response`
       // in the TUI parent). Fail fast on stderr instead of launching an
       // interactive wizard on a pipe.
-      if (opts.json === true || opts.stdinJsonl === true) {
-        process.stderr.write('No config yet — run `elanous` once interactively (onboarding) before using repl --json / --stdin-jsonl.\n');
-        process.exit(2);
+      // SUB-ONBOARDING-ZERO-FRICTION (Windows recording 12-03): the chat screen's turn child runs here after the parent's first
+      // run. It used to stop with «No config yet — run `elanous` once interactively» and the person had to quit and start over.
+      // A machine-mode child never asks: it writes the config itself and answers (with no LLM yet, the turn names
+      // `elanous onboarding sign-in`).
+      const machineMode = opts.json === true || opts.stdinJsonl === true;
+      if (machineMode) {
+        (await import('./onboarding/first-run.js')).ensureConfigWritten(cfg, userConfigPath());
       }
       const { decideShellFirstRunGate, resolveLaunchProvider } = await import('./onboarding/shell-first-run-gate.js');
       const replProvider = resolveLaunchProvider(undefined, undefined, process.env);
       const replAlreadyChats = cfg.onboarding.ready === true
         || (await (await import('./onboarding/first-run.js')).configuredFirstRunProvider(cfg)) !== undefined;
-      const replGate = decideShellFirstRunGate({
+      // Machine mode: the parent already ran first run — treat it as ready (the config was written just above).
+      const replGate = machineMode ? ({ action: 'skip', reason: 'already-ready' } as const) : decideShellFirstRunGate({
         needsFirstRun: true,
         alreadyChats: replAlreadyChats,
         explicitProvider: replProvider.provider,
@@ -13922,9 +14089,11 @@ export async function runTuiSelfRestartOnStaleBuild(deps: TuiSelfRestartDeps = {
   // HAND-MODEL-ENFORCE: when update-seat / stale-build restarts a hand tab, launch on the live supply-plan
   // model rather than carrying a stale out-of-policy sessionProvider across the restart. OP and non-hand seats
   // keep their session provider unchanged.
+  // HAND-BRAIN-KEEP-SUB (a · 대표 12-03 17:5x): a session already on a usable subscription brain (codex · ACP claude/agy) keeps it —
+  // the supply plan only fills a hand that has none (12-03: 15 remote hands came back from update-seat on paid OpenRouter GLM).
   let restartProvider = sessionProvider;
   try {
-    const { isHandSeat, resolveHandSupplyModel } = await import('./seat/hand-model-enforce.js');
+    const { isHandSeat, resolveHandSupplyModel, restartHandBrain, readUsedShareLive } = await import('./seat/hand-model-enforce.js');
     const resolvedSeat = deps.seat !== undefined
       ? deps.seat
       : (await import('./seat/seat-identity.js')).resolveSeatIdentity({ cwd: process.cwd(), env: process.env })?.seat ?? null;
@@ -13932,7 +14101,10 @@ export async function runTuiSelfRestartOnStaleBuild(deps: TuiSelfRestartDeps = {
       const supply = deps.supplyPlanProvider
         ? deps.supplyPlanProvider(resolvedSeat)
         : resolveHandSupplyModel(resolvedSeat, { root: (await import('./instance/resolve.js')).effectiveInstanceRoot() });
-      if (supply) restartProvider = supply;
+      const usedShare = deps.supplyPlanProvider ? () => null : readUsedShareLive();
+      const choice = restartHandBrain({ session: sessionProvider, supply, usedShare });
+      restartProvider = choice.provider ?? undefined;
+      try { (await import('./debug/log.js')).debug.log('seat', 'hand-restart-brain', { seat: resolvedSeat, kept: choice.kept, why: choice.why.slice(0, 240) }); } catch { /* observation only */ }
     }
   } catch { /* fail-open to sessionProvider */ }
   const argv = planTuiRestartArgv({

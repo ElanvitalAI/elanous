@@ -98,6 +98,8 @@ describe('watchCapsuleDone (child side, B1)', () => {
     }, {
       type: 'capsule-done', capsuleId: supplement.id, kind: 'agent', sessionId: 's-1',
       startedAt: 1_000, endedAt: 4_000, status: 'ok', summary: 'general · ok · 3s',
+      // CAPSULE-DONE-WAKES-HAND — the supplement says so on the wire: a seat's knock never opens a turn for it.
+      delivery: 'supplement',
     }]);
     watch.dispose();
     const later = spawnTask(registry, { background: true, parentSessionId: 's-1' });

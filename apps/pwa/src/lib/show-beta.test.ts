@@ -69,10 +69,10 @@ test('the general-only switch updates beta entries in the six-screen desktop and
   const sheet = () => root.findByProps({ role: 'dialog' });
   const open = (label: string) => act(() => root.findByProps({ 'aria-label': '아래 탭' }).findAllByType('button').find((node) => node.props['aria-label'] === label)!.props.onClick({ currentTarget: null }));
   const close = () => act(() => sheet().findAllByProps({ 'aria-label': '메뉴 닫기' })[0]!.props.onClick());
-  expect(hrefs()).toEqual(['/chat', '/board', '/term', '/editor', '/settings']);
+  expect(hrefs()).toEqual(['/chat', '/rooms', '/board', '/term', '/editor', '/settings']);
   expect(root.findAllByProps({ role: 'switch' })).toHaveLength(1);
   expect(root.findByProps({ role: 'switch' }).props.checked).toBe(false);
-  expect(root.findByProps({ 'aria-label': '아래 탭' }).findAllByType('a').map((link) => link.props.href)).toEqual(['/chat', '/board']);
+  expect(root.findByProps({ 'aria-label': '아래 탭' }).findAllByType('a').map((link) => link.props.href)).toEqual(['/chat', '/rooms', '/board']);
   act(() => root.findByProps({ role: 'switch' }).props.onChange({ currentTarget: { checked: true } }));
   expect(root.findByProps({ role: 'switch' }).props.checked).toBe(true);
   for (const path of ['/live-run', '/vault']) {
@@ -94,14 +94,14 @@ test('the general-only switch updates beta entries in the six-screen desktop and
   expect(sheet().findAllByType('a').find((link) => link.props.href === '/voice-notes')!.findAllByType('span').some((node) => node.children.includes('실험'))).toBe(true);  // Source: beta routes render 실험 badge — feature-maturity.ts:19 (#37485).
   close();
   act(() => root.findByProps({ role: 'switch' }).props.onChange({ currentTarget: { checked: false } }));
-  expect(hrefs()).toEqual(['/chat', '/board', '/term', '/editor', '/settings']);
+  expect(hrefs()).toEqual(['/chat', '/rooms', '/board', '/term', '/editor', '/settings']);
   act(() => { store.set(PWA_ROLE_KEY, 'contributor'); window.dispatchEvent(new Event(PWA_ROLE_EVENT)); });
   expect(root.findAllByProps({ role: 'switch' })).toHaveLength(0);
-  expect(hrefs()).toEqual(['/chat', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings']);  // Source: nav order + /voice-notes in files group — sidebar-nav-items.ts (#37485).
+  expect(hrefs()).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings']);  // Source: nav order + /voice-notes in files group — sidebar-nav-items.ts (#37485).
   expect(sidebar().findAllByType('a').find((link) => link.props.href === '/live-run')!.findAllByType('span').some((node) => node.children.includes('실험'))).toBe(false);
   act(() => { store.set(PWA_ROLE_KEY, 'owner'); window.dispatchEvent(new Event(PWA_ROLE_EVENT)); });
   expect(root.findAllByProps({ role: 'switch' })).toHaveLength(0);
-  expect(hrefs()).toEqual(['/chat', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials']);  // Source: /voice-notes added to files group — sidebar-nav-items.ts:121 (#37485).
+  expect(hrefs()).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials']);  // Source: /voice-notes added to files group — sidebar-nav-items.ts:121 (#37485).
 });
 
 test('defaults off, synchronizes every mounted hook and remembers opt-in across mounts', () => {

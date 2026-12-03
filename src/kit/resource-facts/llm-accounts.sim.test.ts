@@ -116,7 +116,7 @@ describe('pack — lint and the live values of 11-27', () => {
     expect(lintPack(raw).errors).toContain('levels.watermarks: exit_at must not rise with the level (L1.exit_at ≥ L2.exit_at ≥ L3.exit_at)');
   });
   test('policy.changed: adoption is silent · a change posts ONE bus line · a held claim or a failed post never moves the marker', () => {
-    const { readBus } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');
+    const { busFile, readBus } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');
     const state = join(dir, 'state');
     const marker = join(state, 'resource-facts', 'llm-accounts.revision');
     const posts = () => readBus(state).filter(i => i.refs.includes('policy:llm-accounts')).length;
@@ -125,14 +125,14 @@ describe('pack — lint and the live values of 11-27', () => {
     expect(markerNow()).toBe(rev0);
     expect(posts()).toBe(0);
     // A failed post (the bus file is a directory → unwritable): the marker stays, no claim is left behind.
-    mkdirSync(join(state, 'op-context-bus', 'OP.jsonl'), { recursive: true });
+    mkdirSync(busFile(state), { recursive: true });
     writeFileSync(join(dir, 'overlay.yaml'), 'providers:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n');
     const rev1 = loadLlmAccountPack().revision!;
     expect(rev1).not.toBe(rev0);
     expect(markerNow()).toBe(rev0);
     expect(existsSync(join(state, 'resource-facts', 'llm-accounts.notice.claim'))).toBe(false);
     // Another process holds the claim: no post from here, the marker stays.
-    rmSync(join(state, 'op-context-bus', 'OP.jsonl'), { recursive: true, force: true });
+    rmSync(busFile(state), { recursive: true, force: true });
     writeFileSync(join(state, 'resource-facts', 'llm-accounts.notice.claim'), '');
     resetLlmAccountPackCache(); loadLlmAccountPack();
     expect(posts()).toBe(0);

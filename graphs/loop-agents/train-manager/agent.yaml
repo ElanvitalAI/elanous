@@ -11,7 +11,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [train-manager.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    node_kinds: [train-manager.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: train-manager
@@ -86,6 +86,11 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   desk_retry_backoff_max_ticks: 4
   desk_fail_incident_after: 3
   desk_stale_min: 10   # land-run jobs queued this long while the desk's last dispatch pass is older than this = the desk is down
+  # LAND-RECEIPT-REHOME (대표 12-03 14:0x «사무실 호스트 공백이 이틀 정도 · 로직 고쳐 주세요»): a focused-unreadable head whose same-head
+  # receipts all sit on hosts the guardian ledger rules out (unhealthy · reserved · not in hosts.pregate) gets ONE pregate-light desk
+  # job on an available host (launchKey pr ⊕ head · a second tick reuses it). New jobs per tick — 12-03 had 26 stranded heads; 4 a
+  # tick re-gates them inside 7 ticks without flooding the pregate lane the authors' own pregates share.
+  receipt_rehome_per_tick_max: 4
   # LAND-CAPACITY-AUTOSCALE ② (대표 12-02 16:4x «랜딩이 병목이면 꾸준히 용량을 늘려야»): parallel lands reach GitHub's merge within seconds
   # of each other and all but the first get «Base branch was modified» (12-02: 28 of 84 land-runs · 33 %) — a merge-only retry inside
   # the same land-run (src/land-graph/merge-race.ts): one at a time under the HQ merge lock, the k-th after k × gap seconds, only when
@@ -168,6 +173,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: done, kind: gate }
     - { node_id: reflect, kind: reflect, optional: true }        # v3: did my actions work? same failure N× → a pattern with its cause
     - { node_id: plan, kind: plan, optional: true }              # v3: the body plan ⊕ learned knowhow → fallback · soul do_not · cited memory
@@ -178,7 +184,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: done } }
+    - { from: finish, on: outcome, map: { ok: risk-respond } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: apply-pin, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act, default: true, fallback: propose-pin }
   - { id: release-pin, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }

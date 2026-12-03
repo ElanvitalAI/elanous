@@ -455,6 +455,14 @@ export function shellPlan(i: {
   failedOn: (action: string, target: string) => boolean;
 }): ShellPlan {
   const { cfg } = i; const used = new Set<string>(); const lines: PlanLine[] = [];
+  // KNOWHOW-PROBE (ELAN-HEALTH 12-03): a lesson that swaps «action → fallback» is released only when the action works again,
+  // yet the swap stopped every try — K-RUN-DOCTOR-007 (HAND-01 · gcp3 update-seat timeout) turned all 78 restart-hand into
+  // deadline cards for the day. Each tick the original action still runs on ONE planned target its cause does not name (a
+  // probe) when the tick plans it on two or more targets (a lone target keeps the swap): ok = the lesson clears through the
+  // normal learn path · fail = the streak grows. The rest take the fallback.
+  const probed = new Set<string>();
+  const perKey = new Map<string, number>();
+  for (const p of i.planned) { const k = lessonKey(shellIntent(p.kind), p.action, 'self'); perKey.set(k, (perKey.get(k) ?? 0) + 1); }
   for (const p of i.planned) {
     const key = lessonKey(shellIntent(p.kind), p.action, 'self');
     const lesson = i.lessons.find(l => l.key === key) ?? null;
@@ -467,7 +475,9 @@ export function shellPlan(i: {
       const no = soulForbids(cfg.soul, fb);
       if (no) cites.push(`soul.do_not «${no}» → ${fb} 안 씀`);
       else if (i.failedOn(fb, p.target)) cites.push(`${fb} 가 이 대상에서 이미 실패 → 원래 행동`);
-      else line = { action: fb, target: p.target, from: p.action, by: 'knowhow', cites,
+      else if (lesson?.status === 'active' && (perKey.get(key) ?? 0) >= 2 && !probed.has(key) && !(lesson.cause ?? '').includes(p.target.replace(/^[a-z-]+:/u, ''))) {
+        probed.add(key); cites.push(`${kid} 탐침 — ${p.action} 을 다른 대상 하나에 다시 시도(통하면 교훈이 풀린다)`);
+      } else line = { action: fb, target: p.target, from: p.action, by: 'knowhow', cites,
         why: `${kid}: ${p.action} 이 «${p.kind}» 에 ${lesson?.streak ?? cfg.p.repeatMin}회 연속 실패(원인: ${(lesson?.cause ?? '?').slice(0, 100)}) → ${fb} · ${p.why}` };
     }
     const no = soulForbids(cfg.soul, line.action);

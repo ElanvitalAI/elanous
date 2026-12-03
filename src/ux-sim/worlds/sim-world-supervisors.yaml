@@ -339,13 +339,6 @@ scenarios:
   - { id: RES-READY-POOL-FAULTS, module: src/ux-sim/sim-world/supervisors/res-ready-pool.ts }
   # LOOP-LIST-BY-SUPERVISOR (0.4.2 P1) — SUP loop list grouped by accountable top supervisor (collapsed tree + red unowned top + read fail / empty)
   - { id: SUP-LOOP-LIST-TREE, module: src/ux-sim/sim-world/supervisors/loop-list-by-supervisor.ts }
-  # OPS-SCRIPTS-TO-GRAPHS (#41316 · 대표 12-01 13:4x) — the real graphs/ops rail · direct-land · codex-mirror on the real runner ⊕ generic node (fake shell) · census on the real incident kit
-  - { id: OPS-GRAPH-NORMAL, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
-  - { id: OPS-GRAPH-ARG, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
-  - { id: OPS-GRAPH-RESUME, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
-  - { id: OPS-GRAPH-HOST-DOWN, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
-  - { id: OPS-GRAPH-LAND-RIGHTS, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
-  - { id: OPS-CENSUS, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
   # HAND-CONTRACT-SPEC (0.4.2 P0) — graphs/hands/ schema + src/kit/hand/ validator
   - { id: SUP-HAND-CONTRACT-SPEC, module: src/ux-sim/sim-world/supervisors/hand-contract-spec.ts }
   # TC-SUPER-AGENT (0.4.2 P0) — pure YAML plugin shadow board + 5-cell leased capsule scale-out
@@ -393,6 +386,8 @@ scenarios:
   - { id: LAND-CAP-T1, module: src/ux-sim/sim-world/supervisors/land-capacity.ts }
   # HAND-USAGE-WINDOW (0.4.2 P1) — per-instance usage windows, earliest-reset selection, auto-resume
   - { id: SUP-HAND-USAGE-WINDOW, module: src/ux-sim/sim-world/supervisors/hand-usage-window.ts }
+  # LAND-STACK-BASE-WAIT (0.4.3 P0) — stacked PRs wait on base (0 base-not-main refuse, 0 incidents), auto-retarget to main + rebuild after base lands, closed base emits close-candidate card
+  - { id: LAND-STACK-BASE-WAIT, module: src/ux-sim/sim-world/supervisors/land-stack-base-wait.ts }
   # COS-MAIL-TICK-V4 (LOOP-AGENT-V4 · 대표 12-01 «COS 도 v4») — the COS mail tick's ten edges (budget · per-tick cap · wait age · stale info)
   - { id: COS-V4-E1, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
   - { id: COS-V4-E2, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
@@ -429,3 +424,13 @@ scenarios:
   - { id: RISK-PHASE-R4, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
   - { id: RISK-PHASE-R5, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
   - { id: RISK-PHASE-R6, module: src/ux-sim/sim-world/supervisors/risk-phase.ts }
+  # SHELL-WORKER-SESSION (0.4.4 P1) — session shell = 1 els tab = 1 Nexus shell worker (S-A)
+  - { id: SUP-SHELL-WORKER-SESSION, module: src/ux-sim/sim-world/supervisors/shell-worker-session.ts }
+  # BUS-PUBLIC-CONTRACT (0.4.6 P1) — bus/v1 public contract, manifest lint, 3rd-party permissions, host grant revocation & A2A interop
+  - { id: SUP-BUS-V1-CONTRACT, module: src/ux-sim/sim-world/supervisors/bus-public-contract.ts }
+  - { id: SUP-BUS-V1-SECURITY, module: src/ux-sim/sim-world/supervisors/bus-public-contract.ts }
+  # HOST-MAINT-WINDOW-CADENCE (0.4.6 P1) — rotating 2h host maintenance cadence + dynamic TSV status diff + failure OP mail + VM supplement + reboot/undrain
+  - { id: SUP-HOST-MAINT-WEEK, module: src/ux-sim/sim-world/supervisors/host-maint-window-cadence.ts }
+  - { id: SUP-HOST-MAINT-FAULTS, module: src/ux-sim/sim-world/supervisors/host-maint-window-cadence.ts }
+  # OP-PROXY-LESSON-LOOP (0.4.2 P0) — synthetic test-universe lesson-loop receipt (card, readback, required retro items, op-eval first line, actionless incomplete, KPI, faults & edge)
+  - { id: SUP-OP-PROXY-LESSON-LOOP, module: src/ux-sim/sim-world/supervisors/op-proxy-lesson-loop.ts }

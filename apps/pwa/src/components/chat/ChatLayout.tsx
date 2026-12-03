@@ -14,6 +14,9 @@ import { ChatDecisionsChip } from './ChatDecisionsChip';
 import { MobileChatStatus } from './MobileChatStatus';
 import type { ShellActivitySnapshot } from '@/components/shell/activity-snapshot';
 import { ChatHistory } from './ChatHistory';
+import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
+import { useDesktopShell } from '@/lib/desktop-menu-tree';
+import { projectTabs } from '@/lib/project-living';
 import { ChatInput } from './ChatInput';
 import { ChatQueueChips } from './ChatQueueChips';
 import { clearChatQueue, dequeueChat, enqueueChat, removeChat, type ChatQueueEntry } from '@/lib/chat-queue';
@@ -22,7 +25,7 @@ import { nextDropOverlay, type DropOverlayState } from '@/lib/drop-overlay';
 import { isBareWebChatOrigin } from '@/lib/daemon-config';
 import { dispatchHudSegmentEnvelope } from '@/lib/chat-runtime';
 import { restorableChatMessages } from '@/lib/session-restore';
-import { generateSessionId } from '@/lib/daemon-session';
+import { chatProjectId, generateSessionId, projectSessionId } from '@/lib/daemon-session';
 import { writeSharePrefill } from '@/lib/share-prefill';
 import { DebugTapDrawer, type DebugTapLine } from './blocks/DebugTapDrawer';
 import { applyFeedbackEnvelope } from '@/lib/feedback-block-accumulator';
@@ -144,7 +147,33 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   }, [moreOpen]);
   useEffect(() => { if (!compact) setMoreOpen(false); }, [compact]);
   const { client, config, sessionId, setSessionId } = useDaemon();
+  // DESKTOP-PROJECT-CHAT-BIND — arriving at /chat?project=<id> (e.g. the Project panel's «Back to chat», a client-side
+  // navigation, so the provider already holds the general conversation) switches to that project's own conversation.
+  useEffect(() => {
+    const project = chatProjectId();
+    if (!project) return;
+    const projectSession = projectSessionId(project);
+    if (projectSession !== sessionId) setSessionId(projectSession);
+    debugLog('webterm.chat.project-session', { project, sessionId: projectSession });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per arrival on the page
+  }, []);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const shell = useDesktopShell();
+  const [projectBinding, setProjectBinding] = useState<{ session: string; project: string } | null>(null);
+  const [projectTab, setProjectTab] = useState('Chat');
+  useEffect(() => {
+    let active = true;
+    setProjectBinding(null); setProjectTab('Chat');
+    if (!shell.desktop || !sessionId) return () => { active = false; };
+    void client.fetchJson<{ meta?: { projectId?: string } }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`)
+      .then((result) => {
+        const fromUrl = chatProjectId();
+        const project = result.meta?.projectId || (!result.meta && fromUrl && projectSessionId(fromUrl) === sessionId ? fromUrl : undefined);
+        if (active && project) setProjectBinding({ session: sessionId, project });
+      }).catch(() => {});
+    return () => { active = false; };
+  }, [client, sessionId, shell.desktop]);
+  const livingProject = projectBinding?.session === sessionId ? projectBinding.project : null;
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; id: number }>();
   const shareHandoffRef = useRef<string | null>(null);
   const shareMountedRef = useRef(false);
@@ -1319,8 +1348,14 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       {/* PLAN-chat-hud-multi-surface-port-2026-05-13 §4 M4 — HUD strip.
           Empty-state renders nothing, so this row is invisible until the
           daemon mirror (M3) pushes its first segment. */}
-      <div className="relative flex flex-1 min-h-0 flex-col">
-        <ChatHistory messages={messages} pending={pending} mobileSimple={!!(props.mobileSimple && compact)} />
+      <div className="relative flex flex-1 min-h-0">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {livingProject && <nav aria-label="Project views" className="flex gap-4 border-b px-4 py-2">
+          {projectTabs(messages).map((tab) => <button key={tab} type="button" aria-current={projectTab === tab ? 'page' : undefined} onClick={() => setProjectTab(tab)}>{tab}</button>)}
+        </nav>}
+        {livingProject && projectTab === 'Changes' && projectTabs(messages).includes('Changes') ? <div className="flex-1 overflow-y-auto p-4" aria-label="Changes">
+          {messages.flatMap((message) => (message.blocks ?? []).filter((block) => block.kind === 'tool_diff').map((block) => block.kind === 'tool_diff' && <section key={block.blockId} className="mb-4"><h2 className="font-semibold">{block.filePath}</h2><pre className="overflow-x-auto text-xs">{block.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}${line.text}`)).join('\n')}</pre></section>))}
+        </div> : <ChatHistory messages={messages} pending={pending} mobileSimple={!!(props.mobileSimple && compact)} />}
         <MemberProposalCard api={memberBoardApi} />
         {deployConfirm && <DeployConfirmCard question={deployConfirm.question}
           onNo={() => askQuestion.submit({ answers: { confirm: deployConfirm.no } })}
@@ -1350,6 +1385,8 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             </button>
           </div>
         )}
+      </div>
+      {livingProject && <ProjectKnowledgeAside key={livingProject} projectId={livingProject} />}
       </div>
       {pending && abortController && (
         <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-4 py-1.5 text-xs">

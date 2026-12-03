@@ -518,10 +518,9 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
     codexAccountOrder: () => { try { return (require('./index.js') as typeof import('./index.js')).loadCodexAccountOrder(); } catch { return []; } },
     releaseCell: async (seat, cell) => {
       try {
-        const { runWorkReleaseCli } = await import('../hand-release/live.js');
-        const rc = await runWorkReleaseCli(cell, { seat });
-        // the ritual's exit 1 = partial: the claim went back, a later step (a worktree on this host · a reset) could not be done
-        return rc === 0 ? 'released' : rc === 1 ? 'released (partial — the ritual lines above name the step it skipped)' : `release exit ${rc}`;
+        const { runWorkReleaseWithReport, summarizeReleaseForHandStop } = await import('../hand-release/live.js');
+        const { exitCode, report } = await runWorkReleaseWithReport(cell, { seat });
+        return summarizeReleaseForHandStop(exitCode, report);
       } catch (e) { return `release failed: ${short(String(e), 80)}`; }
     },
   };

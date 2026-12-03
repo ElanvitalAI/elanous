@@ -1,0 +1,7 @@
+# ACP-POOL-STOP-GRACE-POLICY — numbers of the ACP brain pool (src/llm/acp-llm/pool.ts) that a person tunes.
+# S: #42197 (ACP-PARITY-WARM-POOL) stops a pooled adapter child (claude-agent-acp · agy acp) with SIGTERM, then SIGKILL on that
+#    one pid if it is still running after a grace — the grace was a TS literal.
+# A: the grace lives here. ONE reader: pool.ts acpPoolStopGraceMs (an unreadable / invalid file → the code default, logged once).
+version: 1
+# Milliseconds a pooled ACP child gets after SIGTERM before SIGKILL on its own pid (never a pattern kill).
+stop_grace_ms: 3000

@@ -102,6 +102,13 @@ export function missingParty(party: string, book: MailAddressBook | null, seats:
   // WAIT-TARGET-ANSWERS — a coach's mail is a note, not an answer: never a wait partner.
   const routeTo = policy.coachRouteTo ?? 'OP';
   if ((policy.coachSeats ?? []).includes(up(party))) return { why: `${up(party)} is a coach — its mail is advice, not an answer a wait pairs with (ask ${routeTo})`, askInstead: routeTo };
+  // The effective address book takes precedence over the liaison map for a missing address.
+  const address = book?.rows.get(up(party));
+  const to = address?.forward ?? address?.automation;
+  const state = seats.get(up(party));
+  if (to && address?.answer === 'none') return { why: `nobody answers ${up(party)} (address book) — ${address.guide}`, askInstead: up(to) };
+  if (to && state && state.role !== 'loop' && (state.pane === 'NO-PANE' || state.pane === 'EXITED'))
+    return { why: `${state.seat} has no live pane (${state.pane})`, askInstead: up(to) };
   // LIAISON-MAP (A): the map says this party does not answer (answerable=false: a coach · a records-only loop) → its `up`.
   const re = liaisonReroute(party, book);
   if (re) return { why: re.why, askInstead: re.to };

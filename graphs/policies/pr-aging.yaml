@@ -38,6 +38,8 @@ close_proposal:
 # 11-29: 225 of 267 open PRs were drafts and 68 of those had a same-head pregate GREEN receipt — the land line starved.
 # Every PR gets exactly ONE class per run (never two actions on one PR). Order = the first class that holds:
 #   keep     a keep label · a land hold (never touched)
+#   close    a duplicate of a newer open PR (same cell/goal ⊕ duplicate evidence · see duplicate:) ⊕ draft ⊕ no same-head GREEN
+#   dup-candidate the same duplicate but GREEN or not draft → one «possible duplicate of #N — keep or close?» comment, never closed
 #   close    head unchanged ≥ inactive_days ⊕ no same-head GREEN ⊕ the PR's cell (current board) is in close_cell_statuses or there is
 #            no cell → `gh pr close --comment` (an in-progress cell → keep · an unreadable board → keep: never closed blind)
 #   land     a non-draft PR — the land graph's (receipt · finisher · refusal incidents) · triage only counts it
@@ -63,6 +65,14 @@ triage:
     close: 10
     pregate: 3
   pregate_job_max_min: 75                                          # a launched pregate older than this counts as finished
+  # TRIAGE-DUP-EVIDENCE (대표 12-03 «오판 이유 확인하고 근본 개선»): same cell/goal is NOT duplicate work. 12-03 03:22–04:56 seven
+  # distinct ACP parity PRs (each its own `cell: ACP-PARITY-<X>` · disjoint files) were closed as «superseded (same cell
+  # ACP-PARITY)»: the board resolved each PR to the umbrella cell whose evidence cites every child PR, and one shared cell was
+  # enough to close. Now: the PR's declared id wins over the board's; an older PR of the same cell/goal is a duplicate only with
+  # evidence — the newer PR says `supersedes #N` · same branch · changed files overlap (Jaccard) ≥ min_file_overlap. A duplicate
+  # with a same-head GREEN receipt or not draft (the land graph's) is never closed: class dup-candidate · one comment per head.
+  duplicate:
+    min_file_overlap: 0.8
   # KPI (kept by loop:train-manager · its agent.yaml supervises: pr-triage) — the count node fires the run node when one breaches
   kpi:
     green_draft_prs_max: 0

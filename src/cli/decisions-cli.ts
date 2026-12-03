@@ -436,6 +436,23 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
       signerNotice(`[release.proof] 서명 키 회전 · 새 ${r.keyId}${r.previous ? ` · 옛 ${r.previous}(뿌리에 남김)` : ''}`);
       return emit(r, false, `rotated → ${r.keyId}${r.previous ? ` (previous ${r.previous} kept in the trust root)` : ''}`);
     }));
+  signer.command('delegate-guardian').description('비대화식 회전 권한을 GUARDIAN(위임)에 1회 넘긴다 — 이후 hq-move 가 사람 없이 회전 가능 (사람 터미널만)')
+    .action(() => fail(async () => {
+      const gate = await personTerminal('eln decisions signer delegate-guardian');
+      if (!gate.ok) { process.exitCode = 1; return emit(null, false, gate.line); }
+      if (!(await confirmCode('Delegate the release approval signer to GUARDIAN? hq-move will then rotate it with no person in the loop.'))) { process.exitCode = 1; return emit(null, false, 'eln decisions signer delegate-guardian: not delegated (code mismatch)'); }
+      const { delegateApprovalSignerToGuardian } = await import('../decisions/approval-signer.js');
+      const r = delegateApprovalSignerToGuardian(signerOpts());
+      signerNotice(`[release.proof] 서명 슬롯을 GUARDIAN(위임)에 넘김 · 주인 ${r.ownerHost} · 이후 hq-move 비대화식 회전`);
+      return emit(r, false, `delegated to guardian · owner ${r.ownerHost}`);
+    }));
+  signer.command('rotate-guardian').description('GUARDIAN(위임) 전용 비대화식 회전 — hq-move 가 호출, TTY 불필요 (delegate-guardian 먼저 필요)')
+    .action(() => fail(async () => {
+      const { rotateGuardianApprovalSigner } = await import('../decisions/approval-signer.js');
+      const r = rotateGuardianApprovalSigner(signerOpts());
+      signerNotice(`[release.proof] GUARDIAN 위임 회전 · 새 ${r.keyId}${r.previous ? ` · 옛 ${r.previous}(뿌리에 남김)` : ''}`);
+      return emit(r, false, `rotated (guardian) → ${r.keyId}${r.previous ? ` (previous ${r.previous} kept in the trust root)` : ''}`);
+    }));
   signer.command('revoke <keyId>').description('keyId 를 신뢰 뿌리에서 지운다 — 그 키의 증명은 더 확인되지 않는다 (사람 터미널만)')
     .action((keyId: string) => fail(async () => {
       const gate = await personTerminal('eln decisions signer revoke');

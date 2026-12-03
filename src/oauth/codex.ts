@@ -23,6 +23,7 @@
 // round trip, and the oauth-store layer mirrors them to ~/.codex so
 // the official CLI stays in sync.
 
+import { CodexDeviceCodeExpiredError } from './codex-login-assist.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -268,6 +269,7 @@ export async function pollDeviceCode(
   // tolerate as pending.
   const err = (body as any)?.error;
   if (err === 'authorization_pending' || err === 'slow_down') return null;
+  if (err === 'expired_token') throw new CodexDeviceCodeExpiredError(`codex deviceauth poll failed: status=${status} error=expired_token`);
   throw new Error(`codex deviceauth poll failed: status=${status} error=${err ?? 'n/a'}`);
 }
 
@@ -341,7 +343,7 @@ export async function loginWithCodex(opts: CodexLoginOpts = {}): Promise<Provide
     if (pollResp) break;
   }
   if (!pollResp) {
-    throw new Error(`codex login timed out after ${Math.round((Date.now() - startedAt) / 1000)}s — user did not complete sign-in`);
+    throw new CodexDeviceCodeExpiredError(`codex login timed out after ${Math.round((Date.now() - startedAt) / 1000)}s — user did not complete sign-in`);
   }
 
   // 3) Exchange auth code + verifier.

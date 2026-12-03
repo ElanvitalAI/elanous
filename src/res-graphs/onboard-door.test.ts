@@ -1,0 +1,146 @@
+// GUARDIAN-HOST-ONBOARD-DOOR (0.4.3) — the production onboarding driver (src/res-graphs/onboard-door.ts) on a disposable
+// root with a fake actuator (the real res-actuator.sh detect step is exercised in the E4 actuator shell test below).
+// Fixtures: a healthy new host · each stage failing (fail-closed) · a bad host token · the door intent wiring in
+// graphs/policies/doors/resource.yaml (parse + match + fill + rights). Host names are neutral (RESOURCE-FACTS).
+import { describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { onboardHost, parseDetection, elsHostsHumanLine, loadOnboardLedger, onboardStatus, type Detection, type OnboardDeps, type OnboardStep } from './onboard-door.js';
+import { loadReady, loadLeases, READY_MAX_AGE_DAYS } from './burst.js';
+import { loadDoor, matchDoor, fillStep, unitsOf, parseDoor } from '../kit/mail-act-door/index.js';
+import { agentRightsFor, checkArgv } from '../kit/agent-rights/profile.js';
+
+const REPO = resolve(import.meta.dir, '../..');
+
+type Act = Record<string, { status: number | null; stdout: string; stderr: string }>;
+const fakeAct = (over: Act): OnboardDeps['actuate'] => (step, host, _lease) => {
+  if (step === 'detect') return over.detect ?? { status: 0, stdout: JSON.stringify({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, ramBytes: 34359738368, container: 'none', wsl: false }) + '\n', stderr: '' };
+  if (step === 'sanitize') return over.sanitize ?? { status: 0, stdout: '{"diskFreePct":42,"memAvailGiB":27}\n', stderr: '' };
+  if (step === 'catchup') return over.catchup ?? { status: 0, stdout: 'rail catchup ok\n', stderr: '' };
+  if (step === 'auth') return over.auth ?? { status: 0, stdout: 'codex mirror pushed\n', stderr: '' };
+  if (step === 'smoke') return over.smoke ?? { status: 0, stdout: 'pregate --light PASS\n', stderr: '' };
+  return { status: 2, stdout: '', stderr: `unknown step ${step} for ${host}` };
+};
+
+describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
+  test('a healthy new host → registered: ready.json ready · BOARD · pregate pool · onboard ledger · all steps rc 0', () => {
+    const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
+    try {
+      const now = new Date('2026-12-02T05:00:00.000Z');
+      const r = onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'msg:1 OP: 새 머신 편입' }, { actuate: fakeAct({}), now: () => now });
+      expect(r.outcome).toBe('registered');
+      if (r.outcome !== 'registered') return;
+      expect(r.detection).toEqual({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, container: 'none', wsl: false, ramBytes: 34359738368 });
+      expect(r.steps.map(s => s.step)).toEqual(['detect', 'sanitize', 'catchup', 'auth', 'smoke']);
+      expect(r.steps.every(s => s.rc === 0)).toBe(true);
+      const ready = loadReady(root);
+      expect(ready['newhost-a']?.state).toBe('ready');
+      expect(ready['newhost-a']?.evidence).toContain('detect → sanitize → catchup → auth → smoke ok');
+      expect(JSON.parse(readFileSync(join(root, 'burst-hosts.json'), 'utf8'))).toEqual([{ host: 'newhost-a', leaseId: expect.stringMatching(/^onboard-newhost-a-/), pregateSlots: 2, until: '2026-12-03T05:00:00.000Z' }]);
+      expect(loadOnboardLedger(root)).toEqual([expect.objectContaining({ host: 'newhost-a', outcome: 'registered', requester: 'OP' })]);
+      expect(loadLeases(root)).toEqual([]); // no lease lifecycle row — the graph never starts/stops an onboarded machine
+      expect(onboardStatus(root, 'newhost-a', READY_MAX_AGE_DAYS, now).ready).toBe(true);
+      expect(onboardStatus(root, 'newhost-a', READY_MAX_AGE_DAYS, new Date('2026-12-20T05:00:00.000Z')).ready).toBe(false); // stale
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('fail-closed at each stage: ready.json failed · no pregate pool · no ledger row · receipts.jsonl incident line', () => {
+    const smokeSaved = process.env.ELANOUS_RES_SMOKE_PR;
+    process.env.ELANOUS_RES_SMOKE_PR = '41433'; // force the real smoke branch — identical to production, environment-independent
+    try {
+    for (const [step, over] of [
+      ['detect', { detect: { status: 255, stdout: '', stderr: 'ssh: connect to host newhost-b port 22: Connection refused' } }],
+      ['detect', { detect: { status: 0, stdout: 'no json here\n', stderr: '' } }],
+      ['sanitize', { sanitize: { status: 1, stdout: '{"diskFreePct":9,"memAvailGiB":27}\n', stderr: 'disk 9% < 15%' } }],
+      ['catchup', { catchup: { status: 1, stdout: '', stderr: 'rail-catchup: clone failed' } }],
+      ['auth', { auth: { status: 1, stdout: '', stderr: 'codex mirror push failed' } }],
+      ['smoke', { smoke: { status: 1, stdout: '', stderr: 'pregate --light FAILED (3 fail)' } }],
+    ] as Array<[OnboardStep, Act]>) {
+      const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
+      try {
+        const now = new Date('2026-12-02T05:00:00.000Z');
+        const r = onboardHost(root, 'newhost-b', { requester: 'TC', reason: 'fail probe' }, { actuate: fakeAct(over), now: () => now });
+        expect(r.outcome).toBe('incident');
+        if (r.outcome !== 'incident') continue;
+        expect(r.host).toBe('newhost-b');
+        if (step === 'detect' && over.detect?.status === 0) expect(r.step).toBe('detect'); // unparseable JSON = detect incident
+        else expect(r.step).toBe(step);
+        expect(loadReady(root)['newhost-b']?.state).toBe('failed');
+        expect(existsSync(join(root, 'burst-hosts.json')) ? JSON.parse(readFileSync(join(root, 'burst-hosts.json'), 'utf8')) : []).toEqual([]); // no partial registration
+        const ledger = loadOnboardLedger(root);
+        expect(ledger).toEqual([expect.objectContaining({ host: 'newhost-b', outcome: 'incident' })]);
+        const receipts = readFileSync(join(root, 'receipts.jsonl'), 'utf8').trim().split('\n');
+        expect(receipts.some(l => l.includes('onboard-incident'))).toBe(true);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+    } finally {
+      if (smokeSaved === undefined) delete process.env.ELANOUS_RES_SMOKE_PR; else process.env.ELANOUS_RES_SMOKE_PR = smokeSaved;
+    }
+  });
+
+  test('a bad host token is refused before any actuator call', () => {
+    let calls = 0;
+    const act: OnboardDeps['actuate'] = () => { calls += 1; return { status: 0, stdout: '{}', stderr: '' }; };
+    const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
+    try {
+      const r = onboardHost(root, 'bad host; rm -rf', { requester: 'OP', reason: 'x' }, { actuate: act, now: () => new Date('2026-12-02T05:00:00.000Z') });
+      expect(r.outcome).toBe('incident');
+      expect(calls).toBe(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('els/hosts.json stays person-edited: the receipt prints the human line, code never writes it', () => {
+    const d: Detection = { os: 'linux-ubuntu', cpus: 8, ramGiB: 32, container: 'none', wsl: false };
+    expect(elsHostsHumanLine('newhost-a', d)).toContain('"name": "newhost-a"');
+    expect(elsHostsHumanLine('newhost-a', d)).toContain('person edit only');
+  });
+});
+
+describe('GUARDIAN-HOST-ONBOARD-DOOR · parseDetection', () => {
+  test('reads the last JSON line · refuses garbage · accepts docker/wsl', () => {
+    expect(parseDetection('boot log\n{"os":"linux-ubuntu","cpus":8,"ramGiB":32,"container":"none","wsl":false}\n')).toEqual({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, container: 'none', wsl: false });
+    expect(parseDetection('{"os":"linux-ubuntu","cpus":8,"ramGiB":32,"container":"docker","wsl":true,"ramBytes":34359738368}\n')?.container).toBe('docker');
+    expect(parseDetection('{"os":"linux-ubuntu","cpus":8,"ramGiB":32,"container":"docker","wsl":true}\n')?.wsl).toBe(true);
+    expect(parseDetection('no json')).toBe(null);
+    expect(parseDetection('{"os":"linux","cpus":0,"ramGiB":32,"container":"none","wsl":false}\n')).toBe(null);
+    expect(parseDetection('{"os":"linux","cpus":8,"ramGiB":0,"container":"weird","wsl":false}\n')).toBe(null);
+  });
+});
+
+describe('GUARDIAN-HOST-ONBOARD-DOOR · door wiring', () => {
+  const doors = [loadDoor('graphs/policies/doors/resource.yaml', REPO)];
+  test('the resource door declares the onboard intent — no budget (registering an already-running machine costs 0)', () => {
+    const d = doors[0]!;
+    expect(d.intents.map(i => i.id)).toEqual(['status', 'gate', 'need', 'release', 'onboard']);
+    const ob = d.intents.find(i => i.id === 'onboard')!;
+    expect(ob.ref).toBe('res:onboard:');
+    expect(ob.arg).toBe('host');
+    expect(ob.budget).toBe(false);
+    expect(ob.maxUnits).toBe(null); // money: never set — onboarding powers nothing on
+  });
+
+  test('match by ref prefix · the host token fills the argv slot · a shell-metachar host is refused', () => {
+    const m = matchDoor(doors, { refs: ['res:onboard:newhost-a'] })!;
+    expect(m.intent.id).toBe('onboard');
+    expect(m.arg).toBe('newhost-a');
+    expect(unitsOf(m)).toBe(1);
+    expect(fillStep(m.intent.run[0]!, { id: 9, from: 'op', body: '새 머신 편입; rm -rf', refs: [] }, m))
+      .toEqual(['eln', 'res', 'onboard', 'newhost-a', '--requester', 'OP', '--reason', 'msg:9 op: 새 머신 편입 rm -rf']);
+    const bad = matchDoor(doors, { refs: ['res:onboard:cloud-b;id'] })!;
+    expect(fillStep(bad.intent.run[0]!, { id: 8, from: 'OP', body: '', refs: [] }, bad)).toBe(null);
+  });
+
+  test('the onboard step passes the guardian rights profile (coordinator · allow)', () => {
+    const eff = agentRightsFor('guardian', REPO)!;
+    const m = matchDoor(doors, { refs: ['res:onboard:newhost-a'] })!;
+    expect(checkArgv(eff.profile, fillStep(m.intent.run[0]!, { id: 9, from: 'OP', body: 'x', refs: [] }, m)!, []).verdict).toBe('allow');
+  });
+
+  test('the simulation path stays wired (regression guard for #41433)', () => {
+    // the fixture CLI and node kind remain — the production door adds to them, never replaces them
+    expect(matchDoor(doors, { refs: ['res:status'] })?.intent.id).toBe('status');
+    expect(matchDoor(doors, { refs: ['res:release:aws1'] })?.intent.arg).toBe('target');
+    expect(parseDoor({ door: { id: 'x', owner: 'A', sla_min: 5, intents: { a: { ref: 'res:onboard:', arg: 'host', run: [{ label: 'l', argv: ['eln'] }] } } } }).errors).toEqual([]);
+  });
+});

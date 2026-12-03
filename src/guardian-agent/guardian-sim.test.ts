@@ -128,9 +128,11 @@ describe('guardian sim — seeds 1–5 reproduce 07:3x (msb1 135/32 · 234 orpha
 });
 
 describe('guardian units — host pick · ps parsing · reap rules', () => {
-  test('pickHost: lowest load/ncpu, local before paid, skips unreachable/reserved/mshq', () => {
+  test('pickHost: lowest load/ncpu, local before paid, skips unreachable/reserved/the HQ (facts hq flag · CLOUD-HQ-FORMAL)', () => {
     const p = (host: string, load1: number, ncpu: number, extra: Partial<HostProbe> = {}): HostProbe => ({ host, reachable: true, load1, ncpu, ...extra });
-    expect(pickHost([p('msb1', 135, 32), p('minim5', 1.9, 18), p('minih', 3.8, 14), p('mbp', 4.7, 18), p('mshq', 0.1, 20), p('aws1', 0, 8)]).host).toBe('minim5');
+    expect(pickHost([p('msb1', 135, 32), p('minim5', 1.9, 18), p('minih', 3.8, 14), p('mbp', 4.7, 18), p('declared-hq', 0.1, 20, { hq: true }), p('aws1', 0, 8)]).host).toBe('minim5');
+    // an office host that is no longer the HQ is a plain capacity host
+    expect(pickHost([p('mshq', 0.1, 20), p('minim5', 1.9, 18)]).host).toBe('mshq');
     expect(pickHost([p('minim5', 1, 18, { reserved: true }), p('minih', 3.8, 14), p('mbp', 4.7, 18, { reachable: false, load1: null, ncpu: null })]).host).toBe('minih');
     expect(pickHost([p('aws1', 0, 8)]).host).toBeNull();
     expect(pickHost([p('aws1', 0, 8)], { allowPaid: true }).host).toBe('aws1');

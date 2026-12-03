@@ -15,6 +15,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import type { CodexResetCredit } from './codex-reset-credits.js';
 import type { ResetCreditExpiryAxis } from './types.js';
 
@@ -184,6 +185,11 @@ export function codexCredentialRoot(): string {
   //   ***자식이 갱신되지 않는 자기 우주를 보고 전 계정 `unknown`*** 이 된다 ⇒ 회전이 100% 계정을 고른다.
   //   ⇒ 🔑 그래서 ***출처를 «값으로» 받아*** 파생이면 무시한다. 출처를 안 주는 옛 자식은
   //     종전대로 존중된다(호환) — 새 자식부터 갈린다.
+  // ⓞ TEST-ISOLATION-HOLES (12-03): an explicit `--config-dir` / setElanousConfigDir is where `authStorePath()` keeps
+  //   the credentials (it ranks the override first) — the signal lives beside them. Without this, a caller that
+  //   isolated through setElanousConfigDir still wrote codex-quota-signal-*.json into the inherited state dir.
+  const configOverride = getElanousConfigDirOverride()?.trim();
+  if (configOverride) return configOverride;
   const explicitIsolation = process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'derived'
     ? undefined
     : process.env.ELANOUS_STATE_DIR?.trim();

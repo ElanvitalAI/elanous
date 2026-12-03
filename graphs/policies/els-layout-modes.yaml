@@ -1,0 +1,49 @@
+# ELS-LAYOUT-MODES (대표 12-03 18:3x «모드별 complex 조합에 대한 정책도 세워 주세요 · 각 모드마다 동작을 깨지 않도록»).
+# How the els screen modes combine. src/els/layout-modes.ts reads ONLY this table (resolveLayoutModes); the attach app asks it
+# before every right-click and every split, and src/els/layout-modes-matrix.test.ts walks every row.
+#
+# Modes: tab (one tab's pane on screen) · tile (the live grid) · popup (a focused overlay: popup terminal, files, notes …) ·
+# side (the right side tab: shell / files / obsidian) · split (in-tab split shells, right / down, nested).
+#
+# Screen area, in this order: the left list → the right side tab (its own fixed width, OUTSIDE the split tree, never inside
+# it) → the split tree shares what is left (ratios). A narrow terminal hides the side tab first (side_yields_to_split) and only
+# then refuses new splits below the min size. Popups float over everything; the tile grid replaces the tab area.
+#
+# A row matches when every `when` key equals the state; the FIRST matching row wins. `right_click`:
+#   menu   = the els pane menu (split · close · side shell · rename)
+#   pane   = the press goes to the pane program as before (it tracks its own mouse)
+#   none   = nothing happens (the tile grid / a popup own the pointer — their own handling as before #42249)
+# `split` / `side`: on = the menu item works · off = greyed out with `reason` (one English line, shown in the status line).
+version: 1
+side_yields_to_split: true
+rows:
+  - id: tile
+    when: { view: tile }
+    right_click: none
+    split: off
+    side: on
+    reason: "Splits live in the tab view — ctrl+b t leaves the tile grid"
+  - id: popup-focused
+    when: { view: tab, popup_focused: true }
+    right_click: none
+    split: off
+    side: on
+    reason: "Close the popup first (ctrl+b Esc)"
+  - id: pane-mouse
+    when: { view: tab, pane_mouse: true, on_split_shell: false }
+    right_click: pane
+    split: on
+    side: on
+    reason: ""
+  - id: narrow
+    when: { view: tab, narrow: true }
+    right_click: menu
+    split: off
+    side: off
+    reason: "Widen the terminal to split or open the side tab"
+  - id: tab
+    when: { view: tab }
+    right_click: menu
+    split: on
+    side: on
+    reason: ""

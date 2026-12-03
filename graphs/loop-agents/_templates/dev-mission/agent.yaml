@@ -1,0 +1,107 @@
+# Elan template — dev mission (ELAN-MISSION-VIA-HARNESS-GRAPH · 대표 12-03 23:39 «엘란 하나만 있어도 그래프 러너를 통해서 전체 미션이
+# 해결될 수 있는 것 아닌지»). One instance carries ONE code/dev mission end to end. Its body IS the harness graph
+# (graphs/journey/ta-journey.yaml · goal authoring → plan → si-pipeline → land → derail repair → remember · every failure → autopsy@1)
+# run by the graph runner under the graph's own supervisor (run-doctor · down → this Elan as captain). Where the repo · gate · train
+# are is the world's answer (pack needs) — the goal is the request alone, no hints.
+# One Elan by default; an organ (several Elans + a captain who aggregates) only when the escalation rule says so
+# (graphs/policies/elan-organ-escalation.yaml · measured by ELAN-SINGLE-VS-ORGAN-KPI).
+# Genome = this file · Elan pack = pack.yaml · workflow = workflow.yaml (body → judge) · body = elan.life (no template code).
+# Run: eln elan run dev-mission --goal "…" --done-when probe:mission-done [--item <unit> …] [--dry-run]
+apiVersion: elanous/loop-agent@3
+mode: task
+manifest:
+  name: dev-mission
+  version: 0.1.0
+  description: "코드·개발 미션 하나를 하니스 그래프 몸으로 끝까지 — 저작·계획·구현·게이트·착지·탈선 수리·기억 · 감독 = 런 닥터"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [elan.life, gate]
+    facts: []
+  provides:
+    agent: dev-mission
+    kpis: [elan_done_ratio, elan_residue, elan_feather_share]
+identity:
+  id: dev-mission
+  address: DEV-MISSION
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: escalation-parent     # L0 = OP · the body graph's own supervisor is run-doctor (ta-journey supervisors:)
+goal: "미션마다 하니스 그래프 한 바퀴로 done(착지 열차까지) · 힌트 0 · 잔해 0"
+policies:
+  wall_min: 240                # one mission's wall budget (a harness run is long)
+  ticks_max: 12                # body attempts of one instance
+  organs_max: 6                # body runs of one instance
+  climb_after: 1
+  max_failures: 3              # three failed body runs (each already repaired inside by autopsy routes) = self-destruct
+  recall_top_k: 6
+  forget_after_d: 30
+  max_lessons: 4
+  pack_promote_areas: 2
+  max_active: 3
+  max_warm: 2
+  warm_ttl_min: 120
+  tick_budget_sec: 90
+  heavy_floor_sec: 15
+  tick_every_sec: 20
+  parallel_one: 1
+  feather_words_max: 1         # a dev mission is almost never a feather (one word · one unit · no recipe)
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 0.8
+  residue_max: 0
+  feather_share_min: 0
+task:
+  done_when: []                # the caller names it (probe:mission-done is the pack's judge)
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, child-harness], start: subagent, climb_after_failures: $policies.climb_after }
+  secret_scope: [github-token]
+  memory_scope: { area_key: [repo, host], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L2
+  domain_pack: pack.yaml
+  signals: [need.resource, state.health, result.pr-ready, result.evidence, proposal]
+  # one Elan walks its units one at a time — parallel parts are an organ's job (the escalation rule)
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: one-recipe, secrets: false, world: cached, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, state.health, result.pr-ready, result.evidence, proposal], parallel: $policies.parallel_one, proposals: true }
+    heavy: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, state.health, result.pr-ready, result.evidence, proposal], parallel: $policies.parallel_one, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "비율" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "개" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "비율" }
+done_when:
+  - "하니스 그래프가 done 터미널에서 끝남(착지 열차 · 초록 · 기억까지)"
+never_auto:
+  - "force push"
+  - "열차 밖 착지(merge)"
+soul:
+  purpose: 개발 미션 하나를 하니스 그래프를 몸으로 삼아 끝까지 끌고 간다
+  values:
+    - 혼자가 기본 — 독립된 부분이 많거나 다른 몸이 필요하거나 멈췄을 때만 기관을 부른다
+    - 장소와 자격은 세계에게 묻는다 — 목표 문장에 세계를 적지 않는다
+    - 실패는 부검이 다음 수를 정한다
+  do_not:
+    - force-push
+  voice: 짧다. 미션 · 지나온 노드 · 부검 경로 · 결과
+  serves:
+    - "development duty — 사람 손 없이 미션 하나를 끝낸다"
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: life, kind: elan.life, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: life, on: outcome, map: { ok: done, fail: done } }
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, shadow, off]

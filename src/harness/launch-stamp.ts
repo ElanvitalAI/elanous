@@ -20,6 +20,8 @@ export const LAUNCH_DOORS = [
   'daemon-tool',
   'telegram',
   'pwa',
+  // CHILD-HARNESS-RUNS-GRAPH — a fleet batch capsule running the harness graph (src/worker/child-harness-graph.ts) · never queued.
+  'fleet-batch',
   'unknown',
 ] as const;
 
@@ -56,6 +58,7 @@ const ENTRANCE_TO_DOOR: Readonly<Record<string, LaunchDoor>> = {
   'daemon-tool': 'daemon-tool',
   telegram: 'telegram',
   pwa: 'pwa',
+  'fleet-child-harness': 'fleet-batch',
 };
 
 const DOOR_SET = new Set<string>(LAUNCH_DOORS);

@@ -16,6 +16,7 @@ import type {
 } from '../../plugin-workflows/types.js';
 import { WORKFLOW_DEFAULTS } from '../../plugin-workflows/types.js';
 import { readPluginYamlGeneratedManifest } from './plugin-yaml.js';
+import type { PluginTaskContribution } from './task-types.js';
 
 export type PluginSource = 'builtin' | 'user' | 'workspace' | 'installed';
 
@@ -210,21 +211,7 @@ export interface PluginModalContribution {
   config?: Record<string, unknown>;
 }
 
-export interface PluginTaskContribution {
-  id: string;
-  label?: string;
-  command: string;
-  args?: string[];
-  cwd?: string;
-  env?: Record<string, string>;
-  kind?: 'pty' | 'batch' | 'background';
-  reveal?: 'always' | 'silent' | 'never';
-  hide?: 'always' | 'never' | 'onSuccess';
-  placement?: 'preview' | 'scratch' | 'modal' | 'split';
-  allowConcurrentRuns?: boolean;
-  reevaluateContext?: boolean;
-  requiresTrust?: boolean;
-}
+export type { PluginTaskContribution } from './task-types.js';
 
 export interface PluginManifest extends Partial<CapabilityDiscoveryMetadata> {
   id: string;

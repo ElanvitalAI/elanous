@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { debug } from '../debug/log.js';
 import { setSeatStopHandler } from '../tui/seat-stop-port.js';
+import { setSeatModelHandler } from '../tui/seat-model-port.js';
 import ts from 'typescript';
 
 // ⚠️ manifest/ipc DB 는 ELANOUS_STATE_DIR 스코프 — 실 데이터 오염 방지로 tmp 로 격리(import 前 설정).
@@ -21,7 +22,7 @@ process.env.ELANOUS_STATE_DIR = stateDir;
 const { migratePtyControlSchema, requestRemotePtyControl, requestRemotePtyControlCapabilities, processPtyControlRequests, resetPtyControlIpcForTesting, signalPtyControlWake, beginPtyHumanTypingSession } = await import('./pty-control-ipc.js');
 const { RemotesStore } = await import('../cli/remotes.js');
 const { externalWriteProvenance, ptyWriteControlState } = await import('./pty-write-provenance.js');
-const { upsertPtyManifest, ptyManifestDbPath, getPtyManifest } = await import('./pty-manifest.js');
+const { upsertPtyManifest, removePtyManifest, ptyManifestDbPath, getPtyManifest } = await import('./pty-manifest.js');
 const { resetPtyEventLogForTesting } = await import('./pty-event-log.js');
 const { getPtyControlTarget, registerPtyControlTarget, resetForTesting, setPtyAdapterForTesting, startPty } = await import('./registry.js');
 const { createTuiControlTarget, startTuiSelfReport } = await import('../capture/tui-self-report.js');
@@ -1029,6 +1030,7 @@ describe('pty-control-ipc round-trip', () => {
     expect(capabilities.status).toBe('success');
     if (capabilities.status !== 'success') throw new Error('expected owner capability list');
     expect(capabilities.actions).toContain('rename');
+    expect(capabilities.actions).toContain('seat-model');
 
     const renamed = requestRemotePtyControl(handle.id, 'rename', { nickname: 'capability-owner' }, 2000);
     await Bun.sleep(60); await owner();
@@ -1334,7 +1336,7 @@ describe('pty-control-ipc agent 슬라이스', () => {
     const legacy = new Database(':memory:');
     legacy.run('CREATE TABLE pty_control_requests (request_id TEXT PRIMARY KEY, pty_id TEXT NOT NULL, action TEXT NOT NULL, owner_pid INTEGER NOT NULL, status TEXT NOT NULL, result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');
     migratePtyControlSchema(legacy); migratePtyControlSchema(legacy);
-    for (const column of ['payload_json', 'actor', 'requester_run_id']) {
+    for (const column of ['payload_json', 'actor', 'requester_run_id', 'requester_seat']) {
       expect(legacy.query(`SELECT name FROM pragma_table_info('pty_control_requests') WHERE name='${column}'`).get()).not.toBeNull();
     }
     legacy.close();
@@ -1799,5 +1801,51 @@ test('seat-stop admits only an allowed local seat and a valid mode through the o
     }
     expect(await send({ mode: 'migrate', sender: 'OP', expected })).toEqual({ status: 'success', reason: 'waiting' });
     expect(calls).toEqual(['quit', 'migrate']);
+  } finally { unbind(); unregister(); }
+});
+
+test('seat-model owner trusts the authenticated requester_seat column, rejects forged payload sender, and applies at next turn or turn boundary', async () => {
+  const id = `tui:${process.pid}`;
+  const target = { id, ...fakeHandle() };
+  const unregister = registerPtyControlTarget(target);
+  const previousSessionId = process.env.ELANOUS_SESSION_ID;
+  process.env.ELANOUS_SESSION_ID = 'session-tc';
+  upsertPtyManifest({ id, kind: 'tui', cmd: 'eln', seat: 'TC', workdir: '/seats/TC', startedAt: Date.now(), now: Date.now() });
+  if (previousSessionId === undefined) delete process.env.ELANOUS_SESSION_ID;
+  else process.env.ELANOUS_SESSION_ID = previousSessionId;
+  const calls: unknown[] = [];
+  let mode: 'applied-next-turn' | 'deferred-until-turn-boundary' = 'applied-next-turn';
+  const unbind = setSeatModelHandler(async (request) => { calls.push(request); return mode; });
+  async function send(payload: unknown, requesterSeat: string) {
+    const result = requestRemotePtyControl(id, 'seat-model', payload as never, { timeoutMs: 2000, requesterSeat });
+    await Bun.sleep(60);
+    await processPtyControlRequests(getPtyControlTarget, () => false);
+    return result;
+  }
+  try {
+    expect(await send({ targetSeat: 'TC', expectedSessionId: 'session-tc', provider: 'openrouter', model: 'mock-model-a', sender: 'GUARDIAN' }, 'HAND-03'))
+      .toEqual({ status: 'denied', reason: 'seat-provider-control-not-authorized' });
+    expect(await send({ targetSeat: 'TC', expectedSessionId: 'session-tc', provider: 'openrouter', model: 'mock-model-a' }, 'RES-INFRA'))
+      .toEqual({ status: 'denied', reason: 'seat-provider-control-not-authorized' });
+    expect(calls).toEqual([]);
+    expect(await send({ targetSeat: 'OTHER', provider: 'openrouter' }, 'GUARDIAN'))
+      .toEqual({ status: 'denied', reason: 'target-changed' });
+    expect(await send({ targetSeat: 'TC', expectedSessionId: 'session-tc', provider: 'not-a-provider' }, 'GUARDIAN'))
+      .toEqual({ status: 'denied', reason: 'invalid-seat-model-payload' });
+    expect(await send({ targetSeat: 'TC', expectedSessionId: 'session-tc', provider: 'openrouter', model: 'mock-model-a' }, 'GUARDIAN'))
+      .toEqual({ status: 'success', reason: 'applied-next-turn' });
+    mode = 'deferred-until-turn-boundary';
+    expect(await send({ targetSeat: 'TC', expectedSessionId: 'session-tc', provider: 'grok', model: 'mock-model-b' }, 'CLAUDE-OP'))
+      .toEqual({ status: 'success', reason: 'deferred-until-turn-boundary' });
+    // If the manifest row vanishes after queuing and before owner processes it, an authorized sender gets target-changed (not masked by auth).
+    const vanishing = requestRemotePtyControl(id, 'seat-model', { targetSeat: 'TC', expectedSessionId: 'session-tc', provider: 'openrouter', model: 'mock-model-a' } as never, { timeoutMs: 2000, requesterSeat: 'GUARDIAN' });
+    await Bun.sleep(60);
+    removePtyManifest(id);
+    await processPtyControlRequests(getPtyControlTarget, () => false);
+    expect(await vanishing).toEqual({ status: 'denied', reason: 'target-changed' });
+    expect(calls).toEqual([
+      expect.objectContaining({ provider: 'openrouter', model: 'mock-model-a' }),
+      expect.objectContaining({ provider: 'grok', model: 'mock-model-b' }),
+    ]);
   } finally { unbind(); unregister(); }
 });

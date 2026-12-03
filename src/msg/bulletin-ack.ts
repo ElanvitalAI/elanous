@@ -50,7 +50,7 @@ export const BULLETIN_ACK_SCHEMA = `CREATE TABLE IF NOT EXISTS msg_bulletins (
 CREATE TABLE IF NOT EXISTS msg_bulletin_acks (
   announce_id TEXT NOT NULL,
   seat TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('delivered','seen','acked','applied')),
+  state TEXT NOT NULL CHECK(state IN ('pending','delivered','seen','acked','applied')),
   apply_line TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   PRIMARY KEY (announce_id, seat)
@@ -59,6 +59,16 @@ CREATE INDEX IF NOT EXISTS idx_msg_bulletin_acks_seat ON msg_bulletin_acks(seat,
 
 export function ensureBulletinAckSchema(db: Database): void {
   db.exec(BULLETIN_ACK_SCHEMA);
+  const schema = db.query("SELECT sql FROM sqlite_master WHERE name = 'msg_bulletin_acks'").get() as { sql: string } | null;
+  if (schema && !schema.sql.includes("'pending'")) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE msg_bulletin_acks RENAME TO msg_bulletin_acks_old');
+      db.exec("CREATE TABLE msg_bulletin_acks (announce_id TEXT NOT NULL, seat TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','delivered','seen','acked','applied')), apply_line TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY (announce_id, seat))");
+      db.exec('INSERT INTO msg_bulletin_acks SELECT * FROM msg_bulletin_acks_old');
+      db.exec('DROP TABLE msg_bulletin_acks_old');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_msg_bulletin_acks_seat ON msg_bulletin_acks(seat, updated_at)');
+    })();
+  }
 }
 
 export function normalizeBulletinAckState(raw: string | undefined): BulletinAckState {
@@ -186,6 +196,11 @@ export function postBulletin(store: MsgStore, input: PostBulletinInput): PostBul
      VALUES (?, ?, ?, ?, ?, ?)`,
   ).run(announceId, message.id, sender, scope, JSON.stringify(targets), now.toISOString());
 
+  const insertPending = store.db.query(
+    "INSERT OR IGNORE INTO msg_bulletin_acks(announce_id, seat, state, apply_line, updated_at) VALUES (?, ?, 'pending', '', ?)",
+  );
+  for (const seat of targets) insertPending.run(announceId, seat, now.toISOString());
+
   try {
     debug.log('msg', 'bulletin.posted', { announceId, msgId: message.id, sender, scope, targets: targets.length });
   } catch { /* fail-open observability */ }
@@ -271,11 +286,11 @@ export function ackBulletin(store: MsgStore, input: AckBulletinInput): AckBullet
   const now = input.now ?? new Date();
   const existing = store.db.query(
     'SELECT state, apply_line FROM msg_bulletin_acks WHERE announce_id = ? AND seat = ?',
-  ).get(announceId, seat) as { state: BulletinAckState; apply_line: string } | null;
+  ).get(announceId, seat) as { state: BulletinSeatState; apply_line: string } | null;
 
   const prevRank = existing ? STATE_RANK[existing.state] : 0;
   const nextRank = STATE_RANK[requestedState];
-  const finalState: BulletinAckState = nextRank >= prevRank ? requestedState : existing!.state;
+  const finalState = (nextRank >= prevRank ? requestedState : existing!.state) as BulletinAckState;
   const finalApply = applyLine ?? (existing?.apply_line ? existing.apply_line : '');
   const updated = existing === null || finalState !== existing.state || finalApply !== existing.apply_line;
 
@@ -347,8 +362,8 @@ export function readBulletinAckLedger(
 
   const ackRows = db.query(
     'SELECT seat, state, apply_line, updated_at FROM msg_bulletin_acks WHERE announce_id = ?',
-  ).all(announceId) as Array<{ seat: string; state: BulletinAckState; apply_line: string; updated_at: string }>;
-  const bySeat = new Map<string, { state: BulletinAckState; applyLine: string | null; updatedAt: string | null }>();
+  ).all(announceId) as Array<{ seat: string; state: BulletinSeatState; apply_line: string; updated_at: string }>;
+  const bySeat = new Map<string, { state: BulletinSeatState; applyLine: string | null; updatedAt: string | null }>();
   for (const r of ackRows) {
     bySeat.set(canonicalSeatId(r.seat), {
       state: r.state,
@@ -437,4 +452,27 @@ export function formatBulletinAckLedger(ledger: BulletinAckLedger): string[] {
     lines.push(`  ${row.seat.padEnd(10)} ${row.state}${detail ? ` · ${detail}` : ''}`);
   }
   return lines;
+}
+
+/** Reserve at most one reminder per unacknowledged target and invoke the existing wake port. */
+export async function remindBulletin(
+  store: MsgStore, announceId: string,
+  wake: (seat: string, messageId: number, sender: string) => Promise<unknown>,
+): Promise<string[]> {
+  const ledger = readBulletinAckLedger(store.db, normalizeAnnounceId(announceId));
+  if (!ledger) throw new Error(`bulletin remind: unknown announce ${announceId}`);
+  store.db.exec(`CREATE TABLE IF NOT EXISTS msg_bulletin_reminders (
+    announce_id TEXT NOT NULL, seat TEXT NOT NULL, PRIMARY KEY (announce_id, seat)
+  )`);
+  const reminded: string[] = [];
+  for (const seat of ledger.pendingSeats) {
+    const claimed = store.db.query(`INSERT OR IGNORE INTO msg_bulletin_reminders(announce_id, seat)
+      SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM msg_bulletin_acks
+        WHERE announce_id = ? AND seat = ? AND state IN ('acked', 'applied'))`)
+      .run(ledger.announceId, seat, ledger.announceId, seat);
+    if (!claimed.changes) continue;
+    reminded.push(seat);
+    await wake(seat, ledger.messageId, ledger.sender);
+  }
+  return reminded;
 }

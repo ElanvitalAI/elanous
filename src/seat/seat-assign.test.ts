@@ -1,6 +1,10 @@
 // OP-HANDLES-L2b ⊕ L5 — `eln seat assign` / SeatAssign: one step (owner ⊕ mail ⊕ idle wake), built-in writer check that
 // refuses only on another seat's LIVE writer, pre-approved resource line in the mail. Fake ledgers; literal expectations.
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { directiveCardsPath, liveDirectiveRefusal } from '../kit/crown-directive/index.js';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { attributeWriter, cellTargetPaths, opDirectAssignOpen, pathTouches, seatAssign, type SeatAssignDeps, type WriterRow } from './seat-assign.js';
 import type { HandPoolEntry } from './hand-pool.js';
@@ -33,6 +37,41 @@ function harness(over: Partial<SeatAssignDeps> = {}, writers: readonly WriterRow
 }
 
 describe('seatAssign', () => {
+  test.each([false, true])('torn real directive ledger blocks all side effects with force=%s', async (force) => {
+    const root = mkdtempSync(join(tmpdir(), 'assign-crown-'));
+    try {
+      const path = directiveCardsPath(root);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, '{"id":');
+      const { deps, calls } = harness({ directiveRefusal: q => liveDirectiveRefusal(q, { stateRoot: root, seatState: root, now: NOW }) });
+      const result = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP', force, why: 'exercise directive guard' }, deps);
+      expect(result).toMatchObject({ ok: false, code: 'crown-directive' });
+      expect(!result.ok && result.reason).toContain('대조 불가');
+      expect(calls.assign).toEqual([]);
+      expect(calls.post).toEqual([]);
+      expect(calls.wake).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('force cannot override an active directive refusal', async () => {
+    const { deps, calls } = harness({ directiveRefusal: () => 'active directive forbids this assignment' });
+    const result = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP', force: true, why: 'exercise directive guard' }, deps);
+    expect(result).toMatchObject({ ok: false, code: 'crown-directive' });
+    expect(calls.assign).toEqual([]);
+    expect(calls.post).toEqual([]);
+    expect(calls.wake).toEqual([]);
+  });
+  test.each([false, true])('directive check exception refuses before assignment, mail and wake even with force=%s', async (force) => {
+    const { deps, calls } = harness({ directiveRefusal: () => { throw new Error('ledger unavailable'); } });
+    const result = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP', force, why: 'exercise directive guard' }, deps);
+    expect(result).toMatchObject({ ok: false, code: 'crown-directive' });
+    expect(!result.ok && result.reason).toContain('ledger unavailable');
+    expect(calls.assign).toEqual([]);
+    expect(calls.post).toEqual([]);
+    expect(calls.wake).toEqual([]);
+    expect(calls.logs).toContain('seat.assign.refused');
+  });
+
   test('happy path: owner, one structured mail (+30m due), wake — in one call', async () => {
     const { deps, calls } = harness();
     const result = await seatAssign({ seat: 'hand-eln-els', cellId: 'IDLE-1', actor: 'op', why: 'idle 40m, P1 open' }, deps);

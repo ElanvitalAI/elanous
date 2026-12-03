@@ -33,6 +33,24 @@ export function prodInstanceRoot(home: string = homedir()): string {
   return normRoot(join(home, '.elanous'));
 }
 
+/** env names the bun test preload uses to pin the user home of THIS test process (TEST-ISOLATION-HOLES 12-03). */
+export const TEST_USER_HOME_ENV = 'ELANOUS_TEST_USER_HOME';
+export const TEST_USER_HOME_PID_ENV = 'ELANOUS_TEST_USER_HOME_PID';
+
+/** The pinned test home — only inside the very process that pinned it (pid match), so a child a test spawns with
+ *  its own HOME is never redirected by an inherited value. undefined outside `bun test`. */
+export function testPinnedUserHome(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const pinned = env[TEST_USER_HOME_ENV]?.trim();
+  return pinned && env[TEST_USER_HOME_PID_ENV] === String(process.pid) ? pinned : undefined;
+}
+
+/** The user home where other CLIs keep their logins (`~/.grok` · `~/.claude` · `~/.gemini` …). Production = `homedir()`;
+ *  under `bun test` = the preload's empty temp home, so a test never counts the operator's real login as signed in
+ *  (12-03: real `~/.grok/auth.json` made grok «subscription» in tests and spawned/fetched the real grok). */
+export function userHomeDir(env: NodeJS.ProcessEnv = process.env): string {
+  return testPinnedUserHome(env) ?? homedir();
+}
+
 /** 그 HOME 아래 시험 우주 `~/.elanous-test` — 경로를 손으로 짓지 않게 하는 단일 통로(격리 하드코딩 게이트). */
 export function homeTestInstanceRoot(home: string = homedir()): string {
   return normRoot(join(home, '.elanous-test'));

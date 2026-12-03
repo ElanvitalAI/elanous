@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
 import { pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
-import { dispatchOnce, fileDeskStore, finish, parseJobKinds, requeueBusy, type DeskStore, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
+import { dispatchOnce, fileDeskStore, finish, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
 import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -118,9 +118,30 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
   });
   recordTestStageSignal(store, report, stateRoot, nowMs, testSlots?.cap ?? null);
   mkdirSync(deskRoot(stateRoot), { recursive: true });
+  recordLaunchZero(store, report, stateRoot, kinds.desk.launchZeroTicksMax);
   const tmp = join(deskRoot(stateRoot), `last-dispatch.json.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(report)); renameSync(tmp, join(deskRoot(stateRoot), 'last-dispatch.json'));
   return report;
+}
+
+// ── GATE-DESK-LAUNCH-ZERO (12-03: room 9 · queued 185 · launched [] for a day — an empty host registry on the new HQ) ──────
+export const launchZeroPath = (stateRoot: string): string => join(deskRoot(stateRoot), 'launch-zero.json');
+export function readLaunchZero(stateRoot: string): LaunchZeroState {
+  try { const v = JSON.parse(readFileSync(launchZeroPath(stateRoot), 'utf8')) as unknown; return v && typeof v === 'object' && !Array.isArray(v) ? v as LaunchZeroState : {}; } catch { return {}; }
+}
+/** Carry the per-lane stall streak across passes · the pass that reaches ticksMax writes one `launch-zero` event (fail-open). */
+export function recordLaunchZero(store: DeskStore, report: DispatchReport, stateRoot: string, ticksMax: number | null): LaunchZeroState {
+  try {
+    const next = nextLaunchZero(readLaunchZero(stateRoot), report);
+    for (const [lane, r] of Object.entries(next)) if (ticksMax !== null && r.ticks === ticksMax) store.event({ ev: 'launch-zero', lane, ticks: r.ticks, since: r.since, queued: r.queued, room: r.room, why: r.why });
+    const tmp = `${launchZeroPath(stateRoot)}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, launchZeroPath(stateRoot));
+    return next;
+  } catch { return {}; }
+}
+/** The run doctor's read: lanes stalled ≥ job-kinds.yaml desk.launch_zero_ticks_max passes (RepeatedWhy rows). */
+export function liveLaunchZeroIncidents(stateRoot: string): RepeatedWhy[] {
+  return launchZeroIncidents(readLaunchZero(stateRoot), loadJobKinds().desk.launchZeroTicksMax);
 }
 
 /** Start `eln job run <key>` detached. ELANOUS_TRACK = the requester (attribution only — WORKSPACE-BY-NEED: a requester's name
@@ -279,10 +300,10 @@ export function staggerStart(stateRoot: string, kind: string, sec: number, nowMs
 /** land-run (TRAIN-MANAGER v4): `eln land graph land-one <pr> <head>` — the golden-path land command for a land the tick
  *  reserved. The child prints one JSON line {rc, text}; the receipt keeps the text (the tick classifies it on collect). */
 function execLand(job: Job, stateRoot: string, timeoutMs: number, staggerSec: number): ExecOutcome {
-  const { pr, head, why, lane, tsc } = job.params;
+  const { pr, head, why, lane, tsc, ratchet } = job.params;
   if (!pr || !head) return { rc: null, why: 'params pr · head required', failed: true };
   staggerStart(stateRoot, job.kind, staggerSec);
-  const r = spawnElanousSync(['land', 'graph', 'land-one', pr, head, '--why', why ?? '', ...(lane ? ['--lane', lane] : []), '--tsc-attempt', tsc ?? '0', '--json'],
+  const r = spawnElanousSync(['land', 'graph', 'land-one', pr, head, '--why', why ?? '', ...(lane ? ['--lane', lane] : []), '--tsc-attempt', tsc ?? '0', '--ratchet-attempt', ratchet ?? '0', '--json'],
     { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ELANOUS_TRACK: job.by } }) as SpawnSyncReturns<string>; // not-policy: pipe buffer size
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   if (r.error && /ETIMEDOUT|timed out/u.test(String(r.error))) return { rc: null, why: `timeout ${Math.round(timeoutMs / 60_000)}m`, outTail: tail(out), failed: true };
@@ -596,7 +617,9 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
   const root = burst.resRoot(seatStateRoot());
   const leases = burst.loadLeases(root);
   const lanes = [...new Set([...loadJobKinds().kinds.values()].map((k) => k.lane))];
-  const catalog = cap.loadCatalog(root).filter((h) => h.kind === 'cloud' && h.leasable !== false);
+  // GUARDIAN-FULL-ELAN: a host the guardian holds (flapping · a start that failed for a known reason) is no lease candidate
+  const held = (() => { try { return (require('../res-organs/index.js') as typeof import('../res-organs/index.js')).activeHolds(root, nowMs); } catch { return new Map(); } })();
+  const catalog = cap.loadCatalog(root).filter((h) => h.kind === 'cloud' && h.leasable !== false && !held.has(h.host));
   const paidFor = new Map(lanes.map((l) => [l, new Set(route.isRoutePurpose(l) ? route.paidHostsFor(l) : [])]));
   const candidates: LeaseCandidate[] = catalog.map((h) => ({ host: h.host, ratePerHourUsd: h.ratePerHourUsd, lanes: lanes.filter((l) => paidFor.get(l)?.has(h.host)) })).filter((c) => c.lanes.length);
   const ready = burst.loadReady(root);

@@ -1,8 +1,12 @@
 /**
  * DUP-PR-SAME-CELL-SUPERSEDE (0.4.3 P0 · DSP):
- * Detect open PR pairs working on the exact same cell or goal fingerprint, keep only the newest PR,
- * inject `Supersedes: #N` on PR creation, auto-close older duplicates after confirming same cell/goal,
+ * Detect open PR pairs working on the exact same cell or goal fingerprint, note `Same cell as open #N` on PR creation,
  * and expose open-PR-by-cell lookup so DSP never assigns a second hand to a cell with an open PR.
+ *
+ * TRIAGE-DUP-EVIDENCE (대표 12-03 «오판 이유 확인하고 근본 개선»): same cell/goal is NOT duplicate work. Seven distinct ACP
+ * parity PRs under the umbrella cell ACP-PARITY were closed three times in one morning. An older PR is superseded only with
+ * duplicate evidence (duplicateEvidence: the newer PR says `supersedes #N` · same branch · changed files overlap ≥ policy);
+ * PR creation never closes (the new PR's files are not known yet) and its note is not a supersede claim.
  */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,6 +31,8 @@ export interface FingerprintPrInput {
   readonly cell?: { readonly id: string; readonly status?: string } | null;
   readonly labels?: readonly string[];
   readonly held?: boolean;
+  /** changed file paths (duplicate evidence: overlap with the newer PR) · absent / empty = unknown, never evidence */
+  readonly files?: readonly string[];
 }
 
 export interface DuplicateWorkGroup {
@@ -34,9 +40,45 @@ export interface DuplicateWorkGroup {
   readonly kind: WorkFingerprintKind;
   readonly id: string;
   readonly winner: number;
+  /** older PRs WITH duplicate evidence against a newer PR of the group (not kept) */
   readonly superseded: readonly number[];
+  /** the duplicate evidence of each superseded PR: the newer PR it duplicates and why */
+  readonly evidence: Readonly<Record<number, { readonly by: number; readonly why: string }>>;
+  /** older PRs of the same cell/goal with NO duplicate evidence — a stack under one cell, never closed */
+  readonly stacked: readonly number[];
   readonly kept: readonly number[];
   readonly all: readonly number[];
+}
+
+export interface DuplicateWorkOptions {
+  readonly keepLabels?: readonly string[];
+  readonly knownCellIds?: ReadonlySet<string>;
+  /** policy triage.duplicate.min_file_overlap — Jaccard overlap of changed files that counts as the same work (0..1) */
+  readonly minFileOverlap: number;
+}
+
+/** Jaccard overlap of two changed-file sets · null when either is unknown (absent or empty). */
+export function fileOverlap(a: readonly string[] | undefined, b: readonly string[] | undefined): number | null {
+  if (!a?.length || !b?.length) return null;
+  const sa = new Set(a); const sb = new Set(b);
+  let both = 0;
+  for (const f of sa) if (sb.has(f)) both += 1;
+  return both / (sa.size + sb.size - both);
+}
+
+/**
+ * TRIAGE-DUP-EVIDENCE: why `older` is the same work as `newer` (same cell/goal is NOT enough — distinct changes under one
+ * umbrella cell are a stack). Evidence = the newer PR's body says `supersedes #older` · both PRs are the same branch (a
+ * re-push of the same work) · their changed files overlap ≥ minFileOverlap. null = no evidence.
+ */
+export function duplicateEvidence(older: FingerprintPrInput, newer: FingerprintPrInput, minFileOverlap: number): string | null {
+  const o = prNoOf(older); const n = prNoOf(newer);
+  if (o === null || n === null) return null;
+  if (new RegExp(`supersedes:?[ \\t]*#${o}(?![0-9])`, 'iu').test(newer.body ?? '')) return `#${n} says supersedes #${o}`;
+  if (older.headRef && newer.headRef && older.headRef === newer.headRef) return `same branch as #${n}`;
+  const ov = fileOverlap(older.files, newer.files);
+  if (ov !== null && ov >= minFileOverlap) return `changed files overlap #${n} ${ov.toFixed(2)} ≥ ${minFileOverlap}`;
+  return null;
 }
 
 export interface DuplicateWorkSummary {
@@ -72,45 +114,59 @@ function pickCellToken(text: string): string | null {
 }
 
 /**
- * Extract a canonical cell or goal work fingerprint from a PR's resolved cell, body, title, or branch.
- * Returns null when the PR carries neither a cell id nor a goal fingerprint.
+ * Cell ids the PR declares itself, in order: its body «cell: / 칸: / closes» lines, then its title (parenthesised id first).
+ * Without knownCellIds every id-shaped token counts; with them only board ids do.
+ */
+function declaredCellIds(pr: FingerprintPrInput, knownCellIds?: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  const add = (id: string | null) => { if (id && !out.includes(id)) out.push(id); };
+  const known = knownCellIds && knownCellIds.size > 0 ? knownCellIds : null;
+  for (const line of (pr.body ?? '').split(/\r?\n/u)) {
+    const m = CELL_REF_LINE.exec(line);
+    if (!m) continue;
+    const head = m[1]!.split(/[(（]/u)[0]!.replace(/\*\*/gu, ' ');
+    for (const tok of head.match(CELL_ID_TOKEN) ?? []) add(known ? (known.has(tok) ? tok : null) : pickCellToken(tok));
+  }
+  const title = pr.title ?? '';
+  if (known) {
+    for (const tok of title.match(CELL_ID_TOKEN) ?? []) if (known.has(tok)) add(tok);
+  } else {
+    const paren = /\(([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\)/u.exec(title);
+    if (paren) add(pickCellToken(paren[1]!));
+    if (!out.length) add(pickCellToken(title));
+  }
+  return out;
+}
+
+/** The most specific of these ids that refines `id` (`ACP-PARITY` → `ACP-PARITY-TUI`) · `id` itself when none does. */
+function mostSpecific(id: string, ids: readonly string[]): string {
+  let best = id;
+  for (const c of ids) if (c.startsWith(`${best}-`)) best = c;
+  return best;
+}
+
+/**
+ * Extract a canonical cell or goal work fingerprint from a PR's own declaration (body cell line · title id), its resolved
+ * board cell, or its branch. Returns null when the PR carries neither a cell id nor a goal fingerprint.
+ *
+ * TRIAGE-DUP-EVIDENCE (12-03): the PR's own declared id wins over the caller's resolved cell. The board resolves a PR to the
+ * cell whose evidence cites it (src/land-graph/cell-link.ts matchCell «already») — an umbrella cell (ACP-PARITY) whose
+ * evidence cites every child PR became the identity of distinct PRs (ACP-PARITY-TUI · -METERING · …) and the triage closed
+ * them as duplicates. A declared id refined by another declared id («Closes ACP-PARITY rows» + title «(ACP-PARITY-FUEL-
+ * LEDGER)») resolves to the refinement.
  */
 export function prWorkFingerprint(
   pr: FingerprintPrInput,
   knownCellIds?: ReadonlySet<string>,
 ): WorkFingerprint | null {
+  const declared = declaredCellIds(pr, knownCellIds);
+  if (declared.length) {
+    const id = mostSpecific(declared[0]!, declared);
+    return { kind: 'cell', id, key: `cell:${id}` };
+  }
   if (pr.cell?.id && pr.cell.id.trim()) {
     const id = pr.cell.id.trim().toUpperCase();
     return { kind: 'cell', id, key: `cell:${id}` };
-  }
-
-  for (const line of (pr.body ?? '').split(/\r?\n/u)) {
-    const m = CELL_REF_LINE.exec(line);
-    if (!m) continue;
-    const head = m[1]!.split(/[(（]/u)[0]!.replace(/\*\*/gu, ' ');
-    for (const tok of head.match(CELL_ID_TOKEN) ?? []) {
-      if (knownCellIds && knownCellIds.size > 0) {
-        if (knownCellIds.has(tok)) return { kind: 'cell', id: tok, key: `cell:${tok}` };
-      } else {
-        const picked = pickCellToken(tok);
-        if (picked) return { kind: 'cell', id: picked, key: `cell:${picked}` };
-      }
-    }
-  }
-
-  const title = pr.title ?? '';
-  if (knownCellIds && knownCellIds.size > 0) {
-    for (const tok of title.match(CELL_ID_TOKEN) ?? []) {
-      if (knownCellIds.has(tok)) return { kind: 'cell', id: tok, key: `cell:${tok}` };
-    }
-  } else {
-    const paren = /\(([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\)/u.exec(title);
-    if (paren && pickCellToken(paren[1]!)) {
-      const id = paren[1]!;
-      return { kind: 'cell', id, key: `cell:${id}` };
-    }
-    const picked = pickCellToken(title);
-    if (picked) return { kind: 'cell', id: picked, key: `cell:${picked}` };
   }
 
   if (knownCellIds && knownCellIds.size > 0 && pr.headRef) {
@@ -151,15 +207,16 @@ function prNoOf(pr: FingerprintPrInput): number | null {
 }
 
 /**
- * Group open PRs by identical cell/goal fingerprint. For every group with >= 2 PRs,
- * the highest PR number is the winner and all older non-kept PRs are marked superseded.
+ * Group open PRs by identical cell/goal fingerprint. For every group with >= 2 PRs the highest PR number is the winner;
+ * an older non-kept PR is superseded only with duplicate evidence against a newer PR of the group (duplicateEvidence) —
+ * the rest of the group is a stack (`stacked`) and stays open.
  */
 export function findDuplicateWorkPrs(
   prs: readonly FingerprintPrInput[],
-  opts: { keepLabels?: readonly string[]; knownCellIds?: ReadonlySet<string> } = {},
+  opts: DuplicateWorkOptions,
 ): DuplicateWorkGroup[] {
   const keepSet = new Set(opts.keepLabels ?? ['elanous:keep']);
-  const byKey = new Map<string, { fp: WorkFingerprint; items: Array<{ pr: number; keep: boolean }> }>();
+  const byKey = new Map<string, { fp: WorkFingerprint; items: Array<{ pr: number; keep: boolean; p: FingerprintPrInput }> }>();
   const seenPr = new Set<number>();
 
   for (const p of prs) {
@@ -170,7 +227,7 @@ export function findDuplicateWorkPrs(
     if (!fp) continue;
     const keep = Boolean(p.held) || (p.labels ?? []).some(l => keepSet.has(l));
     const entry = byKey.get(fp.key) ?? { fp, items: [] };
-    entry.items.push({ pr: n, keep });
+    entry.items.push({ pr: n, keep, p });
     byKey.set(fp.key, entry);
   }
 
@@ -179,15 +236,24 @@ export function findDuplicateWorkPrs(
     if (items.length < 2) continue;
     const sorted = [...items].sort((a, b) => a.pr - b.pr);
     const winner = sorted[sorted.length - 1]!.pr;
-    const older = sorted.slice(0, -1);
-    const superseded = older.filter(x => !x.keep).map(x => x.pr);
-    const kept = older.filter(x => x.keep).map(x => x.pr);
+    const superseded: number[] = []; const stacked: number[] = []; const kept: number[] = [];
+    const evidence: Record<number, { by: number; why: string }> = {};
+    sorted.slice(0, -1).forEach((x, i) => {
+      if (x.keep) { kept.push(x.pr); return; }
+      for (const y of sorted.slice(i + 1).reverse()) {
+        const why = duplicateEvidence(x.p, y.p, opts.minFileOverlap);
+        if (why) { superseded.push(x.pr); evidence[x.pr] = { by: y.pr, why }; return; }
+      }
+      stacked.push(x.pr);
+    });
     groups.push({
       key: fp.key,
       kind: fp.kind,
       id: fp.id,
       winner,
       superseded,
+      evidence,
+      stacked,
       kept,
       all: sorted.map(x => x.pr),
     });
@@ -197,7 +263,7 @@ export function findDuplicateWorkPrs(
 
 export function countDuplicateWorkPairs(
   prs: readonly FingerprintPrInput[],
-  opts: { keepLabels?: readonly string[]; knownCellIds?: ReadonlySet<string> } = {},
+  opts: DuplicateWorkOptions,
 ): DuplicateWorkSummary {
   const groups = findDuplicateWorkPrs(prs, opts);
   const pairs = groups.reduce((acc, g) => acc + g.superseded.length, 0);
@@ -251,8 +317,9 @@ export interface PrCreateSupersedeInjection {
 }
 
 /**
- * Inject `Supersedes: #N` lines into `gh pr create` body/body-file args for any older open PRs
- * matching the exact same cell/goal fingerprint. Never mutates caller files.
+ * Inject `Same cell as open #N (ID)` note lines into `gh pr create` body/body-file args for any older open PRs matching the
+ * exact same cell/goal fingerprint. Never mutates caller files. TRIAGE-DUP-EVIDENCE: the note is NOT `Supersedes: #N` — an
+ * automatic line must not become the duplicate evidence the triage closes on (only the author writes `supersedes #N`).
  */
 export function injectPrCreateSupersedes(
   args: readonly string[],
@@ -267,9 +334,9 @@ export function injectPrCreateSupersedes(
   }
 
   const appendLines = (body: string): string | null => {
-    const missing = unique.filter(n => !new RegExp(`supersedes:?\\s*#${n}\\b`, 'iu').test(body));
+    const missing = unique.filter(n => !new RegExp(`(?:supersedes:?|as open)\\s*#${n}\\b`, 'iu').test(body));
     if (missing.length === 0) return null;
-    const block = missing.map(n => `Supersedes: #${n}`).join('\n');
+    const block = missing.map(n => `Same ${fingerprint?.kind ?? 'cell'} as open #${n}${fingerprint ? ` (${fingerprint.id})` : ''}`).join('\n');
     const trimmed = body.replace(/\s+$/u, '');
     return trimmed.length > 0 ? `${trimmed}\n\n${block}\n` : `${block}\n`;
   };
@@ -317,7 +384,8 @@ export function injectPrCreateSupersedes(
 
 /**
  * Inspect `gh pr create` args against currently open PRs: if another open PR shares the exact same
- * cell/goal fingerprint (and is not keep-labeled), inject `Supersedes: #N` and return the older PRs to auto-close.
+ * cell/goal fingerprint (and is not keep-labeled), inject the `Same cell as open #N` note. `supersedes` lists them — a note,
+ * never a close list (TRIAGE-DUP-EVIDENCE: the triage closes only on duplicate evidence).
  */
 export function planPrCreateSupersede(
   args: readonly string[],
@@ -345,35 +413,6 @@ export function planPrCreateSupersede(
 export function parseCreatedPrNumber(stdout: string): number | null {
   const m = /\/pull\/([1-9]\d*)\b/u.exec(stdout);
   return m ? Number(m[1]) : null;
-}
-
-/** Standard close comment when an older duplicate PR is auto-superseded by a newer PR for the same cell/goal. */
-export function buildSupersedeCloseComment(newPrNumber: number, fp: WorkFingerprint): string {
-  return `[dup-pr-same-cell-supersede] Superseded by #${newPrNumber} (same ${fp.kind}: ${fp.id}). Reopen if unique work remains.`;
-}
-
-/**
- * Auto-close confirmed older open PRs that share the same cell/goal fingerprint as the newly created PR.
- * Only closes PRs strictly older (`old < newPrNumber`) and returns per-PR outcomes (fail-open).
- */
-export function closeSupersededOlderPrs(
-  newPrNumber: number,
-  fp: WorkFingerprint,
-  olderPrNumbers: readonly number[],
-  closePr: (pr: number, comment: string) => { ok: boolean; why?: string },
-): Array<{ pr: number; ok: boolean; why?: string }> {
-  const comment = buildSupersedeCloseComment(newPrNumber, fp);
-  const out: Array<{ pr: number; ok: boolean; why?: string }> = [];
-  for (const oldPr of olderPrNumbers) {
-    if (!Number.isInteger(oldPr) || oldPr <= 0 || oldPr >= newPrNumber) continue;
-    try {
-      const r = closePr(oldPr, comment);
-      out.push({ pr: oldPr, ok: r.ok, ...(r.why ? { why: r.why } : {}) });
-    } catch (e) {
-      out.push({ pr: oldPr, ok: false, why: e instanceof Error ? e.message : String(e) });
-    }
-  }
-  return out;
 }
 
 /**

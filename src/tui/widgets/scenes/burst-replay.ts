@@ -12,6 +12,7 @@
  */
 import { burstCourse, DEFAULT_BURST_CONFIG, DEFAULT_LEAD_MIN, forecast, recordLaunch, startBurst, type BurstLane as PlannerLane,
   type BurstState, type HostSlots, type ScaleDecision } from '../../../loops/op-pulse-burst.js';
+import { GateLeaseReplay, type ReplayHost } from '../../../loops/burst-gate-lease-replay.js';
 import type { Hand } from '../hand-grid.js';
 import type { TickerEvent } from '../ticker.js';
 import { fit } from '../text.js';
@@ -46,6 +47,7 @@ export const DEMO_WORLD = {
 
 type Stage = 'review' | 'pregate' | 'judge' | 'land';
 interface World {
+  gateLeases: GateLeaseReplay;
   t: number;
   backlog: number;
   q: Record<Stage, number>;
@@ -211,11 +213,20 @@ function applyDecisions(w: World, plan: readonly ScaleDecision[], now: Date): Pa
     }
     if (d.blocked || d.to === d.from) continue;
     if (d.to < d.from) {
+      if (d.lane === 'pregate') w.gateLeases.releaseSlots(d.from - d.to);
       setLevel(w, d.lane, d.to, now);
       w.events.push({ t: w.t, text: `${d.lane} ${d.from} → ${d.to} · pressure dropped` });
       continue;
     }
     if (w.pending.some((p) => p.lane === d.lane)) continue;
+    if (d.lane === 'pregate') {
+      const lease = w.gateLeases.requestDecision(d, d.from, now, { ramGiBPerSlot: 2, cpuPerSlot: 1, ttlMin: 1440 });
+      if (lease.outcome !== 'granted') {
+        w.events.push({ t: w.t, text: 'gate RES lease refused (replay)' });
+        continue;
+      }
+      w.events.push({ t: w.t, text: `gate RES lease +${lease.lease.slots} · ${lease.request.ramGiB} GiB/${lease.request.cpu} CPU (replay)` });
+    }
     w.pending.push({ lane: d.lane, to: d.to, at: w.t + Math.max(1, Math.ceil(DEFAULT_LEAD_MIN[d.lane] / SIM_MIN_PER_TICK)) });
     w.events.push({ t: w.t, text: `plan ${d.lane} +${d.to - d.from} · ${d.why.split(' · ')[0]}` });
   }
@@ -267,8 +278,8 @@ function exitTick(w: World, now: Date, finish: string): number | undefined {
   return undefined;
 }
 
-function runDemo(seed: number): BurstBoardSnapshot[] {
-  const w: World = { t: -DEMO_WORLD.warmupTicks, backlog: 4, q: { review: 1, pregate: 1, judge: 0, land: 0 }, landedTicks: [], greenTicks: [], state: null, pending: [],
+function runDemo(seed: number, gateHosts: readonly ReplayHost[] = Array.from({ length: 20 }, (_, i) => ({ id: `synthetic-gate-${i}`, ramGiB: 32, cpu: 16 }))): BurstBoardSnapshot[] {
+  const w: World = { gateLeases: new GateLeaseReplay(gateHosts), t: -DEMO_WORLD.warmupTicks, backlog: 4, q: { review: 1, pregate: 1, judge: 0, land: 0 }, landedTicks: [], greenTicks: [], state: null, pending: [],
     cardSince: null, events: [], hands: [], seq: 0, exitAt: null, forecastWas: null, receipt: null, landedAtStart: 0, totalLanded: 0 };
   const out: BurstBoardSnapshot[] = [];
   const cfg = DEFAULT_BURST_CONFIG;
@@ -289,6 +300,16 @@ function runDemo(seed: number): BurstBoardSnapshot[] {
       w.state = { ...w.state, cloudApprovedUsd: 30 };
       w.events.push({ t: w.t, text: 'card approved $30 (sim)' });
     }
+    // A replay slot cannot outlive its synthetic capacity lease, including while queued.
+    if (w.state?.status === 'active' && w.exitAt === null) {
+      const available = w.gateLeases.activeSlots(now);
+      const current = lvl(w, 'pregate');
+      if (current > available) {
+        setLevel(w, 'pregate', available, now);
+        w.events.push({ t: w.t, text: `gate lease expired · reclaimed ${current - available} slots (replay)` });
+      }
+      w.pending = w.pending.flatMap(p => p.lane !== 'pregate' ? [p] : p.to > available ? (available > lvl(w, 'pregate') ? [{ ...p, to: available }] : []) : [p]);
+    }
     flow(w);
     const hosts = placement(w);
     const row = forecastRow(w, now);
@@ -302,6 +323,7 @@ function runDemo(seed: number): BurstBoardSnapshot[] {
       if (course.action.startsWith('exit')) {
         w.exitAt = w.t;
         w.pending = [];
+        w.gateLeases.releaseAll();
         exitFinish = row?.projectedFinish ? clock(new Date(row.projectedFinish)) : 'no data';
         w.events.push({ t: w.t, text: `${course.action} · forecast ${exitFinish} ✓` });
       }
@@ -410,4 +432,9 @@ export async function playBurstReplay(io: ReplayIo, opts: { readonly speed?: num
   } finally {
     io.write('\x1b[?25h');
   }
+}
+
+/** Uncached replay with explicitly synthetic capacity, for deterministic tests only. */
+export function burstDemoRunWithGateHosts(seed: number, hosts: readonly ReplayHost[]): BurstBoardSnapshot[] {
+  return runDemo(seed, hosts);
 }

@@ -1,7 +1,7 @@
 import { join } from 'path';
 import type { ExecutionSurfaceHandle, ExecutionSurfaceSpec } from '../../display/index.js';
 import { ExecutionHistoryStore, type ExecutionHistoryRecord } from '../../execution-history.js';
-import type { PluginTaskContribution } from './manifest.js';
+import type { PluginTaskContribution, PluginTaskRunOptions } from './task-types.js';
 
 export interface PluginTaskRuntime {
   pluginId: string;
@@ -12,14 +12,7 @@ export interface PluginTaskRuntime {
   };
 }
 
-export interface PluginTaskRunOptions {
-  cwd?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  focus?: boolean;
-  placement?: ExecutionSurfaceSpec['placement'];
-  reveal?: PluginTaskContribution['reveal'];
-}
+export type { PluginTaskRunOptions } from './task-types.js';
 
 export class PluginTaskService {
   private tasks = new Map<string, { task: PluginTaskContribution; runtime: PluginTaskRuntime }>();

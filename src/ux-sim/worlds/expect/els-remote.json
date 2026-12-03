@@ -15,6 +15,16 @@
       "expect": "green",
       "greenSince": "#39350 ELS-SSH-ATTACH-EDGE-FU",
       "reason": "A disconnected SSH stream ends once after its last valid frame."
+    },
+    "els-remote/REMOTE-NEW-CLOSE": {
+      "expect": "green",
+      "greenSince": "ELS-REMOTE-TAB-1",
+      "reason": "Two loopback els instances: remote new registers a registry worker on place.host, close marks it done, relay carries host B."
+    },
+    "els-remote/REMOTE-ATTACH-REFUSAL": {
+      "expect": "green",
+      "greenSince": "ELS-REMOTE-TAB-1",
+      "reason": "Attach passes only over the ssh route; relay and unknown hosts are refused without any request."
     }
   }
 }

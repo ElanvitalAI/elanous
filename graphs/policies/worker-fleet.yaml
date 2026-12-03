@@ -28,8 +28,11 @@ drivers:
     operations: [spawn, observe, send, steer, collect, stop]
     # spawn opens the tab with this runtime's argv, then queues the goal as the first message (els `do` waits for idle).
     default_runtime: eln
+    # {model} = params.model (a model id · the brain). eln-model opens an eln tab on that brain — `claude:…` / `agy:…` run on
+    # their ACP subscription (AGY-ACP-DSP-WORKER · how VM hands are opened today); the id also lands on the registry row.
     runtimes:
       eln: [eln]
+      eln-model: [eln, --provider, auto, --model, '{model}']
       codex: [codex, -p, seat]
       claude: [claude]
       agy: [agy]
@@ -41,14 +44,44 @@ drivers:
     contract_kind: pane-agent
     receives: [cli]
     operations: [spawn, observe, collect, stop]
-    # one-shot argv; {goal} is replaced by the goal. Runs with cwd = the capsule worktree.
-    default_runtime: eln
+    # one-shot argv; {goal} is replaced by the goal, {model} by params.model (the brain), {goal_file} by the capsule's goal file
+    # (scratch dir). Runs with cwd = the capsule worktree.
+    # CHILD-HARNESS-RUNS-GRAPH (대표 12-04 01:08 «하니스 자식이 그래프 러너를 쓰게»): the default runtime is the harness graph — the
+    # harness-internal self-implement door runs si-pipeline through runGraph IN the capsule process (not the per-seat harness
+    # queue: a batch's capsules stay parallel) and opens a draft PR. Its run ledger carries the graph events (node kinds).
+    default_runtime: graph
     runtimes:
+      # --base elanous:default-branch = the repo's default-branch tip (the dev pipeline's own sentinel) — never the main checkout's
+      # HEAD (live 12-04 aws1: a detached main checkout 173 commits behind became every capsule's base).
+      graph: [eln, self, implement, --open-pr, --json, --base, 'elanous:default-branch', --feature-file, '{goal_file}']
       eln: [eln, agent, --json, '{goal}']
+      eln-model: [eln, --provider, auto, --model, '{model}', agent, --json, '{goal}']
+    # runtime → engine. graph = one process walks the graph to a terminal; the end is its JSON {stage, ok, runId} judged by the
+    # graph's own terminal_status. agent = the `eln agent --json` turn loop below (continue:). A runtime not named = agent.
+    engines:
+      graph: graph
+      eln: agent
+      eln-model: agent
+    graph_engine:
+      graph: graphs/units/si-pipeline/si-pipeline.yaml   # the graph the self-implement door walks (runGraph · #42322 default)
+      entrance: fleet-child-harness                       # launch stamp → door fleet-batch on the child's run ledger
+      goal_file: goal.md                                  # written in the capsule's scratch dir
+    # CHILD-HARNESS-DONE-NEEDS-ARTIFACT (12-04 aws2: a child said «done · scene GREEN» with no PR, no push — the capsule was
+    # cleaned and the result lost). «done» is judged by the artifact, checked BEFORE cleanup: a done terminal / done end line
+    # whose artifact is missing becomes blocked (the worktree is kept for autopsy). pr = a PR the end names and that exists.
+    done_artifact:
+      graph: { pr-opened: pr, merge-ready: pr, merged: pr }   # terminal → artifact (worktree-completed · no-changes need none)
+      agent: pr                                              # an agent-engine «done» must name a PR (#N or …/pull/N)
     collect_tail_lines: 40
     # capsule worktrees and salvage patches live under the repo (shared read-only base = its object store · write layer = the worktree).
     workspace_dir: .worktrees/capsule
     salvage_dir: .worktrees/capsule-salvage
+    # CHILD-HARNESS-CONTINUE (대표 12-02 22:4x «done-when 까지 이어가기» · engine agent only): one `eln agent --json` run ends on a tool-call cap or an
+    # interim report — the capsule continues the SAME session while the reply is interim. cap = min(max_continues,
+    # floor(spawn budget wallClockMs / per_turn_wall_min), budget turns − 1). Spent while still interim → incomplete «budget».
+    continue:
+      max_continues: 4
+      per_turn_wall_min: 15
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
   ta:
     label: TA graph run (graph runner · its nodes may be Pod harness jobs)
@@ -82,7 +115,89 @@ refusals:
   child-harness-steer: 'a child harness is one process with one goal — stop it and spawn again'
   child-harness-send: 'a child harness has no mailbox — its answer is its final reply'
   no-candidate: 'the selector offered no driver on the ladder ({offered})'
+  bad-model: 'params.model {model} is not a model id (letters · digits · . _ : / @ [ ] - · no spaces · ≤128) — spawn refused'
+  runtime-needs-model: '{driver} runtime {runtime} runs on a named brain — give params.model (e.g. claude:… · agy:… · gpt-…)'
 
 observe:
   # one observe call returns at most this many contract events (older ones stay in the watch ledger).
   max_events: 200
+
+# WORKER-UNIFY-V2 profile (§19 · 대표 12-03 «워커 통합» — 12-03 incident: ACP hands on gcp3/aws2 read as eln grok tabs, so DSP
+# refused them «grok cap reached» while 93 ready cells waited). Every supervisor (DSP · RUN-DOCTOR · GUARDIAN · OP · KPIs) reads a
+# worker as ONE profile row (src/worker/profile.ts): brain ⊕ billing ⊕ host ⊕ area ⊕ live state ⊕ cell ⊕ heartbeat ⊕ stalled.
+# The brain is the OBSERVED one — the live pane's model (`els ls` model: the eln's own report, else the --model of its
+# foreground command line, decided at the origin host) — never a guess from the seat name or a stale directive.
+profile:
+  # first match wins · `match` = a lowercase model-id prefix (tried on the whole id, then on the part after the last «/»).
+  # billing: subscription (a plan window) | flat (fixed-price plan) | metered (per token).
+  # paced_by: own-window = the brain's own subscription window paces it (outside the eln tab cap of hands.yaml active_pool) ·
+  #           active-pool = counted against hands.yaml active_pool like any eln tab.
+  brains:
+    - { match: 'claude:', family: 'acp:claude', billing: subscription, paced_by: own-window }
+    - { match: 'agy:', family: 'acp:agy', billing: subscription, paced_by: own-window }
+    - { match: 'gpt-', family: codex, billing: subscription, paced_by: active-pool }
+    - { match: 'grok', family: grok, billing: subscription, paced_by: active-pool }
+    - { match: 'glm', family: glm, billing: flat, paced_by: active-pool }
+    - { match: 'gemini', family: gemini, billing: metered, paced_by: active-pool }
+  # a model no rule names: its own first word is the family, billed per token, counted in the active pool (never «free»).
+  unknown_brain: { billing: metered, paced_by: active-pool }
+  # a registry worker (harness child · Elan · mission · pod) working with no heartbeat for this long = stalled. Hand tabs
+  # carry the origin server's own `stalled` (els tab badge · one clock) — the same signal, decided where the pane lives.
+  heartbeat_stale_min: 20
+  # the order a cell goes to idle workers (src/worker/census.ts assignableOrder): an idle subscription window is spent before
+  # a flat plan, a flat plan before a metered token · within one billing, the worker idle longest first.
+  assign_order: [subscription, flat, metered]
+  # which idle workers can take a cell — THE idle count (src/worker/profile.ts isIdleWorker): the census KPI line, its per
+  # body/brain/host columns and the assignment order all read this one rule. body = a WorkerBody · family_prefix (optional) =
+  # only brains whose family starts with it. A hand on any brain · a harness child on an ACP subscription brain (it was opened
+  # with params.model claude:/agy: and is paced by its own window — AGY-ACP-DSP-WORKER). An idle worker of any other body
+  # (pod tab · seat tab · Elan) is `parked`: counted, never offered a cell.
+  assignable:
+    - { body: hand }
+    - { body: harness-child, family_prefix: 'acp:' }
+
+# WORKER-UNIFY-ONE-DOOR (대표 12-03 22:1x «워커 통합 구현») — the ONE assignment door (src/worker/assign.ts assignWork). DSP's
+# hand turn, `eln work next` (pull), the fleet spawn and `eln agent mission` hand a cell or a goal to a worker through it:
+# one pick (census idle set → billing → family), one lease (nexus cell-writer-leases.jsonl — the row names worker · brain ·
+# host · door, so «who is doing what» is one read), one stale-lease release.
+assign:
+  # within one billing (profile.assign_order), brain families in this order (대표: codex → claude → agy → grok). A family not
+  # listed comes after every listed one (then the census order: idle longest first).
+  family_order: [codex, 'acp:claude', 'acp:agy', grok]
+  # board cells of these dispatch kinds are never offered to a worker (an umbrella is a parent of cells · a decision is a
+  # person's) — the door refuses them for every caller the same way.
+  never_offer: [umbrella, decision]
+  # a lease whose holder is gone (no live worker of that id in the census) or idle on no cell past holder_idle_min is closed
+  # by the door before it offers cells. The silence window (work-pull.yaml writer.lease_min) applies on top, as before.
+  stale_lease:
+    holder_idle_min: 30
+    # a holder the census cannot see is released only when every census source answered (sourceErrors empty) — never on a
+    # failed read.
+    release_gone_holder: true
+    # a just-opened worker may not be in the census yet (fleet row · mission pane): a holder is «gone» only when its lease is
+    # older than this.
+    gone_grace_min: 5
+  # a door that opens a NEW worker (no idle worker fits) opens this brain per family: fleet = params.model of the spawn ·
+  # mission = the agent-mission backend. The model is never written here — it is the tier SSOT (src/model-tier/llm-tier-map.ts
+  # · `eln tier`) for provider × tier, with the ACP prefix in front (claude:… / agy:…).
+  spawn_brains:
+    codex: { provider: openai-codex, tier: balanced, prefix: '', mission_backend: codex }
+    'acp:claude': { provider: anthropic, tier: balanced, prefix: 'claude:', mission_backend: claude }
+    'acp:agy': { provider: gemini, tier: best, prefix: 'agy:', mission_backend: agy }
+    grok: { provider: grok, tier: balanced, prefix: '', mission_backend: grok }
+
+# CHILD-HARNESS-PARALLEL-BATCH (0.4.4 · 대표 12-02 22:4x «자식 하니스를 한 번에 멀티플 병렬로») — read by src/worker/fleet-batch.ts.
+# One call runs N goals as N capsules through this fleet. Concurrency = min(RAM slots · CPU slots · LLM slots · max_parallel):
+#   RAM slots = min(total − os_reserve_mb, available) ÷ (capsule_rss_mb + test_peak_mb) → 16 GiB: 12288 ÷ 3550 = 3 · 32 GiB: 28672 ÷ 3550 = 8
+#   CPU slots = (cores − 1-min load) ÷ cpu_per_capsule (a busy host — pregate · other capsules — gets fewer)
+# Goals that write a shared file run in one serial lane. On the declared HQ host (src/hq/declaration.ts) heavy children are not
+# run locally when refuse_local_on_hq is true: the batch answers placed:<non-HQ host from the worker census> or refused:<reason>.
+batch:
+  capsule_rss_mb: 450        # child harness process (12-02 measured · WORKER-UNIFY §19-1)
+  test_peak_mb: 3100         # one capsule's bun test peak on top of the process
+  os_reserve_mb: 4096        # OS ⊕ the parent eln — never handed to capsules
+  cpu_per_capsule: 1
+  max_parallel: 8
+  poll_ms: 2000              # how often the batch collects a running capsule
+  goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
+  refuse_local_on_hq: true

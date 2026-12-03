@@ -205,6 +205,10 @@ export const MAINT_STEPS: readonly MaintStep[] = [
   { id: 'tmp', label: 'stale /tmp logs · raws (> 3 days)', cmd: "find /tmp -maxdepth 1 -mtime +3 \\( -name '*.log' -o -name '*.raw' -o -name '*.out' -o -name '*.bundle' \\) -print -delete 2>/dev/null | wc -l | tr -d ' '", dry: "find /tmp -maxdepth 1 -mtime +3 \\( -name '*.log' -o -name '*.raw' -o -name '*.out' -o -name '*.bundle' \\) 2>/dev/null | wc -l | tr -d ' '" },
   { id: 'logs', label: 'oversized logs (> 200 MB · report)', cmd: "find \"$HOME/.elanous\" \"$HOME/Library/Logs\" -maxdepth 3 -name '*.log' -size +200M 2>/dev/null | wc -l | tr -d ' '" },
   { id: 'disk', label: 'disk free (GB)', cmd: "df -Pk / | awk 'NR==2{print int($4/1048576)}'" },
+  // CODEX-VERSION-PIN-ALL-HOSTS — sanitize detects codex version drift (report only, never destructive):
+  // PATH `codex --version` vs the highest pinned version in ~/.local/share/codex-pin. Drift is one digest line;
+  // re-pinning is an owner action (brew auto-update stays blocked at the source).
+  { id: 'codex-version', label: 'codex version drift (PATH codex vs highest codex-pin · report only)', cmd: 'v=$(command -v codex >/dev/null 2>&1 && timeout 10 codex --version 2>/dev/null | head -1); p=$(ls -1 "$HOME/.local/share/codex-pin" 2>/dev/null | sort -V | tail -1); if [ -z "$v" ]; then echo "no codex"; elif [ -z "$p" ]; then echo "no codex-pin"; elif [ "$v" = "codex-cli $p" ] || [ "$v" = "$p" ]; then echo "pinned $p"; else echo "DRIFT pin=$p actual=$v"; fi' },
   { id: 'rail', label: 'pending update (read-only · install stays OP/HITL)', cmd: 'command -v elanous >/dev/null && timeout 30 elanous update --auto status 2>&1 | head -1 || echo "no elanous"' },
 ];
 

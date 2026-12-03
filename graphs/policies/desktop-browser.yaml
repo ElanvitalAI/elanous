@@ -1,0 +1,118 @@
+# DESKTOP-BROWSER-PANE-V1 · DESKTOP-BROWSER-AGENT-TOOLS · DESKTOP-BROWSER-ELEMENT-PICK
+# (대표 12-03 20:4x «오늘 저녁부터 맥용 데스크톱 · 브라우저 내장화 기초»).
+# Every number of the desktop in-app browser lives here. Read by apps/desktop/src/browser-pane-policy.ts (Electron main)
+# and src/tool-runtime/desktop-browser-runtimes.ts (daemon tools) through Bun's YAML import — `bun build` bundles it.
+# A malformed file throws at load (the browser is off and says why) — the code keeps only the shape.
+version: 1
+pane:
+  # A separate, persistent cookie jar: the in-app browser never sees the user's everyday browser profile.
+  partition: persist:elanous-browser
+  # Share of the window width the browser takes when it opens (the chat/terminal keeps the rest).
+  width_ratio: 0.45
+  # The chat/terminal side never gets narrower than this; below it the browser takes what is left.
+  min_app_width_px: 420
+  min_browser_width_px: 360
+  # Toolbar strip (back · forward · reload · address · pick) above the page.
+  toolbar_height_px: 44
+  # The page a new browser opens on.
+  home_url: about:blank
+  # Address bar input with no scheme and no dot → search here (the typed words are appended URL-encoded).
+  search_url: https://duckduckgo.com/?q=
+  # Downloads go under ~/Downloads/<this>.
+  downloads_folder: Elanous Browser
+  # Schemes the page may navigate to. Anything else (mailto:, zoommtg:, file:, custom app links) is blocked, not opened.
+  allowed_schemes: [http, https, about]
+agent:
+  # The loopback bridge between the daemon's desktop_browser_* tools and this app.
+  # Discovery file base; each instance adds its PID and a random suffix (0600 · removed on quit).
+  bridge_file: browser-bridge.json
+  # One tool call never waits longer than this for the page (navigation load, element lookup).
+  action_timeout_ms: 15000
+  # click/type wait this long for the selector to appear (a typo should fail fast, a late SPA render should still land).
+  element_wait_ms: 5000
+  # The daemon side gives up on the HTTP round trip after this (action timeout + slack).
+  request_timeout_ms: 20000
+  # «Agent driving» banner stays this long after the last agent action.
+  banner_hold_ms: 3000
+  # Accessibility snapshot: at most this many lines, each line at most this many characters.
+  snapshot_max_lines: 400
+  snapshot_line_chars: 160
+  # evaluate result is cut to this many characters (JSON).
+  evaluate_max_chars: 8000
+  # Request body ceiling on the bridge (a typed text or an expression bigger than this is refused).
+  max_body_bytes: 65536
+pick:
+  # outerHTML snippet attached to the chat is cut here.
+  outer_html_chars: 1500
+  # Padding (CSS px) around the picked element in the attached screenshot.
+  screenshot_pad_px: 8
+  # DESKTOP-BROWSER-ELEMENT-PICK v1 (0.4.5) — the computed styles attached with a pick (what a design edit usually changes).
+  style_properties: [color, background-color, background-image, font-family, font-size, font-weight, line-height, letter-spacing, text-align, padding, margin, border, border-radius, box-shadow, display, width, height, gap, opacity]
+  # The source file that rendered the element is looked up only on these hosts (local dev servers).
+  dev_hosts: [localhost, 127.0.0.1, 0.0.0.0]
+  # Attributes that carry a source location («file», «file:line» or «file:line:col»), nearest ancestor first, before framework
+  # internals: data-source* (hand-written / custom plugins) · react-dev-inspector · Sentry's babel component annotation.
+  source_attributes: [data-source, data-source-file, data-inspector-relative-path, data-sentry-source-file, data-loc]
+  # Separate line / column attributes some plugins write next to the path.
+  source_line_attributes: [data-inspector-line, data-inspector-column, data-source-line, data-source-column]
+  # How many ancestors up the source lookup climbs from the picked element.
+  source_ancestor_depth: 8
+# DESKTOP-BROWSER-SPACES-HANDOFF (0.4.5) — the person's tab and the agent's tab, and handing the agent's tab to the person.
+spaces:
+  # A coloured frame around the page while the agent drives it, and (another colour) while it waits for the person.
+  frame_px: 3
+  agent_frame_color: "#f2c744"
+  handoff_frame_color: "#2f6feb"
+  # After the agent's open / click / type, the page is checked for a sign-in, CAPTCHA or 2FA wall after this pause.
+  settle_ms: 400
+handoff:
+  # A frame or page whose URL contains one of these is a CAPTCHA → the agent stops and hands the tab to the person.
+  captcha_url_parts: [google.com/recaptcha, recaptcha.net, hcaptcha.com, challenges.cloudflare.com, arkoselabs.com, funcaptcha.com]
+  # A frame or page whose URL contains one of these is a sign-in provider → hand off (no password field needed to see it).
+  login_url_parts: [accounts.google.com, login.microsoftonline.com, login.live.com, appleid.apple.com, github.com/login, github.com/session]
+  # Visible fields matching these are a one-time code (2FA) → hand off.
+  otp_selectors: ['input[autocomplete="one-time-code"]', 'input[name*="otp" i]', 'input[id*="otp" i]', 'input[name*="totp" i]', 'input[name*="2fa" i]']
+  # Sign-in popups (window.open with a size, or a provider URL) open as a real child window of this size so OAuth keeps window.opener.
+  popup_width_px: 520
+  popup_height_px: 680
+# BROWSER-SECRET-INJECT (0.4.5) — saved site sign-ins from the `eln secret` vault, filled by the app (the agent never sees them).
+credentials:
+  # Vault ids: <id_prefix><host><username_suffix> and <id_prefix><host><password_suffix>, e.g. site:example.com:password
+  # (save with `eln secret set site:example.com:password` — hidden input).
+  id_prefix: "site:"
+  username_suffix: ":username"
+  password_suffix: ":password"
+  # Plain http pages get a saved sign-in only on these hosts (local dev servers); everywhere else https only.
+  http_hosts: [localhost, 127.0.0.1]
+  # «Always allow for <host>» answers live in ~/.elanous/desktop/<this> (0600). Delete a line to be asked again.
+  consent_file: browser-site-consent.json
+  # The consent question closes itself (= not allowed this time) after this long, inside the bridge's request timeout.
+  consent_wait_ms: 15000
+  # The app reads the vault through `elanous secret site <host>` (a pipe; the agent never sees it) — give up after this long.
+  cli_timeout_ms: 8000
+# DESKTOP-BROWSER-GOOGLE-SESSION (0.4.5 · 대표 12-03 22:2x «Google signed in → YouTube shows signed out, then signs in ~5 s later»).
+# Google sets a site's own sign-in cookies (SID, __Secure-1PSID, …) only on a top-level hop through that site
+# (accounts.youtube.com/accounts/SetSID). When the sign-in skipped that hop, the site's page renders signed out and its hidden
+# iframe can only set the cross-site (SameSite=None) cookies — the page reloads signed in seconds later, on every such visit.
+# So: a top-level page load of one of these sites, while Google is signed in and the site's own session cookie is missing, first
+# goes through Google's passive sign-in (passive=true never shows a sign-in screen; signed out it just continues). One try per
+# site per retry window, so a Google that declines is not asked on every load.
+google_session:
+  # Google is signed in when this cookie exists for this URL in the browser partition.
+  account_url: https://accounts.google.com
+  account_cookie: __Secure-1PSID
+  # The passive sign-in endpoint; the app adds service=<site.service>&passive=true&continue=<site.continue with {next}>.
+  passive_login_url: https://accounts.google.com/ServiceLogin
+  # A site that was tried and still has no session cookie is not tried again for this long.
+  retry_after_ms: 600000
+  sites:
+    - service: youtube
+      # Exact hosts (top-level page loads only).
+      hosts: [youtube.com, www.youtube.com]
+      # The site is signed in when this cookie exists for cookie_url.
+      cookie_url: https://www.youtube.com
+      session_cookie: __Secure-1PSID
+      # Where Google sends the person back; {next} = the page they asked for (URL-encoded).
+      continue: https://www.youtube.com/signin?action_handle_signin=true&app=desktop&next={next}
+      # Paths that are themselves the sign-in return — never hopped (no loop).
+      skip_paths: [/signin, /signin_passive, /logout]

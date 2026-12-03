@@ -214,7 +214,7 @@ export type HolderRequest =
   | { readonly op: 'input'; readonly bytes: string }
   | { readonly op: 'write-all'; readonly text: string }
   | { readonly op: 'resize'; readonly cols: number; readonly rows: number }
-  | { readonly op: 'snapshot'; readonly ansi?: boolean; readonly scrollBack?: number }
+  | { readonly op: 'snapshot'; readonly ansi?: boolean; readonly scrollBack?: number; readonly anchor?: number }
   | { readonly op: 'kill' }
   /** OP #128343(OP 승인 #128469): the adopting server asks the live holder to prove the pane token it carried into its child.
    *  OP #128880: only with this server generation's nonce — a bare or forged nonce never sees the token.
@@ -230,7 +230,9 @@ export type HolderMessage =
       readonly cols: number; readonly rows: number; readonly exitCode: number | null; readonly bracketedPaste: boolean;
       readonly lastOutputAt: number | null; readonly screen: string;
       /** ELS-WHEEL-HISTORY: where a wheel over this pane goes, from the child's current terminal modes. Absent (an older holder) = host. */
-      readonly wheelRoute?: WheelRoute }
+      readonly wheelRoute?: WheelRoute;
+      /** ELS-SCROLLUP-NO-SNAP: the child's history line address after this render. Absent (an older holder) = not known. */
+      readonly history?: number }
   | { readonly type: 'output'; readonly paneId: string; readonly chunk: string }
   | { readonly type: 'raw-output'; readonly paneId: string; readonly rawBase64: string }
   | { readonly type: 'exit'; readonly paneId: string; readonly exitCode: number | null; readonly screen: string }
@@ -469,9 +471,11 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
         case 'resize': handle.resize(message.cols, message.rows); return;
         case 'snapshot': send({ type: 'snapshot', paneId: meta.paneId, ptyId: handle.id, pid: handle.pid, ...(processStart ? { processStart } : {}), alive: handle.isAlive(),
           cols: handle.cols, rows: handle.rows, exitCode: handle.exitCode, bracketedPaste: handle.bracketedPasteEnabled(),
-          lastOutputAt: handle.lastOutputAt ?? null, screen: await handle.renderScreen(message.ansi === true ? { ansi: true, ...(message.scrollBack ? { scrollBack: message.scrollBack } : {}) } : undefined),
+          lastOutputAt: handle.lastOutputAt ?? null, screen: await handle.renderScreen(message.ansi === true ? { ansi: true, ...(message.scrollBack ? { scrollBack: message.scrollBack } : {}), ...(typeof message.anchor === 'number' ? { anchor: message.anchor } : {}) } : undefined),
           // ELS-WHEEL-HISTORY: read AFTER the render so the route matches the screen it rides with.
-          wheelRoute: handle.wheelRoute?.() ?? 'host' }); return;
+          wheelRoute: handle.wheelRoute?.() ?? 'host',
+          // ELS-SCROLLUP-NO-SNAP: the same moment's history address, so a scrolled view re-anchors on what it was shown.
+          ...(handle.historyLines ? { history: handle.historyLines() } : {}) }); return;
         case 'kill': handle.kill(); return;
         case 'adopt-renew': {
           // 보안 HOLD 수리(OP #129232) 재결속(reattach) 핸드셰이크 — JUD #128534 신뢰 경로 위의 신뢰 등록:
@@ -651,6 +655,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
   // Before this the holder-backed pane had no route at all, so a wheel over eln (alternate screen + its own mouse)
   // always fell to the els scrollback — empty on an alternate screen — and the history never moved.
   let wheelRoute: WheelRoute = 'host';
+  let history: number | undefined;   // ELS-SCROLLUP-NO-SNAP: from the last snapshot; undefined = an older holder (no anchor)
   let lastOutputAt: number | undefined;
   let pidNow = meta?.pid;
   let holderPtyId = meta?.ptyId;
@@ -805,6 +810,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         alive = message.alive;
         bracketedPaste = message.bracketedPaste;
         wheelRoute = message.wheelRoute ?? 'host';
+        history = typeof message.history === 'number' ? message.history : undefined;
         // The holder's own output time; never move it back behind an output broadcast this client already saw.
         lastOutputAt = Math.max(lastOutputAt ?? 0, message.lastOutputAt ?? 0) || undefined;
         pidNow = message.pid;
@@ -900,6 +906,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
     },
     bracketedPasteEnabled: () => bracketedPaste,
     wheelRoute: () => wheelRoute,
+    historyLines: () => history,
     wheelPassthrough: () => wheelRoute.startsWith('mouse'),
     lastOutputAt: () => lastOutputAt,
     renderScreen: (options) => new Promise<string>((resolve, reject) => {
@@ -909,7 +916,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         return;
       }
       pending.push({ resolve, reject });
-      push({ op: 'snapshot', ...(options?.ansi ? { ansi: true } : {}), ...(options?.scrollBack ? { scrollBack: options.scrollBack } : {}) });
+      push({ op: 'snapshot', ...(options?.ansi ? { ansi: true } : {}), ...(options?.scrollBack ? { scrollBack: options.scrollBack } : {}), ...(options?.anchor !== undefined ? { anchor: options.anchor } : {}) });
     }),
     onExit: (cb) => { if (exited) { try { cb(); } catch { /* a listener */ } return; } exitCbs.add(cb); },
     kill: () => {

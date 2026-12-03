@@ -2,7 +2,7 @@
 //
 // Lets a parent program (another elanous, claude-code, zed, …) drive
 // this elanous instance over stdio-bound ACP JSON-RPC. The parent acts
-// as an ACP client; this module wires an AgentSideConnection onto
+// as an ACP client; this module wires an SDK AgentApp connection onto
 // process.stdin/stdout and implements the minimum Agent methods.
 //
 // What's implemented:
@@ -27,7 +27,9 @@
 // Related: src/acp/client.ts (elanous-as-client path — pre-MT5 work).
 
 import { ACP_LOGIN_METHOD_ID, acpAuthMethods } from './auth-methods.js';
-import { AgentSideConnection, ndJsonStream, RequestError } from '@agentclientprotocol/sdk';
+// The v1 entry with the unstable set — what SDK 1.5's default entry carried (no schema narrowing).
+import * as acp from '@agentclientprotocol/sdk/unstable';
+import { ndJsonStream, RequestError } from '@agentclientprotocol/sdk';
 import type {
   InitializeRequest, InitializeResponse,
   AuthenticateRequest, AuthenticateResponse,
@@ -38,7 +40,9 @@ import type {
   SessionConfigOption,
   CancelNotification,
   ContentBlock,
-} from '@agentclientprotocol/sdk';
+  RequestPermissionRequest,
+  SessionNotification,
+} from '@agentclientprotocol/sdk/unstable';
 import { randomBytes } from 'node:crypto';
 import type { NormalizedAttachment } from './content-blocks.js';
 import { debug, redactSecretText } from '../debug/log.js';
@@ -360,7 +364,7 @@ export interface AcpServerOptions {
   /** U4b — transport factory. When provided, `runAcpServer` skips
    *  the stdio wiring and instead calls this factory with an
    *  `onConnection` handler; each inbound connection the transport
-   *  delivers becomes a fresh `AgentSideConnection` bound to the
+   *  delivers becomes a fresh `AgentApp` connection bound to the
    *  same server state (sessions, DualRoleManager).
    *
    *  Factory shape lets callers keep using `listenUnixSocket` /
@@ -609,7 +613,7 @@ const PROMPT_RELAY_RE = /^\[notify:([a-z]+)\]\s*(.*)$/;
 // stdio path and unit tests drive the exact same code. Each helper
 // owns one transition; the server's newSession / prompt / close
 // handlers compose them. Tests import these and verify the
-// DualRoleManager interactions without spinning up AgentSideConnection.
+// DualRoleManager interactions without spinning up an AgentApp connection.
 
 /** Mint the unique suffix of an ACP session id: 6 chars of base36.
  *
@@ -1035,7 +1039,7 @@ interface AcpServerContext {
 }
 
 /** BACKLOG #2.5 — per-connection broadcast entry. `sessionUpdate`
- *  closes over the bound AgentSideConnection, `getUiCaps` reads the
+ *  closes over the bound agent connection, `getUiCaps` reads the
  *  connection's negotiated `ElanousUiClientCapabilities` (lazy so
  *  caps captured at initialize time stay fresh). */
 interface SessionPeer {
@@ -1047,12 +1051,12 @@ interface SessionPeer {
   /** AskUserQuestion cross-surface (2026-05-13) — same lazy pattern as
    *  `getUiCaps`. Returns the peer's negotiated `elanous/ask` caps. */
   getAskCaps: () => ElanousAskClientCapabilities;
-  /** SDK-level `AgentSideConnection.extMethod` accessor — server →
+  /** SDK-level client-context `request` accessor — server →
    *  client JSON-RPC request for elanous-extension methods. Returns the
    *  client's response. Used by `pushAskRequest` to await user answer.
    *  Resolves to `null`-ish if connection closed before response. */
   extMethod: (method: string, params: unknown) => Promise<unknown>;
-  /** SDK-level `AgentSideConnection.extNotification` accessor — one-way
+  /** SDK-level client-context `notify` accessor — one-way
    *  notification (no response). Used by `pushAskCancel`. */
   extNotification: (method: string, params: unknown) => Promise<void>;
   /** V2 (2026-05-18) — logical peer identifier from V1 ACP `_meta.elanous
@@ -1098,16 +1102,16 @@ async function acquireWebtermAgentTurn(sessionId: string): Promise<() => void> {
   };
 }
 
-/** Wire a single `AgentSideConnection` onto the provided ndJsonStream.
+/** Wire a single agent connection (SDK `AgentApp`) onto the provided ndJsonStream.
  *  Owns all per-connection state (clientUiCaps, boundConnection ref,
  *  per-peer `AcpServerHandle`) so stdio and transport paths diverge
- *  only at the stream creation step. Returns the `AgentSideConnection`
+ *  only at the stream creation step. Returns the `AgentConnection`
  *  so callers can await `.closed`. */
 function wireAcpConnection(
   stream: ReturnType<typeof ndJsonStream>,
   ctx: AcpServerContext,
   audience: AcpAudience = 'unknown',
-): AgentSideConnection {
+): acp.AgentConnection {
   const { sessions, sessionPeers, awarePeers, plainEnvelopeLogged, dualRole, approvalPolicy, opts } = ctx;
   // 2026-05-13 (M2 of AskUserQuestion cross-surface) — bound connection
   // widened to expose `extMethod` + `extNotification` (SDK's elanous
@@ -1429,13 +1433,17 @@ function wireAcpConnection(
     },
   };
 
-  // Server instance — toAgent is called once by the SDK to bind
-  // handler methods to the newly created connection.
-  const conn = new AgentSideConnection((connection) => {
-    boundConnection = connection as unknown as {
-      sessionUpdate: (u: unknown) => Promise<void>;
-      extMethod: (method: string, params: unknown) => Promise<unknown>;
-      extNotification: (method: string, params: unknown) => Promise<void>;
+  // ACP-SDK-2X — the handlers bind to the connection's client context when the
+  // SDK opens the connection (AgentApp.onConnect runs before the first inbound
+  // message), so every handler below can call back into this client.
+  const bindHandlers = (client: acp.AgentContext) => {
+    const connection = {
+      requestPermission: (p: RequestPermissionRequest) => client.request(acp.methods.client.session.requestPermission, p),
+    };
+    boundConnection = {
+      sessionUpdate: (u) => client.notify(acp.methods.client.session.update, u as SessionNotification),
+      extMethod: (method, params) => client.request(method, params),
+      extNotification: (method, params) => client.notify(method, params),
     };
     if (opts.onHandle) {
       try { opts.onHandle(handle); } catch { /* host error must not abort session */ }
@@ -2204,7 +2212,7 @@ function wireAcpConnection(
      *      → forwards UTF-8 bytes to PreviewTerminal.write()
      *  `terminal/resize` · params: { sessionId, terminalId, cols, rows }
      *      → calls PreviewTerminal.resize(cols, rows) */
-    async extMethod(method, params): Promise<Record<string, unknown>> {
+    async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
       {
         debug.log('webterm.acp', 'extMethod.in', () => ({
           method,
@@ -3465,7 +3473,26 @@ function wireAcpConnection(
       throw new Error(`unknown extension method: ${method}`);
     },
     };
-  }, stream);
+  };
+
+  let handlers: ReturnType<typeof bindHandlers> | null = null;
+  const bound = (): ReturnType<typeof bindHandlers> => {
+    if (!handlers) throw new Error('ACP connection is not bound yet');
+    return handlers;
+  };
+  // Same dispatch as SDK 1.5's AgentSideConnection: the protocol methods elanous
+  // serves, then every other request goes to the extension surface (allowlisted).
+  const conn = acp.agent({ name: ctx.agentName })
+    .onConnect((connection) => { handlers = bindHandlers(connection.client); })
+    .onRequest(acp.methods.agent.initialize, ({ params }) => bound().initialize(params))
+    .onRequest(acp.methods.agent.authenticate, async ({ params }) => (await bound().authenticate(params)) ?? {})
+    .onRequest(acp.methods.agent.session.new, ({ params }) => bound().newSession(params))
+    .onRequest(acp.methods.agent.session.load, ({ params }) => bound().loadSession(params))
+    .onRequest(acp.methods.agent.session.setConfigOption, ({ params }) => bound().setSessionConfigOption(params))
+    .onRequest(acp.methods.agent.session.prompt, ({ params }) => bound().prompt(params))
+    .onNotification(acp.methods.agent.session.cancel, ({ params }) => bound().cancel(params))
+    .onRequest('*', ({ method, params }) => bound().extMethod(method, (params ?? {}) as Record<string, unknown>))
+    .connect(stream);
 
   // BACKLOG #2.5 — peer-registry cleanup. When the connection closes,
   // walk the session ids this connection registered against and remove
@@ -3599,7 +3626,7 @@ function drainStdioResponses(
  *
  *  U4b — when `opts.transportFactory` is provided, stdio is skipped
  *  and the factory's transport accepts connections; each inbound
- *  connection gets its own `AgentSideConnection` bound to the shared
+ *  connection gets its own `AgentApp` connection bound to the shared
  *  server state. The returned promise resolves when the transport
  *  closes (externally, e.g. SIGINT calls `.close()`). */
 export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
@@ -3787,10 +3814,10 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
   }
 
   if (opts.transportFactory) {
-    // Transport mode — per-connection AgentSideConnection, shared
+    // Transport mode — per-connection AgentApp connection, shared
     // server state. Live connections are tracked so a transport
     // close can await their drain.
-    const liveConnections = new Set<AgentSideConnection>();
+    const liveConnections = new Set<acp.AgentConnection>();
     const onConnection: AcpConnectionHandler = async (connection) => {
       const stream = streamFromTransportConnection(connection);
       const agentConn = wireAcpConnection(stream, ctx, connection.audience);

@@ -26,6 +26,8 @@ export const AGY_ACP_HAND_SPEC: AcpBackendSpec = {
   npmVersion: '1.5.20+',
   transport: 'acp',
   extraBinCandidates: ['/opt/homebrew/bin/agy', '/usr/local/bin/agy'],
+  // agy 1.5.22 answers protocolVersion 1 when offered 2 (captured 12-03) — v2 is used the day it answers 2.
+  protocolVersions: [2, 1],
 };
 
 /** Offered protocol versions, highest first: ACP v2 (the pinned SDK's draft
@@ -155,6 +157,9 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
     }
     protocolVersion = (agent as unknown as { negotiatedProtocolVersion?: number | null }).negotiatedProtocolVersion ?? (wire.live ? wire.version : undefined);
     sessionId = await withinHandshake(agent.newSession());
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      throw { code: -32600, message: 'ACP protocol: session/new missing sessionId' };
+    }
     adapter.sessionOpened(sessionId, opts.cwd, protocolVersion !== undefined ? { protocolVersion } : {});
     if (opts.model) pickedModel = (await withinHandshake(agent.selectSessionModel(sessionId, opts.model)))?.modelId ?? null;
     adapter.turnStarted(`${sessionId}:1`);
@@ -167,6 +172,9 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
     const end = wire.live && wire.version >= 2
       ? await Promise.race([strict(idle), turnTimedOut])
       : { stopReason: result.stopReason as string, usage: result.usage };
+    if (typeof end.stopReason !== 'string' || !end.stopReason.trim()) {
+      throw { code: -32600, message: 'ACP protocol: session/prompt missing stopReason' };
+    }
     const usage = pickHandUsage(end.usage);
     adapter.completed(end.stopReason, end.usage);
     const ok = end.stopReason !== 'cancelled' && end.stopReason !== 'refusal';

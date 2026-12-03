@@ -9,6 +9,7 @@
 //   · cron 생성은 schedule_manage(단일 창구·자동 백업·cd/bun/로그 강제) 경유만.
 //   · 스케줄 추론(NL→cron)만 자동 — 실행 아님(안전). 추론 실패 시 호출측이 cron 명시.
 
+import { catalogModelId } from '../kit/resource-facts/llm-catalog.js';
 import { tierModel } from '../llm/model-defaults.js';
 import { openAutopilotMissionsDb, getMission, setMissionSpec, listMissions, type MissionRow } from './mission-registry.js';
 import { missionLifecycleGate } from './mission-lifecycle-gate.js';
@@ -745,8 +746,9 @@ export function resolveDecomposeEffort(tier?: string | null): DecomposeEffort {
   try { debug.log('mission.decompose', 'effort-resolved', { tier: tier ?? null, effort, source }); } catch { /* fail-soft — 관측 실패는 분해에 무영향 */ }
   return effort;
 }
-/** Opus 폴백 분해 모델(HITL 승인 시·유료) — Codex 분해가 transient 재시도 후에도 실패할 때. */
-export const DECOMPOSE_OPUS_MODEL = process.env.ELANOUS_DECOMPOSE_OPUS_MODEL || 'claude-opus-4-8';
+/** Opus 폴백 분해 모델(HITL 승인 시·유료) — Codex 분해가 transient 재시도 후에도 실패할 때.
+ *  LLM-CATALOG-ONE (CEO 12-03): 기본값 = catalog.yaml defaults `claude.flagship` (env 덮어쓰기는 그대로). */
+export const DECOMPOSE_OPUS_MODEL = process.env.ELANOUS_DECOMPOSE_OPUS_MODEL || catalogModelId('claude.flagship');
 
 /** 일시적(재시도 가치 있는) LLM 오류 — 5xx(520 Cloudflare 등)·429·네트워크. 스키마위반/빈응답은 제외
  *  (재시도해도 같음). Codex API 520 같은 게이트웨이 오류에 2분 재시도를 붙이는 판정. 순수. */

@@ -32,43 +32,50 @@ test('TA journey dry-run traverses the entire declared success path without effe
     expect(cli.status, cli.stderr).toBe(0);
     const state = JSON.parse(cli.stdout) as { status: string; path: string[]; executed: number; dryRun: boolean };
     expect(state.status).toBe('done');
-    expect(state.path).toEqual(['entry', 'author', 'author-dialogue', 'dispatch-pod', 'pr', 'harvest', 'land', 'reflect', 'green', 'remember', 'done']);
+    expect(state.path).toEqual(['entry', 'author', 'author-dialogue', 'dispatch-pod', 'si', 'harvest', 'land', 'reflect', 'green', 'remember', 'done']);
     expect(state.executed).toBe(0);
     expect(state.dryRun).toBe(true);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
 
-test('every journey unit exit routes forward, to needs-human, or to failed', async () => {
+test('HARNESS-TO-GRAPH-COMPLETE 2b — every failure exit goes to autopsy, and autopsy picks the next move', async () => {
   const graph = parseYaml(await Bun.file(graphPath).text()) as {
     nodes: Array<{ node_id: string; call?: string; max_visits?: number }>;
     terminal_nodes: string[];
+    supervisors: Array<{ ref: string; role: string }>;
     edges: Array<{ from: string; map: Record<string, string> }>;
   };
   const nodeIds = new Set(graph.nodes.map(node => node.node_id));
   const calls = graph.nodes.filter(node => node.call);
+  const mapOf = (id: string) => graph.edges.find(edge => edge.from === id)!.map;
   expect(graph.terminal_nodes).toEqual(['done', 'failed', 'needs-human', 'rework']);
-  expect(calls.map(node => node.node_id)).toEqual(['entry', 'author', 'author-dialogue', 'dispatch-pod', 'pr', 'harvest', 'land', 'reflect', 'green', 'remember']);
-  for (const node of calls) {
-    const edge = graph.edges.find(candidate => candidate.from === node.node_id);
-    expect(edge).toBeDefined();
-    expect(Object.keys(edge!.map)).toEqual(node.node_id === 'reflect'
-      ? ['done', 'wait', 'needs-human']
-      : node.node_id === 'author-dialogue' ? ['done', 'needs-human', 'failed'] : ['done', 'rework', 'needs-human', 'failed']);
-    for (const target of Object.values(edge!.map)) expect(nodeIds.has(target)).toBe(true);
-    if (node.node_id === 'reflect') {
-      expect(edge!.map.wait).toBe('reflect');
-      expect(node.max_visits).toBe(3);
-      expect(edge!.map.failed).toBeUndefined();
-    } else if (node.node_id === 'author-dialogue') {
-      // The dialogue unit has no rework exit: findings loop back to author inside the unit (RFC §7 edge ④).
-      expect(edge!.map.rework).toBeUndefined();
-      expect(edge!.map.failed).toBe('failed');
-    } else {
-      expect(edge!.map.rework).toBe('rework');
-      expect(edge!.map.failed).toBe('failed');
-    }
-    expect(edge!.map['needs-human']).toBe('needs-human');
+  expect(graph.supervisors).toEqual([{ ref: 'loop:run-doctor@1', role: 'primary', scope: 'run', authority: ['repair', 'hitl'] }]);
+  expect(calls.map(node => [node.node_id, node.call])).toEqual([
+    ['entry', 'entry@1'], ['author', 'author@1'], ['author-dialogue', 'author-dialogue@1'], ['dispatch-pod', 'dispatch-pod@1'],
+    ['si', 'si-pipeline@1'], ['harvest', 'verb-harvest@1'], ['land', 'land@1'], ['reflect', 'reflect@1'], ['green', 'green@1'],
+    ['remember', 'remember@1'], ['autopsy', 'autopsy@1'], ['recover', 'run-recover@1'], ['derail-repair', 'verb-execute@1'],
+  ]);
+  for (const node of calls) for (const target of Object.values(mapOf(node.node_id))) expect(nodeIds.has(target)).toBe(true);
+  // no make-code@1 anywhere: its handler launches `harness say`, which would start this graph again
+  expect(calls.some(node => node.call!.startsWith('make-code@'))).toBe(false);
+  for (const id of ['entry', 'author', 'dispatch-pod', 'harvest', 'land', 'green', 'remember']) {
+    expect(mapOf(id)).toMatchObject({ rework: 'autopsy', failed: 'autopsy', 'needs-human': 'needs-human' });
   }
+  expect(mapOf('author-dialogue')).toEqual({ done: 'dispatch-pod', 'needs-human': 'needs-human', failed: 'autopsy' });
+  expect(mapOf('reflect')).toEqual({ done: 'green', wait: 'reflect', 'needs-human': 'needs-human' });
+  expect(mapOf('si')).toEqual({
+    merged: 'harvest', 'merge-ready': 'harvest', 'pr-opened': 'harvest', 'worktree-completed': 'harvest', 'no-changes': 'done',
+    aborted: 'autopsy', 'timed-out': 'autopsy', 'soft-stopped': 'autopsy', parked: 'autopsy', 'review-blocked': 'autopsy',
+    'gate-failed': 'autopsy', 'merge-conflict': 'autopsy', 'pr-declined': 'autopsy',
+  });
+  expect(mapOf('autopsy')).toEqual({ recover: 'recover', 're-author': 'author', split: 'rework', 'land-repair': 'derail-repair',
+    'needs-human': 'needs-human', 'no-action': 'done' });
+  expect(mapOf('recover')).toEqual({ rerun: 'dispatch-pod', repair: 'author', 'needs-human': 'needs-human', failed: 'failed' });
+  expect(mapOf('derail-repair')).toEqual({ done: 'land', rework: 'autopsy', 'needs-human': 'needs-human', failed: 'failed' });
+  // loops are bounded: re-author · recovery · derail repair can each come back a limited number of times
+  const visits = Object.fromEntries(graph.nodes.map(node => [node.node_id, node.max_visits]));
+  expect([visits.author, visits['dispatch-pod'], visits.si, visits.land, visits.autopsy, visits.recover, visits['derail-repair']])
+    .toEqual([2, 3, 3, 3, 4, 2, 2]);
 });
 
 test('TA journey harvest resolves the shared verb-harvest unit instead of a journey-local stub', async () => {
@@ -169,7 +176,8 @@ test('journey branch scenarios preserve harvest done, rework, and needs-human ou
     { id: 'harvest', exit: 'needs-human', suffix: ['harvest', 'needs-human'], reason: 'needs-human' },
     { id: 'land', exit: 'needs-human', suffix: ['land', 'needs-human'], reason: 'needs-human' },
     { id: 'reflect', exit: 'needs-human', suffix: ['reflect', 'needs-human'], reason: 'needs-human' },
-    { id: 'green', exit: 'rework', suffix: ['green', 'rework'], reason: 'rework' },
+    // 2b: a failure exit goes to autopsy; here autopsy answers needs-human (its first exit in this fixture)
+    { id: 'green', exit: 'rework', autopsyExit: 'needs-human', suffix: ['green', 'autopsy', 'needs-human'], reason: 'needs-human' },
     { id: 'entry', exit: 'needs-human', suffix: ['entry', 'needs-human'], reason: 'needs-human' },
   ];
   try {
@@ -197,6 +205,13 @@ test('journey branch scenarios preserve harvest done, rework, and needs-human ou
         const recipes = parseYaml(readFileSync(recipePath, 'utf8')) as Record<string, { dry_run_command?: string }>;
         recipes['harvest-review']!.command = `printf '{"outcome":"${fixture.exit}","result":{"scenario":"${fixture.exit}"},"evidence":{"fixture":true}}'`;
         writeFileSync(recipePath, stringifyYaml(recipes));
+      }
+      if ('autopsyExit' in fixture && fixture.autopsyExit) {
+        mkdirSync(join(unitsDir, 'autopsy'), { recursive: true });
+        const autopsy = parseYaml(readFileSync(join(repoRoot, 'graphs', 'units', 'autopsy.yaml'), 'utf8')) as { unit: { exits: string[] } };
+        autopsy.unit.exits = [fixture.autopsyExit, ...autopsy.unit.exits.filter(exit => exit !== fixture.autopsyExit)];
+        writeFileSync(join(unitsDir, 'autopsy', 'autopsy.yaml'), stringifyYaml(autopsy));
+        writeFileSync(join(unitsDir, 'autopsy', 'recipes.yaml'), '{}\n');
       }
       if (fixture.id !== 'harvest') {
         const unitPath = join(unitsDir, fixture.id, `${fixture.id}.yaml`);
@@ -374,16 +389,17 @@ test('graph runner executes author-dialogue: E1 success reaches dispatch-pod wit
     const graph = {
       ...journey,
       entry_node: 'seed',
-      nodes: [stub('seed'), dialogueNode, stub('dispatch-pod'), ...journey.nodes.filter(node => journey.terminal_nodes.includes(node.node_id))],
+      nodes: [stub('seed'), dialogueNode, stub('dispatch-pod'), stub('autopsy'), ...journey.nodes.filter(node => journey.terminal_nodes.includes(node.node_id))],
       edges: [
         { from: 'seed', on: 'outcome', map: { done: 'author-dialogue' } },
         dialogueEdge,
         { from: 'dispatch-pod', on: 'outcome', map: { done: 'done' } },
+        { from: 'autopsy', on: 'outcome', map: { done: 'failed' } },
       ],
     };
     writeFileSync(join(graphDir, 'ta-journey.yaml'), stringifyYaml(graph));
     const done = (id: string) => `${id}:\n  command: "printf '{\\"outcome\\":\\"done\\",\\"result\\":{\\"stub\\":\\"${id}\\"},\\"evidence\\":{}}'"\n`;
-    writeFileSync(join(graphDir, 'recipes.yaml'), done('seed') + done('dispatch-pod'));
+    writeFileSync(join(graphDir, 'recipes.yaml'), done('seed') + done('dispatch-pod') + done('autopsy'));
     cpSync(join(repoRoot, 'graphs', 'journey', 'units', 'author-dialogue'), join(unitsDir, 'author-dialogue'), { recursive: true });
 
     const cli = await runGraphCli(temp, [
@@ -460,16 +476,17 @@ test('graph runner executes the refine back-edge once: first-round findings -> a
     const graph = {
       ...journey,
       entry_node: 'seed',
-      nodes: [stub('seed'), journey.nodes.find(node => node.node_id === 'author-dialogue')!, stub('dispatch-pod'), ...journey.nodes.filter(node => journey.terminal_nodes.includes(node.node_id))],
+      nodes: [stub('seed'), journey.nodes.find(node => node.node_id === 'author-dialogue')!, stub('dispatch-pod'), stub('autopsy'), ...journey.nodes.filter(node => journey.terminal_nodes.includes(node.node_id))],
       edges: [
         { from: 'seed', on: 'outcome', map: { done: 'author-dialogue' } },
         journey.edges.find(edge => edge.from === 'author-dialogue')!,
         { from: 'dispatch-pod', on: 'outcome', map: { done: 'done' } },
+        { from: 'autopsy', on: 'outcome', map: { done: 'failed' } },
       ],
     };
     writeFileSync(join(graphDir, 'ta-journey.yaml'), stringifyYaml(graph));
     const done = (id: string) => `${id}:\n  command: "printf '{\\"outcome\\":\\"done\\",\\"result\\":{\\"stub\\":\\"${id}\\"},\\"evidence\\":{}}'"\n`;
-    writeFileSync(join(graphDir, 'recipes.yaml'), done('seed') + done('dispatch-pod'));
+    writeFileSync(join(graphDir, 'recipes.yaml'), done('seed') + done('dispatch-pod') + done('autopsy'));
     cpSync(join(repoRoot, 'graphs', 'journey', 'units', 'author-dialogue'), join(unitsDir, 'author-dialogue'), { recursive: true });
 
     const cli = await runGraphCli(temp, [

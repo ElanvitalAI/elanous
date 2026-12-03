@@ -4,7 +4,7 @@
 #    대기, 3개는 일감 0, Claude 손 4는 유료 크레딧 상태였다. hand-tab-health 는 틱마다 «아픈 손탭 22~25» 를 셌지만 행동은 0~1 —
 #    판정 사유(옛 build · 우편 감시 · 턴 없음)에 «화면이 말하는 상태» 가 없었다.
 # A: 손탭 화면 꼬리(마지막 tail_lines 줄)에 아래 글자가 그대로 있으면 그 분류다(위에서부터 먼저 맞는 것 · 대소문자 그대로).
-#    분류 = credits-mode(행동 금지 · OP 카드) · llm-error-stopped(이어가기 입력) · stale-build(재기동 사다리) · waiting-hq(게이트·
+#    분류 = credits-mode(행동 금지 · OP 카드) · quota-exhausted(재개 시각 뒤 이어가기 · 길면 구독 두뇌 이관 제안) · llm-error-stopped(이어가기 입력) · stale-build(재기동 사다리) · waiting-hq(게이트·
 #    관문 대기 — 아픈 탭 아님) · no-work(일감 0 — 아픈 탭 아님). 숫자는 graphs/triggers/hand-tab-health.yaml body.policies.
 #    Read by src/kit/tab-health (readScreenSignatures). 글자는 여기서 바꾼다, TypeScript 가 아니라.
 version: 1
@@ -16,6 +16,18 @@ tail_lines: 14
 classes:
   credits-mode:
     - "Now using usage credits"
+  # ACP-PARITY-RESUME-RESET — the brain's subscription window is used up (ACP · native CLIs · the Next TUI card). Before
+  # llm-error-stopped: the Next TUI prints «Could not process the request. (Rate limit exceeded or provider overloaded)».
+  # The reset instant is read from the same line (+ the next): «· resets <ISO>» · «until <ISO>» · «try again in 2 hours».
+  # Resume waits for it (graphs/triggers/hand-tab-health.yaml tab_quota_*) — never hammered into the closed window.
+  quota-exhausted:
+    - "Rate limit exceeded or provider overloaded"
+    - "has reached its subscription limit"
+    - "hit your usage limit"
+    - "usage limit reached"
+    - "hour limit reached"
+    - "weekly limit reached"
+    - "RESOURCE_EXHAUSTED"
   llm-error-stopped:
     - "Could not process the request"
     - "recall input → Enter resend"

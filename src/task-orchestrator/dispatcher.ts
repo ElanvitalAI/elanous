@@ -35,6 +35,21 @@ import { recordOpsEventSafe, type OpsEventInput } from '../domains/ops-log.js';
 import { getHarnessRunId } from '../harness/harness-space.js';
 import { collectLinearCaptureArtifacts } from './linear-capture-events.js';
 import { defaultAnomalyCluster, extractContainerExit, type AnomalyCluster } from '../loops/orchestrator/anomaly-cluster.js';
+// INBOX-3A (QUEUE-OVERLAPS 3a · 0.4.2 P1 · TC contract 2026-12-01 #264854/#264856):
+// the delegation classification node is the SINGLE existing module
+// `src/inbox-scheduler/delegate.ts` (merged #41413 · AGENT-INBOX-DELEGATE RFC v2 §14).
+// This dispatcher exposes only wiring to that module's `evaluateDelegation` +
+// `SubagentCallable` seam — no new module, no second registry/slot ledger
+// (dispatcher dual-path 0). Results return through the module's existing
+// 'result' mail path; failures restore the original item (unchanged).
+import {
+  createInboxDelegator,
+  type ClassifiedInboxItem,
+  type DelegationBudget,
+  type DelegationBatchReceipt,
+  type InboxDelegateSink,
+} from '../inbox-scheduler/delegate.js';
+import type { SubagentCallable } from './surfaces/subagent.js';
 
 // ───────────────────────── Concurrency caps ────────────────────────
 
@@ -88,6 +103,15 @@ export interface DispatcherOptions {
   /** ANOMALY-CLUSTER — grouping state written at the failure record point; while a signature has 3+ runs
    *  and no cause verdict, relaunches of that goal·host are deferred instead of spawned. */
   anomalyCluster?: AnomalyCluster;
+  /** INBOX-3A — the single `SubagentCallable` seam the delegation node runs through
+   *  (same seam the `subagent` surface adapter uses). Required only for
+   *  `delegateInbox`; absent → delegation returns a fail-closed refusal. */
+  inboxDelegation?: {
+    callable: SubagentCallable;
+    budget: DelegationBudget;
+    sink?: InboxDelegateSink;
+    requester?: string;
+  };
 }
 
 export interface DispatchTickResult {
@@ -111,6 +135,9 @@ export class TaskDispatcher {
   private readonly now: () => number;
   /** Production default is the process-wide cluster so tick-recorded failures gate relaunch here. */
   private readonly anomaly: AnomalyCluster;
+  /** INBOX-3A — lazily-created delegator bound to the single `src/inbox-scheduler/delegate.ts` module. */
+  private inboxDelegator: ReturnType<typeof createInboxDelegator> | null = null;
+  private pendingDelegation: Promise<DelegationBatchReceipt> | null = null;
 
   constructor(private readonly opts: DispatcherOptions) {
     this.caps = { ...DEFAULT_CONCURRENCY_CAPS, ...(opts.concurrencyCaps ?? {}) };
@@ -192,6 +219,66 @@ export class TaskDispatcher {
     const out: Record<string, number> = {};
     for (const [k, v] of this.activeByKind) out[k] = v;
     return out;
+  }
+
+  /**
+   * INBOX-3A — delegate classified inbox items through the SINGLE existing
+   * `src/inbox-scheduler/delegate.ts` module (evaluateDelegation fail-closed
+   * classification + `SubagentCallable` execution seam). One lazily-created
+   * delegator per dispatcher; results return to the sink at 'result' priority
+   * and failures restore the original item. No second spawn path is created —
+   * the dispatcher only routes through the existing module (dual-path 0).
+   */
+  delegateInbox(items: readonly ClassifiedInboxItem[], sink: InboxDelegateSink): DelegationBatchReceipt | null {
+    const conf = this.opts.inboxDelegation;
+    if (!conf) return null; // fail-closed: no wiring → no delegation
+    if (this.inboxDelegator === null) {
+      this.inboxDelegator = createInboxDelegator({
+        callable: conf.callable,
+        budget: conf.budget,
+        sink,
+        ...(conf.requester ? { requester: conf.requester } : {}),
+        now: this.now,
+      });
+    }
+    const batch = this.inboxDelegator.processBatch(items);
+    // Keep the eager (sync) decisions + spawn bookkeeping observable via the
+    // same ops-log seam the dispatcher already writes task lifecycle to.
+    this.recordOpsEvent({
+      entityType: 'task',
+      entityId: 'inbox-delegate',
+      event: 'alloc',
+      actor: 'dispatcher',
+      rationale: 'INBOX-3A delegation batch admitted through src/inbox-scheduler/delegate.ts (single path)',
+      refs: {
+        delegated: batch.delegated.length,
+        refused: batch.refused.length,
+        decisions: batch.decisions.map((d) => ({ itemId: d.itemId, delegate: d.decision.delegate })),
+      },
+      now: () => new Date(this.now()).toISOString(),
+    });
+    this.pendingDelegation = batch.waitAll().then((receipt) => {
+      this.recordOpsEvent({
+        entityType: 'task',
+        entityId: 'inbox-delegate',
+        event: 'cycle_end',
+        actor: 'dispatcher',
+        rationale: 'INBOX-3A delegation batch settled (results returned / failures restored via the delegate module)',
+        refs: {
+          returnedResultCount: receipt.returnedResultCount,
+          restoredCount: receipt.restoredCount,
+          spentUsd: receipt.spentUsd,
+        },
+        now: () => new Date(this.now()).toISOString(),
+      });
+      return receipt;
+    });
+    return null; // eager phase: decisions are on the delegator; receipt awaits settle — see delegateInboxSettled()
+  }
+
+  /** Awaits the in-flight delegation batch receipt (INBOX-3A). Null when none. */
+  async delegateInboxSettled(): Promise<DelegationBatchReceipt | null> {
+    return this.pendingDelegation ? await this.pendingDelegation : null;
   }
 
   // ──────────────── Internals ───────────────────────────────────

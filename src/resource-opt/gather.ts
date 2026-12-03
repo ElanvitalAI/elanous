@@ -49,7 +49,8 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
     cells = items.map((item) => ({ id: item.id, title: item.title, status: item.status, updatedAt: item.updatedAt,
       ...(item.owner ? { owner: item.owner } : {}), ...(item.priority ? { priority: item.priority } : {}),
       ...(item.evidence ? { evidence: item.evidence } : {}), ...(item.reserve === true ? { reserve: true as const } : {}), ...(item.updatedBy ? { updatedBy: item.updatedBy } : {}),
-      ...(item.writer ? { writer: { seat: item.writer.seat, at: item.writer.at } } : {}) }));
+      ...(item.writer ? { writer: { seat: item.writer.seat, at: item.writer.at } } : {}),
+      ...(item.predecessors?.length ? { predecessors: item.predecessors } : {}) }));
   } catch (error) { unmeasured.push(`checklist(${short(error)})`); }
 
   let prs: PrIn[] = [];
@@ -90,15 +91,19 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
     else { const rank = pp.rosterRank(pp.readRoster(effectiveInstanceRoot()), version); pull = { policy: live.policy, ...(rank ? { rosterRank: rank } : {}) }; }
   } catch (error) { unmeasured.push(`pull-policy(${short(error)})`); }
   // SEAT-AREA-GUARD — seat roles ⊕ areas (graphs/policies/seat-roles.yaml) over the full checklist rows (body · done-when).
+  // STEWARD-MATCHING-POOL-AND-PREDECESSOR-GUARD — the same live policy also gates ownership: a pool:false seat keeps its
+  // own cells off the table (the coordinator lends via pool.lend when it chooses).
   let seatFit: ((seat: string, cellId: string) => { ok: boolean; area?: boolean }) | undefined;
+  let isPoolSeat: ((seat: string) => boolean) | undefined;
   try {
     const sa = await import('../kit/seat-area/index.js');
     const live = sa.liveSeatRoles();
     if (live.error) unmeasured.push(`seat-roles(${live.error.slice(0, 60)})`);
+    else isPoolSeat = (seat) => sa.isPoolSeat(seat, live.policy);
     const byId = new Map(items.map((item) => [item.id, item] as const));
     seatFit = (seat, cellId) => { const item = byId.get(cellId); return item ? sa.seatTakesCell(seat, item, live.policy) : { ok: true }; };
   } catch (error) { unmeasured.push(`seat-roles(${short(error)})`); }
-  return buildMatchingTable({ now, version, hqSeat, ...(isJudge ? { isJudge } : {}), panes, cells, prs, greenLanes, judgeQueue, unmeasured, ...(opts.refused?.length ? { refused: opts.refused } : {}), ...(pull ? { pull } : {}), ...(seatFit ? { seatFit } : {}) });
+  return buildMatchingTable({ now, version, hqSeat, ...(isJudge ? { isJudge } : {}), panes, cells, prs, greenLanes, judgeQueue, unmeasured, ...(opts.refused?.length ? { refused: opts.refused } : {}), ...(pull ? { pull } : {}), ...(seatFit ? { seatFit } : {}), ...(isPoolSeat ? { isPoolSeat } : {}) });
 }
 
 export const RESOURCE_OPT_TRIGGER = 'trigger';

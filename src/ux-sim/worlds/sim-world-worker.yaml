@@ -17,3 +17,15 @@ scenarios:
   - { id: KIT-AUDIT-MALFORMED-TAIL, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
   - { id: KIT-AUDIT-FAIL-SOFT, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
   - { id: WORKER-S5-MISSION-LIFECYCLE, module: src/ux-sim/sim-world/worker/mission-name-one.ts }
+  - { id: SUBAGENT-FANOUT-30, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-HOST-OFFLINE, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-CHILD-CRASH, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-TURN-ENDED, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-NESTED, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-BUDGET-CAP, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: SUBAGENT-DUPLICATE, module: src/ux-sim/sim-world/worker/subagent-scale-out.ts }
+  - { id: MAP-REDUCE-30-SHARDS, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  - { id: MAP-REDUCE-HOST-DIES, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  - { id: MAP-REDUCE-SHARD-FAILS, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  - { id: MAP-REDUCE-DUPLICATE, module: src/ux-sim/sim-world/worker/map-reduce.ts }
+  - { id: MAP-REDUCE-CANCEL, module: src/ux-sim/sim-world/worker/map-reduce.ts }

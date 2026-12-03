@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { runGraph } from '../../graph-runner/runner.js';
 import { readTriggerDecl, triggerDeclSha } from '../../loops/trigger-registry.js';
+import { evaluatePredicate, type ConditionProbes } from '../../loops/trigger-conditions.js';
 import { opsWorkListing } from '../../loops/trigger-cli.js';
 import { lintOpsHeader, liaisonActorKinds, listOpsWork, loadOpsWorkPolicy, opsArgDecision, opsWorkLine, readOpsHeader } from './index.js';
 import { liveShell, readStepContext, runOpsStep, type ShellPort, type ShellResult } from './step.js';
@@ -60,7 +61,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
   test('the three ops graphs lint clean against the live liaison map and carry the agreed owners', () => {
     const actors = liaisonActorKinds()!;
     expect(actors).not.toBeNull();
-    for (const id of ['rail', 'direct-land', 'codex-mirror', 'ops-script-census'])
+    for (const id of ['rail', 'direct-land', 'codex-mirror', 'ops-script-census', 'fed-observe'])
       expect(lintOpsHeader(id, docOf(id), actors, policy, '2026-12-01').filter(f => f.level === 'red')).toEqual([]);
     const h = (id: string) => readOpsHeader(docOf(id)).header!;
     expect([h('rail').owner, h('rail').supervisor]).toEqual(['RELEASE-ROCKET', 'RELEASE-ROCKET']);
@@ -94,7 +95,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
 
   test('list --owner shows declared-but-unregistered ops graphs of that owner · the agent tail line names them', () => {
     const rows = opsWorkListing([], REPO, 'guardian');
-    expect(rows.map(r => [r.graphId, r.stage])).toEqual([['codex-mirror', 'declared'], ['ops-script-census', 'declared']]);
+    expect(rows.map(r => [r.graphId, r.stage])).toEqual([['codex-mirror', 'declared'], ['fed-observe', 'declared'], ['ops-script-census', 'declared']]);
     expect(opsWorkListing([], REPO, 'TRAIN-MANAGER').map(r => r.graphId)).toEqual(['direct-land', 'land-graph']);
     const line = opsWorkLine('RELEASE-ROCKET', listOpsWork(REPO));
     expect(line).toBe('너(RELEASE-ROCKET)의 운영 작업 1: rail(감독) · 자세히 eln loop trigger list --owner RELEASE-ROCKET');
@@ -134,11 +135,11 @@ describe('ARG ceiling (effectiveCap = min(parent, graph, node) · frozen · fixe
 });
 
 describe('E4 rail graph (fake ports — install never runs for real)', () => {
-  test('normal: lock → fetch → install → ledger rc → update-all → register → els → done mark → unlock', async () => {
+  test('normal: lock → fetch → install → register → ledger rc → update-all → els → done mark → unlock', async () => {
     const u = universe(); const w = world();
     const run = await runGraph(graph('rail'), { quiet: true, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
-    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'ledger-rc', 'update-all', 'trigger-register', 'els-restart']);
+    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart']);
     expect(existsSync(join(u.root, 'ops-graphs', 'rail.done'))).toBe(true);
     expect(existsSync(join(u.root, 'ops-graphs', 'locks', 'rail'))).toBe(false);
     expect(u.incidents).toEqual([]);
@@ -188,7 +189,7 @@ describe('E4 rail graph (fake ports — install never runs for real)', () => {
     expect(r.verdict).toEqual({ disposition: 'apply', effectiveCap: 2, required: 1 });
     expect(r.resumed?.status).toBe('done');
     expect(r.resumed?.runId).toBe(first.runId);
-    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'fetch', 'install', 'ledger-rc', 'update-all', 'trigger-register', 'els-restart']);
+    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart']);
     expect(readArgLedger(ledger).map(x => [x.phase, x.effect ?? null])).toEqual([['decided', null], ['applied', null], ['effect', 'helped']]);
   });
 
@@ -282,6 +283,54 @@ describe('E4 codex-mirror graph (whole output kept · partial = one incident · 
   });
 });
 
+describe('E4 fed-observe graph (OPS-SCRIPTS-TO-GRAPH 1st exemplar · product command only · quiet while the pulse keeps it fresh)', () => {
+  test('declaration: absent floor on latest.json (30 min) · goal = latest.json · absorbs the moved crontab trigger · replaces the three scripts', () => {
+    const d = readTriggerDecl('graphs/ops/fed-observe.yaml', REPO);
+    expect(d.condition!.predicate).toEqual({ kind: 'absent', name: 'fed-snapshot-floor', source: { file: '{stateRoot}/fed-state/snapshots/latest.json' }, withinMin: 30, graceMin: 30, unknownAlarmAfter: 3 });
+    expect(d.goal).toEqual({ kind: 'file-mtime', path: '{stateRoot}/fed-state/snapshots/latest.json' });
+    expect(d.absorbs).toEqual(['cron-fed-chatlog-collect-1126-25b8']);
+    expect(d.ops).toEqual({ owner: 'GUARDIAN', purpose: expect.stringContaining('30분'),
+      replaces: ['{seatState}/OP/tools/fed-chatlog-collect-1126.sh', '{seatState}/OP/tools/fed-observe-1126.sh', '{seatState}/OP/tools/fed-observe-1126.legacy.sh'] });
+    expect(d.supervisor).toBe('guardian');
+  });
+
+  test('no fixed values: no home path · no host · no account home · no model name · no expiry date — only {stateRoot} and the graph runtime', () => {
+    const text = readFileSync(graph('fed-observe'), 'utf8');
+    for (const fixed of ['/Users/', '/home/', '~/', '.codex', 'mshq', 'msb1', 'minim5', 'gcp1', 'gpt-', 'claude-', 'seat-state/OP/evidence', 'expires:'])
+      expect(text.includes(fixed)).toBe(false);
+  });
+
+  test('normal: one product call in the graph universe → done mark · no incident · the call is in the ledger', async () => {
+    const u = universe(); const w = world({ snapshot: [{ stdout: '' }] });
+    const run = await runGraph(graph('fed-observe'), { quiet: true, deps: runDeps(u, w) });
+    expect(run.status).toBe('done');
+    expect(w.calls.map(c => c.node)).toEqual(['snapshot']);
+    expect(w.calls[0]!.body).toBe('bun "$OPS_RUNTIME/bin/elanous.mjs" --config-dir "$OPS_STATE_ROOT" fed snapshot --quiet');
+    expect([w.calls[0]!.env.OPS_STATE_ROOT, w.calls[0]!.env.OPS_RUNTIME]).toEqual([u.root, REPO]);
+    expect(existsSync(join(u.root, 'ops-graphs', 'fed-observe.done'))).toBe(true);
+    expect(u.incidents).toEqual([]);
+    expect(ledgerRows(u, 'fed-observe').map(r => [r.nodeId, r.outcome])).toEqual([['snapshot', 'ok'], ['done-mark', 'ok']]);
+  });
+
+  test('failure: the snapshot step fails (rc 1 · the command\'s own hard deadline) → one incident to GUARDIAN · no done mark', async () => {
+    const u = universe(); const w = world({ snapshot: [{ rc: 1, stderr: 'fed snapshot: hard deadline 120s\n' }] });
+    const run = await runGraph(graph('fed-observe'), { quiet: true, deps: runDeps(u, w) });
+    expect(run.status).toBe('failed');
+    expect(u.incidents).toEqual([{ key: `fed-observe-failed:${run.runId}`, owner: 'GUARDIAN' }]);
+    expect(existsSync(join(u.root, 'ops-graphs', 'fed-observe.done'))).toBe(false);
+    expect(ledgerRows(u, 'fed-observe').find(r => r.nodeId === 'snapshot')).toMatchObject({ outcome: 'fail', rc: 1, stderr: 'fed snapshot: hard deadline 120s\n' });
+  });
+
+  test('condition: quiet while the pulse refreshed latest.json 10 min ago · fires once it is 31 min old', async () => {
+    const pred = readTriggerDecl('graphs/ops/fed-observe.yaml', REPO).condition!.predicate;
+    const now = new Date('2026-12-02T08:00:00Z');
+    const at = (mtimeMs: number) => evaluatePredicate(pred, { now: () => now, mtimeMs: () => mtimeMs } as unknown as ConditionProbes,
+      { expand: s => s.replace('{stateRoot}', '/state'), sinceIso: now.toISOString(), memo: { 'absent:fed-snapshot-floor': { watchingSince: now.getTime() - 3_600_000, lastEvalAt: now.getTime() - 60_000 } } });
+    expect((await at(now.getTime() - 10 * 60_000)).met).toBe(false);
+    expect((await at(now.getTime() - 31 * 60_000)).met).toBe(true);
+  });
+});
+
 describe('census — unregistered ops script → incident (owner GUARDIAN) with the proposed owner', () => {
   const home = '/home/op';
   const crontab = [
@@ -359,6 +408,11 @@ describe('review #41316 must-fix regressions', () => {
       [`${t}/els-refresh.sh`]: 'launchctl kickstart -k x\n',
       [`${t}/enqueue-ratchet-preflight.sh`]: 'zsh $T/enqueue-ratchet-remote.sh "$@"\n',
       [`${t}/enqueue-ratchet-remote.sh`]: 'ssh host true\n',
+      // LAND-CHECKS-REMOTE-BY-CAPACITY: direct-land.yaml runs tsc/isolation through src/land-graph/land-checks-remote.ts; the
+      // replaced legacy chain (op-direct-land-v2.sh) still names the old preflight scripts until its cutover.
+      [`${t}/op-direct-land-v2.sh`]: 'zsh $T/enqueue-tsc-preflight.sh "$@"\nzsh $T/isolation-merge-check.sh "$@"\n',
+      [`${t}/enqueue-tsc-preflight.sh`]: 'ssh host bash -s\n',
+      [`${t}/isolation-merge-check.sh`]: 'bun run scripts/ci-isolation-hardcode-gate.ts\n',
       [`${t}/ghost.sh`]: 'echo never registered\n',
     };
     const known = registeredPaths(listOpsWork(REPO), policy, { seatState: ss, home: '/home/op' }, (p) => files[p] ?? null);

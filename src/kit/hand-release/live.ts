@@ -280,14 +280,14 @@ export function releaseHandLive(e: { seat: string; cell: string; event: HandRele
   } catch { return null; }
 }
 
-/** `eln work release <cell>` — the hand returns its cell and itself to the pool (event `released`). */
-export async function runWorkReleaseCli(cellId: string, opts: { seat?: string; version?: string; json?: boolean }): Promise<number> {
-  if (inTestUniverse()) { console.error(`work release: ${TEST_REFUSAL}`); return 2; }
+/** Format a hand-release ritual result for CLI callers (`runWorkReleaseCli` & `hand stop`). */
+export async function runWorkReleaseWithReport(cellId: string, opts: { seat?: string; version?: string; json?: boolean }): Promise<{ readonly exitCode: number; readonly report?: HandReleaseReport }> {
+  if (inTestUniverse()) { console.error(`work release: ${TEST_REFUSAL}`); return { exitCode: 2 }; }
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
-  if (!seat) { console.error('work release: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
+  if (!seat) { console.error('work release: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return { exitCode: 2 }; }
   let policy: HandReleasePolicy;
-  try { policy = loadHandReleasePolicy(); } catch (e) { console.error(`work release: ${(e as Error).message}`); return 2; }
+  try { policy = loadHandReleasePolicy(); } catch (e) { console.error(`work release: ${(e as Error).message}`); return { exitCode: 2 }; }
   // WORK-NEXT-ALL-ACTIVE-VERSIONS ① — no --version: the board the cell is on (12-01: a 0.4.3 cell answered «claim writer=not-held»
   // because the ritual read the working 0.4.2 board).
   const version = (await import('../work-pull/board-walk-live.js')).liveCellBoard(cellId, opts.version ? { version: opts.version } : {}).version;
@@ -304,5 +304,38 @@ export async function runWorkReleaseCli(cellId: string, opts: { seat?: string; v
       for (const e of report.errors) console.log(`  ! ${e}`);
     }
   }
-  return report.status === 'partial' ? 1 : 0;
+  return { exitCode: report.status === 'partial' ? 1 : 0, report };
+}
+
+export type HandReleaseStopSummaryInput = Partial<Pick<
+  HandReleaseReport,
+  'claim' | 'tagsDropped' | 'worktrees' | 'stopped' | 'stopFailed' | 'mailForwarded' | 'reset' | 'secretFiles' | 'errors'
+>>;
+
+/** Format a release status string for `eln hand stop` without mislabeling an already-released cell as `released (partial)`. */
+export function summarizeReleaseForHandStop(exitCode: number, report?: HandReleaseStopSummaryInput): string {
+  if (exitCode === 0) return 'released';
+  if (exitCode === 1) {
+    const unchangedNotHeld =
+      report?.claim?.writer === 'not-held' &&
+      report?.claim?.owner === 'not-held' &&
+      (report.errors?.length ?? 0) === 0 &&
+      (report.tagsDropped?.length ?? 0) === 0 &&
+      (report.worktrees?.length ?? 0) === 0 &&
+      (report.stopped?.length ?? 0) === 0 &&
+      (report.stopFailed?.length ?? 0) === 0 &&
+      (report.mailForwarded?.length ?? 0) === 0 &&
+      !report.reset?.requested &&
+      (report.secretFiles?.length ?? 0) === 0;
+    if (unchangedNotHeld) {
+      return 'already-released (unchanged)';
+    }
+    return 'released (partial — the ritual lines above name the step it skipped)';
+  }
+  return `release exit ${exitCode}`;
+}
+
+/** `eln work release <cell>` — the hand returns its cell and itself to the pool (event `released`). */
+export async function runWorkReleaseCli(cellId: string, opts: { seat?: string; version?: string; json?: boolean }): Promise<number> {
+  return (await runWorkReleaseWithReport(cellId, opts)).exitCode;
 }

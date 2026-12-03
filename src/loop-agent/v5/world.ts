@@ -10,6 +10,7 @@
 //    organ, no secrets, local memory, signals to the log only. Never a refusal for lack of a federation.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import type { BatchHost } from '../../worker/fleet-batch.js';
 import type { ElanSignalKind } from './task-spec.js';
 
 /** Who owns a signal kind in this world (the receptor wiring is another unit's function — this is its port). */
@@ -20,6 +21,8 @@ export interface ElanWorld {
   /** The world's own name (what the guide calls it) — `minimal` when no guide answered. */
   readonly name: string;
   readonly minimal: boolean;
+  /** Host facts for the organ concurrency budget; absent means the local host. */
+  readonly host?: BatchHost;
   /** Organs (fleet driver ids) this world lets an Elan grow, in no particular order (the template's ladder keeps the order). */
   readonly organs: readonly string[];
   /** Skills · plugin bundles this world can run as capability providers (an Elan pack's workflow names the ones it calls). */
@@ -43,6 +46,52 @@ export interface ElanWorld {
   /** The state board file signals are written to · null = log only. */
   readonly signalBoard: string | null;
   readonly receptors: ElanReceptorResolver | null;
+  /** ELAN-WORKDIR-CONTRACT (대표 12-03 21:3x «세포 수용체처럼 세계가 엘란에게 정보를 준다 · 힌트를 많이 주면 적응형이 떨어진다»):
+   *  the facts a body's workdir contract is resolved from — each with WHERE it came from. A fact the world does not give is
+   *  null: the Elan names it (typed «unobservable» signal · envelope `workdir.missing`), it never guesses it. */
+  readonly workdir?: ElanWorldWorkdir;
+}
+
+/** One world fact and its source (`world-guide v3 (federation)` · `minimal: working directory` …). */
+export interface ElanWorldFact<T> { readonly value: T; readonly source: string }
+export type ElanUniverseName = 'prod' | 'test' | 'sim' | 'replay';
+/** Where a body's gate (pregate) runs in this world — the tool name and the hosts it may run on (null = local). */
+export interface ElanWorldGate { readonly tool: string; readonly hosts: readonly string[]; readonly hostRole?: string | null; readonly mode: string | null }
+export interface ElanWorldWorkdir {
+  readonly universe: ElanWorldFact<ElanUniverseName> | null;
+  /** The source repo bodies branch from (absolute). */
+  readonly repo: ElanWorldFact<string> | null;
+  /** Body worktrees / salvage under the repo (relative). */
+  readonly worktreeRoot: ElanWorldFact<string> | null;
+  readonly salvageRoot: ElanWorldFact<string> | null;
+  /** The eln argv the world names · null = the parent's own entry (self-observed — never a PATH lookup). */
+  readonly eln: ElanWorldFact<readonly string[]> | null;
+  readonly gate: ElanWorldFact<ElanWorldGate> | null;
+}
+
+/** The workdir part of a nexus world model (world-model/1 `workdir` · adapter-filled · src/nexus/world/guide/model.ts GuideWorkdir). */
+export interface GuideWorkdirFacts {
+  readonly repo?: string | null;
+  readonly worktreeRoot?: string | null;
+  readonly salvageRoot?: string | null;
+  readonly eln?: readonly string[] | null;
+  readonly gate?: ElanWorldGate | null;
+}
+
+/** Lay the world guide's workdir facts over a world (the guide wins · each fact keeps «world-guide vN (adapter)» as its source).
+ *  A fact the guide leaves unset keeps the world's own (minimal default) — the guide never erases a fact it does not know. Pure. */
+export function overlayGuideWorkdir(world: ElanWorld, guide: { readonly version: number; readonly adapter: string; readonly workdir?: GuideWorkdirFacts | null }): ElanWorld {
+  const g = guide.workdir;
+  if (!g) return world;
+  const src = `world-guide v${guide.version} (${guide.adapter})`;
+  const base: ElanWorldWorkdir = world.workdir ?? { universe: null, repo: null, worktreeRoot: null, salvageRoot: null, eln: null, gate: null };
+  const pick = <T>(v: T | null | undefined, own: ElanWorldFact<T> | null): ElanWorldFact<T> | null => (v === undefined || v === null ? own : { value: v, source: src });
+  const workdir: ElanWorldWorkdir = {
+    universe: base.universe,
+    repo: pick(g.repo, base.repo), worktreeRoot: pick(g.worktreeRoot, base.worktreeRoot), salvageRoot: pick(g.salvageRoot, base.salvageRoot),
+    eln: pick(g.eln, base.eln), gate: pick(g.gate, base.gate),
+  };
+  return { ...world, workdir, locations: workdir.repo ? { ...world.locations, repo: workdir.repo.value } : world.locations };
 }
 
 export interface WorldGuideRequest {
@@ -66,6 +115,8 @@ export interface MinimalWorldInput {
   readonly universe: 'prod' | 'test' | 'sim' | 'replay';
   /** Env names kept after sanitize (the minimal process environment of this OS). */
   readonly envKeep: readonly string[];
+  /** Body worktree / salvage roots under the repo (the local organ's own layout · worker-fleet.yaml) — absent = unobservable. */
+  readonly bodyRoots?: { readonly worktreeRoot: string; readonly salvageRoot: string; readonly source: string };
 }
 
 const digest = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 12);
@@ -88,6 +139,16 @@ export function minimalWorld(input: MinimalWorldInput): ElanWorld {
     envKeep: input.envKeep,
     signalBoard: null,
     receptors: null,
+    // the single-PC defaults: this process's universe · the working directory · the local organ's layout · the parent's own eln ·
+    // no gate (local) — each fact says it is the minimal default, so the envelope shows what the world did NOT tell
+    workdir: {
+      universe: { value: input.universe, source: 'minimal: this process' },
+      repo: { value: input.cwd, source: 'minimal: working directory' },
+      worktreeRoot: input.bodyRoots ? { value: input.bodyRoots.worktreeRoot, source: `minimal: ${input.bodyRoots.source}` } : null,
+      salvageRoot: input.bodyRoots ? { value: input.bodyRoots.salvageRoot, source: `minimal: ${input.bodyRoots.source}` } : null,
+      eln: null,
+      gate: null,
+    },
   };
 }
 

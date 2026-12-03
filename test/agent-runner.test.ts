@@ -563,7 +563,7 @@ describe('runAgent — definition model fallback', () => {
 });
 
 // ── SUBAGENT-ENCAPSULATION — «못 했다»형 답은 안에서 잇는다 · 밖으로는 완료·이상만 ──
-import { classifySubagentExit, isPrefaceOnly, SUBAGENT_CONTINUE_INSIDE_CAP, SUBAGENT_CONTINUE_INSIDE_PROMPT, SUBAGENT_PREFACE_CONTINUE_PROMPT } from '../src/agent/runner';
+import { classifySubagentExit, isPrefaceOnly, SUBAGENT_CONTINUE_INSIDE_PROMPT, SUBAGENT_PREFACE_CONTINUE_PROMPT } from '../src/agent/runner';
 import { createGlobalSubagentCallable } from '../src/agent/subagent-callable';
 
 describe('SUBAGENT-ENCAPSULATION', () => {
@@ -658,10 +658,27 @@ describe('SUBAGENT-ENCAPSULATION', () => {
     const h1 = reg.spawn({ definition: simpleDefinition(), prompt: 'x', tools, provider: same.provider, dispatchTool: async () => 'ok' });
     await collectAgentText(h1.events);
     expect(same.calls()).toBe(2);
+    // CAPSULE-RUN-TO-COMPLETION — distinct «못 했다» replies keep going until the step finishes (policy cap 8, not 2).
     const diff = capturingProvider(['A 는 하지 못했습니다.', 'B 는 하지 못했습니다.', 'C 는 하지 못했습니다.', 'D']);
     const h2 = reg.spawn({ definition: simpleDefinition(), prompt: 'y', tools, provider: diff.provider, dispatchTool: async () => 'ok' });
     await collectAgentText(h2.events);
-    expect(diff.calls()).toBe(1 + SUBAGENT_CONTINUE_INSIDE_CAP);
+    expect([diff.calls(), h2.task.result]).toEqual([4, 'D']);
+    const endless = capturingProvider(Array.from({ length: 12 }, (_, i) => `${i} 단계 중간 보고 — 아직 완료되지 않았습니다.`));
+    const h3 = reg.spawn({ definition: simpleDefinition(), prompt: 'z', tools, provider: endless.provider, dispatchTool: async () => 'ok' });
+    await collectAgentText(h3.events);
+    expect(endless.calls()).toBe(9);
+    expect(h3.task.result).toBe('[subagent incomplete · reason: continue cap 8 spent · continued 8x]\n8 단계 중간 보고 — 아직 완료되지 않았습니다.');
+  });
+
+  test('CAPSULE-RUN-TO-COMPLETION: 중간 보고·진행 중·[NO FINAL SYNTHESIS] 는 끝이 아니다 · 같은 답 반복은 미완 사유와 함께 밖으로', async () => {
+    expect(['중간 보고: 파일 3/7 수정', '현재 진행 중입니다. 시험을 돌리는 중', '[NO FINAL SYNTHESIS] The model used the available tool-loop turns', 'still working on the migration'].map(classifySubagentExit))
+      .toEqual(['incomplete', 'incomplete', 'incomplete', 'incomplete']);
+    expect(['PR #123 열었음 · 시험 14 pass', 'BLOCKED: 권한 없음 · gh 토큰'].map(classifySubagentExit)).toEqual(['done', 'abnormal']);
+    const reg = new AgentRegistry();
+    const same = capturingProvider(['중간 보고: 절반 끝.']);
+    const h = reg.spawn({ definition: simpleDefinition(), prompt: 'x', tools, provider: same.provider, dispatchTool: async () => 'ok' });
+    await collectAgentText(h.events);
+    expect([same.calls(), h.task.result]).toEqual([2, '[subagent incomplete · reason: same reply twice — no progress · continued 1x]\n중간 보고: 절반 끝.']);
   });
 
   // HAND-RUN-ENDS-ON-PREFACE (TC #94015 · POOL-2 #93934 «이제 세 개의 소스 파일을 작성합니다» 22 s · 커밋 0)
@@ -679,7 +696,7 @@ describe('SUBAGENT-ENCAPSULATION', () => {
     const cap = capturingProvider(['지금 바로 구현하겠습니다.']);
     const h = reg.spawn({ definition: simpleDefinition(), prompt: 'x', tools, provider: cap.provider, dispatchTool: async () => 'ok' });
     await collectAgentText(h.events);
-    expect([cap.calls(), h.task.result]).toEqual([2, '지금 바로 구현하겠습니다.']);
+    expect([cap.calls(), h.task.result]).toEqual([2, '[subagent incomplete · reason: preface-only · continued 1x]\n지금 바로 구현하겠습니다.']);
   });
 
   test('도구를 부른 걸음은 끝 문장이 «하겠습니다» 여도 잇지 않는다', async () => {

@@ -1,0 +1,20 @@
+version: 1
+description: Declarative policy for external node-change subscriptions across graph runs (GRAPH-NODE-SUBSCRIBE-EXTERNAL).
+allowed_channels:
+  - msg
+  - webhook
+  - sse
+allowed_webhook_protocols:
+  - "https:"
+  - "http:"
+allowed_event_types:
+  - node-start
+  - node-end
+  - node-progress
+  - run-start
+  - run-end
+  - approval-requested
+  - approval-decided
+default_event_type: node-end
+max_subscriptions_per_graph: 64
+webhook_timeout_ms: 5000

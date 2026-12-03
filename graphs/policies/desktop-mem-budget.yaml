@@ -1,0 +1,17 @@
+# DESKTOP-MEM-BUDGET (0.4.4 P0 · PLAN-DESKTOP-DEC-FEB-1203 §2 December "무게/weight"):
+# Single policy SSOT for the desktop resident-memory measurement board on the 1-machine 16GB
+# scene. The plan's weight claim must be a number, not a slogan: "상주 메모리 측정판(els·eln·
+# Electron 분리) · 예산 초과 시 가벼운 기본값(서브에이전트 기본·웜 풀 1·깃털 엘란) · 숫자를
+# 홈페이지 문구 후보로." 12-31 gate: 상주 메모리 숫자 확정.
+version: 1
+desktop_mem_budget:
+  version: 1
+  # Plan §1 target: 셸+eln 1개 <= 500MB (1-machine 16GB scene).
+  target_mb: 500
+  # els PTY layer cap — src/els/core.ts:285 (ELS RSS <= 50MB).
+  els_cap_mb: 50
+  # Light defaults when a sample is over budget (plan §2): 서브에이전트 기본 · 웜 풀 1 · 깃털 엘란.
+  light_defaults:
+    subagents_default: true
+    warm_pool_pods: 1
+    feather_elans: true

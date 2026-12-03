@@ -5,10 +5,11 @@
 //   그것을 「한 번 정해서 아래로 내리는」 계약이 없어 그냥 버려졌다(verdict pass · exit 0 · 경고 0).
 //   그래서 여기서는 ***모르는 값을 삼키지 않는다*** — 반드시 이유를 달아 거부한다.
 //
-// 문법:  <role>=<provider>[/<tier>]   ·   <role>=/<tier>   (tier 만)
+// 문법:  <role>=<provider>[/<tier>]   ·   <role>=/<tier>   (tier 만)   ·   <role>=agy:<model> | claude:<model> (구독 모델 참조)
 // 예:    implement=grok/best · review=anthropic · planning=/best
 import { isModelRole, parseRoleLlmEntry, MODEL_ROLES } from '../user-config.js';
 import type { ModelRole, RoleLlmConfig } from '../user-config/types.js';
+import { parseAcpModelRef } from './acp-llm/backends.js';
 
 export type RoleLlmFlagParse =
   | { ok: true; overrides: RoleLlmConfig }
@@ -24,6 +25,8 @@ function parseOne(token: string): { ok: true; role: ModelRole; raw: Record<strin
     return { ok: false, message: `'${role}' 은 알려진 역할이 아니다 (허용: ${MODEL_ROLES.join('|')})` };
   }
   if (!value) return { ok: false, message: `'${role}=' 에 값이 없다 — provider 나 /tier 중 하나는 줘야 한다` };
+  // ACP-PARITY-MODEL-REFS: a subscription model ref (`agy:<model>` · `claude:<model>`) is a model pin, not a provider name.
+  if (parseAcpModelRef(value)) return { ok: true, role, raw: { model: value } };
   const slash = value.indexOf('/');
   const provider = slash < 0 ? value : value.slice(0, slash).trim();
   const tier = slash < 0 ? '' : value.slice(slash + 1).trim();

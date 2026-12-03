@@ -374,8 +374,30 @@ export class ScaleOutExecutor {
         });
       }
     }
+    this.reapOrphanRows(nowMs);
     this.checkScaledToZero(nowMs);
     return requeued;
+  }
+
+  /**
+   * JUDGE-BUTLER-PHANTOM-CAPSULE (12-02 22:02→23:4x · 8/8 slots held by rows no lease tracks): a WorkerRegistryStore row
+   * of this agent that no in-flight lease owns (the wake that leased it died before saving · its state was lost) is never
+   * renewed by anyone, yet dispatchTick counts it as a live capsule. Once it has been quiet for one lease_ttl_min (the same bound a
+   * tracked lease gets) it is reaped to failed and deleted, so the slot frees itself. Its work is not lost: the body re-enqueues the shard
+   * (not queued · not active · not committed). Deleting the row also fences a still-running straggler's sign (generation).
+   */
+  private reapOrphanRows(nowMs: number): void {
+    const graceMs = this.policy.leaseTtlMin * MINUTE_MS;
+    for (const w of this.registry.snapshot().workers) {
+      if (w.parent !== this.agentId || this.active.has(w.id)) continue;
+      if (w.actualState === 'done' || w.actualState === 'failed') continue;
+      const quietSince = Date.parse(w.updatedAt);
+      if (Number.isFinite(quietSince) && nowMs - quietSince < graceMs) continue;
+      this.registry.setActualState(w.id, 'failed');
+      this.registry.deleteWorker(w.id);
+      this.metrics.reassignedCount += 1;
+      this.events.push({ atMs: nowMs, kind: 'capsule-reassigned', workerId: w.id, ...(w.host ? { host: w.host } : {}), generation: w.generation, reason: 'orphan-row-no-lease' });
+    }
   }
 
   /** One dispatch tick: reap expired leases, size concurrency from queue age, enforce host slots + guardian budget, acquire atomic leases. */

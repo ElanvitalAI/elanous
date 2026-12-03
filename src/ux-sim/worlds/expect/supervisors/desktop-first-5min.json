@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-DESKTOP-FIRST-5MIN": {
+      "expect": "green",
+      "greenSince": "2026-12-03 DESKTOP-FIRST-5MIN (this PR)",
+      "reason": "Zero-base first 5 minutes ladder: install -> subscription connect (claude|google|codex, auth + entitlement) -> folder open (normalized path + daemon) -> first prompt \"이 폴더에서 무엇을 할까요?\" -> first result, with fail-closed rejections (wrong provider, unauthenticated, refused folder, wrong prompt wording, empty answer, over-budget resident memory) and the 16GB-scene 500MB memory ceiling gating PASS (5 seeds · legacy+graph)"
+    }
+  }
+}

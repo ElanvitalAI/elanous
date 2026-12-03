@@ -76,8 +76,8 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   auto_closed_share_min: 0.6          # KPI: of the queue items it handled, answered ⊕ closed ⊕ folded share
   op_wakes_per_hour_max: 6            # KPI (moved from the guardian · BLOCK-AUTO-ANSWER): OP wakes/h — wake-now ⊕ one per digest window · COS-LOOP-V4 (DECISION-TIERS §11): 20 → 6 (일급 p95 ≤ 30분 ⊕ 15분 묶음 시간당 4 ⊕ 대표 원문)
   block_auto_answer_share_min: 50     # KPI (moved from the guardian): blocks on OP answered by the A–D table, %
-  brief_window_min: 15               # COS 문 ② 중요: rows the door moved to COS go to the seat as ONE card per this window (from the oldest)
-  brief_overdue_min: 30              # COS 문 ②: a family with a row older than this heads the card
+  brief_window_min: 30               # COS 문 ② 중요: rows the door moved to COS go to the seat as ONE card per this window (from the oldest) · CROWN 12-03 «나머지도 30분 단위로 · 긴급 제외» (was 15)
+  brief_overdue_min: 45              # COS 문 ②: a family with a row older than this heads the card (one and a half windows)
   op_inbound_from_cos_per_hour_max: 6 # KPI ⊕ cap (COS-BATCH-OP-INBOUND · COS-CARD-CAP-STARVE): mails from this agent to a recipient per rolling hour — caps duplicate bundle re-emission; 1 bundle card per bundle_guarantee_min is guaranteed regardless of hourly cap
   bundle_guarantee_min: 30            # COS-CARD-CAP-STARVE: 묶음 카드(brief/fold/crown-draft) 1장은 시간당 상한과 무관하게 이 간격(분)마다 보장 · 상한은 같은 묶음 재발행에만
   fold_guarantee_min: 60              # COS-LOOP-V4 S13 (OP 함 ≤ 100/일): 소식 카드(fold)는 이 간격에 한 장 — 시간당 상한의 남는 칸을 쓰지 않는다(결정 카드 = 30분 보장 그대로)

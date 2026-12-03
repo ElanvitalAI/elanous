@@ -54,7 +54,7 @@ import {
 import type { CoreTurnDispatchTool } from '../core-turn/types.js';
 import { elanousSelfAccessPrompt } from '../agent/self-ambient.js';
 import { createToolCwdResolver, type ToolCwdResolver } from './tool-cwd.js';
-import { resolveSessionProjectContext } from '../project/session-context.js';
+import { bindSessionProject, requestedProjectFromPromptMeta, resolveSessionProjectContext, resolveSessionProjectKnowledge } from '../project/session-context.js';
 import { buildUniversalPreamble, loadProjectAnchorWithMeta } from '../prompt-library/universal-preamble.js';
 import { debug } from '../debug/log.js';
 import { resolvePersonaAddress } from '../intake-plane/persona-answer.js';
@@ -617,7 +617,9 @@ export function createDaemonRunTurn(
     // persistence bug uniformly across all daemon paths.
     getMessages: ({ sessionId, userText, promptBlocks, promptMeta }) => {
       const isFirstTurn = history.get(sessionId).length === 0;
-      const projectContext = resolveSessionProjectContext(sessionId);
+      // DESKTOP-PROJECT-CHAT-BIND — /app/chat?project=<id> names its project; the session's own project still wins.
+      const requestedProject = requestedProjectFromPromptMeta(promptMeta as Record<string, unknown> | undefined);
+      const projectContext = resolveSessionProjectContext(sessionId, requestedProject);
       const inputSource = readInputSourceMeta(promptMeta as Record<string, unknown> | undefined);
       // The daemon API is the local CLI/TUI prompt route. Other ACP surfaces
       // keep their existing system prompt unchanged.
@@ -632,8 +634,11 @@ export function createDaemonRunTurn(
       if (firstTurnPreamble.length > 0) preambleInjectedSessions.add(sessionId);
       // `buildUniversalPreamble` carries the project AGENTS.md on the TUI's
       // first attached turn. Do not also append `projectInstructions` there.
-      const projectInstructions = firstTurnPreamble.length > 0 ? undefined : projectContext?.instructions;
-      const baseSystemPrompt = [composeDaemonSystemPrompt(opts.systemPrompt, promptMeta, sessionId), projectInstructions]
+      // DESKTOP-PROJECT-KNOWLEDGE: Project-panel instructions ride along either way, and every turn carries the
+      // passages retrieved from the project's knowledge files for this message (one path for every brain).
+      const projectInstructions = firstTurnPreamble.length > 0 ? projectContext?.panelInstructions : projectContext?.instructions;
+      const projectKnowledge = resolveSessionProjectKnowledge(sessionId, userText, requestedProject);
+      const baseSystemPrompt = [composeDaemonSystemPrompt(opts.systemPrompt, promptMeta, sessionId), projectInstructions, projectKnowledge]
         .filter(Boolean).join('\n\n');
       // Image-pipeline followup #4 (2026-05-05) — append daemon webterm
       // context (current ACP sessionId + active terminal summary) to
@@ -793,21 +798,38 @@ export function createDaemonRunTurn(
       const personaId = elanousMeta && typeof elanousMeta === 'object' && !Array.isArray(elanousMeta)
         && 'pwaPersonaId' in elanousMeta ? elanousMeta.pwaPersonaId : undefined;
       const personaPrompt = await personaPromptForChat(personaId);
+      // DESKTOP-PROJECT-CHAT-BIND — a member turn never names a project (owner desktop chat only).
+      const projectTurnCtx = turnCtx.audience === 'member' ? withoutRequestedProject(turnCtx) : turnCtx;
+      const requestedProject = requestedProjectFromPromptMeta(projectTurnCtx.promptMeta);
       await withChatPersonaPrompt(personaPrompt, async () => {
-        const projectCwd = resolveSessionProjectContext(turnCtx.sessionId)?.cwd;
-        if (projectCwd || opts.acpSessionCwd) {
-          // An ACP session's explicit cwd wins; the project folder is only the default when none was given (IA3 review).
-          const explicitCwd = opts.acpSessionCwd && turnCtx.cwd ? turnCtx.cwd : undefined;
-          const resolver = createToolCwdResolver({ tools: opts.tools ?? 'none', toolCwd: explicitCwd ?? projectCwd ?? turnCtx.cwd });
-          await turnToolCwd.run(resolver, () => inner(turnCtx));
-        } else {
-          await inner(turnCtx);
+        const projectCwd = resolveSessionProjectContext(turnCtx.sessionId, requestedProject)?.cwd;
+        try {
+          if (projectCwd || opts.acpSessionCwd) {
+            // An ACP session's explicit cwd wins; the project folder is only the default when none was given (IA3 review).
+            const explicitCwd = opts.acpSessionCwd && turnCtx.cwd ? turnCtx.cwd : undefined;
+            const resolver = createToolCwdResolver({ tools: opts.tools ?? 'none', toolCwd: explicitCwd ?? projectCwd ?? turnCtx.cwd });
+            await turnToolCwd.run(resolver, () => inner(projectTurnCtx));
+          } else {
+            await inner(projectTurnCtx);
+          }
+        } finally {
+          // The turn wrote the conversation to disk — now it can carry the project (list, filters, later turns).
+          bindSessionProject(turnCtx.sessionId, requestedProject);
         }
       });
     } finally {
       debugBridge?.dispose();
     }
   };
+}
+
+/** DESKTOP-PROJECT-CHAT-BIND — drop `_meta.elanous.projectId` from a turn (member turns never pick a project). */
+function withoutRequestedProject<T extends { promptMeta?: Readonly<Record<string, unknown>> }>(turnCtx: T): T {
+  const elanous = turnCtx.promptMeta?.elanous;
+  if (!elanous || typeof elanous !== 'object' || Array.isArray(elanous) || !('projectId' in elanous)) return turnCtx;
+  const rest: Record<string, unknown> = { ...(elanous as Record<string, unknown>) };
+  delete rest.projectId;
+  return { ...turnCtx, promptMeta: { ...turnCtx.promptMeta, elanous: rest } };
 }
 
 /** Compose helper: build a fresh history + a runTurn bound to it.

@@ -13,6 +13,9 @@ import { bindsCell, ownEvidenceCite, prCellBinding, type BindingBasis, type Cell
 
 export { PR_BINDING_FALLBACK, PR_BINDING_POLICY, loadPrBindingPolicy, parsePrBindingPolicy, prBindingPolicyPath, type PrBindingPolicy } from './pr-binding-policy.js';
 import { PR_BINDING_POLICY, type PrBindingPolicy } from './pr-binding-policy.js';
+import { BINDING_UNKNOWN_WHY } from './binding-unknown.js';
+
+export { BINDING_UNKNOWN_WHY } from './binding-unknown.js';
 
 /** What a PR's binding is built from. `body` undefined = not read yet (→ binding unknown) · null = the PR has no body. */
 export interface PrMetaIn { readonly title?: string; readonly body?: string | null; readonly headRef?: string | null }
@@ -48,7 +51,7 @@ export function boundPrs(cellId: string, prs: readonly number[], binding: (pr: n
   const out: { bound: number[]; notMine: string[] } = { bound: [], notMine: [] };
   for (const pr of prs) {
     const b = binding(pr);
-    const v = b ? bindsCell(b, cellId, accept) : { ok: false as const, why: 'PR body not read yet (binding unknown · next tick)' };
+    const v = b ? bindsCell(b, cellId, accept) : { ok: false as const, why: BINDING_UNKNOWN_WHY };
     if (v.ok) out.bound.push(pr); else out.notMine.push(`#${pr} ${v.why}`);
   }
   return out;

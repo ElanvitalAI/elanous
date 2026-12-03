@@ -507,6 +507,11 @@
       "reason": "card read failure, consolidation write failure rollback, concurrent consolidation lock serialization, restart mid-consolidation recovery, and empty/oversized edge cases all pass",
       "greenSince": "2026-12-01 MEMORY-STEWARD-LOOP (this PR)"
     },
+    "memory/MEMORY-STEWARD-SERIES-FLOOD": {
+      "expect": "green",
+      "reason": "12-03 live replay: 180 stamped mail-digest cards trimmed to the newest series_keep_latest with the rest archived losslessly, lessons stay in the core block, canary >= min, one L0 card per breach episode",
+      "greenSince": "2026-12-03 MEMORY-STEWARD-NEVER-RAN (this PR)"
+    },
     "memory/M13": {
       "expect": "green",
       "reason": "실물 감쇠 공식 확인 — 중요도 5 미회상 기억 stability 22일: 21일째 hot, 23일째 warm (오늘 안 식음 재현 · 이미 구현)",

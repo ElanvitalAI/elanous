@@ -22,6 +22,8 @@ import { isAbsolute, join, normalize } from 'node:path';
 import { parse } from 'yaml';
 import { DUTY_ROLES, orgDuty, type OrgDeps } from '../../org/org-map.js';
 import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-conditions.js';
+import { parseFireSpec, type FireSpec } from '../../kit/fire/index.js';
+import { parseElanResident, type ElanResidentSpec } from '../../kit/elan-resident/index.js';
 import { EXECUTOR, EXECUTOR_TAG, INSTALLED_KITS, SUB_KINDS, nodeKind } from './node-kinds.js';
 import type { SmartAction } from './smart.js';
 import { parseKpiRollup, type RollupSpec } from '../../kit/kpi/rollup.js';
@@ -107,12 +109,16 @@ export interface AgentSub {
   readonly resourceCheck?: ResourceCheckSpec | null;
   /** `kind: state-converge` params (src/loop-agent/v3/state-converge.ts · spec ⊕ rights files inside the plugin dir) */
   readonly stateConverge?: ConvergeSpec | null;
+  /** `kind: fire` params (src/kit/fire · inputs → potentials → fire → ladder) */
+  readonly fire?: FireSpec | null;
   /** what the spawn line leases: the local hosts (heavy view) or nothing beyond this host */
   readonly resource?: 'hosts' | 'local';
 }
 export interface CompiledAgent {
   readonly id: string; readonly address: string; readonly name: string; readonly version: string; readonly description: string;
   readonly rank: string;
+  /** Optional loop-voice grade or route id used by the Elan brain resolver. */
+  readonly brain?: string | null;
   /** L0 by org duty (portable) or a literal seat (warned). */
   readonly supervisor: { readonly duty?: string; readonly seat?: string };
   /** LOOP-AGENT-SPACE (대표 11-30 08:2x): the els space this agent is a member of (its tab · its `els ls` row) · null = the space of
@@ -130,7 +136,13 @@ export interface CompiledAgent {
     /** kpi-voice kind: the channel line around one breach · the L0 decision card when the plan escalates (templates). */
     readonly line?: string; readonly l0Card?: string;
     /** LOOP-VOICE-MODEL (대표 12-01 11:4x): a resource-facts route id (e.g. `grok` · `glm-openrouter`) — this agent's voice only. */
-    readonly model?: string };
+    readonly model?: string;
+    /** VOICE-TURN-BUDGET: the whole voice turn's budget in seconds (0 = the role-llm per-candidate 120s default) —
+     * a one-shot tick must finish inside its trigger recipe budget even when every endpoint stalls. */
+    readonly timeoutS: number;
+    /** GUARDIAN-FULL-ELAN (kit/mail-door/voice-door): lines to the L0 / OP pass only when their key starts with a first_class prefix ·
+     *  every other line goes to `to` (the COS door · its 30-min bundle). Absent = today's behaviour. */
+    readonly door?: { readonly to: string; readonly firstClass: readonly string[] } };
   readonly subs: readonly AgentSub[];
   readonly budget: { readonly llmTurnsPerHour: number };
   readonly levels: { readonly start: string; readonly values: readonly string[] };
@@ -163,6 +175,8 @@ export interface CompiledAgent {
   readonly domainPackText?: string;
   /** The Elan pack's workflow text (graph runner v2 YAML next to the pack) · '' = the default one-work-step workflow. */
   readonly workflowText?: string;
+  /** DSP-TO-ELAN: `elan:` of a resident Elan (src/kit/elan-resident · self-check ⊕ brain organs wrap the body) · absent = none. */
+  readonly elan?: ElanResidentSpec | null;
 }
 export interface AgentMemoryConfig {
   readonly subscribeRoles: readonly string[];
@@ -253,11 +267,13 @@ function readRef(dir: string, ref: string, at: string, errors: string[]): string
  *  (absorbs · canary · doors · mail_queue · memory_steward · obligations · phase · rights_turn · threads). A new field joins here
  *  in the same PR as its reader. */
 const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
-  'apiVersion', 'manifest', 'identity', 'soul', 'mode', 'task', 'supervisor', 'space', 'goal', 'policies', 'kpis', 'done_when', 'never_auto',
+  'apiVersion', 'manifest', 'identity', 'soul', 'mode', 'task', 'brain', 'supervisor', 'space', 'goal', 'policies', 'kpis', 'done_when', 'never_auto',
   'wake', 'body', 'voice', 'subs', 'budget', 'levels', 'actions', 'card', 'bus', 'authority', 'supervises', 'scale', 'shadow_agreement',
   'memory', 'rights', 'absorbs', 'canary', 'doors', 'mail_queue', 'memory_steward', 'obligations', 'phase', 'rights_turn', 'threads',
   // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
   'contract', 'receptors',
+  // DSP-TO-ELAN: `elan` (resident Elan organs · src/kit/elan-resident — parsed below)
+  'elan',
 ]);
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
@@ -276,6 +292,8 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   if (!SEAT_RE.test(address)) errors.push(`identity.address ${address} is not a mail address`);
   // ── mode (LOOP-AGENT-V5-TASK-MODE): absent = resident — every v3/v4 agent.yaml is unchanged ──
   const mode = parseAgentMode(j.mode, errors);
+  const brain = j.brain === undefined || j.brain === null ? null : j.brain;
+  if (brain !== null && (typeof brain !== 'string' || !/^[a-z][a-z0-9-]*$/u.test(brain))) errors.push('brain must be a grade or route id matching /^[a-z][a-z0-9-]*$/');
 
   // ── manifest (plugin package) ──
   const man = isObj(j.manifest) ? j.manifest : {};
@@ -432,6 +450,14 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (workflowText) for (const e of parseElanWorkflow(workflowText).errors) errors.push(`Elan pack workflow: ${e}`);
   } else if (j.task !== undefined) errors.push('task: is only read with mode: task');
 
+  // ── elan (DSP-TO-ELAN): a resident Elan's organs — self-check ⊕ brain (src/kit/elan-resident) · numbers are $policies refs ──
+  let elan: ElanResidentSpec | null = null;
+  if (j.elan !== undefined) {
+    if (mode !== 'resident') errors.push('elan: is the resident Elan block (a task template carries task:)');
+    const r = parseElanResident(j.elan, (v, a) => resolve(v, a)?.n ?? null, 'elan');
+    errors.push(...r.errors); elan = r.spec;
+  }
+
   // ── card (v2 card fields · goal.yaml is generated from them) ──
   let card: AgentCardBlock | null = null;
   if (isObj(j.card)) {
@@ -479,7 +505,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   //    escalation path — a detector that only «sees» is refused (DETECT-TO-ACTION).
   const ESC_TO_RE = /^(owner|l0|[A-Z][A-Z0-9_-]{0,63})$/u;
   const subFull = (s: Record<string, unknown>, at: string): Omit<Partial<AgentSub>, 'id' | 'node' | 'knowhow'> => {
-    const rich = ['name', 'duty', 'absorbs', 'actions', 'policies', 'kpi', 'every_min', 'ttl_min', 'events', 'detectors', 'kpi_rollup', 'peer_watch', 'kind', 'resource_check', 'state_converge', 'resource'].some(k => s[k] !== undefined);
+    const rich = ['name', 'duty', 'absorbs', 'actions', 'policies', 'kpi', 'every_min', 'ttl_min', 'events', 'detectors', 'kpi_rollup', 'peer_watch', 'kind', 'resource_check', 'state_converge', 'fire', 'resource'].some(k => s[k] !== undefined);
     if (!rich) return {};
     const duty = str(s.duty);
     if (!duty) errors.push(`${at}.duty is required (what this sub is responsible for)`);
@@ -545,11 +571,15 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     const sc = s.state_converge === undefined ? null
       : parseStateConverge(s.state_converge, dir, (v, a) => resolve(v, a)?.n ?? null, { actions: subActions, detectors: detectors.map(d => d.id) }, `${at}.state_converge`);
     if (sc) errors.push(...sc.errors);
+    const fi = s.fire === undefined ? null
+      : parseFireSpec(s.fire, (v, a) => resolve(v, a)?.n ?? null, `${at}.fire`);
+    if (fi) errors.push(...fi.errors);
+    for (const a of Object.values(fi?.spec?.actions ?? {})) if (!subActions.includes(a.id)) errors.push(`${at}.fire.actions.${a.id} is not one of this sub's actions`);
     const resource = s.resource === undefined ? 'local' : str(s.resource);
     if (resource !== 'hosts' && resource !== 'local') errors.push(`${at}.resource must be hosts | local`);
     return { name: str(s.name) || null, duty, absorbs: strs(s.absorbs), actions: subActions, policies: pols, kpi,
       everyMin: every?.n ?? null, ttlMin: ttl?.n ?? null, events, detectors, kpiRollup: pw?.spec ?? null,
-      kind, resourceCheck: rc?.spec ?? null, stateConverge: sc?.spec ?? null, resource: resource === 'hosts' ? 'hosts' : 'local' };
+      kind, resourceCheck: rc?.spec ?? null, stateConverge: sc?.spec ?? null, fire: fi?.spec ?? null, resource: resource === 'hosts' ? 'hosts' : 'local' };
   };
   const subs = (Array.isArray(j.subs) ? j.subs : []).flatMap((raw, i) => {
     const s = isObj(raw) ? raw : {}; const sid = str(s.id); const node = str(s.node);
@@ -748,7 +778,11 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   const ble = v.breach_line_every_min === undefined ? null : resolve(v.breach_line_every_min, 'voice.breach_line_every_min');
   const voice = { channel: str(v.channel) || `loop:${id}`, speakOn: strs(v.speak_on), breachLineEveryMin: ble?.n ?? null, mail: str(v.mail) || 'l0-only',
     terminalOwner: v.terminal_owner === true, perHourMax: typeof v.per_hour_max === 'number' ? v.per_hour_max : 0,
-    ...(str(v.line) ? { line: str(v.line) } : {}), ...(str(v.l0_card) ? { l0Card: str(v.l0_card) } : {}), ...(str(v.model) ? { model: str(v.model) } : {}) };
+    ...(str(v.line) ? { line: str(v.line) } : {}), ...(str(v.l0_card) ? { l0Card: str(v.l0_card) } : {}), ...(str(v.model) ? { model: str(v.model) } : {}),
+    timeoutS: Math.max(0, Math.floor(typeof v.timeout_s === 'number' ? v.timeout_s : 0)),
+    ...(isObj(v.door) ? { door: { to: str(v.door.to), firstClass: strs(v.door.first_class) } } : {}) };
+  if (voice.door && !/^[A-Z][A-Z0-9_-]{0,63}$/u.test(voice.door.to)) errors.push('voice.door.to must be a seat address (the door seat, e.g. COS)');
+  if (voice.door && !voice.door.firstClass.length) errors.push('voice.door.first_class needs at least one key prefix (the lines that still go to the L0 at once)');
   // CODE-BODY-TO-KIND: the kpi-voice kind speaks only what the YAML says — every KPI needs from · key · breach, the voice a line
   if (nodes.some(n => n.kind === 'kpi-voice')) {
     for (const k of kpis) if (!k.from || !k.key || !k.breach) errors.push(`kpis ${k.name}: the kpi-voice node needs from · key · breach (the breach line template)`);
@@ -848,12 +882,13 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
 
   const ok = errors.length === 0;
   const compiled: CompiledAgent | null = ok && wake ? {
-    id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), supervisor, space, goal: str(j.goal),
+    id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), brain: typeof brain === 'string' ? brain : null, supervisor, space, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },
     levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises, scale, shadowAgreement,
     ...(mode === 'task' ? { mode, task, domainPackText, workflowText } : {}),
     ...(memoryConfig ? { memory: memoryConfig } : {}),
+    ...(elan ? { elan } : {}),
   } : null;
   return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled };
 }

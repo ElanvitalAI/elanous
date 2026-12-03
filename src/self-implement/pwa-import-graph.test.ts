@@ -59,6 +59,24 @@ test('reverseImportAffectedRoots: implicit TypeScript declarations are mandatory
   expect([...(result.roots ?? [])].sort()).toEqual(['src/a.ts', 'src/augment.ts', 'src/globals.ts', 'src/script.ts', 'src/types.d.ts']);
 });
 
+test('reverseImportAffectedRoots: a relative augmentation is a root only when the program loads the module it augments (TSC-RADIUS)', () => {
+  const files = {
+    'src/a.ts': "import { h } from './helper.js';\nexport const a = h;",
+    'src/helper.ts': 'export const h = 1;',
+    'src/b.ts': "import { a } from './a.js';\nexport const b = a;",
+    'src/far/hand.ts': 'export interface Hand { id: string }',
+    'src/far/moves.ts': "import './hand.js';\nexport {};\ndeclare module './hand.js' { interface Hand { moves: number } }",
+    'src/helper-aug.ts': "export {};\ndeclare module './helper.js' { export const extra: number; }",
+  };
+  const near = reverseImportAffectedRoots('/fixture', new Set(['src/a.ts']), reverseFixture(files));
+  expect(near.failure).toBeUndefined();
+  // a → helper is loaded, so helper's augmentation enters · far/moves augments a module this program never loads → not a root.
+  expect([...(near.roots ?? [])].sort()).toEqual(['src/a.ts', 'src/b.ts', 'src/helper-aug.ts']);
+  // A changed augmentation reaches the augmented module's importers.
+  const changedAug = reverseImportAffectedRoots('/fixture', new Set(['src/helper-aug.ts']), reverseFixture(files));
+  expect([...(changedAug.roots ?? [])].sort()).toEqual(['src/a.ts', 'src/helper-aug.ts', 'src/helper.ts']);
+});
+
 for (const [name, importer, reason] of [
   ['AST parse error', "import { x from './a.js';", 'AST 파싱 실패'],
   ['unresolved relative literal', "import './missing.js';", '리터럴 import ./missing.js 해석 실패'],

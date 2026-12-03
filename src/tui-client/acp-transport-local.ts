@@ -1,6 +1,6 @@
 // UI-Core arc Phase U3 — in-process ACP transport.
 //
-// Wires an `AgentSideConnection` (ACP server) and a `ClientSideConnection`
+// Wires an agent `AgentApp` connection (ACP server) and a client `ClientApp` connection
 // (ACP client) together **inside the same process** via a paired
 // Web-stream bridge. No subprocess, no socket, no serialization over
 // the wire — the two SDK-level connections just talk to each other.

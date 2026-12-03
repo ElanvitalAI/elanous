@@ -14,7 +14,11 @@ import { MaturityBanner } from '@/components/shell/MaturityBanner';
 import { ServiceWorkerRegister } from '@/components/providers/ServiceWorkerRegister';
 import { NewBuildBanner } from '@/components/providers/NewBuildBanner';
 
-const geist = Geist({ subsets: ['latin'], variable: '--font-sans' });
+// Paint the saved theme before React hydrates (DESKTOP-THEME-BRAND-POLISH) — unset (or the legacy daemon default) is the
+// light theme; `elanous` («Match system») follows the OS. Mirrors resolveThemeAttribute in ThemeProvider.
+const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem('elanous.pwa.theme');if(!t||t==='catppuccin-mocha'){t='elanous-light'}else if(t==='elanous'){t=matchMedia('(prefers-color-scheme: dark)').matches?'elanous-dark':'elanous-light'}document.documentElement.dataset.theme=t}catch(e){}`;
+
+const geist = Geist({ subsets: ['latin'], variable: '--font-geist' });
 
 export const metadata: Metadata = {
   title: 'elanous',
@@ -32,7 +36,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#1e1e2e',
+  themeColor: '#fbfbfd',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
@@ -44,7 +48,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="ko" className={cn('font-sans', geist.variable)}>
+    <html lang="ko" className={cn('font-sans', geist.variable)} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+      </head>
       <body className="min-h-screen bg-background text-foreground antialiased">
         <ServiceWorkerRegister />
         <NewBuildBanner />

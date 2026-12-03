@@ -9,3 +9,21 @@ spread:
   review_hand_gate_penalty: 0.35
   dispatch_window_sec: 120
   cores_per_slot: 4
+
+# CHILD-HARNESS-PREGATE-FROM-HOST (0.4.5 P0 · 12-04 01:1x fleet conductor): a child harness (fleet batch capsule) on a gate VM
+# (gcp3 · gcp4 · aws1) cannot ssh to any gate host, so «pregate on the least-loaded host» never runs and its PR stays draft.
+# Rule: a capsule's pregate runs on ITS OWN host when that host is admitted — pregate.py sees --host == PREGATE_SELF_HOST and
+# runs the worker locally (no scp · no ssh), from inside the capsule checkout (a git cwd: the head object is pushed from it).
+# On a PASS status the capsule flips its PR ready itself (one ready owner: pregate's own auto-ready is turned off for this run).
+# Host admission is pregate.py's (RES host ledger · drain files · aws1 night window) — this block never admits a host.
+# Read by src/worker/capsule-pregate.ts.
+capsule_self_host:
+  enabled: true
+  # the capsule host's name = the first of these env vars that is set, else the short hostname (not the FQDN)
+  host_env: [PREGATE_SELF_HOST, ELANOUS_HOST]
+  # never on the HQ (src/hq/declaration.ts — no local heavy tests there) · HQ undeclared = skip (fail-closed, no guess)
+  skip_on_hq: true
+  args: [--light]
+  timeout_min: 40
+  # receipt statuses that flip the PR ready (anything else — RED, RECEIPT_SYNC_RED, refusal — leaves it draft)
+  ready_statuses: [LIGHT_PASS_NOT_FULL_GATE, GATES_PASS_REVIEW_REQUIRED]

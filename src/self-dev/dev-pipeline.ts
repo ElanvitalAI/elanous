@@ -693,7 +693,7 @@ export function buildAgentMissionDevSpec(o: {
   /** --no-enhance 시 false(그 외 미지정 → driver 가 entry 로 구동). */
   enhanceOff?: boolean;
   evidence: EvidenceMode;
-  maxRounds: number;
+  maxRounds?: number;
   commit: boolean;
   deliverableHint?: string;
   screensDir?: string;
@@ -714,7 +714,7 @@ export function buildAgentMissionDevSpec(o: {
       ...(o.plugin ? { plugin: o.plugin } : {}),
       ...(o.resources !== undefined ? { resources: o.resources } : {}),
       ...(o.backendExplicit !== undefined ? { backendExplicit: o.backendExplicit } : {}),
-      maxRounds: o.maxRounds,
+      ...(o.maxRounds !== undefined ? { maxRounds: o.maxRounds } : {}),
       commit: o.commit,
       entry: 'elanous-apparatus',
       ...(o.deliverableHint ? { deliverableHint: o.deliverableHint } : {}),

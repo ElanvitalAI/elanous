@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isReady, liveLease, loadLeases, loadReservation, READY_MAX_AGE_DAYS, receipt, saveLeases, type Lease } from './burst.js';
+import { readAbsent, withAbsentOverlay } from '../kit/res-organs/index.js';
 
 export type HostKind = 'local' | 'lan' | 'cloud';
 export interface HostSpec {
@@ -108,7 +109,9 @@ export function loadCatalog(root: string): HostSpec[] {
     const merged = { ...(base ?? { kind: 'cloud', ramGiB: 0, cpu: 0, ratePerHourUsd: 0 }), ...h, source: 'config' } as HostSpec;
     byHost.set(h.host, merged);
   }
-  return [...byHost.values()].sort((a, b) => a.host.localeCompare(b.host));
+  // GUARDIAN-FULL-ELAN: a cloud host its provider no longer lists (kit/res-organs host-absent.json · the guardian's vm sub) is not
+  // leasable until it is listed again (12-03: a deleted VM stayed in the catalog and every burst request tried it).
+  return withAbsentOverlay([...byHost.values()], readAbsent(root)).sort((a, b) => a.host.localeCompare(b.host));
 }
 
 export interface DiscoverDeps {
@@ -158,7 +161,15 @@ export function planCapacity(root: string, req: CapacityRequest, now: Date, cata
   if (!(req.ramGiB > 0)) throw new Error('ram must be > 0');
   if (!(req.count >= 1 && req.count <= 8)) throw new Error('count must be within 1..8');
   if (!req.reason.trim()) throw new Error('a capacity lease needs a reason');
-  const leases = loadLeases(root); const rv = loadReservation(root);
+  return planCapacityWithState(req, now, catalog, policy, loadLeases(root), loadReservation(root), h => isReady(root, h, READY_MAX_AGE_DAYS, now));
+}
+
+/** Same RES sizing policy with explicitly supplied state, for isolated replay. */
+export function planCapacityWithState(req: CapacityRequest, _now: Date, catalog: HostSpec[], policy: CapacityPolicy,
+  leases: ReturnType<typeof loadLeases>, rv: ReturnType<typeof loadReservation>, ready: (host: string) => boolean): CapacityDecision {
+  if (!(req.ramGiB > 0)) throw new Error('ram must be > 0');
+  if (!(req.count >= 1 && req.count <= 8)) throw new Error('count must be within 1..8');
+  if (!req.reason.trim()) throw new Error('a capacity lease needs a reason');
   const reserved = new Set(rv?.active ? policy.releaseReservedHosts : []);
   const ok: Candidate[] = []; const rejected: Rejection[] = [];
   for (const h of catalog) {
@@ -174,8 +185,8 @@ export function planCapacity(root: string, req: CapacityRequest, now: Date, cata
       ok.push({ host: h.host, tier: 1, ready: true, rate: 0, loadPerCpu, spec: h });
       continue;
     }
-    const ready = isReady(root, h.host, READY_MAX_AGE_DAYS, now);
-    ok.push({ host: h.host, tier: ready ? 2 : 3, ready, rate: h.ratePerHourUsd, loadPerCpu, spec: h });
+    const hostReady = ready(h.host);
+    ok.push({ host: h.host, tier: hostReady ? 2 : 3, ready: hostReady, rate: h.ratePerHourUsd, loadPerCpu, spec: h });
   }
   ok.sort((a, b) => a.tier - b.tier || Number(b.ready) - Number(a.ready) || a.rate - b.rate || (a.loadPerCpu ?? 0) - (b.loadPerCpu ?? 0) || a.host.localeCompare(b.host));
   const want = `${req.count}× ${req.ramGiB} GB${req.cpu ? `/${req.cpu} cpu` : ''} for ${fmtTtl(req.ttlMin)}`;

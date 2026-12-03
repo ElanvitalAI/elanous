@@ -1,0 +1,54 @@
+# SUBAGENT-SCALE-OUT (0.4.5 P0 · 대표 12-04 01:09 «서브에이전트도 하니스 자식처럼 병렬 구조나 스케일아웃이 되어서 아웃풋을 늘릴 수 있나요?»).
+# Read by src/worker/subagent-scale-out.ts. An eln session's background subagents (the Agent tool · src/skills/tools/agent.ts)
+# run in-process; this file says how many fit on THIS host and where the rest go.
+#
+# local ceiling — same formula family as worker-fleet.yaml `batch:` (src/worker/fleet-batch.ts batchSlots):
+#   RAM slots = min(total − os_reserve_mb, available) ÷ subagent_rss_mb
+#   CPU slots = (cores − 1-min load) ÷ cpu_per_subagent
+#   ceiling   = clamp(min(RAM slots · CPU slots · max_slots), min_slots, max_slots)
+# min_slots = the measured floor the Agent tool always had (CAPSULE-POOL-SHORT-LANE: short lane 8 + long lane 3 = 11) — a loaded
+# host never gets fewer slots than before; a host with headroom gets more, up to max_slots.
+# 16 GiB · 4 cores · load 0 → RAM 12288÷160 = 76 · CPU 4÷0.25 = 16 → 16 · 4 cores · load 3 → CPU 4 → floor 11.
+version: 1
+local:
+  subagent_rss_mb: 160       # one in-process subagent (its context ⊕ tool output buffers) — no new process
+  os_reserve_mb: 4096        # OS ⊕ the parent eln — never handed to subagents
+  cpu_per_subagent: 0.25     # a subagent mostly waits on its LLM; its tool calls (Bash · Grep) take the rest
+  min_slots: 11
+  max_slots: 24
+
+# overflow — a launch past the local ceiling (or a heavy one) goes, with the SAME envelope, to a child harness on a worker host
+# or a Pod. The parent still receives exactly one task-notification per child — addressed by task id, never by body.
+overflow:
+  # the order of remote bodies tried for one launch (a body with no free host is skipped).
+  targets: [child-harness, pod]
+  # a launch is heavy (sent remote even with a free local slot) when its budget is at least this many minutes, or when it
+  # names one of these subagent types. Heavy launches with no remote host left run locally (never refused for weight).
+  heavy:
+    budget_minutes_at_least: 30
+    subagent_types: []
+  # a remote attempt whose host goes offline is re-dispatched to the next host (the host is not tried again for that launch);
+  # after this many re-dispatches the launch is answered as failed (one notification) · with no host left at all it falls back
+  # to the local queue.
+  max_redispatch: 2
+  # remote child harnesses one session may have dispatched in total (budget cap) — past it, launches wait locally.
+  max_remote_per_session: 40
+  # remote child harnesses running at once for one session.
+  max_remote_live: 20
+  # the live port: child harnesses this process runs at once on ONE worker host (hosts = the worker census byHost, minus this
+  # host and the declared HQ), and the wall clock one remote child gets before it is stopped and answered as failed.
+  per_host_slots: 6
+  remote_timeout_min: 30
+
+# nesting — a subagent never fans out again (Agent recursion is stripped from its tools). A launch that arrives with a depth
+# at or past this is refused with one line, never queued.
+nesting:
+  max_depth: 1
+
+# KPI — concurrent work per session ⊕ outputs/hour, read by `eln elan status` / `eln ops status` and the sim pack.
+# The session appends start/end rows to <instance root>/subagents/kpi.jsonl (src/worker/subagent-kpi.ts) and keeps its newest
+# ledger_max_lines rows · a start with no end older than stale_min is not counted as running (its process died).
+kpi:
+  window_min: 60
+  ledger_max_lines: 5000
+  stale_min: 120

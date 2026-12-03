@@ -1,0 +1,24 @@
+# kd-event-prep recipes — the CODE nodes (deterministic, no model) and the HUMAN node. LLM nodes are handler:<name>
+# (scripts/demo-kd-event-prep/handlers.ts). ELANOUS_RUNTIME_ROOT = the tree the runner runs from.
+rfp-crosscheck:
+  command: >-
+    bun "$ELANOUS_RUNTIME_ROOT/scripts/demo-kd-event-prep/code-steps.ts" rfp-crosscheck
+  timeout_ms: 60000
+workbook-write:
+  command: >-
+    bun "$ELANOUS_RUNTIME_ROOT/scripts/demo-kd-event-prep/code-steps.ts" workbook-write
+  timeout_ms: 60000
+booth-3d-render:
+  command: >-
+    bun "$ELANOUS_RUNTIME_ROOT/scripts/demo-kd-event-prep/code-steps.ts" booth-3d-render
+  timeout_ms: 120000
+package-build:
+  command: >-
+    bun "$ELANOUS_RUNTIME_ROOT/scripts/demo-kd-event-prep/code-steps.ts" package-build
+  timeout_ms: 60000
+publish:
+  command: >-
+    bun "$ELANOUS_RUNTIME_ROOT/scripts/demo-kd-event-prep/code-steps.ts" publish
+  timeout_ms: 420000
+edit-request:
+  approval: 'Design Elan: here is the booth concept. Which part should change? (approve with your edit request · reject = the Design Elan picks one from the RFP)'

@@ -15,33 +15,9 @@ import { chunkReport, defaultEmbed, hybridQueryKnowledge, ingestDocsDir, openKno
 import { ftsQuery } from '../../domains/surface-events.js';
 import { scanDocs } from '../../autopilot/discovery/doc-inventory.js';
 import { KNOWN_PREFIXES } from '../../autopilot/discovery/doc-lint.js';
+import { HASH_DIM, hashEmbed } from '../../domains/knowledge-hash-embed.js';
 
-const HASH_DIM = 256;
-
-function fnv1a(text: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return h >>> 0;
-}
-
-/** Deterministic feature-hashing embedding: word unigrams + character trigrams (Hangul-friendly), L2-normalized. */
-export function hashEmbed(text: string): Float32Array {
-  const v = new Float32Array(HASH_DIM);
-  const words = text.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((w) => w.length > 1).slice(0, 4000);
-  const add = (feature: string, weight: number) => {
-    const h = fnv1a(feature);
-    v[h % HASH_DIM]! += (h & 0x80000000 ? -1 : 1) * weight;
-  };
-  for (const w of words) {
-    add(`w:${w}`, 1);
-    if (w.length >= 3) for (let i = 0; i + 3 <= w.length; i += 1) add(`t:${w.slice(i, i + 3)}`, 0.5);
-  }
-  let norm = 0;
-  for (const x of v) norm += x * x;
-  norm = Math.sqrt(norm) || 1;
-  for (let i = 0; i < v.length; i += 1) v[i] = v[i]! / norm;
-  return v;
-}
+export { hashEmbed };
 export const hashEmbedFn: EmbedFn = async (text) => ({ vector: hashEmbed(text), model: `bench-hash-${HASH_DIM}` });
 
 export interface DocsHit { readonly path: string; readonly score: number }

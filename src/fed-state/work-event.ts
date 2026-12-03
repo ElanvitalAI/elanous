@@ -78,6 +78,24 @@ export function onHandWorkEnded(e: { seat: string; cell: string; event: 'blocked
       fileLearningStore(elanousStateRoot()).recordCompletion({ seat: e.seat, area, cellId: e.cell });
     } catch { /* learning reinforcement never blocks work */ }
   }
+  try {
+    if (e.event === 'done') {
+      const stateRoot = elanousStateRoot();
+      const pf = require('../kit/predictive-prefetch/live.js') as typeof import('../kit/predictive-prefetch/live.js');
+      if (!pf.hasLiveWorkBundle(stateRoot, e.seat)) {
+        const cl = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+        const wv = require('../release-loop/working-version.js') as typeof import('../release-loop/working-version.js');
+        const version = wv.liveWorkingVersion().version;
+        const cells = cl.listChecklist(version).items as readonly BoardCell[];
+        pf.preparePrefetchOnWorkEndedLive({
+          stateRoot,
+          handSeat: e.seat,
+          endedCellId: e.cell,
+          candidates: pf.boardCellsToPrefetchCandidates(cells, version),
+        });
+      }
+    }
+  } catch { /* predictive prefetch never blocks hand work completion */ }
 }
 
 // ── pr-opened dedupe (seat × cell × PR, once) ─────────────────────────────────────────────────────────

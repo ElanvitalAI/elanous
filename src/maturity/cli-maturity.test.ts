@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { program } from '../index';
 import { buildUserConfig, parseCliHelpRole } from '../user-config';
 import { FEATURE_MATURITY } from './feature-maturity';
@@ -34,6 +34,7 @@ describe('MAT1a CLI root maturity', () => {
     expect(cliRootMaturity('autopilot')).toBe('beta');
     // #40136 added root `watch` ungraded → bare `els`/`--help` crashed on main; pin it.
     expect(cliRootMaturity('watch')).toBe('beta');
+    expect(cliRootMaturity('workers-board')).toBe('beta');
     expect(commands.find(command => command.name() === 'ops')?.commands.map(command => command.name())).not.toContain('mission');
     expect(commands.find(command => command.name() === 'harness')?.commands.map(command => command.name())).not.toContain('mission');
     for (const name of absentPrivateLedger) expect(names).not.toContain(name);
@@ -99,20 +100,39 @@ describe('MAT1a CLI root maturity', () => {
     expect(helpNames(program).sort()).toEqual(expected.sort());
   });
 
-  test('real isolated CLI help switches roles, help-all, and direct hidden-command help', () => {
+  test('real isolated CLI help switches roles, help-all, and direct hidden-command help', async () => {
     const root = join(import.meta.dir, '../..');
     // A fresh checkout (Linux gate Pod) has no .elanous-test yet — mkdtemp needs the parent.
     mkdirSync(join(root, '.elanous-test'), { recursive: true });
-    const dir = mkdtempSync(join(root, '.elanous-test/maturity-cli-'));
-    const config = join(dir, 'config.json');
-    const invoke = (...args: string[]) => spawnSync('bun', ['bin/elanous.mjs', `--test=${dir}`, ...args], {
-      cwd: root,
-      encoding: 'utf8',
-      env: { ...process.env, NODE_ENV: 'test', XDG_CONFIG_HOME: '', ELANOUS_CONFIG_DIR: '', ELANOUS_STATE_DIR: dir },
-    });
+    const dirs: string[] = [];
+    // MAT1a — each child boots the whole CLI module graph (~3.6s import on a loaded host); four of them
+    //   in a row ran into the 20s budget. Each invocation gets its own isolated state dir + config, so
+    //   the four children run side by side and the wall time is one boot, not four.
+    const invoke = async (helpRole: 'general' | undefined, ...args: string[]) => {
+      const dir = mkdtempSync(join(root, '.elanous-test/maturity-cli-'));
+      dirs.push(dir);
+      writeFileSync(join(dir, 'config.json'), JSON.stringify(helpRole ? { cli: { helpRole } } : {}));
+      const child = spawn('bun', ['bin/elanous.mjs', `--test=${dir}`, ...args], {
+        cwd: root,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, NODE_ENV: 'test', XDG_CONFIG_HOME: '', ELANOUS_CONFIG_DIR: '', ELANOUS_STATE_DIR: dir },
+      });
+      let stdout = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+      child.stderr.resume();
+      const status = await new Promise<number | null>((resolve) => {
+        child.on('error', () => resolve(null));
+        child.on('close', (code) => resolve(code));
+      });
+      return { status, stdout };
+    };
     try {
-      writeFileSync(config, JSON.stringify({ cli: { helpRole: 'general' } }));
-      const general = invoke('--help');
+      const [general, owner, direct, all] = await Promise.all([
+        invoke('general', '--help'),
+        invoke(undefined, '--help'),
+        invoke('general', 'pty', '--help'),
+        invoke('general', '--help-all'),
+      ]);
       expect(general.status).toBe(0);
       expect(general.stdout).toContain('  chat ');
       expect(general.stdout).not.toContain('  pty ');
@@ -120,20 +140,15 @@ describe('MAT1a CLI root maturity', () => {
         .filter(line => /^  [a-z]/.test(line) && !line.startsWith('  help '))
         .map(line => line.trim().split(/[\s|]+/)[0]) ?? [];
       expect(listed(general.stdout).sort()).toEqual(names.filter(name => grades[name as keyof typeof grades] === 'stable').sort());
-      writeFileSync(config, '{}');
-      const owner = invoke('--help');
       expect(owner.status).toBe(0);
       expect(listed(owner.stdout).sort()).toEqual(names.filter(name => grades[name as keyof typeof grades] !== 'system').sort());
-      writeFileSync(config, JSON.stringify({ cli: { helpRole: 'general' } }));
-      const direct = invoke('pty', '--help');
       expect(direct.status).toBe(0);
       expect(direct.stdout).toContain('Usage:');
-      const all = invoke('--help-all');
       expect(all.status).toBe(0);
       expect(all.stdout).toContain('  pty ');
       expect(all.stdout).not.toContain('  repro ');
       expect(listed(all.stdout).sort()).toEqual(names.filter(name => grades[name as keyof typeof grades] !== 'system').sort());
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); }
   }, 20000);
 
   test('config helpRole defaults to owner and accepts only three role values', () => {

@@ -36,6 +36,12 @@ import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { pn } from '../policy-context.js';
 import { mayCloseNoticeFor, noticeReason, passiveStoredKinds } from '../../kit/mail-route/notice.js';
+import {
+  readMainRedSilence,
+  readReleasePhaseSilence,
+  type MainRedSilence,
+  type ReleasePhaseSilence,
+} from '../../kit/silence-sources/index.js';
 
 
 export interface OverdueMail {
@@ -78,6 +84,10 @@ export interface SilenceDeps {
   reopenNotice?(to: string, msgId: number, prior: PriorAck): boolean;
   /** The last overdue() read stopped at pages_max with more rows left (the KPI is then a lower bound). */
   truncated?(): boolean;
+  /** SILENCE-WATCH-SOURCES: active release phase silence observation (null = absent/unknown). */
+  releasePhase?(now: Date): ReleasePhaseSilence | null;
+  /** SILENCE-WATCH-SOURCES: main branch red silence observation (null = absent/unknown). */
+  mainRed?(now: Date): MainRedSilence | null;
 }
 
 export const bounceKey = (id: number): string => `bounce:${id}`;
@@ -113,6 +123,10 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     const slaAll = pn('sla_min'); const slaOp = pn('sla_min_op');
     const all = deps.overdue(ctx.now, Math.min(slaAll, slaOp));
     const stalled = deps.stalled(ctx.now);
+    let releasePhase: ReleasePhaseSilence | null = null;
+    try { releasePhase = deps.releasePhase ? deps.releasePhase(ctx.now) : null; } catch { releasePhase = null; }
+    let mainRed: MainRedSilence | null = null;
+    try { mainRed = deps.mainRed ? deps.mainRed(ctx.now) : null; } catch { mainRed = null; }
     if (all === null) { mails = new Map(); notices = new Map(); return { kpi: null, subjects: [], facts: ['우편 원장 읽기 실패 → 모름'] }; }
     let noticeRows: OpenNotice[] | null = [];
     try { noticeRows = deps.notices ? deps.notices(ctx.now, pn('sla_min')) : []; } catch { noticeRows = null; }
@@ -126,6 +140,8 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       ...open.sort((a, b) => b.ageMin - a.ageMin).map(m => ({ id: `msg:${m.id}`, kind: m.answer ? 'mail-answered-in-ledger' : m.reader === false ? 'mail-no-reader' : 'mail-overdue',
         summary: `${m.from} → ${m.to} · ${Math.round(m.ageMin)}분 무응답${m.reader === false ? ' · 읽는 몸 없음(24h)' : ''}${ctx.state.acted[redeliverKey(m.id)] ? ' · 재배달함' : ''}${m.answer ? ` · 원장 답: ${ANSWER_LINE[m.answer.why]}(${m.answer.cell})` : ''} · ${m.summary.slice(0, 60)}`, ageMin: m.ageMin })),
       ...(stalled ?? []).map(s => ({ id: s.name, kind: 'stalled-supervisor', summary: `감독자 정적 ${Math.round(s.ageMin)}분 · 재기동은 watchers-check 몫`, ageMin: s.ageMin })),
+      ...(releasePhase?.silent ? [{ id: `release-phase:${releasePhase.version}:${releasePhase.phase}`, kind: 'release-phase-silent', summary: releasePhase.summary, ageMin: releasePhase.ageMin }] : []),
+      ...(mainRed?.silent ? [{ id: `main-red:${mainRed.head.slice(0, 12)}`, kind: 'main-red-silent', summary: mainRed.summary, ageMin: mainRed.ageMin }] : []),
       // one subject per addressee — notices are not requests: never counted, rung or bounced (close-notice only)
       ...[...noticesByTo()].map(([to, ns]) => ({ id: `notice:${to}`, kind: 'mail-notice', summary: `${to} 앞 알림(회신 불필요) ${ns.length}통이 아직 요청처럼 열림 · 가장 오래된 ${Math.round(Math.max(...ns.map(n => n.ageMin)))}분`, ageMin: Math.max(...ns.map(n => n.ageMin)) })),
     ];
@@ -137,6 +153,8 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       ...(deps.truncated?.() ? [`우편 원장 쪽 상한(pages_max) 도달 — KPI ${open.length} 는 하한`] : []),
       `읽는 몸 없는 주소 ${[...new Set(open.filter(m => m.reader === false).map(m => m.to))].join(',') || '없음'} · 보낸 이에 되돌림 ${mails.size - open.length}`,
       `멈춘 감독자 ${stalled === null ? '모름' : stalled.length ? stalled.map(s => s.name).join(',') : 0}`,
+      ...(releasePhase ? [releasePhase.summary] : []),
+      ...(mainRed ? [mainRed.summary] : []),
       ...(readers === null ? ['수신자 생존 읽기 실패 → 되돌림 없이 재배달만'] : []),
     ];
     const patterns = [...byTo].filter(([, n]) => n >= 3).map(([to]) => ({ key: `silent:${to}`,
@@ -366,6 +384,8 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string)
     ring: (to, msgId) => {
       try { const m = msgMod(); return (require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js')).ringSeatBell(storePath ?? m.defaultMsgStorePath(), to, msgId); } catch { return false; }
     },
+    releasePhase: (now) => readReleasePhaseSilence(stateRoot, now),
+    mainRed: (now) => readMainRedSilence(stateRoot, now),
     // Fallback only: the wiring should pass the runtime's ports.post. This builds the same live post port lazily.
     post: (key, to, body, kind) => {
       if (!posting) {

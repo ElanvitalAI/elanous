@@ -1,0 +1,224 @@
+# 그래프 러너 «노드 종류 카탈로그» — 언제 어떤 노드를 쓰나 (GRAPH-NODE-KIND-CATALOG · 0.4.5 P0)
+#
+# 대표 12-04 00:13 «그래프 러너는 코드 노드도 있고 판단 노드나 LLM 노드가 있습니다. 이러한 요소를 다 써야 합니다.»
+# S: 노드 종류는 src/graph-kinds/registry.ts(코어 12 · kit 7) · graphs/units(autopsy@1 · recover@1 · 동사 일곱) ·
+#    간선 문법(branches/join · needs)에 흩어져 있고, 그래프를 짓는 쪽(마법사·엘란·하니스)은 «이름 목록»만 받는다.
+# C: 저작자가 «언제 무엇을» 모르니 LLM 노드 하나에 판단·코드·검사를 다 몰아 넣는다.
+# A: 이 한 장 = 종류마다 «언제 쓰나 · 입력 · 출력 · 예». `eln graph kinds [--json]` 이 보여 주고, 짧은 꼴이 저작 맥락
+#    (eln graph wizard · 엘란 계획)에 자동으로 들어간다.
+#
+# ⭐ 읽는 법
+#   group    llm(판단 없는 생성) · decision(고르기) · code(결정적 실행) · check(검사) · human(사람) · flow(흐름) · memory · unit(부품)
+#   source   core = registry HARNESS_CORE_KINDS · kit = registry BUILTIN_KIT_KINDS · unit = graphs/units 의 call(id@판) ·
+#            pattern = 종류가 아니라 노드·간선 «문법»(fan-out/fan-in · code 몸)
+#   when     이 노드를 고르는 상황 한 줄 — 저작 맥락에 그대로 들어간다(짧게)
+#   avoid    이 노드로 하면 안 되는 일 한 줄
+#   example  YAML 한 줄(노드 또는 간선)
+#   unit 항목의 inputs·outputs·exits 는 여기 적지 않는다 — 단위 파일 `unit:` 이 정본(적재기가 읽어 붙인다 · 사본 금지).
+#   동사 일곱은 graphs/units/verbs/verbs.yaml 이 정본 — `verbs_catalog` 로 가리키기만 한다.
+#
+# ⛔ 적재기(src/graph-kinds/catalog.ts)는 코어·kit 종류가 하나라도 빠지거나, 등록되지 않은 종류를 적거나, unit call 이
+#    풀리지 않으면 거부한다 — 카탈로그와 레지스트리는 갈라지지 않는다.
+catalog_id: node-kinds
+version: 1
+verbs_catalog: graphs/units/verbs/verbs.yaml
+# 저작 맥락에 넣는 짧은 꼴의 상한(줄) — 마법사·엘란 프롬프트 예산
+brief_max_lines: 40
+groups:
+  - { id: llm, label: 'LLM — judgment-free generation (write, summarize, draft)' }
+  - { id: decision, label: 'decision — choose between named outcomes (rule first, LLM when rules cannot)' }
+  - { id: code, label: 'code — deterministic work (tools, files, APIs, arithmetic)' }
+  - { id: check, label: 'check — verify a result and route pass / fail' }
+  - { id: human, label: 'human — approval or a choice only a person can make' }
+  - { id: flow, label: 'flow — structure: child graphs, fan-out / fan-in' }
+  - { id: memory, label: 'memory — scoped graph memory' }
+  - { id: unit, label: 'unit — reusable sub-graphs called by id@version' }
+kinds:
+  # ── LLM ──
+  - kind: prompt
+    source: core
+    group: llm
+    when: 'one LLM call that writes or summarizes text from known inputs'
+    avoid: 'choices (use decision) · counting, sorting, copying (use code)'
+    inputs: [prompt template, upstream outputs]
+    outputs: [text or JSON output]
+    example: "{ node_id: summarize, kind: prompt, recipe: 'prompt:summarize-news', max_visits: 1 }"
+  - kind: agent
+    source: core
+    group: llm
+    when: 'a multi-step tool-using LLM job (implement, investigate) with a contract'
+    avoid: 'a single answer (use prompt) · a fixed command (use code)'
+    inputs: [goal, context, feedback, budget]
+    outputs: [diff, evidence, result]
+    example: "{ node_id: implement, kind: agent, recipe: 'handler:implement', max_visits: 3 }"
+  # ── decision ──
+  - kind: decision
+    source: core
+    group: decision
+    when: 'pick one of named choices — mode: rule with when-expressions first, mode: llm only when rules cannot decide'
+    avoid: 'hiding the choice inside a cmd script'
+    inputs: [run state fields used by rules, or a prompt for mode llm]
+    outputs: [choice, rationale, confidence]
+    example: "{ node_id: pick-depth, kind: decision, recipe: none, max_visits: 1, decision: { mode: rule, choices: [fast, deep], rules: [{ when: 'diff_lines <= 50', choice: fast }], default_choice: deep } }"
+  - kind: classify
+    source: core
+    group: decision
+    when: 'label an input into one outcome key that the next edge maps'
+    avoid: 'free text output (use prompt)'
+    inputs: [input text or JSON]
+    outputs: [outcome label]
+    example: '{ node_id: triage, kind: classify, recipe: none, max_visits: 1 }'
+  - kind: judge
+    source: core
+    group: decision
+    when: 'judge a produced result against a rubric (review) and route pass / rework'
+    avoid: 'deterministic checks (use gate)'
+    inputs: [result, evidence, rubric]
+    outputs: [verdict, findings]
+    example: "{ node_id: review, kind: judge, recipe: 'handler:review', max_visits: 3 }"
+  # ── code ──
+  - kind: capability
+    source: core
+    group: code
+    when: 'call a registered deterministic capability by contract (store.write@1 …)'
+    avoid: 'ad-hoc shell when a capability exists'
+    inputs: [contract inputs]
+    outputs: [contract outputs]
+    example: "{ node_id: save, kind: capability, recipe: none, requires: store.write@1, max_visits: 1 }"
+  - kind: git
+    source: core
+    group: code
+    when: 'git operations (sync, commit, open PR, merge) as a step'
+    avoid: 'running git from an agent prompt'
+    inputs: [worktree, branch]
+    outputs: [sha, pr]
+    example: "{ node_id: cleanup, kind: git, recipe: post-merge-cleanup, max_visits: 1 }"
+  - kind: observe
+    source: core
+    group: code
+    when: 'read a fact (logs, ledger, status) into run state without side effects'
+    avoid: 'writing anything'
+    inputs: [query]
+    outputs: [facts]
+    example: "{ node_id: read-failure, kind: observe, recipe: pod-failure-reason, max_visits: 1 }"
+  - kind: kit:receipt
+    source: kit
+    group: code
+    when: 'write or read pregate / gate / land receipts in-process'
+    avoid: 'parsing receipts in a shell step'
+    inputs: [action, dir or ledgerPath, pr]
+    outputs: [receipt rows]
+    example: '{ node_id: receipt, kind: "kit:receipt", recipe: none, max_visits: 1 }'
+  - kind: kit:host-pick
+    source: kit
+    group: code
+    when: 'pick an eligible host for a purpose from resource facts'
+    avoid: 'hard-coded host names'
+    inputs: [purpose]
+    outputs: [host]
+    example: '{ node_id: pick-host, kind: "kit:host-pick", recipe: none, max_visits: 1 }'
+  - kind: kit:reap
+    source: kit
+    group: code
+    when: 'plan or reap exact-PID orphans with a receipt'
+    avoid: 'pkill or pattern kills'
+    inputs: [registry, action]
+    outputs: [reaped pids, receipt]
+    example: '{ node_id: reap, kind: "kit:reap", recipe: none, max_visits: 1 }'
+  - kind: kit:mail-route
+    source: kit
+    group: code
+    when: 'route a hand block or mail to its owner'
+    avoid: 'composing msg post commands in shell'
+    inputs: [block]
+    outputs: [route]
+    example: '{ node_id: route, kind: "kit:mail-route", recipe: none, max_visits: 1 }'
+  - kind: kit:trigger-lock
+    source: kit
+    group: code
+    when: 'take an exclusive PID-fenced tick lock before a periodic step'
+    avoid: 'lock files written by scripts'
+    inputs: [lock name]
+    outputs: [acquired]
+    example: '{ node_id: lock, kind: "kit:trigger-lock", recipe: none, max_visits: 1 }'
+  - kind: kit:secret-lease
+    source: kit
+    group: code
+    when: 'check host-lease policy and credential refresh metadata (never token values)'
+    avoid: 'reading secrets in a script'
+    inputs: [host, provider]
+    outputs: [lease verdict]
+    example: '{ node_id: lease, kind: "kit:secret-lease", recipe: none, max_visits: 1 }'
+  - kind: kit:phase-guard
+    source: kit
+    group: code
+    when: 'read or publish the world.phase fact and guard a step by phase'
+    avoid: 'phase checks inside scripts'
+    inputs: [phase]
+    outputs: [allowed]
+    example: '{ node_id: phase, kind: "kit:phase-guard", recipe: none, max_visits: 1 }'
+  - kind: code-body
+    source: pattern
+    group: code
+    when: 'a deterministic step written as code — a plugin node kind with run: { code: { lang, file } } (js / ts / python, network off by default)'
+    avoid: 'inline code strings · LLM nodes doing arithmetic or sorting'
+    inputs: [JSON input]
+    outputs: [JSON output]
+    example: "run: { code: { lang: typescript, file: nodes/quota-guard.ts, timeoutMs: 5000 } }"
+  # ── check ──
+  - kind: gate
+    source: core
+    group: check
+    when: 'a deterministic pass / fail check (tests, lint, ratchet) — also the done / failed terminals'
+    avoid: 'subjective review (use judge)'
+    inputs: [changed files, command]
+    outputs: [gate-verdict, evidence]
+    example: "{ node_id: gate, kind: gate, recipe: 'cmd:focused-tests', max_visits: 3 }"
+  # ── human ──
+  - kind: hitl
+    source: core
+    group: human
+    when: 'approval before an external effect (merge, payment, public post) or a choice only a person can make'
+    avoid: 'asking a person what a rule could decide'
+    inputs: [prompt, options]
+    outputs: [chosen exit]
+    example: "{ node_id: approve, kind: hitl, recipe: 'approval:send-digest', max_visits: 1 }"
+  # ── flow ──
+  - kind: subgraph
+    source: core
+    group: flow
+    when: 'call a child graph or a unit (call: id@version) as one step'
+    avoid: 'copying another graph''s nodes'
+    inputs: [unit inputs]
+    outputs: [unit outputs, exit]
+    example: '{ node_id: verify, kind: subgraph, recipe: none, call: verb-verify@1, max_visits: 1 }'
+  - kind: fan-out
+    source: pattern
+    group: flow
+    when: 'run independent branches at once and join them (edge branches + join, or node needs)'
+    avoid: 'serial chains of independent steps'
+    inputs: [one outcome]
+    outputs: [joined outcomes]
+    example: '{ from: cut, on: outcome, branches: { ok: [tsc, ratchet, gate] }, map: { fail: failed }, join: gates-join }'
+  # ── memory ──
+  - kind: memory
+    source: core
+    group: memory
+    when: 'read, write or promote scoped graph memory between runs'
+    avoid: 'ad-hoc files for state'
+    inputs: [action, scope, key]
+    outputs: [value]
+    example: '{ node_id: remember, kind: memory, recipe: none, max_visits: 1, memory: { action: write, write: instance }, input: { key: lesson } }'
+  # ── units (envelope = the unit file) ──
+  - kind: autopsy@1
+    source: unit
+    group: unit
+    when: 'a step failed and the cause must be classified before any retry'
+    avoid: 'blind retries'
+    example: '{ node_id: autopsy, kind: subgraph, recipe: none, call: autopsy@1, max_visits: 1 }'
+  - kind: recover@1
+    source: unit
+    group: unit
+    when: 'after an autopsy, pick and run the next recovery step (done · rework · needs-human · failed)'
+    avoid: 'folding every failure into stopped'
+    example: '{ node_id: recover, kind: subgraph, recipe: none, call: recover@1, max_visits: 1 }'

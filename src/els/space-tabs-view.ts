@@ -15,6 +15,8 @@ import { readMasterTabsPolicy } from './master-tabs.js';
 import { agentEntry, remoteMark } from './agent-entry.js';
 import { heartbeatRow, isLoopTabTitle, loopFoldKey, loopsFoldedByDefault, loopsSubHead, type LoopFacts } from './loop-agents.js';
 import { CEO_CROWN_BADGE, formatCeoWaitingAge } from './ceo-badge-failover.js';
+import { WORKER_GROUP_FOLDED_BY_DEFAULT, workerGroupKey, workerGroupName, workerGroupSummaryParts } from './side-workers.js';
+import type { ParentSubagentGroup, SubagentStatusColor, SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
 
 export interface SpaceTabRow extends PaneRow {
   readonly command?: readonly string[];
@@ -33,6 +35,8 @@ export interface SpaceTabRow extends PaneRow {
   readonly lastEventAtMs?: number;
   /** ELS-CEO-BADGE-FAILOVER: active unanswered CEO message assigned to this tab (OP on arrival, or RES on failover). */
   readonly ceoBadge?: boolean;
+  /** SUBAGENT-WORKING-UX: non-zero while running subagents under this parent so waiting parents stay Active. */
+  readonly subagentWip?: number;
 }
 
 const STALL_MARK = '⏸';
@@ -139,7 +143,20 @@ export const markInput = (row: SpaceTabRow): SeatMarkInput =>
 /** SIDETAB-TWO-MARKS: slot 1 (activity) glued to slot 2 (attention): «⚪✋», «⚪⏳», «🟢» — the unread «✉N» moved after the name. */
 /** SIDETAB-POLISH-1126 (대표 11-26 11:2x «안 읽은 수는 이름 뒤»): the agents panel leads with the activity dot (and ✋/⏳), and the
  *  unread count «✉N» trails the name — «🟢 OP terra ✉123». Still a badge: a narrow row cuts the name first, never the count. */
-const leadMark = (row: SpaceTabRow): string => { const marks = seatMarks(markInput(row)); return `${marks.activity}${marks.attention.startsWith('✉') ? '' : marks.attention}`; };
+/** Shared mark resolution so idle/done parents running active subagents render with active 🟢 marks on all els/Desktop views. */
+export function effectiveSeatMarks(row: SpaceTabRow, subGroup?: ParentSubagentGroup): { readonly marks: ReturnType<typeof seatMarks>; readonly word: StatusWord } {
+  const baseWord = wordOfState(row.state);
+  const subagentRunning = (subGroup?.runningCount ?? 0) > 0 || (row.subagentWip ?? 0) > 0;
+  const effectiveWord: StatusWord = subagentRunning && (baseWord === 'idle' || baseWord === 'done') ? 'working' : baseWord;
+  const raw = markInput(row);
+  const input = effectiveWord !== baseWord ? { ...raw, word: effectiveWord, seatState: 'WORKING' as const } : raw;
+  return { marks: seatMarks(input), word: effectiveWord };
+}
+
+const leadMark = (row: SpaceTabRow, subGroup?: ParentSubagentGroup): string => {
+  const { marks } = effectiveSeatMarks(row, subGroup);
+  return `${marks.activity}${marks.attention.startsWith('✉') ? '' : marks.attention}`;
+};
 const unreadBadge = (row: SpaceTabRow): string => { const attention = seatMarks(markInput(row)).attention; return attention.startsWith('✉') ? ` ${attention}` : ''; };
 /**
  * SIDETAB-POLISH-1126 (대표 11-26 «서브 조율자를 맨 위에 · 다른 색»): the space's own coordinator seat — the workspace
@@ -247,6 +264,7 @@ export const FOLD_ALL_WORDS = '▾ all ▸ all';
  *  ELS-REMOTE-LS-TOLERANCE (대표 12-01): a stale row (its host down) is judged by its last known state — it does not vanish from Active only. */
 export function isActiveSeat(row: SpaceTabRow): boolean {
   if (row.exit) return false;
+  if ((row.subagentWip ?? 0) > 0) return true;
   if (seatMarks(markInput(row)).needsPerson) return true;
   const word = wordOfState(row.state);
   if (row.capsuleWorkerId) return word !== 'done';
@@ -345,11 +363,17 @@ function fixedSeatPriority<T extends { readonly row: SpaceTabRow }>(rows: readon
 /** ELS-MASTER-TABS: the badge after a master tab's name (graphs/policies/els-master-tabs.yaml · plain text = the terminal theme's colours). */
 export const masterBadge = (row: { readonly master?: boolean }): string => row.master ? readMasterTabsPolicy().badge : '';
 
-export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, height: number, home?: string, ceoPendingRed = 0, emptyCoordinators: readonly { wsId: string; name: string; remote?: string; stale?: boolean }[] = [], selectedEmpty?: string, agentsOrder: 'grouped' | 'status' = 'grouped', actingSeat?: string, listTop?: number, groupFolds: GroupFolds = new Map(), activeOnly = false, spacesTop?: number, loopFacts: ReadonlyMap<string, LoopFacts> = new Map(), recentlyIdle: ReadonlySet<string> = new Set(), ceoOldestAgeMs?: number): SpaceListLayout {
+export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, height: number, home?: string, ceoPendingRed = 0, emptyCoordinators: readonly { wsId: string; name: string; remote?: string; stale?: boolean }[] = [], selectedEmpty?: string, agentsOrder: 'grouped' | 'status' = 'grouped', actingSeat?: string, listTop?: number, groupFolds: GroupFolds = new Map(), activeOnly = false, spacesTop?: number, loopFacts: ReadonlyMap<string, LoopFacts> = new Map(), recentlyIdle: ReadonlySet<string> = new Set(), ceoOldestAgeMs?: number, subagentUx?: SubagentUxProjection): SpaceListLayout {
+  // ELS-SIDE-WORKER-GROUPS (대표 12-03): worker-registry rows whose parent is not a pane here are not tabs — they leave the
+  // spaces and their counts and are drawn folded per parent in their own section after every tab (sideWorkerItems below).
+  const workerRows = rows.filter(isSideWorkerRow);
+  if (workerRows.length > 0) rows = rows.filter((row) => !isSideWorkerRow(row));
   const listed = rows;
   rows = logicalSpaceRows(rows);
   const chosen = selectedEmpty ?? selectedSpace(rows, selectedPane);
-  type Item = { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly bold?: boolean; readonly coordinator?: boolean; readonly dimTail?: string; readonly group?: { readonly ws: string; readonly folded: boolean }; readonly band?: { readonly name: string; readonly right: string }; readonly painted?: string };
+  type Item = { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly color?: SubagentStatusColor; readonly bold?: boolean; readonly coordinator?: boolean; readonly dimTail?: string; readonly group?: { readonly ws: string; readonly folded: boolean }; readonly band?: { readonly name: string; readonly right: string }; readonly painted?: string };
+  const rowHasSubagentWip = (row: SpaceTabRow): boolean => (row.subagentWip ?? subagentUx?.parentGroup(row.pane)?.wipCount ?? 0) > 0;
+  const isRowActive = (row: SpaceTabRow): boolean => isActiveSeat(row) || rowHasSubagentWip(row);
   // 출처: OP #134199/#134203 — 스페이스 줄에는 동작 상태를 표시하지 않는다(조율자 ⭐ 표식과 원격 사망 ✕만).
   const isActing = (row: SpaceTabRow): boolean => !!actingSeat && !row.remote && row.seat === actingSeat;
   const nameOf = (space: Space): string => `${nameHead(space)}${personCount(space.panes)}`;
@@ -410,12 +434,12 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
     // 스페이스별 묶음, «status» flattens every space's panes into one rank order(같은 계수 — OP #134223).
     const orderWord = agentsOrder === 'status' ? 'status' : 'grouped';
     const allCount = agentSpaces.reduce((sum, space) => sum + space.panes.filter((row) => !isBareShell(row)).length, 0);
-    const activeCount = agentSpaces.reduce((sum, space) => sum + space.panes.filter((row) => isActiveSeat(row) || recentlyIdle.has(spaceTabKey(row))).length, 0);
+    const activeCount = agentSpaces.reduce((sum, space) => sum + space.panes.filter((row) => isRowActive(row) || recentlyIdle.has(spaceTabKey(row))).length, 0);
     const filterWord = activeOnly ? `◉ Active · ${activeCount}` : `○ All · ${allCount}`;
     activeAgentsHead = items.length;
     activeWordCells = Bun.stringWidth(filterWord);
     items.push({ text: ` ${filterWord}${' '.repeat(Math.max(1, width - 1 - activeWordCells - orderWord.length))}${orderWord}` });
-    const keep = (row: SpaceTabRow): boolean => !activeOnly || isActiveSeat(row) || recentlyIdle.has(spaceTabKey(row)) || row.pane === selectedPane;
+    const keep = (row: SpaceTabRow): boolean => !activeOnly || isRowActive(row) || recentlyIdle.has(spaceTabKey(row)) || row.pane === selectedPane;
     // `agentSpaces` and each `panes` array follow journal order. Do not sort by activity or state.
     const rankedAll: readonly { readonly space: Space; readonly row: SpaceTabRow }[] = agentSpaces.flatMap((space) => fixedSeatPriority(coordinatorFirst(space.panes.map((row) => ({ space, row })), space.name)));
     // SIDETAB-LOOP-AGENTS-UNDER-SPACE: a loop-agent tab («↻ <id>») is drawn as a heartbeat row under its space, not as a seat row.
@@ -443,12 +467,14 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
           if (twoLine && row.exit?.last) out.push({ text: headCells(`       ${row.exit.last}`, width), mode: 'dim' });
           continue;
         }
-        const mark = row.stale ? UNREACHABLE_MARK : leadMark(row);
+        const subGroup = subagentUx?.parentGroup(row.pane);
+        const mark = row.stale ? UNREACHABLE_MARK : leadMark(row, subGroup);
         const coordinator = isSpaceCoordinatorRow(row, space.name);
         // DEMO-FANOUT-LIVE-OP-SEAT: a worker child sits indented under its parent («↳») with ✓ once its task turn finished;
         // the parent carries «done/total» of its children.
         const child = !!row.parentPane && ordered.some((entry) => entry.row.pane === row.parentPane);
         const progress = workerProgress(row.pane, rows);
+        const subBadge = subGroup?.badgeText ? ` ${subGroup.badgeText}` : '';
         const indent = child ? '  ↳ ' : '';
         const entry = agentEntry({ name: `${row.seat ?? (row.agent && labelName(row) === row.agent ? space.name.toLocaleUpperCase() : labelName(row))}${row.remote ? `@${row.remote.toLowerCase()}` : ''}`, title: tabName(row.title), ...(row.agent ? { agent: row.agent } : {}), ...(row.model ? { model: row.model } : {}), ...(row.command ? { command: row.command } : {}), groupSpace: space.name, ...(row.remote ? { remote: row.remote } : {}), ...(row.lastEventAtMs ? { lastEventAtMs: row.lastEventAtMs } : {}), ...(row.display ? { display: row.display } : {}) }, now);
         const capsuleBadge = row.capsuleWorkerId ? [row.capsuleTier ? `[${row.capsuleTier}]` : undefined, row.capsuleElapsed].filter(Boolean).join(' ') : '';
@@ -458,6 +484,15 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
           : entry.detail;
         out.push({ text: badgedLine(` ${indent}${mark} ${isActing(row) ? '[OP 대행] ' : ''}${entry.head}`, `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${row.stale ? '' : unreadBadge(row)}${child && workerDone(row) ? ' ✓' : ''}${progress ? ` ${progress.done}/${progress.total}` : ''}${capsuleSuffix}`, width - 1), pane: row.pane, ws: space.wsId, ...(row.spaceCoordinator || coordinator ? { bold: true } : {}), ...(coordinator ? { coordinator: true } : {}), ...(entry.model ? { dimTail: entry.model } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
         if (twoLine && detail) out.push({ text: headCells(`    ${child ? '    ' : ''}${detail}`, width), mode: 'dim' });
+        for (const sub of subagentUx?.elsLeftRows(row.pane) ?? []) {
+          out.push({
+            text: headCells(sub.text, width),
+            pane: sub.spectatorPaneId,
+            ws: space.wsId,
+            color: sub.color,
+            ...(sub.spectatorPaneId === selectedPane ? { mode: 'focus' as const } : sub.collapsed ? { mode: 'dim' as const } : {}),
+          });
+        }
       }
       return out;
     };
@@ -522,6 +557,15 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
       });
     }
   }
+  const workerItems = sideWorkerItems(workerRows, selectedPane, width, groupFolds, activeOnly);
+  if (workerItems.length > 0) {
+    if (agentsFrom < 0) {
+      agentsFrom = items.length;
+      items.push({ text: '─'.repeat(width) });
+      items.push({ text: ` Workers · ${workerRows.length}`, mode: 'dim' });
+    }
+    items.push(...workerItems);
+  }
   const head = height >= 3;
   const foot = height >= 2;
   const room = height - (head ? 1 : 0) - (foot ? 1 : 0);
@@ -561,8 +605,12 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
       if (item.painted !== undefined && item.mode !== 'focus' && Bun.stringWidth(item.text) === textWidth) { lines.push(item.painted + glyph); continue; }
       const fitted = dimModelTail(fitCells(item.text, textWidth), item.dimTail, !!item.bold);
       const bolded = item.bold ? `\u001b[1m${fitted}\u001b[22m` : fitted;
-      const text = item.coordinator ? `${COORDINATOR_ON}${bolded}${COORDINATOR_OFF}` : bolded;
-      lines.push((item.mode === 'focus' ? `${FOCUS_ON}${text}${FOCUS_OFF}` : item.mode === 'dim' ? `\u001b[2m${text}\u001b[22m` : text) + glyph);
+      const colored = item.color === 'red' ? `\u001b[31m${bolded}\u001b[39m`
+        : item.color === 'green' ? `\u001b[32m${bolded}\u001b[39m`
+        : item.color === 'yellow' ? `\u001b[33m${bolded}\u001b[39m`
+        : bolded;
+      const text = item.coordinator ? `${COORDINATOR_ON}${colored}${COORDINATOR_OFF}` : colored;
+      lines.push((item.mode === 'focus' ? `${FOCUS_ON}${text}${FOCUS_OFF}` : (item.mode === 'dim' || item.color === 'dim') ? `\u001b[2m${text}\u001b[22m` : text) + glyph);
     }
   };
   // ELS-SIDE-SPLIT-SCROLL (대표 11-25 22:3x «스페이스 영역은 고정 · 에이전트 영역만 스크롤»): from a real side list the spaces
@@ -625,6 +673,47 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
     ...(hasGroups ? { groupHeads } : {}), ...(activeBox ? { activeBox } : {}), ...(foldAll && ceoPendingRed === 0 ? { foldAll } : {}) };
 }
 
+/** `head` cut by cells so `tail` always shows whole after it. */
+const fitKeepingTail = (head: string, tail: string, width: number): string =>
+  tail && Bun.stringWidth(head + tail) > width ? headCells(head, Math.max(1, width - Bun.stringWidth(tail))) + tail : headCells(head + tail, width);
+
+/** ELS-SIDE-WORKER-GROUPS: a headless worker row the server put in a parent group (its parent is not a pane of this server). */
+export const isSideWorkerRow = (row: Pick<SpaceTabRow, 'capsuleHeadless' | 'capsuleGroup'>): boolean => row.capsuleHeadless === true && row.capsuleGroup !== undefined;
+
+/**
+ * ELS-SIDE-WORKER-GROUPS: one line per parent — «› JUDGE-BUTLER ▸ 8 e4-run capsules (2 running)» — folded by default (a click on
+ * the line or ctrl+b on a member toggles it, the same group fold as a space); opened, each member under it with its real body
+ * word. Groups keep first-seen order (a state change repaints, never moves a line). «Active» keeps only groups with a running member.
+ */
+export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, groupFolds: GroupFolds = new Map(), activeOnly = false): { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly group?: { readonly ws: string; readonly folded: boolean } }[] {
+  const groups = new Map<string, SpaceTabRow[]>();
+  for (const row of workers) {
+    const key = row.capsuleGroup ?? '';
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const out: { text: string; ws?: string; pane?: string; mode?: 'focus' | 'dim'; group?: { ws: string; folded: boolean } }[] = [];
+  for (const [group, members] of groups) {
+    const running = members.some((row) => wordOfState(row.state) === 'working');
+    const holdsSelection = members.some((row) => row.pane === selectedPane);
+    if (activeOnly && !running && !holdsSelection) continue;
+    const key = workerGroupKey(group);
+    const folded = groupFolds.get(key) ?? (holdsSelection ? false : WORKER_GROUP_FOLDED_BY_DEFAULT);
+    const summary = workerGroupSummaryParts(members.map((row) => ({ state: wordOfState(row.state), ...(row.capsuleKind ? { kindLabel: row.capsuleKind } : {}), ...(row.capsuleFanout ? { fanout: row.capsuleFanout } : {}) })));
+    const headText = ` ${folded ? GROUP_FOLDED : GROUP_OPEN} ${workerGroupName(group)} ▸ ${summary.main}`;
+    out.push({ text: fitKeepingTail(headText, summary.running, width), group: { ws: key, folded }, ...(running ? {} : { mode: 'dim' as const }) });
+    if (folded) continue;
+    for (const row of members) {
+      const title = row.capsuleFanout && row.title.startsWith(`${row.capsuleFanout}:`) ? row.title.slice(row.capsuleFanout.length + 1) : row.title;
+      const badge = row.capsuleElapsed ? ` ${row.capsuleElapsed}` : '';
+      out.push({ text: fitKeepingTail(`   ${leadMark(row)} ${title}`, badge, width - 1), pane: row.pane, ws: row.wsId, ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
+      // The kind word is on the group line when every member shares it; a member says its own only in a mixed group.
+      const detail = [summary.mixed ? row.capsuleKind : undefined, row.capsuleTier].filter(Boolean).join(' · ');
+      if (width >= 20 && detail) out.push({ text: headCells(`      ${detail}`, width), mode: 'dim' });
+    }
+  }
+  return out;
+}
+
 /** The folded space list: exactly `height` lines of `width` cells (see layoutSpaceList for the hit boxes). */
 export const buildSpaceList = (rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, height: number, home?: string): string[] =>
   layoutSpaceList(rows, selectedPane, width, height, home).lines;
@@ -641,6 +730,9 @@ export interface TabRow {
   readonly count?: number;
   readonly prev?: { readonly from: number; readonly to: number };
   readonly next?: { readonly from: number; readonly to: number };
+  /** SUBAGENT-WORKING-UX ①: rendered lines & clickable spectator targets under the parent tab strip. */
+  readonly subagentHeaderLines?: readonly string[];
+  readonly subagentHeaderHits?: readonly { readonly yOffset: number; readonly pane: string }[];
 }
 
 // ELS-FIRST-RUN-FU3 (OP #101592 · #101606): the tab row reads like herdr's — one name per tab, «+» (new tab) last.
@@ -748,11 +840,11 @@ const tabStatusGlyph = (row: SpaceTabRow): string =>
     : row.state === 'blocked' ? STATUS.blocked.mark : row.stalled ? STATUS.stalled.mark : '';
 
 /** A tab in three parts, so a narrow row can cut the name and keep the ⭐ and the status glyph. */
-const tabParts = (row: SpaceTabRow): { head: string; name: string; tail: string } => {
+const tabParts = (row: SpaceTabRow, subagentBadge?: string): { head: string; name: string; tail: string } => {
   const glyph = tabStatusGlyph(row);
   // ELS-POD-TAB: «[pod]» badges the tab row right after the name (the 📦 emoji stays in the dropdown — WHAT the pane
   // runs; «[pod]» is WHERE, a pod place under the host), inside the name part so a narrow row cuts it as the name gives way.
-  return { head: `${TAB_PAD}${row.spaceCoordinator ? '⭐ ' : ''}`, name: `${labelName(row).toUpperCase()}${row.remote ? ` ${remoteMark()}` : ''}${row.place?.runtime === 'pod' ? ` ${POD_BADGE}` : ''}`, tail: `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${glyph ? ` ${glyph}` : ''}${TAB_PAD}` };
+  return { head: `${TAB_PAD}${row.spaceCoordinator ? '⭐ ' : ''}`, name: `${labelName(row).toUpperCase()}${row.remote ? ` ${remoteMark()}` : ''}${row.place?.runtime === 'pod' ? ` ${POD_BADGE}` : ''}`, tail: `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${subagentBadge ? ` ${subagentBadge}` : ''}${glyph ? ` ${glyph}` : ''}${TAB_PAD}` };
 };
 
 /** A tab drawn into `room` cells: the name gives way first; ⭐, the status glyph and the padding stay while they fit at all. */
@@ -768,13 +860,25 @@ export const TAB_WORDS_FROM = 40;
 
 /** The selected workspace's panes as tabs; the focused one in reverse video. Overflow shows «‹ n more» / «n more ›»
  *  (click or wheel scrolls); `firstTab` = a scrolled row's first tab, else the row keeps the focused tab in view. */
-export function buildTabRow(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, firstTab?: number): TabRow {
+function colorizeSubagentHeaderLine(text: string, color: SubagentStatusColor, width: number): string {
+  const cell = fitCells(text, width);
+  if (color === 'red') return `\u001b[31m${cell}\u001b[39m`;
+  if (color === 'green') return `\u001b[32m${cell}\u001b[39m`;
+  if (color === 'yellow') return `\u001b[33m${cell}\u001b[39m`;
+  return `\u001b[2m${cell}\u001b[22m`;
+}
+
+export function buildTabRow(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, firstTab?: number, subagentUx?: SubagentUxProjection, maxHeaderRows?: number): TabRow {
   rows = logicalSpaceRows(rows);
   const chosen = selectedSpace(rows, selectedPane);
   const panes = rows.filter((row) => row.wsId === chosen && !row.capsuleHeadless);
   if (panes.length === 0 || width < 3) return { tabs: [] };
   // ELS-REMOTE-MARKER: a tab of a host that is down keeps its «✕» (unreachable is not a status dot).
-  const labels = panes.map((row) => { const parts = tabParts(row); return { pane: row.pane, parts, text: parts.head + parts.name + parts.tail }; });
+  const labels = panes.map((row) => {
+    const group = subagentUx?.parentGroup(row.pane);
+    const parts = tabParts(row, group?.badgeText || undefined);
+    return { pane: row.pane, parts, text: parts.head + parts.name + parts.tail };
+  });
   const cells = (text: string) => Bun.stringWidth(text);
   const chosenAt = Math.max(0, labels.findIndex((label) => label.pane === selectedPane));
   const total = labels.reduce((sum, label) => sum + cells(label.text) + cells(TAB_SEP), 0) + cells(NEW_TAB);
@@ -830,7 +934,40 @@ export function buildTabRow(rows: readonly SpaceTabRow[], selectedPane: string |
     ...tabs.filter((tab) => exited.has(tab.pane)).flatMap((tab) => [{ at: tab.from, text: DIM_ON }, { at: tab.to, text: DIM_OFF }]),
     ...tabs.flatMap((tab) => [{ at: tab.from, text: tab === focused ? TAB_ACTIVE_ON : TAB_INACTIVE_ON }, { at: tab.to, text: TAB_OFF }]),
   ];
-  return { line: marks.length > 0 ? markCells(plain, marks) : plain, tabs, ...(plus ? { plus } : {}), first, count: labels.length, ...(prev ? { prev } : {}), ...(next ? { next } : {}) };
+  const headerData = selectedPane ? subagentUx?.parentTabHeader(selectedPane) : null;
+  let subagentHeaderLines: string[] | undefined;
+  let subagentHeaderHits: { yOffset: number; pane: string }[] | undefined;
+  if (headerData && headerData.rows.length > 0 && (maxHeaderRows === undefined || maxHeaderRows >= 1)) {
+    const cap = maxHeaderRows !== undefined ? Math.floor(maxHeaderRows) : undefined;
+    // Badge row occupies line 0; child rows get remaining capacity, summarizing excess rows into "+N more subagents".
+    const maxChildSlots = cap !== undefined ? Math.max(0, cap - 1) : headerData.rows.length;
+    const truncated = headerData.rows.length > maxChildSlots && maxChildSlots >= 1;
+    const shownCount = truncated ? Math.max(0, maxChildSlots - 1) : Math.min(headerData.rows.length, maxChildSlots);
+    const visibleChildren = headerData.rows.slice(0, shownCount);
+    const hiddenCount = headerData.rows.length - visibleChildren.length;
+    const summaryText = hiddenCount > 0 && maxChildSlots === 0
+      ? ` ${headerData.badgeText} (+${hiddenCount} ${hiddenCount === 1 ? 'subagent' : 'subagents'})`
+      : ` ${headerData.badgeText}`;
+    subagentHeaderLines = [
+      fitCells(summaryText, width),
+      ...visibleChildren.map((r) => colorizeSubagentHeaderLine(`   ${r.text}`, r.color, width)),
+      ...(hiddenCount > 0 && maxChildSlots >= 1
+        ? [colorizeSubagentHeaderLine(`   +${hiddenCount} more ${hiddenCount === 1 ? 'subagent' : 'subagents'}`, 'dim', width)]
+        : []),
+    ];
+    subagentHeaderHits = visibleChildren.map((r, idx) => ({ yOffset: idx + 1, pane: r.spectatorPaneId }));
+  }
+  return {
+    line: marks.length > 0 ? markCells(plain, marks) : plain,
+    tabs,
+    ...(plus ? { plus } : {}),
+    first,
+    count: labels.length,
+    ...(prev ? { prev } : {}),
+    ...(next ? { next } : {}),
+    ...(subagentHeaderLines ? { subagentHeaderLines } : {}),
+    ...(subagentHeaderHits ? { subagentHeaderHits } : {}),
+  };
 }
 
 /** The panes in the order the dropdown lists them (spaces in first-seen order, each space's tabs together). */

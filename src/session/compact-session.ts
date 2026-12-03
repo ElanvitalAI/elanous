@@ -234,6 +234,15 @@ function writeKeepingAppends(
   }
 }
 
+/** Flush buffered debug/log-diet handles after one-shot CLI compaction so no handle lingers before exit. */
+export function releaseCompactSessionHandles(): void {
+  try {
+    debug.drainLogDietPending();
+  } catch {
+    /* exit cleanup must never fail the command */
+  }
+}
+
 export async function compactSessionHistory(
   sessionId: string,
   opts: CompactSessionOpts,

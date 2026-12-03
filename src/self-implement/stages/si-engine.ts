@@ -1,43 +1,32 @@
 /**
- * TA-GRAPH-1124 PR-3 — self-implement engine selector & `runGraph(si-pipeline)` driver.
+ * TA-GRAPH-1124 PR-3 → HARNESS-TO-GRAPH-COMPLETE 2c — the self-implement pipeline driver: `runGraph(si-pipeline)` only.
  *
  * Bridges the 8 in-place step closures of `runSelfImplementInner` (`implement`, `gate`, `review`, `rework`,
- * `main-sync`, `regate`, `open-pr`, `merge`) to either:
- *   - `'legacy'` — the existing two-phase switch driver (default until W5 cutover), or
- *   - `'graph'`  — `runGraph('graphs/self-implement/si-pipeline.yaml')` with in-process handlers (`handler:si-*`),
- *                  persisting a real `si-pipeline` run ledger (`graphRunId`) while keeping 14/14 parity with legacy.
+ * `main-sync`, `regate`, `open-pr`, `merge`) to `runGraph('graphs/units/si-pipeline/si-pipeline.yaml')` with in-process
+ * handlers (`handler:si-*`), persisting a real `si-pipeline` run ledger (`graphRunId`). The old two-phase switch driver
+ * (and its land loop) is deleted (2c): its walks are kept as recorded baselines (__fixtures__/si-parity-legacy-baseline.json ·
+ * harness-parity-legacy-baseline.json) that the graph must keep matching.
  */
 
-import { resolve } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, writeSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { runGraph } from '../../graph-runner/runner.js';
 import type { InProcessHandlerRegistry, InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { SelfImplementResult } from '../orchestrator.js';
 
-export type SelfImplementEngine = 'legacy' | 'graph';
+/** One engine left. `'legacy'` is still READ (older hosts pin it into Pod children · old configs) and means the graph. */
+export type SelfImplementEngine = 'graph';
 
 /** H7 (SI-POD-ENGINE-ENV-PIN): single env variable carrying the engine choice into Pod children. */
 export const SELF_IMPLEMENT_ENGINE_ENV = 'ELANOUS_SELF_IMPLEMENT_ENGINE';
 
 export function parseSelfImplementEngine(value: unknown): SelfImplementEngine | undefined {
-  if (value === 'graph' || value === 'legacy') return value;
+  if (value === 'graph' || value === 'legacy') return 'graph';
   return undefined;
 }
 
-export const SI_PIPELINE_GRAPH_PATH = resolve(import.meta.dir, '../../../graphs/self-implement/si-pipeline.yaml');
-
-/** Select execution engine: explicit per-call option wins over env, then user config, defaulting to `'legacy'`. */
-export function resolveSelfImplementEngine(
-  explicit?: SelfImplementEngine,
-  configured?: SelfImplementEngine,
-  env: NodeJS.ProcessEnv = process.env,
-): SelfImplementEngine {
-  if (explicit === 'graph' || explicit === 'legacy') return explicit;
-  const fromEnv = parseSelfImplementEngine(env[SELF_IMPLEMENT_ENGINE_ENV]);
-  if (fromEnv) return fromEnv;
-  if (configured === 'graph' || configured === 'legacy') return configured;
-  return 'legacy';
-}
+export const SI_PIPELINE_GRAPH_PATH = resolve(import.meta.dir, '../../../graphs/units/si-pipeline/si-pipeline.yaml');
 
 export interface SiLandPhase {
   readonly mainSyncStep: () => Promise<string>;
@@ -48,11 +37,10 @@ export interface SiLandPhase {
 }
 
 export interface SiPipelineDriverInput {
-  readonly engine: SelfImplementEngine;
   readonly runId: string;
   /** Optional state root for `runGraph` ledger persistence; defaults to `effectiveInstanceRoot()`. */
   readonly graphStateRoot?: string;
-  /** Optional path override for `si-pipeline.yaml`; defaults to shipped `graphs/self-implement/si-pipeline.yaml`. */
+  /** Optional path override for `si-pipeline.yaml`; defaults to shipped `graphs/units/si-pipeline/si-pipeline.yaml`. */
   readonly graphPath?: string;
   /** True when the run has main-sync seams (`mergeMain && commitWork`). */
   readonly hasMainSync: () => boolean;
@@ -72,54 +60,37 @@ function safeGraphRunId(runId: string): string {
   return `si-${cleaned || 'run'}`;
 }
 
-async function runLegacyLandLoop(land: SiLandPhase): Promise<Omit<SelfImplementResult, 'runId'>> {
-  for (let landOutcome = await land.mainSyncStep(); ;) {
-    switch (landOutcome) {
-      case 'regate': landOutcome = await land.regateStep(); break;
-      case 'open-pr': landOutcome = await land.openPrStep(); break;
-      case 'merge': landOutcome = await land.mergeStep(); break;
-      default: {
-        const result = land.getLandResult();
-        if (result === undefined) {
-          throw new Error(`self-implement land step ended at '${landOutcome}' without a result`);
-        }
-        return result;
-      }
+/** A harness run id can walk the pipeline more than once (relaunch · resume-as-new · a test reusing its id): each walk gets
+ *  its own ledger (`si-<run>`, then `si-<run>-2` …) — the runner refuses an existing run id (HARNESS-TO-GRAPH-COMPLETE 3b).
+ *  HARNESS-ORCHESTRATE-GRAPH-RUNID-RACE (12-04 01:30 aws1 · `harness orchestrate --concurrency 8`): eight PROCESSES shared one
+ *  parent run id — «exists?» then «create» let two of them pick the same id («run id already exists» → SELF_IMPL_FAILED). The
+ *  id is now RESERVED atomically: an O_EXCL claim file per candidate (`graph-runs/si-pipeline/.walk-claims/<id>.claim` · holds
+ *  the pid) — exactly one process wins each id, the others move on to the next number. A claim is never reused. */
+export function freeGraphRunId(base: string, stateRoot: string): string {
+  const dir = join(stateRoot, 'graph-runs', 'si-pipeline');
+  const claims = join(dir, '.walk-claims');
+  mkdirSync(claims, { recursive: true });
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    if (existsSync(join(dir, `${id}.json`))) continue;
+    let fd: number;
+    try { fd = openSync(join(claims, `${id}.claim`), 'wx'); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw error;
     }
+    try { writeSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
+    return id;
   }
-}
-
-async function runLegacyDriver(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
-  iteration: for (let outcome = 'rework'; ;) {
-    switch (outcome) {
-      case 'rework': outcome = await input.reworkStep(); break;
-      case 'implement': outcome = await input.implementStep(); break;
-      case 'gate': outcome = await input.gateStep(); break;
-      case 'review': outcome = await input.reviewStep(); break;
-      case 'land': break iteration;
-      default: {
-        const result = input.getIterationResult();
-        if (result === undefined) {
-          throw new Error(`self-implement iteration ended at '${outcome}' without a result`);
-        }
-        return { ...result, engine: 'legacy' };
-      }
-    }
-  }
-  const land = input.enterLandPhase();
-  const landResult = await runLegacyLandLoop(land);
-  return { ...landResult, engine: 'legacy' };
 }
 
 async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
-  const graphRunId = safeGraphRunId(input.runId);
-  input.onGraphRunId?.(graphRunId);
   const stateRoot = input.graphStateRoot ?? effectiveInstanceRoot();
+  const graphRunId = freeGraphRunId(safeGraphRunId(input.runId), stateRoot);
+  input.onGraphRunId?.(graphRunId);
 
   let round0Prepared = false;
   let landPhase: SiLandPhase | undefined;
   let mainSyncRan = false;
-  let pendingLandFromRework = false;
   let hasCaughtError = false;
   let caughtError: unknown;
 
@@ -128,9 +99,17 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
     return landPhase;
   };
 
+  // HARNESS-ORCHESTRATE-GRAPH-RUNID-RACE: a step that ends on a failure stage carries its cause into the node result — the
+  // runner otherwise records «Node implement failed without a diagnostic» and the supervisor reads no-progress.
+  const diagnostic = (outcome: string): string => {
+    const r = landPhase?.getLandResult() ?? input.getIterationResult();
+    const detail = typeof r?.detail === 'string' && r.detail.trim() ? r.detail.trim() : null;
+    return detail ? `${outcome}: ${detail}` : `step ended at stage ${outcome}`;
+  };
   const guardStep = async (fn: () => Promise<InProcessHandlerResult>): Promise<InProcessHandlerResult> => {
     try {
-      return await fn();
+      const r = await fn();
+      return r.ok || r.error || r.outcome.startsWith('__') ? r : { ...r, error: diagnostic(r.outcome) };
     } catch (error) {
       hasCaughtError = true;
       caughtError = error;
@@ -146,8 +125,7 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
         if (prep !== 'implement') {
           if (prep === 'land') {
             ensureLand();
-            pendingLandFromRework = true;
-            return { ok: false, outcome: '__land__' };
+            return { ok: true, outcome: input.hasMainSync() ? 'main-sync' : 'open-pr' };
           }
           return { ok: false, outcome: prep };
         }
@@ -182,8 +160,7 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
       if (outcome === 'implement') return { ok: true, outcome: 'continue' };
       if (outcome === 'land') {
         ensureLand();
-        pendingLandFromRework = true;
-        return { ok: false, outcome: '__land__' };
+        return { ok: true, outcome: input.hasMainSync() ? 'main-sync' : 'open-pr' };
       }
       return { ok: false, outcome };
     }),
@@ -236,11 +213,6 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
 
   if (hasCaughtError) throw caughtError;
 
-  if (pendingLandFromRework && landPhase) {
-    const landResult = await runLegacyLandLoop(landPhase);
-    return { ...landResult, engine: 'graph', graphRunId: graphState.runId };
-  }
-
   const finalResult = landPhase?.getLandResult() ?? input.getIterationResult();
   if (finalResult === undefined) {
     throw new Error(
@@ -250,7 +222,7 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
   return { ...finalResult, engine: 'graph', graphRunId: graphState.runId };
 }
 
-/** Drive the 8-node self-implement pipeline through either `legacy` or `runGraph(si-pipeline)`. */
+/** Drive the 8-node self-implement pipeline through `runGraph(si-pipeline)` (the only engine since 2c). */
 export async function driveSiPipeline(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
-  return input.engine === 'graph' ? runGraphDriver(input) : runLegacyDriver(input);
+  return runGraphDriver(input);
 }

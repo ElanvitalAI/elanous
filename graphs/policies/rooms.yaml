@@ -1,0 +1,69 @@
+# ROOMS-LEDGER-P0 · ROOMS-MENTION-ROUTE (내부 문서 `ELANOUS-ROOMS` §4 · 대표 12-03 23:02 «대화형 아래 어드밴스드 대화를 위한
+# Room 메뉴 · 기업 회원들끼리 대화 · 에이전트를 초빙해서 대화»).
+# Every number and every agent runtime the Rooms ledger and the mention router use. Read by src/rooms/room-policy.ts;
+# a malformed file throws at load (no silent fallback numbers in code).
+version: 1
+
+ledger:
+  # One message body (same bound as the els channel log, src/els/channel-log.ts CHANNEL_BODY_MAX).
+  bodyMaxChars: 8000
+  titleMaxChars: 80
+  # Messages per room kept in memory; older pages are read back from the event file.
+  memoryWindow: 200
+  # One read page (GET /v1/rooms/<id>/messages · eln room tail).
+  pageMax: 200
+  pageDefault: 50
+  # Bounds of one room.
+  membersMax: 200
+  agentsMax: 16
+  # Agent senders: posts per minute per sender (humans are not rate limited — same as judgePost).
+  agentPostsPerMinute: 6
+  # Long-poll bound of GET …/messages?waitMs (same as the els channel wait, CHANNEL_WAIT_MAX_MS).
+  waitMaxMs: 25000
+  # One HTTP request body (JSON) — bodyMaxChars of UTF-8 with headroom.
+  requestMaxBytes: 65536
+  # ROOMS-CARD-APPROVAL: choices on one decision card (a closed choice — Jev).
+  cardOptionsMax: 4
+  cardLabelMaxChars: 40
+
+# ROOMS-SLACK-LIKE (대표 12-03 23:59 «훨씬 슬랙 like · 이모지로 피드백»): reactions are a closed set; on an agent's own line a
+# reaction is one feedback signal to that agent (accept · look-again · redo). look-again and redo start one new turn.
+reactions:
+  quick: ["👍", "✅", "👀", "🎉", "❤️"]
+  picker: ["👍", "✅", "👀", "🎉", "❤️", "❌", "🙏", "😄", "😮", "😢", "🔥", "🚀", "💡", "⚠️", "🤔", "👏", "💯", "🙌", "📌", "⏳"]
+  perMessageMax: 20
+  feedback:
+    "👍": accept
+    "✅": accept
+    "👀": look-again
+    "❌": redo
+topicMaxChars: 250
+pinsMax: 50
+
+router:
+  # Messages of the thread handed to an agent as context.
+  contextMessages: 20
+  # One agent turn's deadline; past it the room gets one «did not answer» line.
+  replyTimeoutMs: 180000
+  replyMaxChars: 8000
+
+# Who can be invited and how a mention reaches them.
+#   runtime cli  = one subprocess per turn, the prompt on stdin, the reply = stdout (subscription CLIs on this host).
+#   runtime mail = a pointer mail (`eln msg`) to the seat/hand/elan; it answers with `eln room post <room> --as <address>`.
+agents:
+  - address: agent:codex
+    label: Codex
+    runtime: cli
+    command: [codex, exec, --skip-git-repo-check, --sandbox, read-only, "-"]
+  - address: agent:claude
+    label: Claude
+    runtime: cli
+    command: [claude, -p]
+# Address families invited by name (elan:<name> · seat:<ID> · hand:<ID>).
+families:
+  - prefix: "elan:"
+    runtime: mail
+  - prefix: "seat:"
+    runtime: mail
+  - prefix: "hand:"
+    runtime: mail

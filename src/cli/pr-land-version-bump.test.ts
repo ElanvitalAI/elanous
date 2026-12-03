@@ -14,8 +14,9 @@ const DEV_BUMP = [
 test('policy loads from graphs/policies/review-exempt.yaml', () => {
   expect(policy.versionFiles).toEqual(['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json']);
   expect(policy.removalOnlyFiles).toEqual(['release/next.md']);
+  expect(policy.agentPackageFile).toBe('integrations/acp-registry/elanous/agent.json');
   expect(policy.agentPackageLine!.source).toBe(
-    String.raw`^\s*"package"\s*:\s*"elanous@[0-9A-Za-z.+-]+"\s*,?\s*$`,
+    String.raw`^\s*"package"\s*:\s*"elanous@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"\s*,?\s*$`,
   );
 });
 

@@ -11,3 +11,7 @@ card_kind: status
 archive_dir: _steward_archive
 lock_file: .steward.lock
 state_file: memory-steward.json
+# Time-stamped series family (1st capture group) — e.g. mail-digest-TC-20261203-1334 → mail-digest-TC (src/msg/msg-ack-digest.ts
+# writes one card per bulk ack). The steward keeps the newest `series_keep_latest` (agent.yaml policies) per family and archives
+# the rest losslessly; the canary asks a series once (any member answers). MEMORY-STEWARD-NEVER-RAN · 12-03.
+series_name_pattern: '^(.+)-\d{8}-\d{4}$'

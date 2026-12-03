@@ -2,7 +2,8 @@ import type { Command } from 'commander';
 import { detectSeatTui } from '../seat/seat-boot-preamble.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
 import { proxyAwareSender } from '../proxy/proxy-identity.js';
-import { authorizeSeatControl, type SeatControlMode } from '../seat/seat-control.js';
+import { authorizeSeatControl, authorizeSeatProviderControl, type SeatControlMode } from '../seat/seat-control.js';
+import { parseSessionProvider } from '../tui-client/session-provider.js';
 import { listPtyManifestRows, stampPtyManifestSeat } from '../pty-shell/pty-manifest.js';
 import { requestRemotePtyControl, PTY_CONTROL_STALE_MS, type PtyControlResult } from '../pty-shell/pty-control-ipc.js';
 import { spawnSync } from 'node:child_process';
@@ -81,6 +82,90 @@ export function registerSeatControlCommand(command: Command): void {
       } catch (error) {
         process.exitCode = 1;
         console.error(`seat control failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+}
+
+interface SeatProviderDeps {
+  sender(): string | null;
+  rows(): readonly Candidate[];
+  send(id: string, action: 'seat-model', payload: { targetSeat: string; expectedSessionId: string; provider: string; model?: string }, options: { timeoutMs: number; requesterSeat: string }): Promise<PtyControlResult>;
+}
+
+/** Request a per-seat provider choice. The verified sender is stored in the IPC row, never copied into payload_json. */
+export async function runSeatProvider(target: string, rawProvider: string, model: string | undefined, deps: SeatProviderDeps): Promise<PtyControlResult> {
+  const seat = target.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) return { status: 'denied', reason: 'invalid-seat' };
+  let selection: ReturnType<typeof parseSessionProvider>;
+  try { selection = parseSessionProvider(rawProvider, model); }
+  catch { return { status: 'denied', reason: 'invalid-provider-or-model' }; }
+  const sender = deps.sender();
+  if (!sender) return { status: 'denied', reason: 'sender-unavailable' };
+  if (!authorizeSeatProviderControl({ sender, target: seat, sameHost: true })) return { status: 'denied', reason: 'seat-provider-control-not-authorized' };
+  const matches = deps.rows().filter(row => row.kind === 'tui' && row.alive && row.seat === seat);
+  if (matches.length === 0) return { status: 'unknown-pty', reason: 'seat-not-running' };
+  if (matches.length !== 1) return { status: 'denied', reason: 'ambiguous-seat' };
+  if (!matches[0]!.sessionId?.trim()) return { status: 'denied', reason: 'seat-session-unavailable' };
+  return deps.send(matches[0]!.id, 'seat-model', {
+    targetSeat: seat, expectedSessionId: matches[0]!.sessionId!, provider: selection.provider, ...(selection.model ? { model: selection.model } : {}),
+  }, { timeoutMs: SEAT_STOP_OWNER_WINDOW_MS, requesterSeat: sender });
+}
+
+export interface SeatProviderBatchResult {
+  readonly status: 'success' | 'partial' | 'denied';
+  readonly reason?: string;
+  readonly results: readonly { readonly seat: string; readonly result: PtyControlResult }[];
+}
+
+/** One Guardian invocation fans out to all currently live hand TUIs; each owner still authorizes the same sender identity. */
+export async function runSeatProviderBatch(rawProvider: string, model: string | undefined, deps: SeatProviderDeps): Promise<SeatProviderBatchResult> {
+  const sender = deps.sender();
+  if (!sender) return { status: 'denied', reason: 'sender-unavailable', results: [] };
+  if (!authorizeSeatProviderControl({ sender, target: 'HAND-BATCH', sameHost: true })) {
+    return { status: 'denied', reason: 'seat-provider-control-not-authorized', results: [] };
+  }
+  const rows = deps.rows();
+  const seats = [...new Set(rows.filter(row => row.kind === 'tui' && row.alive && row.seat?.startsWith('HAND-')).map(row => row.seat!))].sort();
+  if (seats.length === 0) return { status: 'denied', reason: 'no-live-hands', results: [] };
+  const snapshotDeps: SeatProviderDeps = { sender: () => sender, rows: () => rows, send: deps.send };
+  const results = await Promise.all(seats.map(async seat => ({ seat, result: await runSeatProvider(seat, rawProvider, model, snapshotDeps) })));
+  const succeeded = results.filter(item => item.result.status === 'success').length;
+  return { status: succeeded === results.length ? 'success' : succeeded > 0 ? 'partial' : 'denied', results };
+}
+
+/** `--from` is intentionally absent; proxy-aware identity and the seat transport supply the sender. */
+export function registerSeatProviderCommand(command: Command): void {
+  command.command('provider <seat> <provider> [model]')
+    .description('Select a live seat TUI provider/model for the next turn (no restart)')
+    .action(async (seat: string, provider: string, model?: string) => {
+      try {
+        const target = seat.toUpperCase();
+        const result = await runSeatProvider(target, provider, model, {
+          sender: proxyAwareSender('seat-control', `provider ${target} ${provider}`, () => detectSeatTui(process.cwd())?.seat ?? null),
+          rows: listPtyManifestRows,
+          send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options),
+        });
+        if (result.status !== 'success') process.exitCode = 1;
+        console.log(JSON.stringify(result));
+      } catch (error) {
+        process.exitCode = 1;
+        console.error(`seat provider failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  command.command('provider-all <provider> [model]')
+    .description('Set provider/model on every live hand TUI; each tab applies on its next turn without restart')
+    .action(async (provider: string, model?: string) => {
+      try {
+        const result = await runSeatProviderBatch(provider, model, {
+          sender: proxyAwareSender('seat-control', `provider-all ${provider}`, () => detectSeatTui(process.cwd())?.seat ?? null),
+          rows: listPtyManifestRows,
+          send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options),
+        });
+        if (result.status !== 'success') process.exitCode = 1;
+        console.log(JSON.stringify(result));
+      } catch (error) {
+        process.exitCode = 1;
+        console.error(`seat provider-all failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
 }

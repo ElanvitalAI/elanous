@@ -34,3 +34,10 @@ qos:
   mask:
     masked_lanes: []
     masked_types: []
+
+# OP-CONTEXT-BUS-MERGE (0.4.7) — unified context-bus stream storage & lock bounds
+stream:
+  max_lines: 1000
+  lock_stale_ms: 30000
+  lock_tries: 250
+  lock_wait_ms: 20

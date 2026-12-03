@@ -8,6 +8,7 @@ import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { dryrunResult, guardShim, judgeStage, parseRiskPolicy, riskTick, type DryrunResult, type IncidentView, type JobView, type PhaseState, type RiskPolicy, type RiskPorts, type RiskRow, type Snapshot, type SourceSpec, type TickOut } from './index.js';
+import { planRiskReportAnswer, RISK_REPORT_OWN_ADDRESS } from './respond.js';
 
 export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const riskPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'risk-phase.yaml');
@@ -111,6 +112,23 @@ export function recordReport(stateRoot: string, phase: string, from: string, f: 
   if (rows.some(r => r.type === 'report' && r.phase === phase && r.from === from)) return `이미 답함 ${from} (${phase}) — 첫 답만 셈`;
   appendRiskRow(stateRoot, { v: 1, type: 'report', phase, at: now.toISOString(), by: from, from, kpi: f.kpi, blocked: f.blocked, decision: f.decision, via: 'cli' });
   return `보고 받음 ${from} (${phase})`;
+}
+
+/** RISK-REPORT-RESPONDERS — the shared v3 kind `risk-report.respond`'s live effect: one agentId (graphs/loop-agents/<id>)
+ *  → its own risk-phase respondent address (RISK_REPORT_OWN_ADDRESS — not always the same as identity.address, see
+ *  respond.ts) → if this phase owes it an unanswered report, close it through the SAME door `eln risk report` uses
+ *  (recordReport), well inside the deadline. Never throws (fail-open — a seat's own tick must not stall on this). */
+export function liveRiskReportRespond(stateRoot: string, agentId: string, now = new Date(), o: { kpiLine?: string | null; openHandNote?: string | null } = {}): { acted: boolean; line: string } {
+  const ownAddress = RISK_REPORT_OWN_ADDRESS[agentId];
+  if (!ownAddress) return { acted: false, line: `${agentId}: no risk-report respondent address configured` };
+  try {
+    const policy = liveRiskPolicy();
+    const rows = readRiskRows(stateRoot);
+    const plan = planRiskReportAnswer({ policy, rows, ownAddress, kpiLine: o.kpiLine ?? null, openHandNote: o.openHandNote ?? null });
+    if (!plan.act || !plan.phase) return { acted: false, line: plan.why };
+    const line = recordReport(stateRoot, plan.phase, ownAddress, { kpi: plan.kpi, blocked: plan.blocked, decision: plan.decision }, now);
+    return { acted: true, line };
+  } catch (e) { return { acted: false, line: `risk-report.respond: ${e instanceof Error ? e.message : String(e)}` }; }
 }
 
 // ── the dry-run job body (GATE-DESK kind risk-dryrun · kit/gate-desk/live runJobOnce) ─────────────────────────────────────

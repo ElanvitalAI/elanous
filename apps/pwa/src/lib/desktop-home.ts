@@ -1,0 +1,163 @@
+// DESKTOP-HOME-FIRST-SCREEN — the pure part of the desktop Home (내부 문서 `DESKTOP-EXPERIENCE` §4): the summary
+// line, the health strip, the «Goes to … — reason» hint and the subscription meter rows, computed from what the daemon
+// answered (GET /v1/desktop/home · GET /v1/usage · the session store · /v1/projects). No React here; tests read it directly.
+// Nothing is invented: a panel whose source failed says so, and a missing source is not counted as «nothing».
+
+/** The four status words and their theme tokens (DESKTOP-THEME-BRAND-POLISH defines --status-*; the rest is a fallback). */
+export const STATUS_COLOR = {
+  running: 'var(--status-running, var(--primary))',
+  need: 'var(--status-need, var(--destructive))',
+  ok: 'var(--status-ok, var(--primary))',
+  idle: 'var(--status-idle, var(--muted-foreground))',
+} as const;
+export type StatusWord = keyof typeof STATUS_COLOR;
+
+export interface HomeCard {
+  id: string;
+  title: string;
+  why: string;
+  options: { id: string; label: string }[];
+  recommended: string | null;
+  irreversible: boolean;
+}
+export interface HomeWork {
+  id: string;
+  kind: 'worker' | 'elan' | 'organ';
+  title: string;
+  step: string;
+  body: string;
+  since: string;
+  needsYou: boolean;
+  /** DESKTOP-ORGAN-WATCH-VIEW — the Work view route for this row (organs). */
+  watch?: string;
+}
+type Panel<T> = { source: string | null; ok: boolean; items: T[]; total: number; error?: string; cell?: string };
+export interface HomeBody {
+  ok: true;
+  at: string;
+  needsYou: Panel<HomeCard> & { otherOpen?: number };
+  working: { workers: Panel<HomeWork>; elans: Panel<HomeWork>; organs?: Panel<HomeWork> };
+  noticed: Panel<never>;
+}
+
+export interface UsageRow {
+  provider: string;
+  account: string;
+  subscription: { status: 'available'; remainingPercent: number; resetsInMs?: number | null } | { status: 'unavailable'; reason?: string };
+}
+
+export function greeting(hour: number): string {
+  if (hour < 5) return 'Working late.';
+  if (hour < 12) return 'Good morning.';
+  if (hour < 18) return 'Good afternoon.';
+  return 'Good evening.';
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** Working now = workers and Elans in one list, newest first. */
+export function workingNow(body: HomeBody): HomeWork[] {
+  return [...body.working.workers.items, ...body.working.elans.items, ...(body.working.organs?.items ?? [])]
+    .sort((a, b) => (Date.parse(b.since) || 0) - (Date.parse(a.since) || 0));
+}
+
+/** Panels whose source could not be read — they are shown as «could not load», not as empty. */
+export function failedSources(body: HomeBody): string[] {
+  const panels = [body.needsYou, body.working.workers, body.working.elans, ...(body.working.organs ? [body.working.organs] : [])];
+  return panels.filter((panel) => !panel.ok && panel.source).map((panel) => panel.source as string);
+}
+
+/** «3 things are moving. 2 need a decision from you. Nothing is broken.» */
+export function summaryLine(body: HomeBody, healthWarnings: number): string {
+  const moving = workingNow(body).length;
+  const decisions = body.needsYou.total;
+  const workUnknown = !body.working.workers.ok || !body.working.elans.ok;
+  const decisionsUnknown = !body.needsYou.ok;
+  if (moving === 0 && decisions === 0 && healthWarnings === 0 && !workUnknown && !decisionsUnknown) return 'Nothing is running. Tell Elanous what to do.';
+  const parts = [
+    workUnknown ? 'Some activity could not be checked.' : moving === 0 ? 'Nothing is moving.' : `${plural(moving, 'thing is', 'things are')} moving.`,
+    decisionsUnknown ? 'Decisions could not be checked.' : decisions === 0 ? 'Nothing needs you.' : `${plural(decisions, 'needs', 'need')} a decision from you.`,
+    healthWarnings === 0 ? 'Nothing is broken.' : `${plural(healthWarnings, 'thing needs', 'things need')} a look.`,
+  ];
+  return parts.join(' ');
+}
+
+export interface HealthItem {
+  id: string;
+  label: string;
+  status: StatusWord;
+}
+
+/** The health strip: Elanous itself · each subscription that reports a window · panels that could not load. */
+export function healthStrip(body: HomeBody | null, usage: UsageRow[] | null, lowPercent: number): HealthItem[] {
+  const items: HealthItem[] = [body
+    ? { id: 'daemon', label: 'Elanous is running', status: 'ok' }
+    : { id: 'daemon', label: 'Can\'t reach Elanous', status: 'need' }];
+  for (const row of subscriptionRows(usage)) {
+    items.push({ id: `sub-${row.name}`, label: `${row.name} ${row.percent}% left`, status: row.percent < lowPercent ? 'need' : 'ok' });
+  }
+  const failed = body ? failedSources(body) : [];
+  if (failed.length > 0) items.push({ id: 'sources', label: `${plural(failed.length, 'panel', 'panels')} could not load`, status: 'need' });
+  return items;
+}
+
+export const healthWarnings = (items: HealthItem[]): number => items.filter((item) => item.status === 'need').length;
+
+const PROVIDER_NAMES: Record<string, string> = { codex: 'Codex', claude: 'Claude', anthropic: 'Claude', grok: 'Grok', openrouter: 'OpenRouter', zai: 'Z.ai', gemini: 'Gemini', agy: 'Gemini' };
+
+/** Subscription windows that report a remaining share — one row per account («Codex», «Codex 2»). */
+export function subscriptionRows(usage: UsageRow[] | null): { name: string; percent: number }[] {
+  if (!usage) return [];
+  return usage.flatMap((row) => {
+    if (row.subscription.status !== 'available' || !Number.isFinite(row.subscription.remainingPercent)) return [];
+    const base = PROVIDER_NAMES[row.provider] ?? row.provider;
+    // The daemon labels accounts by number only (never a name or e-mail) — «Codex 2» when there are several.
+    const number = (row.account ?? '').replace(/\D+/g, '');
+    const name = number ? `${base} ${number}` : base;
+    return [{ name, percent: Math.max(0, Math.min(100, Math.round(row.subscription.remainingPercent))) }];
+  });
+}
+
+export interface RouteProject { id: string; name: string }
+export interface RouteSession { projectId?: string; updatedAt: string }
+export interface RouteHint { projectId: string | null; label: string; reason: string }
+
+/** Where a Home message goes when the person did not pick: the project of the newest conversation from the last
+ *  `recentMs`, else a plain chat. A pick always wins. Structured facts only (no reading of the text). */
+export function routeHint(
+  projects: RouteProject[],
+  sessions: RouteSession[],
+  picked: string | null | undefined,
+  now: number,
+  recentMs: number,
+): RouteHint {
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  if (picked === null) return { projectId: null, label: 'Chat', reason: 'you picked no project' };
+  if (picked && byId.has(picked)) return { projectId: picked, label: byId.get(picked)!.name, reason: 'you picked this project' };
+  const newest = [...sessions]
+    .filter((session) => session.projectId && byId.has(session.projectId))
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
+  if (newest && now - (Date.parse(newest.updatedAt) || 0) <= recentMs) {
+    const project = byId.get(newest.projectId!)!;
+    return { projectId: project.id, label: project.name, reason: 'your latest conversation is there' };
+  }
+  if (projects.length === 0) return { projectId: null, label: 'Chat', reason: 'no project yet — open a folder to add one' };
+  return { projectId: null, label: 'Chat', reason: 'no recent project conversation' };
+}
+
+/** Project row status in the sidebar: one dot and one word. A conversation in the last `activeMs` = working. */
+export function projectStatus(sessions: RouteSession[], now: number, activeMs: number): { status: StatusWord; word: string } {
+  const recent = sessions.some((session) => now - (Date.parse(session.updatedAt) || 0) <= activeMs);
+  return recent ? { status: 'running', word: 'working' } : { status: 'idle', word: 'idle' };
+}
+
+export function sinceLabel(iso: string, now: number): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return '';
+  const minutes = Math.max(0, Math.floor((now - time) / 60_000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}

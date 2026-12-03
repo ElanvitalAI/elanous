@@ -414,6 +414,10 @@ export interface QueueNoticeMeta {
   readonly failed?: number;
   /** Per-message spans of a mail notice: the ledger id, the sender and where that message's text sits in the body. */
   readonly parts?: readonly QueueNoticePart[];
+  /** N03-SEED7-FOLD: true when any carried mail was enqueued `urgent` (idle-path seat-mail knock carries no `from`). */
+  readonly urgent?: boolean;
+  /** N03-SEED7-FOLD: the first carried mail's structured intent (request · decision · alert · info). */
+  readonly mailIntent?: string;
 }
 
 /** One mail inside a notice body — `body.slice(start, start + length)` is that message's own text. */

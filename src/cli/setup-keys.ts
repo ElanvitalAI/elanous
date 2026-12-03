@@ -1,4 +1,6 @@
 import { SERVICE_KEY_CATALOG } from '../setup/llm-env-detect.js';
+import { isCodexDeviceCodeExpired, openCodePageOnWsl, withNewCodeOnExpiry } from '../oauth/codex-login-assist.js';
+import { defaultAttached, isWsl, loadSubscriptionSignInPolicy, openInWindowsBrowser, vendorBinary, wslBrowserCommand } from '../onboarding/subscription-sign-in.js';
 import { serviceKeyStatus, storeServiceKeys, verifyServiceKey, type ParsedServiceKeyEnv } from '../setup/service-keys.js';
 import { detectProviders } from '../llm/provider-detect.js';
 import { loginWithCodex } from '../oauth/codex.js';
@@ -56,6 +58,16 @@ export interface FirstRunProviderSetupOptions extends SetupKeysOptions {
   openRouterPkce?: typeof openRouterPkce;
   registerOpenRouterByPhone?: typeof registerOpenRouterByPhone;
   readOpenRouterSecret?: typeof existingOpenRouterKey;
+  /** SUB-ONBOARDING-ZERO-FRICTION seams: the Claude / Google sign-in, WSL detection and the Windows browser opener. */
+  subscriptionSignIn?: typeof import('../onboarding/subscription-sign-in.js').runSubscriptionSignIn;
+  isWsl?: () => boolean;
+  openInWindowsBrowser?: (url: string) => boolean;
+  /** The `codex` CLI on this machine (one ChatGPT approval serves it and Elanous) · default: found on PATH (never in tests). */
+  codexCli?: () => string | null;
+  /** Run the CLI's own `codex login` on this terminal; resolves the exit code. */
+  runCodexCliLogin?: (bin: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | null>;
+  /** Did Elanous adopt a ChatGPT login (its own store or ~/.codex)? */
+  codexSignedIn?: () => boolean | Promise<boolean>;
 }
 
 function providerForService(id: string): string | undefined {
@@ -266,7 +278,8 @@ export async function runSetupKeys(io: SetupKeysIO, options: SetupKeysOptions): 
 }
 
 export const FIRST_RUN_PROVIDER_SETUP_MENU_HEADING = 'First run: set up an LLM';
-export const FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES = '1 Codex login with a ChatGPT plan (recommended) · 2 Use my OpenRouter key · 3 Enter another API key · Enter to skip';
+// SUB-ONBOARDING-ZERO-FRICTION: «which of these do you have?» — the four subscriptions, the GLM plan, then the paid key options (12-03 priority).
+export const FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES = '1 ChatGPT Plus/Pro (Codex) · 2 Claude Pro/Max · 3 Google AI Pro/Ultra (Gemini) · 4 SuperGrok / X Premium+ (Grok) · 5 Z.ai GLM Coding Plan · 6 OpenRouter (pay-as-you-go key) · 7 Another API key · Enter to skip';
 export const FIRST_RUN_PROVIDER_SETUP_MENU_MAX_MISSES = 3;
 export const FIRST_RUN_PROVIDER_SETUP_MENU_PROMPT = 'Choice: ';
 export const OPENROUTER_KEY_SOURCE_PROMPT = 'Key source: ';
@@ -274,7 +287,7 @@ export const DEFAULT_PROVIDER_PROMPT = 'Default provider number (Enter to skip):
 
 /** First-run entry: offer Codex login, catalog-backed OpenRouter BYOK, or the existing key setup. */
 export async function runFirstRunProviderSetup(io: SetupKeysIO, options: FirstRunProviderSetupOptions): Promise<FirstRunProviderSetupResult> {
-  const choices = ['codex-login', 'openrouter-byok', 'api-key'] as const;
+  const choices = ['codex-login', 'claude-sign-in', 'google-sign-in', 'grok-sign-in', 'glm-sign-in', 'openrouter-byok', 'api-key'] as const;
   let misses = 0;
   let choice: typeof choices[number];
   for (;;) {
@@ -291,79 +304,135 @@ export async function runFirstRunProviderSetup(io: SetupKeysIO, options: FirstRu
     break;
   }
 
-  if (choice === 'codex-login') {
-    const headless = options.isHeadless?.() ?? isHeadlessEnv(options.env);
-    const controller = new AbortController();
-    let waitingStartedAt: number | undefined;
-    let waitLineStarted = false;
-    let waitingLinePrinted = false;
-    let cancelled = false;
-    let cancelLogin: (() => void) | undefined;
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const elapsedSeconds = () => Math.floor((Date.now() - (waitingStartedAt ?? Date.now())) / 1000);
-    const updateWaitLine = () => {
-      if (!headless || !io.updateLine || waitingStartedAt === undefined) return;
-      waitLineStarted = true;
-      io.updateLine('Waiting for Codex login… ' + elapsedSeconds() + 's · Ctrl-C to skip');
-    };
-    const interrupted = new Promise<'cancel'>(resolve => {
-      cancelLogin = io.onInterrupt?.(() => {
-        cancelled = true;
-        controller.abort();
-        resolve('cancel');
-      });
-    });
-    const login = options.loginWithCodex({
-      signal: controller.signal,
-      onProgress: (event) => {
-        if (event.type === 'user_code') {
-          if (headless) {
-            io.print('Headless Codex login · open this address in a browser and enter the code');
-            io.print('Address: ' + event.loginUrl);
-            io.print('Code: ' + event.userCode);
-            waitingStartedAt = Date.now();
-            updateWaitLine();
-            if (io.updateLine) timer = setInterval(updateWaitLine, 1_000);
-          } else {
-            io.print('Codex login: ' + event.loginUrl + ' · code ' + event.userCode);
-          }
-        } else if (event.type === 'polling') {
-          if (headless) updateWaitLine();
-          else if (!waitingLinePrinted) {
-            io.print('Waiting for Codex login… · Ctrl-C to skip');
-            waitingLinePrinted = true;
-          }
-        } else if (event.type === 'exchanging') {
-          if (headless) {
-            if (timer !== undefined) {
-              clearInterval(timer);
-              timer = undefined;
-            }
-            io.updateLine?.('Checking Codex login… ' + elapsedSeconds() + 's');
-          } else io.print('Checking Codex login…');
-        }
+  if (choice === 'claude-sign-in' || choice === 'google-sign-in' || choice === 'grok-sign-in' || choice === 'glm-sign-in') {
+    // The vendor's own sign-in (or the GLM plan key), then one real turn; first run saves the brain it returns.
+    const { runSubscriptionSignIn } = await import('../onboarding/subscription-sign-in.js');
+    const { SUBSCRIPTION_BRAIN_REF } = await import('../llm/acp-llm/backends.js');
+    const { CODEX_DEFAULT_MODEL } = await import('../llm.js');
+    const { GROK_MODEL } = await import('../config.js');
+    let brain: import('../onboarding/subscription-sign-in.js').Brain | undefined;
+    const vendor = ({ 'claude-sign-in': 'claude', 'google-sign-in': 'agy', 'grok-sign-in': 'grok', 'glm-sign-in': 'glm' } as const)[choice];
+    const result = await (options.subscriptionSignIn ?? runSubscriptionSignIn)(
+      { vendor, codexModel: CODEX_DEFAULT_MODEL, refs: SUBSCRIPTION_BRAIN_REF, grokModel: GROK_MODEL },
+      {
+        print: (line) => io.print(line),
+        ask: (question) => io.ask(question),
+        ...(io.askSecret ? { askSecret: (question: string) => io.askSecret!(question) } : {}),
+        confirm: async (question, defaultYes = true) => {
+          const answer = (await io.ask(`${question} ${defaultYes ? '(Y/n)' : '(y/N)'}: `)).trim().toLowerCase();
+          return answer === '' ? defaultYes : answer === 'y' || answer === 'yes';
+        },
+        save: (b) => { brain = b; },
       },
-    });
-    try {
-      const outcome = await Promise.race([login.then(() => 'complete' as const), interrupted]);
-      if (outcome === 'cancel') {
-        controller.abort();
-        void login.catch(() => {});
-        if (waitLineStarted) io.finishLine?.();
-        io.print('Codex login skipped. Continue later with `elanous login openai-codex`.');
-        return null;
-      }
-      if (waitLineStarted) io.finishLine?.();
-      io.print('Codex login complete');
-      return 'openai-codex';
-    } catch {
-      if (waitLineStarted) io.finishLine?.();
+    );
+    if (result.ok && brain) return { provider: brain.provider, model: brain.model, solar: false, signedIn: true };
+    return { kind: 'needs-llm' };
+  }
+
+  if (choice === 'codex-login') {
+    // One approval for both (Windows re-record 12-03): with the `codex` CLI here, its own official `codex login` signs in and
+    // Elanous adopts that login (~/.codex/auth.json). Before, Elanous signed in and the `codex` command asked again.
+    const codexBin = options.codexCli ? options.codexCli() : process.env.NODE_ENV === 'test' ? null : vendorBinary('codex');
+    if (codexBin) {
+      const wslHere = options.isWsl?.() ?? isWsl(options.env);
+      const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+      if (wslHere) env.BROWSER = wslBrowserCommand(env);
+      const headlessHere = !wslHere && (options.isHeadless?.() ?? isHeadlessEnv(options.env));
+      io.print('Signing in to ChatGPT once — the `codex` command and Elanous will use the same account.');
+      const code = await (options.runCodexCliLogin ?? ((bin, args, e) => defaultAttached(bin, args, e, loadSubscriptionSignInPolicy().timeouts.login)))(
+        codexBin, headlessHere ? ['login', '--device-auth'] : ['login'], env);
+      const adopted = code === 0 && await (options.codexSignedIn ?? (async () => (await import('../llm.js')).codexOAuthAvailable()))();
+      if (adopted) { io.print('Codex login complete'); return 'openai-codex'; }
       io.print('Codex login did not complete. Try again later with `elanous login openai-codex`.');
       return null;
-    } finally {
-      if (timer !== undefined) clearInterval(timer);
-      cancelLogin?.();
-      if (cancelled) void login.catch(() => {});
+    }
+    // WSL has no DISPLAY, so this was «headless» and only printed the URL + code: open the Windows browser too.
+    // (Static imports: the device flow must start in the same tick as before — tests count microtask turns.)
+    const wsl = options.isWsl?.() ?? isWsl(options.env);
+    const loginWithCodex = openCodePageOnWsl(options.loginWithCodex, wsl, options.openInWindowsBrowser ?? ((url) => openInWindowsBrowser(url)),
+      (line) => io.print(line));
+    try {
+      return await withNewCodeOnExpiry(async (): Promise<FirstRunProviderSetupResult> => {
+      const headless = options.isHeadless?.() ?? isHeadlessEnv(options.env);
+      const controller = new AbortController();
+      let waitingStartedAt: number | undefined;
+      let waitLineStarted = false;
+      let waitingLinePrinted = false;
+      let cancelled = false;
+      let cancelLogin: (() => void) | undefined;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const elapsedSeconds = () => Math.floor((Date.now() - (waitingStartedAt ?? Date.now())) / 1000);
+      const updateWaitLine = () => {
+        if (!headless || !io.updateLine || waitingStartedAt === undefined) return;
+        waitLineStarted = true;
+        io.updateLine('Waiting for Codex login… ' + elapsedSeconds() + 's · Ctrl-C to skip');
+      };
+      const interrupted = new Promise<'cancel'>(resolve => {
+        cancelLogin = io.onInterrupt?.(() => {
+          cancelled = true;
+          controller.abort();
+          resolve('cancel');
+        });
+      });
+      const login = loginWithCodex({
+        signal: controller.signal,
+        onProgress: (event) => {
+          if (event.type === 'user_code') {
+            if (headless) {
+              io.print('Headless Codex login · open this address in a browser and enter the code');
+              io.print('Address: ' + event.loginUrl);
+              io.print('Code: ' + event.userCode);
+              waitingStartedAt = Date.now();
+              updateWaitLine();
+              if (io.updateLine) timer = setInterval(updateWaitLine, 1_000);
+            } else {
+              io.print('Codex login: ' + event.loginUrl + ' · code ' + event.userCode);
+            }
+          } else if (event.type === 'polling') {
+            if (headless) updateWaitLine();
+            else if (!waitingLinePrinted) {
+              io.print('Waiting for Codex login… · Ctrl-C to skip');
+              waitingLinePrinted = true;
+            }
+          } else if (event.type === 'exchanging') {
+            if (headless) {
+              if (timer !== undefined) {
+                clearInterval(timer);
+                timer = undefined;
+              }
+              io.updateLine?.('Checking Codex login… ' + elapsedSeconds() + 's');
+            } else io.print('Checking Codex login…');
+          }
+        },
+      });
+      try {
+        const outcome = await Promise.race([login.then(() => 'complete' as const), interrupted]);
+        if (outcome === 'cancel') {
+          controller.abort();
+          void login.catch(() => {});
+          if (waitLineStarted) io.finishLine?.();
+          io.print('Codex login skipped. Continue later with `elanous login openai-codex`.');
+          return null;
+        }
+        if (waitLineStarted) io.finishLine?.();
+        io.print('Codex login complete');
+        return 'openai-codex';
+      } catch (error) {
+        if (waitLineStarted) io.finishLine?.();
+        // An expired code is offered a new one (below) instead of ending first run signed out.
+        if (isCodexDeviceCodeExpired(error)) throw error;
+        io.print('Codex login did not complete. Try again later with `elanous login openai-codex`.');
+        return null;
+      } finally {
+        if (timer !== undefined) clearInterval(timer);
+        cancelLogin?.();
+        if (cancelled) void login.catch(() => {});
+      }
+
+      }, (question) => io.ask(question), (line) => io.print(line));
+    } catch {
+      io.print('Codex login did not complete. Try again later with `elanous login openai-codex`.');
+      return null;
     }
   }
   if (choice === 'openrouter-byok') {
@@ -417,6 +486,7 @@ export async function runFirstRunProviderSetup(io: SetupKeysIO, options: FirstRu
       ready = imported.stored.includes('OPENROUTER_API_KEY');
     }
     const model = await pickOpenRouterModel(io.ask);
+    if (!model) { io.print('No OpenRouter model picked — nothing saved. Run `elanous onboarding sign-in openrouter` to pick one.'); return { kind: 'needs-llm' }; }
     return { provider: 'openrouter',
       model: model.id === SOLAR_DEMO_PRESET_ID ? 'openrouter/upstage/solar-pro4' : `openrouter/${model.id}`,
       solar: model.id === SOLAR_DEMO_PRESET_ID };

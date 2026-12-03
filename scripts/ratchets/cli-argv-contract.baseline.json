@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "_why": "CLI-ARGV-CONTRACT-LINT 12-02 frozen baseline — shrink only (fix the argv, drop its line). coordinator.yaml «eln trigger register» = REAL drift: rights row trigger-register argv [eln, trigger, register] never matches the real CLI (eln loop trigger register · src/loops/trigger-cli.ts) — the allow row is dead; the deny regex exec-door-path still bites (no hole) · a rights-profile change with its SEC tests (src/kit/agent-rights/profile.test.ts) → its own cell AGENT-RIGHTS-TRIGGER-ARGV · vm-roster/bus-v1/worker-fleet data lists and prose are skipped by key (DATA_KEYS) · seat-cli `eln els send` = check whether bin/elanous.mjs routes els before commander",
+  "violations": [
+    "graphs/policies/agent-rights/coordinator.yaml :: eln trigger register :: unknown command trigger",
+    "src/cli/seat-cli.ts :: eln els send «dyn» «dyn» :: unknown command els"
+  ]
+}

@@ -1,0 +1,8 @@
+# TRAIN-CLEANUP-COMPLETION-RECORD (0.4.12 P1 · #39224 FU · scripts/train/legacy/train-batch-live.py)
+# Declarative completion-tracking thresholds for detached remote cleanup processes.
+version: 1
+default_completion_timeout_sec: 900
+ssh_fail_exit_code: 255
+timeout_exit_code: 124
+terminate_grace_sec: 2
+verdict_budget_ms: 1500

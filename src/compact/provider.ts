@@ -138,7 +138,10 @@ export function resolveSummarizerModel(
 /** Factory — the single CompactProvider monad-agent ships. Plugins
  *  can supply alternative implementations (test injection, custom
  *  prompts) through this same interface. */
-export function getDefaultCompactProvider(): CompactProvider {
+export function getDefaultCompactProvider(deps?: {
+  stream?: typeof streamLLM;
+}): CompactProvider {
+  const stream = deps?.stream ?? streamLLM;
   return {
     async summarize(args: CompactSummarizeArgs): Promise<CompactSummarizeResult | null> {
       const preserveLastN = args.preserveLastN ?? 4;
@@ -169,12 +172,14 @@ export function getDefaultCompactProvider(): CompactProvider {
       const summarizerModel = resolveSummarizerModel(args.activeModelId, args.summarizerModel);
       const timeoutMs = args.timeoutMs ?? 45_000;
 
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       try {
         const text = await Promise.race([
-          streamLLM(req, () => { /* silent */ }, summarizerModel ? { model: summarizerModel } : {}),
-          new Promise<string>((_, reject) =>
-            setTimeout(() => reject(new Error('summarize timeout')), timeoutMs),
-          ),
+          stream(req, () => { /* silent */ }, summarizerModel ? { model: summarizerModel } : {}),
+          new Promise<string>((_, reject) => {
+            timeoutHandle = setTimeout(() => reject(new Error('summarize timeout')), timeoutMs);
+            (timeoutHandle as unknown as { unref?: () => void }).unref?.();
+          }),
         ]);
         const summary = stripCompactScratchpad(text);
         if (!summary.trim()) return null;
@@ -186,6 +191,8 @@ export function getDefaultCompactProvider(): CompactProvider {
         };
       } catch {
         return null;
+      } finally {
+        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
       }
     },
     getContextWindow(modelId: string): number {

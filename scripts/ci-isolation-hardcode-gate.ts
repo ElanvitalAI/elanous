@@ -37,11 +37,33 @@ type HardcodeScanEntry = {
 /** 드리프트 신호: 같은 줄에 `homedir()` 와 `.elanous` 가 함께 = resolver 우회 후보.
  *  (env 재이중화 ELANOUS_HOME 등은 Phase F 스코프 — 여기선 homedir+.elanous 만.) */
 /** `.elanous` 가 «경로 조각»으로 쓰였나 — 앞이 따옴표나 `/` 일 때만(`com.elanous.nexus.plist` 같은 이름 속 `.elanous` 는 아니다 · 2026-09-24 오탐). */
-const ELANOUS_PATH_SEGMENT = /['"`/]\.elanous(?:-test)?(?=['"`/]|$)/;
+/** + the legacy XDG pair `'.config', 'elanous'` (TEST-ISOLATION-HOLES 12-03: `src/budget/history-store.ts` built
+ *  `join(homedir(), '.config', 'elanous', 'budget', …)` and no line said `.elanous`). */
+const ELANOUS_PATH_SEGMENT = /['"`/]\.elanous(?:-test)?(?=['"`/]|$)|['"`]\.config['"`]\s*,\s*['"`]elanous['"`]|['"`/]\.config\/elanous(?=['"`/]|$)/;
+/** How many following lines a `join(\n homedir(),\n '.elanous', …)` split may span (one call's arguments). */
+const SPLIT_CALL_LOOKAHEAD_LINES = 4;
 
 export function isHardcodeLine(line: string): boolean {
   if (isCommentOnlyLine(line)) return false;
   return line.includes('homedir()') && ELANOUS_PATH_SEGMENT.test(line);
+}
+
+/** A `homedir(),` that ends its line and whose path segment sits on one of the next lines of the same call
+ *  (TEST-ISOLATION-HOLES: the multi-line `join(` form was invisible to the one-line rule). */
+function isSplitHardcode(lines: readonly string[], index: number): boolean {
+  const line = lines[index]!;
+  if (isCommentOnlyLine(line) || !/\bhomedir\(\)\s*,\s*$/.test(line) || ELANOUS_PATH_SEGMENT.test(line)) return false;
+  // The call's following argument lines joined into one string (`'.config',` and `'elanous',` may sit on two lines).
+  let args = '';
+  for (let k = index + 1; k <= Math.min(lines.length - 1, index + SPLIT_CALL_LOOKAHEAD_LINES); k++) {
+    const next = lines[k]!;
+    if (isCommentOnlyLine(next)) continue;
+    const closeAt = next.indexOf(')');
+    args += ` ${(closeAt >= 0 ? next.slice(0, closeAt) : next).trim()}`;
+    if (ELANOUS_PATH_SEGMENT.test(args)) return true;
+    if (closeAt >= 0) return false;
+  }
+  return false;
 }
 
 /** 이 줄이 «온전히 주석»인가.
@@ -109,8 +131,9 @@ export function homedirAliases(source: string): Set<string> {
 export function scanHardcodeCandidates(source: string): HardcodeCandidate[] {
   const aliases = [...homedirAliases(source)];
   const aliasPattern = aliases.length ? new RegExp(`\\b(?:${aliases.map((name) => name.replace(/[$]/g, '\\$')).join('|')})\\b`) : null;
-  return source.split('\n').flatMap((line, index) => (
-    isHardcodeLine(line) || (aliasPattern !== null && !isCommentOnlyLine(line) && ELANOUS_PATH_SEGMENT.test(line) && aliasPattern.test(line))
+  const lines = source.split('\n');
+  return lines.flatMap((line, index) => (
+    isHardcodeLine(line) || isSplitHardcode(lines, index) || (aliasPattern !== null && !isCommentOnlyLine(line) && ELANOUS_PATH_SEGMENT.test(line) && aliasPattern.test(line))
       ? [{ lineNumber: index + 1, line }]
       : []
   ));

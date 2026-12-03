@@ -17,6 +17,10 @@
  *       changed → only their focused tests run here; RED → nothing pushed (the repair commit never exists on the branch).
  *    ④ plain push of the repair commit (trailer `Repair-Lane: landing-heal`) · the branch must still be at the head — a hand's
  *       push in between → head-moved (retried next tick on the new head) · never a force.
+ *       REPAIR-DIRTY-WORKTREE-ISOLATE: a hand's dirty / unpushed worktree on the branch is NOT a reason to wait — the repair
+ *       always runs in its own detached worktree from the fetched remote head (never the hand's tree: no stash · no reset ·
+ *       no checkout there), and the plain push is a compare-and-swap on that remote head. The hand's tree is named in the
+ *       row's why (it pulls before its next push). Before: 18 rows · 3 PRs · 6 `transient` each on one head (12-01 ledger).
  *    ⑤ semantic conflict → one rework case to the writer seat (kit/incident · domain repair-lane) · no writer → DSP.
  *    ⑥ max_failures failed repairs on the same PR·head → «unrepairable»: the land graph skips that head (no slot, no re-record).
  * R&R: the land line's A = train-manager · the repair lane is its R (graphs/landing/landing-heal.yaml).
@@ -32,7 +36,7 @@ import { SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
 import type { FileConflict, LadderResult } from './conflict-ladder.js';
 import { receiptDeltaFacts } from './delta.js';
 import { mergeValue } from './registry-merge.js';
-import { refreshSync, type SmartMergeRequest } from './api.js';
+import { handBusy, refreshSync, type SmartMergeRequest } from './api.js';
 
 // ── policy (policy.yaml `repair_lane:`) ─────────────────────────────────────────────────────────────────────────────
 
@@ -221,18 +225,24 @@ export const REPAIR_TRAILER = 'Repair-Lane: landing-heal';
 export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push'>,
   policy: RepairPolicy, d: { exec: Exec; focused: Focused }, fast = false): RepairOutcome {
   const out: { receipt?: Receipt; red?: string; transient?: string } = {}; const touched: string[] = [];
-  const r = refreshSync({ ...req, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
+  // REPAIR-DIRTY-WORKTREE-ISOLATE: the hand's tree is only READ (named in the why) — the refresh below never waits on it.
+  const hand = (() => { try { return (req.handBusyCheck ?? (() => handBusy(req.repo, req.branch, req.head.toLowerCase(), req.gitFor)))(); } catch { return null; } })();
+  const isolated = hand ? ` · ${hand} — left untouched, repaired in an isolated worktree from the remote head (the hand pulls before its next push)` : '';
+  const r = refreshSync({ ...req, handBusyCheck: () => null, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
   const base = { pr: req.pr, head: req.head, smart: r.result };
   switch (r.result) {
     case 'merged': case 'rebuilt':
-      return { ...base, result: 'repaired', why: `${r.method} main → ${r.newHead.slice(0, 12)}${out.receipt?.kept ? ' · receipt kept (own diff unchanged)' : out.receipt?.fast ? ' · fast lane (mechanical · re-pregate on land)' : ` · focused ${out.receipt?.focused.length ?? 0}${out.receipt?.host ? ` on ${out.receipt.host}` : ''}`}`,
+      return { ...base, result: 'repaired', why: `${r.method} main → ${r.newHead.slice(0, 12)}${out.receipt?.kept ? ' · receipt kept (own diff unchanged)' : out.receipt?.fast ? ' · fast lane (mechanical · re-pregate on land)' : ` · focused ${out.receipt?.focused.length ?? 0}${out.receipt?.host ? ` on ${out.receipt.host}` : ''}`}${isolated}`,
         newHead: r.newHead, ...(out.receipt ? { receipt: out.receipt } : {}), resolved: r.resolved.map(x => `${x.path}:${x.rule}`) };
     case 'up-to-date': return { ...base, result: 'up-to-date', why: 'the branch already contains main' };
     case 'conflict': case 'needs-llm':
-      return { ...base, result: 'rework', why: r.result === 'conflict' ? r.card.slice(0, 1500) : `own-file hunks left: ${r.files.join(', ')}` };
+      return { ...base, result: 'rework', why: `${r.result === 'conflict' ? r.card : `own-file hunks left: ${r.files.join(', ')}`}${isolated}`.slice(0, 1500) };
     case 'guard': return { ...base, result: 'failed', why: r.card.slice(0, 1500) };
-    // a hand pushed (head-moved · the plain push refused as non-fast-forward) · busy / closed — the next tick decides again
-    case 'head-moved': case 'needs-force': case 'busy': case 'hand-busy': case 'closed': return { ...base, result: 'transient', why: r.why };
+    // the remote branch moved off the head we started from (fetch or the pre-push ls-remote · or the plain push refused as
+    // non-fast-forward): nothing pushed, never forced — the next tick repairs the NEW head (a new PR·head key, not a streak)
+    case 'head-moved': case 'needs-force': return { ...base, result: 'transient', why: `remote moved — nothing pushed: ${r.why}` };
+    // lock held by another smart-merge · PR closed — the next tick decides again
+    case 'busy': case 'hand-busy': case 'closed': return { ...base, result: 'transient', why: r.why };
     // no remote host could run the focused tests (all down / busy) — nothing pushed, not the PR's fault: the next tick tries again
     default: if (out.transient) return { ...base, result: 'transient', why: out.transient };
       return { ...base, result: out.red ? 'red' : 'failed', ...(out.receipt ? { receipt: out.receipt } : {}), why: r.why };

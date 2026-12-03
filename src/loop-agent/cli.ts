@@ -135,7 +135,12 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
         // A refused agent.yaml → the v2 card ⊕ one deduped L0 card (supervisorTick — the same entry the sims drive).
         // JUDGE-SCALE-OUT-WIRE (D6): the body's loop-scale-out.dispatch node runs the live dispatcher (after observe ok AND error)
-        const nodeRunners = { 'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; } };
+        const nodeRunners = {
+          'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
+          // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
+          // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.
+          'risk-report.respond': async (agentId: string) => { const { liveRiskReportRespond } = await import('../kit/risk-phase/live.js'); liveRiskReportRespond(stateRoot, agentId); return 'ok' as const; },
+        };
         const { cardsRoot: cr } = await import('./card.js');
         const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
         // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):

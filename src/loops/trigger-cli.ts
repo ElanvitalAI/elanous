@@ -385,14 +385,22 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           .filter(f => !shipped.some(s => basename(s) === basename(f)));
         // KPI-OWNERS: a detector without an owner supervisor is refused — the rest still register (one bad file never blocks a rail)
         const refused: Array<{ file: string; refused: string }> = [];
+        // RAIL-REGISTER-FIX (12-03): without --update, a changed declaration used to throw and abort the WHOLE batch — so no new
+        // trigger registered at all. Now it is skipped and named (stderr) and the new rows still register; --update replaces it.
+        const known = opts.update ? null : new Map(listTriggers(db).map(row => [row.graphId, row.declSha]));
+        const stale: Array<{ file: string; graphId: string; skipped: string }> = [];
         const results = (files.length ? files : [...shipped, ...pluginShims]).flatMap(file => {
           const decl = readTriggerDecl(file, root);
           const why = detectorOwnerRefusal(decl, ownerAgentsDir(root, file)) ?? opsHeaderRefusal(resolve(root, file), file);
           if (why) { refused.push({ file, refused: why }); return []; }
+          if (known?.has(decl.graphId) && known.get(decl.graphId) !== triggerDeclSha(decl)) {
+            stale.push({ file, graphId: decl.graphId, skipped: 'registered declaration differs — re-register with --update' }); return [];
+          }
           const { created, updated, row, retired } = registerTrigger(db, decl, { update: !!opts.update });
           return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
         });
-        await output([...results, ...refused], !!opts.json);
+        await output([...results, ...stale, ...refused], !!opts.json);
+        for (const s of stale) console.error(`skipped ${s.file} (${s.graphId}): ${s.skipped}`);
         if (refused.length) { for (const r of refused) console.error(`refused ${r.file}: ${r.refused}`); process.exitCode = 1; }
       } finally { db.close(); }
       await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);

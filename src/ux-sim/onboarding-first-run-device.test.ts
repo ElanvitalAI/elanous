@@ -62,7 +62,7 @@ describe('onboarding first-run menu device', () => {
     expect(FIRST_RUN_MENU_MARKERS).toEqual(['Choose LLM', 'First run: set up an LLM']);
     expect(FIRST_RUN_MENU_CHOICE_MARKERS).toEqual([
       '  1  Codex\n  2  Grok\n  3  Claude\n  4  OpenRouter\n  5  GLM',
-      '1 Codex login with a ChatGPT plan (recommended) · 2 Use my OpenRouter key · 3 Enter another API key · Enter to skip',
+      '1 ChatGPT Plus/Pro (Codex) · 2 Claude Pro/Max · 3 Google AI Pro/Ultra (Gemini) · 4 SuperGrok / X Premium+ (Grok) · 5 Z.ai GLM Coding Plan · 6 OpenRouter (pay-as-you-go key) · 7 Another API key · Enter to skip',
     ]);
   });
 

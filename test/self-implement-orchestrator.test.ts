@@ -1603,7 +1603,11 @@ describe('runSelfImplement — traversal shadow observation', () => {
     } finally {
       log.mockRestore();
     }
-    expect(failedCheck!).toEqual(ordinary!);
+    // each walk of one run id has its own graph ledger (si-run-same · si-run-same-2) — everything else is identical
+    const { graphRunId: ordinaryLedger, ...ordinaryRest } = ordinary!;
+    const { graphRunId: failedLedger, ...failedRest } = failedCheck!;
+    expect([ordinaryLedger, failedLedger]).toEqual(['si-run-same', 'si-run-same-2']);
+    expect(failedRest).toEqual(ordinaryRest);
     expect(shadows).toContainEqual(expect.objectContaining({
       classification: 'legal-terminal-match', observedNodes: ['implement', 'gate', 'open-pr'], terminalNode: 'open-pr',
     }));

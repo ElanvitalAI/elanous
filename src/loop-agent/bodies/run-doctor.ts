@@ -28,7 +28,7 @@ import { attemptsOf, moveCase, readCases, type Case } from '../../kit/case-ledge
 import { questionIncidentKey, questionVerdict, repromptIncidentKey, repromptVerdict, type HandQuestion, type HandReprompt, type InFlightWork } from '../../kit/stuck-hands/index.js';
 import { routeDecisionLive } from '../../kit/decision-routing/index.js';
 import { alertRow, appendHotRow, doctorAlerts, hotRecords, readHotRows, type HotRow, type OverlapAlert } from '../../kit/feature-overlap/hot-record.js';
-import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, stallStep, retargetTextFor, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
+import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, idleNudgeKey, nextIdleNudge, stallStep, retargetTextFor, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
 import {
   evaluateDoctorCoachingAndRecovery,
   type CoachKnowledge,
@@ -37,6 +37,9 @@ import {
   type StructuredFailureEvent,
   type StuckHandContext,
 } from '../../kit/run-doctor-hints/index.js';
+import { elanHandRows, stallElanFacet, stallKpis, trackResolve, EMPTY_RESOLVE, type ElanHandRow, type HandInput, type ResolveState, type StallElanPolicy } from '../../kit/stall-elan/index.js';
+import { accountKpis, accountLine, type AccountRow, type KpiReading } from '../../kit/stall-elan/contract.js';
+import type { ElanObservation } from '../../kit/elan-resident/index.js';
 
 
 export interface RedGate {
@@ -96,7 +99,21 @@ export interface RunDoctorDeps {
     post(key: string, to: string, body: string): number | string | null | false;
     record(row: HandStallRow): void;
     /** Atomic snapshot consumed by agent.yaml kpi.from.file (missing/unwritable remains unknown, never a false zero). */
-    recordKpi?(row: { readonly at: string; readonly p50Min: number | null; readonly over10: number | null; readonly total: number | null; readonly byKind: Readonly<Record<string, number>> }): { readonly ok: boolean; readonly line: string };
+    recordKpi?(row: { readonly at: string; readonly p50Min: number | null; readonly over10: number | null; readonly total: number | null; readonly byKind: Readonly<Record<string, number>>;
+      /** RUN-DOCTOR-FULL-ELAN KPIs (kit/stall-elan stallKpis) — null = the hand views were unreadable this tick */
+      readonly handsStalledMin?: number | null; readonly stallToResolveP50?: number | null; readonly handsIdleWithWork?: number | null; readonly build?: string | null }): { readonly ok: boolean; readonly line: string };
+  } | null;
+  /** RUN-DOCTOR-FULL-ELAN (대표 12-03 16:2x «런닥터 풀 엘란으로»): the ports the resident Elan's ladder adds on top of handStall —
+   *  hosts the worker census could not list (census.unobserved · the same read as handStall.views) · the tab-health screen
+   *  signatures (stale build · provider error) · the same-session restart door (hand-tab-health's) · the release ritual
+   *  (kit/hand-release · `eln work release`) · the build sha (activation proof) · the contract ledger. Absent = lane off. */
+  elan?: {
+    unobserved?(now: Date): Promise<readonly { readonly seat: string; readonly host: string }[] | null>;
+    signatures?(): import('../../kit/tab-health/index.js').ScreenSignatures | null;
+    restart(seat: string, address: string, now: Date): Promise<{ ok: boolean; line: string }>;
+    release(seat: string, cell: string): { ok: boolean; line: string };
+    build?(): string | null;
+    account?(row: { readonly at: string } & AccountRow): void;
   } | null;
   /** RUN-DOCTOR-HINTS: implementation coach hints + same-cause failure burst clustering -> op-phase RECOVERY. Absent = lane off. */
   coaching?: {
@@ -146,6 +163,8 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
   const retryPath = join(home, 'retries.jsonl');
   const fs = require('node:fs') as typeof import('node:fs');
   const append = (p: string, row: unknown): void => { fs.mkdirSync(home, { recursive: true }); fs.appendFileSync(p, `${JSON.stringify(row)}\n`); };
+  /** WORKER-UNIFY: census.unobserved from the latest liveHandStall read (handStall.views fills it · elan.unobserved reads it). */
+  let handStallUnobserved: readonly { readonly seat: string; readonly host: string }[] | null = null;
   const receiptFacts = (dir: string): { exit: number | null; failure: string | null; focused: string[] } => {
     try {
       const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
@@ -249,7 +268,8 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
       try {
         const live = require('../../kit/gate-desk/live.js') as typeof import('../../kit/gate-desk/live.js');
         const desk = require('../../kit/gate-desk/index.js') as typeof import('../../kit/gate-desk/index.js');
-        return desk.repeatedFailureWhys(live.liveDeskStore(stateRoot).list(), now.getTime() - pn('window_h') * 3_600_000, pn('desk_why_repeat_min'));
+        // GATE-DESK-LAUNCH-ZERO: a lane with room that launches nothing for N passes is the same incident shape (one card per cause)
+        return [...live.liveLaunchZeroIncidents(stateRoot), ...desk.repeatedFailureWhys(live.liveDeskStore(stateRoot).list(), now.getTime() - pn('window_h') * 3_600_000, pn('desk_why_repeat_min'))];
       } catch { return null; }
     },
     hot: {
@@ -268,8 +288,13 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
       return {
         policy,
         async views(now) {
-          try { const live = await import('../../kit/hand-stall/live.js'); return (await live.liveHandStall({ now: now.getTime(), lookbackMin: policy().safe.lookbackMin })).views; }
-          catch { return null; }
+          handStallUnobserved = null;
+          try {
+            const live = await import('../../kit/hand-stall/live.js');
+            const r = await live.liveHandStall({ now: now.getTime(), lookbackMin: policy().safe.lookbackMin });
+            handStallUnobserved = r.unobserved; // WORKER-UNIFY: the same census read gives the host-down rows (elan.unobserved)
+            return r.views;
+          } catch { return null; }
         },
         async recheck(req) { const live = await import('../../kit/hand-stall/live.js'); return live.recheckApproval(req, policy().safe.lookbackMin); },
         async approve(req, rule) { const live = await import('../../kit/hand-stall/live.js'); return live.approveRequest(req, rule); },
@@ -297,6 +322,28 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
         },
       };
     })(),
+    // RUN-DOCTOR-FULL-ELAN — every port reuses a door that already exists (no new detection · no second restart path)
+    elan: {
+      // WORKER-UNIFY: hands = the census — the host-down rows are the census.unobserved of this tick's handStall.views read
+      // (no second discovery read · null = that read failed → «모름»)
+      async unobserved() { return handStallUnobserved; },
+      signatures() { try { return (require('../../kit/tab-health/index.js') as typeof import('../../kit/tab-health/index.js')).readScreenSignatures(); } catch { return null; } },
+      async restart(seatId, paneAddress, now) {
+        // the hand-tab-health door (seat-control migrate · same pane, same session → exit+resume → fresh+HANDOFF) — context kept
+        const { liveTabHealthDeps } = await import('../v3/tab-health-kind.js');
+        const { loadCard } = await import('../card.js');
+        const th = liveTabHealthDeps({ stateRoot, card: { ...loadCard('run-doctor'), address } });
+        const r = await th.restart(seatId, { seat: seatId, reasons: ['old-build'], working: false, session: null, pane: paneAddress, cls: 'stale-build' }, now);
+        return { ok: r.ok, line: `${r.mode ? `${r.mode} · ` : ''}${r.line}` };
+      },
+      release(seatId, cell) {
+        const r = (require('../../kit/hand-release/live.js') as typeof import('../../kit/hand-release/live.js')).releaseHandLive({ seat: seatId, cell, event: 'released' });
+        if (!r) return { ok: false, line: `${seatId} ${cell} 반납 의식 실패(정책·시험 우주)` };
+        return { ok: r.status !== 'skipped', line: `${seatId} ${cell} 반납 ${r.status}${r.errors.length ? ` · ${r.errors.slice(0, 2).join(' · ')}` : ''}` };
+      },
+      build() { try { return (require('../../fed-observe/sources-live.js') as typeof import('../../fed-observe/sources-live.js')).installedBuildSha(); } catch { return null; } },
+      account: row => append(join(home, 'kpi-accountability.jsonl'), row),
+    },
     loops: liveLoopDeps(stateRoot, (() => {
       let posting: LoopExceptionDeps['post'] | null = null;
       return (key, to, body, kind) => {
@@ -311,38 +358,152 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
   };
 }
 
+/** RUN-DOCTOR-FULL-ELAN: which KPIs each action serves (the same table as agent.yaml `actions: serves`) — the contract's «action
+ *  record» test · repairs (run before cards in a tick). */
+const STALL_KPIS = ['stalled_hands_over_10m', 'hand_stall_p50_min', 'hands_stalled_min', 'stall_to_resolve_p50'];
+const ELAN_SERVES: Readonly<Record<string, readonly string[]>> = {
+  diagnose: ['re_success_ratio'], 'retry-other-host': ['re_success_ratio'],
+  'safe-approve': STALL_KPIS, 'retarget-hand': [...STALL_KPIS, 'hands_idle_with_work'], 'deadline-card': [...STALL_KPIS, 'hands_idle_with_work'],
+  'escalate-stall': [...STALL_KPIS, 'hands_idle_with_work'], 'restart-hand': STALL_KPIS, 'provider-repair': STALL_KPIS, 'release-lease': [...STALL_KPIS, 'hands_idle_with_work'],
+};
+const ELAN_REPAIRS = new Set(['safe-approve', 'retarget-hand', 'restart-hand', 'provider-repair', 'release-lease']);
 const retryKey = (g: Pick<RedGate, 'pr' | 'head'>): string => `${g.pr ?? 'x'}-${g.head.slice(0, 12)}`;
 
 export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
+  const accountability = new WeakMap<BodyCtx, { readings: readonly KpiReading[]; organs: Readonly<Record<string, string>>; demand: number | null; kpi: number | null }>();
   // the last observation's loop exceptions (an action only touches what observe just saw)
   let loops = new Map<string, LoopFault>(); let railAt: number | null = null; let cases: Case[] = [];
   let hotAlerts = new Map<string, OverlapAlert>();
   /** RUN-DOCTOR-HAND-STALL-OWNER — the last observation's hand verdicts (an action only touches what observe just saw). */
   let stalls = new Map<string, HandStall>();
+  /** RUN-DOCTOR-FULL-ELAN — the last observation's Elan rows (seat → row) ⊕ the facet the resident organs read. */
+  let elanRows = new Map<string, ElanHandRow>(); let elanFacet: ElanObservation['elan'] | undefined;
+  let elanKpis: { handsStalledMin: number; stallToResolveP50: number; handsIdleWithWork: number } | null = null;
+  const elanPolicy = (): StallElanPolicy | null => {
+    try { return { demandMin: pn('stall_demand_min'), releaseAfterMin: pn('stall_release_after_min'), providerRepeat: pn('provider_error_repeat'), choiceHandsMax: pn('brain_choice_hands_max') }; }
+    catch { return null; }   // agent.yaml without the Elan numbers = the plain ladder
+  };
+  const elanMark = (s: Pick<HandStall, 'seat' | 'kind' | 'sinceMs'>, action: string): string => `stall:${s.seat}:${s.kind}:${s.sinceMs}:${action}`;
+  /** The rules' next step for one Elan row (the same function plan() runs — the facet's «rules' view» counts it). Fences:
+   *  a hand on an approval prompt is never typed into (a mail answer does not unblock the prompt — only the receipt door) ·
+   *  release only from an errored / unreachable hand · restart only a stale build. */
+  const elanRule = (r: ElanHandRow, s: HandStall, nowMs: number, policy: HandStallPolicy, marks: Readonly<Record<string, string>>, p: StallElanPolicy): { action: string; why: string } | null => {
+    const done = (a: string): boolean => marks[elanMark(s, a)] !== undefined;
+    const held = (r.heldCells ?? []).length > 0;
+    const release = held && r.minutes >= p.releaseAfterMin && !done('release-lease') ? { action: 'release-lease', why: `${r.seat} ${r.elanKind} ${r.minutes}분 · WIP ${(r.heldCells ?? []).join(',')} — 임대 반납 → DSP 재배정` } : null;
+    const card = (to: string): { action: string; why: string } | null => {
+      if (!done('deadline-card')) return { action: 'deadline-card', why: `${r.seat} ${r.elanKind} ${r.minutes}분 — 주인 ${to} 에 기한` };
+      const at = Date.parse(marks[elanMark(s, 'deadline-card')] ?? '');
+      // the deadline of this kind's rung (approval has none in hand-stall.yaml → the decision rung's: a person decides either way)
+      const dl = policy.ladder[s.kind]?.deadline_min ?? policy.ladder.decision?.deadline_min;
+      return dl !== undefined && Number.isFinite(at) && !done('escalate-stall') && nowMs - at >= dl * 60_000 ? { action: 'escalate-stall', why: `${r.seat} ${r.elanKind} — 기한 ${dl}분 넘김` } : null;
+    };
+    if (r.elanKind === 'host-down') return release ?? card(s.owner ?? 'GUARDIAN');
+    if (r.elanKind === 'stale-build') return !done('restart-hand') ? { action: 'restart-hand', why: `${r.seat} 옛 판(재기동 필요) — 같은 세션으로` } : card(s.owner ?? 'OP');
+    if (r.elanKind === 'provider-error') {
+      if (!done('provider-repair')) return { action: 'provider-repair', why: `${r.seat} 공급자 오류 — 이어가기 한 줄` };
+      if ((r.providerSeen ?? 0) >= p.providerRepeat && !done('provider-repair:switch')) return { action: 'provider-repair', why: `${r.seat} 공급자 오류 ${r.providerSeen}회 — 두뇌 전환 제안` };
+      return release ?? card(s.owner ?? 'GUARDIAN');
+    }
+    const step = stallStep(s, nowMs, policy, marks);
+    // fence: never type into a prompt (a mail answer does not unblock it) · after the card the prompt's owner gets a deadline
+    if (s.kind === 'approval') {
+      if (step && step.action !== 'retarget-hand') return { action: step.action, why: step.why };
+      const cardMin = policy.ladder.approval?.card_min ?? 0;
+      return done('deadline-card') || (step?.action === 'retarget-hand' && r.minutes >= cardMin) ? card(s.owner ?? 'OP') : null;
+    }
+    if (r.elanKind === 'silent' && release) return release;
+    return step ? { action: step.action, why: step.why } : null;
+  };
   const observeStalls = async (ctx: BodyCtx, facts: string[]): Promise<Subject[]> => {
-    stalls = new Map();
+    stalls = new Map(); elanRows = new Map(); elanFacet = undefined; elanKpis = null;
     if (!deps.handStall) return [];
     let views: readonly HandView[] | null = null; let policy: HandStallPolicy;
     try { policy = deps.handStall.policy(); } catch (e) { facts.push(`hand-stall.yaml 읽기 실패 — ${String(e).slice(0, 80)}`); return []; }
     try { views = await deps.handStall.views(ctx.now); } catch { views = null; }
     if (!views) {
-      const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min: null, over10: null, total: null, byKind: {} });
+      const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min: null, over10: null, total: null, byKind: {}, handsStalledMin: null, stallToResolveP50: null, handsIdleWithWork: null });
       facts.push('손 상태 읽기 실패(모름)', kpi?.line ?? 'hand-stall-kpi 기록 장치 없음(미측정)');
       return [];
     }
-    const all = views.map(v => classifyHand(v, ctx.now.getTime(), policy)).filter((s): s is HandStall => s !== null);
+    const nowMs = ctx.now.getTime();
+    const all = views.map(v => classifyHand(v, nowMs, policy)).filter((s): s is HandStall => s !== null);
     const sum = handStallSummary(all, policy);
     const waiting = all.filter(s => s.kind !== 'working' && (s.kind !== 'idle' || s.hasWork === true));
     const mins = waiting.map(s => s.minutes).sort((a, b) => a - b);
     const p50Min = mins.length === 0 ? 0 : mins[Math.floor((mins.length - 1) / 2)]!;
     const byKind = Object.fromEntries(Object.keys(policy.labels).map(k => [k, waiting.filter(s => s.kind === k && s.minutes >= 10).length]));
-    const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min, over10: waiting.filter(s => s.minutes >= 10).length, total: waiting.length, byKind });
+    let over10 = waiting.filter(s => s.minutes >= 10).length;
+    for (const s of all) if (s.kind !== 'working') stalls.set(`stall:${s.seat}`, s);
+    // ── RUN-DOCTOR-FULL-ELAN: the screen classes (stale build · provider error) ⊕ hosts no listing reached → Elan rows ──
+    const ep = elanPolicy();
+    const marks: Record<string, string> = ctx.state ? (ctx.state.marks ??= {}) : {};
+    if (ep) {
+      const sig = (() => { try { return deps.elan?.signatures?.() ?? null; } catch { return null; } })();
+      const th = sig ? require('../../kit/tab-health/index.js') as typeof import('../../kit/tab-health/index.js') : null;
+      const viewOf = new Map(views.map(v => [v.seat.toUpperCase(), v]));
+      const firstSeen = (key: string): number => { const t = Date.parse(marks[key] ?? ''); if (Number.isFinite(t)) return t; marks[key] = ctx.now.toISOString(); return nowMs; };
+      const inputs: HandInput[] = [];
+      const seen = new Set<string>();
+      for (const c of all) {
+        const seat = c.seat.toUpperCase(); seen.add(seat);
+        const cls = th ? th.screenClass(viewOf.get(seat)?.screen, sig) : null;
+        const provider = cls === 'llm-error-stopped' || cls === 'quota-exhausted';
+        const pk = `elan:prov:${seat}`;
+        const providerSeen = provider ? Number(marks[pk] ?? 0) + 1 : 0;
+        if (provider) marks[pk] = String(providerSeen); else delete marks[pk];
+        if (c.heldCells?.length) marks[`elan:held:${seat}`] = c.heldCells.join(',');
+        delete marks[`elan:down:${seat}`];
+        const screenKind = cls === 'stale-build' || provider;
+        let s = c;
+        if (screenKind && c.kind !== 'approval') {
+          // the classifier saw it working / waiting — the screen says otherwise: one wait, timed from the first look
+          const since = firstSeen(`elan:seen:${seat}:${cls}`);
+          s = { ...c, kind: cls === 'stale-build' ? 'silent' : 'dependency', sinceMs: since, minutes: Math.max(0, Math.floor((nowMs - since) / 60_000)), owner: cls === 'stale-build' ? 'OP' : 'GUARDIAN', why: `화면: ${cls}`, source: 'screen' };
+          stalls.set(`stall:${c.seat}`, s);
+        } else for (const k of Object.keys(marks)) if (k.startsWith(`elan:seen:${seat}:`)) delete marks[k];
+        const heldMark = marks[`elan:held:${seat}`];
+        inputs.push({ seat: c.seat, address: c.address, host: c.host, kind: c.kind, minutes: s.minutes, sinceMs: s.sinceMs, ...(s.owner ? { owner: s.owner } : {}), ...(c.hasWork !== undefined ? { hasWork: c.hasWork } : {}),
+          ...(c.heldCells?.length ? { heldCells: c.heldCells } : heldMark ? { heldCells: heldMark.split(',') } : {}),
+          ...(c.approval ? { approvalSafe: approvalVerdict(c.approval.command, c.approval.reason, policy).ok } : {}),
+          screenClass: cls, providerSeen, carded: marks[elanMark(s, 'deadline-card')] !== undefined });
+      }
+      // a hand whose host listed no pane (census «unobserved»): not idle, not gone — host down for the ladder
+      let down: readonly { seat: string; host: string }[] | null = null;
+      try { down = deps.elan?.unobserved ? await deps.elan.unobserved(ctx.now) : []; } catch { down = null; }
+      if (down === null) facts.push('엘란 발견 — 워커 센서스 패널 목록 읽기 실패(호스트 다운 판정 모름)');
+      for (const d of down ?? []) {
+        const seat = d.seat.toUpperCase();
+        if (seen.has(seat)) continue;
+        const since = firstSeen(`elan:down:${seat}`);
+        const held = marks[`elan:held:${seat}`];
+        const s: HandStall = { seat, address: `${d.host}:?`, host: d.host, kind: 'dependency', owner: 'GUARDIAN', sinceMs: since, minutes: Math.max(0, Math.floor((nowMs - since) / 60_000)), source: 'clock', why: `호스트 ${d.host} 패널 목록 없음`, ...(held ? { heldCells: held.split(',') } : {}) };
+        stalls.set(`stall:${seat}`, s);
+        inputs.push({ seat, address: s.address, host: d.host, kind: 'dependency', minutes: s.minutes, sinceMs: since, owner: 'GUARDIAN', ...(held ? { heldCells: held.split(',') } : {}), hostDown: true, carded: marks[elanMark(s, 'deadline-card')] !== undefined });
+      }
+      const rows = elanHandRows(inputs).map(r => {
+        const s = stalls.get(`stall:${r.seat}`);
+        return { ...r, ruleStep: s ? elanRule(r, s, nowMs, policy, marks, ep)?.action ?? null : null };
+      });
+      for (const r of rows) elanRows.set(r.seat.toUpperCase(), r);
+      elanFacet = stallElanFacet(rows, ep, { name: 'stalled_hands_over_10m', target: pn('stalled_hands_over_10m_max'), dir: 'at_most' });
+      let prev: ResolveState = EMPTY_RESOLVE;
+      try { prev = marks['elan:resolve'] ? JSON.parse(marks['elan:resolve']) as ResolveState : EMPTY_RESOLVE; } catch { prev = EMPTY_RESOLVE; }
+      const tr = trackResolve(prev, rows.map(r => ({ key: `${r.seat}:${r.elanKind}:${r.sinceMs}`, sinceMs: r.sinceMs })), nowMs, pn('stall_resolve_window_h'));
+      marks['elan:resolve'] = JSON.stringify(tr.next);
+      elanKpis = stallKpis(rows, tr.p50);
+      over10 = elanFacet.demand;
+      const kinds = rows.reduce<Record<string, number>>((m, r) => ({ ...m, [r.elanKind]: (m[r.elanKind] ?? 0) + 1 }), {});
+      facts.push(`엘란 손 사다리 — 멈춘 손 ${rows.length}${rows.length ? ` (${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(' · ')})` : ''} · 최장 ${elanKpis.handsStalledMin}분 · 해소 p50 ${elanKpis.stallToResolveP50}분(방금 해소 ${tr.resolvedNow}) · 일감 있는 유휴 ${elanKpis.handsIdleWithWork}`);
+    }
+    const build = deps.elan?.build?.() ?? null;
+    const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min, over10, total: waiting.length, byKind, ...(elanKpis ? { ...elanKpis, build } : {}) });
     facts.push(sum.summaryLine, ...sum.lines.slice(0, 12), kpi?.line ?? 'hand-stall-kpi 기록 장치 없음(미측정)');
     const subjects: Subject[] = [];
-    for (const s of all) {
-      if (s.kind === 'working') continue;
-      stalls.set(`stall:${s.seat}`, s);
-      subjects.push({ id: `stall:${s.seat}`, kind: `stall-${s.kind}`, summary: `${s.seat} ${policy.labels[s.kind]}${s.owner ? ` · 주인 ${s.owner}` : ''} · ${s.minutes}분 · ${s.why}`, ageMin: s.minutes });
+    for (const s of stalls.values()) {
+      const r = elanRows.get(s.seat.toUpperCase());
+      const label = r && !(r.elanKind in policy.labels) ? r.elanKind : policy.labels[s.kind];
+      subjects.push({ id: `stall:${s.seat}`, kind: `stall-${r?.elanKind ?? s.kind}`, summary: `${s.seat} ${label}${s.owner ? ` · 주인 ${s.owner}` : ''} · ${s.minutes}분 · ${s.why}`, ageMin: s.minutes });
     }
     return subjects;
   };
@@ -427,7 +588,34 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     const extra = [...questionCards, ...loopStallCards];
-    return { ...obs, subjects: [...obs.subjects, ...stallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}) };
+    const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
+    return elanPolicy() ? elanContract(out, ctx) : out;
+  };
+  /** RUN-DOCTOR-FULL-ELAN — the «엘란 지능 계약» for this tick: every KPI in breach gets an action record or a «missing organ»
+   *  record (silence = defect) · an unreadable KPI source is a record, never «?» · the activation proof (build sha) is one
+   *  fact line ⊕ one `elanous logs` row per tick. */
+  const elanContract = (out: ElanObservation, ctx: BodyCtx): ElanObservation => {
+    const ok = (v: number | null, t: number, dir: 'at_most' | 'at_least'): boolean | null => (v === null ? null : dir === 'at_most' ? v <= t : v >= t);
+    const k = elanKpis; const stallSrc = 'els federation rows ⊕ hand-stall views';
+    const readings = [
+      { name: 're_success_ratio', value: out.kpi, ok: ok(out.kpi, pn('re_success_ratio_min'), 'at_least'), source: 'RES evidence PREGATE-RED/GREEN' },
+      { name: 'stalled_hands_over_10m', value: elanFacet?.demand ?? null, ok: ok(elanFacet?.demand ?? null, pn('stalled_hands_over_10m_max'), 'at_most'), source: stallSrc },
+      { name: 'hands_stalled_min', value: k?.handsStalledMin ?? null, ok: ok(k?.handsStalledMin ?? null, pn('hands_stalled_min_max'), 'at_most'), source: stallSrc },
+      { name: 'stall_to_resolve_p50', value: k?.stallToResolveP50 ?? null, ok: ok(k?.stallToResolveP50 ?? null, pn('stall_to_resolve_p50_max'), 'at_most'), source: stallSrc },
+      { name: 'hands_idle_with_work', value: k?.handsIdleWithWork ?? null, ok: ok(k?.handsIdleWithWork ?? null, pn('hands_idle_with_work_max'), 'at_most'), source: stallSrc },
+    ];
+    // why no organ can act (named by the body): every rung already ran for the waiting hands → the self-check / brain's turn
+    const ranOut = [...elanRows.values()].filter(r => !r.ruleStep).map(r => r.seat);
+    const stallWhy = ranOut.length ? `규칙 사다리 소진(${ranOut.slice(0, 4).join(',')}) — 기한 카드 대기 · 자기 점검/두뇌 몫` : undefined;
+    const organs: Record<string, string> = {
+      re_success_ratio: '실패마다 진단·재실행 완료 — 회복은 작성자 몫(카드 보냄)',
+      ...(stallWhy ? { stalled_hands_over_10m: stallWhy, hands_stalled_min: stallWhy, stall_to_resolve_p50: stallWhy, hands_idle_with_work: stallWhy } : {}),
+    };
+    accountability.set(ctx, { readings, organs, demand: elanFacet?.demand ?? null, kpi: elanFacet?.kpi?.value ?? null });
+    const build = (() => { try { return deps.elan?.build?.() ?? null; } catch { return null; } })();
+    // Before execution, only source status and breaches are known; never present a plan as an action.
+    const rows = accountKpis(readings, [], ELAN_SERVES, organs);
+    return { ...out, facts: [...out.facts, rows.length ? 'KPI accountability pending tick outcome' : accountLine(rows), `엘란 활성 — run-doctor 상주 엘란 build ${build ? build.slice(0, 12) : '모름'}`] };
   };
   const observeSync = (ctx: BodyCtx): Observation => {
     const nowMs = ctx.now.getTime();
@@ -530,8 +718,10 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     for (const s of obs.subjects) {
       if (s.kind.startsWith('stall-')) {
         const st = stalls.get(s.id);
-        const step = st && stallPolicy ? stallStep(st, ctx.now.getTime(), stallPolicy, marks) : null;
-        if (step) (step.action === 'safe-approve' || step.action === 'retarget-hand' ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
+        // RUN-DOCTOR-FULL-ELAN: an Elan row takes the Elan ladder (host down · stale build · provider error · approval fence)
+        const er = st ? elanRows.get(st.seat.toUpperCase()) : undefined; const ep = er ? elanPolicy() : null;
+        const step = st && stallPolicy ? (er && ep ? elanRule(er, st, ctx.now.getTime(), stallPolicy, marks, ep) : stallStep(st, ctx.now.getTime(), stallPolicy, marks)) : null;
+        if (step) (ELAN_REPAIRS.has(step.action) ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
         continue;
       }
       if (s.kind === 'loop-exception') {
@@ -568,7 +758,19 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       const msg = error instanceof Error ? error.message : String(error);
       return { ok: false, line: `${r.line} — 영수 쓰기 실패(${msg.slice(0, 120)})` };
     }
-    if (r.ok && ctx.state) (ctx.state.marks ??= {})[stallMarkKey(s, action)] = ctx.now.toISOString();
+    if (r.ok && ctx.state) {
+      const marks = (ctx.state.marks ??= {});
+      const key = action === 'retarget-hand' && s.kind === 'idle' && s.heldCells?.length && !s.resolvedWait
+        ? idleNudgeKey(s, nextIdleNudge(s, marks)) : stallMarkKey(s, action);
+      marks[key] = ctx.now.toISOString();
+    }
+    return r;
+  };
+  /** RUN-DOCTOR-FULL-ELAN rungs: the ledger row first (fail-closed like stallDone) · then the mark for this wait. */
+  const elanDone = (ctx: BodyCtx, s: HandStall, action: string, r: { ok: boolean; line: string }, owner?: string): { ok: boolean; line: string } => {
+    try { deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...(owner ? { owner } : {}) }); }
+    catch (error) { return { ok: false, line: `${r.line} — 영수 쓰기 실패(${(error instanceof Error ? error.message : String(error)).slice(0, 120)})` }; }
+    if (r.ok && ctx.state) (ctx.state.marks ??= {})[elanMark(s, action)] = ctx.now.toISOString();
     return r;
   };
   const actions: AgentBody['actions'] = {
@@ -588,6 +790,11 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     },
     'retarget-hand': {
       describe: '판정·착지·pregate·의존 대기(또는 일감 있는 유휴) 손에 한 줄(els 1급 문 federation do · 바쁘면 줄 서기): «주차 확인 → eln work next» — 같은 대기에 한 번 · 되돌림 없음(안내 한 줄)',
+      cooldownMin(target) {
+        const s = stalls.get(target);
+        return s?.kind === 'idle' && s.heldCells?.length && !s.resolvedWait
+          ? deps.handStall?.policy().ledgerBound.idleReminderMin : undefined;
+      },
       async run(target, ctx): Promise<ActionResult> {
         const s = stalls.get(target);
         if (!s || !deps.handStall || !deps.continueHand) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
@@ -605,11 +812,58 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const s = stalls.get(target);
         if (!s || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
         const policy = deps.handStall.policy();
-        const to = s.owner ?? policy.ladder[s.kind]?.owner ?? policy.escalateTo;
-        const id = deps.handStall.post(stallCardKey(s, to), to, deadlineCardBody(s, ctx.now.getTime(), policy));
+        const to = s.kind === 'idle' && s.heldCells?.length ? 'DSP' : s.owner ?? policy.ladder[s.kind]?.owner ?? policy.escalateTo;
+        const body = s.kind === 'idle' && s.heldCells?.length
+          ? `[RUN-DOCTOR · 재배정 요청] ${s.seat} 보유 칸 ${s.heldCells.join(', ')} — 3회 깨운 뒤에도 유휴. 현재 writer와 상태를 확인하고 중복 없이 다른 손에 재배정하라.`
+          : deadlineCardBody(s, ctx.now.getTime(), policy);
+        const id = deps.handStall.post(stallCardKey(s, to), to, body);
         const r = { ok: id !== false, line: id === false ? `${s.seat} → ${to} 기한 카드 우편 실패` : `${s.seat} → ${to} 기한 카드${id === null ? '(이미 보냄)' : ` #${id}`}` };
         const rec = stallDone(ctx, s, 'deadline-card', r, { owner: to });
         return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(rec.ok ? { undo: '없음 — 카드 한 장(멱등 키)' } : {}) };
+      },
+    },
+    // ── RUN-DOCTOR-FULL-ELAN rungs (each reuses an existing door · one ledger row · one mark per wait) ──
+    'restart-hand': {
+      describe: '옛 판(«⟳ 재기동 필요») 손을 같은 세션으로 다시 띄운다 — hand-tab-health 의 문(seat-control migrate → exit+resume → 새 세션+HANDOFF) · 맥락 유지 · 대기당 1회',
+      async run(target, ctx): Promise<ActionResult> {
+        const s = stalls.get(target);
+        if (!s || !deps.elan) return { ok: false, line: `${target}: 방금 관측에서 옛 판 손이 아니다` };
+        const r = await deps.elan.restart(s.seat, s.address, ctx.now).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
+        const rec = elanDone(ctx, s, 'restart-hand', r);
+        return { ok: rec.ok, line: `${s.seat} 재기동 — ${rec.line}`, ref: target, ...(rec.ok ? { undo: '없음 — 같은 세션으로 다시 연 것뿐(맥락 유지) · 다음 관측에서 화면 확인' } : {}) };
+      },
+    },
+    'provider-repair': {
+      describe: '공급자 오류(«Could not process the request» · 한도) 손: 첫 번째 = 이어가기 한 줄(hand-tab-screen.yaml resume_text) · provider_error_repeat 회 넘게 반복 = 수호자(LLM 공급)에 두뇌 전환 제안 한 장(유료 전환은 대표)',
+      cooldownMin: () => 0,   // two stages, each once per wait (marks) — the card cooldown would hold the proposal 30 min behind the resume
+      async run(target, ctx): Promise<ActionResult> {
+        const s = stalls.get(target); const r0 = s ? elanRows.get(s.seat.toUpperCase()) : undefined;
+        if (!s || !r0 || !deps.elan || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 공급자 오류 손이 아니다` };
+        const marks = ctx.state?.marks ?? {};
+        if (marks[elanMark(s, 'provider-repair')] === undefined) {
+          const sig = deps.elan.signatures?.() ?? null;
+          if (!sig || !deps.continueHand) return elanDone(ctx, s, 'provider-repair', { ok: false, line: `${s.seat} 이어가기 문 없음` });
+          const r = await deps.continueHand(s.address, sig.resumeText).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
+          return { ...elanDone(ctx, s, 'provider-repair', r), ref: target, undo: '없음 — 이어가기 한 줄' };
+        }
+        const id = deps.handStall.post(`elan-provider-switch:${s.seat}:${s.sinceMs}`, 'GUARDIAN', `[RUN-DOCTOR · 두뇌 전환 제안] ${s.seat} 공급자 오류 ${r0.providerSeen ?? '?'}회 연속(${r0.screenClass ?? '?'}) — 이어가기로 안 풀림. 이 손의 두뇌를 다른 구독 경로로(/model · llm mix) · 유료 전환은 대표 결정 · 손 주소 ${s.address}`);
+        const r = { ok: id !== false, line: id === false ? `${s.seat} → GUARDIAN 전환 제안 실패` : `${s.seat} → GUARDIAN 두뇌 전환 제안${id === null ? '(이미 보냄)' : ` #${id}`}` };
+        return { ...elanDone(ctx, s, 'provider-repair:switch', r, 'GUARDIAN'), ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, undo: '없음 — 제안 한 장' };
+      },
+    },
+    'release-lease': {
+      describe: '오류·호스트 다운·무출력 손이 stall_release_after_min 넘게 WIP 를 쥐고 있으면 반납 의식(eln work release · 일은 보관 가지로) → DSP 에 재배정 카드 — 대기당 1회',
+      run(target, ctx): ActionResult {
+        const s = stalls.get(target); const r0 = s ? elanRows.get(s.seat.toUpperCase()) : undefined;
+        const cells = r0?.heldCells ?? s?.heldCells ?? [];
+        if (!s || !deps.elan || !deps.handStall || !cells.length) return { ok: false, line: `${target}: 방금 관측에서 WIP 를 쥔 멈춘 손이 아니다` };
+        const elan = deps.elan;
+        const done = cells.map(c => ({ cell: c, ...elan.release(s.seat, c) }));
+        const freed = done.filter(d => d.ok).map(d => d.cell);
+        const id = freed.length ? deps.handStall.post(`elan-release:${s.seat}:${s.sinceMs}`, 'DSP', `[RUN-DOCTOR · 재배정 요청] ${s.seat}(${r0?.elanKind ?? s.kind} ${s.minutes}분 · ${s.why}) 의 칸 ${freed.join(', ')} 을 반납했다 — 다른 손에 배정하라(일은 보관 가지에 있다)`) : false;
+        const r = { ok: freed.length > 0, line: `${done.map(d => d.line).join(' · ')}${freed.length ? ` · DSP 카드${id === null ? '(이미 보냄)' : id === false ? ' 실패' : ` #${id}`}` : ''}` };
+        if (r.ok && ctx.state?.marks) delete ctx.state.marks[`elan:held:${s.seat.toUpperCase()}`];
+        return { ...elanDone(ctx, s, 'release-lease', r, 'DSP'), ref: target, ...(r.ok ? { undo: `칸 ${freed.join(',')} 의 owner 를 ${s.seat} 로 되돌리기(eln release checklist) · 일은 hand-release 보관 가지` } : {}) };
       },
     },
     'escalate-stall': {
@@ -701,5 +955,14 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       },
     },
   };
-  return { observe, plan, actions };
+  return { observe, plan, actions, onTickEnd(ctx, acted) {
+    const snapshot = accountability.get(ctx);
+    if (!snapshot) return;
+    accountability.delete(ctx);
+    const rows = accountKpis(snapshot.readings, acted, ELAN_SERVES, snapshot.organs);
+    const at = ctx.now.toISOString();
+    for (const r of rows) { try { deps.elan?.account?.({ at, ...r }); } catch { /* observation only */ } }
+    const build = (() => { try { return deps.elan?.build?.() ?? null; } catch { return null; } })();
+    if (deps.elan) try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loop', 'run-doctor-elan', { build, demand: snapshot.demand, kpi: snapshot.kpi, contract: rows.map(r => `${r.kpi}:${r.verdict}`) }); } catch { /* observation only */ }
+  } };
 }

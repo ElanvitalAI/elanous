@@ -56,13 +56,17 @@ function writeGrokSubscriptionCredential(): void {
 beforeEach(() => {
   // These cases exercise the real provider decision, including its failure
   // branch, even when the gate Pod enables the separate fake-provider lane.
-  for (const k of ['ELANOUS_TEST_FAKE_LLM', 'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'TIMELYROUTER_API_KEY', 'TIMELYROUTER_BASE_URL', 'TIMELYROUTER_MODEL', 'LOCAL_LLM_URL']) {
+  for (const k of ['ELANOUS_LLM_MODE', 'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_SIM_UNIVERSE', 'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'TIMELYROUTER_API_KEY', 'TIMELYROUTER_BASE_URL', 'TIMELYROUTER_MODEL', 'LOCAL_LLM_URL']) {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
+  // Exercise real selection under bun test without enabling live provider calls.
+  process.env.ELANOUS_LLM_MODE = 'real';
   // Redirect the OAuth store to a tmp dir so tests can't leak into
   // (or read from) the user's real ~/.config/elanous/auth.json.
   tmpXdg = mkdtempSync(join(tmpdir(), 'llm-cfg-'));
+  savedEnv.ELANOUS_STATE_DIR = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = join(tmpXdg, 'state');
   savedEnv.HOME = process.env.HOME;
   savedEnv.XDG_CONFIG_HOME = process.env.XDG_CONFIG_HOME;
   savedEnv.CODEX_HOME = process.env.CODEX_HOME;
@@ -535,16 +539,14 @@ describe('getProviderForConfig — auto fallthrough', () => {
     expect(p.name).toBe('grok');
   });
 
-  test('provider=auto + GROK env without subscriptions → env-driven grok provider', () => {
+  test('provider=auto + GROK env without subscriptions does not select paid Grok', () => {
     process.env.XAI_API_KEY = 'xai-env';
     const cfg = baseUserConfig();
-    const p = getProviderForConfig(cfg);
-    const decision = decideProviderForConfig(cfg);
-    expect(p.name).toBe('grok');
-    expect(decision.provider).toBe('auto:grok');
-    expect(decision.auth).toBe('apikey');
-    // Auto path uses the module-level singleton — verify identity.
-    expect(p).toBe(PROVIDERS.grok);
+    expect(decideProviderForConfig(cfg)).toEqual({ provider: 'auto', model: '(none)', auth: 'none' });
+    expect(() => getProviderForConfig(cfg)).toThrow('No LLM provider available');
+    process.env.OPENAI_API_KEY = 'sk-env';
+    expect(decideProviderForConfig(cfg).provider).toBe('auto:openai');
+    expect(getProviderForConfig(cfg).name).toBe('openai');
   });
 
   test('provider=auto + OPENAI_API_KEY and no model selects OpenAI in decision, runtime, and summary paths', () => {

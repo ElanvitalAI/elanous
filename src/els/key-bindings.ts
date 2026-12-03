@@ -34,7 +34,7 @@ export interface KeyBinding {
   /** What the person reads: «ctrl+b j / l / n». */
   readonly chord: string;
   /** 'mouse-copy' = a display-only row (ELS-PANE-COPY: the mouse gesture has no key). */
-  readonly action: KeyAction | TileAction | 'mouse-copy' | 'mouse-resize';
+  readonly action: KeyAction | TileAction | 'mouse-copy' | 'mouse-resize' | 'mouse-split' | 'mouse-split-resize';
   readonly label: string;
   readonly group: ShortcutGroup;
   readonly context: ShortcutContext;
@@ -74,6 +74,9 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: [','], action: 'rename-tab', label: 'Rename the tab', group: 'Panes & tabs' }),
   row({ keys: ['m'], action: 'move-tab', label: 'Move the tab to a workspace', group: 'Panes & tabs' }),
   row({ keys: ['x'], action: 'close', label: 'Close the tab', group: 'Panes & tabs' }),
+  // ELS-RIGHTCLICK-SPLIT (대표 12-03 · herdr): the split lives on the mouse — display rows only.
+  row({ keys: [], chord: 'Right click', action: 'mouse-split', label: 'Split right / down · close the pane', group: 'Panes & tabs', prefix: false, parse: false }),
+  row({ keys: [], chord: 'Mouse drag', action: 'mouse-split-resize', label: 'Resize at a split border (double click: equal)', group: 'Panes & tabs', prefix: false, parse: false }),
   row({ keys: ['S'], action: 'capsule-steer', label: 'Steer capsule tab', group: 'Panes & tabs' }),
   row({ keys: ['P'], action: 'capsule-promote', label: 'Promote capsule to hand tab', group: 'Panes & tabs' }),
   row({ keys: ['b', 's'], action: 'toggle-sidebar', label: 'Collapse or expand the side list', group: 'Panes & tabs' }),

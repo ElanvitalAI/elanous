@@ -75,6 +75,66 @@
       "expect": "green",
       "reason": "MISSION-NAME-ONE S5 (WORKER-UNIFY §6-6): scripted agent-mission PTY registers in WorkerRegistryStore (working->needs-approval->working->done, plus stalled->failed), mission-out stdout emits contract WorkerEvents, and eln mission status JSON carries literal workerState (seeds 1..5, --engine both)",
       "greenSince": "2026-12-01"
+    },
+    "worker/SUBAGENT-FANOUT-30": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: 30 fan-out items over 11 local slots place 11 local · worker-b 10 · worker-a 9, deliver 30 notifications with 30 distinct task ids, peak 30, 0 leases left (seed-shuffled completion order)",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-HOST-OFFLINE": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: worker-b offline re-dispatches its 10 children (pod-a 5 · local queue 5), every task delivered once, end byHost local 16 · worker-a 9 · pod-a 5",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-CHILD-CRASH": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: a remote child crash is exactly one failure notification naming the host and its lease is released; the other 14 deliver",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-TURN-ENDED": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: 20 results arrive at the session sink after the parent turn ended",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-NESTED": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: a launch at depth 1 is refused with one line, nothing runs, no notification",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-BUDGET-CAP": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: max_remote_per_session 5 sends 5 remote and 14 wait locally; all 30 deliver (local 25)",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-DUPLICATE": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: the first result per task id wins; the in-flight attempt and a late copy are dropped and counted (2)",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/MAP-REDUCE-30-SHARDS": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: 30 shards over 11 local slots place local 11 · worker-b 10 · worker-a 9, fan in 30 ok with 0 leases, reduce in shard order, decision pass, 31 progress events",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-HOST-DIES": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: worker-b dies mid-shard, its 10 shards re-dispatch (pod-a 5 · local 5), every shard answered once (byHost local 16 · worker-a 9 · pod-a 5), 0 leases",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-SHARD-FAILS": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: shard s7 always fails, is retried once, the run fans in 29 ok · 1 failed and decides fallback naming s7",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-DUPLICATE": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: an early out-of-band result for s12 wins, the in-flight attempt and a late copy are dropped (1 counted inside the run), 0 leases",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-CANCEL": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: cancel mid-run answers every shard once (3 ok · 37 cancelled), releases every lease, drops 31 late answers (31 were running · remote live cap 20) and decides cancelled",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
     }
   }
 }

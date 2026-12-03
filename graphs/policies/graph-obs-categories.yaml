@@ -1,0 +1,27 @@
+version: 1
+description: Declarative observation categories and event vocabularies for graph-runner lifecycle (GRAPH-OBS-CATEGORIES · GAP row 37).
+categories:
+  graph.publish:
+    - validated
+    - published
+    - rolled-back
+    - rejected
+  graph.design:
+    - diagnose-done
+    - revision-proposed
+    - revision-applied
+    - cap-hit
+  graph.loop:
+    - loop-started
+    - iteration
+    - stop
+    - budget-exhausted
+    - reentered
+    - revision-published
+  plugin.bundle:
+    - loaded
+    - skill-bound
+    - capability-opened
+    - activated
+    - rolled-back
+    - ratchet-violation

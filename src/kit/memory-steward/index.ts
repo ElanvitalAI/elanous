@@ -32,6 +32,9 @@ export interface MemoryStewardPack {
   readonly archiveDir: string;
   readonly lockFile: string;
   readonly stateFile: string;
+  /** Optional regex whose 1st capture group is a time-stamped series family (e.g. `mail-digest-TC` of
+   *  `mail-digest-TC-20261203-1334`) — absent = no series retention. Vocabulary, so it lives in the pack. */
+  readonly seriesNamePattern?: string;
 }
 
 export interface MemoryStewardPolicy {
@@ -43,6 +46,8 @@ export interface MemoryStewardPolicy {
   readonly maxCardBytes: number;
   readonly maxSeatsPerTick: number;
   readonly dedupSimilarityFloor: number;
+  /** Newest cards kept per time-stamped series family; older ones are archived (lossless, `_steward_archive/series-*`). */
+  readonly seriesKeepLatest?: number;
 }
 
 export interface MemoryStewardKpi {
@@ -57,6 +62,8 @@ export interface CanaryQuestion {
   readonly id: string;
   readonly query: string;
   readonly expectedCard: string;
+  /** Cards that answer the same question equally (same query signature) — recalling any of them is a hit. */
+  readonly acceptCards?: readonly string[];
 }
 
 export interface CanarySeatResult {
@@ -87,6 +94,7 @@ export interface SeatConsolidationResult {
   readonly deduplicated: number;
   readonly supersededArchived: number;
   readonly expiredArchived: number;
+  readonly seriesArchived?: number;
   readonly activeSurviving: number;
   readonly oversizedSkipped: number;
   readonly staleRemaining: number;
@@ -98,12 +106,15 @@ export interface SeatConsolidationResult {
 export interface MemoryStewardState {
   kpi: MemoryStewardKpi;
   lastRunAt: string | null;
+  /** Start of the current KPI breach episode (null = not breached) — the L0 alert key, so one card per episode. */
+  breachSince?: string | null;
   seats: Record<string, {
     ok: boolean;
     at: string;
     deduplicated: number;
     supersededArchived: number;
     expiredArchived: number;
+    seriesArchived?: number;
     activeSurviving: number;
     staleRemaining: number;
     canaryHitRate: number;
@@ -171,8 +182,19 @@ export function parseMemoryStewardPack(yamlText: string): { pack: MemoryStewardP
   if (!lockFile) errors.push('lock_file must be a safe file name');
   const stateFile = typeof doc.state_file === 'string' && SAFE_NAME_RE.test(doc.state_file.trim()) ? doc.state_file.trim() : '';
   if (!stateFile) errors.push('state_file must be a safe file name');
+  let seriesNamePattern: string | undefined;
+  if (doc.series_name_pattern !== undefined) {
+    const raw = typeof doc.series_name_pattern === 'string' ? doc.series_name_pattern.trim() : '';
+    try {
+      if (!raw || !/\((?!\?)/u.test(raw)) throw new Error('needs one capture group');
+      new RegExp(raw, 'u');
+      seriesNamePattern = raw;
+    } catch (e) {
+      errors.push(`series_name_pattern invalid: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   if (errors.length > 0) return { pack: null, errors };
-  return { pack: { seats, cardKind, archiveDir, lockFile, stateFile }, errors: [] };
+  return { pack: { seats, cardKind, archiveDir, lockFile, stateFile, ...(seriesNamePattern ? { seriesNamePattern } : {}) }, errors: [] };
 }
 
 export function memoryStewardPolicy(readNum: (name: string) => number): MemoryStewardPolicy {
@@ -185,6 +207,7 @@ export function memoryStewardPolicy(readNum: (name: string) => number): MemorySt
     maxCardBytes: readNum('max_card_bytes'),
     maxSeatsPerTick: readNum('max_seats_per_tick'),
     dedupSimilarityFloor: readNum('dedup_similarity_floor'),
+    seriesKeepLatest: readNum('series_keep_latest'),
   };
 }
 
@@ -205,6 +228,7 @@ export function readStewardState(home: string, stateFile = 'memory-steward.json'
     return {
       kpi: parsed.kpi ?? emptyStewardState().kpi,
       lastRunAt: typeof parsed.lastRunAt === 'string' ? parsed.lastRunAt : null,
+    breachSince: typeof parsed.breachSince === 'string' ? parsed.breachSince : null,
       seats: parsed.seats && typeof parsed.seats === 'object' ? parsed.seats : {},
       failures: Array.isArray(parsed.failures) ? parsed.failures : [],
     };
@@ -309,9 +333,11 @@ export interface ConsolidationPlan {
   readonly duplicateArchives: readonly LoadedCard[];
   readonly supersededArchives: readonly LoadedCard[];
   readonly expiredArchives: readonly LoadedCard[];
+  readonly seriesArchives?: readonly LoadedCard[];
   readonly oversized: readonly LoadedCard[];
   readonly supersededNames: ReadonlySet<string>;
   readonly expiredNames: ReadonlySet<string>;
+  readonly seriesNames?: ReadonlySet<string>;
   readonly duplicateNames: ReadonlySet<string>;
 }
 
@@ -397,7 +423,46 @@ function mergeDuplicateGroup(group: readonly LoadedCard[]): { survivor: SeatMemo
   return { survivor: merged, changed, dropped };
 }
 
+/** Series retention options — the pack's family pattern ⊕ the policy's keep count. */
+export interface SeriesRetention { readonly pattern: string; readonly keepLatest: number }
+
+export function seriesRetentionOf(pack: Pick<MemoryStewardPack, 'seriesNamePattern'>, policy: Pick<MemoryStewardPolicy, 'seriesKeepLatest'>): SeriesRetention | undefined {
+  return pack.seriesNamePattern && policy.seriesKeepLatest !== undefined ? { pattern: pack.seriesNamePattern, keepLatest: policy.seriesKeepLatest } : undefined;
+}
+
+/** Split a pool into (kept, archived) by time-stamped series family: per family keep the newest `keepLatest` (name order —
+ *  the stamp is in the name — then mtime); pinned and crown- cards are never archived and do not use a slot. */
+function splitSeries(pool: readonly LoadedCard[], series: SeriesRetention | undefined): { kept: LoadedCard[]; archived: LoadedCard[] } {
+  if (!series || !Number.isFinite(series.keepLatest) || series.keepLatest < 0) return { kept: [...pool], archived: [] };
+  const re = new RegExp(series.pattern, 'u');
+  const families = new Map<string, LoadedCard[]>();
+  for (const c of pool) {
+    // pinned cards and crown- directive cards (own expiry/supersede rules) are never trimmed as a series
+    if (c.entry.pinned || c.entry.file.startsWith(CROWN_CARD_PREFIX)) continue;
+    const fam = re.exec(c.entry.name)?.[1];
+    if (!fam) continue;
+    const list = families.get(fam) ?? [];
+    list.push(c);
+    families.set(fam, list);
+  }
+  const archived = new Set<LoadedCard>();
+  for (const list of families.values()) {
+    const newestFirst = [...list].sort((a, b) => b.entry.name.localeCompare(a.entry.name) || b.mtimeMs - a.mtimeMs);
+    for (const c of newestFirst.slice(Math.floor(series.keepLatest))) archived.add(c);
+  }
+  return { kept: pool.filter(c => !archived.has(c)), archived: pool.filter(c => archived.has(c)) };
+}
+
 export function planSeatConsolidation(cards: readonly LoadedCard[], nowMs: number, maxCardBytes: number, dedupSimilarityFloor: number): ConsolidationPlan {
+  return planSeatConsolidationWithSeries(cards, nowMs, { maxCardBytes, dedupSimilarityFloor });
+}
+
+/** planSeatConsolidation ⊕ time-stamped series retention (pack series_name_pattern × policy series_keep_latest). */
+export function planSeatConsolidationWithSeries(
+  cards: readonly LoadedCard[], nowMs: number,
+  opts: { maxCardBytes: number; dedupSimilarityFloor: number; series?: SeriesRetention },
+): Required<ConsolidationPlan> {
+  const { maxCardBytes, dedupSimilarityFloor, series } = opts;
   const oversized: LoadedCard[] = [];
   const eligible: LoadedCard[] = [];
   for (const c of cards) {
@@ -422,15 +487,18 @@ export function planSeatConsolidation(cards: readonly LoadedCard[], nowMs: numbe
     }
   }
   const supersededArchives: LoadedCard[] = [];
-  const activePool: LoadedCard[] = [];
+  const unsupersededPool: LoadedCard[] = [];
   for (const c of nonExpired) {
     const baseName = c.entry.file.replace(/\.md$/iu, '');
     if (c.entry.triage?.supersededBy || replacedByMap.has(c.entry.name) || replacedByMap.has(baseName)) {
       supersededArchives.push(c);
     } else {
-      activePool.push(c);
+      unsupersededPool.push(c);
     }
   }
+
+  // 2b. Time-stamped series retention (e.g. one mail-digest card per bulk ack → 180 cards flood the core block)
+  const { kept: activePool, archived: seriesArchives } = splitSeries(unsupersededPool, series);
 
   // 3. Duplicate grouping on activePool (deterministic order)
   const sortedPool = [...activePool].sort((a, b) => a.entry.name.localeCompare(b.entry.name));
@@ -454,9 +522,11 @@ export function planSeatConsolidation(cards: readonly LoadedCard[], nowMs: numbe
     duplicateArchives,
     supersededArchives,
     expiredArchives,
+    seriesArchives,
     oversized,
     supersededNames: new Set(supersededArchives.map(c => c.entry.name)),
     expiredNames: new Set(expiredArchives.map(c => c.entry.name)),
+    seriesNames: new Set(seriesArchives.map(c => c.entry.name)),
     duplicateNames: new Set(duplicateArchives.map(c => c.entry.name)),
   };
 }
@@ -527,8 +597,11 @@ export function buildConsolidatedIndexText(opts: {
 
 // ── Canary Recall Quiz ────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** One question per distinct query signature. Digits are dropped from the query, so cards that differ only by a stamp
+ *  (a series) ask the SAME question — that question is answered by any card of the group (`acceptCards`), and it counts
+ *  once, so a 180-card series neither fails 179 unanswerable quizzes nor outweighs the seat's other cards. */
 export function buildAutoCanaryQuestions(survivors: readonly SeatMemoryEntry[]): CanaryQuestion[] {
-  const out: CanaryQuestion[] = [];
+  const byQuery = new Map<string, string[]>();
   for (const entry of survivors) {
     const tokens = [
       ...entry.name.split(/[-_]+/).filter(t => t.length >= 2 && !/^\d+$/u.test(t)),
@@ -536,7 +609,15 @@ export function buildAutoCanaryQuestions(survivors: readonly SeatMemoryEntry[]):
     ];
     const uniq = [...new Set(tokens)].slice(0, 6);
     if (uniq.length <= 1) continue;
-    out.push({ id: `canary:${entry.name}`, query: `${uniq.join(' ')} 확인`, expectedCard: entry.name });
+    const query = `${uniq.join(' ')} 확인`;
+    const group = byQuery.get(query) ?? [];
+    group.push(entry.name);
+    byQuery.set(query, group);
+  }
+  const out: CanaryQuestion[] = [];
+  for (const [query, names] of byQuery) {
+    const expectedCard = names[0]!;
+    out.push({ id: `canary:${expectedCard}`, query, expectedCard, ...(names.length > 1 ? { acceptCards: names } : {}) });
   }
   return out;
 }
@@ -582,7 +663,7 @@ export function runCanaryQuiz(opts: {
     for (const n of names) {
       if (opts.forbiddenNames.has(n)) staleSeen.add(n);
     }
-    if (names.includes(q.expectedCard)) hits += 1;
+    if (names.includes(q.expectedCard) || (q.acceptCards ?? []).some(n => names.includes(n))) hits += 1;
     else missed.push(q.expectedCard);
   }
   staleExposed = staleSeen.size;
@@ -622,7 +703,7 @@ export function consolidateSeatMemory(opts: {
   if (!fs.exists(opts.dir)) {
     return {
       seat: opts.seat, ok: true, skipped: 'empty', rolledBack: false, recoveredCrash: false,
-      scanned: 0, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, activeSurviving: 0,
+      scanned: 0, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, seriesArchived: 0, activeSurviving: 0,
       oversizedSkipped: 0, staleRemaining: 0, coreBlockWithinCap: true, canary: emptyCanary, errors: [],
     };
   }
@@ -632,7 +713,7 @@ export function consolidateSeatMemory(opts: {
     const errMsg = lock.error ?? `lock held by pid ${lock.holder?.pid ?? 'unknown'} since ${lock.holder?.acquiredAt ?? 'unknown'}`;
     return {
       seat: opts.seat, ok: false, skipped: 'lock-held', rolledBack: false, recoveredCrash: false,
-      scanned: 0, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, activeSurviving: 0,
+      scanned: 0, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, seriesArchived: 0, activeSurviving: 0,
       oversizedSkipped: 0, staleRemaining: 0, coreBlockWithinCap: true, canary: emptyCanary,
       errors: [{ stage: 'lock', file: opts.pack.lockFile, message: errMsg }],
     };
@@ -667,7 +748,7 @@ export function consolidateSeatMemory(opts: {
     if (errors.length > 0) {
       return {
         seat: opts.seat, ok: false, rolledBack: false, recoveredCrash,
-        scanned: loaded.length + errors.length, deduplicated: 0, supersededArchived: 0, expiredArchived: 0,
+        scanned: loaded.length + errors.length, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, seriesArchived: 0,
         activeSurviving: loaded.length, oversizedSkipped: 0, staleRemaining: 0, coreBlockWithinCap: true,
         canary: emptyCanary, errors,
       };
@@ -676,19 +757,22 @@ export function consolidateSeatMemory(opts: {
     if (loaded.length === 0) {
       return {
         seat: opts.seat, ok: true, skipped: 'empty', rolledBack: false, recoveredCrash,
-        scanned: 0, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, activeSurviving: 0,
+        scanned: 0, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, seriesArchived: 0, activeSurviving: 0,
         oversizedSkipped: 0, staleRemaining: 0, coreBlockWithinCap: true, canary: emptyCanary, errors: [],
       };
     }
 
     // 2. Plan consolidation purely
     const nowMs = opts.now.getTime();
-    const plan = planSeatConsolidation(loaded, nowMs, opts.policy.maxCardBytes, opts.policy.dedupSimilarityFloor);
+    const plan = planSeatConsolidationWithSeries(loaded, nowMs, {
+      maxCardBytes: opts.policy.maxCardBytes, dedupSimilarityFloor: opts.policy.dedupSimilarityFloor, series: seriesRetentionOf(opts.pack, opts.policy),
+    });
     const mtimeByFile = new Map(loaded.map(c => [c.entry.file, c.mtimeMs]));
-    const toArchive: Array<{ card: LoadedCard; bucket: 'duplicate' | 'superseded' | 'expired' }> = [
+    const toArchive: Array<{ card: LoadedCard; bucket: 'duplicate' | 'superseded' | 'expired' | 'series' }> = [
       ...plan.duplicateArchives.map(card => ({ card, bucket: 'duplicate' as const })),
       ...plan.supersededArchives.map(card => ({ card, bucket: 'superseded' as const })),
       ...plan.expiredArchives.map(card => ({ card, bucket: 'expired' as const })),
+      ...plan.seriesArchives.map(card => ({ card, bucket: 'series' as const })),
     ];
     const removedFiles = new Set(toArchive.map(x => x.card.entry.file));
     const indexPath = join(opts.dir, SEAT_MEMORY_INDEX_FILE);
@@ -771,9 +855,9 @@ export function consolidateSeatMemory(opts: {
       }
       return {
         seat: opts.seat, ok: false, rolledBack: true, recoveredCrash,
-        scanned: loaded.length, deduplicated: 0, supersededArchived: 0, expiredArchived: 0,
+        scanned: loaded.length, deduplicated: 0, supersededArchived: 0, expiredArchived: 0, seriesArchived: 0,
         activeSurviving: loaded.length, oversizedSkipped: plan.oversized.length,
-        staleRemaining: plan.expiredArchives.length + plan.supersededArchives.length + plan.duplicateArchives.length,
+        staleRemaining: plan.expiredArchives.length + plan.supersededArchives.length + plan.duplicateArchives.length + plan.seriesArchives.length,
         coreBlockWithinCap: nextIndex.withinCap,
         canary: emptyCanary,
         errors: [{ stage: 'write', message: e instanceof Error ? e.message : String(e) }],
@@ -785,6 +869,7 @@ export function consolidateSeatMemory(opts: {
       ...plan.supersededNames,
       ...plan.expiredNames,
       ...plan.duplicateNames,
+      ...plan.seriesNames,
     ]);
     const questions = opts.questions ?? buildAutoCanaryQuestions(plan.survivors.map(s => s.entry));
     const canary = runCanaryQuiz({
@@ -810,6 +895,7 @@ export function consolidateSeatMemory(opts: {
       deduplicated: plan.duplicateArchives.length,
       supersededArchived: plan.supersededArchives.length,
       expiredArchived: plan.expiredArchives.length,
+      seriesArchived: plan.seriesArchives.length,
       activeSurviving: plan.survivors.length + plan.oversized.length,
       oversizedSkipped: plan.oversized.length,
       staleRemaining,
@@ -851,6 +937,7 @@ export function foldSeatResultIntoState(state: MemoryStewardState, result: SeatC
     deduplicated: result.deduplicated,
     supersededArchived: result.supersededArchived,
     expiredArchived: result.expiredArchived,
+    seriesArchived: result.seriesArchived,
     activeSurviving: result.activeSurviving,
     staleRemaining: result.staleRemaining,
     canaryHitRate: result.canary.hitRate,
@@ -876,7 +963,12 @@ export function foldSeatResultIntoState(state: MemoryStewardState, result: SeatC
 }
 
 /** Quick read-only hygiene inspection used by `observe()` before planning consolidation. */
-export function inspectSeatHygiene(seat: string, dir: string, nowMs: number, policy: MemoryStewardPolicy): {
+export function inspectSeatHygiene(seat: string, dir: string, nowMs: number, policy: MemoryStewardPolicy): ReturnType<typeof inspectSeatHygieneWithSeries> {
+  return inspectSeatHygieneWithSeries(seat, dir, nowMs, policy);
+}
+
+/** inspectSeatHygiene ⊕ series retention — `series` is folded into the policy argument's companion object. */
+export function inspectSeatHygieneWithSeries(seat: string, dir: string, nowMs: number, policy: MemoryStewardPolicy & { series?: SeriesRetention }): {
   seat: string;
   scanned: number;
   duplicates: number;
@@ -901,12 +993,12 @@ export function inspectSeatHygiene(seat: string, dir: string, nowMs: number, pol
       if (parsed) loaded.push({ entry: parsed, rawText, mtimeMs: fs.statMtimeMs(full), bytes: Buffer.byteLength(rawText, 'utf8') });
     } catch { /* observe will surface full read errors during consolidate */ }
   }
-  const plan = planSeatConsolidation(loaded, nowMs, policy.maxCardBytes, policy.dedupSimilarityFloor);
+  const plan = planSeatConsolidationWithSeries(loaded, nowMs, { maxCardBytes: policy.maxCardBytes, dedupSimilarityFloor: policy.dedupSimilarityFloor, ...(policy.series ? { series: policy.series } : {}) });
   const rawIdx = readSeatMemoryIndex(dir);
   const idxLines = rawIdx ? rawIdx.replace(/\n+$/, '').split('\n').length : 0;
   const idxBytes = rawIdx ? Buffer.byteLength(rawIdx, 'utf8') : 0;
   const indexOverCap = idxLines > policy.coreBlockMaxLines || idxBytes > policy.coreBlockMaxBytes;
-  const staleTotal = plan.duplicateArchives.length + plan.supersededArchives.length + plan.expiredArchives.length;
+  const staleTotal = plan.duplicateArchives.length + plan.supersededArchives.length + plan.expiredArchives.length + plan.seriesArchives.length;
   return {
     seat,
     scanned: loaded.length,

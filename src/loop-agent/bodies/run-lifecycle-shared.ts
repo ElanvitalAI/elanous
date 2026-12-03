@@ -3,6 +3,7 @@
 // bodies classify the same facts the same way; every reader returns null («unknown») when its source cannot be read —
 // never an empty list that would read as «0».
 import { pregateEvidenceDir, pregateLaneDir, scanPregateLaneSummaries } from '../../kit/receipt/index.js';
+import { filterRoutable, hostsFor, resourceFacts } from '../../kit/resource-facts/index.js';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -103,9 +104,12 @@ export function scanPregateLane(laneDir: string, sinceMs: number): PregateSummar
 export const pregateEvidenceRoot = (seatState = seatStateRoot()): string => pregateEvidenceDir(seatState);
 export const pregateLane = (lane: 'PREGATE-RED' | 'PREGATE-GREEN', seatState = seatStateRoot()): string => pregateLaneDir(lane, seatState);
 
-/** Admitted pregate hosts from RES/PREGATE-HOSTS.json (fallback = the hardcoded local lanes). */
+/** Admitted pregate hosts from RES/PREGATE-HOSTS.json minus the hosts the guardian ledger rules out for pregate (unhealthy ·
+ *  reserved · off) · none left / no file = the ledger's hosts.pregate. LAND-RECEIPT-REHOME (대표 12-03): the fallback was the literal
+ *  office pair (msb1 · minim5) — offline for two days, so a run-doctor re-run picked a dead host. */
 export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.now()): string[] {
-  const fallback = ['msb1', 'minim5'];
+  const facts = resourceFacts();
+  const fallback = hostsFor('pregate', { facts });
   const p = join(seatState, 'RES', 'PREGATE-HOSTS.json');
   if (!existsSync(p)) return fallback;
   try {
@@ -117,7 +121,7 @@ export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.n
         return Number.isFinite(t) && t > nowMs;
       })
       .sort((a, b) => (typeof a.priority === 'number' ? a.priority : 99) - (typeof b.priority === 'number' ? b.priority : 99));
-    const hosts = rows.map(h => String(h.host));
+    const hosts = filterRoutable(rows.map(h => String(h.host)), 'pregate', facts);
     return hosts.length ? hosts : fallback;
   } catch { return fallback; }
 }

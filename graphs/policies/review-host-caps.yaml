@@ -1,0 +1,31 @@
+# REVIEW-HOST-CAPS (GUARDIAN-KPI-ACT · 12-03) — what the guardian does when its KPI review_slot_wait_p50 breaks its target.
+# S: the guardian pane showed «review_slot_wait_p50 18 (목표 ≤ 2) 위반» and nothing happened — the KPI had no action behind it
+#    (graphs/loop-agents/guardian/agent.yaml kpis: had the KPI, no detector of any sub read it).
+# A: the 임대관 (lease sub) detector `review-slot-wait` raises the per-host heavy-slot review cap (RES POOL-CAPS.json review_cap →
+#    caps-sync.py → each host's K-EAST/tools/heavy-slot-review-cap.txt) on the hosts routable for `route_purpose`, idle hosts first,
+#    each host bounded by its own facts (cores · RAM) — and posts ONE bus status line per status window (agent.yaml policies
+#    review_rebalance_status_every_min · the raise cooldown review_cap_raise_cooldown_min lives there too: card/act throttles).
+# Code: src/kit/review-host-caps (pure plan · live ports). Every number the plan reads is here.
+version: 1
+# The canonical per-host review cap (one JSON · `review_cap: { host: n }`) and the existing distributor (one host per call:
+# `python3 <sync_tool> --hosts <host>` → the host's heavy-slot-review-cap.txt ⊕ config gateRemote.hostCaps).
+pool_caps_file: '{seatState}/RES-INFRA/POOL-CAPS.json'
+sync_tool: '{seatState}/RES-INFRA/caps-sync.py'
+sync_timeout_sec: 60
+# Which hosts may take more review slots: the resource facts' routable hosts for this purpose (`eln world facts get hosts.pregate`).
+route_purpose: pregate
+bounds:
+  min_cap: 1
+  # heavy-slot.py refuses a cap above 16 (K-EAST/tools/heavy-slot.py «invalid heavy slot cap»).
+  max_cap: 16
+  # One concurrent review/pregate heavy slot per this many cores and this much RAM — a host's bound = min(max_cap, ⌊ncpu ÷
+  # cores_per_slot⌋, ⌊ramGiB ÷ ram_gib_per_slot⌋). A host whose cores or RAM are unknown gets no raise (never guessed).
+  cores_per_slot: 2
+  ram_gib_per_slot: 8
+# One raise = +step on one host (never past its bound) · at most hosts_per_tick_max hosts per pulse.
+step: 1
+hosts_per_tick_max: 2
+# load1 ÷ ncpu at or under idle_load_per_cpu_max = idle (raised first) · at or over busy_load_per_cpu_min = busy (never raised ·
+# = the guardian's host_load_per_cpu_max). A host with no measured load is not raised.
+idle_load_per_cpu_max: 0.5
+busy_load_per_cpu_min: 1.0

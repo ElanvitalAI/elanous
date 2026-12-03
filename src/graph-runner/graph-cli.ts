@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } fr
 import { basename, dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { writeStdoutJson } from '../cli/stdout-json.js';
+import { lintGraphShape, loadGraphShapePolicy } from '../graph-wizard/graph-shape.js';
 import type { GraphVariantPlan } from '../self-implement/graph-variant.js';
 import { debug } from '../debug/log.js';
 import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, listGraphRuns, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
@@ -13,7 +14,12 @@ import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { findGraphFile } from './graph-file-lookup.js';
 import { loadGraphPluginFromDir } from './graph-manifest-loader.js';
 import { watchGraphRunEvents } from './graph-run-event-ledger.js';
-import { saveGraphRunMsgSubscriber } from './graph-run-msg-subscriptions.js';
+import {
+  listGraphExternalSubscriptions,
+  saveGraphExternalSubscription,
+  saveGraphRunMsgSubscriber,
+  type GraphExternalSubscriptionChannel,
+} from './graph-run-msg-subscriptions.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { KNOWN_ISSUE_ROUTE } from './release-known-issue-waiver.js';
 import { resolveGraphCliVerifiedOwner } from './graph-cli-owner.js';
@@ -26,6 +32,13 @@ import {
   readGraphPublishLedger,
   rollbackGraphVersion,
 } from './graph-publish.js';
+import {
+  emitGraphDesignEvent,
+  emitGraphLoopEvent,
+  emitGraphPublishEvent,
+  emitPluginBundleEvent,
+  loadGraphObsCategoriesPolicy,
+} from './graph-obs-categories.js';
 
 /** One scheduled occurrence starts one graph. The key is the scheduler node plus the occurrence boundary. */
 export function scheduledGraphTickOptions(fire: { nodeId: string; scheduledAt: number }, deps: GraphTickOptions['deps']): GraphTickOptions {
@@ -57,6 +70,51 @@ export function registerGraphCommands(program: Command, runsDeps: {
   capabilityProviders?: NonNullable<GraphRunOptions['deps']>['capabilityProviders'];
 } = {}): void {
   const graph = program.command('graph').description('Run a declared command graph or inspect its latest run');
+  graph.command('lint <file>')
+    .description('Warn about graph shape choices without changing the graph')
+    .option('--json', 'Print warnings as JSON')
+    .action(async (file: string, opts: { json?: boolean }) => {
+      try {
+        const yaml = readFileSync(resolve(file), 'utf8');
+        const loaded = loadGraphShapePolicy();
+        if (!loaded.policy) throw new Error(loaded.errors.join('; '));
+        const result = lintGraphShape(yaml, loaded.policy);
+        if (opts.json) await writeStdoutJson(JSON.stringify(result) + '\n');
+        else for (const warning of result.warnings) console.log(`${warning.code}${warning.nodeId ? ` (${warning.nodeId})` : ''}: ${warning.message}`);
+      } catch (error) {
+        console.error(`graph lint: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
+  graph.command('obs-categories')
+    .description('List declared graph-runner observation categories and allowed events (GRAPH-OBS-CATEGORIES)')
+    .option('--json', 'Print the declarative observation category policy as JSON')
+    .action(async (opts: { json?: boolean }) => {
+      const policy = loadGraphObsCategoriesPolicy();
+      if (opts.json) {
+        await writeStdoutJson(JSON.stringify(policy) + '\n');
+      } else {
+        for (const [category, events] of Object.entries(policy.categories)) {
+          console.log(`${category}: ${events.join(', ')}`);
+        }
+      }
+    });
+  graph.command('kinds')
+    .description('Node kind catalog — when to use each kind (LLM · decision · code · check · human · flow · units) · graphs/catalog/node-kinds.yaml (GRAPH-NODE-KIND-CATALOG)')
+    .option('--json', 'Print the checked catalog as JSON')
+    .option('--brief', 'Print the short form injected into authoring context (graph wizard · Elan planning)')
+    .action(async (opts: { json?: boolean; brief?: boolean }) => {
+      const { loadNodeKindCatalog, nodeKindBrief, renderNodeKindCatalog } = await import('../graph-kinds/catalog.js');
+      const { catalog, errors } = loadNodeKindCatalog();
+      if (!catalog) {
+        for (const e of errors) console.error(`graph kinds: ${e}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (opts.json) await writeStdoutJson(JSON.stringify(catalog) + '\n');
+      else if (opts.brief) console.log(nodeKindBrief(catalog));
+      else for (const line of renderNodeKindCatalog(catalog)) console.log(line);
+    });
   graph.command('policy-check <plugin-dir>')
     .description('Statically validate graph manifests and their declared execution policies before publishing')
     .option('--json', 'Print the validation result as JSON')
@@ -64,13 +122,17 @@ export function registerGraphCommands(program: Command, runsDeps: {
       try {
         const loaded = loadGraphPluginFromDir(resolve(pluginDir));
         const graphIds = Object.keys(loaded.graphs).sort();
+        emitPluginBundleEvent('loaded', { plugin: loaded.plugin.name, graphCount: graphIds.length });
+        emitGraphPublishEvent('validated', { plugin: loaded.plugin.name, graphs: graphIds });
         if (opts.json) {
           process.stdout.write(JSON.stringify({ ok: true, plugin: loaded.plugin.name, graphs: graphIds }) + '\n');
         } else {
           console.log(`graph policy-check: ${loaded.plugin.name} · ${graphIds.length} graph(s) valid`);
         }
       } catch (error) {
-        console.error(`graph policy-check: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        emitGraphPublishEvent('rejected', { pluginDir, error: message }, { level: 'warn' });
+        console.error(`graph policy-check: ${message}`);
         process.exitCode = 1;
       }
     });
@@ -321,6 +383,11 @@ export function registerGraphCommands(program: Command, runsDeps: {
               });
             }) }) : capabilityProviders;
         const budgetUsd = opts.budgetUsd === undefined ? undefined : Number(opts.budgetUsd);
+        emitGraphLoopEvent(opts.resume ? 'reentered' : 'loop-started', {
+          file,
+          dryRun: Boolean(opts.dryRun),
+          ...(opts.resume ? { resumeRunId: opts.resume } : {}),
+        });
         const state = await runGraph(file, { ...(opts.resume ? { resumeRunId: opts.resume } : { dryRun: opts.dryRun }),
           ...(budgetUsd === undefined ? {} : { budgetUsd }), ...(opts.launchKey === undefined ? {} : { launchKey: opts.launchKey }), ...(opts.from && !pendingResume ? { fromNodeId: opts.from } : {}), ...(pendingResume ? { fromVisitId: pendingResume.executionId } : opts.fromVisit ? { fromVisitId: opts.fromVisit } : {}), useCurrentGraph: opts.useCurrentGraph, ...(input === undefined ? {} : { input }),
           ...(verifiedOwnerId ? { verifiedOwnerId } : {}),
@@ -330,6 +397,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
               const { buildCliWorkflowDeps } = await import('../cli/workflow.js');
               return buildCliWorkflowDeps().callLLM({ prompt });
             }) } });
+        emitGraphLoopEvent('stop', { graphId: state.graphId, runId: state.runId, status: state.status });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${(state.plannedPath ?? state.path).join(' → ')}, executed: ${state.executed})${state.pending ? ` — ${state.pending.message}` : ''}`);
         if (state.status !== 'done' && state.status !== 'awaiting-approval') process.exitCode = 1;
@@ -367,7 +435,9 @@ export function registerGraphCommands(program: Command, runsDeps: {
           throw new Error('--plan must be a JSON variant plan');
         }
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
+        emitGraphDesignEvent('revision-proposed', { file, dryRun: Boolean(opts.dryRun) });
         const state = await runGraph(file, { dryRun: opts.dryRun, variant: { goal: 'g_graph_variant', plan: plan as GraphVariantPlan }, deps: { root: runsDeps.root } });
+        emitGraphDesignEvent('revision-applied', { graphId: state.graphId, runId: state.runId, status: state.status });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${state.path.join(' → ')}, executed: ${state.executed})`);
         if (state.status !== 'done' && state.status !== 'awaiting-approval') process.exitCode = 1;
@@ -823,6 +893,61 @@ export function registerGraphCommands(program: Command, runsDeps: {
         warning(unreadable);
       } catch (error) {
         console.error(`graph runs status: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
+  graph.command('subscribe <graph_id>')
+    .description('Subscribe externally to node-change events across all runs of a graph (msg, webhook, or sse)')
+    .option('--to <seat>', 'Subscriber seat address (msg channel)')
+    .option('--webhook <url>', 'External webhook URL (webhook channel)')
+    .option('--sse <subscriber_id>', 'External SSE subscriber identifier (sse channel)')
+    .option('--run <run_id>', 'Optional run_id scope (omit to subscribe across all runs of this graph)')
+    .option('--type <type>', 'Event type (defaults to node-end)')
+    .option('--node <node_id>', 'Filter by source node id')
+    .option('--outcome <outcome>', 'Filter by node outcome')
+    .option('--json', 'Print the created subscription as JSON')
+    .action(async (graphId: string, opts: {
+      to?: string; webhook?: string; sse?: string; run?: string; type?: string; node?: string; outcome?: string; json?: boolean;
+    }) => {
+      try {
+        const chosen: Array<{ channel: GraphExternalSubscriptionChannel; target: string }> = [
+          ...(opts.to ? [{ channel: 'msg' as const, target: opts.to }] : []),
+          ...(opts.webhook ? [{ channel: 'webhook' as const, target: opts.webhook }] : []),
+          ...(opts.sse ? [{ channel: 'sse' as const, target: opts.sse }] : []),
+        ];
+        if (chosen.length !== 1) throw new Error('specify exactly one of --to, --webhook, or --sse');
+        const { channel, target } = chosen[0]!;
+        const match: Record<string, string> = {
+          ...(opts.node ? { nodeId: opts.node } : {}),
+          ...(opts.outcome ? { outcome: opts.outcome } : {}),
+        };
+        const sub = saveGraphExternalSubscription(runsDeps.root ?? effectiveInstanceRoot(), {
+          graphId,
+          ...(opts.run ? { runId: opts.run } : {}),
+          channel,
+          target,
+          ...(opts.type ? { type: opts.type } : {}),
+          ...(Object.keys(match).length ? { match } : {}),
+        });
+        if (opts.json) await writeStdoutJson(JSON.stringify(sub) + '\n');
+        else console.log(`${sub.graphId}: ${sub.id} (${sub.channel} -> ${sub.target}) subscribed to ${sub.type}`);
+      } catch (error) {
+        console.error(`graph subscribe: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
+  graph.command('subscriptions <graph_id>')
+    .description('List active external node-change subscriptions for a graph')
+    .option('--run <run_id>', 'Filter to subscriptions applicable to this run_id')
+    .option('--json', 'Print subscriptions as JSON')
+    .action(async (graphId: string, opts: { run?: string; json?: boolean }) => {
+      try {
+        const subs = listGraphExternalSubscriptions(runsDeps.root ?? effectiveInstanceRoot(), graphId, opts.run);
+        if (opts.json) await writeStdoutJson(JSON.stringify({ graphId, subscriptions: subs }) + '\n');
+        else if (subs.length === 0) console.log(`${graphId}: no external subscriptions`);
+        else for (const s of subs) console.log(`${s.id} · ${s.channel} -> ${s.target} · ${s.type}${s.match ? ` · ${JSON.stringify(s.match)}` : ''}`);
+      } catch (error) {
+        console.error(`graph subscriptions: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;
       }
     });

@@ -23,14 +23,14 @@ for (const input of ['mouse', 'keyboard'] as const) {
     await Bun.sleep(20);
     app.key('\u0002s');
     const lines = screens.at(-1)!.split('\r\n');
-    const y = lines.findIndex(line => plain(line).toLowerCase().includes('🎼 ⇄other chief')) + 1;
+    const y = lines.findIndex(line => plain(line).toLowerCase().includes('⭐ ⇄other chief')) + 1;
     expect(y).toBeGreaterThan(1);
     if (input === 'mouse') app.key(`\u001b[<0;5;${y}M`);
     else { app.key('j'); app.key('\r'); }
     expect(detached).toBe(1);
     expect(attached).toEqual(['p']);
     expect(reads).toEqual([]);
-    expect(plain(screens.at(-1)!)).toContain('빈 작업공간');
+    expect(plain(screens.at(-1)!)).toContain('Empty workspace — no pane');
     app.key('\u0002s');
     expect(plain(screens.at(-1)!)).toContain('local');
     if (input === 'mouse') {

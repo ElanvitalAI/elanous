@@ -1,10 +1,13 @@
 // SIM-WORLD supervisors · INCIDENT-MODE (0.4.6 P1 · OP)
-// Proves codified emergency incident mode lifecycle: open with commander & alert broadcast, land/rail freeze
-// with emergency-repair cell override, info mail batching (alert/P0/crown-directive unfolded), 10-minute report
-// cadence tracking, and close unfreezing with mandatory retro markdown generation.
-import { existsSync } from 'node:fs';
+// Proves codified emergency incident mode lifecycle: open with commander & alert broadcast, steward priority
+// routing, land/rail freeze with emergency-repair cell override, info mail batching (alert/P0/crown-directive
+// unfolded), 10-minute report cadence tracking, close unfreezing + retro archival, ledger preservation, and
+// write/read failure injection guards.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runIncidentCli } from '../../../cli/incident-cli.js';
+import { liveWorkNextContext } from '../../../kit/work-pull/board-walk-live.js';
+import { liveWorkNextDeps } from '../../../steward/space/work-next-cli.js';
 import {
   checkIncidentFreeze,
   checkIncidentReportDue,
@@ -49,6 +52,14 @@ async function sceneIncidentMode(ctx: SimWorldScenarioContext): Promise<SimWorld
   if (checkIncidentFreeze(stateRoot, 'land', { emergencyRepairCell: `FIX-S${seed}` }).frozen) {
     return fail('emergency-override-blocked', 'designated emergency repair cell must bypass freeze');
   }
+  const stewardDeps = liveWorkNextDeps('TC', {
+    version: '9.9.9',
+    stateRoot,
+    ctx: { ...liveWorkNextContext(clockMs), priority: () => ({ order: ['NORMAL-A', `FIX-S${seed}`] }) },
+  });
+  if (stewardDeps.priorityOrder?.()?.[0] !== `FIX-S${seed}`) {
+    return fail('steward-priority-mismatch', `got=${JSON.stringify(stewardDeps.priorityOrder?.())}`);
+  }
   if (!shouldBatchInfoMailDuringIncident(stateRoot, policy, { kind: 'info' })
     || shouldBatchInfoMailDuringIncident(stateRoot, policy, { kind: 'alert' })
     || shouldBatchInfoMailDuringIncident(stateRoot, policy, { kind: 'info', crownDirective: 'CD-SIM' })) {
@@ -68,6 +79,20 @@ async function sceneIncidentMode(ctx: SimWorldScenarioContext): Promise<SimWorld
     return fail('report-failed', repRes.output);
   }
 
+  // Write failure injection (EISDIR on retro target) -> records failure & preserves active state
+  const activePath = join(stateRoot, 'incident-mode', 'active.json');
+  const activeSnapshot = readFileSync(activePath, 'utf8');
+  const blockedRetro = join(stateRoot, 'incident-mode', 'retro', `inc-s${seed}.md`);
+  mkdirSync(blockedRetro, { recursive: true });
+  const writeFailRes = runIncidentCli(
+    ['close', '--by', 'TC', '--root-cause', 'blocked-retro-write'],
+    deps,
+  );
+  rmSync(blockedRetro, { recursive: true, force: true });
+  if (writeFailRes.exitCode === 0 || readFileSync(activePath, 'utf8') !== activeSnapshot) {
+    return fail('write-failure-not-preserved', `rc=${writeFailRes.exitCode}`);
+  }
+
   clockMs += 5 * 60_000;
   const closeRes = runIncidentCli(
     ['close', '--by', 'TC', '--root-cause', `sim-root-${seed}`, '--root-cause-cell', `FU-S${seed}`],
@@ -76,6 +101,23 @@ async function sceneIncidentMode(ctx: SimWorldScenarioContext): Promise<SimWorld
   const retroPath = join(stateRoot, 'incident-mode', 'retro', `inc-s${seed}.md`);
   if (closeRes.exitCode !== 0 || checkIncidentFreeze(stateRoot, 'land').frozen || !existsSync(retroPath)) {
     return fail('close-or-retro-failed', `rc=${closeRes.exitCode} retroExists=${existsSync(retroPath)}`);
+  }
+
+  // Read failure injection on corrupt active.json -> fails closed, blocks overwrite, logs failure without losing prior ledger
+  writeFileSync(activePath, '{corrupt-sim-json', 'utf8');
+  const readFailStatus = runIncidentCli(['status'], deps);
+  const readFailOpen = runIncidentCli(['open', '--id', `inc-overwrite-${seed}`, '--commander', 'TC', '--summary', 'blocked'], deps);
+  const readFailFrozen = checkIncidentFreeze(stateRoot, 'land', { emergencyRepairCell: `FIX-S${seed}` }).frozen;
+  rmSync(activePath, { force: true });
+  const ledgerEvents = readFileSync(join(stateRoot, 'incident-mode', 'ledger.jsonl'), 'utf8')
+    .trim().split('\n').map((line) => JSON.parse(line) as { event: string }).map((e) => e.event);
+  for (const required of ['incident.opened', 'incident.report', 'incident.write-failed', 'incident.closed', 'incident.read-failed']) {
+    if (!ledgerEvents.includes(required)) {
+      return fail('ledger-missing-event', `${required} missing in ${JSON.stringify(ledgerEvents)}`);
+    }
+  }
+  if (readFailStatus.exitCode === 0 || readFailOpen.exitCode === 0 || !readFailFrozen) {
+    return fail('read-failure-not-fail-closed', `status=${readFailStatus.exitCode} open=${readFailOpen.exitCode} frozen=${readFailFrozen}`);
   }
 
   ctx.recorder.event('sup:incident-mode', {

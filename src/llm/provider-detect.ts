@@ -2,6 +2,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { homedir } from 'node:os';
+import { testPinnedUserHome } from '../instance/resolve.js';
 import { execFile } from 'node:child_process';
 import { authStorePath } from '../oauth/store.js';
 import { codexAccountReadStorePath, shouldPreferHostCodexMirror } from '../oauth/codex-owner-mirror.js';
@@ -75,7 +76,7 @@ function oauthUsable(value: unknown, now: number): boolean {
 /** Claude status is queried via the official CLI; no keychain call or credential-file read/write is performed. */
 export async function detectProviders(deps: ProviderDetectDeps = {}): Promise<DetectedProvider[]> {
   const env = deps.env ?? process.env;
-  const home = deps.home ?? env.HOME ?? homedir();
+  const home = deps.home ?? testPinnedUserHome(env) ?? env.HOME ?? homedir();
   const clock = deps.now ?? Date.now;
   const started = clock();
   const file = deps.readFile ?? ((path: string) => readFile(path, 'utf8'));

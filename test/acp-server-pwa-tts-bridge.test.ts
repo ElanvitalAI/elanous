@@ -10,10 +10,7 @@
 // `pwaTtsBridge` opt that the runAcpServer call forwards.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import {
-  ClientSideConnection,
-  ndJsonStream,
-} from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 
 import { runAcpServer } from '../src/acp/server.js';
 import { createInProcessAcpBridge } from '../src/tui-client/acp-transport-local.js';
@@ -25,7 +22,7 @@ import type {
 import { DualRoleManager } from '../src/acp/dual-role-manager.js';
 
 interface ClientChannel {
-  conn: ClientSideConnection;
+  conn: acp.ClientConnection;
   updates: Array<{ sessionId: string; update: unknown }>;
 }
 
@@ -77,19 +74,19 @@ async function bootBridgeServer(opts: {
   acpDone.catch(() => { /* aborted */ });
 
   const updates: ClientChannel['updates'] = [];
-  const stream = ndJsonStream(bridge.b.writable, bridge.b.readable);
-  const conn = new ClientSideConnection(() => ({
-    async sessionUpdate(notification: { sessionId: string; update: unknown }) {
+  const stream = acp.ndJsonStream(bridge.b.writable, bridge.b.readable);
+  const conn = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, async ({ params: notification }) => {
       updates.push({ sessionId: notification.sessionId, update: notification.update });
-    },
-    async requestPermission() {
+    })
+    .onRequest(acp.methods.client.session.requestPermission, async () => {
       return { outcome: { outcome: 'cancelled' as const } };
-    },
-  }), stream);
+    })
+    .connect(stream);
 
   const initializeAndNewSession = async (): Promise<string> => {
-    await conn.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const resp = await conn.newSession({ cwd: process.cwd(), mcpServers: [] });
+    await conn.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const resp = await conn.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
     return resp.sessionId;
   };
 
@@ -131,7 +128,7 @@ describe('runAcpServer FU-2 wire — prompt handler pwaTtsBridge pushChunk + flu
       },
     });
     const sid = await harness.initializeAndNewSession();
-    await harness.channel.conn.prompt({
+    await harness.channel.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'hi' }],
     });
@@ -148,7 +145,7 @@ describe('runAcpServer FU-2 wire — prompt handler pwaTtsBridge pushChunk + flu
       // pwaTtsBridge intentionally omitted
     });
     const sid = await harness.initializeAndNewSession();
-    await harness.channel.conn.prompt({
+    await harness.channel.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'hi' }],
     });
@@ -173,7 +170,7 @@ describe('runAcpServer FU-2 wire — prompt handler pwaTtsBridge pushChunk + flu
       },
     });
     const sid = await harness.initializeAndNewSession();
-    const result = await harness.channel.conn.prompt({
+    const result = await harness.channel.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'hi' }],
     });
@@ -195,7 +192,7 @@ describe('runAcpServer FU-2 wire — prompt handler pwaTtsBridge pushChunk + flu
       },
     });
     const sid = await harness.initializeAndNewSession();
-    const result = await harness.channel.conn.prompt({
+    const result = await harness.channel.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'hi' }],
     });
@@ -221,7 +218,7 @@ describe('runAcpServer FU-2 wire — prompt handler pwaTtsBridge pushChunk + flu
       },
     });
     const sid = await harness.initializeAndNewSession();
-    await harness.channel.conn.prompt({
+    await harness.channel.conn.agent.request(acp.methods.agent.session.prompt, {
       sessionId: sid,
       prompt: [{ type: 'text', text: 'hi' }],
     });

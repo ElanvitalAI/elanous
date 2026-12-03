@@ -2,18 +2,25 @@
 // Verifies real dispatchAgent + dispatchAgentOutput + WorkerRegistryStore + UnifiedWorkerRegistry
 // + (a) LOOP-AGENT-SCALE-OUT leased capsules through ONE spawn door (zero network, fake LLM only).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchAgentOutput } from '../../agent/agent-output-tool.js';
 import { globalAgentRegistry } from '../../agent/registry.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import { createUnifiedWorkerRegistry } from '../../els/worker-registry.js';
+import { createChildTabs } from '../../els/child-tabs.js';
+import { wireElsChildProducer } from '../../els/child-producer.js';
+import { processStartStamp } from '../../els/peer-seat.js';
+import { dispatchChild, startElsServer } from '../../els/server.js';
+import { getAgentEventEmitter, wireAgentChildEvents } from '../../agent-events/emit.js';
 import { ScaleOutExecutor } from '../../kit/loop-scale-out/index.js';
 import type { LLMProvider, LLMStreamEvent } from '../../llm.js';
 import { dispatchAgent } from '../../skills/tools/agent.js';
+import { setTestStateRoot } from '../paths.js';
 import {
   AgentWorkerBridge,
+  ensureDefaultAgentWorkerBridge,
   formatCapsuleLeaseKey,
   setActiveAgentWorkerBridge,
 } from './agent-worker.js';
@@ -99,6 +106,7 @@ function controlledProvider(replyText: string) {
 
 afterEach(() => {
   setActiveAgentWorkerBridge(null);
+  setTestStateRoot(null);
   while (openStores.length > 0) {
     try { openStores.pop()!.close(); } catch { /* ignore */ }
   }
@@ -361,5 +369,153 @@ describe('AGENT-AS-WORKER (WORKER-UNIFY §6-5)', () => {
     const lateDup = bridge.recordCompletion('inline-fg-promote', { state: 'error', error: 'LATE_ERR' });
     expect(lateDup).toBeNull();
     expect(store.getWorker('inline-fg-promote')!.actualState).toBe('done');
+  });
+
+  test('default production wiring: dispatchAgent lazily opens worker-registry.sqlite and projects background els child tab', async () => {
+    const isoRoot = mkdtempSync(join(tmpdir(), 'agent-as-worker-default-'));
+    tempDirs.push(isoRoot);
+    setTestStateRoot(isoRoot);
+    setActiveAgentWorkerBridge(null);
+
+    const openedTabs: string[] = [];
+    const childTabs = createChildTabs({
+      tabAfterMs: 60_000,
+      closeDelayMs: 60_000,
+      core: {
+        openVirtual: (input) => { openedTabs.push(input.title); return { exitCode: 0, message: JSON.stringify({ pane: 'vp-default-1' }) }; },
+        patchVirtual: () => ({ exitCode: 0, message: 'ok' }),
+        closeVirtual: () => ({ exitCode: 0, message: 'ok' }),
+      },
+    });
+    const elsProducer = wireElsChildProducer({
+      registry: globalAgentRegistry,
+      ws: 'OP',
+      socketPath: '/unused',
+      request: async (_sock, req) => req.op === 'child' ? dispatchChild(childTabs, req) : { exitCode: 2, message: 'no' },
+    });
+
+    const controlled = controlledProvider('DEFAULT_BRIDGE_BG_OK');
+    try {
+      const res = await dispatchAgent(
+        { description: 'default wired bg', prompt: 'run background', subagent_type: 'worker-probe', run_in_background: true },
+        { provider: controlled.provider, resolveAgentDef: () => TEST_DEF, parentTurnId: 'turn-def-1', parentSessionId: 'sess-def-1' },
+      );
+      await controlled.started;
+
+      const verifyStore = new WorkerRegistryStore(join(isoRoot, 'nexus', 'worker-registry.sqlite'));
+      openStores.push(verifyStore);
+      const row = verifyStore.getWorker(res.taskId);
+      expect(row).toBeDefined();
+      expect(row!.kind).toBe('pane-agent');
+      expect(row!.parent).toBe('turn-def-1');
+      expect(row!.fanout).toBe('sess-def-1');
+      expect(row!.actualState).toBe('working');
+
+      // Background sub-agent immediately opened an els virtual child tab
+      expect(openedTabs.length).toBe(1);
+      expect(openedTabs[0]).toContain('default wired bg');
+      expect(childTabs.tree('OP').some((r) => r.id === res.taskId && r.state === 'working')).toBe(true);
+
+      controlled.release();
+      const out = await dispatchAgentOutput({ taskId: res.taskId, block: true, timeoutMs: 5_000 }, { registry: globalAgentRegistry });
+      expect(out.state).toBe('done');
+      expect(out.text).toBe('DEFAULT_BRIDGE_BG_OK');
+      expect(verifyStore.getWorker(res.taskId)!.actualState).toBe('done');
+      expect(ensureDefaultAgentWorkerBridge()).not.toBeNull();
+    } finally {
+      controlled.release();
+      elsProducer.dispose();
+    }
+  });
+
+  // Live peer identity and process birth stamps are supported only on Darwin; other kernels fail closed.
+  test.skipIf(process.platform !== 'darwin')('E2E live socket: background dispatchAgent registers worker-registry.sqlite row and opens els ls virtual child tab via agent-events', async () => {
+    const isoRoot = mkdtempSync(join(tmpdir(), 'agent-as-worker-e2e-sock-'));
+    tempDirs.push(isoRoot);
+    setTestStateRoot(isoRoot);
+    setActiveAgentWorkerBridge(null);
+
+    const spawnedEnvs: Record<string, string>[] = [];
+    const startStamp = processStartStamp(process.pid);
+    expect(startStamp).toBeTruthy();
+    const server = await startElsServer({
+      stateRoot: isoRoot,
+      spawn: (_cmd, _cwd, _title, env) => {
+        spawnedEnvs.push({ ...env });
+        return {
+          id: 'pty_e2e_1',
+          pid: process.pid,
+          processBinding: { pid: process.pid, start: startStamp!, generation: 'e2e-sock-fixture' },
+          isAlive: () => true, write: () => {}, renderScreen: async () => '', onExit: () => {}, kill: () => {},
+        };
+      },
+    });
+    if ('exitCode' in server) throw new Error(server.message);
+
+    let wire: { dispose(): void } = { dispose: () => {} };
+    const controlled = controlledProvider('E2E_SOCK_OK');
+    try {
+      const created = server.core.newPane({ ws: 'OP', cwd: isoRoot, command: ['sh'], title: 'parent-tui' });
+      expect(created.exitCode).toBe(0);
+      const paneEnv = spawnedEnvs[0]!;
+      expect(paneEnv.ELANOUS_ELS_WS).toBe('OP');
+      expect(paneEnv.ELANOUS_ELS_PANE_TOKEN).toBeTruthy();
+
+      const emitter = getAgentEventEmitter(paneEnv);
+      expect(emitter).toBeDefined();
+      wire = wireAgentChildEvents({ registry: globalAgentRegistry, emitter, cwd: isoRoot });
+
+      const res = await dispatchAgent(
+        { description: 'e2e socket bg', prompt: 'run e2e', subagent_type: 'worker-probe', run_in_background: true },
+        { provider: controlled.provider, resolveAgentDef: () => TEST_DEF, parentTurnId: 'turn-e2e-1', parentSessionId: 'sess-e2e-1' },
+      );
+      await controlled.started;
+      await emitter!.flush();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const verifyStore = new WorkerRegistryStore(join(isoRoot, 'nexus', 'worker-registry.sqlite'));
+      openStores.push(verifyStore);
+      const row = verifyStore.getWorker(res.taskId);
+      expect(row).toBeDefined();
+      expect(row!.kind).toBe('pane-agent');
+      expect(row!.actualState).toBe('working');
+
+      const lsRes = server.core.list();
+      expect(lsRes.exitCode, lsRes.message).toBe(0);
+      const ls = JSON.parse(lsRes.message) as {
+        panes: Array<{ title: string; kind?: string; wsName?: string; ws?: string }>;
+      };
+      expect(ls.panes.length).toBeGreaterThanOrEqual(2);
+      expect(ls.panes.some((p) => p.kind === 'harness-child' && p.title.includes('e2e socket bg'))).toBe(true);
+
+      controlled.release();
+      const out = await dispatchAgentOutput({ taskId: res.taskId, block: true, timeoutMs: 5_000 }, { registry: globalAgentRegistry });
+      await emitter!.flush();
+      expect(out.state).toBe('done');
+      expect(verifyStore.getWorker(res.taskId)!.actualState).toBe('done');
+    } finally {
+      controlled.release();
+      wire.dispose();
+      await server.close();
+    }
+  });
+
+  test('fail-open: broken default worker registry root never aborts dispatchAgent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-as-worker-failopen-'));
+    tempDirs.push(dir);
+    const blockingFile = join(dir, 'not-a-directory');
+    writeFileSync(blockingFile, 'blocked');
+    setTestStateRoot(blockingFile);
+    setActiveAgentWorkerBridge(null);
+
+    const res = await dispatchAgent(
+      { description: 'failopen task', prompt: 'run despite sqlite failure', subagent_type: 'worker-probe' },
+      {
+        provider: immediateProvider('FAILOPEN_OK'),
+        resolveAgentDef: () => TEST_DEF,
+        awaitResult: true,
+      },
+    );
+    expect(res.output).toContain('FAILOPEN_OK');
   });
 });

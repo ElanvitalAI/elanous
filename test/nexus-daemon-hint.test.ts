@@ -24,9 +24,9 @@ describe('isNexusDaemonLive · liveness query', () => {
 });
 
 describe('nexusDaemonLiveHint · banner copy', () => {
-  test('names the daemon + how to reach it', () => {
+  test('says it runs in the background and how to open it — no internal words', () => {
     const s = nexusDaemonLiveHint();
-    expect(s).toContain('NEXUS daemon');
-    expect(s).toContain('elanous nexus pwa show');
+    expect(s).toBe('[elanous] Elanous is also running in the background — open the web app with `elanous nexus pwa show`');
+    expect(s).not.toMatch(/entry:|dashboard|NEXUS daemon/);
   });
 });

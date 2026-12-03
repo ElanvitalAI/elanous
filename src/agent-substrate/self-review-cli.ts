@@ -36,7 +36,8 @@ import { NO_VERDICT_LINE_REASON, budgetReviewerContext, isNoneSentinelFinding, r
 import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { LLMProviderName, ReviewerMixSpec, RoleLlmSpec, SubscriptionReviewerSpec } from '../user-config/types.js';
-import type { ReviewDecision, Reviewer as MixPolicyReviewer } from '../kit/review-mix/index.js';
+import type { ReviewChannel, ReviewDecision, Reviewer as MixPolicyReviewer } from '../kit/review-mix/index.js';
+import { NATIVE_REVIEW_PROVIDER, type NativeReviewProvider } from './review-channel.js';
 import { listRunLedgers, lookupPrGoalAcceptance, lookupRunLedger, type PrGoalAcceptanceLookup, type RunLedgerEntry, type RunLedgerLookup } from '../self-implement/run-ledger.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, reviewCapIncidentId } from './review-cap-policy.js';
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
@@ -58,6 +59,21 @@ const REVIEW_LANES: readonly (keyof ReviewerMixSpec)[] = ['sol', 'claude', 'glm'
 function mixModelOf(reviewer: 'terra' | 'grok'): string {
   const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
   return reviewerModel(reviewer, loadReviewMixPolicy());
+}
+
+/** REVIEW-NATIVE-ACP-CHANNELS — a review-mix reviewer's channels for this PR, in try order (the policy's `channel` rule). */
+function mixChannelsOf(reviewer: MixPolicyReviewer, pr: number): ReviewChannel[] {
+  const { loadReviewMixPolicy, reviewChannels } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return reviewChannels(reviewer, pr, loadReviewMixPolicy());
+}
+
+/** The ACP channel of a two-channel reviewer (`terra` → codex app-server · `grok` → `grok agent stdio`) with its explicit model. */
+function mixAcpChannelOf(reviewer: 'terra' | 'grok'): { acpBackend: string; acpModel: string } {
+  const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  const policy = loadReviewMixPolicy();
+  const acpBackend = policy.reviewers[reviewer].acpBackend;
+  if (!acpBackend) throw new Error(`review-mix: ${reviewer} has no acp_backend for its ACP channel`);
+  return { acpBackend, acpModel: reviewerModel(reviewer, policy) };
 }
 
 /** The ACP backend and its explicit model tier of a review-mix ACP reviewer (`claude-acp` · `gemini-acp`). */
@@ -113,6 +129,10 @@ export interface SelfReviewCliOpts {
   /** Internal route metadata; the user-facing mix is selected once per PR. */
   reviewerMixPrimaryLane?: ReviewLane | undefined;
   reviewerMixAttemptLane?: ReviewLane | undefined;
+  /** REVIEW-NATIVE-ACP-CHANNELS — the channel this attempt runs on (recorded in the receipt as `reviewChannel`). */
+  reviewChannel?: ReviewChannel | undefined;
+  /** REVIEW-NATIVE-ACP-CHANNELS — a native channel runs pinned to this subscription provider, subscription-only (no paid route). */
+  nativeSubscriptionProvider?: NativeReviewProvider | undefined;
   reviewerMixExpectedHead?: string | undefined;
   /** Internal: the same command already claimed its single over-cap exception for this pinned head. */
   reviewerMixCapClaimed?: boolean | undefined;
@@ -165,7 +185,9 @@ export interface SelfReviewCliDeps {
    * 라우터 폴백(grok 등)으로 조용히 넘어가지 않고 실패를 오류로 낸다.
    * `o.onResolved` — streamLLM 이 «실제로 응답한» provider·model 을 알린다.
    */
-  makeApiLlm(model: string, o?: { pinProvider?: boolean; providerName?: LLMProviderName; onResolved?: (provider: string, model: string) => void }): (prompt: string) => Promise<string>;
+  makeApiLlm(model: string, o?: { pinProvider?: boolean; providerName?: LLMProviderName; onResolved?: (provider: string, model: string) => void;
+    /** REVIEW-NATIVE-ACP-CHANNELS — run on the subscription only (refuse rather than pay · fail visible). */
+    subscriptionOnly?: boolean }): (prompt: string) => Promise<string>;
   /** `--acp` 경로 리뷰어 LLM(독립 프로세스). */
   /**
    * ⭐ `P4b` — 두 번째 인자가 **멀티미디어 통로**다.
@@ -2701,7 +2723,15 @@ export async function runSelfReviewCliCommand(
         }
         let capClaimed = false;
         let pendingFallback: { from: ReviewLane; reason: string } | undefined;
-        for (const [index, lane] of lanes.entries()) {
+        // REVIEW-NATIVE-ACP-CHANNELS: each policy reviewer expands into its channels (try order from the policy). The second
+        //   channel is the SAME subscription — tried right after the first fails, before the next reviewer. Legacy lanes: one.
+        const attempts: Array<{ lane: ReviewLane; channel?: ReviewChannel }> = lanes.flatMap((lane) =>
+          decision && (lane === 'terra' || lane === 'grok' || lane === 'claude-acp' || lane === 'gemini-acp')
+            ? mixChannelsOf(lane, Number(pr)).map((channel) => ({ lane, channel }))
+            : [{ lane }]);
+        let completedChannel: ReviewChannel | undefined;
+        let attemptedChannel: ReviewChannel | undefined;
+        for (const [index, { lane, channel }] of attempts.entries()) {
           const observedHead = prHeadCommit(pr, deps);
           if (observedHead.state !== 'known' || observedHead.value !== pinnedHead) {
             last = { pr, reviewed: false, refusal: 'reviewer-mix-head-changed', stale: true,
@@ -2714,9 +2744,12 @@ export async function runSelfReviewCliCommand(
             ...opts, reviewerMix: undefined, reviewerMixPrimaryLane: lanes[0], reviewerMixAttemptLane: lane,
             reviewerMixExpectedHead: pinnedHead, reviewerMixCapClaimed: capClaimed,
             disableClaudeGlmFallback: true, json: true,
+            ...(channel ? { reviewChannel: channel } : {}),
             ...(lane === 'claude' ? { acp: true, acpBackend: 'claude', model: undefined } :
               lane === 'claude-acp' || lane === 'gemini-acp' ? { acp: true, ...mixAcpOf(lane), model: undefined } :
-              lane === 'terra' || lane === 'grok' ? { acp: false, acpBackend: undefined, model: mixModelOf(lane) } :
+              (lane === 'terra' || lane === 'grok') && channel === 'acp' ? { acp: true, ...mixAcpChannelOf(lane), model: undefined } :
+              lane === 'terra' || lane === 'grok' ? { acp: false, acpBackend: undefined, model: mixModelOf(lane),
+                ...(channel === 'native' ? { nativeSubscriptionProvider: NATIVE_REVIEW_PROVIDER[lane] } : {}) } :
               { acp: false, acpBackend: undefined, model: lane === 'sol' ? 'gpt-6-sol' : ROLE_REVIEWER_FALLBACK_MODEL }),
           };
           let reviewerStarted = false;
@@ -2752,10 +2785,11 @@ export async function runSelfReviewCliCommand(
           }
           if (reviewerStarted) {
             attemptedLane = lane;
-            deps.log('review.lane-chosen', { pr, lane, primaryLane: lanes[0], attempt: index + 1, weights: reviewerMix });
+            attemptedChannel = channel;
+            deps.log('review.lane-chosen', { pr, lane, ...(channel ? { channel } : {}), primaryLane: lanes[0], attempt: index + 1, weights: reviewerMix });
           }
           if (pendingFallback && reviewerStarted) {
-            deps.log('review.lane-fallback', { pr, from: pendingFallback.from, to: lane,
+            deps.log('review.lane-fallback', { pr, from: pendingFallback.from, to: lane, ...(channel ? { channel } : {}),
               reason: pendingFallback.reason }, { level: 'warn' });
             pendingFallback = undefined;
           }
@@ -2764,10 +2798,11 @@ export async function runSelfReviewCliCommand(
           if (last?.reviewed === true && last.invalid !== true) {
             completed = last;
             completedLane = lane;
+            completedChannel = channel;
             break;
           }
           // A failed Claude review must remain a failure, not silently pass via another lane.
-          if (lane === 'claude' || last?.refusal || last?.stale === true || index === lanes.length - 1) break;
+          if (lane === 'claude' || last?.refusal || last?.stale === true || index === attempts.length - 1) break;
           pendingFallback = { from: lane,
             reason: safeLogText(String(last?.invalid === true ? `invalid-${String(last.invalidReason ?? 'unspecified')}`
               : last?.failureReason ?? last?.error ?? 'reviewed=false'), 400) };
@@ -2775,8 +2810,11 @@ export async function runSelfReviewCliCommand(
         const result = completed ?? last;
         if (result) {
           const selectedLane = completedLane ?? attemptedLane;
+          const selectedChannel = completed ? completedChannel : attemptedChannel;
           const enriched: Record<string, unknown> = { ...result, reviewerMixPrimaryLane: lanes[0],
             ...(selectedLane ? { reviewerMixSelectedLane: selectedLane } : {}),
+            // REVIEW-NATIVE-ACP-CHANNELS: the channel that produced this receipt (native | acp).
+            ...(selectedChannel ? { reviewChannel: selectedChannel } : {}),
             // REVIEW-MIX-CLAUDE-ACP-HALF ②: who reviewed, with the decision's fingerprint (the lane that actually ran).
             ...(decision ? { reviewer: selectedLane ?? 'none',
               reviewerFingerprint: decision.fingerprint.replace(/^reviewer=\S+/u, `reviewer=${selectedLane ?? 'none'}`) } : {}) };
@@ -2864,13 +2902,24 @@ async function runSelfReviewCliCommandPinned(
     return { results: opts.json ? [{ error: message, requestedModel: forbiddenModel, refusal: 'glm-review-forbidden' }] : [], failed: 1 };
   }
   const useAcp = opts.acp === true && !requestedModel;
-  const acpModel = opts.acpModel?.trim() || undefined;
   const acpBackendResolution = opts.acpBackend
     ? { backend: opts.acpBackend, source: 'cli' as const }
     : opts.configuredAcpBackend
       ? { backend: opts.configuredAcpBackend, source: 'config' as const }
       : { backend: DEFAULT_REVIEW_BACKEND, source: 'default' as const };
   const acpBackend = acpBackendResolution.backend;
+  // ACP-REVIEW-DEFAULT-MODEL-PIN — `--acp --acp-backend claude/agy` with no model never called
+  //   selectSessionModel, so the responder reported no model → `responded-model-unknown` (fail-closed).
+  //   Pin the review-mix policy model for that backend's lane: claude → claude-acp row, agy → gemini-acp row.
+  //   ⚠ `acpBackend` must already be resolved (the first draft read it before initialization — TDZ
+  //   masked by the catch) and an unrelated backend (codex/grok/…) gets NO pin — it never had one.
+  const defaultAcpModel = (): string | undefined => {
+    const canonical = canonicalizeBackendId(acpBackend);
+    if (canonical !== 'claude' && canonical !== 'agy') return undefined;
+    try { return mixAcpOf(canonical === 'agy' ? 'gemini-acp' : 'claude-acp').acpModel || undefined; }
+    catch { return undefined; } // no policy route for the engine — keep the old no-model behavior
+  };
+  const acpModel = opts.acpModel?.trim() || (useAcp ? defaultAcpModel() : undefined);
   const rawReviewDenyBackends = (getUserConfig().raw?.acp as { reviewDenyBackends?: unknown } | undefined)?.reviewDenyBackends;
   const denyCheckedAt = Date.now();
   const configuredReviewDenyBackends = validateReviewDenyBackends(rawReviewDenyBackends, denyCheckedAt);
@@ -3683,8 +3732,10 @@ async function runSelfReviewCliCommandPinned(
     const responded: { provider?: string; model?: string } = {};
     acpResponded.current = responded;
     const makeApi = () => deps.makeApiLlm(model, {
-      pinProvider: Boolean(opts.model?.trim() || configuredReviewSelected),
+      pinProvider: Boolean(opts.model?.trim() || configuredReviewSelected || opts.nativeSubscriptionProvider),
       ...(configuredReviewSelected && opts.configuredReviewProvider ? { providerName: opts.configuredReviewProvider } : {}),
+      // REVIEW-NATIVE-ACP-CHANNELS: the native channel is pinned to its subscription provider and never pays.
+      ...(opts.nativeSubscriptionProvider ? { providerName: opts.nativeSubscriptionProvider, subscriptionOnly: true } : {}),
       onResolved: (provider, respondedModel) => { responded.provider = provider; responded.model = respondedModel; },
     });
     const llmReview = prRoleReviewer ? undefined : (prAcpReviewLLM ?? makeApi());
@@ -4008,6 +4059,7 @@ async function runSelfReviewCliCommandPinned(
       ...(roleReviewerFallbackReason !== undefined ? { roleReviewerFallbackReason } : {}),
       ...(opts.reviewerMixPrimaryLane ? { reviewerMixPrimaryLane: opts.reviewerMixPrimaryLane,
         reviewerMixSelectedLane: opts.reviewerMixAttemptLane } : {}),
+      ...(opts.reviewChannel ? { reviewChannel: opts.reviewChannel } : {}),
     };
     // The reviewer owns its finding severity. A missing citation is separate evidence,
     // never a new must-fix or a verified defect. Keep unreadable heads distinct too.

@@ -14,21 +14,44 @@ const policy = loadReviewMixPolicy();
 const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
 
 test('author families: branch patterns read the head branch only · trailers read the commits only (several = all) · nothing = unknown', () => {
-  expect(authorFamilies({ branch: 'hand-7/fix', commits: 'fix: a\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>' }, policy)).toEqual(['claude']);
   expect(authorFamilies({ branch: 'hand-agy-1/jud-loop-e4', commits: 'feat: x' }, policy)).toEqual(['gemini']);
-  expect(authorFamilies({ branch: 'tc/codex-fix', commits: '🤖 Generated with [Claude Code](https://claude.com/claude-code)' }, policy)).toEqual(['claude', 'codex']);
+  expect(authorFamilies({ branch: 'hand-3/fix', commits: 'fix: a\n\nCo-Authored-By: Codex <noreply@openai.com>' }, policy)).toEqual(['codex']);
+  expect(authorFamilies({ branch: 'hand-agy-2/codex-fix', commits: 'fix: a' }, policy)).toEqual(['codex', 'gemini']);
   // a reviewer named in a commit message or a branch word inside a commit is not the author
   expect(authorFamilies({ branch: 'hand-06/jud-loop-standards', commits: 'fix: route to gemini-acp · see hand-agy-1/x' }, policy)).toEqual([]);
 });
 
+test('REVIEW-INDEP-NO-CLAUDE (12-03 20:2x): no claude author signal — a Claude-authored PR reads as unknown and claude-acp reviews it', () => {
+  // the Claude Code trailers and a claude-op/ · cc/ branch are not author signals any more
+  const fams = authorFamilies({ branch: 'claude-op/review-indep-no-claude-2', commits: 'fix: a\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)' }, policy);
+  expect(fams).toEqual([]);
+  expect(authorFamilies({ branch: 'cc/fix', commits: 'fix: a' }, policy)).toEqual([]);
+  // 46006 even → primary claude-acp → claude-acp reviews it (not blocked)
+  const d = decideReviewer({ pr: 46006, policy, signals: ok, authorFamilies: fams });
+  expect([d.primary, d.reviewer, d.blocked['claude-acp']]).toEqual(['claude-acp', 'claude-acp', undefined]);
+  expect(d.fingerprint.endsWith(' · author=unknown')).toBe(true);
+  // the codex · gemini · grok signals stay
+  expect(policy.independence?.authorSignals.map(s => s.family).sort()).toEqual(['codex', 'codex', 'gemini', 'gemini', 'grok']);
+});
+
+test('the parser stays family-agnostic: an inline policy with a claude signal still matches and blocks claude-acp', () => {
+  const doc = llmPackView('review-mix');
+  const inline = parseReviewMixPolicy({ ...doc, independence: { ...(doc.independence as object), author_signals: [
+    { family: 'claude', in: 'commits', re: '^co-authored-by:\\s*claude\\b' },
+    { family: 'claude', in: 'branch', re: '(^|[/_-])cc([/_-]|$)' },
+  ] } });
+  expect(authorFamilies({ branch: 'hand-7/fix', commits: 'fix: a\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>' }, inline)).toEqual(['claude']);
+  expect(authorFamilies({ branch: 'cc/fix', commits: 'fix: a' }, inline)).toEqual(['claude']);
+  const a = decideReviewer({ pr: 46006, policy: inline, signals: ok, authorFamilies: ['claude'] });
+  expect([a.reviewer, a.blocked['claude-acp']]).toEqual(['gemini-acp', 'independence: author claude']);
+});
+
 test('the author family never reviews its own PR — the other half, then when_blocked, then none', () => {
-  // 46006 even → primary claude-acp · a Claude-authored PR goes to gemini-acp
-  const a = decideReviewer({ pr: 46006, policy, signals: ok, authorFamilies: ['claude'] });
-  expect([a.primary, a.reviewer, a.blocked['claude-acp']]).toEqual(['claude-acp', 'gemini-acp', 'independence: author claude']);
-  expect(a.fingerprint.endsWith(' · author=claude')).toBe(true);
   // 46007 odd → primary gemini-acp · an agy-authored PR goes to claude-acp
-  expect(decideReviewer({ pr: 46007, policy, signals: ok, authorFamilies: ['gemini'] }).reviewer).toBe('claude-acp');
-  // both halves are the author's → when_blocked (grok)
+  const g = decideReviewer({ pr: 46007, policy, signals: ok, authorFamilies: ['gemini'] });
+  expect([g.primary, g.reviewer, g.blocked['gemini-acp']]).toEqual(['gemini-acp', 'claude-acp', 'independence: author gemini']);
+  expect(g.fingerprint.endsWith(' · author=gemini')).toBe(true);
+  // the mechanism blocks any family it is handed: both halves are the author's → when_blocked (grok)
   expect(decideReviewer({ pr: 46007, policy, signals: ok, authorFamilies: ['claude', 'gemini'] }).reviewer).toBe('grok');
   // unknown author → the mix as is (and the line says so) · not asked → no author mark
   const u = decideReviewer({ pr: 46006, policy, signals: ok, authorFamilies: [] });

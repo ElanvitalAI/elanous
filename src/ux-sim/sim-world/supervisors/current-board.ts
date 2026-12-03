@@ -17,6 +17,7 @@ import { throughputChecklistVersion } from '../../../loops/throughput-controller
 import { activeBoardVersion, readBoardPointer, readReleaseGraphVersion, resolveCurrentVersion } from '../../../ops-dashboard/current-version.js';
 import { checklistDevVersion } from '../../../release-loop/checklist.js';
 import { boardHistoryPath, boardRecordPath, flipBoardAfterPublish, readBoardRecord, setBoard, announceBoardFlip } from '../../../release-loop/current-board.js';
+import { busFile } from '../../../context-bus/stream.js';
 import { createRun, loadRun, markDone, readLedger, tickRelease, type ExecDeps, type Mode, type StepDef } from '../../../release-loop/release-graph-exec.js';
 import { liveSeatAssignDeps } from '../../../seat/seat-assign-live.js';
 import type { SimWorldEngine, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -150,7 +151,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           const flipAt = rows.findIndex(r => r.kind === 'board-flip');
           const npmAt = rows.findIndex(r => r.kind === 'started' && r.step === 'npm');
           if (flipAt < 0 || npmAt < 0 || flipAt > npmAt) return fail('flip-after-tail', `seed ${seed}: board-flip row ${flipAt} · npm started row ${npmAt}`);
-          const busRows = engine === 'graph' ? readFileSync(join(w.root, 'op-context-bus', 'OP.jsonl'), 'utf8').split('\n').filter(l => l.includes(`board:${next}`)).length : w.bus.length;
+          const busRows = engine === 'graph' ? readFileSync(busFile(w.root), 'utf8').split('\n').filter(l => l.includes(`board:${next}`)).length : w.bus.length;
           const factRows = engine === 'graph' ? readFileSync(join(w.root, 'fed-state', 'facts.jsonl'), 'utf8').split('\n').filter(l => l.includes('"type":"board"')).length : w.facts.length;
           if (busRows !== 1 || factRows !== 1) return fail('announce-count', `seed ${seed}: bus ${busRows} · fact ${factRows} (want 1 · 1)`);
           await w.tick('live'); // a later tick never flips twice

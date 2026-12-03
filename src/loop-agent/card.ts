@@ -34,8 +34,9 @@ export interface AgentCard {
   readonly rights: { readonly actions: readonly string[]; readonly neverAuto: readonly string[]; readonly maxPerTick: number; readonly cooldownMin: number };
   readonly wake: { readonly events: readonly string[]; readonly maxWaitMin: number };
   readonly heartbeatEveryMin: number;
-  /** model = LOOP-VOICE-MODEL: a resource-facts route id that overrides uses.yaml loop-voice for this agent only (null = the policy). */
-  readonly voice: { readonly perHourMax: number; readonly role: string; readonly model?: string | null };
+  /** model = LOOP-VOICE-MODEL: a resource-facts route id that overrides uses.yaml loop-voice for this agent only (null = the policy).
+   * timeoutS = VOICE-TURN-BUDGET: the whole voice turn's budget in seconds (absent or 0 = the role-llm per-candidate 120s default). */
+  readonly voice: { readonly perHourMax: number; readonly role: string; readonly model?: string | null; readonly timeoutS?: number };
   /** KPI breach lasting this long → one card to L0. */
   readonly escalateAfterMin: number;
   /** soul.md (may be empty). */
@@ -91,7 +92,7 @@ export function parseCard(goalYaml: string, soulText = '', where = 'card'): Agen
     rights: { actions, neverAuto: strs(rights.never_auto), maxPerTick: Math.max(0, Math.floor(num(rights.max_per_tick, 3))), cooldownMin: Math.max(1, num(rights.cooldown_min, 30)) },
     wake: { events: strs(wake.events), maxWaitMin: Math.max(1, num(wake.max_wait_min, 10)) },
     heartbeatEveryMin: Math.max(1, num(j.heartbeat_every_min, num(wake.max_wait_min, 10))),
-    voice: { perHourMax: Math.max(0, Math.floor(num(voice.per_hour_max, 6))), role: str(voice.role, 'coordinator') || 'coordinator', model: str(voice.model) || null },
+    voice: { perHourMax: Math.max(0, Math.floor(num(voice.per_hour_max, 6))), role: str(voice.role, 'coordinator') || 'coordinator', model: str(voice.model) || null, timeoutS: Math.max(0, Math.floor(num(voice.timeout_s, 0))) },
     escalateAfterMin: Math.max(5, num(j.escalate_after_min, 60)),
     soulText: soulText.trim(), focus: '',
     startLevel: j.start_level === 'shadow' || j.start_level === 'L1' ? j.start_level : 'live',

@@ -28,7 +28,7 @@ import { detectLocale, type Locale } from './expression/locale.js';
 import { format, getMessages } from './expression/i18n/index.js';
 import type { ModelRole, UsageRole } from './user-config/types.js';
 // ⭐ grok 자격 해석 — 구독(OAuth) 1순위 · API 키 2순위. ACP 경로와 «같은» 규칙.
-import { isGrokUnauthorized, refreshGrokSubscriptionToken, resolveFreshGrokCredential, resolveGrokCredential } from './grok/credential.js';
+import { grokSubscriptionOnlyRefusal, isGrokUnauthorized, refreshGrokSubscriptionToken, resolveFreshGrokCredential, resolveGrokCredential } from './grok/credential.js';
 import {
   GROK_MODEL, GROK_API_URL,
   getOpenAIApiKey, OPENAI_MODEL, OPENAI_API_URL,
@@ -83,8 +83,12 @@ import { prepareRequestImage } from './image/request-image-normalize.js';
 import { BedrockProvider, isBedrockCompatibleModel, makeBedrockProvider } from './llm/bedrock-provider.js';
 import { HarmonyChannelFilter, type HarmonyToolCall } from './llm/wire/harmony.js';
 import { OPEN_WEIGHT_TOOL_DISCIPLINE } from './llm/open-weight-discipline.js';
+import { defaultFamilyToolPolicy, isUnmeasuredTamedFamily, resolveUnifiedTurnPolicy } from './llm/family-tool-policy.js';
 import { isZaiCodingPlanUrl, makeZaiCodingPlanProvider, ZAI_CREDENTIAL_MISSING_REASON, zaiCodingPlanAvailable, zaiLimitStopsRetry } from './llm/zai-coding-plan.js';
 import { makeHqProxyProvider } from './llm/hq-proxy-provider.js';
+import { acpLlmProviderForModel, isAcpRouteName } from './llm/acp-llm/route.js';
+import { ACP_LLM_BACKENDS, acpBackendInstalled, isAcpLlmBackendId, parseAcpModelRef } from './llm/acp-llm/backends.js';
+import { liveSubscriptionFallback } from './llm/acp-llm/subscription-fallback.js';
 import { isOpenRouterDeepSeekWireModel, nonEmptyReasoningDetails, openRouterDeepSeekCatalogEffort, openRouterDeepSeekEffort, openRouterDeepSeekRequestExtras, openRouterNeedsKimiToolSchema } from './llm/openrouter-deepseek.js';
 import { resolveModelAlias } from './intelligence-map/model-alias.js';
 import { BUILTIN_CATALOG, reasoningEffortCeiling as reasoningEffortCeilingOf } from './intelligence-map/model-catalog.js';
@@ -434,6 +438,9 @@ function requestSizeContributions(messages: readonly LLMMessage[], keepTail = 2)
 
 export interface LLMOpts {
   model?: string;
+  /** REVIEW-NATIVE-ACP-CHANNELS — the call must run on the subscription only: a provider with a paid key route (grok: XAI/GROK
+   *  API key · the 401 → key downgrade) refuses instead of paying. Providers with no paid route inside them ignore it. */
+  subscriptionOnly?: boolean;
   /** OpenRouter Chat Completions structured output. Other providers keep their existing wire body. */
   responseFormat?: { type: 'json_schema'; json_schema: { name: string; strict: true; schema: Record<string, unknown> } };
   /** Explicit research surface verdict from the turn router. Relaxes early
@@ -637,6 +644,9 @@ export interface LLMProvider {
   /** Stream mixed text + tool_call events. Providers that don't
    *  support tools emit only text events even when opts.tools is set. */
   streamChat?(messages: LLMMessage[], opts?: LLMOpts): AsyncGenerator<LLMStreamEvent, void, unknown>;
+  /** ACP-LLM-PR2-SESSION — true when this provider delivers urgent user input into its running answer itself
+   *  (drains `drainPendingUserInput` on `onUrgentSteer`), so the tool loop must not cut the stream for it. */
+  steersInPlace?(): boolean;
 }
 
 // ── Wire-format converters ─────────────────────────────────
@@ -3455,22 +3465,34 @@ function grokHttpStatus(err: unknown): number {
   return m ? Number(m[1]) : 0;
 }
 
+/** GROK-NATIVE-PRIMARY — the grok subscription is not usable (not signed in · 401 after a failed refresh). Visible; never
+ *  answered by the paid API key. The router moves a failed subscription turn along `subscription_fallback` only. */
+export class GrokSubscriptionAuthError extends Error {
+  readonly status = 401;
+  constructor(message: string, opts?: { cause?: unknown }) { super(message, opts); this.name = 'GrokSubscriptionAuthError'; }
+}
+
 // ── Provider implementations ──
 
 export const GrokProvider: LLMProvider = {
   name: 'grok',
   defaultModel: GROK_MODEL,
-  // ⭐ 구독(auth.json)이 있으면 API 키가 없어도 «가용»이다 — 예전엔 키만 봤다.
-  available: () => resolveGrokCredential() !== null,
+  // GROK-NATIVE-PRIMARY (CEO 12-03 19:3x): the grok provider is the SUBSCRIPTION — available only on a `grok login`
+  //   subscription. An XAI_API_KEY alone never makes it available (a paid route is picked explicitly: OpenRouter x-ai/grok).
+  available: () => resolveGrokCredential()?.kind === 'subscription',
   async *streamChat(messages, opts = {}) {
     // ⭐⭐ 구독 1순위 · API 키 2순위 (대표 2026-08-13). 자격이 «어디로 무엇을 들고
     //   가나»를 통째로 정한다 — 구독이면 cli-chat-proxy(구독 과금), 키면
     //   api.x.ai(토큰 과금). ACP 경로(env 스크럽)와 «같은 규칙»을 공유한다.
     // ⭐ 「접힌」 해석 — 만료 임박이면 «미리» 갱신을 유도한다(호출자가 기억할 것 0).
-    //   ⚠️ 아래 401 강등 경로는 «안전망»으로 그대로 둔다 — 만료 판정이 놓친 경우가 남는다.
+    //   ⚠️ 아래 401 경로(갱신 1회 → 실패면 보이는 오류 · API 키로 내려가지 않음)는 만료 판정이 놓친 경우의 안전망이다.
     const grokCred = resolveFreshGrokCredential({ model: opts.model || GROK_MODEL });
-    if (!grokCred) {
-      throw new Error('Grok unavailable: run `grok login` (구독) 또는 XAI_API_KEY/GROK_API_KEY 설정');
+    // REVIEW-NATIVE-ACP-CHANNELS — subscription-only callers (native reviews) keep their own refusal text.
+    const subscriptionOnlyRefusal = grokSubscriptionOnlyRefusal(grokCred?.kind, opts.subscriptionOnly);
+    if (subscriptionOnlyRefusal) throw new Error(subscriptionOnlyRefusal);
+    if (grokCred?.kind !== 'subscription') {
+      // GROK-NATIVE-PRIMARY — no subscription login: fail visibly. Never the API key (paid) behind the user's back.
+      throw new GrokSubscriptionAuthError('Grok subscription not signed in — run `grok login` (an XAI_API_KEY is not used by the grok provider; pick OpenRouter x-ai/grok for a paid route)');
     }
     const apiKey = grokCred.token;
     const tools = toOpenAITools(opts.tools);
@@ -3539,20 +3561,12 @@ export const GrokProvider: LLMProvider = {
         }
       }
 
-      // ② 갱신이 안 됐다 — 그때만 API 키로 내려간다(지갑이 바뀌므로 관측에 «반드시» 남긴다).
-      const downgraded = resolveGrokCredential({ model: grokModel, skipSubscription: true });
-      if (!downgraded) {
-        // ③ 키도 없다 — 원 에러를 버리지 않고 실행 가능한 한 줄을 잇는다.
-        throw new Error(
-          `${(err as Error)?.message ?? String(err)} · grok 구독 토큰 만료 (갱신 ${refreshed}) — 터미널에서 \`grok login\` 후 재시도`,
-          { cause: err },
-        );
-      }
-      debug.log('llm.grok', 'downgrade', {
-        from: 'subscription', to: downgraded.kind, source: downgraded.source, refreshOutcome: refreshed,
-      }, { level: 'warn' });
-      yield* streamOpenAIEvents(
-        `${downgraded.baseUrl}/chat/completions`, downgraded.token, grokBody, opts.signal, undefined, undefined, allowAutomaticContinuation(opts), opts.streamHeaderTimeoutMs,
+      // ② 갱신이 안 됐다 — GROK-NATIVE-PRIMARY (CEO 12-03 19:3x): API 키로 «내려가지 않는다». 구독 인증 실패로 보이게
+      //   던진다 — 라우터가 uses.yaml `subscription_fallback.order` 의 다음 «구독» 칸으로 옮기거나, 없으면 그대로 보인다.
+      debug.log('llm.grok', 'subscription-auth-failed', { refreshOutcome: refreshed }, { level: 'warn' });
+      throw new GrokSubscriptionAuthError(
+        `${(err as Error)?.message ?? String(err)} · grok 구독 토큰 만료 (갱신 ${refreshed}) — 터미널에서 \`grok login\` 후 재시도 (API 키로는 내려가지 않음)`,
+        { cause: err },
       );
     }
   },
@@ -4335,12 +4349,15 @@ export function decideProviderForConfig(
   if (provider === 'hq-proxy') return { provider, model: model ?? makeHqProxyProvider(userConfig.llm).defaultModel,
     auth: baseUrl && apiKey ? 'apikey' : 'none' };
   if (provider === 'auto') {
-    if (model) {
-      const selected = getProvider(model);
+    // SUB-ONBOARDING-ZERO-FRICTION — a saved subscription brain (`llm.model = claude:sonnet` / `agy:…`, provider auto) is the
+    //   selected route, not «nothing selected»: every readiness check (doctor · start · setup status · first-run) reads this.
+    const brain = model ?? (parseAcpModelRef(userConfig.llm.model) ? userConfig.llm.model : undefined);
+    if (brain) {
+      const selected = getProvider(brain);
       return {
         provider: selected.name as ConcreteProviderName,
-        model,
-        auth: authKindForProvider(selected.name, model),
+        model: brain,
+        auth: authKindForProvider(selected.name, brain),
       };
     }
     const subscription = subscriptionDecision();
@@ -4417,6 +4434,11 @@ function isKnownProviderName(provider: string): provider is ConcreteProviderName
 
 function authKindForProvider(provider: string, model: string, apiKey?: string): ProviderDecisionAuth {
   if (provider === 'local') return getLocalLLMUrl() ? 'local' : 'none';
+  // An ACP brain (`acp:claude` · `acp:agy`) runs the vendor CLI under the user's own subscription login (a sign-in, like OAuth).
+  if (provider.startsWith('acp:')) {
+    const backend = provider.slice('acp:'.length);
+    return isAcpLlmBackendId(backend) && acpBackendInstalled(ACP_LLM_BACKENDS[backend]) ? 'oauth' : 'none';
+  }
   if (provider === 'grok') {
     const cred = resolveGrokCredential({ model });
     if (cred?.kind === 'subscription') return 'oauth';
@@ -4491,7 +4513,11 @@ export type FallbackCandidateSkipReason =
   | 'already-attempted'
   | 'not-available'
   | 'folded-into-earlier-step'
-  | 'unknown-step';
+  | 'unknown-step'
+  | 'acp-route-pinned'
+  /** ACP-FALLBACK-SUBSCRIPTION — a subscription-ladder step whose provider is not on a subscription login (or a policy step
+   *  whose route is not subscription-billed): skipped, never paid. */
+  | 'not-subscription';
 
 export interface FallbackCandidateSkip {
   step: string;
@@ -4513,6 +4539,35 @@ function explainFallbackCandidates(
   const candidates: string[] = [];
   const skipped: FallbackCandidateSkip[] = [];
   if (opts.provider) return { candidates, skipped };
+  // ACP-LLM-PR3-TUI-ROUTE — an `agy:`/`claude:` model ref runs under the user's own subscription login. Its
+  //   failure (not signed in · API-plan account · quota · crash) is shown as-is; the turn never moves to an HTTP
+  //   provider that bills an API key or another subscription. A caller that owns a route list reads `routeAway`.
+  // GROK-NATIVE-PRIMARY (CEO 12-03 19:3x): a grok turn is a subscription brain too — its failure moves along the same
+  //   subscription-only list, never into llm.fallbackChain / automatic candidates that may bill an API key.
+  const acpRoute = [...attemptedProviders].find(isAcpRouteName) ?? (attemptedProviders.has('grok') ? 'grok' : undefined);
+  if (acpRoute) {
+    // ACP-FALLBACK-SUBSCRIPTION (대표 12-03 13:2x · matrix row 14): once a turn ran on a subscription brain, it moves only along
+    //   uses.yaml `subscription_fallback.order` (codex subscription · claude ACP · agy ACP · grok subscription) — never into
+    //   `llm.fallbackChain` / the automatic candidates, which may bill an API key. Empty order = pinned, as before.
+    const plan = liveSubscriptionFallback();
+    if (!plan.steps.length) return { candidates, skipped: [{ step: 'acp-route', provider: acpRoute, reason: 'acp-route-pinned' }] };
+    for (const r of plan.rejected) skipped.push({ step: `route:${r.route}`, reason: r.reason === 'not-subscription' ? 'not-subscription' : 'unknown-step' });
+    for (const step of plan.steps) {
+      const at = `route:${step.route}`;
+      if (attemptedProviders.has(step.provider)) { skipped.push({ step: at, provider: step.provider, reason: 'already-attempted' }); continue; }
+      // codex / grok count only on a subscription login right now (an API key there is paid metering).
+      // The Z.ai GLM Coding Plan key is a plan (subscription), not metered billing.
+      const onPlan = step.provider === 'glm' ? zaiCodingPlanAvailable() : authKindForProvider(step.provider, step.model) === 'oauth';
+      if (!step.provider.startsWith('acp:') && !onPlan) {
+        skipped.push({ step: at, provider: step.provider, reason: 'not-subscription' });
+        continue;
+      }
+      const provider = providerByName(step.provider);
+      if (!provider || !provider.available()) { skipped.push({ step: at, provider: step.provider, reason: 'not-available' }); continue; }
+      candidates.push(step.provider);
+    }
+    return { candidates, skipped };
+  }
   const seen = new Set<string>();
   const consider = (step: string, provider: LLMProvider) => {
     if (attemptedProviders.has(provider.name)) skipped.push({ step, provider: provider.name, reason: 'already-attempted' });
@@ -4613,7 +4668,18 @@ function terminalFallbackVerdict(
 }
 
 function providerByName(name: string): LLMProvider | undefined {
+  if (isAcpRouteName(name)) {
+    // ACP-FALLBACK-SUBSCRIPTION — an ACP ladder step runs the policy route's model on that subscription CLI.
+    const step = liveSubscriptionFallback().steps.find((s) => s.provider === name);
+    return step ? acpLlmProviderForModel(step.model) ?? undefined : undefined;
+  }
   return PROVIDERS[name] ?? automaticProviderCandidates().find((candidate) => candidate.name === name);
+}
+
+/** An ACP route with no subscription ladder to walk ends the turn with its own error (ACP-LLM-PR3-TUI-ROUTE); with one, the
+ *  router walks it (ACP-FALLBACK-SUBSCRIPTION). */
+function acpRoutePinned(name: string): boolean {
+  return isAcpRouteName(name) && liveSubscriptionFallback().steps.length === 0;
 }
 
 /** TUI-400-AUTOHEAL-FALLBACK — 같은 턴에서 `failedProviders` 가 실패했을 때 `llm.fallbackChain`(⊕ auto 후보)의
@@ -4655,6 +4721,10 @@ export function openrouterSameProviderFallbackModel(currentModel: string, config
 }
 
 function finalizeStreamingProviderModel(provider: LLMProvider, model: string): { provider: LLMProvider; model: string } {
+  // ACP-PARITY-MODEL-REFS — an `agy:`/`claude:` ref is a route: whatever provider a caller pinned, the ref's
+  // subscription CLI answers (never an HTTP provider sent a model name it cannot serve, never a paid fallback).
+  const acp = acpLlmProviderForModel(model);
+  if (acp) return { provider: acp, model };
   if (!isKnownProviderName(provider.name)) return { provider, model };
 
   const finalized = finalizeProviderModelCompatibility({
@@ -4698,6 +4768,9 @@ function activeGlmProviderForModel(model: string): LLMProvider | undefined {
 export function getProvider(model?: string): LLMProvider {
   if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
   if (model) {
+    // ACP-NATIVE-LLM — `agy:<model>` / `claude:<model>` run the vendor's ACP CLI under the user's own login.
+    const acp = acpLlmProviderForModel(model);
+    if (acp) return acp;
     // Wave 8 (2026-05-04) — resolve model alias before prefix lookup.
     // Short aliases like `haiku` / `opus` / `flash` map to canonical
     // ids (e.g. `claude-opus-4-7`) so prefix matching works. Existing
@@ -5156,9 +5229,13 @@ function liveSpendEligible(opts: StreamLLMOpts): boolean {
   if (liveSpendTestSeam?.eligible !== undefined) return liveSpendTestSeam.eligible;
   if (opts.provider || opts.initialProvider) return false;
   if (testFakeLlmDefaultSelected()) return false;
+  // ACP-LLM-PR3-TUI-ROUTE — an ACP model ref is a pinned route: the spend gate must not pick another provider's row for it.
+  if (acpLlmProviderForModel(opts.model)) return false;
   try {
     const { getUserConfig } = require('./user-config.js') as typeof import('./user-config.js');
-    return getUserConfig().llm.provider === 'auto';
+    const llm = getUserConfig().llm;
+    if (!opts.model && acpLlmProviderForModel(llm.model)) return false;
+    return llm.provider === 'auto';
   } catch { return false; }
 }
 
@@ -5380,7 +5457,8 @@ async function streamLLMCore(
       ...providerFailureEvidence(err),
       ...(isAuthRejectionError(err) ? { authRejected: true } : {}),
     }, { level: opts.signal?.aborted ? 'info' : 'error' });
-    if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake) {
+    // ACP-LLM-PR3-TUI-ROUTE — an ACP route is pinned like an explicit provider: its own error, no fallback.
+    if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake || acpRoutePinned(activeProvider.name)) {
       debug.log('llm', 'outcome', { provider: activeProvider.name, status: 'error', kind: 'streamLLM', durationMs: Date.now() - started });
       throw err;
     }
@@ -5492,6 +5570,9 @@ function summarizeRoles(messages: LLMMessage[]): Record<string, number> {
  *  the same precedence logic. */
 export function resolveDefaultProvider(model?: string): LLMProvider {
   if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  // ACP-NATIVE-LLM — an explicit `agy:`/`claude:` model ref is a route, not a hint the configured provider may drop.
+  const acp = acpLlmProviderForModel(model);
+  if (acp) return acp;
   try {
     // Local import to avoid a top-of-file circular dep tangle.
     const { getUserConfig } = require('./user-config.js') as typeof import('./user-config.js');
@@ -5532,6 +5613,8 @@ export function resolveDefaultProvider(model?: string): LLMProvider {
 /** Async default resolver for requests that can use keys saved by setup service-keys. */
 export async function resolveDefaultProviderAsync(model?: string): Promise<LLMProvider> {
   if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  const acp = acpLlmProviderForModel(model);
+  if (acp) return acp;
   try {
     // Preserve the established resolver as the default for every credential
     // source it already handles. Besides avoiding provider-factory churn, this
@@ -8692,6 +8775,8 @@ export function billingRouteForProvider(provider: string | undefined, model: str
   const name = provider.startsWith('auto:') ? provider.slice('auto:'.length) : provider;
   // local 은 호출이 «일어났다면» 언제나 local 이다 — 주소가 env 가 아니라 config rotation 에 있어도(자격 판정은 env 만 본다).
   if (name === 'local') return 'local';
+  // ACP-PARITY-METERING: an ACP route (`acp:agy` · `acp:claude`) runs on the vendor CLI's own subscription login — $0 included, same as the gateway's attempt row.
+  if (isAcpRouteName(name)) return 'subscription';
   try {
     // A recorded rotation decision is the authoritative route for that Codex call;
     // auth-kind inference alone can otherwise relabel credit spend as subscription/API.
@@ -8913,6 +8998,8 @@ export async function streamLLMWithTools(
     /** ELN-DEPTH-BY-DIFFICULTY-AND-RETRO — 이번 일감의 난이도(D1/D2/D3 · 결정적 1차 판정 +
      *  모델 확인은 호출자 몫). 주어지면 턴 끝 관문이 산출 형식을 검사해 깊이 부족을 되돌린다. */
     workDepth?: { difficulty: import('./llm/work-depth.js').WorkDifficulty };
+    /** FAMILY-SPLIT-DROP — member chat uses unified cap 24 (never 12) and design-driven exploration/inspect exemption. */
+    memberChat?: boolean;
   } = {},
 ): Promise<string> {
   const coordinatorSeat = messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.includes('## 조율자 프로필 (이 자리 = 조율 자리)'));
@@ -8937,7 +9024,7 @@ export async function streamLLMWithTools(
   // 회로가 열려(open) 있으면, 체인 해석(`remainingFallbackProviderNames` 순서)의 첫
   // closed(없으면 half-open) 공급자로 이번 턴을 연다. 모두 open 이면 원래 1순위를 그대로
   // 쓴다(«갈 곳 없음 = 멈춤»이 아니다) — `circuit-all-open` 관측만 남긴다.
-  if (circuit && circuit.circuitState(activeProvider.name, Date.now()) === 'open') {
+  if (circuit && !isAcpRouteName(activeProvider.name) && circuit.circuitState(activeProvider.name, Date.now()) === 'open') {
     const chainNames = [activeProvider.name, ...remainingFallbackProviderNames(new Set(opts.skipProviders ?? []), opts)]
       .filter((name) => providerByName(name)?.available());
     const pickedName = circuit.pickInitialProvider(chainNames, Date.now());
@@ -8996,10 +9083,23 @@ export async function streamLLMWithTools(
     debug.log('llm.router', 'streamLLMWithTools.fallback', {
       reason: !provider.streamChat ? 'provider-no-streamChat' : 'no-tools',
     }, { level: 'info' });
+    // ACP-FALLBACK-TOOLLESS — a tool-less turn on a subscription brain (`claude:` / `agy:`) walks the same
+    //   uses.yaml `subscription_fallback.order` ladder as a tool turn: it is handed over as the INITIAL provider (not a
+    //   pin) unless the caller itself pinned `opts.provider`. Every other provider keeps the session pin. A switch is said
+    //   on screen with the brain that really answers next (the same status line as the tool path).
+    const ladder = !opts.provider && isAcpRouteName(activeProvider.name) && !acpRoutePinned(activeProvider.name);
+    let shownProvider = activeProvider.name;
     const fallbackText = await streamLLM(messages, handlers.onText, {
-      ...opts,
-      provider: activeProvider,
-      preferExplicitProvider: true,
+      ...(ladder
+        ? { ...opts, initialProvider: activeProvider }
+        : { ...opts, provider: activeProvider, preferExplicitProvider: true }),
+      onResolvedProvider: (name, model) => {
+        if (ladder && name !== shownProvider) {
+          try { handlers.onStatus?.(`⚠ 공급자 전환: ${shownProvider} → ${name} (subscription fallback)`); } catch { /* status is fail-soft */ }
+          shownProvider = name;
+        }
+        opts.onResolvedProvider?.(name, model);
+      },
       onUsage: usage => { opts.onUsage?.(usage); handlers.onUsage?.(usage); },
     });
     // Even the no-tools path emits onTurnComplete so callers can treat
@@ -9022,7 +9122,18 @@ export async function streamLLMWithTools(
   //   대표 2026-08-14: *"claude 제외 다른 LLM 들이 공용화가 많아 보이고, 오히려 claude 일 때
   //   옵션화를 해야 하는 게 아닌지"* ⊕ `[S]` 와 합의한 축 분담(축② = 능력 술어는 `[T]` 소유).
   //   ⛔ 기존 군의 문면은 «바이트 하나» 안 바뀐다(테스트가 전송분으로 문다).
-  const toolDiscipline = resolveToolDiscipline(modelFamily);
+  const seatLoop = opts.seatLoop ?? isSeatToolLoop();
+  const memberChat = opts.memberChat === true && !seatLoop;
+  const unifiedPolicy = seatLoop || memberChat
+    ? resolveUnifiedTurnPolicy({
+      mode: seatLoop ? 'seat' : 'member-chat',
+      modelFamily,
+      requestedMaxTurns: opts.maxTurns,
+    })
+    : null;
+  const toolDiscipline = unifiedPolicy && !unifiedPolicy.injectFamilyDiscipline
+    ? null
+    : resolveToolDiscipline(modelFamily);
   if (toolDiscipline !== null) {
     debug.log('llm.tool-discipline', 'injected', { modelFamily, model: effectiveModel, chars: toolDiscipline.length });
     // ⛔ **상수를 «그대로» 싣는다 — 합성하지 마라.**
@@ -9061,11 +9172,14 @@ export async function streamLLMWithTools(
   const familyDefaultMaxTurns = resolved === 0 ? Number.POSITIVE_INFINITY : (resolved || baselineForFamily);
   // `let` (not const) — the conditional budget-grant hook (opts.budgetGrant)
   // may extend this mid-loop when a designated multi-round tool is called.
-  // SEAT-TOOL-LOOP — a seat loop gets the seat safety cap instead of the family / exploration taming.
-  const seatLoop = opts.seatLoop ?? isSeatToolLoop();
+  // SEAT-TOOL-LOOP / FAMILY-SPLIT-DROP — seat loops run unified cap 400; member chat runs unified cap 24 (never 12).
   let maxTurns = opts.maxTurns ?? (opts.researchTurn
     ? Math.min(32, Math.max(16, familyDefaultMaxTurns))
-    : seatLoop ? SEAT_TOOL_LOOP_MAX_TURNS : familyDefaultMaxTurns);
+    : seatLoop
+      ? SEAT_TOOL_LOOP_MAX_TURNS
+      : memberChat
+        ? defaultFamilyToolPolicy().memberChat.maxTurns
+        : familyDefaultMaxTurns);
   const budgetGrant = opts.budgetGrant;
   // ⭐ Hydration-capable tool list (F2 gap④ · 2026-07-26). The provider tool
   // array used to be `opts.tools`, FIXED for the whole loop. That made
@@ -9090,10 +9204,11 @@ export async function streamLLMWithTools(
   try {
     codexInspectExemptFlag = (require('./user-config.js') as typeof import('./user-config.js')).getUserConfig().llm.codexInspectExempt === true;
   } catch { /* config unreadable — default 비-면제·hot-path 는 config 손상에 안 막힌다 */ }
-  // SEAT-TURN-FOLLOWUPS — a seat loop (any family, gpt included) is exempt from the inspect-budget wall like the exploration cut.
-  const inspectBudgetThreshold = getInspectBudgetThreshold(history, modelFamily, codexInspectExemptFlag || seatLoop);
+  // SEAT-TURN-FOLLOWUPS / FAMILY-SPLIT-DROP — seat loops and measured non-tamed member-chat families are exempt from inspect/exploration walls by design.
+  const memberExempt = memberChat && !isUnmeasuredTamedFamily(modelFamily);
+  const inspectBudgetThreshold = getInspectBudgetThreshold(history, modelFamily, codexInspectExemptFlag || seatLoop || memberExempt);
   const inspectFollowupMode = getInspectFollowupMode(history);
-  const explorationThresholdForTurn = opts.researchTurn || seatLoop
+  const explorationThresholdForTurn = opts.researchTurn || seatLoop || memberExempt
     ? Number.POSITIVE_INFINITY
     : getExplorationThreshold(history, maxTurns, modelFamily);
   const maxTurnsUnbounded = maxTurns === Infinity;
@@ -9808,7 +9923,7 @@ export async function streamLLMWithTools(
         const quietMs = Date.now() - progressAt;
         if (quietMs >= noProgress.ms) throw new StreamNoProgressError(noProgress.ms, quietMs);
         const waitMs = Math.max(1, Math.min(phaseTimeoutMs, remainingMs, noProgress.ms - quietMs));
-        const urgent = opts.sessionId && opts.drainPendingUserInput
+        const urgent = opts.sessionId && opts.drainPendingUserInput && !activeProvider.steersInPlace?.()
           ? new Promise<{ urgent: true }>((resolve) => {
             offUrgent = onUrgentSteer(opts.sessionId!, () => resolve({ urgent: true }));
             if (urgentSteerVersion(opts.sessionId!) !== urgentAtRoundStart) resolve({ urgent: true });
@@ -9951,7 +10066,7 @@ export async function streamLLMWithTools(
           // Same context, next provider: drop this attempt's partial text (the retry display gate keeps the screen honest).
           rewindDisconnectedStream();
           streamIter = undefined;
-          if (opts.provider) {
+          if (opts.provider || acpRoutePinned(activeProvider.name)) {
             // A pinned provider has no chain: the turn ends with this error, said out loud.
             try { handlers.onStatus?.('⏸ Blocked · no output progress'); } catch { /* status is fail-soft */ }
             debug.log('llm.stream', 'no-progress-exhausted', {
@@ -10025,7 +10140,7 @@ export async function streamLLMWithTools(
           }
           // A207 — a pinned provider has nowhere to fall back, so this throw is the
           // stop path. Say Blocked before it leaves, same as the unpinned terminal.
-          if (opts.provider) {
+          if (opts.provider || acpRoutePinned(activeProvider.name)) {
             try { handlers.onStatus?.('⏸ Blocked · 스트림 무진행'); } catch { /* status is fail-soft */ }
             debug.log('llm.stream', 'idle-timeout-blocked', {
               provider: activeProvider.name, model: activeModel, turn, retries: streamIdleTimeoutRetries,
@@ -10093,7 +10208,9 @@ export async function streamLLMWithTools(
         }
         // 명시 provider 선택만 폴백 대상이 아니다 — `streamLLM` 과 같은 계약으로
         // «원본 오류»를 그대로 올린다. 모델만 전달된 호출은 다음 provider의 기본 모델로 재시도한다.
-        if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake) throw err;
+        // ACP-LLM-PR3-TUI-ROUTE — an ACP route is pinned like an explicit provider: the vendor's own error
+        //   (auth_required · quota · not_installed …, src/llm/acp-llm/errors.ts) reaches the person unchanged.
+        if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake || acpRoutePinned(activeProvider.name)) throw err;
         if (evCount > 0) {
           debug.log('llm.router', 'fallback-candidates', {
             turn, failedProvider: activeProvider.name, candidates: [], skipped: [], outputEmitted: true, evCount, pendingCalls: pendingCalls.length,
@@ -13955,6 +14072,10 @@ export function getProviderForConfig(
   // A named config provider is the caller's contract. The test default fake
   // covers only an unset provider (and the 'auto' no-candidate path below).
   if (!provider && testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  // ACP-LLM-PR3-TUI-ROUTE — the configured model counts too: a session `--model agy:…` lands in `llm.model`,
+  //   and the turn asks without a model argument. Before this the TUI turn reached the configured HTTP provider.
+  const acp = acpLlmProviderForModel(model || userConfig.llm.model);
+  if (acp) return acp;
   if (provider === 'hq-proxy') return makeHqProxyProvider(userConfig.llm);
   // CLAUDE-IMPL-LANE(10-11) — `claude-acp` 는 LLM provider 가 아니라 구독 ACP 구현 실행기 선택이다.
   //   여기서 풀리면 모델 이름(claude-…)이 anthropic(API 키 provider)으로 넘어가 «구독» 런이 API 로 과금된다 → 거부.
@@ -14101,6 +14222,9 @@ export async function getProviderForConfigAsync(
   onSecretStoreCredential?: () => void,
 ): Promise<LLMProvider> {
   if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  // ACP-LLM-PR3-TUI-ROUTE — the REPL turn (session/chat.ts runTurn) resolves here; an ACP ref is a route.
+  const acp = acpLlmProviderForModel(model || userConfig.llm.model);
+  if (acp) return acp;
   // TUI-GLM-PROVIDER-USES-ZAI-CODING-PLAN — `glm` 은 isKnownProviderName 밖이라 아래 finalize 가
   //   «unknown provider "glm"» 으로 던졌다(REPL 턴 = session/chat.ts runTurn 이 이 길) → TUI 0초 실패.
   //   glm 의 자격(키 캐시 ~/.cache/zai_api_key → env ZAI_API_KEY)·코딩 엔드포인트는 동기 해석기가 고른다.

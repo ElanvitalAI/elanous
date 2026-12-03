@@ -456,6 +456,9 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
           ...(validUnitValueSchema(contractRaw.output_schema) ? { outputSchema: contractRaw.output_schema } : {}),
         }
       : undefined;
+    if (kind === 'classify' && contractRaw?.output_schema !== undefined &&
+        (!validUnitValueSchema(contractRaw.output_schema) || (contractRaw.output_schema as Record<string, unknown>).type !== 'object'))
+      errors.push({ path: `${at}/contract/output_schema`, message: 'classify output_schema must be an object JSON Schema subset' });
     let emits: string[] | undefined;
     if (n.emits !== undefined) {
       if (!Array.isArray(n.emits) || !n.emits.every((event) => typeof event === 'string' && event.trim()) ||

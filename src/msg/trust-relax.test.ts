@@ -1,11 +1,12 @@
 // TRUST-RELAX (대표 11-23 «같은 호스트 연방은 신뢰» ⊕ 대표 12-01 11:0x «불필요한 신원 확인»). Synthetic events for the three
 // mail / bus / proxy doors; every expectation is an independent literal.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildInterjectionMessage } from '../chat/interjection.js';
 import { classifyCeoLine } from '../cli/bus-cli.js';
+import { readBus } from '../context-bus/stream.js';
 import { recogniseClaudeOpSession, verifyProxyCaller, type ProcInfo } from '../proxy/proxy-identity.js';
 import { decideSeatMailTrust } from './seat-mail-trust.js';
 import { isScheduledPrompt, isSeatFolder, readTrustDefaults, SEAT_FOLDERS, trustDefaultsFrom } from './trust-defaults.js';
@@ -70,7 +71,7 @@ test('bus CLI: a scheduled ceo-request is stored as status; a person\'s line is 
       setExitCode: () => {}, remember: () => {}, org: () => ({ seats: {}, spaces: {} }) as never, now: () => 1_800_000_000_000 });
     await program.parseAsync(['node', 'x', 'bus', 'post', '--as', 'CLAUDE-OP', '--type', 'ceo-request', '--source', 'claude-code', '--space', 'OP', '[예약 · 30분 맥락 버스 코칭] digest 읽기']);
     await program.parseAsync(['node', 'x', 'bus', 'post', '--as', 'CLAUDE-OP', '--type', 'ceo-request', '--source', 'claude-code', '--space', 'OP', '착지 슬롯 제약은 없애주세요']);
-    const rows = readFileSync(join(root, 'op-context-bus', 'OP.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { type: string; refs: string[]; provenance?: { verified: boolean; actorKind: string } });
+    const rows = readBus(root, 'OP');
     expect(rows.map((r) => r.type)).toEqual(['status', 'ceo-request']);
     expect(rows[0]!.refs).toEqual(['not-ceo:origin:scheduled']);
     expect(rows[0]!.provenance).toBeUndefined();

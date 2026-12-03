@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as llmModule from '../llm.js';
 import * as actualUserIntent from '../user-intent/index.js';
-import { busPost } from '../op-context-bus/bus.js';
+import { busPost, readBus } from '../op-context-bus/bus.js';
 import { compactConversation } from '../compact/summarize.js';
 import { createSession, loadSession, rewriteSessionMessages, appendMessage, type SerializedMessage } from './index.js';
 import { drainPendingInterjections, enqueuePendingUserInput } from './pending-input.js';
@@ -151,7 +151,7 @@ describe('A · 30,000 rows · summary times out → rotation still happens', () 
     expect(wireChars).toBeLessThan(REQUEST_CAP_CHARS * 0.3);
 
     // the bus got one handoff line in the seat's own space (not addressed → wakes nobody)
-    const busLines = readFileSync(join(stateRoot, 'op-context-bus', 'OP.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const busLines = readBus(stateRoot, 'OP');
     const handoff = busLines.filter((l) => l.type === 'handoff');
     expect(handoff.length).toBe(1);
     expect(handoff[0].from).toBe('OP');

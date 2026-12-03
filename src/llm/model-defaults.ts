@@ -9,6 +9,7 @@
 // 경량 분류·판정 호출은 모델 family를 직접 고정하지 않는다. 활성 provider의 budget
 // tier를 해석해 cross-family 라우팅/인증 실패를 막고, site 별 환경변수 override는 호출부에 둔다.
 
+import { catalogModelId } from '../kit/resource-facts/llm-catalog.js';
 import { lookupLlmTierSpec } from '../model-tier/index.js';
 import type { ModelTier } from '../model-tier/types.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -48,16 +49,10 @@ export function setAutoProviderDecisionForTest(fn: (() => LLMProviderName | unde
 }
 
 /** config/tier 해석이 «실패»했을 때만 타는 최후 폴백. 티어 사다리가 안 읽히는
- *  상황(부팅 초기·손상된 config)에서도 지점이 «성능 등급에 맞는» 모델을 얻게 한다. */
-const LEGACY_TIER_FALLBACK: Readonly<Record<ModelTier, string>> = {
-  // Keep the fallback aligned with the GPT-6.1 Codex ladder if config/tier lookup fails.
-  //   사다리가 안 읽힐 때만 쓰이므로 codex 사다리의 «현재 값»과 같게 둔다(시험이 사다리와 대조한다).
-  budget: 'gpt-6-luna',
-  balanced: 'gpt-6.1-terra',
-  better: 'gpt-6.1-terra',
-  best: 'gpt-6.1-sol',
-  loaded: 'gpt-6-astra',
-};
+ *  상황(부팅 초기·손상된 config)에서도 지점이 «성능 등급에 맞는» 모델을 얻게 한다.
+ *  LLM-CATALOG-ONE (CEO 12-03 05:5x «LLM 하드코딩 제거»): 값은 graphs/policies/llm/catalog.yaml defaults `tier.<tier>` 슬롯 —
+ *  여기에 모델 이름을 쓰지 않는다. 카탈로그가 깨졌으면 CatalogError(파일·키) 로 드러난다. */
+const legacyTierFallback = (tier: ModelTier): string => catalogModelId(`tier.${tier}`);
 
 /** 활성(또는 명시) provider 에서 그 tier 에 해당하는 모델 id.
  *  ⭐ 호출부는 이것만 쓰고 모델 이름을 박지 않는다. */
@@ -65,7 +60,7 @@ export function tierModel(tier: ModelTier, provider?: LLMProviderName): string {
   try {
     return lookupLlmTierSpec(activeProviderForDefaults(provider), tier).model;
   } catch {
-    return LEGACY_TIER_FALLBACK[tier];
+    return legacyTierFallback(tier);
   }
 }
 
@@ -81,7 +76,7 @@ export function tierCall(
       ? { model: spec.model, reasoningEffort: spec.reasoningLevel }
       : { model: spec.model };
   } catch {
-    return { model: LEGACY_TIER_FALLBACK[tier] };
+    return { model: legacyTierFallback(tier) };
   }
 }
 

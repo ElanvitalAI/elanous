@@ -45,6 +45,8 @@ describe('real graph unit completion boundary (graphs/journey/ta-journey.yaml + 
       'author-dialogue__implement',
       'author-dialogue__judge',
       'author__observe',
+      'autopsy__classify',
+      'derail-repair__execute',
       'dispatch-pod__credential-refresh',
       'dispatch-pod__image-sync',
       'dispatch-pod__pool-admit',
@@ -57,17 +59,25 @@ describe('real graph unit completion boundary (graphs/journey/ta-journey.yaml + 
       'harvest__review',
       'land__enqueue',
       'needs-human',
-      'pr__observe',
+      'recover__decide',
       'reflect__reflect',
       'remember__stage',
       'rework',
+      'si__gate',
+      'si__implement',
+      'si__main-sync',
+      'si__merge',
+      'si__open-pr',
+      'si__regate',
+      'si__review',
+      'si__rework',
     ]);
     expect(flat.nodes.some((node) => node.call !== undefined)).toBe(false);
     const edgeOf = (from: string) => flat.edges.find((edge) => edge.from === from);
     expect(edgeOf('entry__intake')).toEqual({
       from: 'entry__intake',
       on: 'outcome',
-      map: { done: 'entry__queue', rework: 'rework', 'needs-human': 'needs-human', failed: 'failed' },
+      map: { done: 'entry__queue', rework: 'autopsy__classify', 'needs-human': 'needs-human', failed: 'autopsy__classify' },
     });
     expect(edgeOf('entry__launch-gate')).toEqual(
       expect.objectContaining({ map: expect.objectContaining({ done: 'author__observe' }) }),
@@ -83,7 +93,7 @@ describe('real graph unit completion boundary (graphs/journey/ta-journey.yaml + 
       expect.objectContaining({ map: expect.objectContaining({ done: 'reflect__reflect' }) }),
     );
     expect(edgeOf('remember__stage')).toEqual(
-      expect.objectContaining({ map: expect.objectContaining({ done: 'done', failed: 'failed' }) }),
+      expect.objectContaining({ map: expect.objectContaining({ done: 'done', failed: 'autopsy__classify' }) }),
     );
   });
 

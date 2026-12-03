@@ -854,14 +854,23 @@ export function makePrManager(
     findPrForBranch,
     findPrForBranchOutcome,
     upsertPr(candidateInput) {
+      // RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: sanitize URL credentials + secrets across PR title, commitMessage, body, and reuse comments.
+      const sanitizedTitle = sanitizeCredentialText(candidateInput.title);
+      const sanitizedBody = sanitizeCredentialText(candidateInput.body);
+      const sanitizedCommitMessage = sanitizeCredentialText(candidateInput.commitMessage);
+      const sanitizedReuseComment = candidateInput.reuseComment !== undefined
+        ? sanitizeCredentialText(candidateInput.reuseComment)
+        : undefined;
       // ★ sibling-slice(쪼개기 정착) — composeSliceHandText(tier-split.ts)가 hand 문면에 표지를 쓰고
       //   prBody(orchestrator.ts)가 그 문면을 PR 본문에 보존한다. 조각 번호만 제목에 덧붙인다.
-      const candidateSlice = sliceMarkerFromBody(candidateInput.body);
-      const input: UpsertPrInput = candidateSlice
-        ? { ...candidateInput,
-            title: `${candidateInput.title} · 조각 ${candidateSlice.slice}/${candidateSlice.total}`,
-            body: candidateInput.body }
-        : candidateInput;
+      const candidateSlice = sliceMarkerFromBody(sanitizedBody);
+      const input: UpsertPrInput = {
+        ...candidateInput,
+        title: candidateSlice ? `${sanitizedTitle} · 조각 ${candidateSlice.slice}/${candidateSlice.total}` : sanitizedTitle,
+        body: sanitizedBody,
+        commitMessage: sanitizedCommitMessage,
+        ...(sanitizedReuseComment !== undefined ? { reuseComment: sanitizedReuseComment } : {}),
+      };
       const taskCardId = process.env.ELANOUS_TASK_CARD_ID;
       if (taskCardId && (!hasCardMarker(input.body) || cardIdFromBody(input.body) !== taskCardId))
         return { ok: false, reason: 'guard', detail: `task card PR body missing or conflicting card marker: expected=${taskCardId}` };
@@ -1231,7 +1240,7 @@ export function makePrManager(
       const n = extractPrNumber(prUrl);
       if (n === null) return false;
       const args = ['pr', 'close', String(n), '--delete-branch'];
-      if (comment) args.push('--comment', comment);
+      if (comment) args.push('--comment', sanitizeCredentialText(comment));
       return run('gh', args).ok;
     },
     mergePr(prUrl) {

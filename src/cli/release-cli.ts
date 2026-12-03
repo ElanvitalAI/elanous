@@ -401,7 +401,7 @@ export async function publishRelease(opts: { dir: string; notesFile: string; yes
   return { published: true, steps };
 }
 
-// ── yank(릴리스 내리기 · 대표 09-26 승인 · 로드맵 #2) ─────────────────────────────────────────
+// ── yank(릴리스 내리기 · CEO 09-26 승인 · 로드맵 #2) ─────────────────────────────────────────
 // 지우지 않고 «내린다»: 대상 판을 pre-release 로 강등 ⊕ Latest 해제 ⊕ 제목에 (yanked) → 직전 안정 판에 Latest.
 // 그러면 `latest/download/install.sh` 가 직전 판을 준다. 자산은 남는다 — 판을 고정한 사용자(`ELANOUS_VERSION=`)도
 // 받을 수 있고 `--undo` 로 되돌린다. (gemini-cli 의 `release-rollback` 과 같은 자리 · 참조 04 `~/source/ref`)
@@ -1483,7 +1483,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .action(async (o: { version: string; base?: string; pick: string[]; append?: boolean; dryRun?: boolean; json?: boolean }) => {
       await jsonAction(o.json, async (log) => cutReleaseBranch({ ...o, log }), () => true);
     });
-  const runAction = async (o: { version: string; cutCommit?: string; mainCut?: boolean; prerelease?: string; dryRun?: boolean; ifReady?: boolean; readinessCountdown?: boolean; publishAt?: string; forceFreeze?: boolean; forceNew?: boolean; gateExecutor?: string; gateHost?: string; json?: boolean }, logRun = console.log): Promise<boolean | AutoStartDeferral | undefined> => {
+  const runAction = async (o: { version: string; cutCommit?: string; mainCut?: boolean; prerelease?: string; dryRun?: boolean; ifReady?: boolean; readinessCountdown?: boolean; publishAt?: string; forceFreeze?: boolean; forceNew?: boolean; gateExecutor?: string; gateHost?: string; gatePodPool?: string; opApprovalMarker?: string; json?: boolean }, logRun = console.log): Promise<boolean | AutoStartDeferral | undefined> => {
       const launchRefusal = releaseRunLaunchRefusal({ sourcePath: fileURLToPath(import.meta.url) });
       if (launchRefusal) {
         debug.log('release.run', 'seat-launch-refused', { seat: process.env.ELANOUS_TRACK ?? null, cwd: process.cwd(), reason: launchRefusal });
@@ -1571,7 +1571,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
             forceNew: o.forceNew,
             readiness: (version, options) => releaseReadiness(version, { ledgerRoot: releaseRunDeps.ledgerRoot, checklist: releaseRunDeps.checklist,
               allowBeforeCut: o.readinessCountdown, ...options }),
-            run: () => runUnattendedRelease({ version: o.version, cutCommit: o.cutCommit, branchCutBaseCommit, mainCut: o.mainCut, prerelease, forceFreeze: o.forceFreeze, forceNew: o.forceNew, publishAt: o.publishAt, gateExecutor: o.gateExecutor, gateHost: o.gateHost }, releaseRunDeps),
+            run: () => runUnattendedRelease({ version: o.version, cutCommit: o.cutCommit, branchCutBaseCommit, mainCut: o.mainCut, prerelease, forceFreeze: o.forceFreeze, forceNew: o.forceNew, publishAt: o.publishAt, gateExecutor: o.gateExecutor, gateHost: o.gateHost, gatePodPool: o.gatePodPool, opApprovalMarker: o.opApprovalMarker }, releaseRunDeps),
           });
           if (outcome.skipped) {
             if (outcome.reason === 'already-running') {
@@ -1608,7 +1608,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
         }
       }
       await jsonAction(o.json, async (log) => {
-        const run = () => runUnattendedRelease({ version: o.version, dryRun: o.dryRun, cutCommit: o.cutCommit, branchCutBaseCommit, mainCut: o.mainCut, prerelease, forceFreeze: o.forceFreeze, forceNew: o.forceNew, publishAt: o.publishAt, gateExecutor: o.gateExecutor, gateHost: o.gateHost }, releaseRunDeps);
+        const run = () => runUnattendedRelease({ version: o.version, dryRun: o.dryRun, cutCommit: o.cutCommit, branchCutBaseCommit, mainCut: o.mainCut, prerelease, forceFreeze: o.forceFreeze, forceNew: o.forceNew, publishAt: o.publishAt, gateExecutor: o.gateExecutor, gateHost: o.gateHost, gatePodPool: o.gatePodPool, opApprovalMarker: o.opApprovalMarker }, releaseRunDeps);
         const forceRun = () => {
           const atStart = releaseReadiness(o.version, { ledgerRoot, checklist: releaseRunDeps.checklist, isPidAlive: () => false });
           if (!atStart.ready) throw new Error(`release run --force-new not ready after claim: ${atStart.reason}`);
@@ -1639,9 +1639,11 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--force-new', '같은 판의 살아 있는 릴리스 런을 확인한 뒤에도 새 런을 명시적으로 시작')
     .option('--gate-executor <pod|host>', 'gate 노드 실행기(기본 pod) — host 는 Pod 대신 SSH 호스트의 깨끗한 클론에서 같은 판정(면제 아님)')
     .option('--gate-host <ssh-host>', '--gate-executor host 의 SSH 호스트(기본 release.loop.gateRemote)')
+    .option('--gate-pod-pool <spec>', 'gate Pod 풀 지정(기본 release.loop.gatePodPool · config 편집 없이 1회 지정)')
+    .option('--op-approval-marker <text>', '발행 전 승인 마커 지정(기본 release.loop.opApprovalMarker 또는 기본 문구 · config 편집 없이 1회 지정)')
     .option('--json', '결과 한 줄 JSON(stdout) · 사람 줄은 stderr')
-    .action(async (o: { version: string; cutCommit?: string; mainCut?: boolean; prerelease?: string; dryRun?: boolean; ifReady?: boolean; publishAt?: string; forceFreeze?: boolean; forceNew?: boolean; gateExecutor?: string; gateHost?: string; json?: boolean }) => { await runAction(o); });
-  // RELEASE-TRAFFIC-PREP-T1H — OP 대표 #108102: 예행·발행 런 1시간 전 트래픽 컨트롤(영수증 = release/<v>/traffic-prep.json).
+    .action(async (o: { version: string; cutCommit?: string; mainCut?: boolean; prerelease?: string; dryRun?: boolean; ifReady?: boolean; publishAt?: string; forceFreeze?: boolean; forceNew?: boolean; gateExecutor?: string; gateHost?: string; gatePodPool?: string; opApprovalMarker?: string; json?: boolean }) => { await runAction(o); });
+  // RELEASE-TRAFFIC-PREP-T1H — OP CEO #108102: 예행·발행 런 1시간 전 트래픽 컨트롤(영수증 = release/<v>/traffic-prep.json).
   release.command('traffic-prep')
     .description('런 1시간 전 트래픽 컨트롤 — cutAt−1h ~ cutAt 창 안에서만 traffic.json 을 gate 로 전환하고 영수증 기록 · rc 예행도 같은 단계 · --restore 는 런을 접을 때 원복')
     .requiredOption('--version <v>', '판(x.y.z)')

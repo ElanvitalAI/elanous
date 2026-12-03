@@ -125,6 +125,7 @@ export interface WorkerWatchEvent {
   /** 정체성 사슬 */
   readonly paneId: string | null;
   readonly eventId: string | null;
+  readonly detail?: string | null;
   readonly at: string;
 }
 

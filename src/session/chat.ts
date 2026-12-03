@@ -424,7 +424,8 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
   const fastRouteProvider = simpleQuestionFastRouteCandidate
     ? opts.provider ?? await getProviderForConfigAsync(opts.userConfig)
     : undefined;
-  const fastRouteTier = fastRouteProvider && fastRouteProvider.name !== 'auto'
+  // ACP-LLM-PR3-TUI-ROUTE — an ACP route has no budget tier to drop to (the tier table would name another family's model).
+  const fastRouteTier = fastRouteProvider && fastRouteProvider.name !== 'auto' && !fastRouteProvider.name.startsWith('acp:')
     ? lookupLlmTierSpec(fastRouteProvider.name as LLMProviderName, 'budget')
     : undefined;
   const simpleQuestionFastRoute = fastRouteTier !== undefined;

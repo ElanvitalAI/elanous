@@ -34,7 +34,7 @@ const seeds = (ctx: SimWorldScenarioContext): number[] => [0, 1, 2, 3, 4].map(i 
 const done = (ctx: SimWorldScenarioContext, tag: string): SimWorldScenarioOutcome => { ctx.recorder.event(`sup:ops-graphs:${tag}`, { engine: ctx.engine, seeds: 5 }); return { ok: true }; };
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const HOSTS = ['host-a', 'host-b', 'host-c', 'host-d', 'host-e'];
-const RAIL_STEPS = ['fetch', 'install', 'ledger-rc', 'update-all', 'trigger-register', 'els-restart'];
+const RAIL_STEPS = ['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart'];
 const policy = () => loadOpsWorkPolicy();
 // PLUGIN-ONLY: the scenes name a node by its YAML attribute, never by a hard-coded id — the rail's long node (largest timeout_ms) ·
 // the mirror's partial node (declares partial_rc ⊕ an on_fail rule) · direct-land's irreversible node (ops.rights.nodes).
@@ -161,7 +161,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         try { first = await runGraph(GRAPH('rail'), { quiet: true, signal: stop.signal, runId: `resume-${ctx.engine}-${seed}`, deps: deps(u, w) }); }
         catch (e) { thrown = e instanceof Error ? e.message : String(e); }
         if (first?.status === 'done') return fail('not-stopped', `seed ${seed}`);
-        if (w.nodes().includes('trigger-register')) return fail('ran-past-stop', `seed ${seed}: ${JSON.stringify(w.nodes())} ${thrown}`);
+        if (w.nodes().includes('els-restart')) return fail('ran-past-stop', `seed ${seed}: ${JSON.stringify(w.nodes())} ${thrown}`);
         u.onNode = undefined;
         const resumed = await runGraph(GRAPH('rail'), { quiet: true, resumeRunId: `resume-${ctx.engine}-${seed}`, fromNodeId: 'update-all', useCurrentGraph: true, deps: deps(u, w) });
         if (resumed.status !== 'done') return fail('resume', `seed ${seed}: ${resumed.status}`);

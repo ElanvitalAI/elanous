@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createChildHarnessFleetDriver } from './fleet-child-harness.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
 import type { FleetDriverPolicy } from './fleet.js';
 
 const git = (cwd: string, ...args: string[]): string =>
@@ -24,8 +24,8 @@ test('stale remotes: salvage patches = the capsule commits only (2), not the def
       runtimes: { sh: ['sh', '-c', 'git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m mine-1 && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m mine-2 && echo {goal}'] },
       cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
-    const d = createChildHarnessFleetDriver();
-    const s = await d.spawn({ goal: 'two-commits', owner: 'test', params: { repo } }, policy, () => {});
+    const d = createChildHarnessFleetDriver({ ...realChildHarnessHost, prExists: () => true }); // done names its PR (CHILD-HARNESS-DONE-NEEDS-ARTIFACT)
+    const s = await d.spawn({ goal: 'two-commits https://github.com/o/r/pull/42002', owner: 'test', params: { repo } }, policy, () => {});
     const c = await d.cleanup!(s.ref, policy);
     const patches = c.salvaged.filter((f) => f.endsWith('.patch'));
     expect(patches.length).toBe(2);

@@ -17,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { llmUsageCachePath, parseLlmUsageSnapshot } from '../statusline/sources/llm-usage.js';
 import {
+  accountCap,
   pickHandModel,
   readSeatModelDirective,
   seatModelPath,
@@ -42,6 +43,9 @@ export interface HandModelTabRow {
   readonly tier?: DifficultyTier;
   /** 진행 중 턴의 나이(ms) — 없으면(idle) 경계는 곧 온다 */
   readonly busyMs?: number;
+  /** HAND-BRAIN-KEEP-SUB (c): the federation host of a REMOTE pane — its live model comes only from the pane's own report
+   *  (this host's directive file never reaches it) · absent = a local pane. */
+  readonly host?: string;
 }
 
 export const HAND_MODEL_ENFORCE_BY = 'hand-model-enforce';
@@ -128,7 +132,7 @@ export type HandModelVerdict =
       readonly seat: string;
       readonly from: string;
       readonly expected: string;
-      readonly why: 'claude-spawn' | 'spawn' | 'long-turn' | 'no-pick';
+      readonly why: 'claude-spawn' | 'spawn' | 'long-turn' | 'no-pick' | 'remote' | 'remote-unobserved';
       readonly card: string;
     };
 
@@ -208,6 +212,46 @@ export function resolveHandSupplyModel(
 }
 
 /**
+ * HAND-BRAIN-KEEP-SUB (a · 대표 12-03 17:5x CROWN-20261203-1750-HAND-MIX): a restart (update-seat --in-place · stale build) carried
+ * the supply-plan pick over the session's own brain — 15 remote hands on claude/codex subscription came back on paid OpenRouter
+ * GLM. Pure: which subscription brain is this session provider? `claude:`/`agy:` ACP refs and the codex provider are; anything
+ * else (OpenRouter · zai plan · grok · an empty provider) is not a «keep» brain. null = not a subscription brain.
+ */
+export function subscriptionBrainOf(p: { readonly provider?: string; readonly model?: string } | null | undefined): 'acp-claude' | 'acp-agy' | 'codex' | null {
+  if (!p) return null;
+  const provider = String(p.provider ?? '').trim().toLowerCase();
+  const model = String(p.model ?? '').trim().toLowerCase();
+  const acp = (ref: string) => (ref.startsWith('claude:') ? 'acp-claude' as const : ref.startsWith('agy:') ? 'acp-agy' as const : null);
+  return acp(model) ?? acp(provider)
+    ?? (provider === 'openai-codex' || provider === 'codex' ? 'codex' : null);
+}
+
+/**
+ * The provider a restarted hand launches on. The session's own brain wins when it is a USABLE subscription brain (codex with
+ * its used share under the cap or unknown · an ACP claude/agy ref); the supply plan only fills when there is none. Pure — the
+ * caller logs `why`.
+ */
+export function restartHandBrain(input: {
+  readonly session: { readonly provider: string; readonly model?: string } | null | undefined;
+  readonly supply: { readonly provider: string; readonly model?: string } | null;
+  readonly usedShare?: (provider: string) => number | null;
+  readonly cap?: number;
+}): { readonly provider: { readonly provider: string; readonly model?: string } | null; readonly kept: boolean; readonly why: string } {
+  const brain = subscriptionBrainOf(input.session);
+  if (brain && input.session) {
+    const used = brain === 'codex' ? (() => { try { return input.usedShare?.('openai-codex') ?? null; } catch { return null; } })() : null;
+    const cap = input.cap ?? accountCap();
+    if (used === null || used < cap) {
+      return { provider: input.session, kept: true, why: `session brain ${brain} (${input.session.provider}/${input.session.model ?? '-'}) is a usable subscription${used === null ? ' — usage unknown' : ` at ${Math.round(used * 100)}%`} — kept over the supply plan` };
+    }
+    if (!input.supply) return { provider: input.session, kept: true, why: `session brain ${brain} at ${Math.round(used * 100)}% (cap ${Math.round(cap * 100)}%) but no supply pick — kept` };
+    return { provider: input.supply, kept: false, why: `session brain ${brain} at ${Math.round(used * 100)}% (cap ${Math.round(cap * 100)}%) → supply plan ${input.supply.provider}/${input.supply.model ?? '-'}` };
+  }
+  if (input.supply) return { provider: input.supply, kept: false, why: `session brain ${input.session ? `${input.session.provider}/${input.session.model ?? '-'}` : 'none'} is not a subscription brain → supply plan ${input.supply.provider}/${input.supply.model ?? '-'}` };
+  return { provider: input.session ?? null, kept: true, why: 'no supply pick — session provider kept' };
+}
+
+/**
  * 준수 스윕. 각 행을 지금 정책 pick(라이브 점유 위 같은 walk)과 대조해 판정하고, 어긋난 eln 탭의
  * 지시문을 다시 써 다음 턴 경계 적용로 전환한다. 순수(주입 env)·dry 아니면 지시문+영수 원장 append.
  */
@@ -263,9 +307,25 @@ export function enforceHandModelPolicy(rows: readonly HandModelTabRow[], env: Ha
       }
       continue;
     }
+    // HAND-BRAIN-KEEP-SUB (c): a remote pane — this host's directive is a local file and never reaches it, and its model is
+    // only what the pane reported. Unobserved = a card (never «ok» from a local directive) · a mismatch = a card for that host.
+    if (row.host && !row.model) {
+      outSeats.push(seat);
+      const card = `OP card — ${seat}@${row.host} 원격 탭 모델 미관측(pane 보고 없음 · 이 호스트 지시문은 닿지 않는다) — ${row.host} 에서 eln seat model-enforce (pick ${expected})`;
+      verdicts.push({ kind: 'card', seat, from: '', expected, why: 'remote-unobserved', card });
+      lines.push(`${seat}@${row.host} (?) — ${card}`);
+      continue;
+    }
     if (same) {
       verdicts.push({ kind: 'ok', seat, model: row.model, expected });
-      lines.push(`${seat} ${row.model} — ok(${tier} pick ${expected})`);
+      lines.push(`${seat}${row.host ? `@${row.host}` : ''} ${row.model} — ok(${tier} pick ${expected})`);
+      continue;
+    }
+    if (row.host) {
+      outSeats.push(seat);
+      const card = `OP card — ${seat}@${row.host} ${row.model}(pick ${expected}) — 원격 탭: 이 호스트 지시문은 닿지 않는다 — ${row.host} 에서 eln seat model-enforce`;
+      verdicts.push({ kind: 'card', seat, from: row.model, expected, why: 'remote', card });
+      lines.push(`${seat}@${row.host} ${row.model} → ${expected} — ${card}`);
       continue;
     }
     outSeats.push(seat);
@@ -369,13 +429,15 @@ export function handModelTabRowFromPane(
   const seat = String(pane?.seat ?? pane?.title ?? '').trim();
   if (!seat || !isHandSeat(seat)) return null;
   const reportedModel = typeof pane?.model === 'string' && pane.model.trim() ? pane.model.trim() : null;
-  const model = reportedModel ?? readDirective(root, seat)?.model ?? modelFromArgv(pane?.command) ?? modelFromArgv(pane?.fgCommand) ?? '';
+  // HAND-BRAIN-KEEP-SUB (c): a federated remote pane (reach up/down · not local) — this host's directive file is not its brain.
+  const host = typeof pane?.host === 'string' && pane.host.trim() && typeof pane?.reach === 'string' && pane.reach !== 'local' ? pane.host.trim() : null;
+  const model = reportedModel ?? (host ? modelFromArgv(pane?.command) ?? '' : readDirective(root, seat)?.model ?? modelFromArgv(pane?.command) ?? modelFromArgv(pane?.fgCommand) ?? '');
   let runtime = typeof pane?.kind === 'string' ? pane.kind : undefined;
   if ((!runtime || runtime === 'other') && !model && (isAgyCommand(pane?.command) || isAgyCommand(pane?.fgCommand))) {
     runtime = 'agy';
   }
   const busyMs = busyMsFromStatus(pane?.status, nowMs);
-  return { seat, ...(runtime ? { runtime } : {}), model, ...(busyMs !== undefined ? { busyMs } : {}) };
+  return { seat, ...(runtime ? { runtime } : {}), model, ...(busyMs !== undefined ? { busyMs } : {}), ...(host ? { host } : {}) };
 }
 
 /** 기동 커맨드라인(argv)에서 --model/-m 값 — 없으면 null. */

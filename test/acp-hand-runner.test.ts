@@ -61,7 +61,25 @@ describe('hand failure classes', () => {
   });
 });
 
-describe('ACP hand turn against a fake agy acp server (sim seeds 1-5)', () => {
+describe('ACP hand turn against a fake agy acp server (sim seeds 1-9)', () => {
+  test('peer advertising an unoffered protocol version fails closed as protocol, not crash; no false success', async () => {
+    const { result, events } = await turn('9');
+    expect(result.ok).toBe(false);
+    expect(result.failure?.class).toBe('protocol');
+    expect(result.failure?.message).toContain('protocol version mismatch');
+    expect(events.filter((event) => event.kind === 'turn.terminal')).toHaveLength(1);
+  });
+  test('unknown extension fields are ignored', async () => {
+    const { result } = await turn('6');
+    expect(result.ok).toBe(true);
+    expect(result.text).toBe('extension ok');
+  });
+  test.each(['7', '8'])('missing required response field seed %s fails as protocol', async (seed) => {
+    const { result, events } = await turn(seed);
+    expect(result.ok).toBe(false);
+    expect(result.failure?.class).toBe('protocol');
+    expect(events.filter((event) => event.kind === 'turn.terminal')).toHaveLength(1);
+  });
   test('seed 1 — normal turn: ordered events, text, token usage receipt', async () => {
     const { result, events, kinds } = await turn('1');
     expect(result.ok).toBe(true);

@@ -17,6 +17,9 @@ import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
 import { homedir } from 'node:os';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { createLoopFactsSource } from '../els/loop-agents.js';
+import { nexusRootDir } from '../nexus/paths.js';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { readSubagentUxFromStore, type SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
 import { liveStateRoot } from '../loop-agent/live.js';
 import { spawnElanous } from '../instance/spawn-elanous.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
@@ -50,7 +53,7 @@ import { proxyAwareSender } from '../proxy/proxy-identity.js';
 import { updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress, type UpdateAllDeps, type UpdatePane } from '../els/update-all.js';
 import { clearSeatUpdateHold, readSeatUpdateHold, seatUpdateHoldLine, writeSeatUpdateHold } from '../els/seat-update-hold.js';
 import { remoteUpdateActor, runRemoteUpdate, type RemoteUpdateTransport } from '../els/remote-update.js';
-import { runSeatControl } from './seat-control-cli.js';
+import { runSeatControl, runSeatProvider, runSeatProviderBatch } from './seat-control-cli.js';
 import { detectSeatTui } from '../seat/seat-boot-preamble.js';
 import { resolveSeatStateRoot, syncSeatRegistryFromEls } from '../loops/msg-wake.js';
 import type { LiveSeatPane } from '../loops/seat-registry.js';
@@ -763,6 +766,22 @@ export function registerElsCommands(program: Command): void {
     if (reply.message) console.log(reply.message);
     process.exitCode = reply.exitCode ?? 1;
   });
+  seatGroup.command('model <seat> <provider> [model]')
+    .description('Switch a live seat (or ALL-HANDS) provider/model at the next turn boundary without restart (TC #261636)')
+    .action(async (seat: string, provider: string, model?: string) => {
+      const target = seat.trim().toUpperCase();
+      const deps = {
+        sender: proxyAwareSender('seat-control', `model ${target} ${provider}`, () => detectSeatTui(process.cwd())?.seat ?? null),
+        rows: listPtyManifestRowsStrict,
+        send: (id: string, action: 'seat-model', payload: { targetSeat: string; expectedSessionId: string; provider: string; model?: string }, options: { timeoutMs: number; requesterSeat: string }) =>
+          requestRemotePtyControl(id, action, payload, options),
+      };
+      const result = target === 'ALL-HANDS'
+        ? await runSeatProviderBatch(provider, model, deps)
+        : await runSeatProvider(target, provider, model, deps);
+      if (result.status !== 'success') process.exitCode = 1;
+      console.log(JSON.stringify(result));
+    });
   seatGroup.command('migrate <seat>')
     .description('Migrate a seat into ELS in one fail-closed command: stop confirm → runtime/model pin → footer check → priority HANDOFF → LIVE 1-turn & mail receipt')
     .option('--runtime <runtime>', 'seat runtime: eln | codex | claude', 'eln')
@@ -1980,9 +1999,19 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
   const hosts = federation();                                    // the other hosts' panes (registered els hosts + herdr), read-only
   let overlayActs: Promise<void> = Promise.resolve();            // ELS-ZAXIS: overlay acts, serialized
   const popupStyle = configPopupStyleSource();                   // ELS-POPUP-STYLE: config els.popupStyle, live (next poll repaint)
+  let workerRegistryReader: WorkerRegistryStore | undefined;
+  const subagentUx = (): SubagentUxProjection | undefined => {
+    const dbPath = join(nexusRootDir(), 'worker-registry.sqlite');
+    if (!existsSync(dbPath)) return undefined;
+    try {
+      workerRegistryReader ??= new WorkerRegistryStore(dbPath);
+      return readSubagentUxFromStore(workerRegistryReader);
+    } catch { return undefined; }
+  };
   const app = createAttachApp({
     // SIDETAB-LOOP-AGENTS-UNDER-SPACE: the side list's heartbeat rows read the trigger registry (cached ≥10 s, read-only).
     loopFacts: createLoopFactsSource(`${effectiveInstanceRoot()}/graph-trigger-registry.db`),
+    subagentUx,
     // ELS-VOICE-CONTROL-POPUP: ctrl+b : asks the cheap one-shot model (budget tier; local LM Studio fallback) — null = rules.
     voiceModel: async (prompt) => (await import('../domains/signal-dedup.js')).llmOnce(prompt),
     remote: { list: () => hosts.list(), read: (address) => hosts.read(address),
@@ -2021,6 +2050,8 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
     pollMs: 1_000,
     chatCommand: elanousCommandFor({ prefixEnv: process.env.ELANOUS_INSTALL_PREFIX, home: homedir(), exists: existsSync, execPath: process.execPath, entry: process.argv[1] }),
     memory: viewMemory(),
+    // ELS-LAYOUT-MODES: split menu actions and side-tab open / close, with the input that drove them (elanous logs · els).
+    log: (event, data) => debug.log('els', event, data),
     // ELS-RIGHT-SIDETAB: the right slot's first view (config els.rightView) and a remote tab's file reads (right-views/live.ts).
     ...liveRightPanelDeps(),
     ...(sidebar === undefined ? {} : { sidebar }),
@@ -2047,15 +2078,17 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
   });
 }
 
-/** The view's own memory: <state>/els/ui.json = { sidebar, lastPane }. A missing or unreadable file is «nothing remembered». */
+/** The view's own memory: <state>/els/ui.json = { sidebar, lastPane, groupFolds, activeOnly, splits }. A missing or unreadable file is «nothing remembered». */
 function viewMemory(): AttachAppDeps['memory'] {
   const file = join(elanousStateRoot(), 'els', 'ui.json');
   return {
     load: () => {
       try {
-        const parsed = JSON.parse(readFileSync(file, 'utf8')) as { sidebar?: unknown; lastPane?: unknown; groupFolds?: unknown; activeOnly?: unknown };
+        const parsed = JSON.parse(readFileSync(file, 'utf8')) as { sidebar?: unknown; lastPane?: unknown; groupFolds?: unknown; activeOnly?: unknown; splits?: unknown };
+        // ELS-RIGHTCLICK-SPLIT: each tab's split tree, read back raw — the attach app validates every tree (pane-split parseSplitTree).
+        const splits = parsed.splits && typeof parsed.splits === 'object' && !Array.isArray(parsed.splits) ? parsed.splits as Record<string, unknown> : undefined;
         const folds = parsed.groupFolds && typeof parsed.groupFolds === 'object' ? Object.fromEntries(Object.entries(parsed.groupFolds as Record<string, unknown>).filter(([, v]) => typeof v === 'boolean')) as Record<string, boolean> : undefined;
-        return { ...(typeof parsed.sidebar === 'boolean' ? { sidebar: parsed.sidebar } : {}), ...(typeof parsed.lastPane === 'string' ? { lastPane: parsed.lastPane } : {}), ...(folds ? { groupFolds: folds } : {}), ...(parsed.activeOnly === true ? { activeOnly: true } : {}) };
+        return { ...(typeof parsed.sidebar === 'boolean' ? { sidebar: parsed.sidebar } : {}), ...(typeof parsed.lastPane === 'string' ? { lastPane: parsed.lastPane } : {}), ...(folds ? { groupFolds: folds } : {}), ...(parsed.activeOnly === true ? { activeOnly: true } : {}), ...(splits ? { splits } : {}) };
       } catch { return {}; }
     },
     save: (state) => {

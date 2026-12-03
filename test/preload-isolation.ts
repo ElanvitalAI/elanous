@@ -20,24 +20,30 @@
 // ⚠️ 값은 tmpdir() 하위(`elanous-test-global-<pid>`) — 기존 안전망(session·conatus 의
 // `tmpdir()/elanous-test-*-<pid>`)과 동형. `homedir()`+`.elanous` 하드코딩은 격리 게이트
 // (scripts/ci-isolation-hardcode-gate.ts) 위반이자 격리의 정반대이므로 금지.
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdirSync, rmSync } from 'node:fs';
 import { GIT_LOCATION_ENV_KEYS } from '../scripts/lib/deterministic-env.js';
 import { logPreloadEvent } from './preload-debug.js';
+import { normRoot, prodInstanceRoot, TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV } from '../src/instance/resolve.js';
 
 // ⛔ ENV-PREFIX-SCRUB (R4 · 10-16) — the runner's Pod identity, the cluster's service env and the harness markers are
 // ambient «who/where am I» signals, not test inputs. A name list leaked whenever a new name appeared (gate Pod:
 // ELANOUS_POD_NAME → shadow.ts remote-child branch · #28317), so the rule is a prefix. Tests that need one of these set
 // it themselves after this preload; nothing in the suite expects them from the parent shell.
+// ⛔ TEST-ISOLATION-HOLES (12-03): logging initialises the debug sink (logs dir · identity.json) under whatever state
+//   root is current. Logging before ELANOUS_STATE_DIR is isolated wrote into the inherited/operating root, so every
+//   preload event is queued here and flushed at the end, after isolation.
+const pendingEvents: Array<[string, unknown]> = [];
+
 const SCRUBBED_ENV_PREFIXES = ['ELANOUS_POD_', 'KUBERNETES_', 'ELANOUS_HARNESS_'] as const;
 const scrubbedKeys = Object.keys(process.env).filter((key) => SCRUBBED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)));
 for (const key of scrubbedKeys) delete process.env[key];
-if (scrubbedKeys.length > 0) await logPreloadEvent('env-scrubbed', { keys: scrubbedKeys.sort(), prefixes: SCRUBBED_ENV_PREFIXES });
+if (scrubbedKeys.length > 0) pendingEvents.push(['env-scrubbed', { keys: scrubbedKeys.sort(), prefixes: SCRUBBED_ENV_PREFIXES }]);
 
 const clearedGitKeys = GIT_LOCATION_ENV_KEYS.filter((key) => Object.hasOwn(process.env, key));
 for (const key of clearedGitKeys) delete process.env[key];
-if (clearedGitKeys.length > 0) await logPreloadEvent('git-location-env-cleared', { keys: clearedGitKeys });
+if (clearedGitKeys.length > 0) pendingEvents.push(['git-location-env-cleared', { keys: clearedGitKeys }]);
 
 // ⛔⭐⭐⭐ 2026-08-05 인시던트 — **이 그물이 «자격증명»을 안 덮고 있었다.**
 //   `saveTokens('openai-codex', …)` 은 «기본으로» 미러를 쓰고, 그 대상은 CODEX_HOME 미설정 시
@@ -47,7 +53,9 @@ if (clearedGitKeys.length > 0) await logPreloadEvent('git-location-env-cleared',
 //   ⇒ 위 4회 반복과 «같은 계급»이고, 다른 점은 잃는 것이 상태가 아니라 «로그인»이라는 것뿐이다.
 //   ⚠️ 이 층은 「잊음」을 막는다. 「env 를 명시적으로 지운 테스트」는 못 막으므로
 //     `mirrorCodexAuth` 의 큰소리 가드(2층)와 «짝»이다 — 어느 한쪽만으로는 안 닫힌다.
-if (!process.env.CODEX_HOME?.trim()) {
+// TEST-ISOLATION-HOLES (12-03): an inherited CODEX_HOME that is the operator's own `~/.codex` is the same leak — isolate it too.
+const inheritedCodexHome = process.env.CODEX_HOME?.trim();
+if (!inheritedCodexHome || normRoot(inheritedCodexHome) === normRoot(join(homedir(), '.codex'))) {
   const isolatedCodex = join(tmpdir(), `elanous-test-codex-home-${process.pid}`);
   mkdirSync(isolatedCodex, { recursive: true });
   process.env.CODEX_HOME = isolatedCodex;
@@ -55,6 +63,17 @@ if (!process.env.CODEX_HOME?.trim()) {
     try { rmSync(isolatedCodex, { recursive: true, force: true }); } catch { /* fail-soft */ }
   });
 }
+
+// TEST-ISOLATION-HOLES (12-03): other CLIs' logins (~/.grok · ~/.claude · ~/.gemini) are read from the user home.
+// The suite counted the operator's real grok login as signed in (subscription path → real grok spawn/fetch).
+// Pin an empty home for THIS process (pid-bound: a child a test spawns with its own HOME is not redirected).
+const isolatedUserHome = join(tmpdir(), `elanous-test-user-home-${process.pid}`);
+mkdirSync(isolatedUserHome, { recursive: true });
+process.env[TEST_USER_HOME_ENV] = isolatedUserHome;
+process.env[TEST_USER_HOME_PID_ENV] = String(process.pid);
+process.on('exit', () => {
+  try { rmSync(isolatedUserHome, { recursive: true, force: true }); } catch { /* fail-soft */ }
+});
 
 delete process.env.ELANOUS_LLM_PROVIDER;
 delete process.env.ELANOUS_LLM_MODEL;
@@ -83,7 +102,18 @@ process.env.ELANOUS_HANDED_CELLS = join(tmpdir(), `elanous-test-traffic-${proces
 process.env.ELANOUS_GITHUB_APP_CONFIG_PATH = join(tmpdir(), `elanous-test-github-app-${process.pid}`, 'absent.json');
 
 const inheritedHarnessRun = Boolean(process.env.ELANOUS_RUN_ID?.trim());
-if (inheritedHarnessRun || !process.env.ELANOUS_STATE_DIR?.trim()) {
+// ⛔ TEST-ISOLATION-HOLES (12-03): a shell that exported ELANOUS_STATE_DIR=<the operating home> (seat shells do)
+//   handed the suite the production store — tests then wrote production auth.json and budget/codex-quota-signal-*.json.
+//   An inherited value that IS the operating root (`prodInstanceRoot()` · or the XDG elanous dir) is not isolation;
+//   it is replaced like an unset one. Any other inherited root (a test universe) is still honoured.
+const inheritedStateDir = process.env.ELANOUS_STATE_DIR?.trim();
+const operatingRoots = [prodInstanceRoot(), ...(process.env.XDG_CONFIG_HOME?.trim() ? [normRoot(join(process.env.XDG_CONFIG_HOME.trim(), 'elanous'))] : [])];
+const inheritedOperatingRoot = Boolean(inheritedStateDir) && operatingRoots.includes(normRoot(inheritedStateDir!));
+if (inheritedOperatingRoot) {
+  delete process.env.ELANOUS_STATE_DIR_SOURCE;
+  pendingEvents.push(['operating-state-dir-replaced', { inherited: inheritedStateDir }]);
+}
+if (inheritedHarnessRun || inheritedOperatingRoot || !inheritedStateDir) {
   const isolated = join(tmpdir(), `elanous-test-global-${process.pid}`);
   mkdirSync(isolated, { recursive: true });
   process.env.ELANOUS_STATE_DIR = isolated;
@@ -105,3 +135,5 @@ if (inheritedHarnessRun || !process.env.ELANOUS_STATE_DIR?.trim()) {
 // 한 번에 수 초가 걸린다. 파이프라인 시험 수십 개가 5초 제한에 걸렸다(09-29 · main 에서 7건 · #22005 에서 20건).
 // 관문을 재는 시험은 dispatchTask 나 dispatchTaskDeps 를 주입하므로 이 값과 무관하게 돈다. 미설정일 때만.
 process.env.ELANOUS_EXECUTION_LOOP_DISPATCH ??= 'off';
+
+for (const [event, data] of pendingEvents) await logPreloadEvent(event, data);

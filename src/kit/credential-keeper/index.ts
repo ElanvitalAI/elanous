@@ -49,9 +49,9 @@ export function refreshDue(c: KeptCredential, nowMs: number, p: RefreshPolicy): 
   if (Number.isFinite(refreshedMs) && nowMs - refreshedMs > p.afterDays * 86_400_000) return `last refresh ${((nowMs - refreshedMs) / 86_400_000).toFixed(1)}d ago > ${p.afterDays}d`;
   return null;
 }
-/** Pure: KPI — known access expiry inside key_refresh_before_h (after this spawn's refreshes). */
+/** Pure: KPI — codex-home credentials with known access expiry inside key_refresh_before_h (excludes non-home rows like grok). */
 export const unrefreshedSoon = <C extends KeptCredential>(creds: readonly C[], nowMs: number, beforeH: number): C[] =>
-  creds.filter(c => c.expiresAt !== null && c.expiresAt - nowMs < beforeH * 3_600_000);
+  creds.filter(c => Boolean(c.home && c.home.trim()) && c.expiresAt !== null && c.expiresAt - nowMs < beforeH * 3_600_000);
 
 /** What one refresh did — metadata only (times), never a value. */
 export interface KeyRefreshResult { readonly ok: boolean; readonly before: { lastRefresh: string | null; expiresAt: number | null }; readonly after: { lastRefresh: string | null; expiresAt: number | null }; readonly line: string }

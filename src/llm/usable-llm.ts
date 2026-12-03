@@ -20,7 +20,7 @@ export function resolveUsableLlm(deps: UsableLlmDeps = {}): UsableLlm {
   const decision = (deps.decide ?? decideProviderForConfig)(deps.config ?? getUserConfig());
   const provider = decision.provider.replace(/^auto:/, '');
   // Never echo an untrusted configured provider or a model/URL/credential into output.
-  const known = ['openai-codex', 'openai', 'anthropic', 'grok', 'gemini', 'openrouter', 'local'];
+  const known = ['openai-codex', 'acp:claude', 'acp:agy', 'openai', 'anthropic', 'grok', 'gemini', 'openrouter', 'local'];
   if (provider === 'auto' || decision.auth === 'none') {
     // An explicitly selected provider stays named so callers can offer that provider's fix,
     // not the Codex login (the auto route's default remedy).

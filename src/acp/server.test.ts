@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
-import { ClientSideConnection, ndJsonStream, type ClientCapabilities } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
+import type { ClientCapabilities } from '@agentclientprotocol/sdk';
 import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
 import { WEBTERM_EXT_METHOD_ALLOWLIST,  runAcpServer, getActiveAcpBroadcaster, getActiveAcpFeedbackBroadcaster, getActiveAcpAllSessionsFeedbackBroadcaster } from './server.js';
 import type { FeedbackEnvelope } from '../feedback/envelope.js';
@@ -73,14 +74,14 @@ test('webterm :agent broadcasts ordered turn boundaries after its stream', async
       return { sessionId, markdown: '초안 최종', modelLabel: 'test', stopReason: 'end_turn', contextLines: 0 };
     },
   });
-  const client = new ClientSideConnection(() => ({
-    async sessionUpdate(notification: { update: unknown }) { updates.push(notification.update as typeof updates[number]); },
-    async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-  }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+  const client = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, ({ params: notification }) => { updates.push(notification.update as unknown as typeof updates[number]); })
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
   try {
-    await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const { sessionId } = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
-    await client.extMethod('terminal/repl/exec', { sessionId, terminalId: 'term-test', line: ':agent hi' });
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    await client.agent.request('terminal/repl/exec', { sessionId, terminalId: 'term-test', line: ':agent hi' });
     expect(updates.map((update) => update.sessionUpdate)).toEqual([
       'agent_message_chunk', 'agent_message_chunk', 'tool_call', 'tool_call_update',
       'agent_message_chunk', 'agent_message_chunk',
@@ -132,14 +133,14 @@ test('runAcpServer routes filtered and enabled terminal attachment diagnostics t
     },
     runTurn: async () => {},
   });
-  const client = new ClientSideConnection(() => ({
-    async sessionUpdate() {},
-    async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-  }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+  const client = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, () => {})
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
   try {
-    await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    const { sessionId } = await client.newSession({ cwd: process.cwd(), mcpServers: [] });
-    await client.extMethod('terminal/repl/exec', {
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    await client.agent.request('terminal/repl/exec', {
       sessionId, line: ':help', attachments: [{}],
     });
     expect(logSpy.mock.calls.some(([category, event]) => category === 'webterm.acp' && event === 'repl.attachments.dropped')).toBe(true);
@@ -147,7 +148,7 @@ test('runAcpServer routes filtered and enabled terminal attachment diagnostics t
     expect(lazyPayloadEvaluations).toBe(0);
 
     debug.setDiagEnabled(true);
-    await client.extMethod('terminal/repl/exec', {
+    await client.agent.request('terminal/repl/exec', {
       sessionId, line: ':help', attachments: [{}],
     });
     expect(lazyPayloadEvaluations).toBe(1);
@@ -197,17 +198,17 @@ test('plain initialize sees model text and real thought, never feedback; aware p
       await turn.pushSessionUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'real reasoning' } });
     },
   });
-  const clients = bridges.map((bridge, i) => new ClientSideConnection(() => ({
-    async sessionUpdate(notification: { update: unknown }) { updates[i]!.push(notification.update); },
-    async requestPermission() { return { outcome: { outcome: 'cancelled' as const } }; },
-  }), ndJsonStream(bridge.b.writable, bridge.b.readable)));
+  const clients = bridges.map((bridge, i) => acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, ({ params: notification }) => { updates[i]!.push(notification.update); })
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable)));
   try {
     const awareCaps = { _meta: { elanous: { ui: { showToast: true } } } } as unknown as ClientCapabilities;
-    await clients[0]!.initialize({ protocolVersion: 1, clientCapabilities: awareCaps });
-    const { sessionId } = await clients[0]!.newSession({ cwd: process.cwd(), mcpServers: [] });
-    await clients[1]!.initialize({ protocolVersion: 1, clientCapabilities: {} });
-    await clients[1]!.loadSession({ sessionId, cwd: process.cwd(), mcpServers: [] });
-    await clients[1]!.prompt({ sessionId, prompt: [{ type: 'text', text: 'hello' }] });
+    await clients[0]!.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: awareCaps });
+    const { sessionId } = await clients[0]!.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    await clients[1]!.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    await clients[1]!.agent.request(acp.methods.agent.session.load, { sessionId, cwd: process.cwd(), mcpServers: [] });
+    await clients[1]!.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'hello' }] });
     const send = getActiveAcpFeedbackBroadcaster();
     expect(send).not.toBeNull();
     expect(await send!(sessionId, feedback(sessionId))).toEqual({ delivered: 1 });
@@ -220,7 +221,7 @@ test('plain initialize sees model text and real thought, never feedback; aware p
     expect(content(updates[1]!, 'agent_thought_chunk')).toContain('real reasoning');
     expect(content(updates[1]!, 'agent_thought_chunk').join('')).not.toContain('elanous/feedback/emit');
     expect(content(updates[1]!, 'agent_message_chunk')).toContain('model response');
-    const plainSession = (await clients[1]!.newSession({ cwd: process.cwd(), mcpServers: [] })).sessionId;
+    const plainSession = (await clients[1]!.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] })).sessionId;
     expect(await send!(plainSession, feedback(plainSession))).toEqual({ delivered: 0 });
     expect(await hud!(feedback(sessionId))).toEqual({ delivered: 1, fannedTo: 1 });
     const raw = getActiveAcpBroadcaster();

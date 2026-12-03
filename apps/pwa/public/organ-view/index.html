@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>엘란 기관 — 전시 행사 준비 한 번에</title>
+<link rel="icon" href="mark.svg">
+<style>
+:root[data-theme=light]{--bg:#fbfbfd;--fg:#1d2751;--card:#fff;--muted:#f1f3f8;--mfg:#5c6585;--border:#e3e6ee;--edge:#cfd5e3;--mem:#eef1f8;--memS:#c3cade;--run:#2b7fae;--ok:#2f8a5f;--idle:#9aa1b5;--red:#e95047;--cap:#1d2751;--shadow:0 6px 24px rgba(29,39,81,.10)}
+:root[data-theme=dark]{--bg:#12141c;--fg:#e8e9ee;--card:#171a24;--muted:#1c2029;--mfg:#8e94a6;--border:#262a36;--edge:#323849;--mem:#171b27;--memS:#343b52;--run:#6fb3d9;--ok:#5fbf8f;--idle:#5d6377;--red:#e95047;--cap:#f2f1ee;--shadow:0 6px 24px rgba(0,0,0,.4)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);overflow:hidden;font-family:"Geist",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Pretendard",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#stage{position:relative;width:1920px;height:1080px;transform-origin:center center;flex:none;background:var(--bg)}
+/* top bar */
+#top{position:absolute;left:40px;right:40px;top:22px;height:64px;display:flex;align-items:center;gap:18px}
+#top img{width:46px;height:46px}
+#top .brand{font-size:17px;white-space:nowrap;color:var(--mfg);letter-spacing:.01em}
+#top h1{font-size:32px;white-space:nowrap;margin:0;font-weight:700;letter-spacing:-.02em}
+#top .proj{font-size:17px;max-width:380px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mfg);border:1px solid var(--border);border-radius:999px;padding:5px 14px;background:var(--card)}
+#top .sp{flex:1}
+#kinds{font-size:15px;color:var(--mfg);margin-right:6px;white-space:nowrap}
+#kinds b{font-weight:800}
+#kinds span{font-size:14px}
+#elapsed{white-space:nowrap;font-size:20px;color:var(--mfg);font-variant-numeric:tabular-nums}
+#elapsed b{color:var(--fg);font-size:26px;margin-left:6px}
+#mode{white-space:nowrap;font-size:16px;border:1px solid var(--border);border-radius:999px;padding:6px 14px;background:var(--card);display:flex;align-items:center;gap:8px}
+#mode i{width:10px;height:10px;border-radius:50%;background:var(--idle)}
+#mode.live i{background:var(--run);box-shadow:0 0 0 4px color-mix(in srgb,var(--run) 25%,transparent)}
+/* svg stage */
+#svg{position:absolute;left:0;top:0;width:1920px;height:1080px}
+.lbl{font-size:21px;font-weight:700;fill:var(--fg)}
+.tag{font-size:16px;fill:var(--mfg)}
+.note{font-size:15px;fill:var(--mfg)}
+/* caption */
+#cap{position:absolute;left:60px;width:1320px;top:752px;height:96px;text-align:center}
+#chap{font-size:18px;color:var(--mfg);letter-spacing:.04em;height:26px}
+#say{font-size:33px;font-weight:600;letter-spacing:-.01em;line-height:1.3;transition:none}
+/* shelf */
+#shelf{position:absolute;left:1418px;top:104px;width:466px;height:726px;border:1px solid var(--border);border-radius:16px;background:var(--card);box-shadow:var(--shadow);padding:16px}
+#shelf h2{margin:0 0 12px 4px;font-size:22px;display:flex;justify-content:space-between;align-items:baseline}
+#shelf h2 span{font-size:16px;color:var(--mfg);font-weight:500}
+.slot{position:absolute;width:207px;height:160px;border-radius:12px}
+.slot.empty{border:1.5px dashed var(--border)}
+.card{position:absolute;width:207px;height:160px;border-radius:12px;border:1px solid var(--border);background:var(--card);overflow:hidden;box-shadow:var(--shadow);cursor:pointer}
+.card .th{height:104px;background:var(--muted);position:relative;overflow:hidden}
+.card .th svg,.card .th img,.card .th video{width:100%;height:100%;display:block;object-fit:cover}
+.card .t{font-size:17px;font-weight:700;padding:6px 10px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .s{font-size:14px;color:var(--mfg);padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .bar{position:absolute;left:0;top:0;bottom:0;width:5px}
+.card .v2{position:absolute;right:6px;top:6px;font-size:13px;background:var(--fg);color:var(--bg);border-radius:6px;padding:1px 7px}
+.ghost{position:absolute;width:207px;height:104px;border-radius:12px;overflow:hidden;box-shadow:var(--shadow);border:1px solid var(--border);background:var(--card);pointer-events:none}
+.ghost svg,.ghost img{width:100%;height:100%}
+/* ribbon */
+#ribbon{position:absolute;left:40px;right:40px;top:858px;height:198px;border:1px solid var(--border);border-radius:16px;background:var(--card);box-shadow:var(--shadow);padding:14px 22px}
+.row{display:flex;align-items:center;height:34px;gap:12px}
+.row .dn{width:200px;font-size:19px;font-weight:700;display:flex;align-items:center;gap:10px}
+.row .dn i{width:14px;height:14px;border-radius:4px}
+.row .chips{flex:1;display:flex;gap:10px}
+.chip{font-size:16px;padding:5px 12px;border-radius:999px;border:1.5px solid;white-space:nowrap;display:flex;align-items:center;gap:7px}
+.chip i{width:9px;height:9px;border-radius:50%;background:var(--idle)}
+.row .cnt{width:150px;text-align:right;font-size:17px;color:var(--mfg);font-variant-numeric:tabular-nums}
+.row .track{width:260px;height:8px;border-radius:8px;background:var(--muted);overflow:hidden}
+.row .track b{display:block;height:100%}
+/* overlays */
+#end{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bg) 70%,transparent)}
+#end .box{background:var(--card);border:1px solid var(--border);border-radius:22px;box-shadow:var(--shadow);padding:44px 60px;text-align:center;min-width:900px}
+#end h3{font-size:44px;margin:0 0 22px}
+#end .nums{display:flex;gap:40px;justify-content:center;margin:10px 0 26px}
+#end .nums div{font-size:20px;color:var(--mfg)}
+#end .nums b{display:block;font-size:52px;color:var(--fg)}
+#end .les{font-size:24px;border-top:1px solid var(--border);padding-top:20px}
+#banner{position:absolute;left:50%;top:96px;transform:translateX(-50%);font-size:18px;background:var(--fg);color:var(--bg);padding:8px 18px;border-radius:10px;display:none}
+#show{position:absolute;inset:0;background:#0b0d14;display:none;align-items:center;justify-content:center;z-index:5}
+#show video{width:1920px;height:1080px;object-fit:contain}
+#show .lab{position:absolute;left:60px;bottom:50px;color:#fff;font-size:28px;font-weight:700;background:rgba(0,0,0,.45);padding:10px 20px;border-radius:12px}
+#pkg{position:absolute;left:525px;top:250px;width:380px;height:236px;border-radius:16px;border:2px solid var(--cap);background:var(--card);box-shadow:var(--shadow);display:none;overflow:hidden}
+#pkg .hd{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;font-size:20px;font-weight:700;background:var(--cap);color:var(--bg)}
+#pkg .tile{position:absolute;width:112px;height:66px;border-radius:8px;overflow:hidden;border:1px solid var(--border)}
+#pkg .tile svg{width:100%;height:100%}
+#light{position:fixed;inset:0;background:rgba(10,12,20,.8);display:none;align-items:center;justify-content:center;z-index:20}
+#light img,#light video{max-width:88vw;max-height:84vh;border-radius:12px}
+/* controls */
+#ctl{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px 12px;box-shadow:var(--shadow);font-size:14px;z-index:10;transition:opacity .4s}
+#ctl.hide{opacity:0}
+#ctl button,#ctl select{font:inherit;color:var(--fg);background:var(--muted);border:1px solid var(--border);border-radius:8px;padding:5px 10px;cursor:pointer}
+#ctl input[type=range]{width:360px}
+#ctl .t{color:var(--mfg);font-variant-numeric:tabular-nums;min-width:96px;text-align:center}
+body.clean #ctl{display:none}
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage">
+  <svg id="svg" viewBox="0 0 1920 1080">
+    <defs>
+      <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+    </defs>
+    <g id="gAmb"></g>
+    <path id="membrane" fill="var(--mem)" stroke="var(--memS)" stroke-width="2.5" opacity="0"/>
+    <g id="gEdges"></g>
+    <g id="gHuman" opacity="0"></g>
+    <g id="gCells"></g>
+    <g id="gPart"></g>
+    <g id="gPop"></g>
+    <circle id="spark" r="0" fill="var(--red)"/>
+  </svg>
+  <div id="top">
+    <img src="mark.svg" alt="">
+    <span class="brand">엘란 기관</span>
+    <h1 id="title">전시 행사 준비 한 번에</h1>
+    <span class="proj" id="proj">대기 중</span>
+    <span class="sp"></span>
+    <span id="kinds"></span>
+    <span id="elapsed">실제 경과<b>00:00</b></span>
+    <span id="mode"><i></i><span>녹화 재생</span></span>
+  </div>
+  <div id="banner"></div>
+  <div id="cap"><div id="chap"></div><div id="say"></div></div>
+  <div id="shelf"><h2>결과물 선반 <span id="shelfN">0개</span></h2><div id="slots"></div></div>
+  <div id="ribbon"></div>
+  <div id="ghosts"></div>
+  <div id="pkg"><div class="hd">제안 패키지</div></div>
+  <div id="show"><video id="showV" muted playsinline preload="auto"></video><div class="lab">홍보 엘란이 만든 홍보 영상 (실제 생성물)</div></div>
+  <div id="end"><div class="box"><h3>전시 행사 준비 — 완료</h3><div class="nums" id="endNums"></div><div class="les" id="endLes"></div></div></div>
+</div></div>
+<div id="light"></div>
+<div id="ctl">
+  <button id="bRestart" title="처음 (R)">⏮</button>
+  <button id="bPrev" title="이전 장면 (←)">◀ 장면</button>
+  <button id="bPlay" title="재생/멈춤 (Space)">▶ 재생</button>
+  <button id="bNext" title="다음 장면 (→)">장면 ▶</button>
+  <input id="scrub" type="range" min="0" max="1000" value="0">
+  <span class="t" id="tm">0:00 / 0:00</span>
+  <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+  <button id="bTheme" title="밝게/어둡게 (T)">◐</button>
+  <button id="bFull" title="전체 화면 (F)">⛶</button>
+</div>
+<!-- DESKTOP-WORK-CANVAS — embedded in the Work view (apps/pwa/src/app/work): ?embed=1 = the host page hands the log in
+     through window.ORGAN.load (no fetch of a sample log). The view logic is organ-view.js unchanged — the same file as the
+     swarm demo (elan-swarm-visual); edit it here, the demo page is published from this copy. -->
+<script>window.ORGAN_EXTERNAL = new URLSearchParams(location.search).has('embed');</script>
+<script src="organ-view.js"></script>
+</body>
+</html>

@@ -129,10 +129,29 @@ export interface LlmAccountPack {
   };
   readonly phases: readonly PhaseRule[];
   readonly overrides: { readonly defaultHours: number };
+  /** ACP-PARITY-FUEL-LEDGER: the ACP-brained subscriptions (claude · agy — their windows come from the usage snapshot, one row per
+   *  vendor pool) and the used % their window counts as full at. Absent = none levelled (a hand-built pack). */
+  readonly acpWindows?: Readonly<Record<string, { readonly capPercent: number }>>;
+}
+
+/** ACP-PARITY-FUEL-LEDGER — 남은 창 순 (대표 «네 두뇌를 남은 창으로 돌린다»): every subscription brain (a provider with a window ⊕
+ *  each ACP brain) by the best remaining % of its accounts in the guardian levels (most left first); a brain with no known
+ *  remaining goes last (by name). Credit rows are never a window. Pure — the fuel ledger and rotation readers share it. */
+export function subscriptionWindowOrder(pack: Pick<LlmAccountPack, 'providers' | 'acpWindows'>, levels: Readonly<Record<string, { readonly remainingPercent?: number | null }>>): Array<{ readonly brain: string; readonly remainingPercent: number | null }> {
+  const brains = [
+    ...Object.entries(pack.providers).filter(([, pp]) => Object.values(pp.accounts).some(a => a.capPercent !== null)).map(([p]) => p),
+    ...Object.keys(pack.acpWindows ?? {}),
+  ];
+  const rows = brains.map(brain => {
+    const left = Object.entries(levels).filter(([id, l]) => id.startsWith(`${brain}:`) && !id.includes(':credits') && typeof l.remainingPercent === 'number').map(([, l]) => l.remainingPercent as number);
+    return { brain, remainingPercent: left.length ? Math.max(...left) : null };
+  });
+  return rows.sort((a, b) => (a.remainingPercent === null ? 1 : 0) - (b.remainingPercent === null ? 1 : 0)
+    || (b.remainingPercent ?? 0) - (a.remainingPercent ?? 0) || a.brain.localeCompare(b.brain));
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const isObj =(v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const pct = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
 const nonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const str = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
@@ -159,7 +178,7 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   const errors: string[] = [];
   const warnings: string[] = [];
   if (!isObj(raw)) return { pack: null, errors: ['pack must be a mapping'], warnings };
-  unknownKeys(raw, ['version', 'providers', 'fallback', 'levels', 'phases', 'overrides', 'hand_models'], 'pack', errors);
+  unknownKeys(raw, ['version', 'providers', 'fallback', 'levels', 'phases', 'overrides', 'hand_models', 'acp_windows'], 'pack', errors);
   if (raw.version !== 1) errors.push('pack.version must be 1');
   const providers: Record<string, ProviderPolicy> = {};
   if (!isObj(raw.providers)) errors.push('pack.providers must be a mapping');
@@ -276,10 +295,25 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   unknownKeys(ov, ['default_hours'], 'overrides', errors);
   if (ov.default_hours !== undefined && !(nonNeg(ov.default_hours) && (ov.default_hours as number) > 0)) errors.push('overrides.default_hours must be > 0');
   const handModels = lintHandModels(raw.hand_models, providers, errors);
+  // ACP-PARITY-FUEL-LEDGER: acp_windows.<brain>.subscription_cap_percent (composed by llm-pack from the stop lines it states).
+  const acpWindows: Record<string, { capPercent: number }> = {};
+  if (raw.acp_windows !== undefined) {
+    if (!isObj(raw.acp_windows)) errors.push('pack.acp_windows must map <brain> → { subscription_cap_percent }');
+    else for (const [b, row] of Object.entries(raw.acp_windows)) {
+      const at = `acp_windows.${b}`;
+      if (!/^[a-z0-9][a-z0-9._-]*$/u.test(b)) { errors.push(`${at}: the brain name must be lower-case [a-z0-9._-]`); continue; }
+      if (providers[b]) { errors.push(`${at} is also a providers.${b} section (one window table per payer)`); continue; }
+      if (!isObj(row)) { errors.push(`${at} must be a mapping`); continue; }
+      unknownKeys(row, ['subscription_cap_percent'], at, errors);
+      if (!pct(row.subscription_cap_percent)) { errors.push(`${at}.subscription_cap_percent must be 0..100`); continue; }
+      acpWindows[b] = { capPercent: row.subscription_cap_percent };
+    }
+  }
   if (errors.length) return { pack: null, errors, warnings };
   return {
     pack: {
       version: 1, providers, fallback, handModels,
+      ...(Object.keys(acpWindows).length ? { acpWindows } : {}),
       levels: { dwellMin: nonNeg(lv.dwell_min) ? lv.dwell_min : 15, watermarks: wm as LlmAccountPack['levels']['watermarks'], actions, creditActions,
         stateMaxAgeMin: nonNeg(lv.state_max_age_min) && (lv.state_max_age_min as number) > 0 ? lv.state_max_age_min as number : 45 },
       phases, overrides: { defaultHours: nonNeg(ov.default_hours) && (ov.default_hours as number) > 0 ? ov.default_hours as number : 24 },

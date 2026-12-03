@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decide, type PrInfo } from '../land-graph/land-graph.js';
-import { parseFocused, readFocused, readReceipt, type RemoteGrep } from './land-graph-cli.js';
+import { createLedgerSshGrep, parseFocused, readFocused, readReceipt, type RemoteGrep } from './land-graph-cli.js';
 
 // Fixtures = real RES pregate.py GREEN-lane receipt dirs (home path sanitized to /Users/op, process lists dropped;
 // 39636's rawSha256['focused.raw'] re-hashed after the sanitize). Layout: <PR>-<head12>-<host>/{receipt.json,SUMMARY.json[,focused.raw]}.
@@ -72,5 +72,47 @@ describe('decide on the read focused result', () => {
     expect(decide({ ...facts, focused: { swept: true, exit: 0 } })).toMatchObject({ action: 'land' });
     expect(decide({ ...facts, focused: { swept: true, exit: 0 } }).why).toContain('focused step exit 0 (raw swept)');
     expect(decide({ ...facts, focused: { swept: true, exit: 1 } })).toMatchObject({ action: 'refuse', cls: 'baseline-failing-focused', why: 'focused step exit 1 (raw swept)' });
+  });
+});
+
+describe('ssh raw read remembers a down host (JUDGE-BUTLER-PHANTOM-CAPSULE)', () => {
+  test('connect failure (255) asks the host once per process · other hosts still asked · RAW-MISSING (3) does not mark down', () => {
+    const asked: string[] = [];
+    const grep = createLedgerSshGrep((host) => {
+      asked.push(host);
+      if (host === 'minim5') return { status: 255, stdout: '' };
+      if (host === 'msb1') return { status: 3, stdout: 'RAW-MISSING\n' };
+      return { status: 0, stdout: ' 7 pass\n 0 fail\n' };
+    }, () => null);
+    expect(grep('minim5', '/tmp/a')).toEqual({ ok: false, stdout: '', missing: false });
+    expect(grep('minim5', '/tmp/b')).toEqual({ ok: false, stdout: '', missing: false });
+    expect(grep('msb1', '/tmp/c')).toEqual({ ok: false, stdout: 'RAW-MISSING\n', missing: true });
+    expect(grep('msb1', '/tmp/d')).toEqual({ ok: false, stdout: 'RAW-MISSING\n', missing: true });
+    expect(grep('aws2', '/tmp/e')).toEqual({ ok: true, stdout: ' 7 pass\n 0 fail\n', missing: false });
+    expect(asked).toEqual(['minim5', 'msb1', 'msb1', 'aws2']);
+  });
+  test('spawn timeout (status null) also marks the host down', () => {
+    let calls = 0;
+    const grep = createLedgerSshGrep(() => { calls += 1; return { status: null, stdout: '' }; }, () => null);
+    grep('mbp', '/tmp/a'); grep('mbp', '/tmp/b'); grep('mbp', '/tmp/c');
+    expect(calls).toBe(1);
+  });
+});
+
+describe('LAND-RECEIPT-REHOME: a host the guardian ledger rules out is never ssh\'d', () => {
+  test('unavailable host → skipped at once with reason host-unavailable · zero ssh · an available host is still asked', () => {
+    const asked: string[] = [];
+    const grep = createLedgerSshGrep((host) => { asked.push(host); return { status: 0, stdout: ' 3 pass\n 0 fail\n' }; },
+      (host) => (host === 'office-a' ? 'host-unavailable office-a (unhealthy)' : null));
+    expect(grep('office-a', '/tmp/x')).toEqual({ ok: false, stdout: '', missing: false, skipped: 'host-unavailable office-a (unhealthy)' });
+    expect(grep('office-a', '/tmp/y').skipped).toBe('host-unavailable office-a (unhealthy)');
+    expect(grep('cloud-b', '/tmp/z')).toEqual({ ok: true, stdout: ' 3 pass\n 0 fail\n', missing: false });
+    expect(asked).toEqual(['cloud-b']);
+  });
+  test('readFocused over a skipped host stays fail-closed unreadable (the step exit is not used while the raw may still exist)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rehome-read-'));
+    const grep = createLedgerSshGrep(() => { throw new Error('must not ssh'); }, () => 'host-unavailable office-a (reserved)');
+    const r = { dir, host: 'office-a', rawDir: '/tmp/res-a161-x', focusedExit: 0 } as unknown as Parameters<typeof readFocused>[0];
+    expect(readFocused(r, grep)).toBe('unreadable');
   });
 });

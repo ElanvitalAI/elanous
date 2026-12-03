@@ -130,6 +130,23 @@ export function assignedVersions(root = releaseLedgerRoot()): string[] {
   finally { db.close(); }
 }
 
+/** WORK-PULL-CROSS-VERSION-PREDECESSOR: feature_id -> status across all versions in SQLite (green/done wins if completed on any version). */
+export function crossVersionStatusMap(root = releaseLedgerRoot(), opts: { readonly throwOnMissing?: boolean } = {}): Map<string, string> {
+  const out = new Map<string, string>();
+  const path = join(root, 'release', 'features.sqlite');
+  if (!opts.throwOnMissing && !existsSync(path)) return out;
+  const db = new Database(path, { readonly: true });
+  try {
+    const rows = db.query('SELECT feature_id, status FROM assignments').all() as Array<{ feature_id: string; status: string }>;
+    for (const row of rows) {
+      const prev = out.get(row.feature_id);
+      if (prev === 'green' || prev === 'done') continue;
+      out.set(row.feature_id, row.status);
+    }
+  } finally { db.close(); }
+  return out;
+}
+
 export function writeSchedule(version: string, patch: { cutAt?: string; landBy?: string; freezeFrom?: string; freezeUntil?: string; publishAt?: string; rehearsalAt?: string }, by: string, root?: string): ScheduleRow {
   validateVersion(version);
   const db = open(root);
@@ -639,6 +656,15 @@ function moveOnLedger(ids: readonly string[], from: string, to: string, by: stri
     if (ids.length === 1) debug.log('release.features', 'moved', { id: ids[0], from, to, by });
     else debug.log('release.features', 'moved', { ids: [...ids], count: ids.length, from, to, by });
     return result;
+  } catch (error) {
+    debug.log('release.features', 'move-failed', {
+      from,
+      to,
+      count: ids.length,
+      by,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   } finally { db.close(); }
 }
 export function retitle(id: string, title: string, by: string, released = releasedVersion(), dev = devVersion(), validate?: (item: ChecklistItem, version: string) => void): void {

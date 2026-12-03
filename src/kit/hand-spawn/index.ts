@@ -14,6 +14,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, parseDocument, isMap, isSeq } from 'yaml';
+import { catalogRoute, loadLlmCatalog } from '../resource-facts/llm-catalog.js';
 
 export const HAND_SPAWN_POLICY_FILE = join(import.meta.dir, '../../../graphs/policies/hand-spawn.yaml');
 export const LLM_HANDS_FILE = join(import.meta.dir, '../../../graphs/policies/llm/hands.yaml');
@@ -144,7 +145,20 @@ export function handsModelsFrom(doc: unknown): HandsModels {
   return { models, ...(claude ? { claude } : {}) };
 }
 
-export function loadHandsModels(path = LLM_HANDS_FILE): HandsModels { return handsModelsFrom(parse(readFileSync(path, 'utf8'))); }
+export function loadHandsModels(path = LLM_HANDS_FILE): HandsModels {
+  const doc = parse(readFileSync(path, 'utf8')) as unknown;
+  const hands = handsModelsFrom(doc);
+  const rows = isObj(doc) && isObj(doc.models) ? doc.models : {};
+  const routed = Object.entries(rows).filter(([, raw]) => isObj(raw) && typeof raw.route === 'string');
+  if (!routed.length) return hands;
+  const catalog = loadLlmCatalog();
+  const models = { ...hands.models };
+  for (const [id, raw] of routed) {
+    const route = catalogRoute((raw as { route: string }).route, catalog);
+    models[id] = { provider: route.provider, model: route.modelId };
+  }
+  return { ...hands, models };
+}
 
 /** llm/accounts.yaml providers.openai-codex.order (the codex account list, in order). */
 export function codexAccountOrder(doc: unknown): string[] {

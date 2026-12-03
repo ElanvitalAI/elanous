@@ -22,9 +22,12 @@ import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { pn } from '../policy-context.js';
 import { moveCase, noteCase, openCase, readCases, type Case } from '../../kit/case-ledger/index.js';
-import { classKo, judgeTabs, kpiIncidentDue, planLlm, planTabs, readScreenSignatures, reasonKo, sustainedUnhealthy, tabPolicy, TAB_CLASSES, type LlmEpisode, type LlmStep, type ScreenSignatures, type TabClass, type TabEpisode, type TabRow, type TabStep, type TabVerdict } from '../../kit/tab-health/index.js';
+import { debug } from '../../debug/log.js';
+import { classKo, judgeTabs, kpiIncidentDue, planLlm, planTabs, quotaWait, readScreenSignatures, reasonKo, sustainedUnhealthy, tabPolicy, TAB_CLASSES, type LlmEpisode, type LlmStep, type ScreenSignatures, type TabClass, type TabEpisode, type TabRow, type TabStep, type TabVerdict } from '../../kit/tab-health/index.js';
 
 export const TAB_HEALTH_KIND = 'tab-health.observe';
+/** How a tab was restarted · remote-migrate = a hand on another els host moved in place by that host's own update-seat. */
+export type RestartMode = 'migrate' | 'exit-resume' | 'fresh-handoff' | 'remote-migrate';
 export const TAB_CASE_DOMAIN = 'hand-tab';
 
 export interface TabHealthDeps {
@@ -33,7 +36,7 @@ export interface TabHealthDeps {
   /** HAND-TAB-HEAL-STEWARD: optional seat-state folder / manifest registration preparation before restart. */
   ensureSeatState?(seat: string, now: Date): Promise<{ ok: boolean; created?: boolean; line: string }> | { ok: boolean; created?: boolean; line: string };
   /** Restart one tab on its own session (re-reads the live pane first · falls back to exit+resume or fresh+HANDOFF). */
-  restart(seat: string, v: TabVerdict, now: Date): Promise<{ ok: boolean; line: string; mode?: 'migrate' | 'exit-resume' | 'fresh-handoff' }> | { ok: boolean; line: string; mode?: 'migrate' | 'exit-resume' | 'fresh-handoff' };
+  restart(seat: string, v: TabVerdict, now: Date): Promise<{ ok: boolean; line: string; mode?: RestartMode }> | { ok: boolean; line: string; mode?: RestartMode };
   /** The one «eln work next» wake after a restart. */
   wake(seat: string, now: Date): Promise<{ ok: boolean; line: string; workNextRc?: number }> | { ok: boolean; line: string; workNextRc?: number };
   /** One incident for a tab the restarts did not heal (owner = GUARDIAN / RUN-DOCTOR · coordinator = OP).
@@ -47,6 +50,9 @@ export interface TabHealthDeps {
   resume?(seat: string, text: string, now: Date): Promise<{ ok: boolean; line: string }> | { ok: boolean; line: string };
   /** One card to OP (deduped by key in the mail store) — the KPI streak and the credits-mode hands. */
   card?(key: string, to: string, body: string, now: Date): { ok: boolean; line: string };
+  /** ACP-PARITY-RESUME-RESET: the subscription brains (payers) a quota-exhausted hand may move to — read from the mix policy
+   *  (graphs/policies/llm/mix.yaml payers minus pacing.spill_to and «mixed») · never a paid metered API. */
+  subscriptionBrains?(): readonly string[];
 }
 
 const caseId = (seat: string) => `tab:${seat}`;
@@ -57,6 +63,9 @@ const llmEpisodeOf = (c: Case): LlmEpisode => ({
   seat: c.id.replace(/^llm:/u, ''),
   resumes: Array.isArray(c.meta.resumes) ? (c.meta.resumes as unknown[]).filter((x): x is string => typeof x === 'string') : [],
   proposed: c.meta.proposed === true,
+  ...(typeof c.meta.quotaSeenAt === 'string' ? { quotaSeenAt: c.meta.quotaSeenAt } : {}),
+  ...(typeof c.meta.quotaResetAt === 'string' ? { quotaResetAt: c.meta.quotaResetAt } : {}),
+  ...(c.meta.handoffProposed === true ? { handoffProposed: true } : {}),
 });
 type MetaStep = { readonly action: 'kpi-incident' | 'credits-card'; readonly seat: string; readonly why: string };
 const meta = (c: Case) => c.meta as { restarts?: number; lastRestartAt?: string | null; restartOk?: boolean; woke?: boolean; unreadAtWake?: number | null; workNextRc?: number | null };
@@ -97,11 +106,34 @@ export function createTabHealthBody(env: BodyEnv, deps: TabHealthDeps = liveTabH
     }
     // the llm-error ladder: one case per stopped tab (llm:<SEAT>) · a tab no longer stopped closes its case
     const llmSick = new Set(verdicts.filter(v => v.reasons.includes('llm-error') && !v.working).map(v => v.seat));
-    for (const seat of llmSick) openCase(env.stateRoot, { domain: TAB_CASE_DOMAIN, id: llmCaseId(seat), subject: `${seat} LLM 오류 멈춤`, owner, slaMin: p.sustainMin, by, why: 'Could not process 로 멈춤(화면)', meta: { resumes: [], proposed: false } }, ctx.now);
+    for (const seat of llmSick) {
+      const v = verdicts.find(x => x.seat === seat)!;
+      const quota = v.cls === 'quota-exhausted';
+      const c = openCase(env.stateRoot, { domain: TAB_CASE_DOMAIN, id: llmCaseId(seat), subject: `${seat} ${quota ? '구독 창 소진' : 'LLM 오류 멈춤'}`, owner, slaMin: p.sustainMin, by,
+        why: quota ? `구독 창 소진(화면)${v.quotaResetAt ? ` — 재개 ${v.quotaResetAt}` : ''}` : 'Could not process 로 멈춤(화면)',
+        meta: { resumes: [], proposed: false, ...(quota ? { quotaSeenAt: ctx.now.toISOString(), ...(v.quotaResetAt ? { quotaResetAt: v.quotaResetAt } : {}) } : {}) } }, ctx.now);
+      // ACP-PARITY-RESUME-RESET: an open case remembers when the window was first seen closed and the latest reset it named
+      if (quota && c && c.state !== 'resolved') {
+        const add: Record<string, unknown> = {};
+        if (typeof c.meta.quotaSeenAt !== 'string') add.quotaSeenAt = ctx.now.toISOString();
+        if (v.quotaResetAt && c.meta.quotaResetAt !== v.quotaResetAt) add.quotaResetAt = v.quotaResetAt;
+        if (Object.keys(add).length) noteCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, { by, why: `구독 창 소진${v.quotaResetAt ? ` — 재개 ${v.quotaResetAt}` : ' — 재개 시각 모름'}`, meta: add }, ctx.now);
+      }
+    }
     const llmOpen = allCases().filter(c => c.id.startsWith('llm:') && c.state !== 'resolved');
     for (const c of llmOpen.filter(c => !llmSick.has(c.id.slice(4)))) moveCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, 'resolved', { by, why: `LLM 오류 화면 사라짐 — 이어가기 ${llmEpisodeOf(c).resumes.length}회` }, ctx.now);
     const llmEpisodes = llmOpen.filter(c => llmSick.has(c.id.slice(4))).map(llmEpisodeOf);
     llmSteps = planLlm(verdicts, llmEpisodes, p, ctx.now);
+    // observable: every quota-exhausted hand's wait decision (debug.log tab-health · `eln logs --category tab-health`)
+    const quotaWaiting = new Set<string>();
+    for (const v of verdicts.filter(x => x.cls === 'quota-exhausted' && llmSick.has(x.seat))) {
+      const q = quotaWait(v, llmEpisodes.find(e => e.seat === v.seat), p, ctx.now);
+      if (!q) continue;
+      const waiting = ctx.now.getTime() < Date.parse(q.dueAt);
+      if (waiting) quotaWaiting.add(v.seat);
+      debug.log('tab-health', waiting ? 'quota-wait' : 'quota-due', { seat: v.seat, source: q.source, resetAt: q.resetAt, dueAt: q.dueAt, handoff: q.handoff });
+    }
+    if (quotaWaiting.size) verdicts = verdicts.map(v => (quotaWaiting.has(v.seat) ? { ...v, quotaWaiting: true } : v));
     // resumes did not hold (switch proposed) → the tab joins the restart ladder (same session · current build)
     const exhausted = new Set(llmEpisodes.filter(e => e.proposed).map(e => e.seat));
     if (exhausted.size) verdicts = verdicts.map(v => (exhausted.has(v.seat) ? { ...v, llmExhausted: true } : v));
@@ -137,7 +169,7 @@ export function createTabHealthBody(env: BodyEnv, deps: TabHealthDeps = liveTabH
     const facts = [
       `손탭 ${verdicts.length} · 아픈 탭 ${sick.length}${byReason.size ? ` (${[...byReason].map(([r, n]) => `${reasonKo[r as keyof typeof reasonKo]} ${n}`).join(' · ')})` : ''}${deferred ? ` · bg 대기 ${deferred}` : ''} · ${p.sustainMin}분 넘게 ${kpi ?? '?'}`,
       `분류 ${TAB_CLASSES.filter(c => byClass.has(c)).map(c => `${classKo[c]} ${byClass.get(c)!.length}`).join(' · ') || '없음'}${sig ? '' : ' (화면 안 읽음)'}`,
-      ...(['llm-error-stopped', 'credits-mode', 'waiting-hq', 'no-work'] as const).filter(c => byClass.has(c)).map(c => `${classKo[c]}: ${byClass.get(c)!.join(', ')}`),
+      ...(['llm-error-stopped', 'quota-exhausted', 'credits-mode', 'waiting-hq', 'no-work'] as const).filter(c => byClass.has(c)).map(c => `${classKo[c]}: ${byClass.get(c)!.join(', ')}`),
       `사다리 ${[...steps, ...llmSteps, ...metaSteps].map(s => `${s.action}:${s.seat}`).join(', ') || '없음'} · 열린 사건 ${episodes.filter(e => e.state === 'escalated').length}`,
     ];
     return { kpi, subjects, facts, patterns: sick.flatMap(v => v.reasons.slice(0, 1).map(r => ({ key: `tab:${r}`, lesson: `${reasonKo[r]} 손탭이 반복된다 — 재기동 문보다 상류(build 배포·감시 연결)를 본다.` }))) };
@@ -224,6 +256,23 @@ export function createTabHealthBody(env: BodyEnv, deps: TabHealthDeps = liveTabH
         return { ok: r.ok, line: `${seat}: ${r.line}`, ...(r.ref ? { ref: r.ref } : {}) };
       },
     },
+    'propose-brain-handoff': {
+      describe: '구독 창이 ‹tab_quota_handoff_min›분 넘게 닫힌 손 — 다른 구독 두뇌(mix.yaml 구독 payer · 유료 종량 API 금지)로 이관 제안 사건 한 건(RUN-DOCTOR · 조율 OP) + OP 카드 · 재개 시각 뒤 이어가기는 그대로',
+      run(seat, ctx): ActionResult {
+        const c = caseById(llmCaseId(seat)); const v = verdictOf(seat);
+        if (!c || !v || v.cls !== 'quota-exhausted') return { ok: false, line: `${seat}: 열린 구독 창 소진 사건이 없다` };
+        const ep = llmEpisodeOf(c);
+        const q = quotaWait(v, ep, tabPolicy(pn), ctx.now);
+        let brains: readonly string[] = [];
+        try { brains = deps.subscriptionBrains?.() ?? []; } catch { brains = []; }
+        const detail = `${seat} 손탭 — 구독 창 소진 · ${q?.resetAt ? `재개 ${q.resetAt}` : '재개 시각 모름'} · 다음 이어가기 ${q?.dueAt ?? '모름'} · 이관 후보(구독 두뇌만 · 유료 종량 API 금지): ${brains.join(', ') || '없음 — 재개 시각까지 대기'} · 확인: els peek · eln usage`;
+        const r = deps.incident(seat, detail, ctx.now, { key: `hand-quota:${seat}:${ep.quotaSeenAt ?? ''}`, owner: 'RUN-DOCTOR' });
+        const card = deps.card?.(`hand-quota:${seat}:${ep.quotaSeenAt ?? ''}`, 'OP', `[손탭 건강 · RUN-DOCTOR] ${detail}`, ctx.now);
+        debug.log('tab-health', 'quota-handoff-proposed', { seat, resetAt: q?.resetAt ?? null, dueAt: q?.dueAt ?? null, brains, incident: r.ok, card: card?.ok ?? false });
+        if (r.ok) noteCase(env.stateRoot, TAB_CASE_DOMAIN, c.id, { by, why: `이관 제안 — ${r.line}`.slice(0, 300), meta: { handoffProposed: true } }, ctx.now);
+        return { ok: r.ok, line: `${seat}: ${r.line}${card ? ` · OP 카드 ${card.line}` : ''}`, ...(r.ref ? { ref: r.ref } : {}) };
+      },
+    },
     'kpi-incident': {
       describe: 'hand_tab_healthy 위반이 ‹tab_kpi_breach_ticks_incident›틱 연속 — 사건 한 건(RUN-DOCTOR · 조율 OP) + OP 카드 한 장(중복 0)',
       run(_target, ctx): ActionResult {
@@ -301,6 +350,60 @@ export function writeTabHandoff(stateRoot: string, seat: string, v: TabVerdict, 
   return file;
 }
 
+/** A hand pane as `els ls` lists it (this host + the registered hosts) — only what the restart door needs. */
+export interface ListedHandPane { readonly address: string; readonly host?: string; readonly reach?: string; readonly cwd?: string; readonly state?: string }
+
+/** HAND-IDLE-ROOT (대표 12-03 16:2x «minih, mbp 손들은 일을 잘 하고 있나요?»): the hand pane of `seat` on ANOTHER els host, or null
+ *  when the seat's live pane is on this host (reach local) or not listed. Exited panes are skipped (the exit+resume door owns them). */
+export function remoteHandPane(panes: readonly Record<string, unknown>[], seat: string): ListedHandPane | null {
+  const up = seat.toUpperCase();
+  const p = panes.find(x => String(x.seat ?? '').toUpperCase() === up && String(x.state ?? '') !== 'exited');
+  if (!p || typeof p.address !== 'string') return null;
+  const reach = typeof p.reach === 'string' ? p.reach : undefined;
+  if (!reach || reach === 'local') return null;
+  return { address: p.address, ...(typeof p.host === 'string' ? { host: p.host } : {}), reach, ...(typeof p.cwd === 'string' ? { cwd: p.cwd } : {}), ...(typeof p.state === 'string' ? { state: p.state } : {}) };
+}
+
+export interface RemoteMigratePorts {
+  /** `els new …` → the opened pane's address (JSON stdout) or a refusal line. */
+  open(args: readonly string[]): Promise<{ ok: boolean; address?: string; line: string }> | { ok: boolean; address?: string; line: string };
+  /** `els read <address>` → screen text · null = unreadable. */
+  read(address: string): Promise<string | null> | string | null;
+  /** `els pane close <address>` — the one-shot helper pane only. */
+  close(address: string): Promise<void> | void;
+  sleep(ms: number): Promise<void>;
+}
+
+/** The one-shot command on the hand's host: that host's own in-place move (same pane · same session · current install). Run in the
+ *  seat folder so seat control authorizes the seat itself (sender = target · src/seat/seat-control.ts) — no OP identity crosses hosts. */
+export const remoteMigrateArgs = (seat: string, pane: ListedHandPane): string[] => [
+  'new', '--host', String(pane.host), '--ws', 'HND-OPS', '--cwd', String(pane.cwd), '--title', `update-seat ${seat}`, '--raw', '--',
+  'els', 'update-seat', seat, '--in-place',
+];
+
+/** HAND-IDLE-ROOT: restart a hand on another els host. The old door read only this host (seat-control manifest ⊕ the local els
+ *  socket) — every minih/mbp/gcp3 hand answered «대상 탭을 els 목록에서 찾지 못했다» (12-03: 19 sick tabs · 0 actions · 50 seats
+ *  parked after 3 failures). Now: `els new --host <host>` runs `els update-seat <SEAT> --in-place` on that host → its result line
+ *  (seat-control JSON) is read back → the helper pane is closed. accepted/waiting = ok (the TUI moves at its turn boundary). */
+export async function remoteSeatMigrate(seat: string, pane: ListedHandPane, ports: RemoteMigratePorts, opts: { waitMs?: number; pollMs?: number } = {}): Promise<{ ok: boolean; line: string; mode: 'remote-migrate' }> {
+  const mode = 'remote-migrate' as const;
+  if (!pane.host || !pane.cwd) return { ok: false, mode, line: `원격 손 pane 에 host/cwd 가 없다(${pane.address})` };
+  const opened = await ports.open(remoteMigrateArgs(seat, pane));
+  if (!opened.ok || !opened.address) return { ok: false, mode, line: `${pane.host} els new 실패 — ${opened.line}`.slice(0, 200) };
+  const waitMs = opts.waitMs ?? 60_000; const pollMs = opts.pollMs ?? 2_000;
+  let result: { status?: string; reason?: string } | null = null;
+  for (let waited = 0; waited <= waitMs && !result; waited += pollMs) {
+    const text = await ports.read(opened.address);
+    const m = text ? /\{"status":"[^"]+"[^\n]*\}/u.exec(text) : null;
+    if (m) { try { result = JSON.parse(m[0]) as { status?: string; reason?: string }; } catch { result = null; } }
+    if (!result) await ports.sleep(pollMs);
+  }
+  try { await ports.close(opened.address); } catch { /* the helper pane is one-shot — a leftover exited pane is harmless */ }
+  if (!result) return { ok: false, mode, line: `${pane.host} update-seat ${seat} 결과 없음(${Math.round(waitMs / 1000)}초)` };
+  const line = `${pane.host} update-seat ${seat} ${result.status ?? '?'}${result.reason ? `(${result.reason})` : ''} — 같은 세션 · 턴 경계 이전`;
+  return { ok: result.status === 'success', mode, line };
+}
+
 /** seat → host-addressed pane (`host:ws/tab/pane`) for every hand pane `els ls` lists (this host + the registered hosts). */
 async function handPaneAddresses(): Promise<Map<string, string> | null> {
   const { execFile } = await import('node:child_process');
@@ -318,6 +421,33 @@ async function handPaneAddresses(): Promise<Map<string, string> | null> {
     }
     return out;
   } catch { return null; }
+}
+
+/** `els ls` (every registered host) → the seat's pane when it lives on another host · null = local / not listed / unreadable. */
+async function remoteHandPaneLive(seat: string): Promise<ListedHandPane | null> {
+  const { execFile } = await import('node:child_process');
+  const { installedBin } = await import('../../instance/cli-bin.js');
+  const raw = await new Promise<string | null>(res => execFile(installedBin('els'), ['ls'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 << 20 }, (err, stdout) => res(err ? null : String(stdout))));
+  if (!raw) return null;
+  try { return remoteHandPane((JSON.parse(raw) as { panes?: Array<Record<string, unknown>> }).panes ?? [], seat); } catch { return null; }
+}
+
+function liveRemoteMigratePorts(): RemoteMigratePorts {
+  const { execFile } = require('node:child_process') as typeof import('node:child_process');
+  const { installedBin } = require('../../instance/cli-bin.js') as typeof import('../../instance/cli-bin.js');
+  const els = installedBin('els');
+  const run = (args: readonly string[], timeout: number) => new Promise<{ code: number; out: string; err: string }>(res =>
+    execFile(els, [...args], { encoding: 'utf8', timeout, maxBuffer: 1 << 20 }, (e, stdout, stderr) => res({ code: e ? (typeof (e as { code?: unknown }).code === 'number' ? (e as { code: number }).code : 1) : 0, out: String(stdout), err: String(stderr) })));
+  return {
+    async open(args) {
+      const r = await run(args, 30_000);
+      try { const j = JSON.parse(r.out) as { address?: unknown }; if (r.code === 0 && typeof j.address === 'string') return { ok: true, address: j.address, line: j.address }; } catch { /* refusal text below */ }
+      return { ok: false, line: `rc=${r.code} ${(r.err || r.out).trim().slice(0, 140)}` };
+    },
+    async read(address) { const r = await run(['read', address], 15_000); return r.code === 0 ? r.out : null; },
+    async close(address) { await run(['pane', 'close', address], 15_000); },
+    sleep: ms => new Promise(res => setTimeout(res, ms)),
+  };
 }
 
 export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
@@ -365,6 +495,9 @@ export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
       try {
         mkdirSync(join(env.stateRoot, seat), { recursive: true });
         if (v.pane !== 'EXITED') {
+          // HAND-IDLE-ROOT: a hand on another els host — that host's own update-seat (the local doors below cannot see it)
+          const remote = await remoteHandPaneLive(seat);
+          if (remote) return await remoteSeatMigrate(seat, remote, liveRemoteMigratePorts());
           const { runSeatControl } = await import('../../cli/seat-control-cli.js');
           const { listPtyManifestRowsStrict, stampPtyManifestSeat } = await import('../../pty-shell/pty-manifest.js');
           const { requestRemotePtyControl } = await import('../../pty-shell/pty-control-ipc.js');
@@ -479,5 +612,16 @@ export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
         return { ok: true, line: id !== null ? `#${id}` : '이미 보냄(중복 0)' };
       } catch (e) { return { ok: false, line: e instanceof Error ? e.message.slice(0, 120) : String(e) }; }
     },
+    subscriptionBrains() {
+      const mix = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+      return subscriptionBrainsOf(mix.loadMix().policy);
+    },
   };
+}
+
+/** The subscription payers a mix policy names (payers minus pacing.spill_to — the prepaid spill — and «mixed»), sorted. */
+export function subscriptionBrainsOf(policy: { readonly payers: Readonly<Record<string, string>>; readonly pacing: { readonly spillTo: readonly string[] } } | null): string[] {
+  if (!policy) return [];
+  const prepaid = new Set(policy.pacing.spillTo);
+  return [...new Set(Object.values(policy.payers))].filter(x => x !== 'mixed' && !prepaid.has(x)).sort();
 }

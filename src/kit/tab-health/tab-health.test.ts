@@ -1,6 +1,6 @@
 // kit/tab-health — judge ⊕ ladder. Expected values are literals (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { judgeTab, judgeTabs, kpiIncidentDue, planLlm, planTabs, screenClass, screenSignaturesFrom, sustainedUnhealthy, type ScreenSignatures, type TabEpisode, type TabPolicy, type TabRow, type TabVerdict } from './index.js';
+import { judgeTab, judgeTabs, kpiIncidentDue, planLlm, planTabs, quotaWait, screenClass, screenResetAt, screenSignaturesFrom, sustainedUnhealthy, type ScreenSignatures, type TabEpisode, type TabPolicy, type TabRow, type TabVerdict } from './index.js';
 
 // 출처: .rules/ 규칙 11 — 시험 고정값(제품과 독립) · 출하 숫자는 graphs/triggers/hand-tab-health.yaml body.policies
 const P: TabPolicy = { mailUnreadMin: 10, queueStuckMin: 5, noTurnMin: 30, sustainMin: 15, maxPerTick: 3, restartsBeforeIncident: 2, restartSettleMin: 5, bgDeferDeadlineMin: 60 };
@@ -160,5 +160,75 @@ describe('escalated retry · exhausted llm tabs (HAND-LLM-ERROR-AUTO-RESUME)', (
   test('an llm-error tab joins the restart ladder only once its resumes are exhausted', () => {
     expect(planTabs([v('H-1', ['llm-error'], { cls: 'llm-error-stopped' })], [], P, NOW)).toEqual([]);
     expect(planTabs([v('H-1', ['llm-error'], { cls: 'llm-error-stopped', llmExhausted: true })], [], P, NOW).map(s => s.action)).toEqual(['restart-resume']);
+  });
+});
+
+// ACP-PARITY-RESUME-RESET — a quota-exhausted hand is resumed after its window's reset, never into the closed window.
+describe('quota-exhausted · resume after the reset (ACP-PARITY-RESUME-RESET)', () => {
+  const QSIG: ScreenSignatures = {
+    tailLines: 6,
+    classes: { 'credits-mode': ['Now using usage credits'], 'quota-exhausted': ['Rate limit exceeded or provider overloaded', 'hit your usage limit'], 'llm-error-stopped': ['Could not process the request'], 'stale-build': ['⟳ 재기동 필요'], 'waiting-hq': ['완료 통지 대기'], 'no-work': ['일감 0'] },
+    resumeText: '이어서',
+  };
+  const QP: TabPolicy = { ...P, llmResumePerTick: 6, llmResumeBackoffMin: 5, llmFailWindowMin: 30, llmFailMax: 3, quotaResetGraceMin: 2, quotaUnknownWaitMin: 15, quotaProbeMaxMin: 360, quotaHandoffMin: 60 };
+  const CARD = '✘ Could not process the request. (Rate limit exceeded or provider overloaded) · resets 2026-11-30T07:30:00.000Z\n  ↑ recall input → Enter resend · check /provider · /resume to continue\n❯ ';
+  const q = (seat: string, resetAt: string | null) => v(seat, ['llm-error'], { cls: 'quota-exhausted', quotaResetAt: resetAt });
+
+  test('the screen: quota wins over the generic llm-error · the reset instant read from the quota line · older pack without the class still parses', () => {
+    expect(screenClass(CARD, QSIG)).toBe('quota-exhausted');
+    expect(screenResetAt(CARD, QSIG, NOW)).toBe('2026-11-30T07:30:00.000Z');
+    expect(screenResetAt("■ You've hit your usage limit. Try again in 2 hours 5 minutes.\n❯", QSIG, NOW)).toBe('2026-11-30T08:05:00.000Z');
+    expect(screenResetAt('2026-11-29T01:00:00Z log line\n✘ Could not process the request. (Rate limit exceeded or provider overloaded)\n❯', QSIG, NOW)).toBeNull();
+    const verdict = judgeTabs([row({ screen: CARD })], P, NOW, QSIG)[0]!;
+    expect([verdict.cls, verdict.reasons, verdict.quotaResetAt]).toEqual(['quota-exhausted', ['llm-error'], '2026-11-30T07:30:00.000Z']);
+    const old = screenSignaturesFrom({ tail_lines: 5, resume_text: 'x', classes: { 'credits-mode': ['CREDITS'], 'llm-error-stopped': ['Could not process'], 'stale-build': ['STALE'], 'waiting-hq': ['WAIT'], 'no-work': ['NOWORK'] } });
+    expect(screenClass('Could not process. (Rate limit exceeded or provider overloaded)', old)).toBe('llm-error-stopped');
+    expect(() => screenSignaturesFrom({ tail_lines: 5, resume_text: 'x', classes: { 'credits-mode': ['a'], 'quota-exhausted': [], 'llm-error-stopped': ['b'], 'stale-build': ['c'], 'waiting-hq': ['d'], 'no-work': ['e'] } })).toThrow('classes.quota-exhausted');
+  });
+
+  test('reset named and ahead → no resume until reset + grace, then one resume', () => {
+    const e = { seat: 'H-1', resumes: [], proposed: false, quotaSeenAt: ago(10) };
+    expect(planLlm([q('H-1', '2026-11-30T06:20:00.000Z')], [e], QP, NOW)).toEqual([]);
+    expect(quotaWait(q('H-1', '2026-11-30T06:20:00.000Z'), e, QP, NOW)).toEqual({ dueAt: '2026-11-30T06:22:00.000Z', source: 'reset', resetAt: '2026-11-30T06:20:00.000Z', handoff: false });
+    expect(planLlm([q('H-1', ago(1))], [e], QP, NOW)).toEqual([]);
+    expect(planLlm([q('H-1', ago(3))], [e], QP, NOW).map(s => `${s.action}:${s.seat}`)).toEqual(['resume-llm:H-1']);
+  });
+
+  test('no reset named → wait 15 min after the stop · then a probe · a failed probe waits 15 more (no hammering)', () => {
+    expect(planLlm([q('H-1', null)], [{ seat: 'H-1', resumes: [], proposed: false, quotaSeenAt: ago(14) }], QP, NOW)).toEqual([]);
+    expect(planLlm([q('H-1', null)], [{ seat: 'H-1', resumes: [], proposed: false, quotaSeenAt: ago(15) }], QP, NOW).map(s => s.action)).toEqual(['resume-llm']);
+    expect(planLlm([q('H-1', null)], [{ seat: 'H-1', resumes: [ago(10)], proposed: false, quotaSeenAt: ago(30) }], QP, NOW)).toEqual([]);
+    expect(planLlm([q('H-1', null)], [{ seat: 'H-1', resumes: [ago(16)], proposed: false, quotaSeenAt: ago(31) }], QP, NOW).map(s => s.action)).toEqual(['resume-llm']);
+    // a first sighting (no case memory yet) waits too
+    expect(planLlm([q('H-1', null)], [], QP, NOW)).toEqual([]);
+  });
+
+  test('reset in the past but older than the last probe = stale (clock skew / old card) → the unknown wait, not a resume loop', () => {
+    const e = { seat: 'H-1', resumes: [ago(4)], proposed: false, quotaSeenAt: ago(40), quotaResetAt: ago(20) };
+    expect(quotaWait(q('H-1', ago(20)), e, QP, NOW)).toEqual({ dueAt: '2026-11-30T06:11:00.000Z', source: 'unknown', resetAt: null, handoff: false });
+    expect(planLlm([q('H-1', ago(20))], [e], QP, NOW)).toEqual([]);
+  });
+
+  test('a far (or skewed) reset is capped at 6 h for one probe · blocked over 60 min → ONE subscription-brain handoff proposal, still no resume', () => {
+    const e = { seat: 'H-1', resumes: [], proposed: false, quotaSeenAt: ago(5) };
+    expect(quotaWait(q('H-1', '2026-12-03T06:00:00.000Z'), e, QP, NOW)).toEqual({ dueAt: '2026-11-30T11:55:00.000Z', source: 'reset-capped', resetAt: '2026-12-03T06:00:00.000Z', handoff: true });
+    expect(planLlm([q('H-1', '2026-12-03T06:00:00.000Z')], [e], QP, NOW).map(s => `${s.action}:${s.seat}`)).toEqual(['propose-brain-handoff:H-1']);
+    expect(planLlm([q('H-1', '2026-12-03T06:00:00.000Z')], [{ ...e, handoffProposed: true }], QP, NOW)).toEqual([]);
+    expect(planLlm([q('H-1', '2026-12-03T06:00:00.000Z')], [{ ...e, quotaSeenAt: ago(361) }], QP, NOW).map(s => s.action)).toEqual(['resume-llm']);
+  });
+
+  test('a tab that died while waiting is the restart ladder\'s (exited wins) — the quota lane plans nothing for it', () => {
+    const died = judgeTabs([row({ pane: 'EXITED', screen: CARD })], P, NOW, QSIG)[0]!;
+    expect([died.reasons, died.cls]).toEqual([['exited'], 'unhealthy']);
+    expect(planLlm([died], [{ seat: 'HAND-01', resumes: [], proposed: false, quotaSeenAt: ago(30) }], QP, NOW)).toEqual([]);
+  });
+
+  test('a quota tab inside its planned wait is not counted in the KPI (a decision, not a fault) · past its due it counts again', () => {
+    expect(sustainedUnhealthy([q('H-1', null)], [ep('H-1', { detectedAt: ago(30) })], QP, NOW)).toBe(1);
+    expect(sustainedUnhealthy([{ ...q('H-1', null), quotaWaiting: true }], [ep('H-1', { detectedAt: ago(30) })], QP, NOW)).toBe(0);
+  });
+
+  test('without the quota policies (older caller) a quota tab is resumed like any llm-error tab', () => {
+    expect(planLlm([q('H-1', '2026-11-30T06:20:00.000Z')], [], { ...P, llmResumePerTick: 6 }, NOW).map(s => s.action)).toEqual(['resume-llm']);
   });
 });

@@ -1,0 +1,36 @@
+# WORKER-CAPABILITY-PARITY (WORKER-UNIFY §19 · 대표 12-02 23:0x «제약이 안 가게») ⊕ CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x
+# «특히 끝까지 진행하는 게 중요 · 서브에이전트도 같을까요 · 진행하는 툴이나 미션 수행에 제약이 없어야»).
+# Read by src/worker/capability-policy.ts (loadWorkerCapabilityPolicy). Every capsule body that does `implement` work reads its
+# turn / tool-round / continuation limits HERE — never from a code constant (§19-3 rule 3 · OPS-RULES 22). The limits are a
+# safety net against a runaway loop, not a budget for the work: the work's budget is wall time (the parent's budget), and the
+# repeat guards (same reply twice · same blocker) stop a loop that makes no progress.
+version: 1
+
+# ① eln subagent (the Agent tool · src/skills/tools/agent.ts · src/agent/runner.ts).
+subagent:
+  # tool-loop rounds one step gets when the caller names none. Was 20 in code (12-02 msb1: 0/11 code cells finished).
+  default_max_turns: 200
+  # the most a caller may ask for. Was 50 in code («maxTurns 80 요청이 50 으로 깎임»). = the seat turn's own safety cap.
+  max_turns_ceiling: 400
+  # extra same-task steps after a step ends incomplete (an interim report · «못 했다» · its tool rounds spent). Was 2 in code.
+  # A step that repeats the previous reply word for word surfaces at once (no progress) — this is only the outer net.
+  continue_inside_cap: 8
+  # the wall budget (minutes) a caller may give one subagent with budget_minutes. Was 60 in code.
+  budget_minutes_ceiling: 180
+
+# ② ACP brains as workers (`eln --model claude:… / agy:…` · src/llm/acp-llm/provider.ts). The ACP agent runs its own loop; a
+# prompt that ends on the agent's own turn cap (`stopReason: max_turn_requests`) is reported as a length stop, so the core
+# turn's continuation picks it up — it is never read as a finished answer. No number lives here: the cap is the agent's.
+
+# ③ `eln mission` backends (src/agent-mission/driver.ts).
+mission:
+  # `claude -p --max-turns` of a headless claude mission. Was the controller's round count (16) — a medium cell needs ~40.
+  headless_max_turns: 200
+  # same-session `--resume` continuations after a headless run ends on its turn cap (subtype error_max_turns). 0 = one shot.
+  headless_continue_cap: 4
+  # controller rounds of a PTY mission (codex · claude · agy · grok) when the caller names none. Was 16 in code.
+  default_max_rounds: 48
+
+# Physical narrowings — what a body cannot do because of what it is (§19-3 rule 2). physical:false would be debt.
+narrowing:
+  - { body: subagent, key: 'tool:Agent', reason: 'nesting depth — a child may call Agent, a grandchild may not (no unbounded recursion)', physical: true }

@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: W-CAPSULE-REUSE-LAUNDER
+    module: src/ux-sim/sim-world/worker/capsule-reuse-launder.ts

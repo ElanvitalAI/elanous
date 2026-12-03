@@ -80,6 +80,7 @@ import { goalAuthorRuntime } from './goal-author-runtime.js';
 import { bootstrapMcpProxyRuntimes } from './mcp-proxy-bootstrap.js';
 import { SELF_COGNITION_RUNTIMES } from './self-cognition-runtimes.js';
 import { ELANOUS_CONTROL_RUNTIMES } from './elanous-control-runtimes.js';
+import { DESKTOP_BROWSER_RUNTIMES } from './desktop-browser-runtimes.js';
 
 export interface RegisterAllDefaultToolRuntimesOpts {
   /** CLASSIC-IDLE-MCP-LAZY — classic TUI 만 켠다. 외부 MCP 프록시를 «첫 도구
@@ -193,6 +194,8 @@ export function registerAllDefaultToolRuntimes(opts: RegisterAllDefaultToolRunti
   for (const rt of GRAPH_MCP_RUNTIMES) registerToolRuntime(rt);
   for (const rt of SELF_COGNITION_RUNTIMES) registerToolRuntime(rt);
   for (const rt of ELANOUS_CONTROL_RUNTIMES) registerToolRuntime(rt);
+  // DESKTOP-BROWSER-AGENT-TOOLS — the desktop app's in-app browser (MCP surface · loopback bridge).
+  for (const rt of DESKTOP_BROWSER_RUNTIMES) registerToolRuntime(rt);
   // External MCP proxies already declare surfaces `['mcp','tui']`, but the
   // TUI process never registered them. Fire-and-forget: handshake must not
   // block TUI startup; failures stay queryable via diagnostics.

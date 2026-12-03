@@ -570,7 +570,7 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
   }
 }
 
-/** One OP seat request (never a CEO decision card · 대표 10-05 10:03); idempotent by key. */
+/** One OP seat request (never a CEO decision card · crown-decision 10-05 10:03); idempotent by key. */
 export type HqOpRequest = { key: string; text: string; [field: string]: unknown };
 export type HqOpRequestWriter = (request: HqOpRequest) => { key: string; created: boolean };
 
@@ -939,11 +939,24 @@ export function defaultHqMovePorts(runner: PromoteRunner = defaultPromoteRunner(
     },
     promoteServices(ctx) {
       if (ctx.dryRun) {
-        return { ok: true, measurement: `dry-run: would deploy mirror, bootstrap services, federation up, and reconnect remote hands on ${ctx.to}` };
+        return { ok: true, measurement: `dry-run: would deploy mirror, bootstrap services, federation up, reconnect remote hands, and rotate the GUARDIAN-delegated release approval signer (if delegated) on ${ctx.to}` };
       }
       const res = promoteHq(ctx.to, true, runner);
       const summary = res.lines.map((l) => `${l.step}:${l.status}`).join(', ');
-      return { ok: res.ok, measurement: summary || (res.ok ? 'promoted' : 'promote failed') };
+      if (!res.ok) return { ok: false, measurement: summary || 'promote failed' };
+      // GUARDIAN-DELEGATED-SIGNER (0.4.4 12-02): rotate the release-approval signer on the new host so it never
+      // signs from the old host after a move. Skip (not fail) when the slot was never delegated to GUARDIAN —
+      // delegation is a one-time crown-decision TTY-gated step (`eln decisions signer delegate-guardian`); a slot
+      // that still needs it keeps using the crown-decision TTY-gated `signer rotate` path untouched.
+      const signer = runner.run(ctx.to, `${cli} decisions signer rotate-guardian --json`);
+      const notDelegated = /CREDENTIAL_OWNER_NOT_GUARDIAN_DELEGATED/.test(`${signer.stdout}${signer.stderr}`);
+      const signerLine = signer.status === 0 ? 'signer-rotate-guardian:done'
+        : notDelegated ? 'signer-rotate-guardian:skipped(not-delegated)'
+        : null;
+      if (signerLine === null) {
+        return { ok: false, measurement: `${summary}, signer-rotate-guardian:failed · ${(signer.stderr || signer.stdout).trim().slice(0, 200)}` };
+      }
+      return { ok: true, measurement: `${summary}, ${signerLine}` };
     },
     verify(ctx) {
       if (ctx.dryRun) {

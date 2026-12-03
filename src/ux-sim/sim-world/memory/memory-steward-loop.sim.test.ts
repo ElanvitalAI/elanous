@@ -7,7 +7,7 @@ import { runSimWorlds } from '../kernel.js';
 
 setDefaultTimeout(60_000); // 출처: graphs/policies/sim-at-land.yaml (5 seeds × 2 engines)
 const SEEDS = [1, 2, 3, 4, 5] as const;
-const SCENES = ['MX4-STEWARD-CANARY', 'MEMORY-STEWARD-LOOP-E4', 'MEMORY-STEWARD-LOOP-FAULTS'] as const;
+const SCENES = ['MX4-STEWARD-CANARY', 'MEMORY-STEWARD-LOOP-E4', 'MEMORY-STEWARD-LOOP-FAULTS', 'MEMORY-STEWARD-SERIES-FLOOD'] as const;
 
 for (const scene of SCENES) {
   test(`${scene} passes across seeds 1-5 on both legacy and graph engines via runSimWorlds`, async () => {

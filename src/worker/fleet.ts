@@ -143,6 +143,26 @@ export function loadWorkerFleetPolicy(path = workerFleetPolicyPath()): WorkerFle
   return parsed.policy;
 }
 
+/** A model id as a worker runs it (provider/model · acp `claude:…`/`agy:…` · `[1m]` suffix) — the same shape els/http.ts accepts
+ *  for a pane's model. Never free text: it lands in an argv and in the registry row. */
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$/; // not-policy: syntax shape of an id, not a routing rule
+
+/** params.model → the brain id · null = none given · `{ bad }` = given but not a model id. */
+export function spawnModel(params: Readonly<Record<string, unknown>> | undefined): string | null | { readonly bad: string } {
+  const v = params?.model;
+  if (v === undefined || v === null) return null;
+  return typeof v === 'string' && MODEL_ID.test(v) ? v : { bad: typeof v === 'string' ? v : typeof v };
+}
+
+/** A runtime argv with its {goal} / {model} slots filled. A slot with no value throws — the fleet refuses before this. */
+export function fillRuntimeArgv(argv: readonly string[], values: { readonly goal?: string; readonly model?: string | null }): string[] {
+  return argv.map((a) => a.replace(/\{(goal|model)\}/g, (slot, name: 'goal' | 'model') => {
+    const v = values[name];
+    if (typeof v !== 'string' || !v) throw new Error(`runtime argv slot ${slot} has no value`);
+    return v;
+  }));
+}
+
 /** Fill a refusal line's {placeholders}. */
 export function refusalLine(policy: WorkerFleetPolicy, key: string, vars: Readonly<Record<string, string>>): string {
   const template = policy.refusals[key] ?? key;
@@ -160,7 +180,8 @@ export interface FleetSpawnInput {
   readonly parent?: string;
   readonly budget?: string;
   readonly isolation?: WorkerIsolation;
-  /** Driver-specific fields (hand: ws · cwd · runtime · title · TA: graph · input · correlationId). */
+  /** Driver-specific fields (hand: ws · cwd · runtime · title · TA: graph · input · correlationId) ⊕ `model` (any driver: the
+   *  brain id — validated, filled into a runtime's {model} slot and written to capabilities.model of a row the fleet registers). */
   readonly params?: Readonly<Record<string, unknown>>;
 }
 
@@ -201,6 +222,8 @@ export interface FleetCleanup {
   readonly salvaged: readonly string[];
   readonly removed: readonly string[];
   readonly left: readonly { readonly path: string; readonly reason: string }[];
+  /** Worktrees kept ON PURPOSE for autopsy (ELAN-WORKDIR-CONTRACT · a body that failed by itself) — not residue, swept after max age. */
+  readonly kept?: readonly { readonly path: string; readonly reason: string }[];
 }
 
 // ---------- fleet ----------
@@ -302,6 +325,20 @@ export interface WorkerFleetOpts {
   readonly policy?: WorkerFleetPolicy;
   readonly select?: FleetSelect;
   readonly now?: () => Date;
+  /** WORKER-UNIFY-ONE-DOOR — the one assignment door (src/worker/assign.ts fleetDoor). Absent = the pre-door fleet. */
+  readonly door?: FleetDoor;
+}
+
+/** The door's three hooks on a spawn: pick a brain · take the cell's lease before the driver runs · bind it to the row. */
+export interface FleetDoor {
+  /** The brain to open when the request names none and its runtime needs one (null = none — the fleet refuses as before). */
+  brain(request: FleetSpawnRequest): string | null;
+  /** request.cellId only: the offer rule ⊕ the lease (worker pending). A refusal ends the spawn before any process starts. */
+  claim(request: FleetSpawnRequest, model: string | null): { readonly ok: true } | { readonly ok: false; readonly detail: string };
+  /** The spawned worker's row id onto the lease row (same seat renews). */
+  bind(request: FleetSpawnRequest, registryId: string, model: string | null): void;
+  /** The driver failed: the lease goes back (the cell is offered again). */
+  release(request: FleetSpawnRequest): void;
 }
 
 interface Binding {
@@ -325,6 +362,9 @@ const GB = 1024 ** 3; // not-policy: unit conversion
 const HOUR_MS = 3_600_000; // not-policy: unit conversion
 
 const terminal = (state: WorkerState): boolean => WORKER_TERMINAL_STATES.includes(state);
+
+/** A door hook never breaks a spawn: a throw reads as the fallback (no brain · no claim · nothing bound). */
+function safeDoor<T>(f: () => T, fallback: T): T { try { return f(); } catch { return fallback; } }
 
 export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
   const policy = opts.policy ?? loadWorkerFleetPolicy();
@@ -474,13 +514,33 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       const driver = drivers.get(target);
       const dp = policy.drivers[target];
       if (!driver || !dp) return { ok: false, refused: refusalLine(policy, 'unknown-driver', { driver: target }), selection };
+      // the brain (AGY-ACP-DSP-WORKER · §19-8 ②): a model id or nothing — it goes into an argv and onto the registry row.
+      let model = spawnModel(request.params);
+      if (model !== null && typeof model === 'object') return { ok: false, refused: refusalLine(policy, 'bad-model', { model: JSON.stringify(model.bad) }), selection };
+      if (!request.command && model === null) {
+        const runtime = typeof request.params?.runtime === 'string' ? request.params.runtime : dp.defaultRuntime;
+        // WORKER-UNIFY-ONE-DOOR — a runtime that runs on a named brain and was given none takes the door's brain
+        // (worker-fleet.yaml assign.family_order ⊕ spawn_brains) instead of a refusal.
+        const picked = runtime && dp.runtimes[runtime]?.some((a) => a.includes('{model}')) ? safeDoor(() => opts.door?.brain(request) ?? null, null) : null;
+        if (picked) { model = picked; request = { ...request, params: { ...(request.params ?? {}), model: picked } }; }
+        else if (runtime && dp.runtimes[runtime]?.some((a) => a.includes('{model}'))) {
+          return { ok: false, refused: refusalLine(policy, 'runtime-needs-model', { driver: target, runtime }), selection };
+        }
+      }
       const pending: WorkerOwnEvent[] = [];
       let binding: Binding | null = null;
       const emit = (event: WorkerOwnEvent): void => { if (binding) record(binding, event); else pending.push(event); };
+      const brainId = typeof model === 'string' ? model : null;
+      // WORKER-UNIFY-ONE-DOOR — a cell spawn takes the cell's lease first: a lease-held / umbrella cell never starts a process.
+      if (request.cellId && opts.door) {
+        const claim = safeDoor(() => opts.door!.claim(request, brainId), { ok: true } as const);
+        if (!claim.ok) return { ok: false, refused: `${target} spawn: ${claim.detail}`, selection };
+      }
       let spawned: FleetDriverSpawned;
       try {
         spawned = await driver.spawn(request, dp, emit);
       } catch (error) {
+        if (request.cellId && opts.door) safeDoor(() => opts.door!.release(request), undefined);
         return { ok: false, refused: `${target} spawn: ${error instanceof Error ? error.message : String(error)}`, selection };
       }
       const existing = opts.store.getWorker(spawned.registryId);
@@ -503,6 +563,9 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
               fleet: { driver: dp.id, ref: spawned.ref },
               ...(request.cellId ? { cellId: request.cellId } : {}),
               ...(selection ? { selection } : {}),
+              // the brain this worker was opened with — profile.ts registryProfile classifies it (an adopted els row carries
+              // the pane's observed model instead; the fleet never writes another writer's row).
+              ...(typeof model === 'string' ? { model } : {}),
             },
           });
         } catch (error) {
@@ -517,6 +580,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       binding = b;
       if (!adopted) record(b, { kind: 'state', state: 'working', message: selection ? `selected: ${selection.reason}` : `spawned by ${request.owner}` });
       for (const event of pending.splice(0)) record(b, event);
+      if (request.cellId && opts.door) safeDoor(() => opts.door!.bind(request, b.workerId, brainId), undefined);
       return { ok: true, workerId: b.workerId, driver: dp.id, selection };
     },
 

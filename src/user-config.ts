@@ -551,7 +551,7 @@ const ONBOARDING_VERSION = 1;
 const ONBOARDING_DEFAULTS: OnboardingConfig = { completed: false, version: 0 };
 
 /**
- * 대표 2026-09-26 상한. codex 계정은 95% 이상이면 그 계정을 안 쓰고,
+ * CEO 2026-09-26 상한. codex 계정은 95% 이상이면 그 계정을 안 쓰고,
  * grok 은 주간 최대 50% 중 🅢 가드 48% 에서 멈춘다.
  * 🅞 흡수 크론의 «codex ≥80%» 는 이 판정의 상한이 아니다.
  */
@@ -636,23 +636,9 @@ const DASHBOARD_PROMPT_BANK_DEFAULTS: DashboardPromptBankConfig = {
 const VW_KNOWN_NAMES: VwKnownName[] = ['acp', 'sim', 'iul'];
 const VW_ORDER_DEFAULT: VwKnownName[] = ['acp', 'sim', 'iul'];
 const VW_ENTRY_DEFAULTS: Record<VwKnownName, VwEntryConfig> = {
-  acp: { resident: true, foregroundOnStartup: false },
-  sim: { resident: false, foregroundOnStartup: false },
-  iul: { resident: false, foregroundOnStartup: false },
-};
-
-const VW_DEFAULTS: VwConfig = {
-  windowNames: {},
-  paneNames: {},
-  entries: {
-    acp: { ...VW_ENTRY_DEFAULTS.acp },
-    sim: { ...VW_ENTRY_DEFAULTS.sim },
-    iul: { ...VW_ENTRY_DEFAULTS.iul },
-  },
-  simResident: false,
-  iulResident: false,
-  iulForegroundOnStartup: false,
-  order: [...VW_ORDER_DEFAULT],
+  acp: { resident: true },
+  sim: { resident: false },
+  iul: { resident: false },
 };
 
 const ACP_DEFAULTS: AcpConfig = { hopCap: {}, toolApproval: { timeoutMs: 60_000 } };
@@ -1251,18 +1237,17 @@ function parseToolsConfig(raw: unknown): ToolsConfig {
     try { process.stderr.write(`[user-config] tools.selfImplement.salvageRetention.mode 값이 알 수 없습니다(${JSON.stringify(salvageRetentionModeRaw)}) — 'shadow' 로 진행합니다. 허용값: shadow | live\n`); } catch { /* swallow */ }
   }
   const salvageRetention = { mode: salvageRetentionModeRaw === 'live' ? 'live' as const : 'shadow' as const };
-  const engineRaw = (selfImplRaw as { engine?: unknown }).engine;
-  if (engineRaw !== undefined && engineRaw !== 'legacy' && engineRaw !== 'graph') {
-    try { process.stderr.write(`[user-config] tools.selfImplement.engine 값이 알 수 없습니다(${JSON.stringify(engineRaw)}) — 'legacy' 로 진행합니다. 허용값: legacy | graph\n`); } catch { /* swallow */ }
+  // HARNESS-TO-GRAPH-COMPLETE 2c: tools.selfImplement.engine is retired — the pipeline has one engine (runGraph · si-pipeline).
+  if ((selfImplRaw as { engine?: unknown }).engine !== undefined) {
+    try { process.stderr.write('[user-config] tools.selfImplement.engine 은 은퇴했습니다 — 엔진은 그래프 하나입니다(값은 무시).\n'); } catch { /* swallow */ }
   }
-  const engine = engineRaw === 'graph' ? 'graph' as const : engineRaw === 'legacy' ? 'legacy' as const : undefined;
   return {
     deferred: { mode },
     agentSpawn: { hopCap },
     runDevHarness,
     selfOrchestrate,
     nativeStructure,
-    selfImplement: { worktreeRoot, childInstanceMode, prApprovalDelivery, observeOnly, goalRecordInDoc, goalAuthorPersistentGrounding, goalAuthorReviewerPrecheck, fabricDecompose, fabricDecomposeAutoPathThreshold, autoOpenPr, supervisor, draftOnStop, salvageRetention, autoStop, autoAssist, screenStallTermination, reworkBudget, decompositionShadow, clarificationEscalation, ...(childLlm ? { childLlm } : {}), ...(escalateChild && Object.keys(escalateChild).length ? { escalateChild } : {}), ...(selfImplRaw.podChildDefault !== undefined ? { podChildDefault: selfImplRaw.podChildDefault } : {}), ...(runTtlHours !== undefined ? { runTtlHours } : {}), ...(draftSweepCloseCap !== undefined ? { draftSweepCloseCap } : {}), ...(runTtl ? { runTtl } : {}), ...(autoheal ? { autoheal } : {}), ...(engine ? { engine } : {}) },
+    selfImplement: { worktreeRoot, childInstanceMode, prApprovalDelivery, observeOnly, goalRecordInDoc, goalAuthorPersistentGrounding, goalAuthorReviewerPrecheck, fabricDecompose, fabricDecomposeAutoPathThreshold, autoOpenPr, supervisor, draftOnStop, salvageRetention, autoStop, autoAssist, screenStallTermination, reworkBudget, decompositionShadow, clarificationEscalation, ...(childLlm ? { childLlm } : {}), ...(escalateChild && Object.keys(escalateChild).length ? { escalateChild } : {}), ...(selfImplRaw.podChildDefault !== undefined ? { podChildDefault: selfImplRaw.podChildDefault } : {}), ...(runTtlHours !== undefined ? { runTtlHours } : {}), ...(draftSweepCloseCap !== undefined ? { draftSweepCloseCap } : {}), ...(runTtl ? { runTtl } : {}), ...(autoheal ? { autoheal } : {}) },
   };
 }
 
@@ -1523,17 +1508,17 @@ export function parseReviewerMixSpec(raw: unknown): ReviewerMixSpec | undefined 
   return { sol: value.sol as number, claude: value.claude as number, glm: value.glm as number };
 }
 
-// ⛔ 역할 기본값은 «모델 이름»이 아니라 «필요 성능(tier)»이다 (대표 2026-08-18).
+// ⛔ 역할 기본값은 «모델 이름»이 아니라 «필요 성능(tier)»이다 (CEO 2026-08-18).
 //    이름으로 박아 두면 llm.provider 를 바꿔도 따라오지 않는다 — 티어면 활성 provider 의
 //    사다리가 채운다. 무거운 저작(planning)만 best 이고 나머지는 그 아래로 충분하다.
 /** ⭐ export 인 이유 — **문서가 이 값을 「재게」 하기 위해서다**(AGENTS.md §페이즈별 LLM ⑹ⓐ).
  *  ⛔ 진입 문서에 역할별 기본 티어·env 이름을 «적으면» 그 표가 늙는다. 그래서 적지 않고 여기서 읽는다. */
 export const ROLE_MODEL_DEFAULTS: Record<ModelRole, { environment: string; tier: ModelTier }> = {
   implement: { environment: 'ELANOUS_SELF_IMPLEMENT_MODEL', tier: 'better' },
-  // ⭐⭐ 2026-09-23 (대표 승인) — ***`loaded` → `best`.*** 「천장」이 상시 레인이 돼 있었다.
+  // ⭐⭐ 2026-09-23 (CEO 승인) — ***`loaded` → `best`.*** 「천장」이 상시 레인이 돼 있었다.
   //
   // 🩸 무엇이 어긋나 있었나 — ***바로 위 주석이 이 값을 반박한다***:
-  //    *"무거운 저작(planning)만 best 이고 나머지는 그 아래로 충분하다"* (대표 2026-08-18)
+  //    *"무거운 저작(planning)만 best 이고 나머지는 그 아래로 충분하다"* (CEO 2026-08-18)
   //    그런데 review 만 `loaded` 로 ***best 보다 한 칸 «위»***에 있었다.
   //
   // 📏 실측 2026-09-23 (codex 과금 인시던트 중에 드러났다):
@@ -1587,11 +1572,20 @@ function resolveRoleLlmBaseline(role: ModelRole, config: UserConfig, provider: L
   const configured = config.roleModels?.[role]?.trim();
   if (configured) return { model: configured, provider, source: 'config' };
   const tier = config.roleModelTiers?.[role];
-  if (tier) return { model: lookupLlmTierSpec(provider, tier).model, provider, tier, source: 'tier' };
+  if (tier) return { model: acpRoleModel(config, undefined, tier) ?? lookupLlmTierSpec(provider, tier).model, provider, tier, source: 'tier' };
   const { environment, tier: defaultTier } = ROLE_MODEL_DEFAULTS[role];
   const fromEnvironment = process.env[environment]?.trim();
   if (fromEnvironment) return { model: fromEnvironment, provider, source: 'environment' };
-  return { model: lookupLlmTierSpec(provider, defaultTier).model, provider, tier: defaultTier, source: 'default' };
+  return { model: acpRoleModel(config, undefined, defaultTier) ?? lookupLlmTierSpec(provider, defaultTier).model, provider, tier: defaultTier, source: 'default' };
+}
+
+/** ACP-PARITY-MODEL-REFS — with `llm.model` = `agy:`/`claude:` (a subscription brain) and no provider named for the role,
+ *  a role's tier stays on that subscription instead of the paid ladder of the HTTP provider the config also names. */
+function acpRoleModel(config: UserConfig, roleProvider: LLMProviderName | undefined, tier: ModelTier): string | undefined {
+  if (roleProvider) return undefined;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { acpModelForTier } = require('./llm/acp-llm/backends.js') as typeof import('./llm/acp-llm/backends.js');
+  return acpModelForTier(config.llm?.model, tier) ?? undefined;
 }
 
 /** provider «만» 갈렸을 때 — 모델 «이름»을 박는 층(roleModels·env)은 건너뛴다.
@@ -1600,6 +1594,7 @@ function resolveRoleLlmBaseline(role: ModelRole, config: UserConfig, provider: L
 function resolveRoleTierOnly(role: ModelRole, config: UserConfig, provider: LLMProviderName): RoleLlmResolution {
   const configuredTier = config.roleModelTiers?.[role];
   const tier = configuredTier ?? ROLE_MODEL_DEFAULTS[role].tier;
+  // (a role that names a provider is off the ACP route — no acpRoleModel here)
   return { model: lookupLlmTierSpec(provider, tier).model, provider, tier, source: configuredTier ? 'tier' : 'default' };
 }
 
@@ -1673,7 +1668,11 @@ export function resolveRoleLlm(role: ModelRole, opts: RoleLlmResolveOptions = {}
   const config = opts.config ?? getUserConfig();
   // 전역 provider 는 필요할 때만 푼다 — 역할이 provider 를 명시했으면 전역 provider 가 없어도 해석된다.
   let activeProvider: LLMProviderName | undefined;
-  const globalProvider = (): LLMProviderName => (activeProvider ??= resolveActiveProvider(config));
+  // ACP-PARITY-MODEL-REFS: with `llm.model` = an `agy:`/`claude:` ref the model is the route — a subscription-only machine
+  // has no HTTP provider to resolve, and the role's provider label is not used for routing.
+  const globalProvider = (): LLMProviderName => (activeProvider ??= acpRoleModel(config, undefined, 'balanced')
+    ? (config.llm?.provider ?? 'auto') as LLMProviderName
+    : resolveActiveProvider(config));
   // 명시 인자가 있으면 그것이 진실 — 없을 때만 발사 시점에 정해진 값을 읽는다(둘 다 source='flag').
   const flagSpec = (opts.overrides ?? launchRoleLlmOverrides)?.[role];
   const envSpec = roleLlmEnvPin(role, opts.env ?? process.env);
@@ -1688,7 +1687,7 @@ export function resolveRoleLlm(role: ModelRole, opts: RoleLlmResolveOptions = {}
     const pinned = spec.model?.trim();
     let resolution: RoleLlmResolution | undefined;
     if (pinned) resolution = { model: pinned, provider, ...(spec.tier ? { tier: spec.tier } : {}), source };
-    else if (spec.tier) resolution = { model: lookupLlmTierSpec(provider, spec.tier).model, provider, tier: spec.tier, source };
+    else if (spec.tier) resolution = { model: acpRoleModel(config, spec.provider, spec.tier) ?? lookupLlmTierSpec(provider, spec.tier).model, provider, tier: spec.tier, source };
     else if (spec.provider) resolution = { ...resolveRoleTierOnly(role, config, provider), source };
     if (resolution) { observeRoleLlm(role, resolution, spec); return resolution; }
     // 세 칸이 «다 비었으면» 아래 층으로 흘린다 — 빈 칸은 선언이 아니다.
@@ -2227,7 +2226,6 @@ function defaultConfig(): UserConfig {
     dashboard: {
       promptBank: { ...DASHBOARD_PROMPT_BANK_DEFAULTS },
       foldMode: 'task-unit',
-      enableVirtualWindowSwitchKeys: false,
     },
     vw: {
       windowNames: {},
@@ -2237,9 +2235,6 @@ function defaultConfig(): UserConfig {
         sim: { ...VW_ENTRY_DEFAULTS.sim },
         iul: { ...VW_ENTRY_DEFAULTS.iul },
       },
-      simResident: false,
-      iulResident: false,
-      iulForegroundOnStartup: false,
       order: [...VW_ORDER_DEFAULT],
     },
     acp: { hopCap: { ...ACP_DEFAULTS.hopCap }, toolApproval: { timeoutMs: acpApprovalTimeoutEnv() ?? ACP_DEFAULTS.toolApproval.timeoutMs } },
@@ -3122,7 +3117,7 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
       memoryJudge: parseMemoryJudge(llm.memoryJudge),
       codexInspectExempt: llm.codexInspectExempt === true ? true : undefined,
       podHostAcpReview: llm.podHostAcpReview === true ? true : undefined,
-      // ⛔⭐ 「false 만 끈다」 — 미설정·true 는 undefined 로 두어 기본 ON 을 유지한다(대표 결정 ②).
+      // ⛔⭐ 「false 만 끈다」 — 미설정·true 는 undefined 로 두어 기본 ON 을 유지한다(CEO 결정 ②).
       //   ⚠️ 이 줄이 «없으면» 타입만 있고 파서가 안 읽어 ***노브가 no-op 이 된다***(실측으로 잡았다).
       codexAccountRotation: llm.codexAccountRotation === false ? false : undefined,
       // ⛔⭐ 알림 축도 «false 만 끈다» — 회전 축과 같은 관용구, 다른 스위치.
@@ -3470,7 +3465,6 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
       foldMode: 'task-unit',
       benchmark: undefined,
       bootBanner: undefined,
-      enableVirtualWindowSwitchKeys: false,
       promptBank: {
         enabled: dashPromptBank.enabled === true,
         dashboardTurns: dashPromptBank.dashboardTurns === true,
@@ -3492,12 +3486,9 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
     },
     vw: (() => {
       const entries = {
-        acp: parseVwEntry('acp', vw.acp, {}),
-        sim: parseVwEntry('sim', vw.sim, { resident: vw.simResident === true ? true : VW_DEFAULTS.simResident }),
-        iul: parseVwEntry('iul', vw.iul, {
-          resident: vw.iulResident === true ? true : VW_DEFAULTS.iulResident,
-          foregroundOnStartup: vw.iulForegroundOnStartup === true ? true : VW_DEFAULTS.iulForegroundOnStartup,
-        }),
+        acp: parseVwEntry('acp', vw.acp),
+        sim: parseVwEntry('sim', vw.sim),
+        iul: parseVwEntry('iul', vw.iul),
       };
       const order = Array.isArray(vw.order)
         ? parseVwOrder(vw.order)
@@ -3508,9 +3499,6 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
         windowNames: stringRecord(vw.windowNames),
         paneNames: stringRecord(vw.paneNames),
         entries,
-        simResident: entries.sim.resident,
-        iulResident: entries.iul.resident,
-        iulForegroundOnStartup: entries.iul.foregroundOnStartup,
         order,
       };
     })(),
@@ -3622,7 +3610,6 @@ function parseVwOrder(raw: unknown): Array<'acp' | 'sim' | 'iul'> {
 function parseVwEntry(
   name: VwKnownName,
   raw: unknown,
-  legacy: { resident?: boolean; foregroundOnStartup?: boolean } = {},
 ): VwEntryConfig {
   const defaults = VW_ENTRY_DEFAULTS[name];
   const obj = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
@@ -3630,11 +3617,8 @@ function parseVwEntry(
     ? true
     : obj.resident === false
       ? false
-      : legacy.resident ?? defaults.resident;
-  const foregroundOnStartup = obj.foregroundOnStartup === true
-    ? true
-    : legacy.foregroundOnStartup ?? defaults.foregroundOnStartup;
-  return { resident, foregroundOnStartup };
+      : defaults.resident;
+  return { resident };
 }
 
 function parseNamedVwOrder(raw: Record<string, unknown>): VwKnownName[] {
@@ -3898,8 +3882,8 @@ export const PROVIDER_DEFAULT_MODEL: Record<LLMProviderName, string> = {
   auto: '',
   // ⛔ 2026-09-23: `claude-opus-4-8` 은 별칭 감사가 ***stale*** 로 판정한 값이었다
   //    (`auditFamilyAliasFreshness` → recommendedModel: claude-opus-5). 실물 flagship 으로 맞춘다.
-  // ⭐ 2026-09-25 (대표 「모델별 최신으로」): anthropic → opus 5.5 · gemini → 3.8-flash. 근거 = 각 provider 목록 실측(사다리 머리말).
-  //   ⛔ openai(API 키)는 gpt-4o 그대로 — `gpt-6-*` 는 openai-codex 계열이라 openai 로 부르면 호환 판정이 거부한다(09-23 대표 · 같은 날 되돌림).
+  // ⭐ 2026-09-25 (CEO 「모델별 최신으로」): anthropic → opus 5.5 · gemini → 3.8-flash. 근거 = 각 provider 목록 실측(사다리 머리말).
+  //   ⛔ openai(API 키)는 gpt-4o 그대로 — `gpt-6-*` 는 openai-codex 계열이라 openai 로 부르면 호환 판정이 거부한다(09-23 CEO · 같은 날 되돌림).
   anthropic: 'claude-opus-5-5',
   openai: 'gpt-4o',
   // 2026-10-28: GPT-6.1 Terra is the current recommended Codex default.
@@ -3911,7 +3895,7 @@ export const PROVIDER_DEFAULT_MODEL: Record<LLMProviderName, string> = {
   // ⛔ 2026-08-18: 'grok-4-1-fast' 는 «200 OK 로 응답하지만 실제로는 grok-4.3 이 도는»
   //    레거시 별칭이었다(xAI 실호출 대조). 실물 flagship 으로 고친다.
   grok: 'grok-4.7',
-  // 대표 2026-09-23 — 사다리 balanced 와 같다(`llm.ts` OPENROUTER_MODEL). 자가 둘을 묶는다.
+  // CEO 2026-09-23 — 사다리 balanced 와 같다(`llm.ts` OPENROUTER_MODEL). 자가 둘을 묶는다.
   openrouter: 'openrouter/z-ai/glm-5.3',
   opengateway: 'opengateway/deepseek/deepseek-v4.1-flash-ultrafast',
   timelyrouter: '', // Partner model list is supplied at setup; no unverified default.

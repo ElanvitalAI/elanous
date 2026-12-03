@@ -473,3 +473,83 @@ export async function evaluateDecisionNode(params: {
   };
   return { ok: false, ...audit, audit };
 }
+
+/** Adapt runner context and its string LLM interface to the decision evaluator. */
+export async function executeDecisionNodeStep(params: {
+  spec: GraphDecisionNodeSpec;
+  graphInput: unknown;
+  outputs: Readonly<Record<string, unknown>>;
+  visits: Readonly<Record<string, number>>;
+  callLLM?: (prompt: string) => Promise<string>;
+  /** The node that ran just before this decision — its scalar output fields are also offered bare (`exit == incomplete`). */
+  previousNodeId?: string;
+}): Promise<{ ok: boolean; output: string; error?: string }> {
+  const input = decisionRuleInput(params.graphInput, params.outputs, params.visits, params.previousNodeId);
+  const invokeLlm: DecisionLlmInvoker | undefined = params.callLLM && (async request => {
+    const text = await params.callLLM!([
+      request.prompt ?? 'Choose the best outcome.',
+      `Choose one of: ${JSON.stringify(request.choices)}. Return JSON {"choice":"...","rationale":"...","confidence":0.0}.`,
+      `Input: ${JSON.stringify(request.input)}`,
+      ...(request.previousError ? [`Previous error: ${request.previousError}`] : []),
+    ].join('\n'));
+    const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    try { return JSON.parse(trimmed); } catch {
+      const start = trimmed.indexOf('{');
+      const end = trimmed.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try { return JSON.parse(trimmed.slice(start, end + 1)); } catch { /* evaluator reports invalid JSON */ }
+      }
+      return trimmed;
+    }
+  });
+  const result = await evaluateDecisionNode({ spec: params.spec, input, invokeLlm });
+  return {
+    ok: result.ok,
+    output: JSON.stringify({ outcome: result.outcome, choice: result.choice ?? null, rationale: result.rationale,
+      confidence: result.confidence, mode: result.mode, inputHash: result.inputHash }),
+    ...(!result.ok ? { error: result.failureReason === 'missing-llm-invoker'
+      ? 'decision node requires an injected LLM (deps.callLLM)' : result.failureReason ?? result.rationale } : {}),
+  };
+}
+
+/** Build the same latest-output view used for graph handlers and count all recorded visits. */
+export function decisionNodeContext(nodes: readonly { nodeId: string; output?: unknown }[],
+  parseOutput: (output: unknown) => unknown, parentOutputs: Readonly<Record<string, unknown>> = {},
+  fanOuts: Readonly<Record<string, { branches: Readonly<Record<string, { output?: unknown }>> }>> = {}): {
+    outputs: Record<string, unknown>; visits: Record<string, number>;
+  } {
+  const outputs: Record<string, unknown> = Object.assign(Object.create(null), parentOutputs);
+  const visits: Record<string, number> = Object.create(null);
+  for (const node of nodes) {
+    outputs[node.nodeId] = parseOutput(node.output) ?? node.output ?? null;
+    visits[node.nodeId] = (visits[node.nodeId] ?? 0) + 1;
+  }
+  for (const fanout of Object.values(fanOuts)) for (const [id, branch] of Object.entries(fanout.branches))
+    if (branch.output !== undefined) outputs[id] = parseOutput(branch.output) ?? branch.output;
+  return { outputs, visits };
+}
+
+/** Rule keys are flat words (graph-overlay-condition: `[a-z_][a-z0-9_]*`), so the run is offered as flat keys:
+ *  `<node>_<field>` for every node output scalar (and its handler `result` scalars) · `visits_<node>` · `input_<field>` · and the previous node's scalar fields
+ *  bare. Node ids map `-` → `_`. A key that is not there is «absent» (the rule does not apply), never 0. */
+export function decisionRuleInput(graphInput: unknown, outputs: Readonly<Record<string, unknown>>,
+  visits: Readonly<Record<string, number>>, previousNodeId?: string): Record<string, unknown> {
+  const flat: Record<string, unknown> = Object.create(null);
+  const word = (id: string): string => id.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const scalars = (value: unknown, prefix: string, into: Record<string, unknown>): void => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) into[`${prefix}${word(k)}`] = v;
+    }
+  };
+  // An in-process handler's output is {outcome, result, evidence} — its `result` scalars are offered at the same level.
+  const node = (value: unknown, prefix: string): void => {
+    scalars(value, prefix, flat);
+    if (value && typeof value === 'object' && !Array.isArray(value)) scalars((value as Record<string, unknown>).result, prefix, flat);
+  };
+  if (previousNodeId !== undefined) node(outputs[previousNodeId], '');
+  scalars(graphInput, 'input_', flat);
+  for (const [id, value] of Object.entries(outputs)) node(value, `${word(id)}_`);
+  for (const [id, n] of Object.entries(visits)) flat[`visits_${word(id)}`] = n;
+  return flat;
+}

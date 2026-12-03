@@ -107,7 +107,7 @@ export function markLlmUsageRefreshFailed(path: string, error: string, nowMs: nu
   writeLlmUsageSnapshot(path, { ts: nowMs, accounts: [], error });
 }
 
-const PROVIDERS = new Set(['codex', 'claude', 'grok', 'openrouter', 'zai']);
+const PROVIDERS = new Set(['codex', 'claude', 'grok', 'openrouter', 'zai', 'agy']);
 
 /** Parse the file; anything that is not a snapshot is null (the row is then not drawn). */
 export function parseLlmUsageSnapshot(text: string): LlmUsageSnapshot | null {
@@ -120,6 +120,51 @@ export function parseLlmUsageSnapshot(text: string): LlmUsageSnapshot | null {
     && PROVIDERS.has((row as LlmUsageAccount).provider) && typeof (row as LlmUsageAccount).account === 'string'
     && ['ok', 'error', 'unknown'].includes((row as LlmUsageAccount).status));
   return { ts, accounts: rows, ...(typeof error === 'string' ? { error } : {}) };
+}
+
+/** The snapshot file now (null = none / unreadable / not a snapshot). */
+export function readLlmUsageSnapshot(path: string = llmUsageCachePath()): LlmUsageSnapshot | null {
+  try { return parseLlmUsageSnapshot(readFileSync(path, 'utf8')); } catch { return null; }
+}
+
+/** ACP-PARITY-FUEL-LEDGER — the ACP-brained subscriptions (`claude:` · `agy:` model refs ride the vendor CLI's own login) whose
+ *  windows #42189 folds into this snapshot (`agy -p /usage` · `claude -p /usage`, or the Claude OAuth read). The guardian fuel
+ *  ledger and the subscription advisor take them from here — one reader of one snapshot, never a second `/usage` parse. */
+export const ACP_BRAIN_PROVIDERS: readonly string[] = ['claude', 'agy'];
+
+/** A vendor pool name («Gemini Models» · «all models») → a ledger account key (`gemini-models` · `all-models`). */
+export function acpAccountKey(name: string): string {
+  const key = name.toLowerCase().replace(/[^a-z0-9._-]+/gu, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/gu, '');
+  return key || 'default';
+}
+
+export interface AcpWindowRow {
+  readonly brain: string;
+  /** The pool name as the vendor CLI said it. */
+  readonly account: string;
+  /** `acpAccountKey(account)` — the ledger id is `<brain>:<key>`. */
+  readonly key: string;
+  /** Used share of the window (0–100) — null when the read failed or said nothing (never invented). */
+  readonly usedPercent: number | null;
+  readonly resetsAt?: number;
+}
+
+/** Pure: the snapshot rows of the ACP brains (default claude · agy), one per `<brain>:<key>` (the first row wins). */
+export function acpWindowRows(
+  rows: readonly { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly resetsAt?: number; readonly status: string }[],
+  brains: readonly string[] = ACP_BRAIN_PROVIDERS,
+): AcpWindowRow[] {
+  const out: AcpWindowRow[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (!brains.includes(r.provider)) continue;
+    const key = acpAccountKey(r.account);
+    if (seen.has(`${r.provider}:${key}`)) continue;
+    seen.add(`${r.provider}:${key}`);
+    const used = r.status === 'ok' && typeof r.usedPercent === 'number' && Number.isFinite(r.usedPercent) ? r.usedPercent : null;
+    out.push({ brain: r.provider, account: r.account, key, usedPercent: used, ...(typeof r.resetsAt === 'number' && Number.isFinite(r.resetsAt) ? { resetsAt: r.resetsAt } : {}) });
+  }
+  return out;
 }
 
 export interface LlmUsageSourceDeps {

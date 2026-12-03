@@ -19,8 +19,12 @@ import type { BoardCell } from '../../steward/space/work-next.js';
 import { liveBlockView } from './block-view.js';
 import { boardOfCell, cellLookupBoards, workNextAcrossBoards, type BoardWorkNextResult, type WorkNextBoards } from './board-walk.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
-import { livePullPolicy, pullBoards, readRoster } from './index.js';
+import { livePullPolicy, pullBoards, readRoster, hasCoordinatorAuthority, rosterRank } from './index.js';
+import { liveSeatRoles } from '../seat-area/index.js';
 import { readAllOpenPrs } from './open-pr-pages.js';
+import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
+import type { IncidentIo } from '../incident/index.js';
+import { detectSupplyHoles, syncSupplyHoleIncidentsWithResolveGuard, type SupplyHole, type SyncSupplyHolesResult } from './stimulus-incident.js';
 
 type WorkNextCli = typeof import('../../steward/space/work-next-cli.js');
 // work-next-cli imports this module — read it at call time.
@@ -44,6 +48,8 @@ export interface WorkNextContext {
   /** WIP-GUARD-AUTOPARK — local-only park facts (receipts · verdicts · the open-PR snapshot FILE · local PR refs · no gh). */
   readonly parkFacts: () => ParkFacts | null;
   readonly cells: (version: string) => readonly BoardCell[];
+  readonly crossVersionStatus?: () => ReadonlyMap<string, string>;
+  readonly crossVersionStatusFailed?: () => boolean;
   readonly lanes: (version: string) => CellLanes | undefined;
   readonly blocks: (version: string) => ReturnType<typeof liveBlockView>;
   readonly knownSeats: () => ReadonlySet<string>;
@@ -133,22 +139,48 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   let priority: ReturnType<WorkNextCli['readPriorityOrder']> | undefined;
   let roster: { v: ReturnType<typeof readRoster> } | undefined;
   let working: WorkingVersion | undefined;
+  let crossStatus: ReadonlyMap<string, string> | undefined;
+  let crossStatusFailed = false;
+  const crossVersionStatus = (): ReadonlyMap<string, string> => {
+    if (crossStatus) return crossStatus;
+    try {
+      const { crossVersionStatusMap } = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+      crossStatus = crossVersionStatusMap(undefined, { throwOnMissing: true });
+      crossStatusFailed = false;
+    } catch (error) {
+      crossStatusFailed = true;
+      debug.log('pool', 'cross-version-status-unreadable', { error: error instanceof Error ? error.message : String(error) });
+      crossStatus = new Map();
+    }
+    return crossStatus;
+  };
   return {
-    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, lanes, blocks, knownSeats,
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
     working: () => (working ??= liveWorkingVersion()),
   };
 }
 
-/** Scheduled board versions (release schedule rows · the ledger). Unreadable = none (the working board only). */
-export function liveScheduledVersions(): string[] {
+function readScheduledVersionsWithStatus(): { versions: string[]; failed: boolean } {
   try {
     const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
     const root = releaseLedgerRoot();
-    if (!existsSync(join(root, 'release', 'features.sqlite'))) return [];
-    return (require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js')).readSchedules(root).map((r) => r.version);
-  } catch { return []; }
+    if (!existsSync(join(root, 'release', 'features.sqlite'))) {
+      debug.log('pool', 'scheduled-versions-unreadable', { error: 'features.sqlite missing' });
+      return { versions: [], failed: true };
+    }
+    const versions = (require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js')).readSchedules(root).map((r) => r.version);
+    return { versions, failed: false };
+  } catch (error) {
+    debug.log('pool', 'scheduled-versions-unreadable', { error: error instanceof Error ? error.message : String(error) });
+    return { versions: [], failed: true };
+  }
+}
+
+/** Scheduled board versions (release schedule rows · the ledger). Unreadable = none (the working board only). */
+export function liveScheduledVersions(): string[] {
+  return readScheduledVersionsWithStatus().versions;
 }
 
 /**
@@ -207,6 +239,54 @@ export function liveCellBoard(cellId: string, opts: { version?: string; working?
 export function boardCarrying(cellId: string, versions: readonly string[], cellsOf: (version: string) => readonly { readonly id: string }[]): string {
   const id = cellId.trim();
   return versions.find((v) => { try { return cellsOf(v).some((c) => c.id === id); } catch { return false; } }) ?? versions[0]!;
+}
+
+/** Live {@link detectSupplyHoles} using the shared WorkNextContext (cross-version ledger statuses · stimulus policy · roster). */
+export function liveDetectSupplyHoles(version: string, opts: { now?: number; ctx?: WorkNextContext; boardIndex?: number } = {}): SupplyHole[] {
+  const ctx = opts.ctx ?? liveWorkNextContext(opts.now ?? Date.now());
+  const stim = ctx.pull.policy.stimulus;
+  if (!stim?.enabled) return [];
+  const externalStatusById = ctx.crossVersionStatus?.();
+  return detectSupplyHoles(ctx.cells(version), {
+    nowMs: opts.now ?? ctx.now,
+    policy: stim,
+    ...(opts.boardIndex !== undefined ? { boardIndex: opts.boardIndex } : {}),
+    rosterRank: rosterRank(ctx.roster(), version),
+    isCoordinator: (seat) => hasCoordinatorAuthority(ctx.ladder.depthOf(seat), ctx.pull.policy),
+    seatRoles: liveSeatRoles().policy,
+    ...(externalStatusById ? { externalStatusById } : {}),
+  });
+}
+
+/** Live supply-hole sweep across active walked boards, opening/resolving `supply-hole:<cellId>` incidents with cross-version predecessor awareness. */
+export function liveSyncSupplyHoles(
+  now: Date = new Date(),
+  opts: { root?: string; io?: IncidentIo | null; ctx?: WorkNextContext } = {},
+): SyncSupplyHolesResult | null {
+  const ctx = opts.ctx ?? liveWorkNextContext(now.getTime());
+  const stim = ctx.pull.policy.stimulus;
+  if (!stim?.enabled) return null;
+  const io = opts.io !== undefined
+    ? opts.io
+    : liveIncidentIo(opts.root ?? effectiveInstanceRoot(), msgStoreMail(stim.supplyHole.detector));
+  if (!io) return null;
+  const scheduled = readScheduledVersionsWithStatus();
+  const versions = pullBoards(ctx.working().version, scheduled.versions, ctx.pull.policy.fallthroughBoards);
+  const holesByCell = new Map<string, SupplyHole>();
+  let boardReadFailed = scheduled.failed;
+  for (let i = 0; i < versions.length; i++) {
+    const version = versions[i]!;
+    try {
+      for (const h of liveDetectSupplyHoles(version, { now: now.getTime(), ctx, boardIndex: i })) {
+        if (!holesByCell.has(h.cellId)) holesByCell.set(h.cellId, h);
+      }
+    } catch (error) {
+      boardReadFailed = true;
+      debug.log('pool', 'supply-hole-board-unreadable', { version, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  const allowResolve = !boardReadFailed && !ctx.crossVersionStatusFailed?.();
+  return syncSupplyHoleIncidentsWithResolveGuard(io, [...holesByCell.values()], now, stim, allowResolve);
 }
 
 /** Live {@link boardCarrying} over the same boards `eln work next` walks. */

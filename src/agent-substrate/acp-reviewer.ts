@@ -17,6 +17,7 @@ import { AcpAgentManager } from '../acp/agent-manager.js';
 import { canonicalizeBackendId, getAcpBackend } from '../acp/backend-registry.js';
 import { debug } from '../debug/log.js';
 import type { ReviewImage } from './pr-reviewer.js';
+import { isReadOnlyReviewTool } from './review-channel.js';
 
 export interface AcpReviewerOpts {
   /** 테스트용 ACP 에이전트 생성기. 지정하면 정식 창구 대신 이 seam을 사용한다. */
@@ -77,20 +78,8 @@ export const DEFAULT_REVIEW_BACKEND = 'codex';
 /** Stable failureReason prefix carried through reviewPullRequest's fail-soft result. */
 export const GROK_ACP_REVIEW_TIMEOUT = 'ACP_REVIEW_TIMEOUT:grok:';
 
-// ACP ToolKind(zToolKind) 중 read-only(부작용 없음) — 리뷰어에게 허가할 계열.
-const READONLY_TOOL_KINDS = new Set(['read', 'search', 'fetch', 'think', 'switch_mode']);
-// 명시적 변경/실행 계열 — 리뷰(read-only)에선 절대 불허.
-const MUTATING_TOOL_KINDS = new Set(['edit', 'delete', 'move', 'execute']);
-
-/** ★ 리뷰어 퍼미션 화이트리스트 — read-only 툴만 허가(#5171 셀프리뷰 지적 반영). kind 우선, kind 가
- *  other/미상이면 title 휴리스틱으로 read 계열만 통과(그 외 보수적 거부). 프롬프트 인젝션·모델 오작동이
- *  Write/Bash 를 부르는 공격 표면을 프리앰플 지시가 아니라 **구조적으로** 차단. 순수 함수(테스트 가능). */
-export function isReadOnlyReviewTool(kind: string | undefined, title: string): boolean {
-  if (kind && MUTATING_TOOL_KINDS.has(kind)) return false;
-  if (kind && READONLY_TOOL_KINDS.has(kind)) return true;
-  // kind='other'/미상 → title 로 read 계열만 허용(보수적).
-  return /\b(read|grep|glob|search|find|list|fetch|view|cat|ls|head|tail)\b/i.test(title);
-}
+// REVIEW-NATIVE-ACP-CHANNELS: the read-only rule moved to review-channel.ts (shared with the native channel) — re-exported here.
+export { isReadOnlyReviewTool };
 
 // 툴 사용 권장 프리앰블 — diff 는 진실의 일부일 뿐. 호출처/전체 파일을 읽어 검증하라(read-only 만).
 const TOOL_REVIEW_PREAMBLE = [
@@ -309,13 +298,20 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
           // Commit the timeout before cancel can settle prompt with a partial response.
           reject(new Error(backend === 'grok'
             ? `${GROK_ACP_REVIEW_TIMEOUT} ${timeoutMs}ms·툴콜 ${observedToolCalls.size}`
-            : `ACP 리뷰 타임아웃(${timeoutMs}ms·툴콜 ${allowed})`));
+            // ACP-NATIVE-LLM — count the tool calls the agent ran (session updates), not the permissions we granted:
+            //   agy runs read tools without asking, so `allowed` read 0 on a turn with 183 tool calls (#42146).
+            : `ACP 리뷰 타임아웃(${timeoutMs}ms·툴콜 ${observedToolCalls.size}·허가 ${allowed}·거부 ${denied})`));
           void agent!.cancel(sid).catch(() => { /* noop */ });
         }, timeoutMs);
       })]);
       // #38337 — the session's own report of the model that answered (claude: `model` config option), read
       //   before stop() releases the session; the picked alias is the runner's confirmation when no state is kept.
-      try { respondedModel = (sessionId ? agent.getSessionModels?.(sessionId)?.currentModelId : undefined) || pickedModelId; }
+      try {
+        const sessionModel = sessionId ? agent.getSessionModels?.(sessionId)?.currentModelId?.trim() : undefined;
+        // Some ACP backends keep the sentinel `default` in session state even after
+        // selectSessionModel succeeds. Prefer the model ID returned by that selection.
+        respondedModel = sessionModel && sessionModel.toLowerCase() !== 'default' ? sessionModel : pickedModelId;
+      }
       catch { respondedModel = pickedModelId; }
     } catch (e) {
       const message = (e as Error).message;
@@ -341,7 +337,7 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
         debug.log('acp-review', 'stop-fail', { backend, message: (e as Error).message }, { level: 'error' });
       }
     }
-    debug.log('acp-review', 'done', { backend, chars: text.length, allowed, denied, respondedModel: respondedModel ?? null });
+    debug.log('acp-review', 'done', { backend, chars: text.length, toolCalls: observedToolCalls.size, allowed, denied, respondedModel: respondedModel ?? null });
     try { opts.onResolved?.(`acp:${backend}`, respondedModel); } catch { /* observation seam must not fail a completed review */ }
     return text;
   };

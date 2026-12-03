@@ -142,13 +142,15 @@ export interface SeatMailInboxDeps {
   openStore?: (path: string) => SeatMailInboxStore;
   log?: (category: string, event: string, data: Record<string, unknown>) => void;
   defer?: (fn: () => void, ms: number) => void;
+  /** Delay between idle delivery retries; injectable for isolated tests. */
+  retryDelayMs?: number;
   /** §2b 박동(선택) — 주입한 경우에만 alive beat를 30초마다 쓴다. 주입 없으면 파일 시스템에 아무 것도 쓰지 않는다(기존 시험 오염 방지). */
   /** §2b inbox heartbeat — alivePath/host · 세션 id 공급(OP #93799): sessionId 정적 값 또는 getSessionId 지연 공급원. */
   heartbeat?: { alivePath?: string; host?: string; intervalMs?: number; sessionId?: string; getSessionId?: () => (string | null) };
 }
 
 export interface SeatMailInboxController {
-  noteTurnEnded(): void;
+  noteTurnEnded(options?: { failed?: boolean }): void;
   check(): { delivered: boolean; count: number; rejected?: string };
   stop(): void;
 }
@@ -170,7 +172,26 @@ export function createSeatMailInbox(deps: SeatMailInboxDeps): SeatMailInboxContr
     return new mod.MsgStore(path) as unknown as SeatMailInboxStore;
   });
   let armed = false;
+  let stopped = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   const pendingAck = new Set<number>();
+  const cancelRetry = () => { if (retryTimer) clearTimeout(retryTimer); retryTimer = undefined; };
+  const scheduleRetry = () => {
+    if (stopped || retryTimer || pendingAck.size > 0) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (stopped || pendingAck.size > 0) return;
+      armed = true;
+      try {
+        const result = check();
+        if (result.rejected) scheduleRetry();
+      } catch (error) {
+        log('tui.seat-mail-inbox', 'retry-error', { seat: deps.seat, message: String(error) });
+        scheduleRetry();
+      }
+    }, Math.max(1, deps.retryDelayMs ?? 1000));
+    retryTimer.unref?.();
+  };
   // §2b 박동(선택) — 주입 없으면 파일 시스템에 아무 것도 쓰지 않는다. 실패는 fail-soft(인박스 부재로 부팅이 막히지 않게).
   const hb = (() => {
     if (!deps.heartbeat) return null;
@@ -229,9 +250,24 @@ export function createSeatMailInbox(deps: SeatMailInboxDeps): SeatMailInboxContr
   };
 
   return {
-    noteTurnEnded() { armed = true; defer(() => { try { check(); } catch { /* fail-soft */ } }, 0); },
+    noteTurnEnded(options) {
+      if (stopped) return;
+      cancelRetry();
+      if (options?.failed && pendingAck.size > 0) {
+        // A failed injected turn has not processed its mail; retry only after a delay.
+        pendingAck.clear();
+        armed = false;
+        scheduleRetry();
+        return;
+      }
+      armed = true;
+      defer(() => {
+        if (stopped) return;
+        try { if (check().rejected) scheduleRetry(); } catch { /* fail-soft */ }
+      }, 0);
+    },
     check,
-    stop() { try { hb?.stop(); } catch { /* fail-soft */ } /* 원격 구독 경로 제거(mustFix ②) */ },
+    stop() { stopped = true; armed = false; cancelRetry(); try { hb?.stop(); } catch { /* fail-soft */ } },
   };
 }
 
@@ -243,9 +279,21 @@ export function createSeatMailHeaderHook(
   deps: Parameters<typeof readSeatMailSnapshot>[1] = {},
   plan?: { status(): SeatPlanStatus | null } | null,
   watcher?: { getStatus(): SeatMailWatchStatus } | null,
+  /**
+   * REMOTE-SEAT-MAIL-HQ — a remote seat's mail lives on HQ: the line is HQ's unread (never this host's ledger) and the banner
+   * (HQ offline · queued writes) rides it. Absent = the local ledger line, unchanged.
+   */
+  remote?: { readonly seat: string; unread(): number | null; banner(): string | null } | null,
 ): (health: NextTuiSelfHealthSnapshot | null, wakeup: Pick<NextTuiWakeup, 'headline'> | null) => string | null {
-  const mail = seatMailLine(readSeatMailSnapshot(cwd, deps));
+  const localMail = remote ? null : seatMailLine(readSeatMailSnapshot(cwd, deps));
   return (health, wakeup) => {
+    let mail = localMail;
+    if (remote) {
+      let unread: number | null = null;
+      let banner: string | null = null;
+      try { unread = remote.unread(); banner = remote.banner(); } catch { /* fail-soft: the header never breaks */ }
+      mail = `${seatMailLine({ seat: remote.seat, unread })} (HQ)${banner ? ` · ${banner}` : ''}`;
+    }
     let watchLine: string | null = null;
     if (mail && watcher) {
       let status: SeatMailWatchStatus;

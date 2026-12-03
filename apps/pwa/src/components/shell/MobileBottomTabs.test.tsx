@@ -108,13 +108,13 @@ test('compact AppShell reserves space for retained tabs and more, wide shell has
   mount(createElement(DaemonContext.Provider, { value: daemon }, createElement(ThemeProvider, null,
     createElement(AppShell, { activity: { kind: 'quiet' }, children: createElement('p', null, 'body') }))));
   expect(bottomNav().findAllByType('button').map((node) => node.props['aria-label'])).toEqual(['실행', '만들기', '더보기']);
-  expect(bottomNav().findAllByType('a').map((node) => [node.props['aria-label'], node.props.href])).toEqual([['대화', '/chat']]);
+  expect(bottomNav().findAllByType('a').map((node) => [node.props['aria-label'], node.props.href])).toEqual([['대화', '/chat'], ['Rooms', '/rooms']]);
   expect(bottomNav().props.className).toContain('h-[calc(3.5rem+env(safe-area-inset-bottom))]');
   expect(bottomNav().props.className).toContain('pb-[env(safe-area-inset-bottom)]');
   expect(bottomNav().findByType('div').props.className).toContain('h-full');
   expect(bottomNav().findAllByType('button').every((node) => node.props.className.includes('text-xs'))).toBe(true);
-  expect(bottomNav().findAllByType('span').map((node) => node.children.join(''))).toEqual(['대화', '실행', '만들기', '더보기']);
-  expect(bottomNav().findAllByType('svg')).toHaveLength(4);
+  expect(bottomNav().findAllByType('span').map((node) => node.children.join(''))).toEqual(['대화', 'Rooms', '실행', '만들기', '더보기']);
+  expect(bottomNav().findAllByType('svg')).toHaveLength(5);
   expect(open('실행').findAllByType('a').map((node) => node.props.href)).toEqual(['/live-run', '/board']);
   const main = tree!.root.findByType('main');
   expect(main.props.className).toBe('flex-1 overflow-auto min-w-0');

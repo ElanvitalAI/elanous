@@ -10,7 +10,7 @@
 // ⚠️ 한계(정직하게): 여기서 말할 수 있는 것은 ***「API 키 경로를 «막았다»」***까지다.
 //   토큰이 만료됐는지, 실제 청구가 얼마인지는 이 축이 «안 잰다». 그 판정은 호출이 실패해야 나온다.
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { userHomeDir } from '../instance/resolve.js';
 import { join } from 'node:path';
 import type { LLMProviderName } from '../user-config/types.js';
 
@@ -101,7 +101,7 @@ export function inspectSubscription(provider: LLMProviderName, deps: Subscriptio
   if (!spec) return { provider, hasSubscription: false, expiryChecked: false, source: 'none', billingEnv: [] };
   const loadTokens = deps.loadTokens ?? defaultLoadTokens;
   const fileExists = deps.fileExists ?? existsSync;
-  const home = deps.home ?? homedir;
+  const home = deps.home ?? (() => userHomeDir());
 
   const state = spec.authStoreKey ? loadTokens(spec.authStoreKey) : null;
   if (state) {

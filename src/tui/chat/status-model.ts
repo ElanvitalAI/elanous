@@ -3,6 +3,7 @@ import { getUserConfig } from '../../user-config/reader.js';
 import { getSessionProvider } from '../../tui-client/session-provider.js';
 import { getSessionTierOverride } from '../../model-tier/session-override.js';
 import { PROVIDER_DEFAULT_MODEL } from '../../user-config.js';
+import { parseAcpModelRef } from '../../llm/acp-llm/backends.js';
 
 /** The provider/model the NEXT request will use, as the TUI knows it without reading credentials or starting a
  *  provider. One resolver for the status bar, `/status` and `/provider` so they cannot disagree
@@ -31,7 +32,10 @@ export function readNextTuiStatusModel(
   session?: { readonly provider?: string; readonly model?: string } | null,
 ): string {
   const { provider, model } = resolveNextTuiSelection(sessionId, session);
-  return `${provider}/${model}`;
+  // ACP-LLM-PR3-TUI-ROUTE — an `agy:`/`claude:` model is its own route: the footer names the route that answers
+  //   (`acp:agy`), not the provider the launch flag named, so an operator can see the subscription CLI is in use.
+  const acp = parseAcpModelRef(model);
+  return `${acp ? `acp:${acp.backend}` : provider}/${model}`;
 }
 
 /** ELS-SEAT-MODEL-DECLARE: the footer model. A session-scoped choice (`/provider` or launch `--provider`) is what the

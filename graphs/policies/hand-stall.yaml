@@ -68,6 +68,10 @@ screen_hints:
     - { kind: judge, all: ["판정 대기"], owner: JUDGE-BUTLER }
     - { kind: dependency, all: ["정비 호스트"], owner: GUARDIAN }
     - { kind: dependency, all: ["maintenance", "host"], owner: GUARDIAN }
+    # CAPSULE-DONE-WAKES-HAND — the seat TUI's dead-wait marker (capsule-wake.yaml dead_wait.marker · keep the literal in step):
+    # its chat child died with background capsules running and no turn opened since → retarget wakes it (the turn drains
+    # any persisted result) · then a DSP card.
+    - { kind: dependency, all: ["no wake source"], owner: DSP }
 
 # ── 사다리(손 종류별 · 분 = 그 상태에 들어온 뒤 경과) ─────────────────
 ladder:
@@ -92,12 +96,13 @@ escalate_to: OP
 # ── 원장 사실 바인딩 (HAND-WAIT-LEDGER-BOUND · 0.4.3 P0 · quick-surgery-2355.md 원인 #2) ──
 # 이미 끝난 pregate(PREGATE-GREEN/RED) · 이미 도착한 답 우편 · 주인 없는/완료된/담당 바뀐 칸(work who)을 기다리는 손은
 # retarget_min 을 기다리지 않고 즉시 원장 사실을 넣어 풀어 준다. 원격 손이 빈 로컬로 NO_WORK 를 내도 본부 원장에 WIP 가
-# 있으면 즉시 칸 이름을 알려 재개한다. 숫자·문구는 여기서만 바꾼다.
+# 있으면 즉시 칸 이름을 알려 재개한다. 이후에도 유휴면 별도 간격으로 재알림한다. 숫자·문구는 여기서만 바꾼다.
 ledger_bound:
   unblock_min: 0
   pregate_lookback_min: 360
   reply_lookback_min: 360
   remote_idle_retarget_min: 0
+  idle_reminder_min: 10
   unblock_receipt_green_text: "[RUN-DOCTOR · 원장 해제] PR #{pr} PREGATE-GREEN 영수({id})가 이미 발행됐다 — 대기를 끝내고 영수 반영·착지 또는 eln work next 로 진행하라"
   unblock_receipt_red_text: "[RUN-DOCTOR · 원장 해제] PR #{pr} PREGATE-RED({id})로 이미 종료됐다 — 대기를 끝내고 RED 원인을 고치거나 eln work next 로 진행하라"
   unblock_reply_text: "[RUN-DOCTOR · 원장 해제] #{answerId} 답 도착({by} · {closedBy}) — 막힘이 풀렸다 · 이 답대로 이어 간다: {excerpt}"

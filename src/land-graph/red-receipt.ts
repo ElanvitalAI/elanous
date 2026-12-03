@@ -172,6 +172,40 @@ export function ratchetUnmeasuredReason(text: string): string {
 /** Legacy ledger rows (before RATCHET-UNMEASURED) that stuck an unmeasured ratchet preflight to a head as `ratchet-preflight`. */
 export const legacyRatchetUnmeasured = (cls: RefusalClass | undefined, why: string | undefined): boolean =>
   cls === 'ratchet-preflight' && ratchetUnmeasured((why ?? '').replace(/^gate refused this head:\s*/, ''));
+
+/** A fix commit on main (commit time · subject) — the land graph reads them once per tick (GATE-FIX-RECHECKS-REFUSED). */
+export interface GateFix { readonly at: string; readonly subject: string }
+/** The gate tags a ratchet refusal names: the leading UPPER-HYPHEN id of each describe/test title segment in its `ratchet:`
+ *  cause («… > PUBLIC-EXPORT — …» → PUBLIC-EXPORT). Growth rows («file: kind N > M») carry no tag. */
+export function ratchetTags(why: string | undefined): string[] {
+  const m = /·\s*ratchet:\s*(.*?)(?:\s*·\s*first failure:|$)/u.exec(stripGateRefusalPrefix(why));
+  if (!m) return [];
+  const tags = m[1]!.split(' | ').flatMap(part => part.split(' > ').flatMap(seg => {
+    const t = /^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)(?![A-Za-z0-9])/u.exec(seg.trim());
+    return t ? [t[1]!] : [];
+  }));
+  return [...new Set(tags)];
+}
+/**
+ * GATE-FIX-RECHECKS-REFUSED (12-03: #42161 fixed the PUBLIC-EXPORT gate test timeout · 47 heads kept their sticky
+ * `ratchet-preflight` refusal and were never re-checked). A ratchet refusal stops binding once a `fix` commit naming one of
+ * its gate tags (word-bounded · «PUBLIC-EXPORT-GATE-TIMEOUT» names PUBLIC-EXPORT) landed on main after it. The re-check runs
+ * once: its new refusal row is later than the fix and binds again. Returns the fix subject or null.
+ */
+export function gateFixAfter(row: Pick<LedgerRow, 'at' | 'cls' | 'why'>, fixes: readonly GateFix[]): string | null {
+  if (row.cls !== 'ratchet-preflight' || !fixes.length) return null;
+  const tags = ratchetTags(row.why);
+  if (!tags.length) return null;
+  const at = Date.parse(row.at);
+  if (!Number.isFinite(at)) return null;
+  for (const f of fixes) {
+    const t = Date.parse(f.at);
+    if (!Number.isFinite(t) || t <= at || !/^fix(?:\([^)]*\))?!?:/u.test(f.subject)) continue;
+    // tag = [A-Z0-9-] only (ratchetTags) — no escaping needed
+    if (tags.some(tag => new RegExp(`(?<![A-Za-z0-9-])${tag}(?![A-Za-z0-9])`, 'u').test(f.subject))) return f.subject;
+  }
+  return null;
+}
 /** RATCHET-UNMEASURED policy (graphs/loop-agents/land-steward/policies.yaml `ratchet_unmeasured:`): tries per head on the next
  *  ticks, then minutes between tries. Unreadable / malformed → the tsc retry count and no backoff (retry every tick · never sticky). */
 export interface RatchetUnmeasuredPolicy { readonly retries: number; readonly backoffMin: number }
@@ -223,6 +257,7 @@ export function nextAction(cls: RefusalClass | undefined, pr: Pick<PrInfo, 'auth
   if (o.finisher) return { owner: 'land-graph', action: `finisher ${o.finisher}` };
   switch (cls) {
     case 'main-moved-overlap': case 'gh-error': case 'head-moved': case 'ratchet-unmeasured': return { owner: 'land-graph', action: 'retry next tick' };
+    case 'waits-on-base': return { owner: 'land-graph', action: 'wait for base PR to land (auto-retarget to main)' };
     case 'held': return { owner: 'JUD', action: 'lift or keep the veto' };
     case 'no-receipt': case 'stale-head': return { owner: 'land-graph', action: 'finisher pregate (needs the finisher dep)' };
     default: break;
@@ -276,6 +311,7 @@ function extractLandRefusalDeathsCore(
     const isRefusal = r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse');
     if (!isRefusal || r.synthetic || r.mode !== 'live') continue;
     const cls = r.cls ?? classifyFallback(1, r.why ?? '') ?? null;
+    if (cls === 'waits-on-base' || cls === 'base-not-main') continue;
     if (
       legacyGuardError(cls ?? undefined, r.why)
       || legacyWaiverMisclassification(cls ?? undefined, r.why)

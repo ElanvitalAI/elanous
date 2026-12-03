@@ -77,7 +77,7 @@ process.exit(hqFenceRun('cron', process.argv.slice(7), {
   let confirmations = 0;
   let promotions = 0;
   const deps: TransferDeps = {
-    store, run, journalDir: join(dir, 'journal'), home: legacyHome,
+    store, run, journalDir: join(dir, 'journal'), home: legacyHome, standby: hosts[1][0],
     mirrorCheck: () => ({ ok: true, measurement: 'mirror tag=t age=60s≤1800s dbs=5/5 lint=0' }),
     reallocatePools: () => 0,
     returnSync: (from, to) => { { const held = parseLease(store.read().raw); returnSyncs.push([from, to, held && held.renewedAt !== 0 ? held.holder : 'released']); } return { ok: true, measurement: 'return-snapshot=t dbs=2 paths=1 → return-sync=t dbs=2 paths=1' }; },

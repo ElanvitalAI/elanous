@@ -390,7 +390,10 @@ export function readTriggerDecl(file: string, root: string): TriggerDecl {
     if (c.expires !== undefined && (typeof c.expires !== 'string' || !/(?:Z|[+-]\d\d:\d\d)$/u.test(c.expires) || Number.isNaN(Date.parse(c.expires)))) throw new Error(`trigger ${doc.graph_id}: condition.expires must be a zoned ISO time`);
     if ((c.recheck !== undefined || c.expires !== undefined) && c.when === undefined) throw new Error(`trigger ${doc.graph_id}: recheck and expires require when`);
     if ((c.predicate === undefined) === (c.when === undefined)) throw new Error(`trigger ${doc.graph_id}: condition needs exactly one of predicate | when`);
-    condition = { ...(c.when !== undefined ? { edgeRecheckMin: c.recheck === undefined ? 5 : c.recheck as number } : {}), ...(typeof c.expires === 'string' ? { expiresAt: c.expires } : {}), predicate: c.when !== undefined ? parseWhen(c.when, `trigger ${doc.graph_id}: condition.when`) : parsePredicate(c.predicate, `trigger ${doc.graph_id}: condition.predicate`), cooldownMin: num(c.cooldown_min, 0),
+    // RECHECK-DEFAULT-ONLY-EXPLICIT: a default recheck (5m) on every `when` condition throttled the evaluation so a compound
+    // multi-edge trigger (release-traffic: reserve edge → publish edge → restore) never saw its later edges — a new branch key
+    // must be evaluated on the next tick. `recheck` stays opt-in: only an explicitly declared recheck throttles (#40956).
+    condition = { ...(c.recheck !== undefined ? { edgeRecheckMin: c.recheck as number } : {}), ...(typeof c.expires === 'string' ? { expiresAt: c.expires } : {}), predicate: c.when !== undefined ? parseWhen(c.when, `trigger ${doc.graph_id}: condition.when`) : parsePredicate(c.predicate, `trigger ${doc.graph_id}: condition.predicate`), cooldownMin: num(c.cooldown_min, 0),
       ...(typeof c.max_wait_min === 'number' ? { maxWaitMin: num(c.max_wait_min, 0) } : {}),
       ...(typeof c.max_wait_at === 'string' ? { maxWaitAt: c.max_wait_at } : {}),
       onMaxWait: c.on_max_wait === 'card' ? 'card' : 'fire' };
@@ -1031,14 +1034,17 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
     }
     return;
   }
-  if (result?.met && (cond.edgeRecheckMin !== undefined ? state.last_met !== 1 : result.key !== state.fired_key)) {
+  // EDGE-KEY-FIRE: dedupe on the resolved edge (branch) key, never a synthetic `edge:<now>` — a synthetic key looks new every
+  // recheck, and the last_met-only gate swallowed the branch change of a compound multi-edge trigger (reserve → publish →
+  // restore never re-fired). A key change while continuously met IS a new edge (RELEASE-TRAFFIC-HOST-LIVENESS).
+  if (result?.met && (result.key !== state.fired_key || (cond.edgeRecheckMin !== undefined && state.last_met !== 1))) {
     if (sinceFire < cond.cooldownMin * 60_000) {
       // Keep the edge pending until cooldown ends rather than consuming it as already met.
       if (cond.edgeRecheckMin !== undefined) db.query('UPDATE graph_trigger_conditions SET last_met = ? WHERE graph_id = ?').run(state.last_met, row.graphId);
       events.push({ graphId: row.graphId, event: 'cooldown-held', detail: `${result.key} within ${cond.cooldownMin}m cooldown` }); return;
     }
     if (cond.expiresAt && deps.now().getTime() >= Date.parse(cond.expiresAt)) return;
-    await fire(cond.edgeRecheckMin !== undefined ? `edge:${at}` : result.key, `condition: ${result.evidence}`);
+    await fire(result.key, `condition: ${result.evidence}`);
     return;
   }
   // Fallback clock. An absolute phase clock (maxWaitAt) only matters until the phase has advanced once.

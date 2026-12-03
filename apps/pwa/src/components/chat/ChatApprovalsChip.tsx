@@ -6,10 +6,22 @@ import { ExecApprovals } from '@/components/exec/ExecApprovals';
 import { debugLog } from '@/lib/debug';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { createGraphApprovalsApi, type GraphApproval } from '@/lib/graph-approvals-api';
+import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
+import { desktopChromeShown } from '../../../../../src/maturity/desktop-menu-tree';
 
 type ApprovalState = { client: DaemonClient; items: GraphApproval[]; pending: number; expanded: boolean };
 
-export function ChatApprovalsChip({ mobileOpen, onCount }: { mobileOpen?: boolean; onCount?: (count: number) => void } = {}) {
+type ChipProps = { mobileOpen?: boolean; onCount?: (count: number) => void };
+
+/** DESKTOP-MENU-TREE-V1 — in the desktop window the heal-run approvals bar is hidden (they belong to the run doctor);
+ *  Settings → Advanced brings it back. A browser tab keeps it. Hidden = not mounted, so it does not poll either. */
+export function ChatApprovalsChip(props: ChipProps = {}) {
+  const shell = useDesktopShell();
+  if (shell.desktop && !desktopChromeShown(DESKTOP_MENU_TREE, 'chat.approvals', { advanced: shell.advanced })) return null;
+  return <ChatApprovalsChipBody {...props} />;
+}
+
+function ChatApprovalsChipBody({ mobileOpen, onCount }: ChipProps) {
   const { client } = useDaemon();
   const api = useMemo(() => createGraphApprovalsApi({ client }), [client]);
   const [state, setState] = useState<ApprovalState>({ client, items: [], pending: 0, expanded: false });

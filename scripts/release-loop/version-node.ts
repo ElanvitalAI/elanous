@@ -150,6 +150,56 @@ export function nextDraftSkeleton(version: string): string {
   return `# Elanous ${version}\n\n## What you get\n\n## Feat\n\n## Fix\n\n## Security\n\n## Known issues\n`;
 }
 
+/**
+ * RELEASE-TAIL-DEVBUMP-B11: clear shipped bullet items from `release/next.md` and prune any
+ * empty Hangul `## ` section (e.g. an empty `## 알려진 문제` that triggers B11) using removals
+ * only so `removal_only_files` stays pure-deletion and no trailing blank line is left behind.
+ */
+export function resetNextMdForDevBump(
+  original: string,
+  shippedLines: ReadonlySet<string>,
+): { text: string; removed: number; keptLater: number; keptAfterCut: number; emptyKoreanSectionsRemoved: number } {
+  let keptAfterCut = 0;
+  let removed = 0;
+  let keptLater = 0;
+  let inSection = false;
+  let droppingItem = false;
+  const keptLines = original.split(/(?<=\n)/).filter((line) => {
+    if (/^## /.test(line)) { inSection = true; droppingItem = false; return true; }
+    if (!inSection) return true;
+    if (/^- /.test(line)) {
+      if (/\bTarget:\s*later(?:\.|\s|$)/i.test(line)) { keptLater++; droppingItem = false; return true; }
+      if (!shippedLines.has(line.trim())) { keptAfterCut++; droppingItem = false; return true; }
+      removed++; droppingItem = true; return false;
+    }
+    if (droppingItem && /^[ \t]+\S/.test(line)) return false;
+    droppingItem = false;
+    return true;
+  });
+
+  // Prune empty `## ` sections whose heading contains Hangul (B11 empty section) — pure removal only.
+  const out: string[] = [];
+  let emptyKoreanSectionsRemoved = 0;
+  let i = 0;
+  while (i < keptLines.length) {
+    const line = keptLines[i]!;
+    if (/^## /.test(line) && /[가-힣]/.test(line)) {
+      let j = i + 1;
+      while (j < keptLines.length && !/^## /.test(keptLines[j]!)) j++;
+      const hasBodyContent = keptLines.slice(i + 1, j).some((bodyLine) => bodyLine.trim().length > 0);
+      if (!hasBodyContent) {
+        emptyKoreanSectionsRemoved++;
+        i = j;
+        continue;
+      }
+    }
+    out.push(line);
+    i++;
+  }
+  while (out.length > 0 && out[out.length - 1]!.trim() === '') out.pop();
+  return { text: out.join(''), removed, keptLater, keptAfterCut, emptyKoreanSectionsRemoved };
+}
+
 /** next.md list lines (trimmed) present at the cut commit, or null when the cut or its next.md cannot be read. */
 function shippedNextMdLines(repo: string, cut: string | undefined): { lines: Set<string> } | { reason: string } {
   if (!cut) return { reason: 'cut-unknown' };
@@ -480,33 +530,21 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
           debug.log('release-loop.notes', 'next-md-reset-skipped', { reason: shipped.reason }, { level: 'warn' });
         }
         const shippedLines = 'lines' in shipped ? shipped.lines : new Set<string>();
-        let keptAfterCut = 0;
-        let removed = 0;
-        let keptLater = 0;
-        let inSection = false;
-        let droppingItem = false;
-        // Only shipped list items (and their indented continuation lines) go; headings, prose, `###` subheadings and
-        // `Target: later` items stay — the reviewer's «preserve everything but the released lines».
-        const reset = original.split(/(?<=\n)/).filter((line) => {
-          if (/^## /.test(line)) { inSection = true; droppingItem = false; return true; }
-          if (!inSection) return true;
-          if (/^- /.test(line)) {
-            if (/\bTarget:\s*later(?:\.|\s|$)/i.test(line)) { keptLater++; droppingItem = false; return true; }
-            if (!shippedLines.has(line.trim())) { keptAfterCut++; droppingItem = false; return true; }
-            removed++; droppingItem = true; return false;
-          }
-          if (droppingItem && /^[ \t]+\S/.test(line)) return false;
-          droppingItem = false;
-          return true;
-        }).join('');
-        if (reset !== original) {
-          writeFileSync(nextPath, reset);
+        const resetResult = resetNextMdForDevBump(original, shippedLines);
+        if (resetResult.text !== original) {
+          writeFileSync(nextPath, resetResult.text);
           files.push('release/next.md');
         }
-        debug.log('release-loop.notes', 'next-md-reset', { removed, keptLater, keptAfterCut });
+        debug.log('release-loop.notes', 'next-md-reset', {
+          removed: resetResult.removed,
+          keptLater: resetResult.keptLater,
+          keptAfterCut: resetResult.keptAfterCut,
+          emptyKoreanSectionsRemoved: resetResult.emptyKoreanSectionsRemoved,
+        });
       }
-      // RELEASE-NEXT-MD-CLEAR: auto-create the next release's draft notes file (`release/<next>-draft.md`) when absent,
-      // even if `release/next.md` does not exist yet.
+      // RELEASE-NEXT-MD-CLEAR + RELEASE-TAIL-DEVBUMP-B11: auto-create the next release's draft notes file
+      // (`release/<next>-draft.md`) when absent and stage it immediately so it is never mixed in as an untracked
+      // file when `pr land --hold` evaluates the diff and version-bump-only exemption.
       const draftRel = nextDraftRelativePath(target);
       if (draftRel) {
         const draftPath = join(worktree, draftRel);
@@ -514,9 +552,20 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
           const nextBare = target.replace(/-dev\.\d+$/, '');
           mkdirSync(dirname(draftPath), { recursive: true });
           writeFileSync(draftPath, nextDraftSkeleton(nextBare));
+          git(worktree, 'add', '--', draftRel);
           files.push(draftRel);
           debug.log('release-loop.notes', 'next-draft-created', { path: draftRel, version: nextBare });
         }
+      }
+      // Fail closed if any unexpected untracked file remains in the dev-bump worktree before `pr land --hold`.
+      const statusOut = git(worktree, 'status', '--porcelain=v1', '--untracked-files=all');
+      const strayUntracked = statusOut
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('?? '))
+        .map((line) => line.slice(3).trim())
+        .filter(Boolean);
+      if (strayUntracked.length > 0) {
+        throw new Error(`dev-bump worktree has unexpected untracked file(s): ${strayUntracked.join(', ')}`);
       }
     }
     const title = kind === 'release' ? `release: ${target}` : `version: ${target}`;

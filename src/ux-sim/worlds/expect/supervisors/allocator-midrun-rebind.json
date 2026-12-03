@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-ALLOCATOR-MIDRUN-REBIND": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "ALLOCATOR-MIDRUN-REBIND: verifies mid-run lease heartbeat/TTL checks, live host+brain rebind on sudden failure, and fail-closed escalation across 5 seeds."
+    }
+  }
+}

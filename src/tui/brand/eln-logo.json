@@ -1,0 +1,59 @@
+{
+  "$comment": "ELN-ANSI-LOGO — the first-screen logo of the eln TUI, declared as data. Pixels pair into half-block cells (▀▄█: two square pixels per terminal cell). The renderer (eln-logo.ts) holds no art or colour of its own.",
+  "mark": {
+    "source": "docs/brand/icon/elanous-app-icon-1024.png (V6 swirl) · crop 724x724+150+150 · box filter 16x16 · coverage > 0.5 · rows 1-14",
+    "legend": { "w": "blade", "r": "spark", ".": "empty" },
+    "pixels": [
+      ".....wwwwww.....",
+      "........wwww....",
+      "....www..wwww...",
+      "...wwwww..wwww..",
+      "..wwwww...wwww..",
+      ".wwww..rr..www..",
+      ".www..rrrr.www..",
+      ".www..rrrr.ww...",
+      ".ww..w.rr.ww..w.",
+      ".ww..ww......ww.",
+      ".ww..wwwwwwwwww.",
+      "..ww.wwwwwwwww..",
+      "...w..wwwwwww...",
+      "........www....."
+    ]
+  },
+  "wordmark": {
+    "text": "elanous",
+    "letterGap": 1,
+    "glyphs": {
+      "e": [".....", ".....", ".###.", "#...#", "#####", "#....", ".###.", "....."],
+      "l": ["##.", ".#.", ".#.", ".#.", ".#.", ".#.", ".##", "..."],
+      "a": [".....", ".....", ".###.", "....#", ".####", "#...#", ".####", "....."],
+      "n": [".....", ".....", "####.", "#...#", "#...#", "#...#", "#...#", "....."],
+      "o": [".....", ".....", ".###.", "#...#", "#...#", "#...#", ".###.", "....."],
+      "u": [".....", ".....", "#...#", "#...#", "#...#", "#...#", ".####", "....."],
+      "s": [".....", ".....", ".####", "#....", ".###.", "....#", "####.", "....."]
+    }
+  },
+  "palettes": {
+    "$comment": "Brand canon §7: blades #F2F1EE on dark · Deepsea #1D2751 on light · Icarus Red #E95047 only for the centre spark. #3556B8/#55608A are the canon's Deepsea-derived web colours; #AAB8E6/#A3ADCF are lighter Deepsea tints for dark terminals.",
+    "dark": {
+      "blade": ["#F2F1EE", "#AAB8E6"],
+      "spark": "#E95047",
+      "wordmark": ["#F2F1EE", "#AAB8E6", "#3556B8"],
+      "title": "#F2F1EE",
+      "info": "#A3ADCF"
+    },
+    "light": {
+      "blade": ["#1D2751", "#3556B8"],
+      "spark": "#E95047",
+      "wordmark": ["#1D2751", "#3556B8"],
+      "title": "#1D2751",
+      "info": "#55608A"
+    }
+  },
+  "layout": {
+    "columnGap": 3,
+    "productName": "Elanous",
+    "compactGlyph": "●",
+    "plain": { "both": "#", "top": "\"", "bottom": ".", "spark": "@" }
+  }
+}

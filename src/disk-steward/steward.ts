@@ -14,7 +14,7 @@
  * ⭐ 발행 창(컷 −90분 ~ 공개 +30분)에는 디렉터리만 지우고 ref·`git worktree prune` 은 창 밖으로 미룬다.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -48,6 +48,23 @@ export interface DiskStewardDeps {
   exists?: (path: string) => boolean;
   git?: (args: string[]) => GitResult;
   sleep?: (ms: number) => Promise<void>;
+  /** Optional OP failure alert callback invoked when outcome is unavailable or failed > 0. */
+  onFailureMail?: (summary: Omit<DiskStewardResult, 'entries'>) => void;
+}
+
+export interface UnregisteredSweepRoot {
+  /** Host-local directory whose direct children are inspected. */
+  path: string;
+  /** Explicitly allowed direct-child names; policy is supplied by the caller, never guessed here. */
+  allow: readonly string[];
+}
+
+export interface UnregisteredSweep {
+  roots: readonly UnregisteredSweepRoot[];
+  /** Only names matching an explicitly supplied scratch pattern are candidates. */
+  candidatePatterns: readonly string[];
+  /** Ignore candidates touched more recently than this; must be positive. */
+  minAgeMs: number;
 }
 
 export interface DiskStewardOptions {
@@ -55,6 +72,8 @@ export interface DiskStewardOptions {
   apply?: boolean;
   /** 원장 밖에서 바로 넘기는 대상(순찰·밤 정리 등). */
   targets?: ReclaimTarget[];
+  /** Optional local top-level sweep; only old, unregistered, non-git, non-symlink directories become candidates. */
+  unregisteredSweep?: UnregisteredSweep;
   /** 한 판에 지우는 상한(넘치면 다음 판으로). 기본 50. */
   maxRemove?: number;
   /** 삭제 사이 쉼(ms). 기본 200. */
@@ -99,6 +118,42 @@ interface StewardState { offset: number; pending: ReclaimTarget[]; pendingRefs: 
 
 const RELEASE_WINDOW_BEFORE_MS = 90 * 60_000;
 const RELEASE_WINDOW_AFTER_MS = 30 * 60_000;
+
+/**
+ * Find old direct-child directories missing from the request ledger. This is deliberately a candidate
+ * scanner, not a deletion policy: caller-supplied allow-lists and age limit define the boundary, while
+ * runDiskSteward still applies live-directory, open-PR, and protected-root checks before apply.
+ * Git checkouts/worktrees and symlinks are excluded; their state needs a separate, explicit worktree audit.
+ */
+export function discoverUnregisteredDirectories(sweep: UnregisteredSweep, now = Date.now()): ReclaimTarget[] {
+  if (!Number.isFinite(sweep.minAgeMs) || sweep.minAgeMs <= 0) throw new Error('unregistered sweep minAgeMs must be positive');
+  if (!sweep.candidatePatterns.length) throw new Error('unregistered sweep candidatePatterns must not be empty');
+  const patterns = sweep.candidatePatterns.map(source => {
+    if (source.length > 256) throw new Error('unregistered sweep pattern exceeds 256 characters');
+    try { return new RegExp(source); } catch { throw new Error(`invalid unregistered sweep pattern: ${source}`); }
+  });
+  const found: ReclaimTarget[] = [];
+  for (const root of sweep.roots) {
+    let rootStat;
+    try { rootStat = lstatSync(root.path); } catch { continue; }
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) continue;
+    let entries;
+    try { entries = readdirSync(root.path, { withFileTypes: true }); } catch { continue; }
+    const allow = new Set(root.allow);
+    for (const entry of entries) {
+      if (allow.has(entry.name) || !entry.isDirectory() || entry.isSymbolicLink() || !patterns.some(pattern => pattern.test(entry.name))) continue;
+      const path = join(root.path, entry.name);
+      try {
+        const st = statSync(path);
+        if (now - st.mtimeMs < sweep.minAgeMs) continue;
+        // Unregistered git trees can contain dirty or unpublished work; never infer their safety here.
+        if (existsSync(join(path, '.git'))) continue;
+        found.push({ path, kind: 'tmp', reason: 'unregistered-root-sweep', requester: 'disk-steward:unregistered-sweep' });
+      } catch { /* unreadable candidate is not safe to reclaim */ }
+    }
+  }
+  return found;
+}
 
 /** 발행 창 술어 — 컷 −90분 ~ 공개 +30분. 컷·공개 시각을 주입한다. */
 export function releaseWindowPredicate(windows: ReadonlyArray<{ cutAt: Date; publishAt: Date }>): (now: Date) => boolean {
@@ -150,7 +205,8 @@ export async function runDiskSteward(opts: DiskStewardOptions = {}, deps: DiskSt
   const read = readReclaimLedger(ledgerPath, state.offset);
   // 같은 경로는 한 번만 — 뒤에 온 요청이 이긴다(pending → 원장 → 직접 대상 순).
   const byPath = new Map<string, ReclaimTarget>();
-  for (const t of [...state.pending, ...read.requests, ...(opts.targets ?? [])]) {
+  const unregistered = opts.unregisteredSweep ? discoverUnregisteredDirectories(opts.unregisteredSweep, now.getTime()) : [];
+  for (const t of [...state.pending, ...read.requests, ...(opts.targets ?? []), ...unregistered]) {
     if (typeof t.path !== 'string' || !isAbsolute(t.path)) continue;
     byPath.set(resolve(t.path), { ...t, path: resolve(t.path) });
   }
@@ -171,6 +227,9 @@ export async function runDiskSteward(opts: DiskStewardOptions = {}, deps: DiskSt
     }
     const { entries: _entries, ...summary } = result;
     log('run-summary', summary);
+    if (deps.onFailureMail && (result.outcome === 'pr-list-unavailable' || result.outcome === 'live-list-unavailable' || result.failed > 0)) {
+      try { deps.onFailureMail(summary); } catch { /* 관측 실패는 판정을 깨지 않는다 */ }
+    }
     return result;
   };
 
@@ -371,3 +430,25 @@ function defaultRemoveDir(path: string): { ok: boolean; error?: string } {
   }
   return r.status === 0 ? { ok: true } : { ok: false, error: (r.stderr || String(r.error ?? `rc=${r.status}`)).trim().slice(0, 300) };
 }
+
+export {
+  loadMaintCadencePolicy,
+  parseMaintCadenceTsv,
+  runMaintCadenceWeek,
+  type DemandSnapshot,
+  type HostRuntimeState,
+  type MaintCadencePolicy,
+  type MaintCadencePorts,
+  type MaintCadenceRow,
+  type MaintCadenceWeekReport,
+  type MaintDebugEvent,
+  type MaintRowDiffSummary,
+  type MaintStageName,
+  type MaintTsvStatus,
+  type MaintVmPolicy,
+  type MaintWindowInjection,
+  type MaintWindowOutcome,
+  type MaintWindowRecord,
+  type OpMailReceipt,
+  type PlacementRecord,
+} from './maint-cadence.js';

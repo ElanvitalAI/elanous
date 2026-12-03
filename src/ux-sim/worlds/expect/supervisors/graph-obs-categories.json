@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-OBS-CATEGORIES": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "GRAPH-OBS-CATEGORIES (GAP row 37): declarative graph.publish/graph.design/graph.loop/plugin.bundle observation categories emit validated records and fail closed on undeclared events"
+    }
+  }
+}

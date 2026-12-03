@@ -3,15 +3,17 @@
 'use client';
 
 import { useNexusTab } from '../hooks/use-nexus-state';
-import { TabStatusPanel } from './tab-status-panel';
+import { TabStatusPanel, type TabStatusPanelSubagents } from './tab-status-panel';
 import { TabActions } from './tab-actions';
 import { pickDetailComponent } from './detail-views';
 
 export interface TabDetailProps {
   id: string;
+  subagents?: TabStatusPanelSubagents | null;
+  onSpectate?: (spectatorPaneId: string, workerId: string) => void;
 }
 
-export function TabDetail({ id }: TabDetailProps) {
+export function TabDetail({ id, subagents, onSpectate }: TabDetailProps) {
   const { data, isLoading, error } = useNexusTab(id);
 
   if (!id) return <div className="p-4 text-muted-foreground text-sm">Select a tab from the sidebar.</div>;
@@ -24,7 +26,7 @@ export function TabDetail({ id }: TabDetailProps) {
 
   return (
     <section className="flex flex-col h-full p-4 overflow-y-auto">
-      <TabStatusPanel tab={tab} />
+      <TabStatusPanel tab={tab} subagents={subagents} onSpectate={onSpectate} />
       <TabActions tab={tab} />
       <Detail tab={tab} />
     </section>

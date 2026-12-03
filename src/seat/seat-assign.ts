@@ -180,7 +180,7 @@ export interface SeatAssignDeps {
    * rides in the mail as «area match: …». Absent = no area guard. A throw = the guard is unavailable (logged, assign proceeds).
    */
   readonly seatFit?: (seat: string, item: ChecklistItem) => AreaFit;
-  /** ELN-OP-CROWN-MEMORY: the active CEO directive card this assignment contradicts → the refusal line (kit/crown-directive). Absent or a throw = no check. */
+  /** ELN-OP-CROWN-MEMORY: the active CEO directive card this assignment contradicts → the refusal line (kit/crown-directive). A throw refuses the assignment. */
   readonly directiveRefusal?: (q: { readonly seat: string; readonly cellId: string; readonly action: 'assign'; readonly now?: Date }) => string | null;
   /** MEMORY-DIRECTIVE-LATEST-WINS: latest-wins directive evaluation surfacing both refusals and superseded-card conflict lines. */
   readonly directiveCheck?: (q: { readonly seat: string; readonly cellId: string; readonly action: 'assign'; readonly now?: Date }) => { readonly refusal: string | null; readonly conflictLine?: string | null } | null;
@@ -384,12 +384,14 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
     } else {
       directive = deps.directiveRefusal?.(query) ?? null;
     }
-  } catch { directive = null; }
-  if (directive && !input.force) {
+  } catch (error) {
+    log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'crown-directive' });
+    return { ok: false, code: 'crown-directive', reason: `seat assign: directive check unavailable — assign refused · check the ledger and policy before retrying (${String(error).slice(0, 160)})` };
+  }
+  if (directive) {
     log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'crown-directive' });
     return { ok: false, code: 'crown-directive', reason: `seat assign: ${directive}` };
   }
-  if (directive) log('seat.assign.directive-forced', { seat, cellId: cell.item.id, actor });
   // ASSIGN-SINGLE-WRITER-AT-DOOR — a cell another seat already writes is not handed to a second hand (every caller · the
   // steward's own R1 too): the caller picks the next READY cell. A human's --force passes it (logged).
   let hold: WriterHold | null | undefined = null;

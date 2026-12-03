@@ -1,0 +1,21 @@
+# DESKTOP-PROJECT-KNOWLEDGE (0.4.4 · 대표 12-03 18:0x «데스크톱 앱에서는 프로젝트별로 지침과 파일을 미리 넣어서
+# RAG 처럼 쓸 수 있게»). The numbers for project instructions + project knowledge live here, nowhere else.
+# Loader: src/project/project-knowledge.ts (parseProjectKnowledgePolicy). A bad value fails closed (load throws).
+version: 1
+project_knowledge:
+  # Chunking — characters per chunk (markdown `## ` sections are kept together up to this size).
+  chunk_chars: 1800
+  # Retrieval — chunks injected into every turn of the project, and the RRF candidate pool per ranking.
+  top_k: 5
+  candidate_pool: 40
+  # A vector-only hit (no keyword hit) must reach this cosine to be injected (keeps unrelated chunks out).
+  min_vector_similarity: 0.25
+  # Size limits — one file, and the injected knowledge block per turn.
+  max_file_bytes: 20971520
+  max_context_chars: 9000
+  # Instructions written in the desktop Project panel.
+  max_instructions_chars: 20000
+  # A folder added as knowledge is walked to at most this many supported files.
+  max_files_per_folder: 500
+  # Re-check changed/removed knowledge files at most this often (turns and the panel trigger the check).
+  resync_interval_seconds: 30

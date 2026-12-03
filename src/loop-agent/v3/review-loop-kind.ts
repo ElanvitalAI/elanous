@@ -25,7 +25,7 @@ import { agentHome } from '../memory.js';
 import { pn } from '../policy-context.js';
 import type { ReviewDecision, Reviewer } from '../../kit/review-mix/index.js';
 import {
-  judgeRequestWaits, mergeWaits, overloadedNow, pickReviewer, planReviewTick, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
+  failureReasonFromLog, judgeRequestWaits, mergeWaits, overloadedNow, pickReviewer, planReviewTick, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
 import {
@@ -239,7 +239,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           st.retries[target] = (st.retries[target] ?? 0) + 1;
           try {
             const rio = liveReviewIo(env.stateRoot);
-            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: run.reviewer, reviewed: false, verdict: null, failed: true, failureReason: s.state }, ctx.now);
+            // REVIEW-FAILURE-REASON: the run's own failureReason (not the bare state) so the ledger tells login from handshake from timeout
+            const cause = s.state === 'failed' ? failureReasonFromLog(deps.logTail(run.log)) : null;
+            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: run.reviewer, reviewed: false, verdict: null, failed: true, failureReason: cause ? `${s.state}: ${cause}` : s.state }, ctx.now);
           } catch { /* fail-soft */ }
           line = `#${run.pr} ${run.reviewer} 결과 없음(${s.state}) · 재시도 집계 ${st.retries[target]}`;
         }

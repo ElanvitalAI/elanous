@@ -5,7 +5,7 @@
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolRuntime, ToolRuntimeContext } from '../../tool-runtime/types.js';
-import { HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
+import { HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
 
 const SURFACES = new Set(['tui', 'skill', 'chat', 'dashboard', 'mcp']);
 
@@ -15,6 +15,8 @@ export interface HqToolDoorDeps {
   readonly runtimes?: () => readonly ToolRuntime<any, any>[];
   /** HQ working-board cells (default tui/seat-work-pull checklistCells). */
   readonly workCells?: () => unknown[];
+  /** REMOTE-SEAT-MAIL-HQ — the seat's inbox read and receipt writes on HQ (default: the TUI's own read/writer on HQ's ledger). */
+  readonly seatMail?: SeatMailDoorPort;
   /** Where a write's first answer is kept by request id (default <instance>/remote-hand/hq-requests). */
   readonly requestsDir?: string;
   readonly now?: () => number;
@@ -62,6 +64,17 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
       return { answer: { ok: true, result: cells }, exit: 0 };
     } catch (error) { return { answer: { ok: false, error: error instanceof Error ? error.message : String(error) }, exit: 0 }; }
   }
+  if (runtimeId === HQ_SEAT_MAIL_READ || runtimeId === HQ_SEAT_MAIL_RECEIPTS) {
+    // A receipt batch is idempotent on the ledger (receipt states only move forward · an ack is a set) — no request id needed.
+    try {
+      const port = deps.seatMail ?? liveSeatMailPort();
+      if (runtimeId === HQ_SEAT_MAIL_READ) {
+        const after = typeof args.afterId === 'number' && Number.isSafeInteger(args.afterId) && args.afterId >= 0 ? args.afterId : 0;
+        return { answer: { ok: true, result: port.read(seat, after) }, exit: 0 };
+      }
+      return { answer: { ok: true, result: applySeatMailOps(seat, args.ops, port) }, exit: 0 };
+    } catch (error) { return { answer: { ok: false, error: error instanceof Error ? error.message : String(error) }, exit: 0 }; }
+  }
   const rt = (deps.runtimes ?? liveRuntimes)().find((r) => r.id === runtimeId);
   if (!rt) return { answer: { ok: false, error: `hq-tool: unknown ledger runtime ${runtimeId}` }, exit: 2 };
   const surface = SURFACES.has(input.surface ?? '') ? input.surface! : 'tui';
@@ -95,4 +108,49 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
     renameSync(`${kept}.tmp`, kept);
     return { answer, exit: 0 };
   } finally { rmSync(lock, { force: true }); }
+}
+
+// ── REMOTE-SEAT-MAIL-HQ — the seat mail door ─────────────────────────────────────────────────────────────────────────────
+
+/** One receipt/ack write a remote seat TUI makes (the same four calls its local SeatReceiptWriter makes). */
+export type SeatMailOp =
+  | { readonly op: 'record'; readonly messageId: number; readonly recipient: string; readonly state: 'delivered' | 'seen'; readonly queueItemId: string }
+  | { readonly op: 'started'; readonly messageId: number; readonly recipient: string; readonly eventId?: string | null }
+  | { readonly op: 'done'; readonly messageId: number; readonly recipient: string }
+  | { readonly op: 'ack'; readonly messageId: number; readonly recipient: string };
+
+export interface SeatMailDoorPort {
+  read(seat: string, afterId: number): unknown;
+  writer(): {
+    record(input: { messageId: number; recipient: string; state: 'delivered' | 'seen'; queueItemId: string }): void;
+    recordStarted?(input: { messageId: number; recipient: string; eventId?: string | null }): void;
+    recordDone?(input: { messageId: number; recipient: string }): void;
+    ack?(input: { messageId: number; recipient: string }): void;
+  };
+}
+
+function liveSeatMailPort(): SeatMailDoorPort {
+  const mod = require('../../tui/seat-message-receipts.js') as typeof import('../../tui/seat-message-receipts.js');
+  return { read: (seat, afterId) => mod.readSeatMailMessagesForSeat(seat, afterId), writer: () => mod.createLedgerReceiptWriter() };
+}
+
+/** Apply a batch for `seat` only: an op naming another recipient is skipped (the wrapper fixed the seat on HQ). Pure over the port. */
+export function applySeatMailOps(seat: string, raw: unknown, port: SeatMailDoorPort): { applied: number; skipped: number } {
+  if (!Array.isArray(raw)) throw new Error('seat-mail-receipts: ops must be a list');
+  const writer = port.writer();
+  let applied = 0; let skipped = 0;
+  for (const one of raw as Array<Record<string, unknown>>) {
+    const id = one?.messageId;
+    const recipient = typeof one?.recipient === 'string' ? one.recipient.trim().toUpperCase() : '';
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || recipient !== seat.toUpperCase()) { skipped += 1; continue; }
+    if (one.op === 'record' && (one.state === 'delivered' || one.state === 'seen')) {
+      writer.record({ messageId: id, recipient, state: one.state, queueItemId: typeof one.queueItemId === 'string' ? one.queueItemId : 'remote' });
+    } else if (one.op === 'started' && writer.recordStarted) {
+      writer.recordStarted({ messageId: id, recipient, eventId: typeof one.eventId === 'string' ? one.eventId : null });
+    } else if (one.op === 'done' && writer.recordDone) writer.recordDone({ messageId: id, recipient });
+    else if (one.op === 'ack' && writer.ack) writer.ack({ messageId: id, recipient });
+    else { skipped += 1; continue; }
+    applied += 1;
+  }
+  return { applied, skipped };
 }

@@ -19,6 +19,7 @@
 //     쿼터 축은 과부하에 «반응하지 않는다».
 import { resolveModelAlias } from '../intelligence-map/model-alias.js';
 import { getProvider, inferProviderFromModel, resolveReviewModelAlias, type LLMProvider } from '../llm.js';
+import { acpLlmProviderForModel } from '../llm/acp-llm/route.js';
 import { spawnSync } from 'node:child_process';
 import { claudeBackend, resolveBackendSpawn } from '../agent-mission/driver.js';
 import { checkClaudeSubscription } from '../agent-mission/claude-subscription.js';
@@ -371,7 +372,11 @@ export function planReviewProviderAttempts(
   const supported = Boolean(inferred && (inferred !== 'local' || model.startsWith('local:') || model.startsWith('local-llm:')));
   let selectedProvider: LLMProvider | undefined;
   let primaryWhy: ReviewProviderCandidateSkip['why'] | undefined;
-  if (supported) {
+  // ACP-PARITY-MODEL-REFS: `claude:<model>` / `agy:<model>` reviews on that subscription CLI (getProvider routes the ref).
+  const acpReviewer = acpLlmProviderForModel(model);
+  if (acpReviewer) {
+    selectedProvider = acpReviewer;
+  } else if (supported) {
     // Keep an explicitly routed provider when it agrees with the model family.
     // `getProvider('gpt-6…')` intentionally preserves the legacy OpenAI API route,
     // while Pod reviews pin the same model family to the Codex subscription.

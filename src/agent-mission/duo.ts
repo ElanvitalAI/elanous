@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runAgentMission, resolveBackend, type AgentBackend, type AgentMissionResult, type AgentMissionSpec, type EvidenceMode } from './driver.js';
+import { loadWorkerCapabilityPolicy } from '../worker/capability-policy.js';
 
 export interface DuoOptions {
   left: string;
@@ -68,7 +69,7 @@ export async function runAgentMissionDuo(textParts: string[], opts: DuoOptions, 
   const mission = opts.missionFile ? (deps.readFile ?? ((path) => readFileSync(path, 'utf8')))(opts.missionFile) : textParts.join(' ');
   if (!mission.trim()) throw new Error('미션 텍스트가 비었다 — <text...> 또는 --mission-file 필요');
   const evidence = evidenceFor(opts);
-  const rounds = opts.maxRounds === undefined ? 16 : Number(opts.maxRounds);
+  const rounds = opts.maxRounds === undefined ? loadWorkerCapabilityPolicy().mission.defaultMaxRounds : Number(opts.maxRounds);
   if (!Number.isSafeInteger(rounds) || rounds <= 0) throw new Error('--max-rounds 는 양의 정수여야 합니다');
   const resolve = deps.resolveBackend ?? resolveBackend;
   const backends: [AgentBackend, AgentBackend] = [resolve(opts.left), resolve(opts.right)];

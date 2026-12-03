@@ -21,7 +21,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { acquireLockSync } from '../storage/file-lock.js';
-import { credentialOwnerLedgerPath, normalizeCredentialHost, readCredentialOwner, registerCredentialOwner, RELEASE_APPROVAL_SIGNER_SLOT } from '../nexus/config/secrets/cred-owner.js';
+import { credentialOwnerLedgerPath, delegateCredentialOwnerToGuardian, normalizeCredentialHost, readCredentialOwner, registerCredentialOwner, registerGuardianCredentialOwner, RELEASE_APPROVAL_SIGNER_SLOT } from '../nexus/config/secrets/cred-owner.js';
 import { approvalProofPayload, readDecisionTrustRoots, type ApprovalProofBinding, type DecisionTrustRoot, type HumanProof } from './decision-ledger.js';
 
 export { RELEASE_APPROVAL_SIGNER_SLOT };
@@ -286,6 +286,46 @@ export function rotateApprovalSigner(opts: SignerOptions = {}): { keyId: string;
     registerCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: host }, ledgerPath);
     audit(stateDir, { event: 'rotated', keyId, previous: before.keyId ?? null, host }, now);
     debug.log('release.proof', 'rotated', { keyId, previous: before.keyId ?? null });
+    return { keyId, previous: before.keyId ?? null };
+  } finally { release(); }
+}
+
+/** GUARDIAN-DELEGATED-SIGNER (0.4.4 대표 12-02) one-time 대표 step: hand non-interactive rotate rights for the signer slot
+ * to GUARDIAN. Still requires the caller to already be the TTY-gated owner host (CLI wraps this with the same
+ * `humanTerminalPreflight` + confirm-code gate as `rotateApprovalSigner`) — a person starts the delegation once. */
+export function delegateApprovalSignerToGuardian(opts: SignerOptions = {}): { ownerHost: string } {
+  const ledgerPath = opts.ownerLedgerPath ?? credentialOwnerLedgerPath();
+  const host = localHost(opts);
+  const record = delegateCredentialOwnerToGuardian({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: host }, ledgerPath);
+  return { ownerHost: record.ownerHost };
+}
+
+/** GUARDIAN-DELEGATED-SIGNER: rotate with no person in the loop — hq-move's automated step calls this on the new HQ
+ * host after it moves, so the signer re-keys itself there instead of leaving the old host's key stranded. Refuses
+ * unless `delegateApprovalSignerToGuardian` already ran once; the 대표 TTY-gated `rotateApprovalSigner` above is
+ * untouched and remains the only path for a slot that was never delegated to GUARDIAN. */
+export function rotateGuardianApprovalSigner(opts: SignerOptions = {}): { keyId: string; previous: string | null } {
+  const stateDir = opts.stateDir ?? elanousStateRoot();
+  const now = opts.now ?? (() => new Date());
+  const paths = signerPaths(stateDir);
+  const ledgerPath = opts.ownerLedgerPath ?? credentialOwnerLedgerPath();
+  const host = localHost(opts);
+  mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+  const release = acquireLockSync(paths.lock);
+  try {
+    const record = readCredentialOwner(RELEASE_APPROVAL_SIGNER_SLOT, ledgerPath);
+    if (!record || record.ownerKind !== 'guardian') throw new Error('CREDENTIAL_OWNER_NOT_GUARDIAN_DELEGATED — eln decisions signer delegate-guardian (person\'s terminal) first');
+    const before = signerStatus({ ...opts, stateDir, ownerLedgerPath: ledgerPath });
+    // Same stand-aside-then-generate ordering as rotateApprovalSigner: a failed rotate keeps signing with the old key.
+    const aside = `${paths.key}.rotating`;
+    if (existsSync(paths.key)) renameSync(paths.key, aside);
+    let keyId: string;
+    try { keyId = generateLocked(paths, host, now()); }
+    catch (error) { if (existsSync(aside)) renameSync(aside, paths.key); throw error; }
+    if (existsSync(aside)) unlinkSync(aside);
+    registerGuardianCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: host }, ledgerPath);
+    audit(stateDir, { event: 'rotated-guardian', keyId, previous: before.keyId ?? null, host }, now);
+    debug.log('release.proof', 'rotated-guardian', { keyId, previous: before.keyId ?? null, host });
     return { keyId, previous: before.keyId ?? null };
   } finally { release(); }
 }

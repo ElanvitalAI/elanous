@@ -67,13 +67,15 @@ export const SUPERVISOR_BODY_POLICIES: Readonly<Record<string, readonly string[]
 
 /** CODE-BODY-TO-KIND: the shared kinds a sub (agent.yaml `subs[].kind`) runs on → the params block named after the kind. A sub's
  *  flavour is that block (YAML); the kind's code is one per install, reused by every agent that declares it. */
-export const SUB_KINDS: Readonly<Record<string, string>> = { 'kpi-rollup': 'kpi_rollup', 'resource-check': 'resource_check', 'state-converge': 'state_converge' };
+export const SUB_KINDS: Readonly<Record<string, string>> = { 'kpi-rollup': 'kpi_rollup', 'resource-check': 'resource_check', 'state-converge': 'state_converge', fire: 'fire' };
 
 export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   gate: { kind: 'gate', status: 'ready', describe: 'graph-runner v2 terminal / join node (no work)' },
   // ── sub kinds (CODE-BODY-TO-KIND) — run inside the body node that spawns the sub (the guardian pulse) ──
   'kpi-rollup': { kind: 'kpi-rollup', status: 'ready', describe: 'sub kind — a read of other agents\' own KPI ticks ⊕ case ledgers → one KPI line naming who owns each breach (src/kit/kpi/rollup.ts · params kpi_rollup:)' },
   'state-converge': { kind: 'state-converge', status: 'ready', describe: 'sub kind — desired state ⊕ deny-list rights profile from the plugin YAML: sense → expect → fix (backup · ledger · re-sense) on self and federation hosts (src/loop-agent/v3/state-converge.ts · params state_converge:)' },
+  // GUARDIAN-TO-ELAN (대표 12-03): signals accumulate → threshold → judge (pick from the declared table) → action ladder
+  fire: { kind: 'fire', status: 'ready', describe: 'sub kind — declared inputs integrate into per-(region,key) potentials (half-life · threshold · refractory) → a fire classifies its cause, runs rung 1 at once, checks recovery and climbs the ladder · the brain grade only picks from the table (src/kit/fire · params fire:)' },
   'resource-check': { kind: 'resource-check', status: 'ready', describe: 'sub kind — rows ⊕ normal_if ⊕ normalize act / cards / run steps (action ports) ⊕ KPI line, all from params resource_check: (src/loop-agent/v3/resource-check.ts)' },
   // CODE-BODY-TO-KIND: an agent whose body is the land graph (land-steward is one instance) — lane order = the package's
   // policies.yaml · metrics = src/land-graph/metrics.ts · the voice is the next node (kpi-voice). lands_per_hour = slot advice.
@@ -170,6 +172,13 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     needsKpis: ['op_queue_depth'],
     needsPolicies: ['subject_lost_ticks', 'steward_tick_every_min', 'jev_calls_per_tick', 'brief_llm_per_hour', 'crown_drafts_per_tick', 'outcome_after_min', 'kpi_window_h', 'state_keep_h'],
     acts: ['answer', 'brief', 'fold', 'close', 'crown-draft', 'reopen'],
+  },
+  // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775 · after #42111 위험 국면 프로토콜): any agent.yaml whose body names this
+  // kind answers COS's «위험 국면 상황 보고 요청» mail for its own risk-phase respondent address inside the 10-minute
+  // deadline (src/kit/risk-phase/respond.ts ⊕ live.ts liveRiskReportRespond · graphs/policies/risk-phase.yaml report:).
+  'risk-report.respond': {
+    kind: 'risk-report.respond', status: 'ready',
+    describe: 'risk-phase report auto-answer (kit/risk-phase respond.ts) — an unanswered «위험 국면 상황 보고 요청» addressed to this seat in the active phase → one 3-line answer (KPI · 막힌 것 · 필요한 결정 · fallback 정상 운영/없음/없음) through the same door `eln risk report` uses (recordReport) · never answers another seat · fail-open (never blocks the tick)',
   },
   // ADMIN-STEWARD-LOOP (대표 11-30 10:5x «ADMIN 은 2번 — 루프 에이전트로»): a deadline ledger as ONE shared kind — the ledger location is an
   // instance setting (never the repo) · confirmed dates → D-30·D-7·D-1 preparation cards · unknown dates → a weekly question batch ·

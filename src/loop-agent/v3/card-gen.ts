@@ -30,7 +30,7 @@ export function genGoalYaml(c: CompiledAgent): string | null {
     rights: { actions: [...c.card.actions], never_auto: [...c.neverAuto], ...(n(p, 'max_per_tick') !== undefined ? { max_per_tick: n(p, 'max_per_tick') } : {}), ...(n(p, 'cooldown_min') !== undefined ? { cooldown_min: n(p, 'cooldown_min') } : {}) },
     wake: { events: [...c.card.wakeEvents], max_wait_min: c.wake.maxWaitMin ?? n(p, 'heartbeat_every_min') ?? 10 },
     ...(n(p, 'heartbeat_every_min') !== undefined ? { heartbeat_every_min: n(p, 'heartbeat_every_min') } : {}),
-    voice: { per_hour_max: c.voice.perHourMax, role: c.card.voiceRole, ...(c.voice.model ? { model: c.voice.model } : {}) },
+    voice: { per_hour_max: c.voice.perHourMax, role: c.card.voiceRole, ...(c.voice.model ? { model: c.voice.model } : {}), ...(c.voice.timeoutS ? { timeout_s: c.voice.timeoutS } : {}) },
     ...(n(p, 'escalate_after_min') !== undefined ? { escalate_after_min: n(p, 'escalate_after_min') } : {}),
     ...(c.levels.start === 'shadow' || c.levels.start === 'L1' ? { start_level: c.levels.start } : {}),
     // the body policies — the refused-agent.yaml fallback runs with the last clean values (bodies hold no TS default)

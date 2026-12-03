@@ -6,7 +6,7 @@
 // providers by its own rule (streamLLM · liveSpendEligible) — this module does not keep a second copy of that rule.
 // SUPERVISOR-CORRECTION-JOURNAL (CEO «기억·캐릭터가 있어서 대화 가능한 시점은?»): after the configured role, the voice walks the
 // router-tier ladder of graphs/policies/loop-agent-journal.yaml `voice.fallback` (provider × tier → model via the tier map ·
-// no fixed model). A candidate that throws or streams nothing is skipped for the rest of the process (an exhausted provider);
+// no fixed model). A candidate that throws or streams nothing is skipped for EXHAUSTED_COOLDOWN_MS (an exhausted provider);
 // when every candidate fails the last error surfaces and the agent folds to its journal ⊕ memory.
 import { withCodexAccountOverride } from '../oauth/codex-account-override.js';
 import {
@@ -17,7 +17,7 @@ import {
   type ClaudeAcpVoiceDeps,
 } from './voice-claude-acp.js';
 
-export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string }> }
+export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string; trail?: readonly string[] }> }
 
 export interface RoleLlmDeps {
   /** role → {provider, model} (user-config resolveRoleLlm) · null = no LLM configured for the role */
@@ -30,9 +30,31 @@ export interface RoleLlmDeps {
   fallbacks?(role: string): ReadonlyArray<{ provider: string; model: string }>;
 }
 
-/** provider/model pairs that threw or streamed nothing in this process (an exhausted provider is not asked again). */
-const exhausted = new Set<string>();
-export const resetExhaustedVoiceProviders = (): void => exhausted.clear();
+/** provider/model pairs that threw or streamed nothing — not asked again until their cooldown ends.
+ *  ELAN-BRAIN-ROUTE-COOLDOWN (대표 12-03 «엘란이 매우 지능적이 되어야»): this was a process-lifetime Set — one transient failure
+ *  (a timeout, an ACP spawn hiccup) at 09:1xZ pinned every Elan brain in the long-lived nexus to the 4th route (agy gemini) for
+ *  the rest of the day although codex sat at 0–1%. A failure now parks the step for uses.yaml loop-voice
+ *  `failed_step_cooldown_min`, then the grade's own order (sol → terra → claude → gemini → grok) is tried again. No value in the
+ *  pack = parked for the process (the old behaviour · never invented). */
+const exhaustedUntil = new Map<string, number>();
+const cooldownMs = (policy?: LoopVoicePolicy): number => {
+  const m = (policy ?? loopVoicePolicy()).failedStepCooldownMin;
+  return typeof m === 'number' && m > 0 ? m * 60_000 : Number.POSITIVE_INFINITY;
+};
+const exhausted = {
+  has: (key: string, nowMs = Date.now()): boolean => {
+    const until = exhaustedUntil.get(key);
+    if (until === undefined) return false;
+    if (nowMs < until) return true;
+    exhaustedUntil.delete(key);
+    return false;
+  },
+  add: (key: string, nowMs = Date.now(), policy?: LoopVoicePolicy): void => { exhaustedUntil.set(key, nowMs + cooldownMs(policy)); },
+};
+export const resetExhaustedVoiceProviders = (): void => exhaustedUntil.clear();
+/** Observation: the steps parked now (key → ISO until) — `eln elan status` shows them. */
+export const exhaustedVoiceProviders = (nowMs = Date.now()): Record<string, string> =>
+  Object.fromEntries([...exhaustedUntil].filter(([, u]) => u > nowMs).map(([k, u]) => [k, Number.isFinite(u) ? new Date(u).toISOString() : 'process end']));
 
 export function liveRoleLlmDeps(claudeAcpDeps?: ClaudeAcpVoiceDeps): RoleLlmDeps {
   return {
@@ -43,6 +65,12 @@ export function liveRoleLlmDeps(claudeAcpDeps?: ClaudeAcpVoiceDeps): RoleLlmDeps
     },
     provider(name, model) {
       if (isClaudeAcpVoiceProviderName(name)) return createClaudeAcpVoiceProvider(model, claudeAcpDeps);
+      // ACP-PARITY-MODEL-REFS: provider `agy` (route `gemini-acp`) names the Antigravity subscription — the same ACP route as `agy:<model>`.
+      if (name === 'agy') {
+        const { acpLlmProviderForModel } = require('../llm/acp-llm/route.js') as typeof import('../llm/acp-llm/route.js');
+        const p = acpLlmProviderForModel(model.startsWith('agy:') ? model : `agy:${model}`);
+        return p && p.available() ? p : null;
+      }
       const uc = require('../user-config.js') as typeof import('../user-config.js');
       const cfg = uc.getUserConfig();
       const { getProviderForConfig } = require('../llm.js') as typeof import('../llm.js');
@@ -84,9 +112,18 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
       async complete(system, user) {
         let last: unknown = null;
         const fresh = live.filter(c => !exhausted.has(`${c.provider}/${c.model}`));
+        // VOICE-TURN-BUDGET: opts.timeoutMs is the WHOLE turn's budget, not per candidate — a stalled endpoint chain
+        // can never burn candidates × 120s past a one-shot tick's recipe budget (MEMORY-STEWARD-NEVER-RAN: the 180s
+        // trigger timeout killed every hourly tick while the voice ladder idled on unanswering endpoints, and the
+        // recipes.yaml >/dev/null hid it). Each candidate gets the remaining time (10s floor); when the budget is spent
+        // the ladder stops and surfaces the last error (fail-soft up the caller's catch). No opts.timeoutMs → the old
+        // per-candidate 120s (interactive voices unchanged).
+        const deadline = opts.timeoutMs ? Date.now() + opts.timeoutMs : null;
         for (const c of fresh.length ? fresh : live) {
+          const remaining = deadline ? deadline - Date.now() : null;
+          if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
           try {
-            const timeoutMs = opts.timeoutMs ?? 120_000;
+            const timeoutMs = deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000;
             const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
               { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site });
             if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
@@ -144,15 +181,18 @@ export interface VoiceCondition {
   /** a guardian sample older than this is not trusted to say «window open» (uses.yaml loop-voice.pay_sample_max_age_min). */
   readonly maxAgeMin: number | null;
 }
-export interface LoopVoicePolicy { readonly steps: readonly string[]; readonly grades: Readonly<Record<string, readonly string[]>>; readonly agents: Readonly<Record<string, string>>; readonly condition: VoiceCondition }
+export interface LoopVoicePolicy { readonly steps: readonly string[]; readonly grades: Readonly<Record<string, readonly string[]>>; readonly agents: Readonly<Record<string, string>>; readonly condition: VoiceCondition;
+  /** uses.yaml loop-voice.failed_step_cooldown_min — a step that threw / streamed nothing is parked this long (absent = for the process). */
+  readonly failedStepCooldownMin?: number | null }
 const stepList = (v: unknown): string[] => (Array.isArray(v) ? v.map(voiceStepToken).filter((x): x is string => !!x) : []);
 /** Pure: uses.yaml loop-voice row → the default steps, the grades, the agent → grade table and the pay condition. */
 export function parseLoopVoice(row: unknown): LoopVoicePolicy {
-  const r = (row && typeof row === 'object' ? row : {}) as { primary?: unknown; fallback?: unknown; grades?: unknown; agents?: unknown; subscription_full_at?: unknown; pay_sample_max_age_min?: unknown };
+  const r = (row && typeof row === 'object' ? row : {}) as { primary?: unknown; fallback?: unknown; grades?: unknown; agents?: unknown; subscription_full_at?: unknown; pay_sample_max_age_min?: unknown; failed_step_cooldown_min?: unknown };
   const grades = r.grades && typeof r.grades === 'object' ? Object.fromEntries(Object.entries(r.grades as Record<string, unknown>).map(([g, v]) => [g, stepList(v)])) : {};
   const agents = r.agents && typeof r.agents === 'object' ? Object.fromEntries(Object.entries(r.agents as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.toLowerCase(), v as string])) : {};
   const condition = { fullAt: typeof r.subscription_full_at === 'string' ? r.subscription_full_at : null, maxAgeMin: typeof r.pay_sample_max_age_min === 'number' ? r.pay_sample_max_age_min : null };
-  return { steps: stepList([r.primary, ...(Array.isArray(r.fallback) ? r.fallback : [])]), grades, agents, condition };
+  const failedStepCooldownMin = typeof r.failed_step_cooldown_min === 'number' && r.failed_step_cooldown_min > 0 ? r.failed_step_cooldown_min : null;
+  return { steps: stepList([r.primary, ...(Array.isArray(r.fallback) ? r.fallback : [])]), grades, agents, condition, failedStepCooldownMin };
 }
 /** The live uses.yaml loop-voice policy (empty = no pack / no row). */
 export function loopVoicePolicy(): LoopVoicePolicy {
@@ -347,7 +387,7 @@ interface ResolvedVoiceCandidate {
 /** The voice LLM of one loop agent: its steps (agentVoiceSteps) as routes, each turn filtered by the pay condition and pinned
  *  to its resolved codex account (subscription or credits) via withCodexAccountOverride, then the role's configured LLM and
  *  the journal ladder as the last resort · `chain` = the routes in order · `grade` = the grade used (status line). */
-export function agentVoiceLlm(card: { readonly id: string; readonly voice: { readonly role: string; readonly model?: string | null } }, opts: { maxTokens?: number; site: string; timeoutMs?: number },
+export function agentVoiceLlm(card: { readonly id: string; readonly voice: { readonly role: string; readonly model?: string | null; readonly timeoutS?: number } }, opts: { maxTokens?: number; site: string; timeoutMs?: number },
   deps: RoleLlmDeps = liveRoleLlmDeps(), policy: LoopVoicePolicy = loopVoicePolicy(), routes?: RouteTable, vdeps: AgentVoiceDeps = {}): { llm: VoiceLlm | null; chain: VoiceRoute[]; grade: string | null } {
   const table = routes ?? (require('../kit/resource-facts/defaults.js') as typeof import('../kit/resource-facts/defaults.js')).DEFAULT_LLM.routes as RouteTable;
   const worldModel = ((): string | null => {
@@ -364,6 +404,11 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
     async complete(system, user) {
       const sample = (vdeps.sample ?? liveVoiceSample)();
       const nowMs = (vdeps.now ?? Date.now)();
+      // VOICE-TURN-BUDGET (merge of MEMORY-STEWARD-NEVER-RAN onto the account-pinned ladder): same rule as roleLlm —
+      // opts.timeoutMs caps the WHOLE ladder, not per candidate; each candidate gets the remaining time (1s floor); when
+      // the budget is spent the ladder stops and surfaces the last error (fail-soft up the caller's catch). No
+      // opts.timeoutMs → main's per-candidate 120s default is unchanged.
+      const deadline = opts.timeoutMs ? nowMs + opts.timeoutMs : null;
       const candidates: ResolvedVoiceCandidate[] = [];
       const seen = new Set<string>();
       const pushCandidate = (provider: string, model: string, account: string | null, pay: VoicePay | null): void => {
@@ -382,15 +427,17 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
           if (w) turnChain = mixMod.mixedOrder(chain, c => c.id, w, `${card.id}:${Math.floor(nowMs / 60_000)}`).order;
         } catch { turnChain = chain; }
       }
+      // ELAN-BRAIN-ROUTE-COOLDOWN: why each step did not answer (skip · unavailable · parked · failure) — the receipt carries it.
+      const trail: string[] = [];
       for (const c of turnChain) {
         const sel = voiceStepSelect(c, policy.condition, sample, nowMs, levelOrder);
-        if (!sel.ok) continue;
+        if (!sel.ok) { trail.push(`${c.provider}/${c.model}: skip ${sel.skip}`); continue; }
         pushCandidate(c.provider, c.model, sel.account, c.pay);
       }
       const role = deps.resolve(card.voice.role);
       if (role) pushCandidate(role.provider, role.model, null, null);
       for (const fb of deps.fallbacks?.(card.voice.role) ?? []) pushCandidate(fb.provider, fb.model, null, null);
-      if (!candidates.length) throw new Error(`loop voice ${card.id}: every step skipped and no role LLM`);
+      if (!candidates.length) throw new Error(`loop voice ${card.id}: every step skipped and no role LLM (${trail.join(' · ')})`);
 
       const inScope = <T>(c: ResolvedVoiceCandidate, fn: () => T): T =>
         c.provider === 'openai-codex' && c.account ? withCodexAccountOverride(c.account, fn) : fn();
@@ -398,24 +445,33 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
       const live = candidates.flatMap(c => {
         try {
           const p = inScope(c, () => deps.provider(c.provider, c.model));
+          if (!p) trail.push(`${c.provider}/${c.model}: provider unavailable`);
           return p ? [{ ...c, p }] : [];
-        } catch { return []; }
+        } catch (e) { trail.push(`${c.provider}/${c.model}: provider error ${String(e).slice(0, 80)}`); return []; }
       });
-      if (!live.length) throw new Error(`loop voice ${card.id}: no usable provider`);
+      if (!live.length) throw new Error(`loop voice ${card.id}: no usable provider (${trail.join(' · ')})`);
 
       let last: unknown = null;
-      const fresh = live.filter(c => !exhausted.has(c.key));
+      const fresh = live.filter(c => {
+        const parked = exhausted.has(c.key, nowMs);
+        if (parked) trail.push(`${c.provider}/${c.model}: parked after a failure (until ${exhaustedVoiceProviders(nowMs)[c.key] ?? '?'})`);
+        return !parked;
+      });
       for (const c of fresh.length ? fresh : live) {
+        const remaining = deadline ? deadline - (vdeps.now ?? Date.now)() : null;
+        if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
         try {
+          const timeoutMs = deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000;
           const text = await inScope(c, () => deps.stream(
             [{ role: 'system', content: system }, { role: 'user', content: user }],
-            { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000), usageRole: 'coordinator', usageSite: opts.site },
+            { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site },
           ));
           if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
-          return { text, model: `${c.provider}/${c.model}` };
+          return { text, model: `${c.provider}/${c.model}`, ...(trail.length ? { trail } : {}) };
         } catch (e) {
           last = e;
-          if (live.length !== 1) exhausted.add(c.key);
+          trail.push(`${c.provider}/${c.model}: failed ${String(e instanceof Error ? e.message : e).slice(0, 120)}`);
+          if (live.length !== 1) exhausted.add(c.key, (vdeps.now ?? Date.now)(), policy);
         }
       }
       throw last instanceof Error ? last : new Error(String(last));

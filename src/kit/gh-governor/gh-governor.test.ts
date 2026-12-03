@@ -200,18 +200,19 @@ describe('per-actor GraphQL budget (GH-BUDGET-PER-ACTOR)', () => {
 // ── Shared snapshot ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 const listRow = (n: number, head: string) => ({ number: n, headRefOid: head, headRefName: `b${n}`, baseRefName: 'main', isDraft: false, state: 'OPEN', title: `t${n}`, author: { login: 'tc' }, body: `칸: C${n}`, labels: [] });
-function fakeGitHub(rows: () => Array<{ number: number; headRefOid: string }>, filesOf: (n: number) => string[]) {
+function fakeGitHub(rows: () => Array<{ number: number; headRefOid: string }>, filesOf: (n: number) => string[], big: readonly number[] = []) {
   const calls: string[] = [];
   let fail: string | null = null;
   const run = (args: string[]): SnapshotRun => {
-    calls.push(args[0] === 'api' ? 'api graphql' : `${args[0]} ${args[1]}`);
+    calls.push(args[0] === 'api' ? (args[1]?.startsWith('repos/') ? 'api paginate' : 'api graphql') : `${args[0]} ${args[1]}`);
     if (fail) return { ok: false, exitCode: 1, stdout: '', stderr: fail };
     if (args[0] === 'pr') return { ok: true, exitCode: 0, stdout: JSON.stringify(rows().map(r => listRow(r.number, r.headRefOid))), stderr: '' };
+    if (args[0] === 'api' && args[1]?.startsWith('repos/')) return { ok: true, exitCode: 0, stdout: filesOf(Number((args[1].match(/pulls\/(\d+)/) ?? [])[1] ?? 0)).join('\n'), stderr: '' };
     const q = args.find(a => a.startsWith('query='))!;
     const repo: Record<string, unknown> = {};
     for (const m of q.matchAll(/p(\d+): pullRequest\(number: (\d+)\)/g)) {
       const n = Number(m[2]);
-      repo[`p${n}`] = { headRefOid: rows().find(r => r.number === n)!.headRefOid, files: { nodes: filesOf(n).map(path => ({ path })), pageInfo: { hasNextPage: false } } };
+      repo[`p${n}`] = { headRefOid: rows().find(r => r.number === n)!.headRefOid, files: { nodes: filesOf(n).map(path => ({ path })), pageInfo: { hasNextPage: big.includes(n) } } };
     }
     return { ok: true, exitCode: 0, stdout: JSON.stringify({ data: { repository: repo } }), stderr: '' };
   };
@@ -239,6 +240,32 @@ describe('open-PR snapshot', () => {
     now = T0 + 122_000;
     readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run));
     expect(gh.calls).toEqual(['pr list', 'api graphql', 'pr list', 'pr list', 'api graphql']);
+  });
+  // OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF — a > 100-file head is answered by the synced local ref (git diff, API 0);
+  // only when that is unavailable does the old REST paginate path run.
+  test('>100-file PR: local git diff answers with zero gh api calls; without localRepo it falls back to REST paginate', () => {
+    const root = tmp(); const now = T0;
+    const prs = [{ number: 1, headRefOid: 'a'.repeat(40) }, { number: 2, headRefOid: 'b'.repeat(40) }];
+    const gh = fakeGitHub(() => prs, n => [`src/big-${n}.ts`], [2]); // #2 has more pages (hasNextPage: true)
+    const gitCalls: Array<{ repo: string; args: readonly string[] }> = [];
+    const fakeGit = (repo: string, args: readonly string[]): { status: number | null; stdout: string; stderr: string } => {
+      gitCalls.push({ repo, args });
+      return args[0] === 'diff'
+        ? { status: 0, stdout: `src/z.ts\nsrc/a.ts\nsrc/z.ts\n`, stderr: '' }
+        : { status: 1, stdout: '', stderr: 'unexpected' };
+    };
+    const r = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run, { localRepo: '/tmp/any-repo', git: fakeGit }));
+    expect(gh.calls).toEqual(['pr list', 'api graphql']); // the REST paginate never ran
+    expect(gitCalls).toEqual([{ repo: '/tmp/any-repo', args: ['diff', '--name-only', 'origin/main...refs/remotes/origin/pr/2'] }]);
+    expect(r.prs.find(p => p.number === 2)!.files).toEqual([{ path: 'src/a.ts' }, { path: 'src/z.ts' }]); // sorted · deduped
+    expect(r.skipped).toBeUndefined(); // contract: the field is present only when non-empty
+    // Fallback: no local repo → the old path pages REST for that one PR only.
+    const gh2 = fakeGitHub(() => prs, n => [`src/big-${n}.ts`], [2]);
+    const r2 = readOpenPrSnapshot(T, snapDeps(tmp(), () => now, gh2.run));
+    expect(gh2.calls).toEqual(['pr list', 'api graphql', 'api paginate']);
+    expect(r2.prs.find(p => p.number === 2)!.files).toEqual([{ path: 'src/big-2.ts' }]);
+    expect(r2.prs.find(p => p.number === 1)!.files).toEqual([{ path: 'src/big-1.ts' }]);
+    expect(r2.skipped).toBeUndefined();
   });
   test('a reader that lost the lock waits for the refresher\'s file — never a second GitHub read', () => {
     const root = tmp(); const now = T0;

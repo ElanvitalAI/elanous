@@ -39,7 +39,39 @@ export function loadSessionId(): string | null {
   return localStorage.getItem(STORAGE_KEY);
 }
 
+// DESKTOP-PROJECT-CHAT-BIND — `/chat?project=<id>` talks in a conversation of its own per project, remembered here,
+// so opening a project's chat never re-binds the person's current general conversation to that project.
+const PROJECT_SESSION_KEY_PREFIX = 'elanous.daemon.projectSession.';
+
+/** The project this chat page belongs to (`?project=<id>`), unless an explicit `?session=` names the conversation. */
+export function chatProjectId(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('session')) return undefined;
+  const id = params.get('project')?.trim();
+  return id ? id : undefined;
+}
+
+/** The conversation dedicated to `projectId` — a fresh id the first time, the same one afterwards. */
+export function projectSessionId(projectId: string): string {
+  const key = PROJECT_SESSION_KEY_PREFIX + projectId;
+  const existing = typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  if (existing) return existing;
+  const fresh = generateSessionId();
+  if (typeof localStorage !== 'undefined') localStorage.setItem(key, fresh);
+  return fresh;
+}
+
+/** Remember the active conversation where this page keeps it: per project on a project chat, else the general slot. */
+export function rememberSessionId(id: string): void {
+  if (typeof window === 'undefined') return;
+  const project = chatProjectId();
+  localStorage.setItem(project ? PROJECT_SESSION_KEY_PREFIX + project : STORAGE_KEY, id);
+}
+
 export function ensureSessionId(): string {
+  const project = chatProjectId();
+  if (project) return projectSessionId(project);
   const existing = loadSessionId();
   if (existing) return existing;
   const fresh = generateSessionId();
@@ -51,9 +83,7 @@ export function ensureSessionId(): string {
 
 export function forkSession(): string {
   const fresh = generateSessionId();
-  if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY, fresh);
-  }
+  rememberSessionId(fresh);
   return fresh;
 }
 

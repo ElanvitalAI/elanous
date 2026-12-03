@@ -4,3 +4,5 @@ scenarios:
   - { id: SSH-HOST-KEY-MISMATCH, module: src/ux-sim/sim-world/els-remote/attach-refusal.ts }
   - { id: SSH-UNREGISTERED, module: src/ux-sim/sim-world/els-remote/attach-refusal.ts }
   - { id: SSH-DISCONNECT, module: src/ux-sim/sim-world/els-remote/attach-refusal.ts }
+  - { id: REMOTE-NEW-CLOSE, module: src/ux-sim/sim-world/els-remote/remote-loopback.ts }
+  - { id: REMOTE-ATTACH-REFUSAL, module: src/ux-sim/sim-world/els-remote/remote-loopback.ts }

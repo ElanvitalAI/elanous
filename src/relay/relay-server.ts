@@ -30,6 +30,10 @@ import {
 } from "./public-dispatch.js";
 import { isAnonymousPublicAppRead } from "./public-app-read.js";
 import { isBareStaticAssetRequest } from "./bare-static-path.js";
+import {
+  OverCapTransportGuard,
+  type OverCapTransportDecision,
+} from "./over-cap-transport-guard.js";
 /** WEBCHAT-SESSION-HANDOFF — the member Nexus's derived web-chat session cookie (http-server.ts
  * WEBCHAT_SESSION_COOKIE_NAME · value `wcs_<uuid>`). Shape only; the member Nexus validates it. */
 const WEBCHAT_SESSION_COOKIE =
@@ -547,6 +551,10 @@ export interface RelayServerOptions {
   trafficStore?: RelayTrafficStore;
   /** @internal Deterministic clock for traffic-window simulations. */
   trafficNowForTesting?: () => number;
+  /** APP-TRAFFIC-CAP-TRANSPORT-FU — transport-level drop guard for repeated over-cap 429s. */
+  overCapTransportGuard?: OverCapTransportGuard;
+  /** Optional observer invoked whenever a request is dropped at transport level before app-host forwarding. */
+  onOverCapTransportDrop?: (decision: OverCapTransportDecision) => void;
   /** Durable app stop ledger used by the public report route and request gate. */
   appKillSwitch?: Pick<AppKillSwitch, "applyIncident" | "isDown"> &
     Partial<Pick<AppKillSwitch, "close">>;
@@ -1654,6 +1662,26 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       if (room) fail(room, "public-host-offline");
       return new Response("Host unavailable", { status: 503 });
     }
+    const overCapKey = `app:${publicHost}`;
+    const transportNow = options.trafficNowForTesting
+      ? options.trafficNowForTesting()
+      : Date.now();
+    if (options.overCapTransportGuard) {
+      const dropDecision = options.overCapTransportGuard.checkTransportDrop(
+        overCapKey,
+        transportNow,
+      );
+      if (dropDecision.blocked) {
+        options.onOverCapTransportDrop?.(dropDecision);
+        return new Response(null, {
+          status: 429,
+          headers: {
+            Connection: "close",
+            "X-Elanous-Transport-Reject": "over-cap",
+          },
+        });
+      }
+    }
     if (room.publicSlots >= MAX_PUBLIC_REQUESTS_PER_SERVER)
       return new Response("Public request capacity reached", { status: 429 });
     room.publicSlots += 1;
@@ -1857,6 +1885,14 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         clearTimeout(pending.timer);
         room.publicRequests.delete(clientId);
         releaseSlot();
+        if (trafficFailure === "limited") {
+          options.overCapTransportGuard?.recordOverCap429(
+            overCapKey,
+            options.trafficNowForTesting
+              ? options.trafficNowForTesting()
+              : Date.now(),
+          );
+        }
         return new Response(
           trafficFailure === "limited" ? "Traffic limited" : "Bad gateway",
           {
@@ -1885,6 +1921,14 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         room.publicRequests.delete(clientId);
         releaseSlot();
         sendControl(room.host, { type: "client-disconnected", clientId });
+        if (trafficFailure === "limited") {
+          options.overCapTransportGuard?.recordOverCap429(
+            overCapKey,
+            options.trafficNowForTesting
+              ? options.trafficNowForTesting()
+              : Date.now(),
+          );
+        }
         return new Response(
           trafficFailure === "limited" ? "Traffic limited" : "Bad gateway",
           {
@@ -2609,6 +2653,14 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               clearTimeout(pending.timer);
               room.publicRequests.delete(clientId);
               pending.releaseSlot();
+              if (traffic !== "ledger-unavailable") {
+                options.overCapTransportGuard?.recordOverCap429(
+                  `app:${pending.publicHost}`,
+                  options.trafficNowForTesting
+                    ? options.trafficNowForTesting()
+                    : Date.now(),
+                );
+              }
               pending.resolve(
                 new Response(
                   traffic === "ledger-unavailable"

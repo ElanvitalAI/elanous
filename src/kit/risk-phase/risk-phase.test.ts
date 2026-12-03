@@ -16,7 +16,7 @@ test('the shipped policy parses · seven respondents · deadline 10 · recovery 
   expect(policy.report.deadlineMin).toBe(10);
   expect(policy.close.recoverConsecutive).toBe(2);
   expect(policy.dryrun.skipPulsePhases).toEqual(['release-window']);
-  expect(policy.open.incidentKeyPrefix).toBe('kpi-drop:');
+  expect(policy.open.incidentKey).toBe('kpi-drop');
 });
 
 test('a policy without a number is refused (no invented default)', () => {

@@ -1,0 +1,29 @@
+# CAPSULE-DONE-WAKES-HAND (0.4.4 P0 · 12-03 08:5xZ — 27 hands, 6 working after a nudge).
+#
+# S: A hand starts `eln work next` (or any long command) in the background, ends its turn «waiting…», and the
+#    capsule's completion never opens the next turn. gcp3 logs 08:43–09:00Z: five hand sessions show
+#    capsule-detached → (TUI H9 stale-install self-restart, idle 90 s) → the old chat child persists capsule-done
+#    into agent-task-notifications.json and writes its frame to a stderr nobody reads → no capsule-done-received,
+#    no knock, no turn until a person typed.
+# C: The completion is durable (the task-notification queue file) but the only wake path is the live frame of the
+#    chat child that ran it. A replaced child / re-exec'd TUI loses it.
+# Q: How does every completion reach its session as a turn, and how does a stall that still slips through get seen?
+# A: ① the TUI watches the persisted queue for its own session's completions whose frame never arrived (below) ·
+#    ② the H9 self-restart waits while a capsule runs · ③ a seat TUI whose chat child died with capsules still
+#    running shows the literal marker below; hand-stall.yaml screen_hints → run-doctor's ladder.
+# Numbers live here, not in TypeScript (defaults in src/tui/orphan-completion-watch.ts are the fallback only).
+version: 1
+
+orphan_watch:
+  # How often the TUI looks at the persisted queue (only re-read when the file changed).
+  poll_sec: 15
+  # A completion younger than this is still on its live frame (ms on a healthy child) — leave it to the frame.
+  grace_sec: 10
+  # Older undelivered completions are not replayed (a stale result from yesterday is not a reason to wake).
+  max_age_h: 24
+
+dead_wait:
+  # A seat whose chat child exited while its capsules ran, and no turn opened since, shows the marker after this.
+  after_min: 3
+  # The literal the TUI header shows (hand-stall.yaml screen_hints matches it — keep the two in step).
+  marker: "⌛ waiting · no wake source"

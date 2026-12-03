@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Command } from 'commander';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { registerIncidentCommand, runIncidentCli } from '../cli/incident-cli.js';
@@ -12,12 +12,14 @@ import { ALL_SEAT_BELL, readSeatBell, seatBellPath } from '../msg/seat-bell.js';
 import { liveWorkNextContext } from '../kit/work-pull/board-walk-live.js';
 import { liveWorkNextDeps } from '../steward/space/work-next-cli.js';
 import {
+  assignIncidentEmergencyCells,
   checkIncidentFreeze,
   checkIncidentReportDue,
   closeIncident,
   defaultIncidentModePolicyPath,
   loadIncidentModePolicy,
   openIncident,
+  postIncidentReport,
   shouldBatchInfoMailDuringIncident,
 } from './incident-mode.js';
 
@@ -350,5 +352,243 @@ describe('INCIDENT-MODE', () => {
     } finally {
       store.close();
     }
+  });
+
+  test('failure paths: write failure records failure and preserves active state; read failure records failure and fails closed', () => {
+    const root = mkdtempSync(join(tmpdir(), 'incident-fail-'));
+    dirs.push(root);
+    const policy = loadIncidentModePolicy(POLICY_PATH);
+    const incidentDir = join(root, 'incident-mode');
+    const activePath = join(incidentDir, 'active.json');
+    const ledgerPath = join(incidentDir, 'ledger.jsonl');
+    let nowMs = Date.parse('2026-12-03T01:00:00Z');
+    const deps = {
+      stateRoot: root,
+      policyPath: POLICY_PATH,
+      defaultSeat: 'OP',
+      seats: ['TC', 'DSP'],
+      postMail: () => {},
+      notify: () => {},
+      now: () => new Date(nowMs),
+    };
+
+    expect(runIncidentCli(['open', '--id', 'inc-fail', '--commander', 'TC', '--summary', 'failpath check', '--cell', 'HOTFIX-1'], deps).exitCode).toBe(0);
+    const activeBeforeFail = readFileSync(activePath, 'utf8');
+
+    // 1a. Close write failure (EISDIR on retro target) records incident.write-failed and preserves active.json
+    const retroDir = join(incidentDir, 'retro');
+    mkdirSync(join(retroDir, 'inc-fail.md'), { recursive: true });
+    const closeFail = runIncidentCli(['close', '--by', 'TC', '--root-cause', 'retro write blocked'], deps);
+    expect(closeFail.exitCode).toBe(1);
+    expect(closeFail.output).toContain('retro write failed');
+    expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+    rmSync(join(retroDir, 'inc-fail.md'), { recursive: true, force: true });
+
+    // 1b. Active-state write failure on non-root hosts (chmod 0555 incident-mode/ while ledger.jsonl stays appendable)
+    if ((process.getuid?.() ?? 1) !== 0) {
+      chmodSync(incidentDir, 0o555);
+      try {
+        const assignFail = runIncidentCli(['assign', '--by', 'TC', '--cell', 'HOTFIX-2'], deps);
+        expect(assignFail.exitCode).toBe(1);
+        expect(assignFail.output).toContain('incident state write failed');
+        expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+      } finally {
+        chmodSync(incidentDir, 0o755);
+      }
+    }
+
+    // 1c. Compound ledger + directory write failure during assign and close keeps active.json & freeze untouched
+    if ((process.getuid?.() ?? 1) !== 0) {
+      chmodSync(ledgerPath, 0o444);
+      chmodSync(incidentDir, 0o555);
+      try {
+        const assignLedgerFail = runIncidentCli(['assign', '--by', 'TC', '--cell', 'HOTFIX-2'], deps);
+        expect(assignLedgerFail.exitCode).toBe(1);
+        expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+
+        const closeLedgerFail = runIncidentCli(['close', '--by', 'TC', '--root-cause', 'compound write blocked'], deps);
+        expect(closeLedgerFail.exitCode).toBe(1);
+        expect(closeLedgerFail.output).toContain('ledger write failed');
+        expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+        expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+      } finally {
+        chmodSync(incidentDir, 0o755);
+        chmodSync(ledgerPath, 0o644);
+      }
+    }
+
+    // 1d. Post-pending renameSync / unlinkSync failure keeps active.json intact and emits NO false committed event
+    expect(() => assignIncidentEmergencyCells({
+      stateRoot: root,
+      actor: 'TC',
+      cells: ['HOTFIX-NEVER-COMMITTED'],
+      fsOps: { renameSync: () => { throw new Error('injected-rename-fail'); } },
+    })).toThrow('incident state rename failed (assign)');
+    expect(() => postIncidentReport({
+      stateRoot: root,
+      actor: 'TC',
+      status: 'blocked',
+      nextAction: 'retry',
+      eta: '5m',
+      fsOps: { renameSync: () => { throw new Error('injected-report-rename-fail'); } },
+    })).toThrow('incident state rename failed (report)');
+    expect(() => closeIncident({
+      stateRoot: root,
+      closedBy: 'TC',
+      rootCause: 'injected-unlink-fail',
+      fsOps: { unlinkSync: () => { throw new Error('injected-unlink-fail'); } },
+    })).toThrow('incident active state clear failed');
+    expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+    expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+
+    // 1e. Final committed ledger append failure after renameSync / unlinkSync rolls back active.json cleanly
+    let ledgerCalls = 0;
+    expect(() => assignIncidentEmergencyCells({
+      stateRoot: root,
+      actor: 'TC',
+      cells: ['HOTFIX-ROLLED-BACK'],
+      fsOps: {
+        appendLedgerLine: (path, line) => {
+          ledgerCalls += 1;
+          if (ledgerCalls === 2) throw new Error('injected-commit-ledger-fail');
+          appendFileSync(path, line, 'utf8');
+        },
+      },
+    })).toThrow('rolled back active.json');
+    expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+
+    ledgerCalls = 0;
+    expect(() => closeIncident({
+      stateRoot: root,
+      closedBy: 'TC',
+      rootCause: 'rollback-close',
+      fsOps: {
+        appendLedgerLine: (path, line) => {
+          ledgerCalls += 1;
+          if (ledgerCalls === 2) throw new Error('injected-close-commit-ledger-fail');
+          appendFileSync(path, line, 'utf8');
+        },
+      },
+    })).toThrow('rolled back active.json; freeze preserved');
+    expect(readFileSync(activePath, 'utf8')).toBe(activeBeforeFail);
+    expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+
+    // 1f. Double failure on assign (commit ledger AND rollback renameSync both fail) cleans .restore.tmp and fails closed (HOTFIX-DBL cannot bypass freeze)
+    const assignDblRoot = mkdtempSync(join(tmpdir(), 'incident-assign-dbl-'));
+    dirs.push(assignDblRoot);
+    openIncident({ stateRoot: assignDblRoot, policy, incidentId: 'inc-assign-dbl', openedBy: 'OP', commander: 'TC', summary: 'assign double fault' });
+    let assignDblLedger = 0;
+    let assignDblRename = 0;
+    expect(() => assignIncidentEmergencyCells({
+      stateRoot: assignDblRoot,
+      actor: 'TC',
+      cells: ['HOTFIX-DBL'],
+      fsOps: {
+        appendLedgerLine: (path, line) => {
+          assignDblLedger += 1;
+          if (assignDblLedger === 2) throw new Error('injected-assign-dbl-ledger-fail');
+          appendFileSync(path, line, 'utf8');
+        },
+        renameSync: (from, to) => {
+          assignDblRename += 1;
+          if (assignDblRename === 2) throw new Error('injected-assign-dbl-restore-fail');
+          renameSync(from, to);
+        },
+      },
+    })).toThrow('rollback also failed');
+    expect(readdirSync(join(assignDblRoot, 'incident-mode')).some((name) => name.includes('.restore.tmp'))).toBe(false);
+    expect(checkIncidentFreeze(assignDblRoot, 'rail', { emergencyRepairCell: 'HOTFIX-DBL' }).frozen).toBe(true);
+    expect(runIncidentCli(['status'], { ...deps, stateRoot: assignDblRoot }).exitCode).toBe(1);
+
+    // 1g. Double failure on close (commit ledger AND rollback renameSync both fail) preserves original active state in active.json.closing and keeps freeze active
+    const doubleRoot = mkdtempSync(join(tmpdir(), 'incident-double-fail-'));
+    dirs.push(doubleRoot);
+    openIncident({ stateRoot: doubleRoot, policy, incidentId: 'inc-dbl', openedBy: 'OP', commander: 'TC', summary: 'double fault' });
+    let dblCalls = 0;
+    let dblRenames = 0;
+    expect(() => closeIncident({
+      stateRoot: doubleRoot,
+      closedBy: 'TC',
+      rootCause: 'double-fault',
+      fsOps: {
+        appendLedgerLine: (path, line) => {
+          dblCalls += 1;
+          if (dblCalls === 2) throw new Error('injected-dbl-ledger-fail');
+          appendFileSync(path, line, 'utf8');
+        },
+        renameSync: (from, to) => {
+          dblRenames += 1;
+          if (dblRenames === 2) throw new Error('injected-dbl-rollback-fail');
+          renameSync(from, to);
+        },
+      },
+    })).toThrow('rollback also failed');
+    const closingFile = join(doubleRoot, 'incident-mode', 'active.json.closing');
+    expect(existsSync(closingFile)).toBe(true);
+    expect((JSON.parse(readFileSync(closingFile, 'utf8')) as { id: string }).id).toBe('inc-dbl');
+    expect(checkIncidentFreeze(doubleRoot, 'land').frozen).toBe(true);
+    expect(runIncidentCli(['status'], { ...deps, stateRoot: doubleRoot }).exitCode).toBe(1);
+
+    const eventsAfterWriteFail = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { event: string });
+    expect(eventsAfterWriteFail.some((e) => e.event === 'incident.opened')).toBe(true);
+    expect(eventsAfterWriteFail.some((e) => e.event === 'incident.commit-pending')).toBe(true);
+    expect(eventsAfterWriteFail.some((e) => e.event === 'incident.write-failed')).toBe(true);
+    expect(eventsAfterWriteFail.some((e) => e.event === 'incident.cells-assigned')).toBe(false);
+    expect(eventsAfterWriteFail.some((e) => e.event === 'incident.report')).toBe(false);
+    expect(eventsAfterWriteFail.some((e) => e.event === 'incident.closed')).toBe(false);
+
+    // 2a. Corrupt JSON / partial schema read failure records incident.read-failed, blocks unverified progress, and preserves file
+    const partialCorrupt = JSON.stringify({ schema: 1, status: 'open', id: 'x', frozen: { land: false } });
+    writeFileSync(activePath, partialCorrupt, 'utf8');
+    expect(runIncidentCli(['status'], deps).exitCode).toBe(1);
+    expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+    expect(checkIncidentFreeze(root, 'rail', { emergencyRepairCell: 'HOTFIX-1' }).frozen).toBe(true);
+    expect(readFileSync(activePath, 'utf8')).toBe(partialCorrupt);
+
+    const corruptRaw = '{corrupt-incident-json';
+    writeFileSync(activePath, corruptRaw, 'utf8');
+    const statusCorrupt = runIncidentCli(['status'], deps);
+    expect(statusCorrupt.exitCode).toBe(1);
+    expect(statusCorrupt.output).toContain('INCIDENT READ ERROR');
+    expect(runIncidentCli(['open', '--id', 'inc-new', '--commander', 'TC', '--summary', 'must not overwrite'], deps).exitCode).toBe(1);
+    expect(readFileSync(activePath, 'utf8')).toBe(corruptRaw);
+    expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+    expect(checkIncidentFreeze(root, 'rail', { emergencyRepairCell: 'HOTFIX-1' }).frozen).toBe(true);
+    expect(checkIncidentReportDue(root, new Date(nowMs)).readError).toBeTruthy();
+
+    // 2b. Unreadable active.json (chmod 0000 file + chmod 0000 parent dir) on non-root hosts fails closed without ENOENT false-negative
+    if ((process.getuid?.() ?? 1) !== 0) {
+      writeFileSync(activePath, activeBeforeFail, 'utf8');
+      chmodSync(activePath, 0o000);
+      try {
+        expect(runIncidentCli(['status'], deps).exitCode).toBe(1);
+        expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+      } finally {
+        chmodSync(activePath, 0o644);
+      }
+
+      chmodSync(incidentDir, 0o000);
+      try {
+        expect(runIncidentCli(['status'], deps).exitCode).toBe(1);
+        expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+      } finally {
+        chmodSync(incidentDir, 0o755);
+      }
+    }
+
+    // 2c. Broken / dangling symlink at active.json is not ENOENT absence — fails closed and refuses overwrite
+    rmSync(activePath, { force: true });
+    symlinkSync(join(incidentDir, 'missing-target.json'), activePath);
+    expect(lstatSync(activePath).isSymbolicLink()).toBe(true);
+    expect(runIncidentCli(['status'], deps).exitCode).toBe(1);
+    expect(runIncidentCli(['open', '--id', 'inc-symlink-overwrite', '--commander', 'TC', '--summary', 'blocked'], deps).exitCode).toBe(1);
+    expect(lstatSync(activePath).isSymbolicLink()).toBe(true);
+    expect(checkIncidentFreeze(root, 'land').frozen).toBe(true);
+    expect(checkIncidentFreeze(root, 'rail', { emergencyRepairCell: 'HOTFIX-1' }).frozen).toBe(true);
+    rmSync(activePath, { force: true });
+
+    const eventsAfterReadFail = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { event: string });
+    expect(eventsAfterReadFail.some((e) => e.event === 'incident.opened')).toBe(true);
+    expect(eventsAfterReadFail.some((e) => e.event === 'incident.read-failed')).toBe(true);
   });
 });

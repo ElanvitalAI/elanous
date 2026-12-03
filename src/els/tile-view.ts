@@ -26,6 +26,8 @@ export interface TileInput {
   /** Short right-hand tag in the title bar (seat or command tail). */
   readonly tag?: string;
   readonly remote?: boolean;
+  /** ELS-TILE-REMOTE-LIVE: remote pane host is unreachable or its live screen read failed/timed out. */
+  readonly offline?: boolean;
   /** The pane's last ANSI screen (`[screen …]` header allowed); undefined = nothing yet. */
   readonly screen?: string;
   readonly closed?: boolean;
@@ -87,6 +89,7 @@ function tileLines(tile: TileInput | undefined, w: number, h: number, focused: b
   let content: string[] = [];
   if (tile?.hole) content = [];
   else if (tile?.closed) content = ['closed'];
+  else if (tile?.offline) content = ['offline'];
   else if (tile?.remote && tile.screen === undefined) content = ['remote · title only'];
   else if (tile && (tile.screen === undefined || stripHeader(tile.screen).trim() === '')) content = ['waiting'];
   else if (tile) content = bottomRows(tile.screen!, body);

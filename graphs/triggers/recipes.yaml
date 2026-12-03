@@ -70,6 +70,25 @@ res-roster-stop:
 res-roster-report:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-report'
   timeout_ms: 60000 # one samples read, two writes, ≤ 1 incident raise.
+# GUARDIAN-VM-AUTOSCALE-ONOFF (0.4.5) — guardian-vm-autoscale graph steps (src/res-graphs/vm-autoscale.ts · policy graphs/policies/guardian-vm-autoscale.yaml).
+res-autoscale-facts:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-autoscale.ts" facts'
+  timeout_ms: 120000 # JSON reads ⊕ one cloud-vm.sh map ⊕ the resource facts read.
+res-autoscale-guard:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-autoscale.ts" guard'
+  timeout_ms: 600000 # one vm-stop-guard per due stop (≤ 30 s) ⊕ one cloud status per start candidate (≤ 120 s).
+res-autoscale-decide:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-autoscale.ts" decide'
+  timeout_ms: 60000 # one Jev call (site timeout 8 s) or none.
+res-autoscale-act:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-autoscale.ts" act'
+  timeout_ms: 960000 # cloud-vm.sh start/stop waits for the instance state (≤ 900 s).
+res-autoscale-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-autoscale.ts" verify'
+  timeout_ms: 180000 # one cloud-vm.sh status (≤ 120 s) ⊕ ≤ 1 incident raise.
+res-autoscale-report:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-autoscale.ts" report'
+  timeout_ms: 30000 # one JSON write.
 res-lease-route:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" lease-route'
   timeout_ms: 30000 # Reads leases.json.
@@ -204,8 +223,10 @@ admin-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent admin tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # one v2 tick: observe (instance setting ⊕ one ledger read ⊕ link) + ≤12 cards (local mail only · LLM 0).
 memory-steward-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent memory-steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
-  timeout_ms: 180000 # one v2 tick: observe (pack + seat memory hygiene) + ≤8 seat consolidations + canary recall quiz (LLM 0).
+  # MEMORY-STEWARD-NEVER-RAN(오류 삼킴 수리): 틱의 자체 출력·에러를 /dev/null 대신 상태 루트의 로그에 남긴다 —
+  # $HOME = 틱 CLI의 기본 상태 루트 베이스(~/.elanous)와 같은 사용자 홈. outcome echo 는 여전히 그래프 러너의 stdout 으로 간다.
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent memory-steward tick --json >>"$HOME/.elanous/loop-agents/memory-steward/tick.log" 2>&1 && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 180000 # one v2 tick: observe (pack + seat memory hygiene) + ≤8 seat consolidations + canary recall quiz (LLM 0 · voice 턴은 agent.yaml timeout_s 40s 총 예산).
 review-loop-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).

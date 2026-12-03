@@ -282,7 +282,8 @@ describe('Claude ACP subscription authentication', () => {
     Object.assign(agent, { connection: {
       newSession: async () => ({ sessionId: 'grok-session', models: { currentModelId: 'grok-default',
         availableModels: [{ modelId: 'grok-default', name: 'Default' }, { modelId: 'grok-fast', name: 'Fast' }] } }),
-      extMethod: async (method: string, params: unknown) => { calls.push({ method, params }); },
+      // ACP-SDK-2X — vendor requests go through the link's `request` (sent verbatim, as SDK 1.5's extMethod did).
+      request: async (method: string, params: unknown) => { calls.push({ method, params }); return {}; },
     } });
     const sessionId = await agent.newSession();
     expect(await agent.selectSessionModel(sessionId, 'fast')).toEqual({ modelId: 'grok-fast', name: 'Fast' });

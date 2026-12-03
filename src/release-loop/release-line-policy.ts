@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../debug/log.js';
 
 export interface ReleaseLineTransition {
   readonly published: string;
@@ -43,7 +44,15 @@ export function parseReleaseLineTransitions(yamlText: string): readonly ReleaseL
 export function releaseLineTransitions(
   policyPath = join(import.meta.dir, '../../packs/release-ops/policy.yaml'),
 ): readonly ReleaseLineTransition[] {
-  return parseReleaseLineTransitions(readFileSync(policyPath, 'utf8'));
+  try {
+    return parseReleaseLineTransitions(readFileSync(policyPath, 'utf8'));
+  } catch (error) {
+    debug.log('release.release-line-policy', 'read-failed', {
+      policyPath,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
 }
 
 /** Return the policy-declared next release version after `published`, or null when normal patch +1 applies. */

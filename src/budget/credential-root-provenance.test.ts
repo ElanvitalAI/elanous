@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { codexCredentialRoot, quotaSignalDir } from './codex-reset-credit-state.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 
 const prior = { dir: process.env.ELANOUS_STATE_DIR, src: process.env.ELANOUS_STATE_DIR_SOURCE, xdg: process.env.XDG_CONFIG_HOME };
 afterEach(() => {
@@ -38,5 +39,20 @@ describe('codexCredentialRoot — 「명시」인지 출처로 가른다', () =>
     expect(codexCredentialRoot()).toBe('/tmp/some-root');
     process.env.ELANOUS_STATE_DIR_SOURCE = '';
     expect(codexCredentialRoot()).toBe('/tmp/some-root');
+  });
+
+  // TEST-ISOLATION-HOLES (12-03): codex-account-rotation.test isolated through setElanousConfigDir, yet its
+  //   codex-quota-signal-*.json landed in the inherited ELANOUS_STATE_DIR (the operator's store).
+  test('an explicit config-dir override wins over an inherited ELANOUS_STATE_DIR — the signal sits beside auth.json', () => {
+    process.env.ELANOUS_STATE_DIR = '/tmp/inherited-operating-root';
+    delete process.env.ELANOUS_STATE_DIR_SOURCE;
+    setElanousConfigDir('/tmp/holes-config-override');
+    try {
+      expect(codexCredentialRoot()).toBe('/tmp/holes-config-override');
+      expect(quotaSignalDir()).toBe('/tmp/holes-config-override/budget');
+    } finally {
+      resetElanousConfigDir();
+    }
+    expect(codexCredentialRoot()).toBe('/tmp/inherited-operating-root');
   });
 });

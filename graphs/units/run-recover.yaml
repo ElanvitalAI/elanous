@@ -1,0 +1,30 @@
+# HARNESS-GRAPH-SLICE-2C — 회수 노드: 하니스 런의 좀비 회수·재실행 판단(옛 런 슈퍼바이저 몫 · run-doctor 아래로 강등).
+# 몸 = src/self-dev/run-supervisor.ts decideNextRun (재구현 아님 · handler:run-recover-decide 가 그대로 부른다).
+#   rerun        = 다시 건다(일시 실패 · 상류가 풀림 · 최신 main 위 재발사)  → 하니스 그래프가 dispatch 로 되돌린다
+#   repair       = 수리 조각을 더한다(산출물 결함 · 골 과대)               → 재저작
+#   needs-human  = 멈춘다(상한 · 진동 · 모름)
+#   failed       = 판단할 근거(런 결과)가 없다
+# ⛔ recover@1 과 다르다 — 그것은 «착지 거부 한 건»의 회수 유닛(pr-land-recovery · 호출자 9)이다.
+graph_id: run-recover
+version: 1
+entry_node: decide
+terminal_nodes: [rerun, repair, needs-human, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [rerun, repair, needs-human, failed]
+nodes:
+  - node_id: decide
+    kind: agent
+    recipe: 'handler:run-recover-decide'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: rerun, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: repair, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - from: decide
+    on: outcome
+    map: { rerun: rerun, repair: repair, needs-human: needs-human, failed: failed }
+    fallback: [{ node: needs-human, requires: [] }]

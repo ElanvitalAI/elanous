@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { sshHostsWithRole } from '../../ssh/ssh-hosts.js';
 import { appendBlockAnswer, blockAnswersPath, readBlockAnswers } from '../work-pull/block-answers.js';
 import { applyBlockAnswer, blockAnswerKpi, blockFacts, decideBlockAnswer, type Applied, type ApplyDeps, type BlockAnswerDecision, type BlockAnswerPolicy, type BlockFacts, type OpenBlock } from './block-answer.js';
 import { PACKAGE_ROOT } from './system-senders.js';
@@ -91,7 +92,8 @@ export function liveFactsReader(nowMs: number): (b: OpenBlock) => BlockFacts {
     // A failed lookup is null (facts.runner 'unknown' → no E rule answers) · no lookup for the topic = undefined.
     let lookup: { state?: 'none' | 'live' | 'stale'; line: string } | null | undefined;
     if (lookupId) { try { lookup = lookups(lookupId, b, cells as unknown as LookupCell[], readPrs()); } catch { lookup = null; } }
-    return blockFacts({ block: b, cells, prs: readPrs(), nowMs, pull, ...(lookup !== undefined ? { lookup } : {}) });
+    const pregateHosts = sshHostsWithRole('pregate').map((host) => host.name);
+    return blockFacts({ block: b, cells, prs: readPrs(), nowMs, pull, pregateHosts, ...(lookup !== undefined ? { lookup } : {}) });
   };
 }
 

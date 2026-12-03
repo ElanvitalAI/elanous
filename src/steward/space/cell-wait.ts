@@ -20,6 +20,8 @@
 // (same sources the steward already reads) · 수복과 인계 = when the verdict/receipt lands the cell is active again and
 // `eln work next` hands it back first (exit 4 = continue your own cell).
 
+import { BINDING_UNKNOWN_WHY } from '../../land-graph/binding-unknown.js';
+
 export type CellWait = 'hold' | 'awaiting-land' | 'awaiting-verdict' | 'awaiting-receipt' | 'awaiting-judge';
 
 /** green-triage lanes that change «ready for a hand»: judge = lane a (JUD signs) · evidence = lane b (one hand). Lane c
@@ -74,9 +76,20 @@ export function cellWaitOf(cellId: string, facts: WaitFacts): CellWait | null {
 export const handLeaseMinutes = (cellId: string, lanes: CellLanes | undefined, leaseMinutes: number): number =>
   (lanes?.cells[cellId] === 'evidence' && lanes.holdMin !== undefined ? Math.max(leaseMinutes, lanes.holdMin) : leaseMinutes);
 
-/** green-triage → the lanes (lane a ⊕ lane b ids · lane c not stored) ⊕ the lane-b hold. */
-export function lanesOfTriage(rows: { readonly judge: readonly { readonly id: string }[]; readonly evidence: readonly { readonly id: string }[] }, holdMin?: number): CellLanes {
+/** WORK-NEXT-UNBOUND-MERGED-WAITS (12-03 20:3x · 27 hands idle, every `work next` = exit 4 on a merged cell): a lane-c row whose
+ *  every cited merged PR is only «binding unknown» (the judge butler's PR-meta cache reads PRs of its CURRENT board only, so a
+ *  merged cell parked on a later board is never bound) is not supply — its next move is the butler's read, not a hand's. It
+ *  waits on the judge (lane a) instead of being handed back as WIP 1 to its last writer, or re-offered to the pool by the block
+ *  clock (BUS-EVENT-SOURCED-MEMORY: three hands re-verified the same merged PR, 6 pass each, then parked it again). */
+function awaitsBinding(row: { readonly mergedPrs?: readonly number[]; readonly notMine?: readonly string[] }): boolean {
+  return !row.mergedPrs?.length && !!row.notMine?.length && row.notMine.every((why) => why.includes(BINDING_UNKNOWN_WHY));
+}
+
+/** green-triage → the lanes (lane a ⊕ lane b ids · lane c not stored · a lane-c row awaiting the butler's binding read = lane a)
+ *  ⊕ the lane-b hold. */
+export function lanesOfTriage(rows: { readonly judge: readonly { readonly id: string }[]; readonly evidence: readonly { readonly id: string }[]; readonly supply?: readonly { readonly id: string; readonly mergedPrs?: readonly number[]; readonly notMine?: readonly string[] }[] }, holdMin?: number): CellLanes {
   const cells: Record<string, HandLane> = {};
+  for (const r of rows.supply ?? []) if (awaitsBinding(r)) cells[r.id] = 'judge';
   for (const r of rows.evidence) cells[r.id] = 'evidence';
   for (const r of rows.judge) cells[r.id] = 'judge';
   return { cells, ...(holdMin !== undefined ? { holdMin } : {}) };

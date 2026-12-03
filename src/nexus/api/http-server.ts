@@ -60,6 +60,7 @@ import {
 import {
   GRAPH_RUNS_PATH,
   handleGraphRunsRoute,
+  isGraphRunsRoutePath,
   type GraphRunsRouteDeps,
 } from "./graph-runs-route.js";
 import {
@@ -525,6 +526,7 @@ import { handleIntakeRoutePost } from "./intake-route.js";
 import { corsPreflight, jsonResponse } from "./json-response.js";
 import { projectRemoteElsHosts } from "../worker-registry/els-projection.js";
 import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH, elsAgentsRoute } from "./els-agents-route.js";
+import type { SubagentUxProjection } from "../worker-registry/subagent-ux.js";
 import type { WorkerRegistrySnapshot } from "../worker-registry/types.js";
 import { isPublicRoute } from "./public-routes.js";
 import { handleSchedulesActionPost } from "./schedules-action.js";
@@ -667,6 +669,8 @@ import {
   type MembersApi,
 } from "../members/members-api.js";
 import { createMemberStore, type MemberStore } from "../members/member-store.js";
+import { createNexusRoomsApi } from "../../rooms/rooms-nexus.js";
+import type { RoomsApi } from "../../rooms/rooms-api.js";
 import { openDeploymentApprovalStore } from "../members/deployment-approval-store.js";
 import {
   openDeploymentGrantStore,
@@ -1665,6 +1669,27 @@ export function routeBareWebChatHostRequest(
   );
 }
 
+/** ROOMS-LEDGER-P0 — one Rooms API per daemon (lazy · 내부 문서 `ELANOUS-ROOMS` §4). */
+let nexusRoomsSingleton: RoomsApi | undefined;
+function nexusRoomsApi(opts: { metaApi?: Parameters<typeof checkAuth>[1] }): RoomsApi {
+  if (nexusRoomsSingleton) return nexusRoomsSingleton;
+  // Members server only (same switch as defaultMembersApi): signed-in members and their enterprise spaces.
+  const memberStore = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ? createMemberStore() : undefined;
+  nexusRoomsSingleton = createNexusRoomsApi({
+    isOwner: (request) => (opts.metaApi ? checkAuth(request, opts.metaApi) : false),
+    ...(memberStore
+      ? {
+          memberForSession: (token: string) => {
+            const member = memberStore.memberForSession(token, new Date().toISOString());
+            return member && memberStore.activeForAuth(member.id) ? { id: member.id, name: member.name } : null;
+          },
+          orgsForMember: (memberId: string) => memberStore.orgsForMember(memberId),
+        }
+      : {}),
+  });
+  return nexusRoomsSingleton;
+}
+
 function defaultMembersApi(
   appHost?: object,
   capabilityProviders?: GraphCapabilityRegistry,
@@ -1898,6 +1923,8 @@ export type NexusWsBridgeInit = Omit<WsBridgeOpts, "hostname" | "port">;
 export interface NexusHttpServerOpts {
   /** Nexus-owned worker registry snapshot; never supplied by a TUI request. */
   workerRegistrySnapshot?: () => WorkerRegistrySnapshot;
+  /** SUBAGENT-WORKING-UX: canonical Worker Registry projection shared across header, els, TUI, and desktop/PWA. */
+  subagentUx?: () => SubagentUxProjection | undefined;
   /** Test seam for HQ's read-only release ledger; production reads this Nexus instance's checklist. */
   checklistReader?: (version: string) => Checklist;
   /** Grant metadata supplied by the host; without it credential health remains unmeasured. */
@@ -1929,7 +1956,7 @@ export interface NexusHttpServerOpts {
   taskAgentStatePath?: string;
   cardFollowup?: CardFollowupJobs;
   /** GRAPH-RUN-DETACHED stage 1a: start a graph run owned by this process, outside any turn (bearer only). */
-  graphRuns?: Pick<GraphRunsRouteDeps, "host">;
+  graphRuns?: Pick<GraphRunsRouteDeps, "host" | "root">;
   skillExec?: SkillExecJobs;
   execRequests?: ExecRequestRunner;
   spaceGoals?: GoalTabStore;
@@ -3752,6 +3779,12 @@ retry.addEventListener('click',async()=>{
     pathname,
     opts.workflowDaemon,
   );
+  // ROOMS-LEDGER-P0 — Rooms answer their own identity (owner bearer or member session) before the default gate.
+  const roomsRoute = pathname === "/v1/rooms" || pathname.startsWith("/v1/rooms/");
+  if (roomsRoute && method !== "OPTIONS") {
+    const response = await nexusRoomsApi(opts).handle(req);
+    if (response) return response;
+  }
   const orgMarketRoute =
     !!opts.orgMarketApi &&
     (pathname === "/v1/members/me/markets" ||
@@ -3838,7 +3871,7 @@ retry.addEventListener('click',async()=>{
   // GET passed the /v1 default gate above; stop also needs the operator (the els door allows a seatless caller).
   if (pathname === ELS_AGENTS_PATH) {
     if (method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
-    const answer = await elsAgentsRoute().list();
+    const answer = await elsAgentsRoute(opts.subagentUx).list();
     return jsonResponse(answer.body, answer.status);
   }
   if (pathname === ELS_AGENTS_STOP_PATH) {
@@ -4704,6 +4737,17 @@ retry.addEventListener('click',async()=>{
       ? handleProjectsGet()
       : handleProjectsPost(req, opts.projectFolderRoots);
   }
+  // DESKTOP-PROJECT-KNOWLEDGE — Project panel: instructions + knowledge files (project-knowledge-route.ts).
+  if (pathname.startsWith("/v1/projects/") && pathname.includes("/knowledge")) {
+    const { isProjectKnowledgePath, handleProjectKnowledge } = await import("./project-knowledge-route.js");
+    if (isProjectKnowledgePath(pathname)) {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+        return jsonResponse({ error: "unauthorized" }, 401);
+      return handleProjectKnowledge(req, pathname, {
+        ...(opts.projectFolderRoots ? { folderRoots: opts.projectFolderRoots } : {}),
+      });
+    }
+  }
   if (
     pathname.startsWith("/v1/projects/") &&
     pathname.endsWith("/autopsy") &&
@@ -4758,6 +4802,20 @@ retry.addEventListener('click',async()=>{
       return jsonResponse({ error: "forbidden" }, 403);
     const { handleHqQuery } = await import("../../kit/hq-query-gate/serve.js");
     return handleHqQuery(req);
+  }
+  // REMOTE-SEAT-MAIL-HQ — a remote seat TUI's inbox as one SSE stream (HQ seat bell → `inbox` frame). Same allow rule as `/hq/q`.
+  if (pathname === "/hq/mail/stream" || pathname === "/hq/mail/stream/stats") {
+    const peerAddress = (
+      server as BunServerLike & {
+        requestIP?: (request: Request) => { address: string } | null;
+      }
+    ).requestIP?.(req)?.address;
+    const { tailnetOrLoopback } = await import("../../kit/hq-query-gate/index.js");
+    if (!tailnetOrLoopback(peerAddress, req.headers.get("host") ?? new URL(req.url).host))
+      return jsonResponse({ error: "forbidden" }, 403);
+    const { liveHqMailStream } = await import("../../kit/remote-hand/hq-mail-stream.js");
+    if (pathname === "/hq/mail/stream/stats") return jsonResponse(liveHqMailStream().stats(), 200);
+    return liveHqMailStream().handle(req);
   }
   if (pathname === OPS_BOARD_PATH && (method === "GET" || method === "POST")) {
     const peerAddress = (
@@ -4821,6 +4879,70 @@ retry.addEventListener('click',async()=>{
       });
       return jsonResponse({ error: "task-agent-ledger-unreadable" }, 503);
     }
+  }
+  // DESKTOP-HOME-FIRST-SCREEN — the desktop Home in one read (desktop-home-route.ts): open decisions (the same answer as
+  // GET /v1/decisions?status=open) · working workers · active Elans · panels with no source yet say which cell brings it.
+  if (pathname === "/v1/desktop/home") {
+    const { handleDesktopHome } = await import("./desktop-home-route.js");
+    const authorize = (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi);
+    return handleDesktopHome(req, {
+      authorize,
+      listOpenDecisions: async () => {
+        const answer = await handleDecisions(
+          new Request(new URL(`${DECISIONS_PATH}?status=open`, req.url)),
+          // Already the owner (handleDesktopHome checked); the inner read carries no transport facts to re-check.
+          { ...opts.decisions, authorize: () => true },
+        );
+        if (!answer.ok) throw new Error(`decisions ${answer.status}`);
+        return ((await answer.json()) as { decisions?: [] }).decisions ?? [];
+      },
+      ...(opts.workerRegistrySnapshot ? { workerSnapshot: opts.workerRegistrySnapshot } : {}),
+      listElans: () => {
+        const { join: joinElanPath } = require("node:path") as typeof import("node:path");
+        const { effectiveInstanceRoot } = require("../../instance/resolve.js") as typeof import("../../instance/resolve.js");
+        const { createElanLedger } = require("../../loop-agent/v5/elan-ledger.js") as typeof import("../../loop-agent/v5/elan-ledger.js");
+        return createElanLedger(joinElanPath(effectiveInstanceRoot(), "elans", "ledger"), () => new Date()).list();
+      },
+      // DESKTOP-ORGAN-WATCH-VIEW — organs at work (not dissolved), each with its board progress.
+      listOrgans: () => {
+        const { effectiveInstanceRoot } = require("../../instance/resolve.js") as typeof import("../../instance/resolve.js");
+        const { workCanvasRuntime } = require("../../work-canvas/index.js") as typeof import("../../work-canvas/index.js");
+        const { workBoard } = require("../../work-canvas/work-board.js") as typeof import("../../work-canvas/work-board.js");
+        const runtime = workCanvasRuntime(effectiveInstanceRoot());
+        return runtime.store.list().filter((row) => !row.dissolved).map((row) => {
+          const board = workBoard(runtime.store.all(row.organ) ?? [], runtime.policy, new Date());
+          return {
+            organ: row.organ,
+            title: board.title,
+            captain: board.captain,
+            done: board.progress.done,
+            total: board.progress.total,
+            needsYou: board.columns.some((column) => column.cards.some((card) => card.status === "needs-you")),
+            lastAt: row.lastAt ?? row.updatedAt,
+          };
+        });
+      },
+    });
+  }
+  // DESKTOP-WORK-CANVAS · ARTIFACTS-LEDGER — organ-event@1 store (append · long-poll read) · the Kanban board · the
+  // artifacts shelf and its files (src/work-canvas/work-canvas-api.ts). Owner credential only.
+  if (
+    pathname === "/v1/organs" || pathname.startsWith("/v1/organs/") || pathname.startsWith("/v1/work/") ||
+    pathname === "/v1/artifacts" || pathname.startsWith("/v1/artifacts/")
+  ) {
+    const { handleWorkCanvas } = await import("../../work-canvas/work-canvas-api.js");
+    const { workCanvasRuntime } = await import("../../work-canvas/index.js");
+    const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
+    const instanceRoot = effectiveInstanceRoot();
+    const runtime = workCanvasRuntime(instanceRoot);
+    const answer = await handleWorkCanvas(req, {
+      authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      store: runtime.store,
+      ledger: runtime.ledger,
+      policy: runtime.policy,
+      graphRunsDir: join(instanceRoot, "graph-runs"),
+    });
+    if (answer) return answer;
   }
   if (method === "GET" && pathname === DECISIONS_PATH) {
     return handleDecisions(req, {
@@ -4922,6 +5044,13 @@ retry.addEventListener('click',async()=>{
     return dispatchPersonaRoute(req, pathname) as Promise<Response>;
   }
 
+  if (isGraphRunsRoutePath(method, pathname)) {
+    return (await handleGraphRunsRoute(req, pathname, {
+      ...opts.graphRuns,
+      trusted: graphRunBearer(req, opts),
+    }))!;
+  }
+
   // PLUGIN-READINESS-STATUS: secret-free installed plugin readiness checklist (GET /v1/plugins/readiness[/:name]).
   if (
     method === "GET" &&
@@ -4939,7 +5068,6 @@ retry.addEventListener('click',async()=>{
     );
     if (readinessRes) return readinessRes;
   }
-
   // Mutation routes (PR ι) — POST/PATCH/DELETE on /v1/nexus/tabs[/:id[/action]].
   // Templates POST handled here too (PR κ).
   // Config / secrets PUT/POST/DELETE here too (PR μ).
@@ -4964,12 +5092,6 @@ retry.addEventListener('click',async()=>{
       if (!opts.metaApi || !checkAuth(req, opts.metaApi))
         return jsonResponse({ error: "unauthorized" }, 401);
       return (opts.skillExec ?? defaultSkillExecJobs()).post(req);
-    }
-    if (method === "POST" && pathname === GRAPH_RUNS_PATH) {
-      return (await handleGraphRunsRoute(req, pathname, {
-        ...opts.graphRuns,
-        trusted: graphRunBearer(req, opts),
-      }))!;
     }
     if (method === "POST" && pathname === CARD_FOLLOWUP_PATH) {
       if (!opts.metaApi || !checkAuth(req, opts.metaApi))

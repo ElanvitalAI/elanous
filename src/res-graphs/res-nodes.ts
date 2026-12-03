@@ -20,6 +20,8 @@ import {
   releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, writeBoard, type Lease,
 } from './burst.js';
 import { loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
+import { activeHolds, classifyStartFailure, readAbsent, redactTail } from '../kit/res-organs/index.js';
+import { readVmOrgans } from '../kit/res-organs/live.js';
 
 export interface NodeContext {
   graphId?: string; runId?: string;
@@ -101,13 +103,29 @@ function ledgerRate(host: string, seat: string): number | null {
   } catch { return null; }
 }
 
+/** The start failure reason word (first matching rule of vm-organs.yaml · `unknown` when none or the file is unreadable). */
+export function startFailureReason(text: string): string {
+  const pol = readVmOrgans();
+  return pol ? classifyStartFailure(text, pol.startFailure) : 'unknown';
+}
+/** Hosts the guardian holds now ⊕ hosts absent from the cloud list (kit/res-organs) — never picked by the ready pool. */
+export function guardianBlockedHosts(r: string, now: Date): Map<string, string> {
+  const out = new Map<string, string>();
+  try { for (const [h, hold] of activeHolds(r, now.getTime())) out.set(h, `held until ${hold.until}: ${hold.why}`); } catch { /* no holds */ }
+  try { for (const a of readAbsent(r)) out.set(a.host, `absent since ${a.since}`); } catch { /* no overlay */ }
+  return out;
+}
+
 // ── ready pool ───────────────────────────────────────────────────────────────
 export function readyPick(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const r = root(ctx);
   const hosts = Array.isArray(ctx.nodeInput?.hosts) ? ctx.nodeInput!.hosts as string[] : [...BURST_HOSTS];
   const maxAge = typeof ctx.nodeInput?.max_age_days === 'number' ? ctx.nodeInput.max_age_days : READY_MAX_AGE_DAYS;
-  const stale = staleHosts(r, hosts, maxAge, now);
-  if (!stale.length) return { outcome: 'none', evidence: 'no stale burst host' };
+  // GUARDIAN-FULL-ELAN: a host the guardian holds (start → fail → stop loop · a start that failed for a known reason) or the
+  // cloud no longer lists is not picked — 12-03 one cloud host was started, failed and stopped every 4 min for an hour.
+  const blocked = guardianBlockedHosts(r, now);
+  const stale = staleHosts(r, hosts, maxAge, now).filter(s => !blocked.has(s.host));
+  if (!stale.length) return { outcome: 'none', evidence: blocked.size ? `no stale burst host (held/absent: ${[...blocked.keys()].join(',')})` : 'no stale burst host' };
   const pick = stale[0]!;
   if (!live(ctx)) return shadow(ctx, { readyPool: pick.host, why: pick.why, steps: ['start', 'sanitize', 'catchup', 'auth', 'smoke', 'mark', 'stop'] }, now);
   // The ready run holds an internal 90-minute lease: one permit/budget/drain model, and a crashed run is drained at ttl.
@@ -234,8 +252,11 @@ export function leaseStart(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const lease = loadLeases(r).find(l => l.id === run.leaseId);
   if (!lease) return { outcome: 'fail', error: `lease ${run.leaseId} vanished` };
   const res = lease.local ? { status: 0, stdout: 'local lease: no start', stderr: '' } : actuate(deps, 'start', run.host, run.leaseId);
-  receipt(r, { kind: 'step-start', host: run.host, lease: lease.id, exit: res.status }, now);
-  if (res.status !== 0) { updateLease(r, lease.id, { state: 'failed', note: `start exit ${res.status}` }); return { outcome: 'fail', error: res.stderr.slice(-300) }; }
+  // GUARDIAN-FULL-ELAN: a failed start keeps WHY (graphs/policies/vm-organs.yaml start_failure) on the lease and its receipt —
+  // 12-03 four «start exit 1» hid «the cloud credentials are not on this host» for an hour.
+  const failReason = res.status !== 0 ? startFailureReason(`${res.stderr}\n${res.stdout}`) : null;
+  receipt(r, { kind: 'step-start', host: run.host, lease: lease.id, exit: res.status, ...(failReason ? { reason: failReason, tail: redactTail(`${res.stderr} ${res.stdout}`) } : {}) }, now);
+  if (res.status !== 0) { updateLease(r, lease.id, { state: 'failed', note: `start exit ${res.status} (${failReason})`, failReason: failReason ?? 'unknown' }); return { outcome: 'fail', reason: failReason, error: redactTail(res.stderr, 300) }; }
   const started = updateLease(r, lease.id, { state: 'active', startedAt: now.toISOString(), endsAt: new Date(now.getTime() + lease.ttlMin * 60_000).toISOString(),
     ratePerHourUsd: lease.ratePerHourUsd ?? ledgerRate(run.host, seatState(ctx)) });
   issuePermit(r, started, ctx.graphId ?? 'res-burst-lease');

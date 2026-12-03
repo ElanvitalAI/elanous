@@ -56,6 +56,17 @@ export default function SpaceHomePage() {
   const [goalPilot, setGoalPilot] = useState(false);
   const [goalSubmitting, setGoalSubmitting] = useState(false);
   const [goalBusyRunId, setGoalBusyRunId] = useState<string | null>(null);
+  const [appLaunchStatus, setAppLaunchStatus] = useState<Record<string, 'success' | 'error'>>({});
+
+  const handleRunApp = (slug: string, href: string) => {
+    let opened: Window | null = null;
+    try {
+      opened = window.open(href, '_blank', 'noopener,noreferrer');
+    } catch {
+      opened = null;
+    }
+    setAppLaunchStatus((prev) => ({ ...prev, [slug]: opened ? 'success' : 'error' }));
+  };
 
   useEffect(() => {
     let active = true;
@@ -572,12 +583,49 @@ export default function SpaceHomePage() {
                       <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs">
                         <span className="font-medium text-muted-foreground">{appStatusLabel(app.status)}</span>
                         {app.href ? (
-                          <a
-                            href={app.href}
-                            className="font-medium text-primary underline-offset-4 hover:underline"
-                          >
-                            {app.kind === 'plugin' ? 'Install on Desktop' : 'Open App'}
-                          </a>
+                          app.kind === 'plugin' ? (
+                            <a
+                              href={app.href}
+                              className="font-medium text-primary underline-offset-4 hover:underline"
+                            >
+                              Install on Desktop
+                            </a>
+                          ) : (
+                            <div className="flex flex-col items-end gap-1">
+                              <button
+                                type="button"
+                                data-testid={`app-run-${app.slug}`}
+                                onClick={() => handleRunApp(app.slug, app.href!)}
+                                className="font-medium text-primary underline-offset-4 hover:underline"
+                              >
+                                Run
+                              </button>
+                              {appLaunchStatus[app.slug] === 'success' && (
+                                <span
+                                  data-testid={`app-run-status-${app.slug}`}
+                                  className="text-xs text-emerald-600 dark:text-emerald-400"
+                                >
+                                  Opened
+                                </span>
+                              )}
+                              {appLaunchStatus[app.slug] === 'error' && (
+                                <span
+                                  data-testid={`app-run-status-${app.slug}`}
+                                  className="text-xs text-destructive"
+                                >
+                                  Couldn&apos;t open —{' '}
+                                  <button
+                                    type="button"
+                                    data-testid={`app-run-retry-${app.slug}`}
+                                    onClick={() => handleRunApp(app.slug, app.href!)}
+                                    className="underline"
+                                  >
+                                    Retry
+                                  </button>
+                                </span>
+                              )}
+                            </div>
+                          )
                         ) : (
                           <Link
                             href="/apps"

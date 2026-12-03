@@ -3,14 +3,21 @@
 // AgentOutput & completion contract events (src/worker/contract.ts), and (a) LOOP-AGENT-SCALE-OUT
 // leased capsules (lease key = cell+head) through ONE spawn entry on Nexus WorkerRegistryStore.
 import { randomUUID } from 'node:crypto';
-import type {
-  UnifiedWorker,
-  UnifiedWorkerRegistry,
-  WorkerCompletionOutcome,
+import { mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  createUnifiedWorkerRegistry,
+  type UnifiedWorker,
+  type UnifiedWorkerRegistry,
+  type WorkerCompletionOutcome,
 } from '../../els/worker-registry.js';
 import type { OutputStreamName, ToolPhase, WorkerOwnEvent, WorkerState } from '../../worker/contract.js';
+import { getElanousConfigDirOverride } from '../../elanous-config-dir.js';
+import { redactSecretText } from '../../debug/secret-redaction.js';
+import { getTestStateRoot, nexusRootDir } from '../paths.js';
 import { workerStateBadge, type WorkerBadgeProjection } from './els-report.js';
-import type { WorkerRegistryStore } from './store.js';
+import { readSubagentUxFromStore, type SubagentUxProjection } from './subagent-ux.js';
+import { WorkerRegistryStore } from './store.js';
 import type { WorkerRow, WorkerWatchEvent } from './types.js';
 
 export type AgentWorkerKind = 'inline-agent' | 'pane-agent';
@@ -86,6 +93,9 @@ export interface AgentWorkerBridgeOpts {
   /** Optional UnifiedWorkerRegistry (els tab projection); when provided, background/pane-agent workers project as els child tabs. */
   readonly tabs?: UnifiedWorkerRegistry;
   readonly now?: () => Date;
+  /** SUBAGENT-WIP-INVISIBLE — the seat this process serves (a hand TUI): stamped as `capabilities.parentSeat` on every
+   *  spawn, so the census and the pull doors see «this seat waits on N children» (src/worker/waiting-on-children.ts). */
+  readonly seat?: string | null;
 }
 
 type ContractListener = (record: AgentWorkerContractRecord) => void;
@@ -109,6 +119,7 @@ export class AgentWorkerBridge {
   readonly store: WorkerRegistryStore;
   private readonly tabs: UnifiedWorkerRegistry | null;
   private readonly now: () => Date;
+  private readonly seat: string | null;
   private readonly live = new Map<string, LiveWorkerEntry>();
   private readonly contractLog: AgentWorkerContractRecord[] = [];
   private readonly contractListeners = new Set<ContractListener>();
@@ -118,6 +129,7 @@ export class AgentWorkerBridge {
     this.store = opts.store;
     this.tabs = opts.tabs ?? null;
     this.now = opts.now ?? (() => new Date());
+    this.seat = opts.seat?.trim() ? opts.seat.trim().toUpperCase() : null;
   }
 
   private emitContract(workerId: string, paneId: string | null, eventId: string | null, event: WorkerOwnEvent): AgentWorkerContractRecord {
@@ -182,6 +194,7 @@ export class AgentWorkerBridge {
       ...(input.budget ? { budget: input.budget } : {}),
       isolation: input.isolation ?? (isBackground ? 'isolated-session' : 'inline-isolated'),
       role: 'child',
+      ...(this.seat ? { capabilities: { parentSeat: this.seat } } : {}),
       desiredState: 'working',
       ...(paneId ? { paneId } : {}),
       eventId,
@@ -258,7 +271,15 @@ export class AgentWorkerBridge {
     if (!row || (entry && entry.terminal) || isTerminalWorkerState(row.actualState)) return null;
     const paneId = entry?.paneId ?? row.paneId;
     const eventId = `tool:${workerId}:${detail.name}:${detail.phase}`;
-    this.store.appendEvent({ workerId, type: 'tool', paneId, eventId });
+    const watchDetail = JSON.stringify({
+      name: detail.name,
+      phase: detail.phase,
+      ...(detail.ok !== undefined ? { ok: detail.ok } : {}),
+      ...(detail.summary ? { summary: redactSecretText(detail.summary) } : {}),
+    });
+    this.store.appendEvent({ workerId, type: 'tool', paneId, eventId, detail: watchDetail });
+    // SUBAGENT-WIP-INVISIBLE — a tool step is the child's heartbeat (a long child is not read stale while it works).
+    try { this.store.touchWorker(workerId); } catch { /* a missed beat only ages the row */ }
     return this.emitContract(workerId, paneId, eventId, {
       kind: 'tool',
       name: detail.name,
@@ -295,7 +316,8 @@ export class AgentWorkerBridge {
 
     const ok = detail.state === 'done';
     const nextState: WorkerState = ok ? 'done' : 'failed';
-    const summary = ok ? (detail.summary ?? '') : (detail.error ?? detail.summary ?? detail.state);
+    const rawSummary = ok ? (detail.summary ?? '') : (detail.error ?? detail.summary ?? detail.state);
+    const summary = rawSummary ? redactSecretText(rawSummary) : '';
     const paneId = entry?.paneId ?? row.paneId;
     const eventId = `result:${workerId}:${nextState}`;
 
@@ -307,6 +329,7 @@ export class AgentWorkerBridge {
       toState: nextState,
       paneId,
       eventId,
+      ...(summary ? { detail: summary.replace(/\s+/gu, ' ').trim().slice(0, 200) } : {}),
     });
     this.emitContract(workerId, paneId, eventId, { kind: 'state', state: nextState, message: summary });
     const resultRecord = this.emitContract(workerId, paneId, eventId, { kind: 'result', ok, summary });
@@ -358,6 +381,7 @@ export class AgentWorkerBridge {
       toState: 'failed',
       paneId,
       eventId: `stop:${workerId}`,
+      detail: redactSecretText(reason),
     });
     this.recordCompletion(workerId, { state: 'aborted', error: reason });
 
@@ -416,14 +440,52 @@ export class AgentWorkerBridge {
   watchEvents(sinceSeq = 0): readonly WorkerWatchEvent[] {
     return this.store.eventsSince(sinceSeq);
   }
+
+  /** Canonical single-source UX projection shared across TUI status bar, els, and desktop/PWA. */
+  uxProjection(opts?: { readonly nowMs?: number; readonly spinnerTick?: number }): SubagentUxProjection {
+    return readSubagentUxFromStore(this.store, opts);
+  }
 }
 
 let activeBridge: AgentWorkerBridge | null = null;
+let defaultBridgeStore: WorkerRegistryStore | null = null;
+
+function hasExplicitOrProdNexusRoot(): boolean {
+  const inTest = process.env.NODE_ENV === 'test' || process.env.ELANOUS_TEST_ISOLATE === '1' || process.env.BUN_ENV === 'test';
+  if (!inTest) return true;
+  return Boolean(
+    getTestStateRoot()
+    ?? getElanousConfigDirOverride()
+    ?? process.env.ELANOUS_NEXUS_DIR?.trim()
+    ?? process.env.ELANOUS_STATE_DIR?.trim()
+    ?? process.env.ELANOUS_CONFIG_DIR?.trim(),
+  );
+}
 
 export function setActiveAgentWorkerBridge(bridge: AgentWorkerBridge | null): void {
+  if (bridge !== activeBridge && defaultBridgeStore) {
+    try { defaultBridgeStore.close(); } catch { /* ignore */ }
+    defaultBridgeStore = null;
+  }
   activeBridge = bridge;
 }
 
 export function getActiveAgentWorkerBridge(): AgentWorkerBridge | null {
+  return activeBridge;
+}
+
+/** Lazily initialize and register the active AgentWorkerBridge backed by `nexusRootDir()/worker-registry.sqlite`.
+ *  Returns null in unisolated unit tests that did not configure an isolated test state root. */
+export function ensureDefaultAgentWorkerBridge(
+  opts: { readonly storePath?: string; readonly tabs?: UnifiedWorkerRegistry } = {},
+): AgentWorkerBridge | null {
+  if (activeBridge) return activeBridge;
+  if (!opts.storePath && !hasExplicitOrProdNexusRoot()) return null;
+  const dbPath = opts.storePath ?? join(nexusRootDir(), 'worker-registry.sqlite');
+  if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
+  const store = new WorkerRegistryStore(dbPath);
+  defaultBridgeStore = store;
+  const tabs = opts.tabs ?? createUnifiedWorkerRegistry({ store });
+  activeBridge = new AgentWorkerBridge({ store, tabs });
   return activeBridge;
 }

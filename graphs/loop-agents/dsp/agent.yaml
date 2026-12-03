@@ -8,19 +8,23 @@
 # Worker kinds ⊕ which kind a cell goes to = graphs/policies/dispatch.yaml (kit/dispatch). Boundaries: too few cells → BRD ·
 # too few workers → guardian · tech block → TC · run failed → DOC (run-doctor) · landing → train manager.
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/<registered_as>.yaml is only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen) — only the fallback when this file is refused.
+# DSP-TO-ELAN (대표 12-03 11:4x «승격 바로 진행») — a RESIDENT Elan: the same body and registration (one ticker · dsp-agent), plus the
+# shared resident organs of src/kit/elan-resident (`elan:` below): self-check (its own verdict vs the world) ⊕ a budgeted brain that
+# only picks this body's own actions ⊕ hand discovery from the live ledgers. Contract: 내부 문서 `ELAN` §0i.
 apiVersion: elanous/loop-agent@3
+mode: resident
 manifest:
   name: dsp
-  version: 1.0.0
+  version: 1.1.0
   description: "놀고 있는 손과 주인 없는 준비 칸이 동시에 남아 있지 않다"
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: dsp
-    kpis: [idle_hands_with_ready_cells, blocked_hands]
+    kpis: [idle_hands_with_ready_cells, blocked_hands, working_hands_ratio]
     nodes: [dsp.observe]   # tier ② — src/loop-agent/bodies/hand-steward.ts (+ its tests · sim world supervisors)
 identity:
   id: dsp
@@ -54,6 +58,8 @@ card:
     - unassign
     - claim-for
     - unclaim
+    - release-unhealthy-lease
+    - risk-report-answer   # RISK-REPORT-RESPONDERS (#42264 declared the action without the card right — the shell could not run it)
   wake_events:
     - 손 유휴(idle-seats 변경)
     - 체크리스트 칸 상태 변경
@@ -72,6 +78,11 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   claim_start_min: 10   # ASSIGN-ACTIVE ①: claimed for a hand whose pane shows no turn this long → unclaim → the cell goes to the next hand
   idle_floor_hands: 3   # ASSIGN-ACTIVE ②: this many idle panes next to ready cells …
   idle_floor_min: 30    # … this long → incident to the guardian «배정 실패 · 증설 아님» (assign before adding hands)
+  # «일하는 손 비율» (대표 CROWN-20261203-1700 · A = DSP · C = RUN-DOCTOR · GUARDIAN · WORKER-UNIFY): over the worker census
+  # (src/worker/census.ts workingHandsKpi — hands ⊕ ACP harness children): working ÷ (working + idle-with-ready-work + stalled).
+  # The loss is split in the KPI file's facet: idle-with-work → DSP (assign) · stalled → RUN-DOCTOR · ready cells no idle hand
+  # can take → GUARDIAN (supply · never lowers the ratio). 0.8 = 제안값(대표 확정 전) — 5 손 중 1 손 넘게 잃으면 미달.
+  working_hands_ratio_min: 0.8
   blocked_hands_max: 0   # STUCK-HAND-DETECTION (대표 12-01): hands waiting on someone (✋ · work block · blocked screen) — target 0
   blocked_hands_incident_min: 30   # … a hand waiting this long → one incident per awaited owner (blocked-hands:<owner>)
   hand_switch_p50_max_min: 3     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x «작업 완료 뒤 다음 배정이 빠르게 안 된다»): hand-off (PR ready ⊕ green receipt · block) → the same hand's next claim, p50
@@ -89,6 +100,38 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+  # DSP-TO-ELAN — resident Elan organs (kit/elan-resident · `elan:` below)
+  self_check_after_min: 15   # «KPI met but hands idle next to ready cells» / «breach, nothing acted» this long = a breach (> claim_after_hint_min: the rules get their turn first)
+  brain_per_hour_max: 6      # judge turns per hour — only on a self-check breach (12-03 02:24Z case = 1 turn)
+  brain_timeout_sec: 90
+  brain_picks_max: 3         # actions one judge turn may add (each still passes the action's own checks · max_per_tick caps the tick)
+  brain_choice_cells_max: 5  # the brain's table: ready unhinted cells considered …
+  brain_choice_hands_max: 3  # … × fitting idle hands per cell (kit/elan-resident pairing)
+  # ELAN-INTELLIGENCE-CONTRACT (대표 12-03 16:3x «엘란이 기획만큼 똑똑하지 않다») — kit/elan-resident contract.ts · decide.ts
+  brain_periodic_every_min: 30      # a judgment turn without a breach (trends) — shares brain_per_hour_max (12-03: 3 turns all day)
+  brain_outcomes_kept: 10           # pick outcomes (done · blocked · no-effect · not-run) kept and shown to the next turn
+  brain_no_effect_exclude_after: 2  # the same pick with no effect this many times leaves the table (⊕ a missing-organ row)
+  contract_silence_bus_every_min: 60   # silence / `?` defects reach the bus at most once per hour
+  activation_grace_min: 20          # a deploy this process does not run after this long = one repair card (12-03 #42191 never ran)
+  elan_contract_defects_max: 0
+  unhealthy_lease_stale_min: 20     # a hand holding a cell with no turn this long = a stale lease holder (organ release-unhealthy-lease)
+  unhealthy_lease_release_min: 30   # the RULE (fallback only — Jev site elan.dsp.lease-holder decides first) releases at this age
+# DSP-TO-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i). brain.model = a uses.yaml loop-voice grade, a route id
+# or an ACP ref (e.g. agy:gemini-4-hydrogen-high · claude:claude-opus-5-5 — the vendor CLI under its subscription). Brain tier
+# (대표 12-03 «핵심 3 apex · 나머지 terra»): DSP = brain-high (terra subscription first). Brain blocked = the rules' plan alone.
+elan:
+  self_check: { after_min: $policies.self_check_after_min }
+  brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max,
+           periodic_every_min: $policies.brain_periodic_every_min, outcomes_kept: $policies.brain_outcomes_kept, no_effect_exclude_after: $policies.brain_no_effect_exclude_after }
+  # ELAN-INTELLIGENCE-CONTRACT — every KPI → the organs (actions) that serve it. A breach with no act = missing-organ (name + why) or
+  # silence (a counted defect) · blocked_hands has no organ of its own yet (owners answer ✋) → each breach names the gap.
+  contract:
+    organs:
+      idle_hands_with_ready_cells: [assign, claim-for, unclaim, unassign, release-unhealthy-lease]
+      blocked_hands: []
+      working_hands_ratio: [assign, claim-for, unclaim, release-unhealthy-lease]   # DSP's share (idle-with-work) · stall/supply shares = RUN-DOCTOR · GUARDIAN organs
+    silence_bus_every_min: $policies.contract_silence_bus_every_min
+    activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — supervisorTick 공용 훅이 국면별 값으로 수렴(런타임 카드 max_per_tick 포함 · phaseCard) · observed ⊕ capacity 행 · RECOVERY payload: 원인의 칸 배정 중지(DspDeps.readRecovery)
   knobs:
     max_per_tick:         { NORMAL: 7,  ACCEL: 10, SURGE: 12, MAINT: 3,  BUDGET-TIGHT: 4,  RECOVERY: 2 }    # 손잡이=짝짓기 상한(sim_knobs max 12)
@@ -100,7 +143,9 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 kpis:
   - { name: idle_hands_with_ready_cells, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
   - { name: blocked_hands, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
-  - { name: hand_switch_p50_min, at_most: $policies.hand_switch_p50_max_min, unit: "분" }   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
+  - { name: working_hands_ratio, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
+  - { name: hand_switch_p50_min, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
+  - { name: elan_contract_defects, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
 done_when:
   - "idle_hands_with_ready_cells == 0 for one tick"
 never_auto: &never
@@ -150,6 +195,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS: 10분 안 자동 응답
     - { node_id: done, kind: gate }
     - { node_id: reflect, kind: reflect, optional: true }        # v3: did my actions work? same failure N× → a pattern with its cause
     - { node_id: plan, kind: plan, optional: true }              # v3: the body plan ⊕ learned knowhow → fallback · soul do_not · cited memory
@@ -160,15 +206,18 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: done } }
+    - { from: finish, on: outcome, map: { ok: risk-respond } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open — always ok, finish → done unchanged in effect
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: assign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act, default: true }
   - { id: unassign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
   - { id: claim-for, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
   - { id: unclaim, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
+  - { id: release-unhealthy-lease, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }   # ELAN-INTELLIGENCE-CONTRACT
+  - { id: risk-report-answer, channel: self, target: self, serves: [], cost: $policies.cost_act }   # RISK-REPORT-RESPONDERS: COS 위험 국면 보고 요청 10분 안 자동 응답
 authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — an untaken hint is claimed for the hand, not hinted again
-  executes: [assign, claim-for, unclaim]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손»
-  undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for }
+  executes: [assign, claim-for, unclaim, release-unhealthy-lease, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손»
+  undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, risk-report-answer: observe-only }
   limits: [claim_after_hint_min, claim_hold_min, claim_start_min, max_per_tick, cooldown_min]
   respect_hold: true   # an active HOLD naming the cell (or a wildcard) → no hint / no claim this tick (journal «held»)
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
@@ -182,7 +231,7 @@ voice:   # tier ③ — one LLM turn only when spoken to (role router · coordin
 memory:
   knowhow: knowhow.md
 budget:
-  llm_turns_per_hour: 6
+  llm_turns_per_hour: 6   # the voice · the brain has its own budget (elan.brain.per_hour_max)
 levels:
   start: live
   values: [live, L1, shadow, off]

@@ -12,26 +12,28 @@ import { debug } from '../debug/log.js';
 import { activeResourceLeases, readResourceLedger, recordWorldEvents, resourceLedgerPath, slotLeaseRecords, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
 import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
+import { availabilityStep, liveAvailabilityPolicy, POLICY_ABSENT, type AvailabilityPolicy } from '../kit/resource-facts/availability.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
 
-/** Local hosts first (free); paid VMs only as a last resort and never auto-started here. */
-export const LOCAL_HOSTS = ['minim5', 'minih', 'mbp', 'msb1'] as const;
+/** Paid VMs only as a last resort and never auto-started here (cloud set · the facts' `paid` flag is the routing truth).
+ *  CLOUD-HQ-FORMAL (대표 12-03): the probe set and «which host is the HQ» come from resource facts (kit/resource-facts
+ *  pulseProbeHosts · facts.hq), not from an office host list — office hosts are capacity hosts like any other. */
 export const PAID_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
-/** The HQ canonical host never runs heavy work (HQ_HEAVY_FORBIDDEN). */
-export const NEVER_ROUTE = new Set(['mshq']);
 // Headroom (load per core) = the guardian policy host_load_per_cpu_max (graphs/loop-agents/guardian/agent.yaml · def.ts gp()).
 
-export interface HostProbe { readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string }
+export interface HostProbe { readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
+  /** The HQ host (resource facts `hq` · lease holder ⊕ federation.yaml) — never runs heavy work (HQ_HEAVY_FORBIDDEN). */
+  readonly hq?: boolean }
 export const ratio = (p: HostProbe): number => (p.load1 !== null && p.ncpu ? p.load1 / p.ncpu : Number.POSITIVE_INFINITY);
 export const isPaid = (host: string): boolean => (PAID_HOSTS as readonly string[]).includes(host);
 
 /** Pure: the least-loaded usable host — local before paid, then lowest load/ncpu, then candidate order. */
 export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boolean } = {}): { host: string | null; why: string; ranked: Array<{ host: string; ratio: number }> } {
-  const usable = probes.filter(p => p.reachable && !p.reserved && !NEVER_ROUTE.has(p.host) && p.load1 !== null && p.ncpu && (opts.allowPaid || !(p.paid ?? isPaid(p.host))));
+  const usable = probes.filter(p => p.reachable && !p.reserved && !p.hq && p.load1 !== null && p.ncpu && (opts.allowPaid || !(p.paid ?? isPaid(p.host))));
   const ranked = usable.map((p, i) => ({ p, i, r: ratio(p), paid: p.paid ?? isPaid(p.host) }))
     .sort((a, b) => Number(a.paid) - Number(b.paid) || a.r - b.r || a.i - b.i);
   const best = ranked[0];
-  const skipped = probes.filter(p => !usable.includes(p)).map(p => `${p.host}:${!p.reachable ? 'unreachable' : p.reserved ? 'reserved' : NEVER_ROUTE.has(p.host) ? 'hq' : (p.paid ?? isPaid(p.host)) ? 'paid' : 'unmeasured'}`);
+  const skipped = probes.filter(p => !usable.includes(p)).map(p => `${p.host}:${!p.reachable ? 'unreachable' : p.reserved ? 'reserved' : p.hq ? 'hq' : (p.paid ?? isPaid(p.host)) ? 'paid' : 'unmeasured'}`);
   return {
     host: best?.p.host ?? null,
     why: best ? `${best.p.host} load ${best.p.load1!.toFixed(1)}/${best.p.ncpu} = ${best.r.toFixed(2)}${skipped.length ? ` · skipped ${skipped.join(' ')}` : ''}` : `no usable host (${skipped.join(' ') || 'none probed'})`,
@@ -40,20 +42,21 @@ export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boole
 }
 
 const short = (h: string) => h.split('.')[0]!.toLowerCase();
-/** Live probe: this machine directly, others over one ssh (BatchMode · 10 s). Never throws. */
+/** Live probe: this machine directly (OS hostname or its HQ identity), a tailnet-offline host without ssh (CLOUD-HQ-FORMAL ·
+ *  replaces the ssh ProxyCommand hack), others over one ssh (BatchMode · 10 s). Never throws. */
 export function probeHost(host: string): HostProbe {
-  if (short(hostname()) === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length };
+  let me = short(hostname());
+  try { me = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
+  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length };
+  try {
+    const { liveTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
+    if (liveTailnetPresence(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
+  } catch { /* no tailnet view → the ssh probe decides */ }
   const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, 'sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg'], { encoding: 'utf8', timeout: 10_000 });
   if (r.status !== 0) return { host, reachable: false, load1: null, ncpu: null, why: (r.stderr || r.error?.message || `rc ${r.status}`).trim().slice(0, 80) };
   const lines = (r.stdout ?? '').trim().split('\n');
   const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
   return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu } : { host, reachable: false, load1: null, ncpu: null, why: 'unparsable probe' };
-}
-
-/** `eln res host pick` / self gate --remote: probe the candidates and pick (reserved hosts come from the caller). */
-export function pickLiveHost(candidates: readonly string[] = LOCAL_HOSTS, opts: { reserved?: ReadonlySet<string>; allowPaid?: boolean; probe?: (h: string) => HostProbe } = {}): ReturnType<typeof pickHost> & { probes: HostProbe[] } {
-  const probes = candidates.map(h => ({ ...(opts.probe ?? probeHost)(h), reserved: opts.reserved?.has(h) ?? false }));
-  return { ...pickHost(probes, opts.allowPaid ? { allowPaid: true } : {}), probes };
 }
 
 // ── 임대관 host facts → WORLD-REGISTRY (CEO 10:5x «machines must be routed by the ledger») ──────────────────────
@@ -62,7 +65,9 @@ export function pickLiveHost(candidates: readonly string[] = LOCAL_HOSTS, opts: 
 // policy-declared (resource-facts policy file) — the pulse never writes them, so a policy edit is never shadowed by a ledger row.
 
 /** The facts the 임대관 writes into a host's world row (`meta`), in the resource-facts schema. */
-export interface HostFacts { readonly health: 'healthy' | 'unhealthy' | 'reserved'; readonly healthNote?: string; readonly load1: number | null; readonly ncpu: number | null; readonly leases: number; readonly factsAt: string }
+export interface HostFacts { readonly health: 'healthy' | 'unhealthy' | 'reserved'; readonly healthNote?: string; readonly load1: number | null; readonly ncpu: number | null; readonly leases: number; readonly factsAt: string;
+  /** CLOUD-HQ-FORMAL: when the host stopped answering (null = answering) — graphs/policies/host-availability.yaml threshold. */
+  readonly unreachableSince?: string | null }
 
 /** A rewrite is due at least this often even when nothing changed (the row's heartbeat). */
 export const FACTS_REFRESH_MS = 5 * 60_000;
@@ -70,7 +75,8 @@ export const FACTS_REFRESH_MS = 5 * 60_000;
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const prevFacts = (m: Record<string, unknown> | undefined): HostFacts | null => {
   if (!m || (m.health !== 'healthy' && m.health !== 'unhealthy' && m.health !== 'reserved') || typeof m.factsAt !== 'string') return null;
-  return { health: m.health, ...(typeof m.healthNote === 'string' ? { healthNote: m.healthNote } : {}), load1: num(m.load1), ncpu: num(m.ncpu), leases: num(m.leases) ?? 0, factsAt: m.factsAt };
+  return { health: m.health, ...(typeof m.healthNote === 'string' ? { healthNote: m.healthNote } : {}), load1: num(m.load1), ncpu: num(m.ncpu), leases: num(m.leases) ?? 0, factsAt: m.factsAt,
+    ...(typeof m.unreachableSince === 'string' ? { unreachableSince: m.unreachableSince } : {}) };
 };
 /** A host whose row says it is in a maintenance window (draining · maintenance) — set by the 임대관's maintenance planner. */
 const inWindow = (m: Record<string, unknown> | undefined): boolean => {
@@ -78,12 +84,15 @@ const inWindow = (m: Record<string, unknown> | undefined): boolean => {
   return !!w && typeof w === 'object' && ((w as { phase?: unknown }).phase === 'draining' || (w as { phase?: unknown }).phase === 'maintenance');
 };
 
-/** Pure: one probe (+ the row's maintenance state) → the facts written to its world row. */
-export function hostFacts(p: HostProbe, leases: number, at: string, maintenance = false): HostFacts {
+/** Pure: one probe (+ the row's maintenance state and previous facts) → the facts written to its world row. An unanswered
+ *  probe keeps the previous health until the host-availability threshold (CLOUD-HQ-FORMAL · kit availabilityStep); with no
+ *  previous row or no policy (threshold 0) it is unhealthy at once, as before. */
+export function hostFacts(p: HostProbe, leases: number, at: string, maintenance = false, prev: HostFacts | null = null, policy?: AvailabilityPolicy): HostFacts {
   const measured = p.reachable && p.load1 !== null && !!p.ncpu;
-  const health = maintenance ? 'reserved' as const : measured ? 'healthy' as const : 'unhealthy' as const;
-  const note = maintenance ? 'maintenance window' : measured ? undefined : (p.why ?? (p.reachable ? 'unmeasured probe' : 'unreachable')).slice(0, 120);
-  return { health, ...(note ? { healthNote: note } : {}), load1: p.load1, ncpu: p.ncpu, leases, factsAt: at };
+  const step = availabilityStep(prev, measured, p.why ?? (p.reachable ? 'unmeasured probe' : 'unreachable'), new Date(at), policy ?? POLICY_ABSENT);
+  const health = maintenance ? 'reserved' as const : step.health;
+  const note = maintenance ? 'maintenance window' : step.note ?? undefined;
+  return { health, ...(note ? { healthNote: note.slice(0, 160) } : {}), load1: p.load1, ncpu: p.ncpu, leases, factsAt: at, ...(step.unreachableSince ? { unreachableSince: step.unreachableSince } : {}) };
 }
 
 /** Pure: rewrite only on a material change (health · leases · load/ncpu moved ≥ 0.25) or when the last write is ≥ FACTS_REFRESH_MS old. */
@@ -91,7 +100,7 @@ export function factsChanged(prev: HostFacts | null, next: HostFacts): boolean {
   if (!prev) return true;
   const r = (f: HostFacts) => (f.load1 !== null && f.ncpu ? f.load1 / f.ncpu : null);
   const pr = r(prev); const nr = r(next);
-  return prev.health !== next.health || prev.leases !== next.leases
+  return prev.health !== next.health || prev.leases !== next.leases || (prev.unreachableSince ?? null) !== (next.unreachableSince ?? null)
     || (pr === null) !== (nr === null) || (pr !== null && nr !== null && Math.abs(pr - nr) >= 0.25)
     || Date.parse(next.factsAt) - Date.parse(prev.factsAt) >= FACTS_REFRESH_MS;
 }
@@ -105,14 +114,15 @@ export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<str
 }
 
 /** Pure: the world-actor events the 임대관 appends for this pulse's probes (changed rows only). */
-export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease'): WorldActorEvent[] {
+export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy()): WorldActorEvent[] {
   const at = now.toISOString();
   return probes.flatMap(p => {
     const id = `${isPaid(p.host) ? 'vm' : 'host'}:${p.host}`;
     const meta = actors.find(a => a.id === id)?.meta;
-    const next = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta));
-    if (!factsChanged(prevFacts(meta), next)) return [];
-    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(next.healthNote ? {} : { healthNote: null }) } } }];
+    const prev = prevFacts(meta);
+    const next = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta), prev, policy);
+    if (!factsChanged(prev, next)) return [];
+    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
   });
 }
 

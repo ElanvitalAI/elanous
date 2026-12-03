@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  resolveSelfImplementEngine,
+  parseSelfImplementEngine,
   SELF_IMPLEMENT_ENGINE_ENV,
 } from '../../self-implement/stages/si-engine.js';
 import {
@@ -13,16 +13,15 @@ import {
 } from './self-implement-pod.js';
 
 describe('SI-POD-ENGINE-ENV-PIN (H7 engine env forwarding + main SHA image pin)', () => {
-  test('resolveSelfImplementEngine prioritizes explicit > env > configured > legacy', () => {
-    expect(resolveSelfImplementEngine('graph', 'legacy', { [SELF_IMPLEMENT_ENGINE_ENV]: 'legacy' })).toBe('graph');
-    expect(resolveSelfImplementEngine(undefined, 'legacy', { [SELF_IMPLEMENT_ENGINE_ENV]: 'graph' })).toBe('graph');
-    expect(resolveSelfImplementEngine(undefined, 'graph', {})).toBe('graph');
-    expect(resolveSelfImplementEngine(undefined, undefined, {})).toBe('legacy');
+  test("one engine (HARNESS-TO-GRAPH-COMPLETE 2c): a 'legacy' pin from an older host still reads as graph", () => {
+    expect(parseSelfImplementEngine('legacy')).toBe('graph');
+    expect(parseSelfImplementEngine('graph')).toBe('graph');
   });
 
   test('resolvePodSelfImplementEngine validates explicit and env values fail-closed', () => {
     expect(resolvePodSelfImplementEngine('graph', {})).toBe('graph');
     expect(resolvePodSelfImplementEngine(undefined, { [SELF_IMPLEMENT_ENGINE_ENV]: 'graph' })).toBe('graph');
+    expect(resolvePodSelfImplementEngine(undefined, { [SELF_IMPLEMENT_ENGINE_ENV]: 'legacy' })).toBe('graph');
     expect(resolvePodSelfImplementEngine(undefined, {})).toBeUndefined();
     expect(() =>
       resolvePodSelfImplementEngine(undefined, { [SELF_IMPLEMENT_ENGINE_ENV]: 'typo' }),

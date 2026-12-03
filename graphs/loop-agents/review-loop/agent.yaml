@@ -21,7 +21,7 @@ manifest:
     facts: []
   provides:
     agent: review-loop
-    kpis: [review_waiting, capsule_success_ratio]
+    kpis: [review_waiting, review_capsule_success_ratio]
     nodes: []   # tier ② is the shared kind review-loop.observe — nothing agent-specific
 identity:
   id: review-loop
@@ -103,7 +103,7 @@ scale:
   lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
   - { name: review_waiting, at_most: $policies.review_waiting_max, unit: "건", from: { file: review-loop.json, path: kpi.review_waiting } }   # PIPELINE-RNR: 리뷰 단계 KPI 측정(상황판 reviewWaiting 과 같은 원장)
-  - { name: capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
+  - { name: review_capsule_success_ratio, at_least: $policies.capsule_success_ratio_min, unit: "비율", from: { file: last-scale.json, path: successRatio } }
 done_when:
   - "review-required PR 마다 같은 head 리뷰가 진행 중이거나 결과가 있거나 판정국 waiver 카드가 있다"
   - "끝난 리뷰마다 판정 줄 한 줄(필수 · 엣지 · 리젝 사유)"

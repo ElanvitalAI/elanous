@@ -38,6 +38,8 @@ export interface ChildStart {
   readonly label: string;
   /** The child (or graph node) this one runs inside. A graph-node needs its graph run here. */
   readonly parent?: string;
+  /** Open a virtual child tab immediately instead of waiting `tabAfterMs`. */
+  readonly immediateTab?: boolean;
 }
 
 export interface ChildTabsDeps {
@@ -253,13 +255,14 @@ export function createChildTabs(deps: ChildTabsDeps) {
       const parent = input.parent ? children.get(input.parent) : undefined;
       if (input.parent && !parent) return refuse(`unknown parent ${input.parent}`);
       if (input.source === 'graph-node' && parent?.source !== 'graph') return refuse('a graph-node needs its graph run as parent');
+      const { immediateTab, ...childStart } = input;
       const t = now();
-      const child: Child = { ...input, tab: undefined, view: 'none', promo: undefined, status: 'working', note: '', lines: [], startedAt: t, lastAt: t, pinned: false, timer: undefined, tick: 0, ticker: undefined };
+      const child: Child = { ...childStart, tab: undefined, view: 'none', promo: undefined, status: 'working', note: '', lines: [], startedAt: t, lastAt: t, pinned: false, timer: undefined, tick: 0, ticker: undefined };
       children.set(child.id, child);
       if (isNode(child)) { draw(parent!); return out('ok'); }
       if (child.source === 'shell') return out('ok'); // no tab unless pinned
       child.view = 'pending';
-      if (child.source === 'graph') { promote(child); return out('ok'); } // a graph run is watched from its first node
+      if (child.source === 'graph' || immediateTab) { promote(child); return out('ok'); } // a graph run or background agent gets an immediate tab
       child.promo = setTimer(() => { child.promo = undefined; promote(child); }, tabAfterMs);
       return out('ok');
     },

@@ -1,0 +1,80 @@
+# TSC-RADIUS (0.4.5 P0 · 대표 12-04 01:34 «tsc·pregate 를 가볍게 — 라디우스(영향 반경) 문제가 심각»)
+#
+# S: 12-04 01:3x gcp4 (125 GB) died of OOM — the land graph («slots 6») started 6 land-preflight `tsc --noEmit` (7–9 GB each, one per
+#    PR worktree ⊕ a base worktree) while pregate ran `tsc -p tsconfig.gate.json` (25–27 GB) and several `tsc -p tsconfig.pwa-env.json`
+#    (3–14 GB) and a `next build`: 39 tsc processes, load 107.
+# C: every PR paid a whole-program typecheck — even a one-YAML PR (land preflight: everything but *.md) — and the base side was a second
+#    whole-program run per main sha, computed by every PR that arrived at the same new main at once. Nothing counted tsc memory across
+#    the three launchers (land graph · op-direct-land · pregate) on one host.
+# Q: how does a PR pay only for the files its change can break, and how does a host never start more typecheck than its RAM holds?
+# A: this file ⊕ src/kit/tsc-radius/ (plan · diagnostics · slot ledger) ⊕ scripts/land/tsc-radius.ts (the land preflight and the slot CLI).
+#    radius  = no typecheck-relevant file → skip · a full trigger (lockfile · tsconfig · ambient .d.ts · export-shape promotion · hub)
+#              → whole program · otherwise the changed files ⊕ their direct importers (re-export barrels walked) ⊕ ambient declarations.
+#    verdict = head first: zero diagnostics ends the check (no base run at all). Only a head with diagnostics compares against the base
+#              result for the SAME program, cached per (main sha · program hash) and computed once per host (single-flight lock).
+#    slots   = one ledger file per host (pid ⊕ kind ⊕ GB ⊕ lease) shared by every launcher; a kind starts only when its GB fits.
+schema: 1
+
+radius:
+  # Paths whose change can never alter a typecheck result (regexes on repo-relative paths). Everything else counts.
+  inert: ['\.md$', '\.ya?ml$', '\.txt$', '\.sh$', '\.zsh$', '\.py$', '\.css$', '\.html$', '\.svg$', '\.png$', '\.jpe?g$', '\.webp$', '\.gif$', '\.jsonl$', '\.tsv$', '\.csv$', '^docs/', '^\.rules/', '^\.github/']
+  # Any of these changing → the whole program (dependency / compiler-option / global-declaration surface).
+  full_triggers: ['(^|/)package\.json$', '(^|/)bun\.lockb?$', '(^|/)tsconfig[^/]*\.json$', '\.d\.ts$', '^types/', '(^|/)bunfig\.toml$']
+  # Roots of the land program (tsconfig.json include) — affected roots outside these are not in the land program.
+  land_config: tsconfig.json
+  land_root_prefixes: ['src/', 'scripts/']
+  # A hub change: the affected program would be most of the whole program anyway → run the whole program (one base cache serves all).
+  hub_max_roots: 600               # roots (changed ⊕ direct importers ⊕ ambient) above this = hub
+  hub_max_root_fraction: 0.25      # roots / listed sources above this = hub
+
+base_cache:
+  dir: ~/.cache/elanous-tsc-radius   # per host · <main sha>-<program hash>.diag (+ .ok with sha256 of the body)
+  lock_wait_sec: 1200                # a second PR at the same main waits for the first base run instead of starting its own
+  keep_hours: 24                     # older entries are removed on the next write
+
+slots:
+  dir: ~/.cache/elanous-tsc-slots    # per host ledger.json ⊕ ledger.lock — land graph · op-direct-land · pregate · fleet all use it
+  mem_reserve_gb: 16                 # OS ⊕ the host's own seats/hands — never handed to typecheck
+  lock_stale_sec: 30                 # a ledger.lock older than this (holder died between open and unlink) is broken
+  poll_sec: 5
+  wait_sec: 600                      # over capacity → wait this long in the host queue, then «no-free-slot» (caller tries another host)
+  # Peak RSS per kind (GB). Measured on aws1 12-04 (PR body table) · rounded up.
+  gb:
+    gate-full: 27                    # bun tsc -p tsconfig.gate.json (src ⊕ scripts ⊕ test)
+    land-full: 9                     # tsc --noEmit (tsconfig.json · src ⊕ scripts)
+    pwa-env: 14                      # tsc -p tsconfig.pwa-env.json
+    affected: 6                      # an affected-roots program (changed ⊕ direct importers)
+    isolation: 3                     # ci-isolation-hardcode-gate on a merge result
+  # Peak RSS per kind under tsgo (aws1 12-04, load 18–20 · gate 15.5 · land 13.2 · pwa-env 7.4 · affected kit 4.3 · hub 8.5 GB).
+  gb_tsgo:
+    gate-full: 16
+    land-full: 14
+    pwa-env: 8
+    affected: 5
+    isolation: 3
+  lease_sec:                         # an entry older than this is dead even if its pid number was reused
+    gate-full: 1800
+    land-full: 1800
+    pwa-env: 1800
+    affected: 1200
+    isolation: 1200
+
+# The judge (Claude OP 12-04 02:2x under 대표 «시간 줄이기 · 라디우스 줄이기»): tsgo — the native TypeScript compiler — is the default
+# judge of the land preflight and pregate changed-tsc when this exact version is installed in the tree (package.json devDependency);
+# otherwise tsc, recorded on the result line (`compiler=tsc fallback=…`). A tsgo run without a verdict (crash · signal) reruns with tsc.
+# Measured aws1 12-04: land program 180 s · 24 GB (tsc) → 37 s · 13 GB (tsgo) · affected kit 50 s · 8 GB → 15 s · 4.3 GB.
+# Known divergence on main 3f411ccc5e (file·line·code): 13 tsc-only TS2345 positions (test files) · 40 tsgo-only — tsc-only regressions
+# are caught by the daily main full-tsc safety net (scripts/tsc-main-safety-net.ts). A version bump = edit this line ⊕ package.json.
+compiler:
+  tsgo_package: '@typescript/native-preview'
+  tsgo_version: 7.0.0-dev.20260707.2
+
+# Import-tangle ratchet (scripts/ratchets/tsc-import-tangle.test.ts · `bun scripts/land/tsc-radius.ts graph`): these may only go DOWN.
+# 12-04 aws1 main 3f411ccc5e: largest SCC 2,034 files · median forward closure 4,022 files (a 13-root affected program loaded 4,050).
+# After CHAIN-CUT-2 (#42386, src/plugins/core/types.ts out of the tangle) main eb3ff58fcb: largest SCC 1,945 · median closure 100.
+# Ceiling = measured + max(1 %, 50 files) (Claude OP 12-04 03:2x) so one ordinary feature file joining the tangle does not turn every
+# open PR red; a chain-cut PR lowers the numbers here in the same PR. The median sits on a cliff (half the modules reach the tangle,
+# half do not), so the test also prints the closure p75 and mean — informational, the real progress line.
+ratchet:
+  largest_scc_max: 1995             # measured 1945 + 50
+  closure_p50_max: 150              # measured 100 + 50

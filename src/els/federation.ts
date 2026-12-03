@@ -9,6 +9,7 @@ import { formatAddress, parseAddress } from './address.js';
 import type { ElsResult } from './core.js';
 import type { FederatedHost, HostRegistry, HostRouteKind } from './hosts.js';
 import type { ElsRequest } from './server.js';
+import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 
 export type HostReach = 'local' | 'up' | 'down';
 
@@ -22,6 +23,27 @@ export interface FederationDeps {
   readonly postJson?: (host: FederatedHost, path: string, payload: unknown) => Promise<{ status: number; body: unknown }>;
   /** Remote-tab routes by kind (the seam: relay · vm plug in here). Absent `ssh` = the default built on postJson. */
   readonly routes?: Partial<Record<HostRouteKind, RemoteTabRoute>>;
+  /** POST an envelope to the relay hub named by a `route: relay` host's baseUrl (ELS-REMOTE-TAB-RELAY). Present = the relay route is plugged. */
+  readonly relayJson?: NonNullable<FederationDeps['postJson']>;
+  /** ELS-REMOTE-TAB-1: a remote tab opened here registers as a registry worker (place.host = the remote host) and is marked done on close. Best-effort. */
+  readonly workerMirror?: RemoteTabWorkerMirror;
+}
+
+export type RemoteTabWorkerMirror = Pick<WorkerRegistryStore, 'registerWorker' | 'setActualState' | 'getWorker'>;
+
+/** Registry worker id of a remote tab: the federated address, so it is unique across hosts. */
+export function remoteTabWorkerId(host: string, ws: string, tab: string, pane: string): string {
+  return formatAddress({ host, ws, tab, pane });
+}
+
+/** Relay route: new and close travel as one envelope `{ op, target, payload }` to the relay hub (`<baseUrl>/els/relay`);
+ *  the hub forwards it to the target host's owner, which decides. Attach is not carried (it needs a live stream). */
+export function relayRoute(relayJson: NonNullable<FederationDeps['postJson']>): RemoteTabRoute {
+  return {
+    kind: 'relay',
+    newPane: (host, payload) => relayJson(host, '/els/relay', { op: 'new', target: host.name, payload }),
+    closePane: (host, payload) => relayJson(host, '/els/relay', { op: 'close', target: host.name, payload }),
+  };
 }
 
 /** One way to reach a host's owner for the remote tab words. Each call is one request and one answer; the owner
@@ -127,7 +149,27 @@ export function createFederation(deps: FederationDeps) {
     return host && pane !== '' && !pane.includes('/') ? { host, pane } : undefined;
   };
   const routes: Partial<Record<HostRouteKind, RemoteTabRoute>> = {
-    ...(deps.postJson ? { ssh: tailnetWindowRoute(deps.postJson) } : {}), ...deps.routes };
+    ...(deps.postJson ? { ssh: tailnetWindowRoute(deps.postJson) } : {}),
+    ...(deps.relayJson ? { relay: relayRoute(deps.relayJson) } : {}), ...deps.routes };
+  const openedWorkers = new Map<string, string>();
+  const mirrorOpened = (host: FederatedHost, address: string, command: readonly string[]): void => {
+    const local = parseAddress(address);
+    if (!deps.workerMirror || !local) return;
+    try {
+      const id = remoteTabWorkerId(host.name, local.ws, local.tab, local.pane);
+      openedWorkers.set(`${host.name}/${local.pane}`, id); openedWorkers.set(`${host.name}/${local.ws}/${local.tab}/${local.pane}`, id);
+      if (!deps.workerMirror.getWorker(id)) deps.workerMirror.registerWorker({ id, kind: 'cli', goal: `remote-tab:${host.name}`,
+        command: command.join(' '), host: host.name, paneId: id, bindings: ['els-control', 'pty'] });
+    } catch { /* mirror is best-effort: the pane exists either way */ }
+  };
+  const mirrorClosed = (host: FederatedHost, pane: string): void => {
+    if (!deps.workerMirror) return;
+    try {
+      const local = parseAddress(pane);
+      const id = local && local.host === '' ? remoteTabWorkerId(host.name, local.ws, local.tab, local.pane) : openedWorkers.get(`${host.name}/${pane}`);
+      if (id && deps.workerMirror.getWorker(id)) deps.workerMirror.setActualState(id, 'done');
+    } catch { /* best-effort */ }
+  };
   const routeFor = (host: FederatedHost): RemoteTabRoute | undefined => routes[hostRoute(host)];
   return {
     async list(): Promise<ElsResult> {
@@ -270,7 +312,7 @@ export function createFederation(deps: FederationDeps) {
      *  client either way, so keys, colors and drawing stay one code path. */
     attachTarget(ref: string): { host: FederatedHost; pane: string } | { refused: string } | undefined {
       const remote = remoteRef(ref);
-      if (remote && !routeFor(remote.host)) return { refused: `els attach: ${remote.host.name} route ${hostRoute(remote.host)} is not available in this build` };
+      if (remote && (hostRoute(remote.host) !== 'ssh' || !routeFor(remote.host))) return { refused: `els attach: ${remote.host.name} route ${hostRoute(remote.host)} is not available in this build` };
       return remote;
     },
 
@@ -304,6 +346,7 @@ export function createFederation(deps: FederationDeps) {
           if (typeof body.message === 'string') return { exitCode: 0, message: body.message };
           const created = answer.body as Record<string, unknown>;
           const local = typeof created.address === 'string' ? parseAddress(created.address) : undefined;
+          if (typeof created.address === 'string') mirrorOpened(target.host, created.address, input.command);
           return { exitCode: 0, message: JSON.stringify(local && local.host === ''
             ? { ...created, address: formatAddress({ host: target.host.name, ws: local.ws, tab: local.tab, pane: local.pane }), host: target.host.name }
             : answer.body) };
@@ -349,7 +392,10 @@ export function createFederation(deps: FederationDeps) {
       try {
         const answer = await route.closePane(remote.host, { address: remote.pane, from: `${deps.localHost}/${from}` });
         const body = answer.body && typeof answer.body === 'object' ? answer.body as { message?: unknown; error?: unknown } : {};
-        if (answer.status === 200) return { exitCode: 0, message: typeof body.message === 'string' ? body.message : `els close: closed ${ref}` };
+        if (answer.status === 200) {
+          mirrorClosed(remote.host, remote.pane);
+          return { exitCode: 0, message: typeof body.message === 'string' ? body.message : `els close: closed ${ref}` };
+        }
         if (answer.status === 404) return { exitCode: 1, message: `els close: unknown pane ${ref}` };
         const why = typeof body.error === 'string' ? body.error : `http ${answer.status}`;
         return { exitCode: answer.status === 400 ? 2 : 1, message: `els close: ${remote.host.name} refused: ${why}` };

@@ -44,7 +44,12 @@ export interface HqStandbyPolicy {
     readonly autoReconnect: boolean;
     readonly reconnectBackoffSec: number;
   };
+  /** CLOUD-HQ-FORMAL: which federation.yaml hq.standby slot is the standby, first declared wins (empty = none stated). */
+  readonly standbyOrder: readonly HqStandbySlot[];
 }
+
+export const HQ_STANDBY_SLOTS = ['cloud', 'warm'] as const;
+export type HqStandbySlot = typeof HQ_STANDBY_SLOTS[number];
 
 type RawRecord = Record<string, unknown>;
 const isRecord = (v: unknown): v is RawRecord => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -105,8 +110,14 @@ export function parseHqStandbyPolicy(text: string): HqStandbyPolicy {
     throw new Error('hq-standby policy: remote_hands.hq_address_source must be federation.yaml');
   }
 
+  const rawOrder = raw.standby_order;
+  if (rawOrder !== undefined && (!Array.isArray(rawOrder) || !rawOrder.every(x => (HQ_STANDBY_SLOTS as readonly unknown[]).includes(x)))) {
+    throw new Error(`hq-standby policy: standby_order must list slots of ${HQ_STANDBY_SLOTS.join('|')}`);
+  }
+
   return {
     version: 1,
+    standbyOrder: (rawOrder ?? []) as HqStandbySlot[],
     silenceThresholdSec: requirePositiveNumber(raw, 'silence_threshold_sec', 'root'),
     rpoTargetSec: requirePositiveNumber(raw, 'rpo_target_sec', 'root'),
     rtoTargetSec: requirePositiveNumber(raw, 'rto_target_sec', 'root'),

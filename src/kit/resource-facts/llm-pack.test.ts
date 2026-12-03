@@ -34,7 +34,7 @@ test('views keep the values the consumers read before (moved unchanged)', () => 
   expect(acc.pack!.providers['openai-codex']!.order).toEqual(['team', 'third', 'default']);
   // OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): OpenRouter neon ⊕ GLM first · credits-by-balance before subscription while codex is out.
   // LLM-COST-DOWN (CEO 12-01 22:5x «OR 과소비 · neon 줄이고 glm»): zai GLM ⊕ grok first · OpenRouter only as fallback.
-  expect(acc.pack!.handModels!.tiers).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-neon'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
+  expect(acc.pack!.handModels!.tiers).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm'], easy: ['glm-flash', 'or-luna', 'glm', 'grok', 'or-glm-flash'] });
   expect(acc.pack!.handModels!.fallback).toEqual(['credits-by-balance', 'subscription-headroom']);
   expect(acc.pack!.providers.openrouter!.accounts.default!.dailyCreditBudget).toBe(300);
   const review = loadReviewMixPolicy();
@@ -154,7 +154,7 @@ test('terra-op-only: the shipped pack names terra only in op-seat · no hand tie
   for (const row of Object.values(tiers)) expect(row.includes('terra')).toBe(false);
   expect(col(p, 'review').fallback).toEqual(['grok']);
   expect(uses(p)['op-seat']!.primary).toBe('roles');
-  expect((p.hands as { active_pool: { size: number; models: Record<string, number> } }).active_pool).toMatchObject({ size: 12, models: { terra: 4, luna: 2, 'glm-flash': 3, glm: 1, grok: 2 } });
+  expect((p.hands as { active_pool: { size: number; models: Record<string, number> } }).active_pool).toMatchObject({ size: 44, models: { terra: 28, luna: 12, 'glm-flash': 2, glm: 2, grok: 4 }, paid: 'off' });
 });
 
 test('terra-op-only lint: terra in a hand tier · a review fallback · a review mix weight · a voice route · the active pool → refused; op-seat keeps it', () => {
@@ -172,7 +172,7 @@ test('terra-op-only lint: terra in a hand tier · a review fallback · a review 
   p = clone(); uses(p)['loop-voice']!.fallback = ['route:terra-team'];
   expect(lintLlmPack(p).filter(e => e.includes('terra'))).toEqual([]);
   p = clone(); (p.hands as { active_pool: { models: Record<string, number> } }).active_pool.models = { grok: 1, 'or-glm': 2 };
-  expect(lintLlmPack(p)).toContain('hands.yaml active_pool: models must sum to size (size 12 · sum 3)');
+  expect(lintLlmPack(p)).toContain('hands.yaml active_pool: model caps must cover size (size 44 · caps 3)');
   expect(lintLlmPack(clone())).toEqual([]);
 });
 

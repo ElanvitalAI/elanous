@@ -566,7 +566,9 @@ test('CRED-FREE-TIER-LIMITS: free tier enforces slot, byte-size, and monthly-ops
 
   const firstFree = await f.vault.register(f.bob, { provider: 'gcp', purposes: ['cloud.deploy'], value: exactFreePayload });
   expect(firstFree.state).toBe('active');
-  const secondFree = await f.vault.register(f.bob, { provider: 'aws', purposes: ['cloud.deploy'], value: 'slot-2' });
+  // Slots are provider-agnostic, but the shared secret door (CLOUD-SECRET-VAULT #41793) pins register
+  // to the fixture's backend id — so the slot boundary is proven with the same provider, not a cross-door write.
+  const secondFree = await f.vault.register(f.bob, { provider: 'gcp', purposes: ['cloud.deploy'], value: 'slot-2' });
   expect(secondFree.state).toBe('active');
 
   // 2) Slot boundary: 3rd slot on free tier refused with CLOUD_VAULT_QUOTA before remote write.

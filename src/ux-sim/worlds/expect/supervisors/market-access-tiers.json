@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MARKET-ACCESS-TIERS": {
+      "expect": "green",
+      "greenSince": "2026-12-03 MARKET-ACCESS-TIERS (this PR)",
+      "reason": "마켓 접근 등급 래더: 프로필 판정(desktop-market · free|paid · 8GB+) → row1 무료 플러그인·팩·템플릿(무료·유료 모두 open) → row2 제3자 유료 낱개 구매(무료 회원에게도 open — 권고 · 수수료 수치 노출 금지 비공개 원칙) → row3 1st-party 프리미엄(유료=included · 무료=included 시 등급 위반 정지 · 무료는 trial 상한 3회) → row4 회원 전용·조기 공개(무료=closed · 유료=open) → row5 판매 올리기(양 등급 open · fee 수치 노출 금지) → live 구매(live-issued id 필수 · sim 접두 거부), with fail-closed rejections at every stage and sim honesty (시뮬은 실기를 주장하지 않는다) — 5 seeds · legacy+graph"
+    }
+  }
+}

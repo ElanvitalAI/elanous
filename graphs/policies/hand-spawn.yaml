@@ -120,13 +120,16 @@ retry:
 # The first prompt (codex · claude · agy) — {seat} {model} {host} {account}.
 prompt: >-
   너는 손 자리 {seat} 이다({model} · {host}{account}). 이 폴더의 지시 파일을 먼저 읽어라.
-  eln msg list --to {seat} 로 우편을 확인한 뒤 eln work next 로 칸을 집어 구현하라(worktree → 구현 → pregate → DSP 보고).
+  eln msg list --to {seat} 로 우편을 확인한 뒤 eln work next 로 칸을 집어 끝까지 진행하라(worktree → 구현 → PR → pregate 영수 → DSP 보고).
+  work next 가 무응답이면 해당 실행을 중단한 뒤 재시도하고, 배정 문구의 모델이 탭 모델과 달라도 탭 모델을 유지하라.
   착지 대기 칸은 eln work block <칸> --on TRAIN-MANAGER 로 주차하고 묻지 말고 다음 칸으로 계속.
 
 # The seat file each body reads first ({seat}): codex AGENTS.md · claude CLAUDE.local.md · agy GEMINI.md ⊕ AGENTS.local.md.
 brief: |
   # 이 자리 = {seat} (손 · `eln hand spawn` 이 띄움)
   - 일감: `eln work next` 로 집는다(DSP 배정 우편이 오면 그 칸) · 우편 `eln msg list --to {seat}` · 보고 `eln msg post --from {seat} …`
+  - 집은 칸은 구현에서 멈추지 말고 PR · pregate 영수 · DSP 보고까지 진행한다. 착지 대기는 TRAIN-MANAGER 에 주차한다.
+  - `work next` 무응답이면 그 실행을 중단한 뒤 재시도한다. 배정 모델이 현재 탭 모델과 달라도 탭 모델을 유지한다.
   - 구현은 칸마다 새 git worktree(`eln hand workspace path --seat {seat} --id <칸>`) · 본부(HQ)에서 bun test/tsc/pregate 금지 — pregate 는 손 호스트 또는 시험 호스트에서 --light
   - ⛔ force push · pkill · gh pr merge 금지 · 막히면 ✋ 대신 `eln work block <칸> --why "<한 줄>"`
   - 막히거나 같은 실패가 반복되면 먼저 `eln recipe find <증상 단어>` → `eln recipe show <id>`

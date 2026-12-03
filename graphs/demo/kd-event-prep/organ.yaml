@@ -1,0 +1,67 @@
+# Elan organ — event prep (KD-ELAN-DEMO-SCENARIO · 대표 12-03 23:3x «엘란의 군집으로 보여 주면 되겠네요»).
+# An RFP lands → the organ forms: the captain Elan convenes, opens the organ channel, is elected captain, and splits the RFP's
+# department work units by lane onto department Elans (at least one Elan per department: mice · design · admin · promo). Each Elan picks up its graph node(s) in
+# kd-event-prep.yaml and hands its artifact on; the captain aggregates one proposal package, checks consistency across
+# departments and against the RFP, shares it, and the organ dissolves with a memory note.
+# Engine = the shared kit src/kit/elan-organ (organTick · runOrganTick) — no per-organ TS. The demo door
+# (scripts/demo-kd-event-prep/run.ts) supplies the facts (the RFP's units) and runs the work graph with graph runner v2.
+# Not under graphs/loop-agents/_organs/: this organ is convened by the demo door, not by the resident shadow ticker
+# (its form.source `rfp-intake` has no adapter in src/kit/elan-organ/sources.ts — gap recorded in the run's hints[]).
+apiVersion: elanous/elan-organ@1
+id: kd-event-prep
+title: "Event prep organ — one exhibition RFP in, proposal · booth design · 3D mock-up · budget sheet · promo video · check · share out"
+goal: "Every RFP work unit has an artifact that matches the RFP (sizes · budget · dates · deliverables), checked and shared"
+level: live                    # live = the door launches the department Elans the tick splits (each runs its graph node)
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: event-captain, duty: "Captain Elan — convenes on the RFP, assigns one Elan per department lane, sequences the hand-offs, resolves conflicts, aggregates the proposal package and checks it across departments" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Reaps a stuck department Elan and puts its units back on the board" }
+  - { role: dept-elan, kind: task, template: kd-dept-elan, isolation: none, max: $policies.dept_elans_max, duty: "One department (마이스 · 디자인 · 행정 · 홍보) — its graph nodes to artifacts, handed to the next Elan" }
+form:
+  source: rfp-intake           # the RFP's work units (graph nodes) tagged by department lane — supplied by the demo door
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, dept-elan, doctor]
+verbs:                          # names only; calls come from graphs/units/verbs/verbs.yaml
+  - { verb: research }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: execute }
+  - { verb: remember }
+supervisor:
+  ref: captain
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair, add-node]
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.handoff, organ.artifact, organ.need, organ.dissolved]
+  subscribers: [convener, doctor, dept-elan]
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  dept_elans_max: 5   # 4 department Elans ⊕ the captain's own lane (aggregate · share)
+  units_min: 6
+  window_min: 120
+  idle_dissolve_min: 30
+  elan_runs_max: 8
+  wall_min: 30
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 1

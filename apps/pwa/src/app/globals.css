@@ -65,6 +65,7 @@
  */
 
 @custom-variant dark (&:where(
+  [data-theme='elanous-dark'],
   [data-theme='catppuccin-mocha'],
   [data-theme='mocha-pastel-accent'],
   .dark
@@ -282,13 +283,141 @@
   --sidebar-ring:               #a093e8;
 }
 
+/*
+ * ── Elanous brand themes (DESKTOP-THEME-BRAND-POLISH · 2026-12-03) ─────────────────────────────
+ * The default look of the PWA and the desktop app. Brand canon = docs/brand/BRAND-CANON-…md §7:
+ *   Deepsea Blu #1D2751 (primary) · Icarus Red #E95047 (the dot — accents only) · blade #F2F1EE.
+ * Calm neutral surfaces with a Deepsea tint, one accent, hairline separators.
+ * Light is the default; `elanous` («Match system») resolves by the OS setting. Before hydration
+ * (no data-theme yet) the light variant paints so the window never flashes another theme.
+ *
+ * Brand-only tokens beyond the shadcn set:
+ *   --surface-elevated  popovers · composer · cards lifted above the page
+ *   --bubble-user       the user's chat bubble (subtle, never the accent)
+ *   --brand-red         Icarus Red — status dots and the logo dot only
+ *   --link              inline links
+ *   --status-running / --status-need / --status-ok / --status-idle
+ *                       the four status dots (DESKTOP-EXPERIENCE spec · Orca-style: colour means status, nothing else;
+ *                       «need» is the one place Icarus Red appears besides the logo dot)
+ * One primary (filled --primary) button per screen; everything else is secondary/ghost.
+ */
+/* Registry themes keep their palettes; the brand-only tokens fall back to their nearest shadcn tokens. */
+:root {
+  --surface-elevated: var(--popover);
+  --bubble-user:      var(--secondary);
+  --brand-red:        #e95047;
+  --link:             var(--primary);
+  --status-running:   var(--chart-4);
+  --status-need:      #e95047;
+  --status-ok:        var(--chart-2);
+  --status-idle:      var(--muted-foreground);
+}
+
+[data-theme='elanous-dark'] {
+  color-scheme: dark;
+  --background:                 #12141c;
+  --foreground:                 #e8e9ee;
+  --card:                       #171a24;
+  --card-foreground:            #e8e9ee;
+  --popover:                    #1b1e29;
+  --popover-foreground:         #e8e9ee;
+  --primary:                    #f2f1ee;
+  --primary-foreground:         #1d2751;
+  --secondary:                  #1f2330;
+  --secondary-foreground:       #e8e9ee;
+  --muted:                      #1c2029;
+  --muted-foreground:           #8e94a6;
+  --accent:                     #222735;
+  --accent-foreground:          #f2f1ee;
+  --destructive:                #f0716a;
+  --border:                     #262a36;
+  --input:                      #2c3140;
+  --ring:                       #7d92e6;
+  --chart-1:                    #7d92e6;
+  --chart-2:                    #5fbf8f;
+  --chart-3:                    #e0b25a;
+  --chart-4:                    #6fb3d9;
+  --chart-5:                    #e95047;
+  --radius:                     0.625rem;
+  --sidebar:                    #0f1118;
+  --sidebar-foreground:         #c9ccd6;
+  --sidebar-primary:            #f2f1ee;
+  --sidebar-primary-foreground: #1d2751;
+  --sidebar-accent:             #1c1f2a;
+  --sidebar-accent-foreground:  #f2f1ee;
+  --sidebar-border:             #1f2230;
+  --sidebar-ring:               #7d92e6;
+  --surface-elevated:           #1b1e29;
+  --bubble-user:                #232837;
+  --brand-red:                  #e95047;
+  --link:                       #9aabf0;
+  --status-running:             #6fb3d9;
+  --status-need:                #e95047;
+  --status-ok:                  #5fbf8f;
+  --status-idle:                color-mix(in srgb, #8e94a6 55%, transparent);
+}
+
+:root:not([data-theme]),
+[data-theme='elanous-light'] {
+  color-scheme: light;
+  --background:                 #fbfbfd;
+  --foreground:                 #1d2751;
+  --card:                       #ffffff;
+  --card-foreground:            #1d2751;
+  --popover:                    #ffffff;
+  --popover-foreground:         #1d2751;
+  --primary:                    #1d2751;
+  --primary-foreground:         #f2f1ee;
+  --secondary:                  #eef1f7;
+  --secondary-foreground:       #1d2751;
+  --muted:                      #f1f3f8;
+  --muted-foreground:           #5c6585;
+  --accent:                     #eceff6;
+  --accent-foreground:          #1d2751;
+  --destructive:                #c9372f;
+  --border:                     #e3e6ee;
+  --input:                      #d9dde8;
+  --ring:                       #3556b8;
+  --chart-1:                    #3556b8;
+  --chart-2:                    #2f8a5f;
+  --chart-3:                    #b7811d;
+  --chart-4:                    #2b7fae;
+  --chart-5:                    #e95047;
+  --radius:                     0.625rem;
+  --sidebar:                    #f4f5f9;
+  --sidebar-foreground:         #2c355e;
+  --sidebar-primary:            #1d2751;
+  --sidebar-primary-foreground: #f2f1ee;
+  --sidebar-accent:             #e8ebf3;
+  --sidebar-accent-foreground:  #1d2751;
+  --sidebar-border:             #e6e8ef;
+  --sidebar-ring:               #3556b8;
+  --surface-elevated:           #ffffff;
+  --bubble-user:                #edf0f7;
+  --brand-red:                  #e95047;
+  --link:                       #3556b8;
+  --status-running:             #2b7fae;
+  --status-need:                #e95047;
+  --status-ok:                  #2f8a5f;
+  --status-idle:                color-mix(in srgb, #5c6585 55%, transparent);
+}
+
 html, body {
   height: 100%;
 }
 
 @theme inline {
+  /* Geist (next/font · Latin) first, then the platform UI fonts — Korean falls to Apple SD Gothic Neo / Malgun Gothic / Noto Sans KR. */
   --font-heading: var(--font-sans);
-  --font-sans: var(--font-sans);
+  --font-sans: var(--font-geist), -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+  --color-surface-elevated: var(--surface-elevated);
+  --color-bubble-user: var(--bubble-user);
+  --color-brand-red: var(--brand-red);
+  --color-link: var(--link);
+  --color-status-running: var(--status-running);
+  --color-status-need: var(--status-need);
+  --color-status-ok: var(--status-ok);
+  --color-status-idle: var(--status-idle);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -338,7 +467,60 @@ html, body {
   }
   html {
     @apply font-sans;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
+  ::selection {
+    background: color-mix(in srgb, var(--ring) 35%, transparent);
+  }
+}
+
+/* ── Brand polish layer (DESKTOP-THEME-BRAND-POLISH) — only under the Elanous themes ───────── */
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) {
+  /* Hairline borders: the token stays a solid colour for tools that read it, the paint is softer. */
+  scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent) transparent;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) ::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 16%, transparent) padding-box;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--foreground) 28%, transparent) padding-box;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Chat type scale — assistant prose reads like a document, not a log. */
+[data-elanous-message] .prose {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: inherit;
+}
+[data-elanous-message] .prose :where(h1, h2, h3) {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 1em 0 0.4em;
+}
+[data-elanous-message] .prose :where(h1) { font-size: 1.25rem; }
+[data-elanous-message] .prose :where(h2) { font-size: 1.125rem; }
+[data-elanous-message] .prose :where(h3) { font-size: 1rem; }
+[data-elanous-message] .prose :where(a) { color: var(--link); text-underline-offset: 3px; }
+[data-elanous-message] .prose :where(pre) {
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.8);
+  padding: 0.75rem 0.875rem;
+}
+[data-elanous-message] .prose :where(:not(pre) > code) {
+  border-radius: 0.3rem;
+  background: var(--muted);
+  padding: 0.1em 0.35em;
 }
 
 /* 폰에서 가상 키보드가 올라와 화면이 낮아지면 챗 도크(min-h 200)가 자리를 지키고 터미널 칸이 15px 로 접혀,
@@ -348,4 +530,67 @@ html, body {
   body:has(.xterm-helper-textarea:focus) [data-terminal-chat-dock] {
     display: none;
   }
+}
+
+/* Sidebar (SidebarNav) — the selected row is a quiet fill, not an outlined box; its «you are here» dot is neutral
+   (colour is reserved for status). CSS-only while DESKTOP-MENU-TREE-V1 reshapes SidebarNav's markup. */
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) aside nav .ring-1.ring-primary\/40 {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  box-shadow: none;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) aside nav .ring-1.ring-primary\/40 > svg {
+  color: currentColor;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) aside nav .rounded-full.bg-primary {
+  background: color-mix(in srgb, var(--sidebar-foreground) 55%, transparent);
+}
+
+/* Status dots — `data-elanous-status="running|need|ok|idle"` on any dot paints the spec colour. */
+[data-elanous-status] { --dot: var(--status-idle); }
+[data-elanous-status='running'] { --dot: var(--status-running); }
+[data-elanous-status='need'] { --dot: var(--status-need); }
+[data-elanous-status='ok'] { --dot: var(--status-ok); }
+.elanous-status-dot { display: inline-block; width: 7px; height: 7px; flex: none; border-radius: 999px; background: var(--dot, var(--status-idle)); }
+[data-elanous-status='running'].elanous-status-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-running) 18%, transparent); }
+
+/* Chats list (ChatConversationList) — denser rows, a quiet «new chat», selection without the accent ring.
+   Kept in this layer (not in the component) while DESKTOP-MENU-TREE-V1 reshapes that component's markup. */
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] {
+  background: var(--sidebar);
+  color: var(--sidebar-foreground);
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] > div:first-child {
+  border-bottom-color: transparent;
+  padding: 0.75rem 0.625rem 0.5rem;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] > div:first-child > button:first-child {
+  background: transparent;
+  color: var(--foreground);
+  border: 1px solid var(--sidebar-border);
+  font-size: 0.8125rem;
+  padding: 0.4375rem 0.625rem;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] > div:first-child > button:first-child:hover {
+  background: var(--sidebar-accent);
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] li > button:first-child {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+  color: var(--sidebar-foreground);
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] li > button:first-child:hover {
+  background: color-mix(in srgb, var(--sidebar-accent) 70%, transparent);
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] li > button[aria-current='page'] {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  box-shadow: none;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] li > button:first-child > span:first-child {
+  font-size: 0.8125rem;
+}
+:is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) nav[aria-label='대화 목록'] li > button:first-child > span + span {
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
 }

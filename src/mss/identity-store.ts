@@ -1,7 +1,7 @@
 // Machine-stable identity persistence. ULID encoding lives in the pure module.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
-import { homedir } from 'os';
 import { dirname, join } from 'path';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { newUlid } from './ulid.js';
 
 interface IdentityFile {
@@ -14,10 +14,11 @@ interface IdentityFile {
 let overrideFile: string | null = null;
 let cached: string | null = null;
 
-const DEFAULT_IDENTITY_FILE = join(homedir(), '.elanous', 'identity.json');
-
+/** `<config-dir>/identity.json` — resolved at call time through the one config/state resolver
+ *  (`--config-dir` · ELANOUS_STATE_DIR · `~/.elanous`), never a home literal captured at import
+ *  (TEST-ISOLATION-HOLES: a module-level `homedir()` path ignored every isolation root). */
 function identityPath(): string {
-  return overrideFile ?? DEFAULT_IDENTITY_FILE;
+  return overrideFile ?? join(getElanousConfigDir(), 'identity.json');
 }
 
 /** Returns the machine-stable elanous ULID. First call persists

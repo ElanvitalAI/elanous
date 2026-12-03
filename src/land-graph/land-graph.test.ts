@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
 
@@ -512,5 +511,38 @@ describe('land tick feeds its own freshness and slot signal', () => {
     expect(sigs[0]).toEqual({ landed: [], waits: 1, rows: 0 });
     expect(sigs[1]!.landed).toEqual([41701]);
     expect(sigs[1]!.waits).toBe(1);
+  });
+
+  test('incremental cache invalidates across normal -> corrupt incident active.json -> recovered transitions', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-inc-cache-'));
+    const incidentDir = join(root, 'incident-mode');
+    const activePath = join(incidentDir, 'active.json');
+    const log: string[] = [];
+    const incDeps = {
+      mainSha: () => 'm'.repeat(40),
+      mainChangedFiles: () => new Set<string>(),
+      receiptFingerprint: () => 'fp-41701',
+    };
+    const deps = { ...base(root, log, { mode: 'live', slots: 0, incremental: incDeps }), listPrs: async () => [a] };
+
+    const normal1 = await tickLand(deps);
+    expect(normal1.decisions[0]?.action).toBe('wait');
+    expect(normal1.incremental?.evaluated).toBe(1);
+
+    const normal2 = await tickLand(deps);
+    expect(normal2.decisions[0]?.action).toBe('wait');
+    expect(normal2.incremental?.reused).toBe(1);
+
+    mkdirSync(incidentDir, { recursive: true });
+    writeFileSync(activePath, '{corrupt-incident-state', 'utf8');
+    const corrupt = await tickLand(deps);
+    expect(corrupt.decisions[0]).toMatchObject({ action: 'hold', cls: 'held' });
+    expect(corrupt.decisions[0]?.why).toContain('state-unreadable');
+    expect(corrupt.incremental?.evaluated).toBe(1);
+
+    rmSync(activePath, { force: true });
+    const recovered = await tickLand(deps);
+    expect(recovered.decisions[0]?.action).toBe('wait');
+    expect(recovered.incremental?.evaluated).toBe(1);
   });
 });

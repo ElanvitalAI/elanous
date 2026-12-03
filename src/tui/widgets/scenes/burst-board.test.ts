@@ -68,9 +68,15 @@ describe('renderBurstBoard (120×36 · 80×24 fallbacks)', () => {
     const receipt = renderBurstBoard(burstFixture('receipt'), 80);
     expect(receipt).toContain('  every launched resource released ✓');
   });
-  test('replay queue pressure uses synthetic lane data and reports missing lanes', () => {
-    const snapshot = burstFixture('bursting');
-    expect(replayQueuePressure(snapshot)).toBe('REPLAY (synthetic) · Judge unavailable · Review 1q/2m · Pregate 0q/1m');
+  test('replay queue pressure passes synthetic lane values and reports missing lanes', () => {
+    // The bursting fixture selects a dynamic tick, so its queue values are not a stable contract.
+    const snapshot = { ...burstFixture('bursting'), lanes: [
+      { label: 'Pregate', queue: 5, waitMin: 6, speed: 0 },
+      { label: 'Judge', queue: 1, waitMin: 2, speed: 0 },
+      { label: 'Review', queue: 3, waitMin: 4, speed: 0 },
+    ] };
+    expect(replayQueuePressure(snapshot)).toBe('REPLAY (synthetic) · Judge 1q/2m · Review 3q/4m · Pregate 5q/6m');
+    expect(replayQueuePressure({ ...snapshot, lanes: snapshot.lanes.filter((lane) => lane.label !== 'Judge') })).toBe('REPLAY (synthetic) · Judge unavailable · Review 3q/4m · Pregate 5q/6m');
     expect(replayQueuePressure({ ...snapshot, lanes: [] })).toBe('REPLAY (synthetic) · Judge unavailable · Review unavailable · Pregate unavailable');
   });
   test('the replay writes 4 frames per snapshot and restores the cursor', async () => {

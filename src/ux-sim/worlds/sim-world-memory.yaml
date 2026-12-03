@@ -107,6 +107,7 @@ scenarios:
   - { id: SESSION-REHYDRATE-FAULTS, module: src/ux-sim/sim-world/memory/session-rehydrate.ts }
   - { id: MEMORY-STEWARD-LOOP-E4, module: src/ux-sim/sim-world/memory/memory-steward-loop.ts }
   - { id: MEMORY-STEWARD-LOOP-FAULTS, module: src/ux-sim/sim-world/memory/memory-steward-loop.ts }
+  - { id: MEMORY-STEWARD-SERIES-FLOOD, module: src/ux-sim/sim-world/memory/memory-steward-loop.ts }
   - { id: M13, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
   - { id: M14, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
   - { id: M15, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }

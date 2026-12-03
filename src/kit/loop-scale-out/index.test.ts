@@ -140,3 +140,45 @@ describe('agent.yaml scale: block & loop-scale-out kit', () => {
     }
   });
 });
+
+describe('orphan registry rows (JUDGE-BUTLER-PHANTOM-CAPSULE)', () => {
+  test('rows no lease tracks hold slots only for one lease TTL, then reap to deleted and the slots lease again', () => {
+    let nowMs = Date.parse('2026-12-02T22:02:25.000Z');
+    const registry = new WorkerRegistryStore(':memory:', () => new Date(nowMs));
+    try {
+      registry.upsertHost({ name: 'aws2' });
+      const policy = { queueAgeTargetMin: 10, maxParallel: 2, perHost: 2, shardBy: 'cell+head' as const, leaseTtlMin: 2 };
+      const hosts: ScaleHostCapacity[] = [{ name: 'aws2', freeSlots: 2, healthy: true }];
+      const allowAll: GuardianBudgetGate = { authorize: () => ({ ok: true }) };
+      const item = (cell: string): ScaleWorkItem => ({ id: cell, cell, head: '01a233aed8be', kind: 'e4-run', enqueuedAtMs: nowMs - 30 * 60_000, estDurationMs: 60_000, estCostUsd: 0 });
+
+      // Wake 1 leases two capsules, then dies before saving its state (no exportState) — its rows stay behind.
+      const dead = new ScaleOutExecutor({ agentId: 'judge-butler', policy, registry, now: () => nowMs });
+      dead.enqueue([item('CELL-A'), item('CELL-B')], nowMs);
+      expect(dead.dispatchTick({ hosts, budgetGate: allowAll, nowMs })).toHaveLength(2);
+
+      // Wake 2 starts empty: 1 min later the rows are inside the grace — both slots stay held.
+      nowMs += 60_000;
+      const next = new ScaleOutExecutor({ agentId: 'judge-butler', policy, registry, now: () => nowMs });
+      next.enqueue([item('CELL-C')], nowMs);
+      expect(next.dispatchTick({ hosts, budgetGate: allowAll, nowMs })).toHaveLength(0);
+      expect(next.activeRegistryWorkers()).toHaveLength(2);
+
+      // 7 min after the rows were last touched (> the 2 min lease TTL): reaped, and a freed slot leases CELL-C.
+      nowMs += 6 * 60_000;
+      const leased = next.dispatchTick({ hosts, budgetGate: allowAll, nowMs });
+      expect(leased.map((l) => l.shardKey)).toEqual(['CELL-C@01a233aed8be']);
+      expect(registry.getWorker('scale:judge-butler:CELL-A@01a233aed8be')).toBeUndefined();
+      expect(registry.getWorker('scale:judge-butler:CELL-B@01a233aed8be')).toBeUndefined();
+      expect(next.metrics.reassignedCount).toBe(2);
+
+      // Double reap: the next tick finds nothing more to reap and keeps the live lease it owns.
+      nowMs += 60_000;
+      next.dispatchTick({ hosts, budgetGate: allowAll, nowMs });
+      expect(next.metrics.reassignedCount).toBe(2);
+      expect(next.activeRegistryWorkers()).toHaveLength(1);
+    } finally {
+      registry.close();
+    }
+  });
+});

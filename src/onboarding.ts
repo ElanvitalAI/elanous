@@ -378,6 +378,8 @@ export interface GrokOnboardingDeps {
   authPlatform?: NodeJS.Platform;
   /** OSC52 fallback, when clipboard commands are unavailable. */
   writeAuthTerminal?: (data: string) => boolean;
+  /** SUB-ONBOARDING-ZERO-FRICTION test seam: the subscription sign-in's dependencies (detect · install · sign-in · verify). */
+  subscriptionSignIn?: import('./onboarding/subscription-sign-in.js').SignInDeps;
 }
 
 function pathCodexBinary(env: NodeJS.ProcessEnv): string | null {
@@ -521,10 +523,12 @@ interface ProviderChoice {
    *  Z.ai vs BigModel) populate this so the wizard prompts users with
    *  the canonical cloud endpoint instead of the local-LLM default. */
   defaultBaseUrl?: string;
+  /** SUB-ONBOARDING-ZERO-FRICTION — a subscription sign-in (vendor CLI's own login → verified ACP brain), not an API provider. */
+  subscription?: 'claude' | 'agy';
 }
 
 const PROVIDER_CHOICES: ProviderChoice[] = [
-  { key: 'openai-codex', label: 'OpenAI Codex (ChatGPT subscription · OAuth)', defaultModel: CODEX_DEFAULT_MODEL, needsBaseUrl: false, needsApiKey: true },
+  { key: 'openai-codex', label: 'Sign in with ChatGPT (Codex subscription · no API key)', defaultModel: CODEX_DEFAULT_MODEL, needsBaseUrl: false, needsApiKey: true },
   { key: 'local',        label: 'Local (LM Studio · MLX · Ollama — Apple Silicon preferred)', defaultModel: LOCAL_LLM_MODEL, needsBaseUrl: true, needsApiKey: false },
   { key: 'grok',         label: 'Grok (xAI)', defaultModel: GROK_MODEL, needsBaseUrl: false, needsApiKey: true },
   { key: 'openai',       label: 'OpenAI (ChatGPT)', defaultModel: OPENAI_MODEL, needsBaseUrl: false, needsApiKey: true },
@@ -542,6 +546,10 @@ const PROVIDER_CHOICES: ProviderChoice[] = [
   // answers and existing users rely on the stable numbered choices.
   { key: 'auto',         label: 'Auto-detect (pick from env at runtime)', needsBaseUrl: false, needsApiKey: false },
   { key: 'openrouter',   label: 'OpenRouter', defaultModel: OPENROUTER_MODEL, needsBaseUrl: false, needsApiKey: true },
+  // SUB-ONBOARDING-ZERO-FRICTION (대표 12-03 priority codex → claude → agy): subscription sign-ins. Appended so the numbered choices
+  // above keep their positions (scripted answers rely on them); the picker preselects one that is already signed in.
+  { key: 'auto', label: 'Sign in with Claude subscription (Claude Pro/Max · no API key)', needsBaseUrl: false, needsApiKey: false, subscription: 'claude' },
+  { key: 'auto', label: 'Sign in with Google (Gemini via Antigravity · no API key)', needsBaseUrl: false, needsApiKey: false, subscription: 'agy' },
 ];
 
 /** PLAN-model-intelligence-router · Phase B4 — decide whether the model
@@ -579,7 +587,16 @@ async function askLLM(
   for (const found of hint.found) io.print(found.line);
   const configured = current.provider && current.provider !== 'auto' ? current.provider : undefined;
   const availableChoices = PROVIDER_CHOICES;
-  const currentIdx = availableChoices.findIndex(c => c.key === (configured ?? hint.preferred));
+  // A saved subscription brain, else a signed-in Claude plan / Antigravity when no ChatGPT login was found, is preselected.
+  const { parseAcpModelRef } = await import('./llm/acp-llm/backends.js');
+  const savedBrain = parseAcpModelRef(current.model)?.backend;
+  const { acpSubscriptionBrain } = await import('./onboarding/first-run.js');
+  const detectedBrain = !configured && !hint.found.some((f) => f.provider === 'openai-codex')
+    ? parseAcpModelRef(acpSubscriptionBrain(detected))?.backend : undefined;
+  const preferredSubscription = !configured ? savedBrain ?? detectedBrain : undefined;
+  const currentIdx = preferredSubscription
+    ? availableChoices.findIndex(c => c.subscription === preferredSubscription)
+    : availableChoices.findIndex(c => c.key === (configured ?? hint.preferred) && !c.subscription);
   const providerOptions: ChoiceOption<ProviderChoice | WizardBackValue>[] =
     availableChoices.map((c, i) => ({
       key: String(i + 1),
@@ -596,6 +613,25 @@ async function askLLM(
     'provider',
   );
   if (isBackPicked(choice)) throw new WizardBackError();
+
+  if (choice.subscription) {
+    const { runSubscriptionSignIn } = await import('./onboarding/subscription-sign-in.js');
+    const { SUBSCRIPTION_BRAIN_REF } = await import('./llm/acp-llm/backends.js');
+    let brain: string | undefined;
+    const result = await runSubscriptionSignIn(
+      { vendor: choice.subscription, codexModel: CODEX_DEFAULT_MODEL, refs: SUBSCRIPTION_BRAIN_REF },
+      {
+        print: (line) => io.print(line),
+        ...(io.nonInteractive ? {} : { confirm: (q: string) => askYesNo(io, q, true) }),
+        ...(grokDeps.subscriptionSignIn ?? {}),
+        // The wizard saves its own config at the end — keep the brain in the answer instead of writing the file twice.
+        save: (b) => { brain = b.model; },
+      },
+    );
+    if (result.ok && brain) return { ...current, provider: 'auto', model: brain, baseUrl: undefined };
+    io.print('  → not set. Pick another way to sign in, or run `elanous onboarding sign-in` later.');
+    return { provider: 'auto' };
+  }
 
   const out: UserConfig['llm'] = { provider: choice.key };
   const grokSubscription = choice.key === 'grok'

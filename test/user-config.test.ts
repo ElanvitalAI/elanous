@@ -67,8 +67,8 @@ describe('user-config defaults', () => {
     expect(c.skillRouter.autoRoute).toBe(false);
     expect(c.intake.telegram.ambientCapture).toBeUndefined();
     expect(c.intake.discord.ambientCapture).toBeUndefined();
-    expect(c.vw.simResident).toBe(false);
-    expect(c.vw.iulResident).toBe(false);
+    expect(c.vw.entries.sim.resident).toBe(false);
+    expect(c.vw.entries.iul.resident).toBe(false);
     expect(c.vw.order).toEqual(['acp', 'sim', 'iul']);
   });
 
@@ -173,33 +173,10 @@ describe('user-config defaults', () => {
     expect(c.intake.discord.ambientCapture).toBeUndefined();
   });
 
-  test('vw.simResident defaults to false and requires strict true', () => {
-    write({ vw: { simResident: true } });
-    expect(buildUserConfig(cfgPath).vw.simResident).toBe(true);
-
-    write({ vw: { simResident: 'yes' } });
-    expect(buildUserConfig(cfgPath).vw.simResident).toBe(false);
-
-    write({ vw: { simResident: false } });
-    expect(buildUserConfig(cfgPath).vw.simResident).toBe(false);
-  });
-
-  test('vw.iulResident defaults to false and requires strict true', () => {
-    write({ vw: { iulResident: true } });
-    expect(buildUserConfig(cfgPath).vw.iulResident).toBe(true);
-
-    write({ vw: { iulResident: 'yes' } });
-    expect(buildUserConfig(cfgPath).vw.iulResident).toBe(false);
-
-    write({ vw: { iulResident: false } });
-    expect(buildUserConfig(cfgPath).vw.iulResident).toBe(false);
-  });
-
-  test('named vw registry parses resident and foreground flags', () => {
-    write({ vw: { iul: { resident: true, foregroundOnStartup: true }, acp: { resident: false } } });
+  test('named vw registry parses resident flag', () => {
+    write({ vw: { iul: { resident: true }, acp: { resident: false } } });
     const cfg = buildUserConfig(cfgPath);
-    expect(cfg.vw.iulResident).toBe(true);
-    expect(cfg.vw.iulForegroundOnStartup).toBe(true);
+    expect(cfg.vw.entries.iul.resident).toBe(true);
     expect(cfg.vw.entries.acp.resident).toBe(false);
     expect(cfg.vw.order).toEqual(['iul', 'acp', 'sim']);
   });

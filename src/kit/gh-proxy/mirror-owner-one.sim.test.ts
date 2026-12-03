@@ -250,6 +250,7 @@ describe('MIRROR-OWNER-ONE E4 simulation', () => {
     const persisted = readMirrorOwnerReceipt(stateRoot);
     expect(persisted).not.toBeNull();
     expect(persisted?.ok).toBe(true);
+    // Same receipt object as above: 6 writers + 1 legacy insteadOf removal + 1 guard stop = 8.
     expect(persisted?.retiredCount).toBe(8);
     expect(mirrorOwnerReceiptPath(stateRoot)).toContain('mirror-owner-receipt.json');
   });
@@ -418,6 +419,188 @@ describe('MIRROR-OWNER-ONE E4 simulation', () => {
     expect(receiptB.after.consumerChecks[0]?.originPreserved).toBe(false);
     expect(receiptB.after.consumerChecks[0]?.safe).toBe(false);
     expect(receiptB.after.singleOwner).toBe(false);
+  });
+
+  test('retirement is immune to concurrent legacy writer injection: after receipt, a writer re-injected mid-flight is caught and single ownership restored fail-closed', () => {
+    const root = makeTempDir();
+    const stateRoot = join(root, 'state');
+    const { upstreamBare } = makeUpstreamRepo(root);
+    const gh = makeFakeGithubRunner(upstreamBare);
+    const nowMs = Date.parse('2026-12-01T11:00:00.000Z');
+    const deps: MirrorDeps = {
+      stateRoot,
+      policy: loadProxyPolicy(),
+      now: () => nowMs,
+      git: gh.run,
+      sleep: () => {},
+    };
+    const consumers = [makeConsumerRepo(root, 'seat-conc')];
+    const mirrorPath = join(root, 'mirror', 'elanous.git');
+    expect(setupMirror(deps, mirrorPath, GITHUB_UPSTREAM, consumers).ok).toBe(true);
+
+    const policy = loadOwnerPolicy();
+    let liveUnits = buildSevenWriterUniverse();
+    const retiredIds = new Set<string>();
+
+    const ports: MirrorRetirementPorts = {
+      disableCron: (u) => {
+        retiredIds.add(u.id);
+        // Simulate a legacy writer's separate scheduler re-arming itself exactly while the retirement
+        // recipe is running: the reloadUnits() probe below must observe it as still enabled.
+        liveUnits = liveUnits.map(u2 => (u2.id === 'queue-mirror' ? { ...u2, enabled: false } : u2));
+        liveUnits = [...liveUnits, {
+          id: 'queue-mirror',
+          kind: 'cron',
+          command: '/opt/tools/queue-mirror.sh',
+          enabled: true,
+          lineIndex: 99,
+        } as ScheduledMirrorUnit];
+        return { rc: 0, rollbackCmd: `eln schedule enable ${u.id}` };
+      },
+      bootoutLaunchd: (u) => {
+        retiredIds.add(u.id);
+        return { rc: 0, rollbackCmd: `launchctl bootstrap gui/501 ${u.plistPath ?? u.id}` };
+      },
+      stopProcess: (u) => {
+        retiredIds.add(u.id);
+        return { rc: 0, rollbackCmd: `restart ${u.command}` };
+      },
+    };
+
+    const receipt = retireLegacyMirrorWriters({
+      stateRoot,
+      git: realGit,
+      policy,
+      units: liveUnits,
+      expectedFresh: true,
+      now: () => nowMs,
+      ports,
+      reloadUnits: () => liveUnits,
+    });
+
+    // Fail-closed: the re-injected concurrent writer must keep the receipt red and mirror-guard active.
+    expect(receipt.ok).toBe(false);
+    expect(receipt.failedCount).toBe(0);
+    expect(receipt.mirrorGuardStopped).toBe(false);
+    expect(receipt.after.mirrorGuardActive).toBe(true);
+    expect(receipt.after.singleOwner).toBe(false);
+    expect(receipt.after.reasons.some(r => r.includes('queue-mirror'))).toBe(true);
+
+    // Re-run retirement on the settled unit list: the re-injected writer is retired, receipt turns green.
+    const retiredIds2 = new Set<string>();
+    const receipt2 = retireLegacyMirrorWriters({
+      stateRoot,
+      git: realGit,
+      policy,
+      units: liveUnits,
+      expectedFresh: true,
+      now: () => nowMs + 60_000,
+      ports: {
+        disableCron: (u) => { retiredIds2.add(u.id); return { rc: 0, rollbackCmd: `eln schedule enable ${u.id}` }; },
+        bootoutLaunchd: (u) => { retiredIds2.add(u.id); return { rc: 0, rollbackCmd: `launchctl bootstrap gui/501 ${u.plistPath ?? u.id}` }; },
+        stopProcess: (u) => { retiredIds2.add(u.id); return { rc: 0, rollbackCmd: `restart ${u.command}` }; },
+      },
+      reloadUnits: () => liveUnits.map(u => (retiredIds2.has(u.id) ? { ...u, enabled: false } : u)),
+    });
+    expect(receipt2.ok).toBe(true);
+    expect(receipt2.singleOwnerAfter).toBe(true);
+    expect(receipt2.after.activeWriters).toEqual(['gh-mirror']);
+    expect(receipt2.after.legacyWritersActive).toEqual([]);
+
+    // Persisted receipt on disk is the settled green one (atomic write survives).
+    const persisted = readMirrorOwnerReceipt(stateRoot);
+    expect(persisted?.ok).toBe(true);
+    expect(persisted?.retiredCount).toBe(7);
+  });
+
+  test('retirement survives restart: reloaded units + persisted receipt keep single ownership after a fresh process restart', () => {
+    const root = makeTempDir();
+    const stateRoot = join(root, 'state');
+    const { upstreamBare } = makeUpstreamRepo(root);
+    const gh = makeFakeGithubRunner(upstreamBare);
+    const nowMs = Date.parse('2026-12-01T12:00:00.000Z');
+    const deps: MirrorDeps = {
+      stateRoot,
+      policy: loadProxyPolicy(),
+      now: () => nowMs,
+      git: gh.run,
+      sleep: () => {},
+    };
+    const consumers = [makeConsumerRepo(root, 'seat-restart')];
+    const mirrorPath = join(root, 'mirror', 'elanous.git');
+    expect(setupMirror(deps, mirrorPath, GITHUB_UPSTREAM, consumers).ok).toBe(true);
+
+    const policy = loadOwnerPolicy();
+    let liveUnits = buildSevenWriterUniverse();
+
+    // Process A (before restart): full retirement, green receipt written atomically to disk.
+    const retiredIds = new Set<string>();
+    const ports: MirrorRetirementPorts = {
+      disableCron: (u) => { retiredIds.add(u.id); return { rc: 0, rollbackCmd: `eln schedule enable ${u.id}` }; },
+      bootoutLaunchd: (u) => { retiredIds.add(u.id); return { rc: 0, rollbackCmd: `launchctl bootstrap gui/501 ${u.plistPath ?? u.id}` }; },
+      stopProcess: (u) => { retiredIds.add(u.id); return { rc: 0, rollbackCmd: `restart ${u.command}` }; },
+    };
+    const receiptA = retireLegacyMirrorWriters({
+      stateRoot,
+      git: realGit,
+      policy,
+      units: liveUnits,
+      expectedFresh: true,
+      now: () => nowMs,
+      ports,
+      reloadUnits: () => liveUnits.map(u => (retiredIds.has(u.id) ? { ...u, enabled: false } : u)),
+    });
+    expect(receiptA.ok).toBe(true);
+    expect(receiptA.singleOwnerAfter).toBe(true);
+
+    // Restart boundary: a fresh process re-reads state + units from scratch (no in-memory hints).
+    // The crontab on disk still contains the legacy lines (commented out by the retirement recipe),
+    // so parseCrontabUnits naturally drops them — simulating the real post-restart reload path.
+    const crontabAfterRetirement = [
+      '# Active crontab after MIRROR-OWNER-ONE retirement: only the canonical writer remains',
+      '*/2 * * * * /opt/elanous/bin/eln loop trigger tick gh-mirror # gh-mirror',
+      '# retired 2026-12-01: mirror-sync-2m.sh (receipt rc=0, rollback: eln schedule enable mirror-sync-2m)',
+      '# retired 2026-12-01: mirror-freshness-watch.sh (receipt rc=0, rollback: eln schedule enable mirror-freshness-watch)',
+    ].join('\n');
+    const reloadedUnits = parseCrontabUnits(crontabAfterRetirement);
+    expect(reloadedUnits.length).toBe(1);
+    expect(reloadedUnits[0]!.id).toBe('gh-mirror');
+
+    const restartAudit = auditMirrorOwnership({
+      stateRoot,
+      git: realGit,
+      policy,
+      units: reloadedUnits,
+      expectedFresh: true,
+    });
+    // Post-restart invariants: single ownership holds, guard stays retired, consumers stay origin-safe.
+    expect(restartAudit.singleOwner).toBe(true);
+    expect(restartAudit.mirrorGuardActive).toBe(false);
+    expect(restartAudit.activeWriters).toEqual(['gh-mirror']);
+    const restartCheck = verifyOriginUrlSafe(realGit, consumers[0]!, readMirrorState(stateRoot)!, true);
+    expect(restartCheck.safe).toBe(true);
+    expect(restartCheck.originUrl).toBe(GITHUB_UPSTREAM);
+    expect(restartCheck.singleInsteadOfOwner).toBe(true);
+
+    // Idempotence: re-running retirement after restart is a no-op that keeps the green receipt.
+    const receiptB = retireLegacyMirrorWriters({
+      stateRoot,
+      git: realGit,
+      policy,
+      units: reloadedUnits,
+      expectedFresh: true,
+      now: () => nowMs + 5 * 60_000,
+      ports,
+      reloadUnits: () => reloadedUnits,
+    });
+    expect(receiptB.ok).toBe(true);
+    expect(receiptB.retiredCount).toBe(0);
+    expect(receiptB.actions.length).toBe(0);
+    expect(receiptB.singleOwnerAfter).toBe(true);
+    // Receipt on disk is not regressed by the no-op re-run (idempotent persistence).
+    const persisted = readMirrorOwnerReceipt(stateRoot);
+    expect(persisted?.ok).toBe(true);
+    expect(persisted?.retiredCount).toBe(7);
   });
 
   test('policy parser loads shipped mirror-owner.yaml and rejects broken schema or empty writers', () => {

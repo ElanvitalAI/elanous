@@ -1,0 +1,109 @@
+# DESKTOP-ZERO-SETUP-DAEMON (0.4.5 P0 UX · 대표 12-03 22:17/22:36):
+# S: with nothing installed, the desktop app showed «엘라누스가 꺼져 있습니다» and two lines to paste into a terminal
+#    (`curl … install.sh | bash` · `elanous nexus install --launchd`) — the CEO typed both by hand on minih.
+# C: the app can do every one of those steps itself, in the person's home, without sudo.
+# Q: what does the app run, from where, and how long does it wait?
+# A: this file. One reader: apps/desktop/src/first-run-setup.ts (bundled at build time like desktop-daemon-probe.yaml).
+#    Order: install → shell keys (asked once) → register the daemon → wait for /v1/health → sign-in (if no brain) → open the app.
+version: 1
+desktop_first_run:
+  version: 1
+  installer:
+    # The same official installer as the old copy-paste line. The release's SHA256SUMS lists install.sh too: the app
+    # resolves `latest` to one tag (the redirect), downloads both from that tag and refuses a mismatch.
+    url: https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh
+    checksums_name: SHA256SUMS
+    # Non-interactive, in the person's home, no sudo: consent given by pressing «Set up», no terminal wizard afterwards.
+    args: [--yes, --no-setup]
+    download_timeout_ms: 60000
+    # bun bootstrap + the package (~150 MB) on a slow line.
+    run_timeout_ms: 900000
+    # Progress bar marks: the first installer line matching each pattern moves the bar to that percent (lines measured
+    # 12-03 on a clean macOS HOME: bun bootstrap ~10 s, package + dependencies ~15 s, 27 s in all).
+    progress:
+      - { match: "installing bun|bun not found", percent: 10 }
+      - { match: "bun was installed|bun [0-9.]+ found", percent: 35 }
+      - { match: "dependenc|fetching", percent: 50 }
+      - { match: "pwa\\.lean|extract", percent: 75 }
+      - { match: "Installed elanous", percent: 90 }
+      - { match: "Bootstrap ready|prerequisite", percent: 97 }
+  register:
+    # Per platform: the arguments after the elanous executable. Windows uses the WSL setup kit (wsl-onboarding), not this.
+    darwin: [nexus, install, --launchd]
+    linux: [nexus, install, --systemd-user]
+    timeout_ms: 120000
+  restart:
+    # After a sign-in the daemon (booted in setup mode) restarts once to leave it. {uid} = the person's uid.
+    darwin: [launchctl, kickstart, -k, "gui/{uid}/com.elanous.nexus"]
+    linux: [systemctl, --user, restart, elanous-nexus.service]
+    # Windows: the same systemd user unit, inside the daemon's WSL distro.
+    win32: [systemctl, --user, restart, elanous-nexus.service]
+    timeout_ms: 30000
+  health:
+    # Seconds of /v1/health polling after register / restart (the first boot builds caches).
+    wait_ms: 120000
+    poll_ms: 1000
+  shell_keys:
+    list_args: [secret, shell-keys]
+    import_args: [secret, shell-keys, --import]
+    timeout_ms: 30000
+    # The answer is asked once: it is remembered here (under the app's userData folder).
+    consent_file: first-run-consent.json
+  sign_in:
+    args: [onboarding, sign-in, --events]
+    # «Connect AI Subscription…» (app menu, later): ask which one even when a brain is set — add or sign in again.
+    again_args: [onboarding, sign-in, --events, --again]
+    # A person signing in in the pane (Claude/ChatGPT pages) — the sign-in's own login timeout is 15 min.
+    timeout_ms: 1200000
+  # Typical seconds per step, for the «about N min left» line (mac/linux measured 12-03 on a clean macOS HOME on mbp;
+  # kit = the whole Windows WSL kit without the restart).
+  eta_sec:
+    install: 30
+    kit: 1200
+    keys: 5
+    register: 10
+    health: 25
+    brain: 60
+    open: 2
+  retries:
+    # Automatic retries of a failed step before the step shows «Retry» and the fallback commands appear.
+    automatic: 1
+  log:
+    # Lines kept for «Show log» (sanitized: no URL query strings, no token-like runs, no KEY=value).
+    max_lines: 400
+  # Shown only when every automatic step failed (the old copy-paste page, kept as the last resort).
+  fallback_commands:
+    darwin:
+      - "curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash"
+      - "elanous nexus install --launchd"
+    linux:
+      - "curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash"
+      - "elanous nexus install --systemd-user"
+    win32:
+      - "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://raw.githubusercontent.com/ElanvitalAI/elanous/main/scripts/windows-setup.ps1 | iex\""
+  # Windows (대표 12-03 22:40 «윈도우즈도 제로 셋업»): the app runs the existing WSL setup kit (scripts/windows-setup.ps1, bundled in
+  # the app) instead of asking for an admin terminal. WSL missing → one UAC prompt; the kit installs WSL, schedules its own resume
+  # task (ElanousSetupResume) and restarts Windows; after sign-in the task continues (Ubuntu → Linux user → tools → Elanous →
+  # `eln nexus install --systemd-user`). The app follows the kit's log for progress, before and after the restart.
+  windows_kit:
+    # Under %LOCALAPPDATA% (the kit's own state folder · Elanous\setup-kit).
+    log_file: setup.log
+    resume_task: ElanousSetupResume
+    poll_ms: 1000
+    # Ceiling for one kit run (WSL download, Ubuntu, base tools, Elanous) on a slow line; a restart in between is not counted.
+    timeout_ms: 3600000
+    # The kit's own step headers (`== n/7 …`).
+    progress:
+      - { match: "== 1/7", percent: 5, label: "Checking Windows and WSL" }
+      - { match: "Installing WSL", percent: 10, label: "Installing WSL (≈4 min)" }
+      - { match: "WSL is ready", percent: 25, label: "WSL is ready" }
+      - { match: "== 2/7", percent: 30, label: "Installing Ubuntu (≈3 min)" }
+      - { match: "== 3/7", percent: 42, label: "Creating your Linux user" }
+      - { match: "== 4/7", percent: 48, label: "Installing base tools: git, Node.js, Python (≈4 min)" }
+      - { match: "== 5/7", percent: 65, label: "Installing the Codex and Antigravity command-line tools (≈2 min)" }
+      - { match: "== 6/7", percent: 75, label: "Installing Elanous in Ubuntu (≈3 min)" }
+      - { match: "elanous-ready", percent: 95, label: "Elanous is installed — starting it" }
+      - { match: "== 7/7", percent: 97, label: "Final checks" }
+    restart_match: "Windows restarts in 60 seconds|Restart Windows; setup continues|Windows still has to restart"
+    fail_match: "stopping here|too old for WSL|turned off by a company policy|virtualization is off|needs an administrator|Elanous step failed"
+    done_match: "elanous-ready"

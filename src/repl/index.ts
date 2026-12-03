@@ -1745,6 +1745,20 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
   const selfHealthTracker = installNextTuiSelfHealthTracker();
   selfHealthTracker?.setSessionId(session.id);
 
+  // AGENT-AS-WORKER: ensure production REPL spawns register in worker-registry.sqlite and
+  // project background Agent spawns as live els child tabs via agent-events when running under els.
+  try {
+    (require('../nexus/worker-registry/agent-worker.js') as typeof import('../nexus/worker-registry/agent-worker.js'))
+      .ensureDefaultAgentWorkerBridge();
+  } catch { /* fail-open: registry initialization must not block REPL boot */ }
+  const elsChildProducer = (() => {
+    try {
+      const { globalAgentRegistry } = require('../agent/registry.js') as typeof import('../agent/registry.js');
+      const { wireAgentChildEvents } = require('../agent-events/emit.js') as typeof import('../agent-events/emit.js');
+      return wireAgentChildEvents({ registry: globalAgentRegistry, cwd: process.cwd() });
+    } catch { return undefined; }
+  })();
+
   const nextTuiDelivery = process.env.ELANOUS_NEXT_TUI_BG_STATUS === '1'
     ? { pending: [] as PendingTaskNotification[] } : undefined;
   const backgroundBridge = createNextTuiBackgroundBridge(session.id, () => nextTuiDelivery?.pending.length ?? 0);
@@ -2207,6 +2221,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
     rl.prompt();
   }
   backgroundBridge?.dispose();
+  elsChildProducer?.dispose();
   return 0;
 }
 

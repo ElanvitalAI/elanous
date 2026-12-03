@@ -8,8 +8,8 @@
 
 import {
   lintDoc, lintDocLinks, lintGitHubIssueCommentPointers, createGitHubIssueCommentFetchStatus,
-  lintStaleSourceCitations,
-  type LintWarning, type LinkWarning, type GitHubIssueCommentWarning, type StaleSourceCitationWarning,
+  lintStaleSourceCitations, lintBareL2Naming,
+  type LintWarning, type LinkWarning, type GitHubIssueCommentWarning, type StaleSourceCitationWarning, type BareL2NamingWarning,
 } from '../src/autopilot/discovery/doc-lint.js';
 import { parseIndexLinks } from '../src/autopilot/discovery/doc-inventory.js';
 import { execFileSync } from 'node:child_process';
@@ -66,7 +66,7 @@ if (inputPath) {
 
 // 모든 lint 결과는 file·rule·message를 공유한다.
 type CodeIdentifierWarning = { file: string; rule: 'missing-code-identifier'; message: string };
-type DocLintWarning = LintWarning | LinkWarning | GitHubIssueCommentWarning | CodeIdentifierWarning | StaleSourceCitationWarning;
+type DocLintWarning = LintWarning | LinkWarning | GitHubIssueCommentWarning | CodeIdentifierWarning | StaleSourceCitationWarning | BareL2NamingWarning;
 const warnings: DocLintWarning[] = [];
 const issuecommentWarnings: GitHubIssueCommentWarning[] = [];
 const sourceIdentifiers = checkCodeIdentifiers ? sourceIdentifierInventory(repoRoot) : new Set<string>();
@@ -103,6 +103,7 @@ for (const full of files) {
   if (fullText !== undefined) {
     warnings.push(...lintDocLinks(sourceRepoRel, fullText, { fileExists, readText, vaultFiles }));
     warnings.push(...lintStaleSourceCitations(sourceRepoRel, fullText, { readSource }));
+    warnings.push(...lintBareL2Naming(sourceRepoRel, fullText));
     if (checkCodeIdentifiers) {
       for (const identifier of inlineCodeIdentifiers(fullText)) {
         if (!sourceIdentifiers.has(identifier)) {

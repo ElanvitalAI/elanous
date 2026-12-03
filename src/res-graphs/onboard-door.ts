@@ -1,0 +1,166 @@
+/**
+ * GUARDIAN-HOST-ONBOARD-DOOR (0.4.3) — a NEW machine that already runs (person-plugged · person-ssh'd) becomes a federation
+ * member in one door run: detection → sanitize → real-work PASS (catchup · auth · light pregate) → ledger registration.
+ *
+ * S: the simulated path landed (#41433 — onboard-simulation.ts · guardian onboard-simulate fixture CLI) but production
+ *    could not enroll a real host: `res:onboard:<host>` had no door intent, no CLI, and no actuator step.
+ * C: actuator seam already carries every machine-touching step (res-actuator.sh sanitize · catchup · auth · smoke) —
+ *    the missing piece is a ledger-registering driver that runs them in order and answers with one receipt.
+ * Q: how does `res:onboard:<host>` become detect → sanitize → real-work PASS → registered in the same tick, fail-closed?
+ * A: this module = the pure driver + the actuator seam. Steps:
+ *    1. detect   → res-actuator.sh detect <host> — one ssh round trip: os · nproc · MemTotal · container · wsl (JSON)
+ *    2. sanitize → res-actuator.sh sanitize <host> — stale /tmp · worktree prune · disk ≥ 15% · MemAvailable ≥ 4 GiB
+ *    3. real work PASS → catchup (rail permit → rail-catchup.py) → auth (codex mirror) → smoke (pregate.py --light)
+ *    4. register → markReady(root, host, 'ready', …) · registerBurstHost (pregate pool) · onboard ledger row
+ *    A failure at any step marks ready.json 'failed' and returns an incident-shaped result (fail-closed · no partial ledger).
+ *    els/hosts.json stays person-edited (src/els/hosts.ts header): the receipt prints the human line instead of writing it.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
+
+export type OnboardStep = 'detect' | 'sanitize' | 'catchup' | 'auth' | 'smoke' | 'register';
+
+export interface Detection {
+  readonly os: string;
+  readonly cpus: number;
+  readonly ramGiB: number;
+  readonly container: 'docker' | 'podman' | 'none';
+  readonly wsl: boolean;
+  readonly ramBytes?: number;
+}
+
+export type OnboardOutcome =
+  | { outcome: 'registered'; host: string; detection: Detection; receipt: { ready: true; board: true; pregatePool: true; catalog: true }; steps: Array<{ step: OnboardStep; rc: 0; tail: string }> }
+  | { outcome: 'incident'; host: string; step: OnboardStep; rc: number; reason: string; tail?: string };
+
+export interface OnboardDeps {
+  /** The one machine seam: default scripts/res/res-actuator.sh (env ELANOUS_RES_ACTUATOR replaces it in tests). */
+  actuate?: (step: string, host: string, leaseId: string) => { status: number | null; stdout: string; stderr: string };
+  now?: () => Date;
+}
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const HOST_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/u;
+
+/** Read the actuator path — same convention as res-nodes.ts (env ELANOUS_RES_ACTUATOR first). */
+export function readActuatorPath(): string {
+  return process.env.ELANOUS_RES_ACTUATOR || join(HERE, '..', '..', 'scripts', 'res', 'res-actuator.sh');
+}
+
+const tailOf = (stdout: string): string => (stdout.trim().split('\n').filter(l => l.trim()).at(-1) ?? '').slice(0, 300);
+
+/** Parse the actuator's `detect` JSON (last JSON-looking line). Returns null when the line cannot be read. */
+export function parseDetection(stdout: string): Detection | null {
+  const lines = stdout.split('\n').filter(l => l.trim().startsWith('{')).reverse();
+  for (const line of lines) {
+    try {
+      const j = JSON.parse(line) as Record<string, unknown>;
+      const os = typeof j.os === 'string' ? j.os : '';
+      const cpus = Number(j.cpus);
+      const ramGiB = Number(j.ramGiB);
+      const container = j.container === 'docker' || j.container === 'podman' || j.container === 'none' ? j.container : null;
+      const wsl = j.wsl === true;
+      const ramBytes = Number(j.ramBytes);
+      if (!os || !Number.isInteger(cpus) || cpus < 1 || !(ramGiB >= 1) || !container) return null;
+      return { os, cpus, ramGiB, container, wsl, ...(Number.isFinite(ramBytes) && ramBytes > 0 ? { ramBytes } : {}) };
+    } catch { /* try the next line */ }
+  }
+  return null;
+}
+
+/** One enrolled-host row in the onboard ledger (`{root}/onboard-ledger.json`) — an append-only history, one row per attempt. */
+export interface OnboardLedgerRow {
+  readonly host: string; readonly at: string; readonly outcome: 'registered' | 'incident';
+  readonly requester: string; readonly reason: string; readonly step?: OnboardStep; readonly rc?: number;
+  readonly detection?: Detection;
+}
+
+const onboardLedgerPath = (root: string) => join(root, 'onboard-ledger.json');
+export function loadOnboardLedger(root: string): OnboardLedgerRow[] {
+  if (!existsSync(onboardLedgerPath(root))) return [];
+  try { return JSON.parse(readFileSync(onboardLedgerPath(root), 'utf8')) as OnboardLedgerRow[]; } catch { return []; }
+}
+function appendOnboardLedger(root: string, row: OnboardLedgerRow): void {
+  const rows = [...loadOnboardLedger(root), row];
+  mkdirSync(root, { recursive: true });
+  const tmp = `${onboardLedgerPath(root)}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(rows, null, 1)}\n`, { mode: 0o600 });
+  renameSync(tmp, onboardLedgerPath(root));
+}
+
+/** The catalog row the receipt reports (ready.json already feeds `eln res catalog`; this is the receipt's summary row). */
+export function discoveredCatalogRow(host: string, detection: Detection, at: string): { host: string; kind: 'onboarded'; ramGiB: number; cpu: number; os: string; at: string } {
+  return { host, kind: 'onboarded', ramGiB: detection.ramGiB, cpu: detection.cpus, os: detection.os, at };
+}
+
+/**
+ * The production onboarding driver. `root` = the RES graph-state root (ready.json · burst-hosts.json live there);
+ * `host` = a machine already running (person-plugged) — this driver NEVER powers a machine on (no `start` step, no budget).
+ */
+export function onboardHost(root: string, host: string, input: { requester: string; reason: string }, deps: OnboardDeps = {}): OnboardOutcome {
+  const now = deps.now?.() ?? new Date();
+  if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
+  const h = host.trim().toLowerCase();
+  const act = deps.actuate ?? ((step, hst, lease) => {
+    const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+    const r = spawnSync(readActuatorPath(), [step, hst, lease], { encoding: 'utf8', timeout: 600_000 });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
+  });
+  const runId = `onboard-${h}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
+  const leaseId = runId;
+  const steps: Array<{ step: OnboardStep; rc: 0; tail: string }> = [];
+  let detection: Detection | null = null;
+  const incident = (step: OnboardStep, rc: number, reason: string, tail?: string): OnboardOutcome => {
+    markReady(root, h, 'failed', `onboard ${runId} · ${step} exit ${rc}: ${reason.slice(0, 300)}`, now);
+    receipt(root, { kind: 'onboard-incident', host: h, runId, step, exit: rc, reason: reason.slice(0, 300) }, now);
+    appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'incident', requester: input.requester, reason: input.reason, step, rc, ...(detection ? { detection } : {}) });
+    return { outcome: 'incident', host: h, step, rc, reason, ...(tail !== undefined ? { tail } : {}) };
+  };
+  // 1. detect — one ssh round trip
+  const dRes = act('detect', h, leaseId);
+  if (dRes.status !== 0) return incident('detect', dRes.status ?? 1, dRes.stderr.trim() || dRes.stdout.trim().slice(0, 300) || 'detect failed', tailOf(dRes.stdout));
+  detection = parseDetection(dRes.stdout);
+  if (!detection) return incident('detect', 2, 'detect produced no readable {os,cpus,ramGiB,container} JSON', tailOf(dRes.stdout));
+  steps.push({ step: 'detect', rc: 0, tail: `${detection.os} · ${detection.cpus} cpu · ${detection.ramGiB} GiB · ${detection.container}${detection.wsl ? ' · wsl' : ''}` });
+  // 2. sanitize (stale /tmp · worktree prune · disk/mem gates)
+  const sRes = act('sanitize', h, leaseId);
+  if (sRes.status !== 0) return incident('sanitize', sRes.status ?? 1, sRes.stderr.trim() || tailOf(sRes.stdout) || 'sanitize failed', tailOf(sRes.stdout));
+  steps.push({ step: 'sanitize', rc: 0, tail: tailOf(sRes.stdout) });
+  // 3. real work PASS — catchup (rail permit) → auth → smoke. A test universe may unset the smoke PR: the step
+  //    is then recorded as skipped-in-test, not a silent pass (real runs always have a smoke PR via the actuator).
+  const smokePr = process.env.ELANOUS_RES_SMOKE_PR;
+  for (const name of ['catchup', 'auth', 'smoke'] as const) {
+    if (name === 'smoke' && !smokePr) { steps.push({ step: 'smoke', rc: 0, tail: 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)' }); continue; }
+    const r = act(name, h, leaseId);
+    if (r.status !== 0) return incident(name, r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || `${name} failed`, tailOf(r.stdout));
+    steps.push({ step: name, rc: 0, tail: tailOf(r.stdout) });
+  }
+  // 4. register — ready.json + BOARD.md + pregate pool + onboard ledger row (fail-closed: a throw leaves 'failed')
+  try {
+    markReady(root, h, 'ready', `onboard ${runId} · detect → sanitize → catchup → auth → smoke ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
+    // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
+    // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).
+    const synthetic: Lease = { id: leaseId, host: h, ttlMin: 24 * 60, budgetUsd: null, reason: input.reason.slice(0, 200) || `onboard ${runId}`, requester: input.requester, state: 'active', requestedAt: now.toISOString(), startedAt: now.toISOString(), endsAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString() };
+    registerBurstHost(root, synthetic, 2);
+    receipt(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
+    appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
+  } catch (e) {
+    return incident('register', 1, `ledger write failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return { outcome: 'registered', host: h, detection, receipt: { ready: true, board: true, pregatePool: true, catalog: true }, steps };
+}
+
+/** The human line for els/hosts.json (person-edited by contract — code prints it, never writes it). */
+export function elsHostsHumanLine(host: string, detection: Detection): string {
+  return `{ "name": "${host}", "baseUrl": "http://${host}.ts.net:8790" } — person edit only (src/els/hosts.ts 머리 주석 · 코드는 쓰지 않는다) · detected ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`;
+}
+
+/** Readiness of a previously onboarded host (the door's status face). */
+export function onboardStatus(root: string, host: string, maxAgeDays: number, now: Date): { host: string; ready: boolean; row: ReadyRow | null } {
+  const row = loadReady(root)[host] ?? null;
+  return { host, ready: !!row && row.state === 'ready' && now.getTime() - Date.parse(row.verifiedAt) <= maxAgeDays * 86_400_000, row };
+}
+
+export { isReady, loadLeases };

@@ -36,6 +36,7 @@ import { debugLog } from '@/lib/debug';
 import { terminalChipLabel } from './terminal-chip-label';
 import { originChipText, originTooltipText } from './terminal-origin-label';
 import { tabCloseAction, terminateConfirmation, type OwnerRunUsage } from './tab-close-intent';
+import { isSplitTerminalId } from './pane-split-state';
 
 const STORAGE_KEY = 'elanous.webterm.tabs';
 const HIDDEN_STORAGE_KEY = 'elanous.webterm.hidden-tabs';
@@ -593,6 +594,8 @@ export function TerminalTabs({
       setTabs((prev) => {
         const merged = [...prev];
         for (const id of daemonIds) {
+          // DESKTOP-PANE-SPLIT — a split shell lives inside its tab's pane, never as a tab of its own.
+          if (isSplitTerminalId(id)) continue;
           if (!hiddenTabIdsRef.current.has(id) && !merged.includes(id)) merged.push(id);
         }
         if (merged.length === prev.length) return prev;

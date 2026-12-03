@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { collect, dispatchOnce, fileDeskStore, finish, launchKey, parseJobKinds, requeueBusy, submit } from './index.js';
+import { collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
 import { runPregateLightJob } from './live.js';
 import { findSameHeadPregateReceipt, readPregateReceipt } from '../receipt/index.js';
 import { planTick, runTick, type ButlerPorts, type ButlerView, type DeskPort } from '../../judge-butler/body.js';
@@ -54,6 +54,57 @@ test('e4-evidence lands only on a registry host; sim-scene may use any room host
   const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7,
     room: () => [{ host: 'vm1', free: 1 }, { host: 'vm3', free: 1 }], registryHosts: () => new Set(['vm3']) });
   expect(r.launched.map((l) => `${l.kind}@${l.host}`).sort()).toEqual(['e4-evidence@vm3', 'sim-scene@vm1']);
+});
+
+test('GATE-DESK-LAUNCH-ZERO: an empty host registry with room 9 launches nothing → stalled lanes with the reason (12-03 HQ)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  submit(store, kinds, { kind: 'pregate-light', by: 'TC', params: { pr: '1', head: 'a'.repeat(40) } }, 0);
+  submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER', params: { cell: 'C-1', build: 'abc', version: '0.4.3' } }, 0);
+  const deps = { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, room: () => [{ host: 'mbp', free: 2 }, { host: 'aws2', free: 5 }] };
+  const r = dispatchOnce(store, kinds, { ...deps, registryHosts: () => new Set<string>() });
+  expect(r.launched).toEqual([]);
+  expect(r.room).toEqual({ pregate: 7, 'test-run': 7 });
+  expect(Object.keys(r.stalled ?? {}).sort()).toEqual(['pregate', 'test-run']);
+  expect(r.stalled!.pregate!.why.startsWith('registry-empty: lane pregate')).toBe(true);
+  expect(r.stalled!.pregate!.queued).toBe(1);
+  // room hosts the registry does not know → registry-miss (host names listed)
+  const miss = dispatchOnce(store, kinds, { ...deps, registryHosts: () => new Set(['msb1', 'minim5']) });
+  expect(miss.stalled!['test-run']!.why).toBe('registry-miss: lane test-run — room hosts aws2,mbp are not in the nexus host registry');
+  // a known host → it launches and no stall is reported
+  const ok = dispatchOnce(store, kinds, { ...deps, registryHosts: () => new Set(['aws2']) });
+  expect(ok.launched.map((l) => `${l.kind}@${l.host}`).sort()).toEqual(['e4-evidence@aws2', 'pregate-light@aws2']);
+  expect(ok.stalled).toBeUndefined();
+});
+
+test('GATE-DESK-LAUNCH-ZERO: held jobs and zero room are not stalls; the lane cap reads as lane-cap', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  submit(store, kinds, { kind: 'pregate-light', by: 'TC', params: { pr: '1', head: 'a'.repeat(40) } }, 0);
+  const deps = { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, registryHosts: () => new Set(['vm1']) };
+  expect(dispatchOnce(store, kinds, { ...deps, room: () => [{ host: 'vm1', free: 2 }], held: () => 'recovery' }).stalled).toBeUndefined();
+  expect(dispatchOnce(store, kinds, { ...deps, room: () => [] }).stalled).toBeUndefined();
+  const capped = dispatchOnce(store, kinds, { ...deps, room: () => [{ host: 'vm1', free: 2 }], laneCap: () => 0 });
+  expect(capped.room.pregate).toBe(0); // cap 0 → no room → not a stall (the room itself says why)
+  expect(capped.stalled).toBeUndefined();
+});
+
+test('GATE-DESK-LAUNCH-ZERO: the streak counts passes per lane, resets on a launch or a new cause, and N passes = one incident card', () => {
+  expect(kinds.desk.launchZeroTicksMax).toBe(3);
+  expect(parseJobKinds('version: 1\nkinds: {}\ndesk: { lost_grace_min: 2, keep_done_min: 1, submit_per_tick_max: 1 }\n').desk.launchZeroTicksMax).toBeNull();
+  const stall = { pregate: { queued: 37, room: 9, why: 'registry-empty: lane pregate — x' } };
+  let st = nextLaunchZero({}, { at: '2026-12-03T11:00:00Z', stalled: stall });
+  st = nextLaunchZero(st, { at: '2026-12-03T11:02:00Z', stalled: stall });
+  expect(launchZeroIncidents(st, 3)).toEqual([]);
+  st = nextLaunchZero(st, { at: '2026-12-03T11:04:00Z', stalled: stall });
+  const inc = launchZeroIncidents(st, 3);
+  expect(inc).toEqual([{ why: 'launch-zero registry-empty: lane pregate — x', count: 3, kinds: ['pregate'], lastAt: '2026-12-03T11:04:00Z' }]);
+  expect(st.pregate!.since).toBe('2026-12-03T11:00:00Z');
+  expect(deskRepeatDiagnosis(inc[0]!).cls).toBe('desk-launch-zero');
+  expect(launchZeroIncidents(st, null)).toEqual([]);
+  // a new cause restarts the count · a pass with no stall drops the lane
+  expect(nextLaunchZero(st, { at: 't', stalled: { pregate: { queued: 1, room: 1, why: 'slots: lane pregate — y' } } }).pregate!.ticks).toBe(1);
+  expect(nextLaunchZero(st, { at: 't' })).toEqual({});
 });
 
 test('2b capacity: the shipped hysteresis numbers (GATE-INTAKE §6) and a missing block throws', () => {

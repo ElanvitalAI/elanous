@@ -29,10 +29,10 @@ async function drive(mode: 'codex' | 'openrouter' | 'interrupt'): Promise<string
             { marker: 'INTERRUPT_CALLBACK', value: 'done' },
           ]
           : [
-          { marker: 'Choice: ', value: '2' },
+          { marker: 'Choice: ', value: '6' },
           { marker: 'Key source: ', value: '3' },
           { marker: 'OPENROUTER_API_KEY (Enter to skip): ', value: 'pty-sentinel-never-output' },
-          { marker: 'OpenRouter 모델 (', value: '\x1b[A5' },
+          { marker: 'OpenRouter model, billed per use (', value: '\x1b[A5' },
         ];
       child.stdout.on('data', (chunk: Buffer) => {
         output += chunk.toString('utf8');
@@ -66,12 +66,12 @@ async function drive(mode: 'codex' | 'openrouter' | 'interrupt'): Promise<string
       '  expect "INTERRUPT_RESULT true"',
       '} elseif {$env(PTY_MODE) eq "codex"} { expect "Choice: "; send "1\\r" } else {',
       '  expect "Choice: "',
-      '  send "2\\r"',
+      '  send "6\\r"',
       '  expect "Key source: "',
       '  send "3\\r"',
       '  expect "OPENROUTER_API_KEY (Enter to skip): "',
       '  send "pty-sentinel-never-output\\r"',
-      '  expect "OpenRouter 모델 ("',
+      '  expect "OpenRouter model, billed per use ("',
       '  send "\\033\\[A5\\r"',
       '}',
       'if {$env(PTY_MODE) ne "interrupt"} { expect "PTY_RESULT " }',

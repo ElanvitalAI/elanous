@@ -755,7 +755,7 @@ export function ChatInput({
   const isMeta = isMetaCommand(value);
 
   return (
-    <div className="border-t border-border bg-background p-3">
+    <div className="border-t border-border/60 bg-background px-4 pb-4 pt-3">
       {/* DEMO-1121-WEBCHAT-LONG-TEXT — 긴 초안(강의 노트 붙여넣기) 폴드 프리뷰 */}
       {longDraft && (
         <div
@@ -1015,16 +1015,16 @@ export function ChatInput({
           value={value}
           onChange={(e) => { userEditedRef.current = true; setValue(e.target.value); }}
           onKeyDown={onKey}
-          placeholder="메시지 · :help 명령 목록"
+          placeholder="Message Elanous · :help for commands"
           rows={2}
           disabled={disabled || seatPending}
           className={cn(
-            'min-h-[44px] max-h-[180px] min-w-0 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-ring',
+            'min-h-[44px] max-h-[180px] min-w-0 flex-1 resize-y rounded-xl border border-input bg-surface-elevated px-3.5 py-2.5 text-sm leading-6 placeholder:text-muted-foreground/80 transition-colors focus:border-ring/60 focus:outline-none focus:ring-2 focus:ring-ring/25',
             isMeta && 'border-accent text-accent-foreground bg-accent/10',
             disabled && 'opacity-60',
           )}
         />
-        <Button onClick={submit} disabled={disabled || seatPending || (!value.trim() && attachments.length === 0)} size="sm">
+        <Button onClick={submit} disabled={disabled || seatPending || (!value.trim() && attachments.length === 0)} size="icon" className="mb-1 rounded-full" aria-label="Send">
           <Send className="h-4 w-4" />
         </Button>
       </div>

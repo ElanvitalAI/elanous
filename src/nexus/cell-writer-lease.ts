@@ -28,6 +28,17 @@ export interface CellWriterLease {
   readonly endedAt: string | null;
   readonly lastReceiptAt: string | null;
   readonly lastReceipt: string | null;
+  /** WORKER-UNIFY-ONE-DOOR — who took it through the assignment door (src/worker/assign.ts): worker id · observed brain ·
+   *  host · door. Absent on rows written before the door (and on renewals that do not name one — the held row's stays). */
+  readonly assignment?: LeaseAssignment;
+}
+
+export interface LeaseAssignment {
+  readonly worker: string;
+  readonly brain: string | null;
+  readonly host: string | null;
+  /** hand-pull (`eln work next`) · dsp-hand-turn · fleet-spawn · mission · door (a direct assignWork call). */
+  readonly door: string;
 }
 
 export type AcquireResult =
@@ -124,7 +135,7 @@ export function activeLease(rows: readonly CellWriterLease[], version: string, c
 }
 
 /** One writer per cell. The same seat renews (receipt); a second seat is refused while the first is inside the silence window. */
-export function acquireLease(store: LeaseStore, input: { version: string; cell: string; seat: string; worktree: string; head: string; nowMs: number; receipt?: string }, silenceMin?: number): AcquireResult {
+export function acquireLease(store: LeaseStore, input: { version: string; cell: string; seat: string; worktree: string; head: string; nowMs: number; receipt?: string; assignment?: LeaseAssignment }, silenceMin?: number): AcquireResult {
   const windowMin = silenceMin ?? writerLeaseSilenceMin();
   const held = activeLease(store.read(), input.version, input.cell, input.nowMs, windowMin);
   const seat = seatOf(input.seat);
@@ -140,6 +151,7 @@ export function acquireLease(store: LeaseStore, input: { version: string; cell: 
     endedAt: null,
     lastReceiptAt: input.receipt ? now : held?.lastReceiptAt ?? null,
     lastReceipt: input.receipt ?? held?.lastReceipt ?? null,
+    ...((input.assignment ?? held?.assignment) ? { assignment: input.assignment ?? held!.assignment! } : {}),
   };
   store.append(lease);
   return { ok: true, lease, renewed: !!held };

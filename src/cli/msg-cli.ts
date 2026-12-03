@@ -21,6 +21,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { ensureAuthToken } from '../auth/acp-token.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { noteDirective } from '../kit/crown-directive/index.js';
 import { knownSeats } from '../msg/msg-reset.js';
 import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, MSG_PUBLIC_SUBCOMMANDS, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
 import { parseScheduledAt, scheduleOneShotMail, scheduledOneShotDbPath } from '../msg/scheduled-one-shot.js';
@@ -944,14 +945,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : move.kind === 'dormant-reroute' ? 'msg.dormant-reroute' : 'msg.upward', 'rerouted', { from, to: move.to, into: move.into, kind: move.kind, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) });
           out.error(`msg post: ${move.note}`);
         }
-        // QUESTION-TO-POLICY-GATE — a question the policy answered is never sent (0건 발신): no mail row is stored; the
-        // entrance wrote the enforcement receipt (events ledger) and the sender reads the policy answer + door.
-        const enforceMove = entranceMoves.find(m => m.kind === 'policy-enforce');
-        if (enforceMove) {
-          emit({ policyEnforced: enforceMove.rule ?? null, door: enforceMove.door ?? null, owner: enforceMove.owner ?? null, receipt: enforceMove.receipt ?? null, sent: 0, to }, opts.json,
-            () => out.log(`msg post: 발신 0건 — 정책 집행 ${enforceMove.rule ?? ''} · 문: ${enforceMove.door ?? ''} · 주인 ${enforceMove.owner ?? ''} · 영수 ${enforceMove.receipt ?? ''}`));
-          return;
-        }
+        // QUESTION-GATE-NO-DROP — a question the policy answered is NOT dropped: the entrance re-addressed it to the COS
+        // doorkeeper's batch with the answer appended (the note above carries the answer); it is stored below like any post.
         // UPWARD-MAIL ② — a sub-coordinator's status to the HQ is one bus status line in its own space, not a mail (a bus
         // refusal posts the mail as addressed: never lost).
         const busMove = entranceMoves.find(m => m.kind === 'upward-bus');
@@ -1054,6 +1049,21 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const posted: Message = stored;
       // MAIL-DEAD-ADDRESS-GUARD — the address book moved it (an old address → its answering party): say so once.
       if (posted.to !== canonicalMessageAddress(envelope.to) && (posted.refs ?? []).some(r => r.startsWith('forwarded-from:'))) out.error(`msg post: ${envelope.to} → forwarded to ${posted.to} (address book)`);
+      // Only a durable row carrying this exact link can promote the ledger's words into OP memory.
+      // Origin-key replays may return a different prior message; digests/diversions are not posts.
+      const verifiedId = crownRefs.find(ref => ref.startsWith('crown-directive:'))?.slice('crown-directive:'.length);
+      if (posted.id > 0 && posted.crownDirective === opts.crownDirective && verifiedId) {
+        try {
+          const db = new Database(directiveDbPath(), { readonly: true });
+          try {
+            const row = db.query('SELECT text FROM directives WHERE rowid = ? LIMIT 1').get(Number(verifiedId)) as { text: unknown } | null;
+            if (typeof row?.text === 'string' && row.text.trim()) {
+              const card = noteDirective(elanousStateRoot(), { source: `directive:${verifiedId}`, quote: row.text, scope: 'crown directive' }, (deps.now ?? (() => new Date()))());
+              if (card === null) out.error(`msg post: #${posted.id} stored; crown directive memory failed`);
+            }
+          } finally { db.close(); }
+        } catch (error) { out.error(`msg post: #${posted.id} stored; crown directive memory failed: ${String(error)}`); }
+      }
       // OUTBOUND-COALESCE (H6) — the sender's outbound rate (metric · soft budget read by its own inbox snapshot).
       try { debug.log('msg.outbound', 'rate', { seat: from, per30m: withStore(store => store.countSentSince(from, new Date(Date.now() - OUTBOUND_WINDOW_MS))) }); } catch { /* metric only */ }
       if (coalescedInto !== null) {

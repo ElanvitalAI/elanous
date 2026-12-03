@@ -1,0 +1,295 @@
+# LLM-CATALOG-ONE (0.4.4 P0 · owner GUARDIAN) · catalog — 모델 사실의 단일 출처.
+# CEO 12-03 05:5x «LLM 하드코딩된 곳은 문제이니 제거해주세요 · 그래야 카탈로그를 흡수 에이전트로 업그레이드 가능 · 흩어져 있고
+# 하드코딩이면 불가능한 구조».
+#
+# S: 모델 id 문자열이 src·graphs 비시험 파일 백여 곳에 박혀 있었다(haiku 4-5 · opus 4-8 · gpt-5.6-terra 같은 옛 값 포함) ·
+#    hands.yaml 의 `or-neon` 은 실제로 google/gemini-4-hydrogen 을 불렀다.
+# C: 새 모델이 나와도 «어디를 고쳐야 전 경로가 바뀌나» 에 답이 없었다 — 흡수 엘란(새 모델 출시를 읽고 갱신)이 고칠 한 장이 없었다.
+# Q: 사람이 읽고 기계가 검증하는 한 장 — 모델 · 별칭 · 경로(공급자·채널·과금) · 컨텍스트 · 가격 · 상태 · 두뇌 등급 — 을 두고,
+#    코드와 정책 YAML 은 그 id·별칭·슬롯만 부를 수 있나?
+# A: 이 파일. ONE reader = src/kit/resource-facts/llm-catalog.ts (스키마 검증 · resolve(별칭|경로|슬롯) → 모델 ·
+#    검증 실패 = 파일·키를 이름 대는 오류). 래칫 = src/kit/resource-facts/llm-catalog.ratchet.test.ts (카탈로그 밖 모델 id 문자열이
+#    늘면 RED · 남은 것은 기준선 파일·줄 수로 고정).
+# 세 얼굴: 관측 = `bun -e` 로 resolveCatalog 출력 · 판단 근거 = 이 파일 ⊕ catalog/models/<공급자>/<id>.yaml(배선 사실: 도구 호출·
+#          토크나이저) · 수복과 인계 = 스키마 오류는 첫 읽기에서 throw(조용한 기본값 없음) · 옛 별칭은 deprecated_aliases 로 남아
+#          옛 원장·지시문이 깨지지 않는다.
+#
+# 규칙
+#  - models.<id> 의 id = 공급자 정식 id(직접 API 로 부르는 이름). 경로가 다른 이름으로 부르면 routes[].model_id 에 적는다.
+#  - routes[].name = 정책 YAML(hands·mix·roles·uses)과 resource-facts 경로표가 부르는 이름. 전 카탈로그에서 유일.
+#  - status: active(정책 경로가 씀) · reserve(예비 · 지시 있을 때만) · retired(새 배정 금지 · 옛 기록 해석용).
+#  - brain_grade: apex(핵심 판단) · high(조율자 판단) · base(반복형) · none(등급 밖). 근거 = seat-state/OP/LLM-BRAIN-TIERS-1203.md.
+#  - price = USD / 1M 토큰(input · output · cached_input) · 확인 못 한 값은 적지 않는다(null).
+#  - defaults = 코드가 «슬롯 이름»으로만 부르는 기본 모델. 코드에 모델 id 를 쓰지 않는다.
+version: 1
+owner: GUARDIAN
+
+models:
+  # ── OpenAI (codex 구독 · OpenRouter 크레딧) ──────────────────────────────────────────────────────────────────────────
+  gpt-6.1-sol:
+    family: gpt
+    version: '6.1'
+    label: GPT-6.1 Sol
+    aliases: []
+    status: active
+    brain_grade: apex
+    context: 500000
+    price: { input: 2, output: 10, cached_input: 0.1 }
+    routes:
+      - { name: sol, provider: openai-codex, channel: cli, billing: subscription }
+      # BRAIN-GRADES (#42144 · uses.yaml loop-voice.grades.apex 첫 단계 · resource-facts route sol-default)
+      - { name: sol-default, provider: openai-codex, channel: cli, billing: subscription, account: default }
+    notes: 'CEO 12-01 18:1x «최상이면 codex sol» · mix 에 섞지 않음(eln OP 전용 크레딧 예외)'
+  gpt-6.1-terra:
+    family: gpt
+    version: '6.1'
+    label: GPT-6.1 Terra
+    aliases: []
+    status: active
+    brain_grade: high
+    context: 500000
+    price: { input: 1, output: 5, cached_input: 0.05 }
+    routes:
+      - { name: terra, provider: openai-codex, channel: cli, billing: subscription }
+      - { name: terra-default, provider: openai-codex, channel: cli, billing: subscription, account: default }
+      - { name: terra-team, provider: openai-codex, channel: cli, billing: subscription, account: team }
+      - { name: terra-third, provider: openai-codex, channel: cli, billing: subscription, account: third }
+    notes: 'apex 2순위 · high 1순위(LLM-BRAIN-TIERS §3)'
+  gpt-6-luna:
+    family: gpt
+    version: '6'
+    label: GPT-6 Luna
+    aliases: []
+    status: active
+    brain_grade: base
+    context: 1050000
+    price: { input: 0.1, output: 0.5, cached_input: 0.01 }
+    routes:
+      - { name: luna, provider: openai-codex, channel: cli, billing: subscription }
+      - { name: luna-default, provider: openai-codex, channel: cli, billing: subscription, account: default }
+      - { name: luna-team, provider: openai-codex, channel: cli, billing: subscription, account: team }
+      - { name: luna-third, provider: openai-codex, channel: cli, billing: subscription, account: third }
+      - { name: or-luna, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6-luna }
+      - { name: luna-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6-luna }
+  gpt-6-astra:
+    family: gpt
+    version: '6'
+    label: GPT-6 Astra
+    aliases: []
+    status: reserve
+    brain_grade: none
+    context: 1050000
+    price: { input: 10, output: 50, cached_input: 1 }
+    routes:
+      - { name: astra, provider: openai-codex, channel: cli, billing: subscription }
+    notes: '등급 밖 · CEO 명시 때만(codex 사다리 loaded 칸)'
+
+  # ── Anthropic (Claude 구독 · ACP · Claude Code · API · Bedrock) ─────────────────────────────────────────────────────────
+  claude-opus-5-5:
+    family: claude
+    version: '5.5'
+    label: Claude Opus 5.5
+    aliases: [opus]
+    status: active
+    brain_grade: apex
+    context: 1000000
+    price: { input: 4, output: 20, cached_input: 0.2 }
+    thinking: true
+    routes:
+      - { name: claude-acp, provider: claude, channel: acp, billing: subscription, model_id: opus }
+      - { name: claude-hand, provider: claude, channel: hand, billing: subscription, model_id: opus }
+      - { name: claude-opus, provider: anthropic, channel: api, billing: credit }
+    notes: 'CEO 12-03 «opus 최신 5.5» · ⛔ overage 금지(구독만)'
+  claude-sonnet-5-5:
+    family: claude
+    version: '5.5'
+    label: Claude Sonnet 5.5
+    aliases: [sonnet]
+    status: reserve
+    brain_grade: high
+    context: 1000000
+    # cache = Anthropic rule (read 0.1× · 5-minute write 1.25× input) — the value llm-cost priced it at before this catalog.
+    price: { input: 2, output: 10, cached_input: 0.2, cache_write: 2.5 }
+    thinking: true
+    routes:
+      - { name: claude-sonnet, provider: anthropic, channel: api, billing: credit }
+      - { name: bedrock-sonnet, provider: bedrock, channel: api, billing: credit, model_id: global.anthropic.claude-sonnet-5-5 }
+    notes: '정책 경로 밖 · high 후보(LLM-BRAIN-TIERS §3 등급 밖·보류)'
+  claude-haiku-5-5:
+    family: claude
+    version: '5.5'
+    label: Claude Haiku 5.5
+    aliases: [haiku]
+    status: active
+    brain_grade: base
+    context: 1000000
+    price: { input: 0.1, output: 0.5, cached_input: 0.01, cache_write: 0.125 }
+    thinking: true
+    routes:
+      - { name: claude-haiku, provider: anthropic, channel: api, billing: credit }
+      # brain-base 의 Claude 경로 id(#42144 FU «Claude haiku 는 route id 없음») — Claude 구독 ACP
+      - { name: claude-haiku-acp, provider: claude, channel: acp, billing: subscription, model_id: haiku }
+    notes: 'CEO 12-03 «haiku 최신 5.5» · ≤100K 토큰 가격(초과 구간 0.5/2.5)'
+  claude-opus-4-7:
+    family: claude
+    version: '4.7'
+    label: Claude Opus 4.7
+    aliases: []
+    status: retired
+    brain_grade: none
+    context: 1000000
+    price: { input: 5, output: 25, cached_input: 0.5, cache_write: 6.25 }
+    thinking: true
+    routes: []
+  claude-sonnet-4-6:
+    family: claude
+    version: '4.6'
+    label: Claude Sonnet 4.6
+    aliases: []
+    status: retired
+    brain_grade: none
+    context: 1000000
+    price: { input: 3, output: 15, cached_input: 0.3, cache_write: 3.75 }
+    thinking: true
+    routes: []
+  claude-haiku-4-5:
+    family: claude
+    version: '4.5'
+    label: Claude Haiku 4.5
+    aliases: []
+    status: retired
+    brain_grade: none
+    context: 200000
+    price: { input: 1, output: 5, cached_input: 0.1, cache_write: 1.25 }
+    thinking: true
+    routes: []
+    notes: 'haiku 5.5 로 대체(CEO 12-03)'
+  claude-opus-4-8:
+    family: claude
+    version: '4.8'
+    label: Claude Opus 4.8
+    aliases: []
+    status: retired
+    brain_grade: none
+    context: 1000000
+    price: { input: 5, output: 25, cached_input: 0.5, cache_write: 6.25 }
+    routes: []
+    notes: 'opus 5.5 로 대체(CEO 12-03) · 옛 미션 기록 해석용'
+  claude-opus-4:
+    family: claude
+    version: '4'
+    label: Claude Opus 4
+    aliases: []
+    status: retired
+    brain_grade: none
+    context: 200000
+    price: { input: 15, output: 75 }
+    thinking: false
+    routes: []
+
+  # ── xAI ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  grok-4.7:
+    family: grok
+    version: '4.7'
+    label: Grok 4.7
+    aliases: []
+    status: active
+    brain_grade: high
+    context: 500000
+    price: { input: 2, output: 6 }
+    routes:
+      - { name: grok, provider: grok, channel: cli, billing: subscription }
+    notes: '구독 주간 상한 80%(accounts.yaml grok) · 정식 경로 = native 구독(주) · ACP grok agent stdio = 보조 채널 · API 키로 내려가지 않음(CEO 12-03 19:3x)'
+
+  # ── Z.ai GLM (zai 플랜 · OpenRouter 크레딧) ─────────────────────────────────────────────────────────────────────────────
+  glm-5.3:
+    family: glm
+    version: '5.3'
+    label: GLM-5.3
+    aliases: []
+    status: active
+    brain_grade: high
+    price: { input: 1.4, output: 4.4, cached_input: 0.26 }
+    routes:
+      - { name: glm, provider: glm, channel: api, billing: subscription, payer: zai }
+      - { name: glm-plan, provider: glm, channel: api, billing: subscription, payer: zai }
+      - { name: or-glm, provider: openrouter, channel: api, billing: credit, model_id: z-ai/glm-5.3 }
+      - { name: glm-openrouter, provider: openrouter, channel: api, billing: credit, model_id: z-ai/glm-5.3 }
+    notes: '⛔ 리뷰·저작·판정 금지(CEO 11-01 · uses.yaml forbid)'
+  glm-5.3-flash:
+    family: glm
+    version: '5.3'
+    label: GLM-5.3 Flash
+    aliases: []
+    status: active
+    brain_grade: base
+    context: 1048576
+    price: { input: 0.15, output: 0.5, cached_input: 0.03 }
+    routes:
+      - { name: glm-flash, provider: glm, channel: api, billing: subscription, payer: zai }
+      # brain-base 의 zai 경로 id(#42144 FU «glm-flash 는 route id 없음») — resource-facts route 이름 꼴(glm-plan 과 짝)
+      - { name: glm-flash-plan, provider: glm, channel: api, billing: subscription, payer: zai }
+      - { name: or-glm-flash, provider: openrouter, channel: api, billing: credit, model_id: z-ai/glm-5.3-flash }
+    notes: '⛔ 리뷰·저작 금지'
+
+  # ── Google Gemini (agy 구독 · OpenRouter 크레딧) ────────────────────────────────────────────────────────────────────────
+  gemini-4-hydrogen:
+    family: gemini
+    version: '4'
+    label: Gemini 4 Hydrogen
+    aliases: [hydrogen]
+    status: active
+    brain_grade: high
+    price: { input: 1.5, output: 7.5, cached_input: 0.075 }
+    routes:
+      - { name: gemini-acp, provider: agy, channel: acp, billing: subscription, model_id: gemini-4-hydrogen-high }
+      - { name: agy-hand, provider: agy, channel: hand, billing: subscription, model_id: gemini-4-hydrogen-high }
+      # NEON-TO-HYDROGEN (CEO 12-02 09:4x): 옛 이름 `or-neon` 은 이 경로를 불렀다 — 이름을 실제 모델에 맞추고 옛 이름은 남긴다.
+      - { name: or-hydrogen, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-4-hydrogen, deprecated_aliases: [or-neon] }
+      - { name: gemini-openrouter, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-4-hydrogen }
+  gemini-4-carbon:
+    family: gemini
+    version: '4'
+    label: Gemini 4 Carbon
+    aliases: [carbon]
+    status: active
+    brain_grade: high
+    context: 1000000
+    price: { input: 2, output: 10 }
+    routes:
+      - { name: gemini-carbon-high, provider: agy, channel: acp, billing: subscription, model_id: gemini-4-carbon-high }
+    notes: '저작 2차 폴백(uses.yaml author) · apex 예비 후보'
+  gemini-4-neon:
+    family: gemini
+    version: '4'
+    label: Gemini 4 Neon
+    aliases: [neon]
+    status: reserve
+    brain_grade: apex
+    context: 1000000
+    price: { input: 3, output: 15, cached_input: 0.15 }
+    routes:
+      - { name: gemini-neon-openrouter, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-4-neon }
+    notes: 'CEO 12-03 05:4x «예비에 gemini neon · sol 급» — apex 넷이 다 막혔을 때만 · 토큰 많음(12-02 일반 용도 은퇴 사유)'
+
+# 코드가 부르는 슬롯 → 모델 id 또는 경로 이름. 코드는 슬롯 이름만 쓴다(src/kit/resource-facts/llm-catalog.ts catalogModelId).
+defaults:
+  # codex 사다리(model-tier) 가 안 읽힐 때만 타는 최후 폴백(src/llm/model-defaults.ts).
+  tier.budget: gpt-6-luna
+  tier.balanced: gpt-6.1-terra
+  tier.better: gpt-6.1-terra
+  tier.best: gpt-6.1-sol
+  tier.loaded: gpt-6-astra
+  # Anthropic 직접 호출(유료) — 분해·자기수리 폴백(autopilot) · 미션 라우터(plan/quick · /c · /h).
+  claude.flagship: claude-opus-5-5
+  claude.cheap: claude-haiku-5-5
+  # 손 모델 코드 기본값(정책 팩이 없을 때만 · src/seat/model-by-difficulty.ts).
+  hand.terra: terra
+  hand.luna: luna
+  hand.glm: glm
+  hand.or-glm: or-glm
+  # 리뷰·판정·복구 사슬 기본값(src/self-dev/role-provider-chain.ts · GLM 은 리뷰·판정에 넣지 않는다).
+  chain.terra: terra
+  chain.grok: grok
+  chain.or-luna: or-luna
+  chain.or-glm: or-glm

@@ -1,0 +1,25 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { DESKTOP_MENU_TREE, isDesktopUserAgent, loadDesktopMenuTree } from './desktop-menu-tree';
+import { SIDEBAR_NAV_ITEMS } from '@/components/shell/sidebar-nav-items';
+
+// DESKTOP-MENU-TREE-V1 — the PWA side: the policy loads from the text webpack hands over, the desktop window is told
+// apart from a browser tab, and no sidebar route goes missing from the desktop tree by accident.
+
+test('the policy loads from YAML text (webpack) the same as from the parsed object (bun)', () => {
+  const text = readFileSync(new URL('../../../../graphs/policies/desktop-menu-tree.yaml', import.meta.url), 'utf8');
+  const fromText = loadDesktopMenuTree(text);
+  expect(fromText.rail.map((entry) => entry.id)).toEqual(DESKTOP_MENU_TREE.rail.map((entry) => entry.id));
+  expect(fromText.chats.noProjectLabel).toBe('No project');
+});
+
+test('only the Electron window is the desktop shell', () => {
+  expect(isDesktopUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) @elanous/desktop/0.4.4 Chrome/138.0.7204.97 Electron/37.2.0 Safari/537.36')).toBe(true);
+  expect(isDesktopUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36')).toBe(false);
+  expect(isDesktopUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148')).toBe(false);
+});
+
+test('every sidebar route has a desktop rail entry (a new screen is a decision, not a silent drop)', () => {
+  const listed = new Set(DESKTOP_MENU_TREE.rail.map((entry) => entry.route));
+  expect(SIDEBAR_NAV_ITEMS.map((item) => item.href.split('?', 1)[0]).filter((href) => !listed.has(href as `/${string}`))).toEqual([]);
+});

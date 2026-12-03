@@ -35,7 +35,7 @@ const HOT = ['src/els/attach-app.ts', 'src/els/server.ts', 'src/els/elements/ind
 /** A calm world on target — each seed bends one part of it. */
 function base(r: () => number): ThroughputSnapshot {
   return {
-    now: NOW, version: '0.3.38', targets: { landsPerH: 10, greensPerH: 10 },
+    now: NOW, version: '0.3.38', throughputCards: 100, targets: { landsPerH: 10, greensPerH: 10 },
     landsLastHour: int(r, 10, 13), graphLandsLastHour: int(r, 6, 9), greensLastHour: int(r, 10, 12), judgeReady: [], landsWithoutCell: int(r, 0, 3),
     land: { readyToLand: int(r, 0, 1), slots: 2, mode: 'live', lastTickAgeMin: int(r, 1, 8), avgTickMin: 6 },
     churn: [], openPrs: [], awaitingPregate: [], receipts: [{ pr: 40300, head: 'a'.repeat(40), host: 'minim5', at: ago(20), tscExit: 0 }],
@@ -79,10 +79,22 @@ describe('throughput controller — HOLD-aware live snapshot', () => {
   ];
   const mockSnapshotInputs = () => {
     const checklistSpy = spyOn(checklist, 'listChecklist').mockReturnValue({ items: [] } as unknown as ReturnType<typeof checklist.listChecklist>);
-    const versionSpy = spyOn(versionResolver, 'versionInPlay').mockResolvedValue('0.3.38');
+    const versionSpy = spyOn(currentVersion, 'resolveCurrentVersion').mockReturnValue({ version: '0.3.38', source: 'board', theme: null, rosterCount: null, schedule: null, published: false });
     const triageSpy = spyOn(greenTriage, 'triageGreen').mockReturnValue({ rows: { judge: candidates } } as ReturnType<typeof greenTriage.triageGreen>);
     return () => { checklistSpy.mockRestore(); versionSpy.mockRestore(); triageSpy.mockRestore(); };
   };
+
+  test('throughput follows changes to the isolated current board', async () => {
+    const { throughputChecklistVersion } = await import('./throughput-controller-live.js');
+    const root = join(liveRoot, 'board-version');
+    const release = join(root, 'release');
+    mkdirSync(release, { recursive: true });
+    const setBoard = (current: string) => writeFileSync(join(release, 'current-board.json'), JSON.stringify({ current, previous: null, flippedAt: '2026-01-01T00:00:00Z', by: 'test', cause: 'test', seq: 1 }));
+    setBoard('0.3.38');
+    expect(await throughputChecklistVersion(root, root)).toBe('0.3.38');
+    setBoard('0.3.39');
+    expect(await throughputChecklistVersion(root, root)).toBe('0.3.39');
+  });
 
   test('THROUGHPUT-VETO-AWARE: liveThroughputSnapshot excludes actively held names and preserves uncovered candidates', async () => {
     const restoreSnapshotInputs = mockSnapshotInputs();

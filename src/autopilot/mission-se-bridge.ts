@@ -12,6 +12,7 @@
 // 순수함수(단위테스트·실 미션 7페이즈 픽스처로 회귀 가드). runImplementationPhaseViaSE 는
 // buildArmed/runNocturnalOne/makeDeps/writePlan 을 주입받아(기본 실배선) 테스트 가능.
 
+import { catalogModelId } from '../kit/resource-facts/llm-catalog.js';
 import { homedir } from 'node:os';
 import { elanousStateRoot } from './state-paths.js';
 import { join, dirname } from 'node:path';
@@ -424,7 +425,7 @@ export function isStructuralFailure(text: string): boolean {
 /** ★ 최종 방어 폴백 백엔드(대표 2026-07-12) — terra 예산 계단이 다 실패하면 마지막으로 opus 4.8
  *  (최신·최강)로 1회 더 시도. 유료지만 성공 확률이 높다(대표). anthropic provider 로 전환됨
  *  (se-elanous-self-impl: claude* → anthropic). deps.maxTurns 커스텀 지정 시엔 폴백 안 함. */
-export const SE_OPUS_FALLBACK_BACKEND = 'elanous-self:claude-opus-4-8';
+export const SE_OPUS_FALLBACK_BACKEND = `elanous-self:${catalogModelId('claude.flagship')}`;   // LLM-CATALOG-ONE: catalog.yaml defaults claude.flagship
 
 /** Execution-attempt ladder, kept pure so the paid-model boundary is
  * independently testable.  `evidence-hitl` never silently turns a failed

@@ -88,7 +88,20 @@ export interface PredictivePrefetchKpi {
   readonly budgetBreached: boolean;
 }
 
-const MODULE_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+export interface PrefetchEngineSnapshot {
+  readonly schema: 1;
+  readonly seq: number;
+  readonly preparedCount: number;
+  readonly hits: number;
+  readonly misses: number;
+  readonly discardedCount: number;
+  readonly totalSavedLatencyMs: number;
+  readonly mispredictCostUsd: number;
+  readonly windowStartedAtMs?: number;
+  readonly bundlesBySeat: Readonly<Record<string, readonly PrefetchBundle[]>>;
+}
+
+const MODULE_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const PRIORITY_RANK: Readonly<Record<'P0' | 'P1' | 'P2', number>> = { P0: 0, P1: 1, P2: 2 };
 
 export function defaultPredictivePrefetchPolicyPath(repoRoot = MODULE_REPO_ROOT): string {
@@ -170,16 +183,58 @@ export function predictNextCell(
 export function createPredictivePrefetchEngine(deps: {
   readonly policy: PredictivePrefetchPolicy;
   readonly now?: () => number;
+  readonly initialState?: PrefetchEngineSnapshot;
 }) {
   const now = deps.now ?? Date.now;
+  const init = deps.initialState;
   const activeBundles = new Map<string, PrefetchBundle[]>();
-  let seq = 0;
-  let preparedCount = 0;
-  let hits = 0;
-  let misses = 0;
-  let discardedCount = 0;
-  let totalSavedLatencyMs = 0;
-  let mispredictCostUsd = 0;
+  if (init?.bundlesBySeat) {
+    for (const [seat, list] of Object.entries(init.bundlesBySeat)) {
+      if (Array.isArray(list)) {
+        activeBundles.set(seat, list.map((b) => ({
+          ...b,
+          context: {
+            ...b.context,
+            refs: [...(b.context?.refs ?? [])],
+            recallHints: [...(b.context?.recallHints ?? [])],
+          },
+        })));
+      }
+    }
+  }
+  let seq = init?.seq ?? 0;
+  let preparedCount = init?.preparedCount ?? 0;
+  let hits = init?.hits ?? 0;
+  let misses = init?.misses ?? 0;
+  let discardedCount = init?.discardedCount ?? 0;
+  let totalSavedLatencyMs = init?.totalSavedLatencyMs ?? 0;
+  let mispredictCostUsd = init?.mispredictCostUsd ?? 0;
+  let windowStartedAtMs = init?.windowStartedAtMs ?? now();
+
+  const rollWindowIfExpired = (currentMs: number): void => {
+    if (deps.policy.prefetchTtlMs > 0 && currentMs - windowStartedAtMs >= deps.policy.prefetchTtlMs) {
+      mispredictCostUsd = 0;
+      windowStartedAtMs = currentMs;
+    }
+  };
+
+  const pruneAllExpired = (currentMs: number): number => {
+    let reservedUsd = 0;
+    for (const [seat, list] of activeBundles.entries()) {
+      const live: PrefetchBundle[] = [];
+      for (const b of list) {
+        if (b.state !== 'prepared') continue;
+        if (currentMs >= b.expiresAtMs) {
+          b.state = 'expired';
+        } else {
+          live.push(b);
+          reservedUsd += b.estimatedCostUsd;
+        }
+      }
+      activeBundles.set(seat, live);
+    }
+    return reservedUsd;
+  };
 
   const pruneExpired = (handSeat: string, currentMs: number): PrefetchBundle[] => {
     const list = activeBundles.get(handSeat) ?? [];
@@ -203,6 +258,7 @@ export function createPredictivePrefetchEngine(deps: {
     readonly excludeIds?: readonly string[];
     readonly stage?: PrefetchStage;
     readonly recallHints?: readonly string[];
+    readonly buildRecallHints?: (predicted: CellCandidate) => readonly string[];
   }): PrepareResult => {
     const stage: PrefetchStage = input.stage ?? 'next_cell_bundle';
     const stageCfg = deps.policy.stages[stage];
@@ -212,10 +268,12 @@ export function createPredictivePrefetchEngine(deps: {
     if (stageCfg.estimatedCostUsd > deps.policy.maxMispredictCostUsd) {
       return { prepared: false, reason: 'cost-exceeds-cap' };
     }
-    if (mispredictCostUsd + stageCfg.estimatedCostUsd > deps.policy.maxMispredictBudgetWindowUsd) {
+    const currentMs = now();
+    rollWindowIfExpired(currentMs);
+    const reservedCostUsd = pruneAllExpired(currentMs);
+    if (mispredictCostUsd + reservedCostUsd + stageCfg.estimatedCostUsd > deps.policy.maxMispredictBudgetWindowUsd) {
       return { prepared: false, reason: 'budget-cap-reached' };
     }
-    const currentMs = now();
     const live = pruneExpired(input.handSeat, currentMs);
     if (live.length >= deps.policy.maxPrefetchPerHand) {
       return { prepared: false, reason: 'hand-cap-reached' };
@@ -228,6 +286,10 @@ export function createPredictivePrefetchEngine(deps: {
     if (!predicted) {
       return { prepared: false, reason: 'no-candidate' };
     }
+
+    const resolvedRecallHints = input.buildRecallHints
+      ? [...input.buildRecallHints(predicted)]
+      : [...(input.recallHints ?? [])];
 
     seq += 1;
     preparedCount += 1;
@@ -244,7 +306,7 @@ export function createPredictivePrefetchEngine(deps: {
         doneCriterion: predicted.doneCriterion ?? `complete ${predicted.id}`,
         refs: [...(predicted.refs ?? [`cell:${predicted.id}`])],
         briefCard: predicted.briefCard ?? `[${predicted.priority}] ${predicted.id} (${predicted.release})`,
-        recallHints: [...(input.recallHints ?? [])],
+        recallHints: resolvedRecallHints,
       },
       state: 'prepared',
     };
@@ -253,12 +315,23 @@ export function createPredictivePrefetchEngine(deps: {
     return { prepared: true, bundle };
   };
 
+  const cancelPreparedBundle = (input: { readonly handSeat: string; readonly predictedCellId: string }): boolean => {
+    const live = activeBundles.get(input.handSeat) ?? [];
+    const idx = live.findIndex((b) => b.state === 'prepared' && b.predictedCellId === input.predictedCellId);
+    if (idx < 0) return false;
+    live.splice(idx, 1);
+    activeBundles.set(input.handSeat, live);
+    preparedCount = Math.max(0, preparedCount - 1);
+    return true;
+  };
+
   const claimCell = (input: {
     readonly handSeat: string;
     readonly chosenCellId: string;
     readonly coldStartLatencyMs: number;
   }): ClaimEvaluation => {
     const currentMs = now();
+    rollWindowIfExpired(currentMs);
     const live = pruneExpired(input.handSeat, currentMs);
     if (live.length === 0) {
       return {
@@ -323,6 +396,7 @@ export function createPredictivePrefetchEngine(deps: {
   };
 
   const kpi = (): PredictivePrefetchKpi => {
+    rollWindowIfExpired(now());
     const resolved = hits + misses;
     const hitRate = resolved > 0 ? hits / resolved : 0;
     return {
@@ -341,5 +415,30 @@ export function createPredictivePrefetchEngine(deps: {
     };
   };
 
-  return { prepareForHand, claimCell, kpi };
+  const snapshot = (): PrefetchEngineSnapshot => {
+    const bundlesBySeat: Record<string, PrefetchBundle[]> = {};
+    for (const [seat, list] of activeBundles.entries()) {
+      const open = list.filter((b) => b.state === 'prepared');
+      if (open.length > 0) {
+        bundlesBySeat[seat] = open.map((b) => ({
+          ...b,
+          context: { ...b.context, refs: [...b.context.refs], recallHints: [...b.context.recallHints] },
+        }));
+      }
+    }
+    return {
+      schema: 1,
+      seq,
+      preparedCount,
+      hits,
+      misses,
+      discardedCount,
+      totalSavedLatencyMs,
+      mispredictCostUsd,
+      windowStartedAtMs,
+      bundlesBySeat,
+    };
+  };
+
+  return { prepareForHand, cancelPreparedBundle, claimCell, kpi, snapshot };
 }

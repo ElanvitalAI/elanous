@@ -18,6 +18,18 @@ export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp';
 export type Reviewer = MixReviewer | 'grok';
 export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp'];
 export const REVIEWERS: readonly Reviewer[] = [...MIX_REVIEWERS, 'grok'];
+/** REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): how one reviewer's subscription is reached.
+ *  native = our own provider call on the subscription (codex OAuth · grok CLI-session proxy) · acp = the vendor's own CLI over ACP. */
+export type ReviewChannel = 'native' | 'acp';
+export const REVIEW_CHANNELS: readonly ReviewChannel[] = ['native', 'acp'];
+/** Reviewers with a sanctioned native subscription path. Claude: a Claude subscription is used only through Claude Code (ACP
+ *  adapter) — there is no sanctioned subscription API to call natively. agy: the Antigravity CLI is the only sanctioned client. */
+export const NATIVE_SANCTIONED: ReadonlySet<Reviewer> = new Set<Reviewer>(['terra', 'grok']);
+export interface ReviewChannelPolicy {
+  /** native-first / acp-first = that channel, then the other one of the same subscription · split = by PR number (sticky). */
+  readonly order: 'native-first' | 'acp-first' | 'split';
+  readonly split?: Readonly<Record<ReviewChannel, number>>;
+}
 const LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
 export type CodexLevel = typeof LEVELS[number];
 
@@ -26,7 +38,9 @@ export interface ReviewMixPolicy {
   readonly sticky: 'pr';
   /** How each reviewer runs: its model = the resource-facts LLM route of `engine`; with `acpBackend` it runs over ACP
    *  (`--acp --acp-backend <id> --acp-model <model>` — an explicit model so the responder reports it). */
-  readonly reviewers: Readonly<Record<Reviewer, { readonly engine: string; readonly acpBackend?: string }>>;
+  readonly reviewers: Readonly<Record<Reviewer, { readonly engine: string; readonly acpBackend?: string; readonly channels: readonly ReviewChannel[] }>>;
+  /** REVIEW-NATIVE-ACP-CHANNELS — which channel a two-channel reviewer tries first (absent in the YAML = native-first). */
+  readonly channel: ReviewChannelPolicy;
   readonly terraBlockedAt: CodexLevel;
   /** gemini-acp: a usage-limit failure without a reset time blocks it this long (a stated reset time wins). */
   readonly geminiUsageBlockMin: number;
@@ -73,13 +87,20 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   if (MIX_REVIEWERS.every((r) => mix[r] <= 0)) bad('review_mix (all zero)');
   if (v.sticky !== 'pr') bad('sticky');
   const rv = isObj(v.reviewers) ? v.reviewers : bad('reviewers');
-  const reviewers = {} as Record<Reviewer, { engine: string; acpBackend?: string }>;
+  const reviewers = {} as Record<Reviewer, { engine: string; acpBackend?: string; channels: readonly ReviewChannel[] }>;
   for (const r of REVIEWERS) {
     const row = isObj(rv[r]) ? rv[r] as Obj : bad(`reviewers.${r}`);
     const engine = typeof row.engine === 'string' && row.engine.trim() ? row.engine.trim() : bad(`reviewers.${r}.engine`);
     const acpBackend = row.acp_backend === undefined ? undefined : typeof row.acp_backend === 'string' && row.acp_backend.trim() ? row.acp_backend.trim() : bad(`reviewers.${r}.acp_backend`);
     if (forbidden(engine) || (acpBackend && forbidden(acpBackend))) bad(`reviewers.${r} (forbidden engine)`);
-    reviewers[r] = { engine, ...(acpBackend ? { acpBackend } : {}) };
+    // Channels: written order is kept (it is not the try order — `channel.order` is). Absent = the one channel the row implies.
+    const channels = row.channels === undefined
+      ? [(r === 'claude-acp' || r === 'gemini-acp') ? 'acp' : 'native'] as ReviewChannel[]
+      : Array.isArray(row.channels) && row.channels.length > 0 && row.channels.every((c) => (REVIEW_CHANNELS as readonly unknown[]).includes(c))
+        && new Set(row.channels).size === row.channels.length ? row.channels as ReviewChannel[] : bad(`reviewers.${r}.channels`);
+    if (channels.includes('acp') && !acpBackend) bad(`reviewers.${r}.channels (acp needs acp_backend)`);
+    if (channels.includes('native') && !NATIVE_SANCTIONED.has(r)) bad(`reviewers.${r}.channels (no sanctioned native path for ${r} — ACP only)`);
+    reviewers[r] = { engine, ...(acpBackend ? { acpBackend } : {}), channels };
   }
   for (const k of Object.keys(rv)) if (!(k in reviewers)) bad(`reviewers.${k} (unknown reviewer)`);
   const blocked = isObj(v.blocked) ? v.blocked : bad('blocked');
@@ -109,7 +130,45 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
     whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
+    channel: parseChannelPolicy(v.channel, bad),
   };
+}
+
+function parseChannelPolicy(raw: unknown, bad: (path: string) => never): ReviewChannelPolicy {
+  if (raw === undefined) return { order: 'native-first' };
+  const v = isObj(raw) ? raw : bad('channel');
+  const order = v.order;
+  if (order !== 'native-first' && order !== 'acp-first' && order !== 'split') bad('channel.order (native-first | acp-first | split)');
+  if (order !== 'split') return { order: order as 'native-first' | 'acp-first' };
+  const sp = isObj(v.split) ? v.split : bad('channel.split');
+  const w = (c: ReviewChannel): number => {
+    const n = sp[c] ?? 0;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : bad(`channel.split.${c}`);
+  };
+  const split = { native: w('native'), acp: w('acp') };
+  if (split.native + split.acp <= 0) bad('channel.split (all zero)');
+  return { order: 'split', split };
+}
+
+/** REVIEW-NATIVE-ACP-CHANNELS — the channels one review tries for `reviewer`, in order. The second entry (when there is one) is
+ *  the OTHER channel of the SAME subscription: a failed channel switches there, never to a paid route. Split = deterministic by
+ *  PR number (same PR = same order) on a key independent of the reviewer slot (`floor(pr / mixTotal)`), so a reviewer's PRs still
+ *  spread over both channels. */
+export function reviewChannels(reviewer: Reviewer, pr: number, policy: Pick<ReviewMixPolicy, 'reviewers' | 'channel' | 'mix'>): ReviewChannel[] {
+  const own = policy.reviewers[reviewer].channels;
+  if (own.length < 2) return [...own];
+  let first: ReviewChannel = 'native';
+  if (policy.channel.order === 'acp-first') first = 'acp';
+  else if (policy.channel.order === 'split' && policy.channel.split) {
+    const { native, acp } = policy.channel.split;
+    const live = MIX_REVIEWERS.filter((r) => policy.mix[r] > 0);
+    const g = live.reduce((acc, r) => gcd(acc, policy.mix[r]), 0) || 1;
+    const mixTotal = Math.max(1, live.reduce((a, r) => a + policy.mix[r] / g, 0));
+    const cg = gcd(native, acp) || 1;
+    const slot = Math.floor(pr / mixTotal) % ((native + acp) / cg);
+    first = slot < native / cg ? 'native' : 'acp';
+  }
+  return first === 'native' ? ['native', 'acp'] : ['acp', 'native'];
 }
 
 function parseIndependence(raw: unknown, bad: (path: string) => never): Independence {

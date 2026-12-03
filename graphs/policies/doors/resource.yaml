@@ -56,3 +56,13 @@ door:
       describe: "반납 — 요청자 끝 → 그래프가 비우고 끈다(시작 전이면 즉시 취소)"
       run:
         - { label: 반납, argv: [eln, res, lease, stop, '{arg}'] }
+    # GUARDIAN-HOST-ONBOARD-DOOR (0.4.3 · 대표 12-01 «새 머신 편입»): a NEW machine that already exists (person-plugged,
+    # person-ssh'd) is enrolled end-to-end in one door run — detection → sanitize → real-work PASS (catchup · auth · light
+    # pregate) → ledger registration (ready.json ⊕ BOARD.md ⊕ burst-hosts pregate pool ⊕ discovered catalog row). No money:
+    # onboarding registers an ALREADY-RUNNING machine (never powers one on), so budget: true is not declared here.
+    onboard:
+      ref: 'res:onboard:'         # res:onboard:<host>
+      arg: host
+      describe: "새 머신 편입 — 탐지·새너타이즈·실작업 PASS·원장 등록까지 한 번에 (이미 켜진 머신만 · 기동 없음 · 요금 0)"
+      run:
+        - { label: 편입, argv: [eln, res, onboard, '{arg}', '--requester', '{from}', '--reason', '{reason}'] }

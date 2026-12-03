@@ -1,0 +1,18 @@
+schema: 1
+policy_id: allocator-midrun-rebind
+title: "Allocator Mid-Run Lease TTL, Heartbeat, and Rebind Policy"
+owner: TC
+lease:
+  default_ttl_ms: 900000
+  heartbeat_grace_ms: 120000
+  max_rebinds_per_run: 3
+  rebind_on_host_unhealthy: true
+  rebind_on_quota_exhausted: true
+  rebind_on_heartbeat_stale: true
+  rebind_on_ttl_expired: true
+  forbid_hq_heavy_host: true
+  allow_credit_overflow_only_when_explicit: true
+  use_by_tier:
+    hard: "hand-hard"
+    medium: "hand-medium"
+    easy: "hand-easy"

@@ -29,6 +29,10 @@ function safeStringSlice(value: string, limit: number, fromEnd = false): string 
 const SECRET_TEXT_RULES: readonly { readonly id: string; readonly re: RegExp; readonly to: string }[] = [
   // gitleaks: private-key — 블록 전체를 가린다(접두 보존 없음).
   { id: 'private-key', re: /-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----/gi, to: '<private-key redacted>' },
+  // SECRET-TEXT-URL-USERINFO (0.4.16 · #89996) — RFC 3986 authority 안 userinfo(`scheme://user:pass@host`, `scheme://tok@host`) 가림.
+  // 경로/쿼리/프래그먼트 안 `@`(예: `https://example.com/@alice`, `?email=a@b.com`)와 일반 이메일은 건드리지 않는다.
+  // `named-credential-suffix` 보다 먼저 실행해 `x-access-token:ghp_...@host` 의 호스트 경로가 잘리지 않고 userinfo 만 가려지게 한다.
+  { id: 'url-userinfo', re: /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s"'<>?#\\@]+)@(?=[a-z0-9.\-[\]])/gi, to: '$1***@' },
   { id: 'anthropic-api-key', re: /\b(sk-ant-(?:api|admin)[0-9]{0,2}-)[A-Za-z0-9_-]{8,}/g, to: '$1***' },
   { id: 'openai-api-key-scoped', re: /\b(sk-(?:proj|svcacct|admin)-)[A-Za-z0-9_-]{8,}/g, to: '$1***' },
   { id: 'openrouter-api-key', re: /\b(sk-or-v1-)[A-Za-z0-9]{16,}/g, to: '$1***' },

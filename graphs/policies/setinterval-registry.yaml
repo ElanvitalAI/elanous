@@ -405,6 +405,11 @@ entries:
     status: frozen-legacy
     reason: existing resident setInterval inventory (lines 87) — migrate to trigger
       registry or register
+  - file: src/onboarding/subscription-sign-in-events.ts
+    count: 1
+    status: registered
+    reason: DESKTOP-ZERO-SETUP-DAEMON — not resident, one 250 ms poll of the sign-in URL sink file only while one
+      onboarding sign-in --events run lasts (cleared in its finally) · turns a vendor's opened page into an open-url event
   - file: src/ops-dashboard/retro-wiring.ts
     count: 1
     status: frozen-legacy
@@ -561,6 +566,11 @@ entries:
     reason: existing resident setInterval inventory (lines
       1107,1331,2688,3425,3625,3733,4287,4419,4536,4584) — migrate to trigger
       registry or register
+  - file: src/tui/orphan-completion-watch.ts
+    count: 1
+    status: registered
+    reason: CAPSULE-DONE-WAKES-HAND — one unref'd poll of the persisted task-notification queue per observed session
+      (graphs/policies/capsule-wake.yaml orphan_watch.poll_sec · stat-gated read) · also drives the seat dead-wait marker
   - file: src/tui/event-watch-runner.ts
     count: 1
     status: frozen-legacy

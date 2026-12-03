@@ -1,0 +1,137 @@
+// TEMP-HQ-SECURITY-ADVISORY — the security-review switch (graphs/policies/security-review.yaml) and decide()'s use of it.
+// Expected values are independent literals (rule 11): no product constant or render function builds them.
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { decide, planPostLandReviews, type Facts, type LedgerRow } from './land-graph.js';
+import { hqIsTemporary, loadSecurityReviewPolicy, parseSecurityReviewPolicy, securityReviewState } from './security-review-policy.js';
+
+const NOW = new Date('2026-12-03T12:00:00Z');
+const inDays = (n: number) => new Date(NOW.getTime() + n * 86_400_000).toISOString();
+const yamlWith = (o: { mode?: string; whileV?: string; end?: string | null; line?: string | null }) => [
+  'version: 1',
+  `mode: ${o.mode ?? 'advisory'}`,
+  `while: ${o.whileV ?? 'hq-temporary'}`,
+  ...(o.end === null ? [] : [`until: ${o.end ?? inDays(7)}`]),
+  ...(o.line === null ? [] : [`receipt_line: "${o.line ?? 'security-review: skipped (temp-HQ policy)'}"`]),
+  'post_land_review:',
+  '  scope: security-4',
+  '  readback_max_h: 48',
+  '  cc: OP',
+].join('\n');
+
+describe('security-review policy · parse', () => {
+  test('the shipped file parses as advisory with the receipt line and the post-land block', () => {
+    const p = loadSecurityReviewPolicy();
+    expect([p.invalid, p.mode, p.while, p.receiptLine]).toEqual([null, 'advisory', 'hq-temporary', 'security-review: skipped (temp-HQ policy)']);
+    expect(p.postLand).toEqual({ scope: 'security-4', readbackMaxH: 48, cc: 'OP' });
+    expect(Number.isFinite(Date.parse(p.until ?? ''))).toBe(true);
+  });
+  test('missing / empty / garbage / unknown mode → blocking with a reason', () => {
+    expect(parseSecurityReviewPolicy(null).mode).toBe('blocking');
+    expect(parseSecurityReviewPolicy('').invalid).toBe('policy file missing or empty');
+    expect(parseSecurityReviewPolicy('- a\n- b').invalid).toBe('policy is not a mapping');
+    expect(parseSecurityReviewPolicy(yamlWith({ mode: 'off' })).invalid).toBe('mode "off" is not blocking|advisory');
+    expect(parseSecurityReviewPolicy(yamlWith({ whileV: 'sometimes' })).invalid).toBe('while "sometimes" is not hq-temporary|always');
+    expect(parseSecurityReviewPolicy(yamlWith({ line: null })).invalid).toBe('advisory needs a receipt_line');
+  });
+  test('a missing policy file reads as blocking', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'secrev-'));
+    expect(loadSecurityReviewPolicy(join(dir, 'none.yaml')).mode).toBe('blocking');
+    const f = join(dir, 'p.yaml'); writeFileSync(f, yamlWith({}));
+    expect(loadSecurityReviewPolicy(f).mode).toBe('advisory');
+  });
+});
+
+describe('security-review policy · state', () => {
+  const p = parseSecurityReviewPolicy(yamlWith({}));
+  test('advisory while the HQ is a temporary cloud HQ and the date holds', () => {
+    const s = securityReviewState(p, { now: NOW, hqTemporary: true });
+    expect([s.advisory, s.receiptLine]).toEqual([true, 'security-review: skipped (temp-HQ policy)']);
+    expect(s.why.startsWith('security-review advisory until ')).toBe(true);
+  });
+  test('HQ back on an office host, or unknown → blocking (the gate returns by itself)', () => {
+    expect(securityReviewState(p, { now: NOW, hqTemporary: false })).toEqual({ advisory: false, why: 'security-review blocking (HQ is not a temporary cloud HQ)', receiptLine: 'security-review: skipped (temp-HQ policy)' });
+    expect(securityReviewState(p, { now: NOW, hqTemporary: null }).why).toBe('security-review blocking (HQ host unknown)');
+  });
+  test('past the date → blocking · no date → blocking · while always ignores the HQ', () => {
+    const past = parseSecurityReviewPolicy(yamlWith({ end: inDays(-1) }));
+    expect(securityReviewState(past, { now: NOW, hqTemporary: true }).advisory).toBe(false);
+    expect(securityReviewState(past, { now: NOW, hqTemporary: true }).why.startsWith('security-review blocking (advisory period ended ')).toBe(true);
+    expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ end: null })), { now: NOW, hqTemporary: true }).why).toBe('security-review blocking (advisory without a valid until)');
+    expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ whileV: 'always' })), { now: NOW, hqTemporary: false }).advisory).toBe(true);
+    expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ mode: 'blocking' })), { now: NOW, hqTemporary: true }).why).toBe('security-review blocking (mode blocking)');
+  });
+  test('hq temporary = an hq host of the resource facts is paid', () => {
+    const h = (host: string, hq: boolean, paid: boolean) => ({ host, hq, paid }) as never;
+    expect(hqIsTemporary({ hosts: [h('cloud-a', true, true), h('office-a', false, false)] })).toBe(true);
+    expect(hqIsTemporary({ hosts: [h('cloud-a', false, true), h('office-a', true, false)] })).toBe(false);
+    expect(hqIsTemporary({ hosts: [h('office-a', false, false)] })).toBeNull();
+  });
+});
+
+describe('decide · security-4 under the switch', () => {
+  const pr = { number: 40001, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/oauth/refresh.ts'] };
+  const receipt = { dir: '/r/40001-aaaaaaaaaaaa-hostx', head: 'a'.repeat(40), host: 'hostx', focused: ['src/x.test.ts'], rawDir: '/raw' };
+  const ORG = join(mkdtempSync(join(tmpdir(), 'secrev-org-')), 'federation.yaml');
+  writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
+  const facts = (o: Partial<Facts> = {}): Facts => ({ org: { path: ORG }, pr, receipt, olderReceiptHead: null, focused: { pass: 9, fail: 0 }, hold: null, security: [], landedBefore: false, ...o });
+  const on = { advisory: true, why: 'security-review advisory until X · temp HQ', receiptLine: 'security-review: skipped (temp-HQ policy)' };
+  const off = { advisory: false, why: 'security-review blocking (HQ is not a temporary cloud HQ)', receiptLine: 'security-review: skipped (temp-HQ policy)' };
+
+  test('advisory: no review on file → land, the why carries the receipt line', () => {
+    const d = decide(facts({ securityReview: on }));
+    expect(d.action).toBe('land');
+    expect(d.why).toContain('security-review: skipped (temp-HQ policy)');
+    expect(d.why).toContain('security-4 auth:src/oauth/refresh.ts · terra none');
+  });
+  test('blocking / absent: the standing wait review-required', () => {
+    expect(decide(facts({ securityReview: off })).cls).toBe('review-required');
+    expect(decide(facts()).cls).toBe('review-required');
+  });
+  test('advisory never skips a known defect: security finding → refuse · functional mustFix → refuse', () => {
+    expect(decide(facts({ securityReview: on, terra: { verdict: 'fail', securityFindings: ['secret-leak:x'] } })).cls).toBe('security-finding');
+    expect(decide(facts({ securityReview: on, security: ['auth:y'] })).cls).toBe('security-finding');
+    expect(decide(facts({ securityReview: on, terra: { verdict: 'fail', securityFindings: [], mustFix: ['broken render'] } })).cls).toBe('review-must-fix');
+  });
+  test('advisory with a clear review on file lands without the skip line', () => {
+    const d = decide(facts({ securityReview: on, terra: { verdict: 'pass', securityFindings: [] } }));
+    expect([d.action, d.why.includes('skipped (temp-HQ policy)'), d.why.includes('security-4 terra pass')]).toEqual(['land', false, true]);
+  });
+  test('a non-security-4 PR is untouched by the switch', () => {
+    const d = decide(facts({ pr: { ...pr, files: ['src/x.ts'] }, securityReview: on }));
+    expect([d.action, d.why.includes('skipped')]).toEqual(['land', false]);
+  });
+});
+
+describe('planPostLandReviews', () => {
+  const H = 'b'.repeat(40);
+  const line = 'security-review: skipped (temp-HQ policy)';
+  const r = (o: Partial<LedgerRow>): LedgerRow => ({ at: '2026-12-03T10:00:00.000Z', pr: 50001, head: H, mode: 'live', event: 'decision', ...o });
+  const nowMs = Date.parse('2026-12-03T12:00:00Z');
+  test('a landed row with the line and no queue row → queue once', () => {
+    const rows = [r({ event: 'landed', why: `x · ${line} (y)` }), r({ event: 'landed', pr: 50002, why: 'plain land' })];
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 })).toEqual({ queue: [{ pr: 50001, head: H }], verdicts: [] });
+    const queued = [...rows, r({ event: 'post-land-review', why: 'queued rv-1 · scope security-4' })];
+    expect(planPostLandReviews(queued, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([]);
+  });
+  test('a failed queue row is retried', () => {
+    const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queue failed — retried next tick' })];
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([{ pr: 50001, head: H }]);
+  });
+  test('readback: security finding → defect · other verdict → clear · nothing past the window → overdue (once)', () => {
+    const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queued rv-1' })];
+    const defect = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'FAIL', securityFindings: ['secret-leak:token printed'] }) });
+    expect(defect.verdicts).toEqual([{ pr: 50001, head: H, kind: 'defect', detail: 'FAIL: secret-leak:token printed' }]);
+    const clear = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'WARN', securityFindings: [] }) });
+    expect(clear.verdicts).toEqual([{ pr: 50001, head: H, kind: 'clear', detail: 'verdict warn · security finding 0' }]);
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => null }).verdicts).toEqual([]);
+    const late = Date.parse('2026-12-05T11:00:00Z');
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs: late, readbackMaxH: 48, terra: () => null }).verdicts.map(v => v.kind)).toEqual(['overdue']);
+    const carded = [...rows, r({ event: 'post-land-reviewed', why: 'overdue · no review on file' })];
+    expect(planPostLandReviews(carded, { receiptLine: line, nowMs: late, readbackMaxH: 48, terra: () => null }).verdicts).toEqual([]);
+    const closed = [...rows, r({ event: 'post-land-reviewed', why: 'clear · verdict pass' })];
+    expect(planPostLandReviews(closed, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'fail', securityFindings: ['x'] }) }).verdicts).toEqual([]);
+  });
+});

@@ -1,6 +1,18 @@
+# HARNESS-TO-GRAPH-COMPLETE 2b — the ONE harness graph (대표 12-04 «기존 하니스의 완전 그래프화가 먼저»).
+#   goal authoring (author) → goal correction loop (author-dialogue: E1 elaboration · judge findings → author refine)
+#   → dispatch (dispatch-pod) → implement · gate · review/rework round · main-sync · regate · open-pr · merge (si-pipeline@1)
+#   → harvest → land train (land) → reflect → green → remember.
+# Every failure exit goes to the death-classification node (autopsy@1 · KIT failure-class · graphs/policies/failure-route.yaml):
+#   recover → run-recover@1 (회수 노드 · decideNextRun: rerun → dispatch-pod again · repair → author)
+#   re-author → author · split → rework (the caller splits) · land-repair → derail-repair (verb-execute@1) → land again
+#   needs-human → needs-human · no-action → done.
+# Supervisor = run-doctor alone (graphs/loops/run-doctor.loop.yaml supervises ta-journey · one primary per graph).
+# ⛔ no make-code@1 here: its handler launches `harness say`, which would start this graph again (recursion).
 graph_id: ta-journey
 version: 1
 launcher: harness-say
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
 entry_node: entry
 terminal_nodes: [done, failed, needs-human, rework]
 nodes:
@@ -15,7 +27,7 @@ nodes:
     kind: subgraph
     recipe: none
     call: author@1
-    max_visits: 1
+    max_visits: 2
     budget: { inner_steps: 10 }
     contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
   # 저작 ↔ 구현 대화 고리(RFC-progressive-goal-elaboration §7) — 첫 왕복 = E1 착수 구체화(goal-elaborated) ·
@@ -24,22 +36,23 @@ nodes:
     kind: subgraph
     recipe: none
     call: author-dialogue@1
-    max_visits: 1
+    max_visits: 2
     budget: { inner_steps: 20 }
     contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
   - node_id: dispatch-pod
     kind: subgraph
     recipe: none
     call: dispatch-pod@1
-    max_visits: 1
+    max_visits: 3
     budget: { inner_steps: 10 }
     contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: pr
+  # implement → gate → review ⇄ rework → main-sync → regate → open-pr → merge (src/self-implement/stages/si-engine.ts handlers)
+  - node_id: si
     kind: subgraph
     recipe: none
-    call: pr@1
-    max_visits: 1
-    budget: { inner_steps: 10 }
+    call: si-pipeline@1
+    max_visits: 3
+    budget: { inner_steps: 80 }
     contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
   - node_id: harvest
     kind: subgraph
@@ -52,7 +65,7 @@ nodes:
     kind: subgraph
     recipe: none
     call: land@1
-    max_visits: 1
+    max_visits: 3
     budget: { inner_steps: 10 }
     contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
   - node_id: reflect
@@ -76,19 +89,62 @@ nodes:
     max_visits: 1
     budget: { inner_steps: 10 }
     contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
+  # 부검 — 사망 분류 서브그래프 노드(KIT failure-class). 실패 출구 전부가 여기로 온다.
+  - node_id: autopsy
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 4
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  # 회수 노드 — 좀비 회수·재실행 판단(옛 런 슈퍼바이저 몫 · run-doctor 아래로 강등 · 몸 = decideNextRun).
+  - node_id: recover
+    kind: subgraph
+    recipe: none
+    call: run-recover@1
+    max_visits: 2
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  # 탈선 수리 — 착지 열차에서 떨어진 PR 을 고쳐 다시 태운다(실행 동사 · undo 계획 필수 · 승인 문).
+  - node_id: derail-repair
+    kind: subgraph
+    recipe: none
+    call: verb-execute@1
+    max_visits: 2
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence, undo] }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: entry, on: outcome, map: { done: author, rework: rework, needs-human: needs-human, failed: failed } }
-  - { from: author, on: outcome, map: { done: author-dialogue, rework: rework, needs-human: needs-human, failed: failed } }
-  - { from: author-dialogue, on: outcome, map: { done: dispatch-pod, needs-human: needs-human, failed: failed } }
-  - { from: dispatch-pod, on: outcome, map: { done: pr, rework: rework, needs-human: needs-human, failed: failed } }
-  - { from: pr, on: outcome, map: { done: harvest, rework: rework, needs-human: needs-human, failed: failed } }
-  - { from: harvest, on: outcome, map: { done: land, rework: rework, needs-human: needs-human, failed: failed } }
-  - { from: land, on: outcome, map: { done: reflect, rework: rework, needs-human: needs-human, failed: failed } }
+  - { from: entry, on: outcome, map: { done: author, rework: autopsy, needs-human: needs-human, failed: autopsy } }
+  - { from: author, on: outcome, map: { done: author-dialogue, rework: autopsy, needs-human: needs-human, failed: autopsy } }
+  - { from: author-dialogue, on: outcome, map: { done: dispatch-pod, needs-human: needs-human, failed: autopsy } }
+  - { from: dispatch-pod, on: outcome, map: { done: si, rework: autopsy, needs-human: needs-human, failed: autopsy } }
+  - from: si
+    on: outcome
+    map:
+      merged: harvest
+      merge-ready: harvest
+      pr-opened: harvest
+      worktree-completed: harvest
+      no-changes: done
+      aborted: autopsy
+      timed-out: autopsy
+      soft-stopped: autopsy
+      parked: autopsy
+      review-blocked: autopsy
+      gate-failed: autopsy
+      merge-conflict: autopsy
+      pr-declined: autopsy
+  - { from: harvest, on: outcome, map: { done: land, rework: autopsy, needs-human: needs-human, failed: autopsy } }
+  - { from: land, on: outcome, map: { done: reflect, rework: autopsy, needs-human: needs-human, failed: autopsy } }
   - { from: reflect, on: outcome, map: { done: green, wait: reflect, needs-human: needs-human } }
-  - { from: green, on: outcome, map: { done: remember, rework: rework, needs-human: needs-human, failed: failed } }
-  - { from: remember, on: outcome, map: { done: done, rework: rework, needs-human: needs-human, failed: failed } }
-
+  - { from: green, on: outcome, map: { done: remember, rework: autopsy, needs-human: needs-human, failed: autopsy } }
+  - { from: remember, on: outcome, map: { done: done, rework: autopsy, needs-human: needs-human, failed: autopsy } }
+  - from: autopsy
+    on: outcome
+    map: { recover: recover, re-author: author, split: rework, land-repair: derail-repair, needs-human: needs-human, no-action: done }
+  - { from: recover, on: outcome, map: { rerun: dispatch-pod, repair: author, needs-human: needs-human, failed: failed } }
+  - { from: derail-repair, on: outcome, map: { done: land, rework: autopsy, needs-human: needs-human, failed: failed } }

@@ -9,4 +9,5 @@ export const MEMORY_STEWARD_POLICY_NAMES: readonly string[] = [
   'max_card_bytes',
   'max_seats_per_tick',
   'dedup_similarity_floor',
+  'series_keep_latest',
 ];

@@ -1538,7 +1538,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     return root;
   }
   // The fake installer behaves like scripts/install.sh: lays down versions/<ver>-<sha12> (with or without content), moves current, writes install.json.
-  const devDeps = (root: string, opts: { empty?: boolean; failAfterRelink?: boolean; installerArgs?: string[][]; pwaOut?: boolean; buildFails?: boolean; markerCommit?: string; calls?: string[][] } = {}): SelfUpdateDeps => ({
+  const devDeps = (root: string, opts: { empty?: boolean; failAfterRelink?: boolean; installerArgs?: string[][]; pwaOut?: boolean; packagePwa?: 'real' | 'none' | 'dangling'; buildFails?: boolean; markerCommit?: string; calls?: string[][] } = {}): SelfUpdateDeps => ({
     ...fixture().deps,
     installRoot: root,
     packageVersion: () => '0.2.16-dev.0',
@@ -1561,6 +1561,16 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const name = `0.2.16-dev.0-${sha12}`;
       mkdirSync(join(root, 'versions', name, 'node_modules', 'elanous', 'bin'), { recursive: true });
       if (!opts.empty) writeFileSync(join(root, 'versions', name, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// entry\n');
+      // The package's PWA: a real out (default, as install.sh packs it), none, or the gcp1 12-03 shape —
+      // an out symlink to a generation that was never copied into the version.
+      const newPwa = join(root, 'versions', name, 'node_modules', 'elanous', 'apps', 'pwa');
+      if ((opts.packagePwa ?? 'real') === 'real') {
+        mkdirSync(join(newPwa, 'out'), { recursive: true });
+        writeFileSync(join(newPwa, 'out', 'index.html'), '<html>packaged</html>');
+      } else if (opts.packagePwa === 'dangling') {
+        mkdirSync(newPwa, { recursive: true });
+        symlinkSync('.pwa-generations/generation-1764741600000-4242', join(newPwa, 'out'));
+      }
       rmSync(join(root, 'current'), { force: true });
       symlinkSync(`versions/${name}`, join(root, 'current'));
       // install.sh moves current first (ln -sfn) and can fail afterwards, before writing install.json.
@@ -1599,6 +1609,70 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect(lstatSync(join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'bin', 'elanous.mjs')).isFile()).toBe(true);
       const record = JSON.parse(readFileSync(join(root, 'install.json'), 'utf8')) as { channel?: string; previous?: string; versionDir?: string; commit?: string };
       expect(record).toMatchObject({ channel: 'dev', previous: 'versions/0.2.15-aaaaaaaaaaaa', versionDir: `versions/0.2.16-dev.0-${sha12}`, commit: sha12 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // LATENT-UPDATE-PWA (gcp1 12-03 06:08Z): --skip-pwa-build left versions/<new>/…/apps/pwa/out as a symlink to a
+  // generation that was never copied in — nexus --headless refused («setup incomplete: PWA build») and crash-looped.
+  const seedPreviousGeneration = (root: string): string => {
+    const pwa = join(root, 'versions', '0.2.15-aaaaaaaaaaaa', 'node_modules', 'elanous', 'apps', 'pwa');
+    const generation = join(pwa, '.pwa-generations', 'generation-1764700000000-1');
+    mkdirSync(join(generation, '_next'), { recursive: true });
+    writeFileSync(join(generation, 'index.html'), '<html>previous generation</html>');
+    writeFileSync(join(generation, '_next', 'app.js'), 'previous asset');
+    symlinkSync('.pwa-generations/generation-1764700000000-1', join(pwa, 'out'));
+    return pwa;
+  };
+
+  test('--dev --skip-pwa-build carries the previous generation into the new version instead of a dangling out', async () => {
+    for (const packagePwa of ['dangling', 'none'] as const) {
+      const root = devRoot();
+      try {
+        const previousPwa = seedPreviousGeneration(root);
+        const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { packagePwa }));
+        expect(result.exitCode).toBe(0);
+        expect(result.reason).toContain('pwa 이월 ← 0.2.15-aaaaaaaaaaaa');
+        expect(readlinkSync(join(root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
+        const newPwa = join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'apps', 'pwa');
+        expect(readlinkSync(join(newPwa, 'out'))).toBe('.pwa-generations/generation-1764700000000-1');
+        expect(lstatSync(join(newPwa, '.pwa-generations', 'generation-1764700000000-1')).isDirectory()).toBe(true);
+        expect(readFileSync(join(newPwa, 'out', 'index.html'), 'utf8')).toBe('<html>previous generation</html>');
+        expect(readFileSync(join(newPwa, 'out', '_next', 'app.js'), 'utf8')).toBe('previous asset');
+        // A real copy inside the new version: pruning the previous version must not break it.
+        rmSync(join(root, 'versions', '0.2.15-aaaaaaaaaaaa'), { recursive: true, force: true });
+        expect(existsSync(previousPwa)).toBe(false);
+        expect(readFileSync(join(newPwa, 'out', 'index.html'), 'utf8')).toBe('<html>previous generation</html>');
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+
+  test('--dev --skip-pwa-build with nothing to carry refuses the switch and leaves no dangling out', async () => {
+    const root = devRoot();
+    try {
+      const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { packagePwa: 'dangling' }));
+      expect(result.exitCode).toBe(1);
+      expect(result.reason).toContain('PWA 없음');
+      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({ versionDir: 'versions/0.2.15-aaaaaaaaaaaa', commit: 'aaaaaaaaaaaa' });
+      const newOut = join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'apps', 'pwa', 'out');
+      expect(() => lstatSync(newOut)).toThrow();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('ensureDevInstallPwa without carry removes a dangling out and reports missing; a packaged out stays as it is', async () => {
+    const { ensureDevInstallPwa } = await import('./self-update.js');
+    const root = devRoot();
+    try {
+      seedPreviousGeneration(root);
+      const pwa = join(root, 'versions', '0.2.16-dev.0-bbbbbbbbbbbb', 'node_modules', 'elanous', 'apps', 'pwa');
+      mkdirSync(pwa, { recursive: true });
+      symlinkSync('.pwa-generations/generation-1764741600000-4242', join(pwa, 'out'));
+      expect(ensureDevInstallPwa(root, '0.2.16-dev.0-bbbbbbbbbbbb', '0.2.15-aaaaaaaaaaaa', false)).toEqual({ kind: 'missing', reason: 'new version has no PWA build (apps/pwa/out/index.html)' });
+      expect(() => lstatSync(join(pwa, 'out'))).toThrow();
+      mkdirSync(join(pwa, 'out'));
+      writeFileSync(join(pwa, 'out', 'index.html'), '<html>packaged</html>');
+      expect(ensureDevInstallPwa(root, '0.2.16-dev.0-bbbbbbbbbbbb', '0.2.15-aaaaaaaaaaaa', true)).toEqual({ kind: 'present' });
+      expect(readFileSync(join(pwa, 'out', 'index.html'), 'utf8')).toBe('<html>packaged</html>');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

@@ -1,6 +1,6 @@
 import { isRecord } from '../primitives/guards.js';
-/** Compatibility retrieval contract (KNOWHOW-SWEEP-INTO-LEARN-NODE: duplicate pack reading retired;
- *  runtime knowhow reading uses `src/loops/orchestrator/knowhow-pack.ts` and `src/loop-agent/v3/learn-knowhow-node.ts`). */
+/** Pure fragment-selection contract — no I/O (KNOWHOW-SWEEP-INTO-LEARN-NODE: duplicate pack reading retired;
+ *  clauses are read only via `src/loop-agent/v3/learn-knowhow-node.ts`; the ARG supervisor selects them here — ARG-KNOWHOW-PACK-WIRE). */
 export const KNOWHOW_PACK_DUPLICATE_RETIRED = true;
 
 import type { KnowhowClause } from './clauses.js';

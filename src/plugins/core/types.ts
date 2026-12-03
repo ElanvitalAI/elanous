@@ -5,17 +5,19 @@ import type { LLMToolRouteMetadata } from '../../llm/tool-spec.js';
 // default export implements ElanousPlugin. The plugin-host loads them
 // from built-in plugins/* and ~/.claude/plugins/*.
 
+// Type leaves only (CHAIN-CUT-2): `import type` does not keep a module out of the TypeScript program, so this file must
+// not reach a runtime module at all, or every importer drags the whole import tangle into its typecheck program.
+// display/index.ts, manifest.ts, task-service.ts and nexus/outbound/router.ts are runtime modules — use their type leaves.
 import type {
   DisplayDisposable,
   DisplayHandle,
   DisplayKeyBinding,
-  DisplayEvent,
-  ExecutionSurfaceHandle,
-  ExecutionSurfaceSpec,
   FocusScope,
   SurfaceId,
   SurfaceOwner,
-} from '../../display/index.js';
+} from '../../display/types.js';
+import type { DisplayEvent } from '../../display/events.js';
+import type { ExecutionSurfaceHandle, ExecutionSurfaceSpec } from '../../display/execution-surface-types.js';
 import type { ThemeTokens } from '../../theme/tokens.js';
 import type {
   CreatePromptFragmentInput,
@@ -222,8 +224,8 @@ export interface PluginContext {
    *  rendered through execution surfaces and share capability checks
    *  with execution.spawn(). */
   tasks?: {
-    list(): import('./manifest.js').PluginTaskContribution[];
-    run(id: string, opts?: import('./task-service.js').PluginTaskRunOptions): Promise<ExecutionSurfaceHandle>;
+    list(): import('./task-types.js').PluginTaskContribution[];
+    run(id: string, opts?: import('./task-types.js').PluginTaskRunOptions): Promise<ExecutionSurfaceHandle>;
   };
   /** Prompt Bank helpers scoped to the active plugin. Runtime
    *  registrations are owner-scoped and selected only while the
@@ -347,8 +349,9 @@ export interface ElanousPlugin<S = unknown> {
   keybindings?: Keybinding[];
   llmTools?: LLMToolDef[];
   /** Host registers only adapters also declared in contributes.connectors;
-   * registration is disposed with this plugin activation. */
-  channelAdapters?: import('../../nexus/outbound/router.js').ChannelAdapter[];
+   * registration is disposed with this plugin activation. Type adapters as `ChannelAdapter` (nexus/outbound/router.ts);
+   * this field names the router-free contract leaf so this type module never imports the router runtime (CHAIN-CUT-2). */
+  channelAdapters?: import('../../nexus/outbound/channel-adapter-types.js').ChannelAdapterContract<unknown, unknown>[];
   onActivate?(ctx: PluginContext): void | Promise<void>;
   onDeactivate?(ctx: PluginContext): void | Promise<void>;
   /** Plugin is executing a long-running op — host blocks input while true.

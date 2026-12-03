@@ -1,0 +1,33 @@
+# DESKTOP-APP-DEPLOY-ONE (0.4.5 P0 · PLAN-DESKTOP-DEC-FEB-1203.md «기둥 보강 2» — 앱 배포):
+# Single policy SSOT for one-click desktop deployment ("만들고 → 배포 → 운영(엘란이 지킴)"):
+#   artifact kinds: static-web | app | dashboard
+#   targets:        member-elanous-app | tailnet | enterprise-space
+#   lifecycle:      build -> deploy -> install -> elan-keep (feather keeper for 1-machine budget)
+version: 1
+desktop_app_deploy:
+  version: 1
+  artifact_kinds:
+    - static-web
+    - app
+    - dashboard
+  targets:
+    - member-elanous-app
+    - tailnet
+    - enterprise-space
+  lifecycle_stages:
+    - build
+    - deploy
+    - install
+    - elan-keep
+  limits:
+    # Matches src/nexus/apps/app-site-deploy.ts APP_SLUG limit.
+    max_slug_length: 24
+    # Matches apps/desktop/src/installed-apps.ts title cap.
+    max_title_length: 80
+    max_bundle_files: 500
+    max_bundle_bytes: 52428800
+    verify_timeout_ms: 5000
+  elan_keeper:
+    template: site-keeper
+    weight: feather
+    check_interval_ms: 300000

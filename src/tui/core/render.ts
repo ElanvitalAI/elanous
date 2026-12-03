@@ -5,6 +5,7 @@ import { dimContinueBanner } from '../chat/continue-banner.js';
 import { parseToolResultEnvelope } from '../../chat/tool-render/result-text.js';
 import { fitLogLine, isPersonBandRow, logViewLinesWithInsertions, logViewRowHeights, toolFoldBlockRanges, wrapLogLines } from '../chat/log-view.js';
 import { isCapabilityDiscoveryTool, isToolActivityLine } from '../chat/tool-activity.js';
+import { isElnLogoRow } from '../brand/eln-logo.js';
 import { isWorkingRow } from '../chat/working-row.js';
 import { messageBlockDetailLines, nextMessageBlockDetailLevel, type TuiDetailLevel } from '../chat/message-block-view.js';
 
@@ -391,6 +392,8 @@ export function nextTuiActivityRow(line: string, columns: number): string {
 export function nextTuiActivityRows(line: string, columns: number): string[] {
   // PERSON-UTTERANCE-COLOR — a person's line in the live flow arrives wrapped and banded (personUtteranceRows).
   if (isPersonBandRow(line)) return [line];
+  // ELN-ANSI-LOGO — the first-screen logo rows arrive fitted and coloured (half-block art keeps its SGR).
+  if (isElnLogoRow(line)) return [line];
   const fitted = fitLogLine(line, columns);
   if (isToolActivityLine(fitted) || isWorkingRow(fitted)) return [nextTuiActivityRow(line, columns)];
   return wrapLogLines(line, columns);

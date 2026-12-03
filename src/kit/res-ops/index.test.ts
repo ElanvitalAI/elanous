@@ -14,6 +14,7 @@ import {
   runHostMaintRestore,
   runResOpsCli,
   runTrainManagerTick,
+  evaluatePoolGate,
 } from './index.js';
 
 const roots: string[] = [];
@@ -32,9 +33,10 @@ describe('RES-OPS-SCRIPTS-ABSORB kit', () => {
   test('script -> kit map loads all 4 script families with policy thresholds', () => {
     const doc = loadResOpsScriptMap();
     expect(doc.schema).toBe('res-ops-scripts-map/1');
-    expect(doc.scripts.map((s) => s.scriptId)).toEqual(['host-maint', 'vm-auto', 'res-util', 'train-manager']);
+    expect(doc.scripts.map((s) => s.scriptId)).toEqual(['host-maint', 'vm-auto', 'res-util', 'train-manager', 'pool-gate']);
     expect(doc.policies.vmAuto.queueWaitersMin).toBe(3);
     expect(doc.policies.trainManager.maxLaneConcurrency).toBe(4);
+    expect(doc.policies.poolGate.credCacheMin).toBe(30);
   });
 
   test('host-maint refuses primary HQ drain without failover receipt and atomically drains + restores worker hosts', () => {
@@ -235,5 +237,126 @@ describe('RES-OPS-SCRIPTS-ABSORB kit', () => {
         chmodSync(resOpsLedgerPath(roRoot), 0o644);
       }
     }
+  });
+});
+
+describe('CODEX-VERSION-PIN pool-gate absorb (legacy pool-gate.py decision rules)', () => {
+  const localSpec = 'registry.local/elanous/seat:0.173.0';
+  const railSpec = 'registry.local/elanous/rail:0.173.0';
+
+  test('single-flight busy, cred cache, rail gate, drill window and all-RED fallback decide podPool', () => {
+    const root = mkRoot();
+    const { policies } = loadResOpsScriptMap();
+    const t0 = Date.parse('2026-12-02T00:00:00.000Z');
+
+    // 1) fresh ok at t0 → GREEN, verdict cached with t0.
+    const step1 = evaluatePoolGate({
+      stateRoot: root,
+      actor: 'RES',
+      nowMs: t0,
+      drillWindow: false,
+      currentPodPool: [],
+      probes: [{ name: 'local', spec: localSpec, registryOk: true, imageTagPresent: true, credCall: 'ok' }],
+      state: {},
+      policy: policies.poolGate,
+      fallbackSpec: localSpec,
+    });
+    expect(step1.ok).toBe(true);
+    expect(step1.verdicts[0]!.green).toBe(true);
+    expect(step1.wantPodPool).toEqual([localSpec]);
+    expect(step1.changed).toBe(true);
+    expect(step1.fallback).toBe(false);
+    expect(step1.nextState['local']).toEqual({ credOk: true, credAtMs: t0 });
+
+    // 2) +10min failed call with a warm (10min < 30min) cache → cache keeps green.
+    const step2 = evaluatePoolGate({
+      stateRoot: root,
+      actor: 'RES',
+      nowMs: t0 + 10 * 60_000,
+      drillWindow: false,
+      currentPodPool: [localSpec],
+      probes: [{ name: 'local', spec: localSpec, registryOk: true, imageTagPresent: true, credCall: 'failed' }],
+      state: step1.nextState,
+      policy: policies.poolGate,
+      fallbackSpec: localSpec,
+    });
+    expect(step2.verdicts[0]!.green).toBe(true);
+    expect(step2.verdicts[0]!.note).toContain('자격 캐시');
+    expect(step2.nextState['local']).toEqual({ credOk: true, credAtMs: t0 });
+
+    // 3) +40min cache expired + PROBE_BUSY → single-flight: previous verdict AND timestamp survive untouched.
+    const step3 = evaluatePoolGate({
+      stateRoot: root,
+      actor: 'RES',
+      nowMs: t0 + 40 * 60_000,
+      drillWindow: false,
+      currentPodPool: [localSpec],
+      probes: [{ name: 'local', spec: localSpec, registryOk: true, imageTagPresent: true, credCall: 'busy' }],
+      state: step2.nextState,
+      policy: policies.poolGate,
+      fallbackSpec: localSpec,
+    });
+    expect(step3.verdicts[0]!.green).toBe(true);
+    expect(step3.verdicts[0]!.note).toContain('PROBE_BUSY — 이전 판정 승계');
+    expect(step3.nextState['local']).toEqual({ credOk: true, credAtMs: t0 });
+    expect(step3.changed).toBe(false);
+
+    // 4) +50min fresh failed + rail gate closed → all RED → fallback keeps the local member, host untouched.
+    const step4 = evaluatePoolGate({
+      stateRoot: root,
+      actor: 'RES',
+      nowMs: t0 + 50 * 60_000,
+      drillWindow: false,
+      currentPodPool: [localSpec],
+      probes: [
+        { name: 'local', spec: localSpec, registryOk: true, imageTagPresent: true, credCall: 'failed' },
+        { name: 'rail', spec: railSpec, releaseRailGated: true, railPermit: false, registryOk: true, imageTagPresent: true, credCall: 'skipped' },
+      ],
+      state: step3.nextState,
+      policy: policies.poolGate,
+      fallbackSpec: localSpec,
+    });
+    expect(step4.verdicts[0]!.green).toBe(false);
+    expect(step4.verdicts[1]!.green).toBe(false);
+    expect(step4.verdicts[1]!.note).toBe('발행국 허가 창 밖 — 호스트 접촉 0');
+    expect(step4.nextState['rail']).toBeUndefined(); // rail host never contacted: no state entry
+    expect(step4.fallback).toBe(true);
+    expect(step4.wantPodPool).toEqual([localSpec]);
+
+    // 5) rail permit open but drill window → excluded even when the probe is green.
+    const step5 = evaluatePoolGate({
+      stateRoot: root,
+      actor: 'RES',
+      nowMs: t0 + 50 * 60_000,
+      drillWindow: true,
+      currentPodPool: [localSpec],
+      probes: [
+        { name: 'local', spec: localSpec, registryOk: true, imageTagPresent: true, credCall: 'ok' },
+        { name: 'rail', spec: railSpec, releaseRailGated: true, railPermit: true, registryOk: true, imageTagPresent: true, credCall: 'ok' },
+      ],
+      state: step4.nextState,
+      policy: policies.poolGate,
+      fallbackSpec: localSpec,
+    });
+    expect(step5.verdicts[0]!.green).toBe(true);
+    expect(step5.verdicts[1]!.green).toBe(false);
+    expect(step5.verdicts[1]!.note).toContain('예행 창 — 제외');
+    expect(step5.wantPodPool).toEqual([localSpec]);
+
+    // One explicit actor-attributed ledger row per evaluation.
+    const ledger = readResOpsLedger(root);
+    expect(ledger.readFailures).toEqual([]);
+    expect(ledger.entries.map((e) => `${e.actor}:${e.action}`)).toEqual([
+      'RES:pool-gate.evaluate',
+      'RES:pool-gate.evaluate',
+      'RES:pool-gate.evaluate',
+      'RES:pool-gate.evaluate',
+      'RES:pool-gate.evaluate',
+    ]);
+  });
+
+  test('thin CLI describes pool-gate like every absorbed script family', async () => {
+    expect(await runResOpsCli('pool-gate', ['--describe'])).toBe(0);
+    expect(await runResOpsCli('pool-gate', [])).toBe(2);
   });
 });

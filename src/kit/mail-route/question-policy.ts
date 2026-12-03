@@ -1,20 +1,24 @@
-// KIT mail-route · question policy gate — QUESTION-TO-POLICY-GATE (0.4.3 P0 · 대표 11-28 «질문 안 생기는 구조»).
-// Before a hand / subagent / coordinator asks OP · 대표 a question (or raises ✋), this policy answers what it can:
-//   rule hit  → the question is NOT sent (0건 발신) and no mail row is written: the entrance appends one enforcement
-//               receipt (rule · door · owner/executor) to kpi.events_ledger and the sender reads the policy answer.
-//               No durable receipt (no ledger · write refused) = fail-open: the question goes out as addressed.
-//   rule miss → the question goes out as addressed AND one «정책 구멍» (policy-gap) event is logged so an
-//               upstream cell can be opened to close the hole.
-// A refused / missing table = fail-open: the question goes out as addressed (a PARSE failure also logs a
-// policy-hole event; a MISSING file is the door off). Shape follows upward-mail.ts: the policy is DATA
-// (graphs/policies/question-routing.yaml), mtime-cached, pure verdict over the envelope, JSONL KPI lines under
-// <state>/msg/ (question-routing.yaml kpi.ledger · policy_gap.ledger). 세 얼굴: 관측 = the KPI ledger ⊕
-// `readQuestionKpi` · 판단 근거 = {@link questionPolicyVerdict} over the policy file · 수복과 인계 = add the
-// missing rule to the YAML (the gap event names the question) · delete the file = door off.
+// KIT mail-route · question policy gate — QUESTION-TO-POLICY-GATE (0.4.3 P0 · 대표 11-28 «질문 안 생기는 구조»)
+// ⊕ QUESTION-GATE-NO-DROP (CROWN 12-03 13:3x «COS 가 잘 필터링해서 전달 · 나머지도 30분 단위로 · 긴급 제외 · 무작정 수 제한 금지»).
+// S: the gate answered a question by DROPPING it (0건 발신 · no mail row) and matched rules by body regexes — 12-03 13:2x a
+//    CLAUDE-OP p0 decision relay to OP whose body held «OP … 잡고 … 풀» was classified as «who holds which cell» and vanished.
+// C: a policy answer is a hint for the reader, never a reason to lose the mail; grounding by keyword is banned (CROWN 11-20).
+// A: classification reads STRUCTURED fields only — kind (question_kinds) · intent · refs (`policy-shape:*` / `cause:*` on
+//    a rule's refs_any · ✋ ref markers). No regex reads the body (on the «정책 구멍» path Jev, the decision model, picks a rule or none). Bypass first (straight as addressed): a pass sender · the
+//    CEO's proxy lane · crown directive / crown refs · human origin · priority ≥ bypass.priority_min · kind / intent on the
+//    bypass lists (decision · alert). A rule hit → the mail is DELIVERED to the COS doorkeeper's batch (batch.to · ref
+//    `forwarded-from:<addressed>` ⊕ `door-tier:<batch.tier>` ⊕ `policy-answer:<rule>`) with the policy answer + door appended,
+//    and the sender reads the same answer. A question with no rule → sent as addressed + one «정책 구멍» event.
+// 세 얼굴: 관측 = the KPI ledger ⊕ `readQuestionKpi` ⊕ the receipt (events ledger) · 판단 근거 = {@link questionPolicyVerdict}
+//   over graphs/policies/question-routing.yaml (structured fields only) · 수복과 인계 = COS folds the batched row into its
+//   brief card (steward-mail brief_window_min) · a producer that wants a rule to fire sets the rule's ref · delete the file = door off.
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { isProxySeat } from '../../msg/proxy-lane.js';
+import type { JevQuestion } from '../../decide/jev.js';
+import { jevDecide, jevSite, jevTopChoice, readJevSites, type JevDecideDeps } from '../jev-decide/index.js';
 
 export const QUESTION_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/question-routing.yaml');
 /** The gaps ledger used when the policy itself failed to parse (its own name is unreadable). */
@@ -30,9 +34,8 @@ export interface QuestionPolicyRule {
   readonly secondaryOwner: string | null;
   /** Enforcement metadata (e.g. the human-only door goes around OP); NOT a match filter. */
   readonly bypassTargets: readonly string[];
+  /** The ONLY match: a structured ref equal to (or `<x>:`-prefixed by) one of these. Body text is never matched. */
   readonly refsAny: readonly string[];
-  /** Each group matches when EVERY regex in it matches the body (case-insensitive). */
-  readonly groups: readonly (readonly RegExp[])[];
 }
 
 export interface QuestionPolicy {
@@ -42,8 +45,14 @@ export interface QuestionPolicy {
   readonly askerOwners: ReadonlySet<string>;
   readonly questionKinds: ReadonlySet<string>;
   readonly questionIntents: ReadonlySet<string>;
+  /** A ref with one of these prefixes marks the post as a question shape even without kind/intent (`policy-shape:`). */
+  readonly questionRefPrefixes: readonly string[];
+  /** ✋ markers — matched against REFS and kind only (never the body). */
   readonly handRaiseMarkers: readonly string[];
-  readonly questionMarkers: readonly string[];
+  /** Straight as addressed — never batched (urgent · crown · decision/alert · human origin · proxy lane). */
+  readonly bypass: { readonly kinds: ReadonlySet<string>; readonly intents: ReadonlySet<string>; readonly priorityMin: number; readonly refPrefixes: readonly string[] };
+  /** Where a rule hit goes instead of being dropped: the COS doorkeeper's box, its door tier, the answer ref prefix. */
+  readonly batch: { readonly to: string; readonly tier: string; readonly answerRefPrefix: string };
   readonly gap: { readonly eventKind: string; readonly refPrefix: string; readonly ledger: string; readonly upstreamQueue: string };
   readonly kpi: { readonly ledger: string; readonly eventsLedger: string; readonly windowHours: number; readonly enforcementRefPrefix: string };
   readonly rules: readonly QuestionPolicyRule[];
@@ -58,20 +67,20 @@ const words = (v: unknown): string[] => list(v).map(low).filter(Boolean);
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
 const fname = (v: unknown, d: string): string => (typeof v === 'string' && /^[a-z0-9][a-z0-9._-]{0,80}$/u.test(v.trim()) ? v.trim() : d);
-const res = (v: unknown): RegExp[] => list(v).flatMap((x) => { try { return typeof x === 'string' && x.trim() ? [new RegExp(x, 'iu')] : []; } catch { return []; } });
+const SEAT = /^[A-Z][A-Z0-9_-]{0,63}$/u;
 
+// QUESTION-GATE-NO-DROP: a rule matches by `match.refs_any` ONLY. Any other match key (the old body-regex `any_groups`) is
+// not read — a rule without refs never fires.
 const ruleFrom = (v: unknown): QuestionPolicyRule | null => {
   const o = obj(v);
   const id = str(o.id).trim();
-  const m = obj(o.match);
-  const refsAny = list(m.refs_any).map(low).filter(Boolean);
-  const groups = list(m.any_groups).map((g) => res(obj(g).all)).filter((g) => g.length > 0);
+  const refsAny = list(obj(o.match).refs_any).map(low).filter(Boolean);
   const door = str(o.enforce_door).trim();
   const owner = up(o.owner);
-  if (!id || !door || !owner || (!refsAny.length && !groups.length)) return null;
+  if (!id || !door || !owner || !refsAny.length) return null;
   return {
     id, category: str(o.category, 'auto_rule'), title: str(o.title, id), rule: str(o.rule), enforceDoor: door, owner,
-    secondaryOwner: up(o.secondary_owner) || null, bypassTargets: list(o.bypass_targets).map(up).filter(Boolean), refsAny, groups,
+    secondaryOwner: up(o.secondary_owner) || null, bypassTargets: list(o.bypass_targets).map(up).filter(Boolean), refsAny,
   };
 };
 
@@ -84,14 +93,26 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   if (!targets.length || !rules.length) return null;
   const gapO = obj(o.policy_gap);
   const kpiO = obj(o.kpi);
+  const byO = obj(o.bypass);
+  const batchO = obj(o.batch);
+  // No batch seat = refused (fail-open: the gate is off) — a rule hit must have somewhere to go that is not «nowhere».
+  const batchTo = up(batchO.to);
+  const batchTier = low(batchO.tier);
+  if (!SEAT.test(batchTo) || !/^[a-z][a-z0-9-]{0,40}$/u.test(batchTier)) return null;
   return {
     targets: new Set(targets),
     passSenders: new Set(list(o.pass_senders).map(up).filter(Boolean)),
     askerOwners: new Set(list(o.asker_owners).map(up).filter(Boolean)),
     questionKinds: new Set(words(o.question_kinds)),
     questionIntents: new Set(words(o.question_intents)),
+    questionRefPrefixes: words(o.question_ref_prefixes),
     handRaiseMarkers: list(o.hand_raise_markers).map((x) => str(x)).filter(Boolean),
-    questionMarkers: words(o.question_markers),
+    bypass: {
+      kinds: new Set(words(byO.kinds)), intents: new Set(words(byO.intents)),
+      priorityMin: typeof byO.priority_min === 'number' && Number.isFinite(byO.priority_min) ? byO.priority_min : 1,
+      refPrefixes: words(byO.ref_prefixes),
+    },
+    batch: { to: batchTo, tier: batchTier, answerRefPrefix: str(batchO.answer_ref_prefix, 'policy-answer:') },
     gap: {
       eventKind: str(gapO.event_kind, 'policy-gap'), refPrefix: str(gapO.ref_prefix, 'policy-gap:'),
       ledger: fname(gapO.ledger, QUESTION_GAPS_DEFAULT), upstreamQueue: str(gapO.upstream_queue, 'policy-gap-upstream'),
@@ -128,7 +149,7 @@ export function defaultQuestionPolicyLoad(explicit?: QuestionPolicyLoad | null):
   return loadQuestionPolicy();
 }
 
-/** One «정책 집행» receipt — the durable row that replaces a question the policy answered (TC #264886 «치환+집행 영수»). */
+/** One «정책 답» receipt — the durable row of a question the policy answered (it was still delivered, via the COS batch). */
 export type PolicyEnforcementReceipt = {
   readonly id: string;
   readonly at: string;
@@ -143,29 +164,32 @@ export type PolicyEnforcementReceipt = {
   readonly door: string;
   readonly answer: string;
   readonly asker: string;
-  /** The guarded address the question was aimed at — it received nothing. */
+  /** The guarded address the question was aimed at — it reaches it through the COS batch (`batchedTo`). */
   readonly addressed: string;
+  readonly batchedTo: string;
   readonly bypass: readonly string[];
-  readonly via: 'refs' | 'body';
+  readonly via: 'refs' | 'jev';
   readonly handRaise: boolean;
   readonly question: string;
   readonly refs: readonly string[];
 };
 
 /**
- * QUESTION-TO-POLICY-GATE enforcement receipt — a rule hit means the question is NEVER sent (0건 발신) and NO mail row
- * is written in anyone's name (the owner / 대표 never «said» anything): the entrance appends THIS receipt to the events
- * ledger instead and the sender reads the policy answer + door. Pure.
+ * QUESTION-GATE-NO-DROP receipt — a rule hit is DELIVERED (to the COS doorkeeper's batch, the policy answer attached); this
+ * receipt in the events ledger records that the policy answered it (KPI · audit). Pure.
  */
 export function policyEnforcementReceipt(p: QuestionPolicy, m: QuestionProbe, v: Extract<QuestionVerdict, { action: 'enforce' }>, at: string, id: string): PolicyEnforcementReceipt {
   const r = v.rule;
   return {
     id, at, event: 'policy-enforce', rule: r.id, category: r.category, owner: r.owner, secondaryOwner: r.secondaryOwner,
-    executor: p.askerOwners.has(r.owner) ? up(m.from) : r.owner,
-    door: r.enforceDoor, answer: r.rule, asker: up(m.from), addressed: up(m.to), bypass: [...r.bypassTargets], via: v.why,
+    executor: policyExecutor(p, m, r),
+    door: r.enforceDoor, answer: r.rule, asker: up(m.from), addressed: up(m.to), batchedTo: p.batch.to, bypass: [...r.bypassTargets], via: v.why,
     handRaise: isHandRaise(p, m), question: (m.body ?? '').slice(0, 300), refs: [...(m.refs ?? [])],
   };
 }
+
+/** The seat that runs a rule's door: `ASKER` / `HAND` owners resolve to the asking seat. Pure. */
+export const policyExecutor = (p: QuestionPolicy, m: Pick<QuestionProbe, 'from'>, r: QuestionPolicyRule): string => (p.askerOwners.has(r.owner) ? up(m.from) : r.owner);
 
 /** Where the KPI/gap JSONL lines go: `<state>/msg` live · null under bun test (a test passes its own dir). */
 export function defaultQuestionLedgerDir(root = elanousStateRoot()): string | null {
@@ -173,7 +197,7 @@ export function defaultQuestionLedgerDir(root = elanousStateRoot()): string | nu
   return join(root, 'msg');
 }
 
-/** The mail fields this gate reads (an envelope at the entrance). */
+/** The mail fields this gate reads (an envelope at the entrance). `body` is carried for the receipt only — never classified. */
 export interface QuestionProbe {
   readonly from: string;
   readonly to: string;
@@ -182,56 +206,109 @@ export interface QuestionProbe {
   readonly intent?: string;
   readonly refs?: readonly string[] | null;
   readonly replyTo?: number | null;
+  readonly priority?: number | null;
+  readonly crownDirective?: string | null;
+  readonly origin?: { readonly kind?: string; readonly delegatedByCrown?: boolean } | null;
 }
 
-/** Does the post carry an explicit ✋ marker (body or refs)? Pure. */
+/** Does the post carry an explicit ✋ marker (kind or refs — never the body)? Pure. */
 export function isHandRaise(p: QuestionPolicy, m: QuestionProbe): boolean {
-  return p.handRaiseMarkers.some((x) => (m.body ?? '').includes(x))
+  const kind = low(m.kind);
+  return p.handRaiseMarkers.some((x) => low(x) === kind)
     || (m.refs ?? []).some((r) => p.handRaiseMarkers.some((x) => low(r).includes(low(x))));
 }
 
-/** Is this post a question / ask aimed at a guarded target at all? Pure. */
+/** Why the post goes straight as addressed (never batched) — null = the gate may look at it. Structured fields only. Pure. */
+export function questionBypassReason(p: QuestionPolicy, m: QuestionProbe): string | null {
+  if (p.passSenders.has(up(m.from))) return 'pass sender';
+  if (isProxySeat(m.from)) return 'proxy lane';
+  if (typeof m.crownDirective === 'string' && m.crownDirective.trim() !== '') return 'crown directive';
+  if ((m.refs ?? []).some((r) => { const v = low(r); return p.bypass.refPrefixes.some((x) => v.startsWith(x)); })) return 'crown ref';
+  if (m.origin?.kind === 'human' || m.origin?.delegatedByCrown === true) return 'human origin';
+  if (typeof m.priority === 'number' && m.priority >= p.bypass.priorityMin) return 'urgent';
+  if (p.bypass.kinds.has(low(m.kind))) return `kind ${low(m.kind)}`;
+  if (p.bypass.intents.has(low(m.intent))) return `intent ${low(m.intent)}`;
+  return null;
+}
+
+/** Is this post a question / ask aimed at a guarded target at all? Structured fields only (kind · intent · refs). Pure. */
 export function isPolicyQuestion(p: QuestionPolicy, m: QuestionProbe): boolean {
   if (!p.targets.has(up(m.to))) return false;
-  if (p.passSenders.has(up(m.from))) return false;
+  if (questionBypassReason(p, m) !== null) return false;
   if (isHandRaise(p, m)) return true; // an explicit ✋ is always evaluated, even as a reply
   if (typeof m.replyTo === 'number') return false; // an answer to the recipient's own ask is not a question
   if (p.questionKinds.has(low(m.kind)) || p.questionIntents.has(low(m.intent))) return true;
-  const body = m.body ?? '';
-  return p.questionMarkers.some((x) => body.toLowerCase().includes(x));
+  return (m.refs ?? []).some((r) => { const v = low(r); return p.questionRefPrefixes.some((x) => v.startsWith(x)); });
 }
 
 const refHits = (rule: QuestionPolicyRule, refs: readonly string[]): boolean =>
   refs.some((r) => { const v = low(r); return rule.refsAny.some((x) => v === x || v.startsWith(`${x}:`)); });
-const groupHits = (rule: QuestionPolicyRule, body: string): boolean => rule.groups.some((g) => g.every((re) => re.test(body)));
 
 export type QuestionVerdict =
   | { readonly action: 'pass'; readonly why: string }
-  | { readonly action: 'enforce'; readonly rule: QuestionPolicyRule; readonly why: 'refs' | 'body' }
+  | { readonly action: 'enforce'; readonly rule: QuestionPolicyRule; readonly why: 'refs' | 'jev'; readonly p?: number }
   | { readonly action: 'gap'; readonly why: 'no rule' };
 
-/** What the gate does with one post: `pass` = not the gate's business · `enforce` = first matching rule (ordered) · `gap` = a hole. Pure. */
+/** What the gate does with one post: `pass` = not the gate's business · `enforce` = first rule whose refs match (ordered) →
+ *  batched to COS with the answer · `gap` = a hole (sent as addressed). Pure. */
 export function questionPolicyVerdict(p: QuestionPolicy, m: QuestionProbe): QuestionVerdict {
   const to = up(m.to);
   if (!p.targets.has(to)) return { action: 'pass', why: 'not a guarded target' };
-  if (p.passSenders.has(up(m.from))) return { action: 'pass', why: 'pass sender' };
+  const bypass = questionBypassReason(p, m);
+  if (bypass !== null) return { action: 'pass', why: bypass };
   if (!isPolicyQuestion(p, m)) return { action: 'pass', why: 'not a question' };
   const refs = m.refs ?? [];
-  const body = m.body ?? '';
-  for (const rule of p.rules) {
-    if (refHits(rule, refs)) return { action: 'enforce', rule, why: 'refs' };
-    if (groupHits(rule, body)) return { action: 'enforce', rule, why: 'body' };
-  }
+  for (const rule of p.rules) if (refHits(rule, refs)) return { action: 'enforce', rule, why: 'refs' };
   return { action: 'gap', why: 'no rule' };
 }
 
-/** The one line the sender / caller reads for an enforced question (the policy answer). Pure. */
+/** The policy answer line appended to the batched mail (what COS ⊕ the addressed seat read next to the question). Pure. */
+export function questionPolicyAnswerLine(p: QuestionPolicy, m: QuestionProbe, rule: QuestionPolicyRule): string {
+  return `[정책 답 · ${rule.id}] ${rule.rule} · 문: ${rule.enforceDoor} · 집행 ${policyExecutor(p, m, rule)}`;
+}
+
+/** The one line the sender / caller reads for a batched question (the policy answer). Pure. */
 export function questionPolicyNote(p: QuestionPolicy, m: QuestionProbe, v: Extract<QuestionVerdict, { action: 'enforce' }>, receiptId?: string): string {
   const r = v.rule;
   const secondary = r.secondaryOwner ? ` · 2차 ${r.secondaryOwner}` : '';
-  const via = v.why === 'refs' ? 'refs' : '본문';
-  return `policy: ${up(m.to)} 질문 → 정책 «${r.title}»(${r.id} · ${r.category} · ${via} 적중) — 발신 0건, 정책 답으로 집행 `
-    + `(${r.enforceDoor} · owner ${r.owner}${secondary}${receiptId ? ` · 영수 ${receiptId}` : ''}) — ${r.rule}`;
+  return `policy: ${up(m.to)} 질문 → 정책 «${r.title}»(${r.id} · ${r.category} · ${v.why === 'jev' ? `Jev 판정 p=${(v.p ?? 0).toFixed(2)}` : 'refs 적중'}) — 버리지 않고 ${p.batch.to} 묶음(door-tier:${p.batch.tier})으로 전달 · 정책 답 `
+    + `(${r.enforceDoor} · 집행 ${policyExecutor(p, m, r)}${secondary}${receiptId ? ` · 영수 ${receiptId}` : ''}) — ${r.rule}`;
+}
+
+// ── Jev (the decision model) for the «정책 구멍» path ── CROWN 12-03 15:5x «본문 정규식 제거 → jev 결정 모델로» ──────────
+// A question whose structured fields name no rule is asked ONE closed choice through the jev-decide kit (site
+// `question-gate.classify` in graphs/policies/jev-sites.yaml: timeout · threshold · params.maxBodyChars · egress · breaker).
+// The words are this table's rule ids ⊕ `not-a-policy-question`. Jev only chooses COS-batch-with-answer vs delivery as
+// addressed — every failure (no key · timeout · breaker · no-live-in-test) = delivery as addressed (fail-open to delivery).
+
+export const QUESTION_JEV_SITE = 'question-gate.classify';
+export const QUESTION_JEV_NONE = 'not-a-policy-question';
+
+/** The closed choice: one criterion per rule (its title ⊕ answer) ⊕ the «none» word. Pure over the table. */
+export function questionJevQuestion(p: QuestionPolicy, instructions: string): JevQuestion {
+  return {
+    type: 'choice', instructions,
+    criteria: { ...Object.fromEntries(p.rules.map((r) => [r.id, `${r.title} — ${r.rule}`])), [QUESTION_JEV_NONE]: 'no rule clearly answers it (a decision, a report, a new problem, or not enough information)' },
+  };
+}
+
+export type QuestionJevPick =
+  | { readonly ok: true; readonly rule: QuestionPolicyRule | null; readonly word: string | null; readonly p: number; readonly threshold: number; readonly ms: number }
+  | { readonly ok: false; readonly reason: string; readonly ms: number };
+
+/** Ask Jev which rule (if any) answers the post. `rule` null = none / below threshold / unknown word. Never throws. */
+export async function classifyQuestionByJev(p: QuestionPolicy, m: QuestionProbe, deps: JevDecideDeps = {}): Promise<QuestionJevPick> {
+  try {
+    const site = jevSite(QUESTION_JEV_SITE, deps.table ?? readJevSites());
+    const maxChars = typeof site.params.maxBodyChars === 'number' && site.params.maxBodyChars > 0 ? site.params.maxBodyChars : 600;
+    const instructions = site.questions.rule?.instructions ?? 'Does one of the policy rules already answer the mail in state? Pick that rule, or not-a-policy-question.';
+    const state = { from: up(m.from), to: up(m.to), kind: m.kind ?? null, intent: m.intent ?? null, refs: [...(m.refs ?? [])], body: (m.body ?? '').slice(0, maxChars) };
+    const decided = await jevDecide({ site, state, questions: { rule: questionJevQuestion(p, instructions) } }, deps);
+    if (!decided.ok) return { ok: false, reason: decided.reason, ms: decided.ms };
+    const top = jevTopChoice(decided.response.answers?.rule);
+    const rule = top.word && top.word !== QUESTION_JEV_NONE && top.p >= site.threshold ? p.rules.find((r) => r.id === top.word) ?? null : null;
+    return { ok: true, rule, word: top.word, p: top.p, threshold: site.threshold, ms: decided.ms };
+  } catch (e) { return { ok: false, reason: `error:${e instanceof Error ? e.message.slice(0, 80) : String(e)}`, ms: 0 }; }
 }
 
 /** One KPI/gap JSONL line under `dir` (fail-soft: a ledger refusal never blocks routing). */
@@ -242,11 +319,11 @@ export function appendQuestionKpi(dir: string, file: string, row: Record<string,
 export interface QuestionKpiSnapshot {
   readonly at: string;
   readonly windowHours: number;
-  /** Questions answered by the policy instead of being sent (target: all of them). */
+  /** Questions the policy answered — delivered through the COS batch with the answer attached (QUESTION-GATE-NO-DROP). */
   readonly enforced: number;
   /** Questions that left as mail because no rule covered them (target 0) — the «정책 구멍» count. */
   readonly gaps: number;
-  /** DONE-WHEN KPI — questions to a guarded target that HIT a rule but still went out (receipt refused · fail-open). Target 0. */
+  /** Legacy (pre QUESTION-GATE-NO-DROP ledgers): a rule hit sent as addressed because no receipt could be written. Target 0. */
   readonly policyHitSent: number;
   /** ✋ among the gated questions (the ✋/착지 numerator: every enforced ✋ landed on a door, not on OP). */
   readonly handRaises: number;
@@ -290,7 +367,7 @@ export interface SentMailProbe extends QuestionProbe {
 
 /**
  * DONE-WHEN KPI from the mail side — «24h 안 OP·대표 행 질문 중 정책이 답하는 것» = 0. Re-runs the verdict over the mails
- * that WERE stored in the window: any hit is a question the gate should have enforced (a leak). Pure.
+ * that were stored straight to a guarded target in the window: any hit is a question that skipped the COS batch (a leak). Pure.
  */
 export function policyHitQuestionsSent(p: QuestionPolicy, mails: readonly SentMailProbe[], nowMs = Date.now()): { readonly count: number; readonly byRule: Record<string, number> } {
   const since = nowMs - p.kpi.windowHours * 3_600_000;

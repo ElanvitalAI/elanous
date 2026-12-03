@@ -1,0 +1,26 @@
+# hq-mail · 원격 자리 우편 = HQ 하나 (REMOTE-SEAT-MAIL-HQ · 0.4.4 P0 · 12-03 gcp3 UX 시범 실패)
+# The only numbers of the remote seat mail link — change them here, not in TypeScript (kit/remote-hand/hq-mail-policy.ts).
+version: 1
+# HQ nexus SSE (`GET /hq/mail/stream`): a comment frame this often keeps tailscale serve / proxies from closing a quiet stream.
+# 출처: nexus Bun.serve idleTimeout 255 s (http-server.ts) — 15 s is far inside it and inside the client's silence limit below.
+keepaliveSeconds: 15
+# The client reconnects when the stream is silent this long (three missed keepalives).
+silenceSeconds: 45
+# Rings of the HQ seat bell inside this window share one inbox read on HQ (same as the local bell debounce, 250 ms).
+bellDebounceMs: 250
+# Reconnect back-off: doubles from initial to max, reset after a stream that delivered its first inbox frame.
+reconnectInitialMs: 1000
+reconnectMaxMs: 60000
+# Stream connect budget (tailnet hop · nexus answer of the first frame).
+connectTimeoutMs: 8000
+# While the stream is down, one inbox read through the ssh door (`eln work hq-tool seat-mail-read`) this often — the
+# degraded path only (no stream = no bell). 출처: the local safety poll is 15 s on a local file; an ssh hop + bun start
+# on HQ costs 1–2 s of HQ CPU, so 60 s keeps 30 offline hands under one HQ process at a time.
+offlineReadSeconds: 60
+# Receipts · acks written by the TUI within this window go to HQ as one door call (a turn = delivered·started·seen·done).
+writeBatchMs: 1000
+# The local outbox (HQ unreachable): at most this many queued writes; past it the oldest receipt ops are dropped with a
+# warn line (posts are never dropped — they are counted in the banner until HQ takes them).
+outboxMaxItems: 2000
+# Own-seat posts trapped in this host's ledger (before this fix) are replayed to HQ once, at TUI boot, if newer than this.
+trappedReplayMaxAgeHours: 48

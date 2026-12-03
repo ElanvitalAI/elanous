@@ -137,14 +137,30 @@ function reExportSpecifiers(source: TS.SourceFile): string[] {
   return specifiers;
 }
 
-/** Declarations visible without an import edge must enter every scoped program. */
-function suppliesAmbientTypes(source: TS.SourceFile): boolean {
+/**
+ * Declarations visible without an import edge must enter every scoped program: .d.ts · global scripts · `declare global` ·
+ * `declare module 'package'`. A RELATIVE module augmentation (`declare module './x.js'`) is not global — it only matters to programs
+ * that load ./x.js, so it is returned by `relativeAugmentations` and added only then (TSC-RADIUS 12-04: src/self-implement/seams.ts
+ * and src/task-agent/live-moves.ts were roots of EVERY affected program and dragged the 2,034-file tangle into a 13-file change).
+ */
+export function suppliesAmbientTypes(source: TS.SourceFile): boolean {
   if (source.fileName.endsWith('.d.ts') || !tsApi.isExternalModule(source)) return true;
   const visit = (node: TS.Node): boolean => {
-    if (tsApi.isModuleDeclaration(node) && (node.name.text === 'global' || tsApi.isStringLiteral(node.name))) return true;
+    if (tsApi.isModuleDeclaration(node) && (node.name.text === 'global' || (tsApi.isStringLiteral(node.name) && !node.name.text.startsWith('.')))) return true;
     return tsApi.forEachChild(node, visit) ?? false;
   };
   return visit(source);
+}
+
+/** Specifiers of `declare module './relative'` augmentations in a module. */
+export function relativeAugmentations(source: TS.SourceFile): string[] {
+  const out: string[] = [];
+  const visit = (node: TS.Node): void => {
+    if (tsApi.isModuleDeclaration(node) && tsApi.isStringLiteral(node.name) && node.name.text.startsWith('.')) out.push(node.name.text);
+    tsApi.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
 }
 
 function gateTypeScriptSources(cwd: string): string[] {
@@ -196,6 +212,8 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   const importsByFile = new Map<string, Set<string>>();
   const barrelsByTarget = new Map<string, Set<string>>();
   const ambientRoots = new Set<string>();
+  const augmentersByTarget = new Map<string, Set<string>>();
+  const augmentedBy = new Map<string, Set<string>>();
   let ignoredDynamic = 0;
   const resolveImport = (file: string, specifier: string): { target?: string; ignored?: true; unresolved?: true } => {
     if (!specifier.startsWith('.')) return { ignored: true };
@@ -225,6 +243,13 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
       if (resolved.target) imports.add(resolved.target);
     }
     importsByFile.set(file, imports);
+    for (const specifier of relativeAugmentations(source)) {
+      const resolved = resolveImport(file, specifier);
+      if (resolved.unresolved) return { failure: `${file} 의 리터럴 module augmentation ${specifier} 해석 실패` };
+      if (!resolved.target) continue;
+      augmentersByTarget.set(resolved.target, new Set([...(augmentersByTarget.get(resolved.target) ?? []), file]));
+      augmentedBy.set(file, new Set([...(augmentedBy.get(file) ?? []), resolved.target]));
+    }
     for (const specifier of reExportSpecifiers(source)) {
       const resolved = resolveImport(file, specifier);
       if (resolved.unresolved) return { failure: `${file} 의 리터럴 re-export ${specifier} 해석 실패` };
@@ -238,8 +263,11 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   // A changed export can break an importer through any number of re-export
   // barrels. Walk that chain to a fixed point, then include direct importers
   // of each barrel. The visited set also terminates circular barrels.
-  const exported = new Set(targets);
-  const queue = [...targets];
+  // A changed augmentation changes the augmented module's shape for its importers: seed the augmented module too.
+  const seeds = new Set(targets);
+  for (const file of targets) for (const augmented of augmentedBy.get(file) ?? []) seeds.add(augmented);
+  const exported = new Set(seeds);
+  const queue = [...seeds];
   while (queue.length) {
     const target = queue.pop()!;
     for (const barrel of barrelsByTarget.get(target) ?? []) {
@@ -251,6 +279,19 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   const roots = new Set([...exported, ...ambientRoots]);
   for (const [file, imports] of importsByFile) {
     if ([...imports].some((target) => exported.has(target))) roots.add(file);
+  }
+  // A relative augmentation enters the program only when the program loads the module it augments (forward closure of the roots ⊕
+  // the augmenters added so far, to a fixed point) — otherwise the program would see the module without its augmented members.
+  if (augmentersByTarget.size) {
+    const reached = new Set<string>();
+    const walk = [...roots];
+    while (walk.length) {
+      const file = walk.pop()!;
+      if (reached.has(file)) continue;
+      reached.add(file);
+      for (const next of importsByFile.get(file) ?? []) if (!reached.has(next)) walk.push(next);
+      for (const augmenter of augmentersByTarget.get(file) ?? []) if (!reached.has(augmenter)) { roots.add(augmenter); walk.push(augmenter); }
+    }
   }
   return { roots };
 }

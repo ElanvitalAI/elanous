@@ -194,17 +194,65 @@ export function hqFenceAudit(deps: {
 /**
  * HQ transfer step ③ (src/hq/transfer.ts) — one host's crontab is safe to move the lease across when:
  *   · no unfenced HQ write remains (`audit` = hqFenceAudit of that crontab is empty),
- *   · the lease heartbeat line is there, and
+ *   · the lease heartbeat is active: either a live crontab `hq heartbeat` line OR an active (non-retired)
+ *     `scope: host` heartbeat trigger driven by the registry tick (HQ-FENCE-HEARTBEAT-TRIGGER), and
  *   · the HQ work is fenced: either the registry tick line (HOST-SCHEDULE-INTERNAL — it fences its `scope: hq` share
  *     itself, so the HQ share moves in one tick) or, for the hosts not yet migrated, per-line `hq fence --role cron`.
  */
-export interface CronFenceVerdict { ok: boolean; unfenced: number; heartbeat: boolean; triggerTick: boolean; lineFenced: boolean; measurement: string }
-export function cronFenceVerdict(crontab: string, audit: readonly unknown[]): CronFenceVerdict {
+export interface HostTriggerRef {
+  readonly graphId?: string;
+  readonly id?: string;
+  readonly scope?: string;
+  readonly stage?: string;
+  readonly command?: string;
+  readonly file?: string;
+}
+
+export interface CronFenceVerdictOptions {
+  /** Registered host triggers (e.g. `listTriggers(db)` or `elanous loop trigger list --json`). */
+  readonly triggers?: readonly HostTriggerRef[];
+}
+
+/** True when the host's trigger registry carries an active (non-retired) `scope: host` `hq heartbeat` trigger. */
+export function hasHostHeartbeatTrigger(triggers: readonly HostTriggerRef[] | undefined): boolean {
+  if (!triggers?.length) return false;
+  return triggers.some(t => {
+    if (t.stage === 'retired') return false;
+    if (t.scope !== 'host') return false;
+    const id = (t.graphId ?? t.id ?? '').toLowerCase();
+    const cmd = (t.command ?? '').toLowerCase();
+    return id.includes('hq-heartbeat') || /\bhq[\s-]+heartbeat\b/.test(id) || /\bhq\s+heartbeat\b/.test(cmd);
+  });
+}
+
+export interface CronFenceVerdict {
+  ok: boolean;
+  unfenced: number;
+  heartbeat: boolean;
+  heartbeatSource?: 'crontab' | 'host-trigger' | 'none';
+  triggerTick: boolean;
+  lineFenced: boolean;
+  measurement: string;
+}
+
+export function cronFenceVerdict(crontab: string, audit: readonly unknown[], options?: CronFenceVerdictOptions): CronFenceVerdict {
   const live = crontab.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('#'));
-  const heartbeat = live.some(line => /\bhq heartbeat\b/.test(line));
+  const cronHeartbeat = live.some(line => /\bhq heartbeat\b/.test(line));
   const triggerTick = live.some(line => /\bloop trigger tick\b/.test(line));
   const lineFenced = live.some(line => /\bhq fence --role cron\b|(?:^|[\s/])hq-fence\s+cron\b/.test(line));
+  // A host-scoped heartbeat trigger only fires when the registry tick is installed and driving it.
+  const triggerHeartbeat = triggerTick && hasHostHeartbeatTrigger(options?.triggers);
+  const heartbeat = cronHeartbeat || triggerHeartbeat;
+  const heartbeatSource: 'crontab' | 'host-trigger' | 'none' = cronHeartbeat ? 'crontab' : triggerHeartbeat ? 'host-trigger' : 'none';
   const ok = audit.length === 0 && heartbeat && (triggerTick || lineFenced);
-  return { ok, unfenced: audit.length, heartbeat, triggerTick, lineFenced,
-    measurement: `unfenced=${audit.length} heartbeat=${heartbeat} tick=${triggerTick} lineFenced=${lineFenced}` };
+  const hbTag = heartbeatSource === 'host-trigger' ? 'true(trigger)' : String(heartbeat);
+  return {
+    ok,
+    unfenced: audit.length,
+    heartbeat,
+    heartbeatSource,
+    triggerTick,
+    lineFenced,
+    measurement: `unfenced=${audit.length} heartbeat=${hbTag} tick=${triggerTick} lineFenced=${lineFenced}`,
+  };
 }

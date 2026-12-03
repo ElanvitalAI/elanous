@@ -33,8 +33,8 @@ const TABLE: Array<{ kind: string | undefined; intent?: 'request' | 'info' | 'al
   { kind: 'event', delivered: 'acked', seen: 'acked' },
   { kind: undefined, intent: 'info', delivered: null, seen: 'acked' },
   { kind: 'request', intent: 'request', needsAck: true, delivered: null, seen: 'acked' },
-  { kind: 'question', delivered: null, seen: 'acked' },
-  { kind: 'coord', intent: 'info', delivered: null, seen: 'acked' },
+  { kind: 'question', delivered: 'acked', seen: 'acked' },
+  { kind: 'coord', intent: 'info', delivered: 'acked', seen: 'acked' },
   { kind: undefined, intent: 'alert', delivered: null, seen: 'acked' },
   { kind: undefined, intent: 'decision', delivered: null, seen: 'acked' },
 ];
@@ -51,16 +51,16 @@ for (const row of TABLE) {
   });
 }
 
-test('pure rule: request · question · coord owe an ack; info · report · bulletin · reminder do not; unknown kind falls back to needsAck/intent', () => {
+test('pure rule: only request kind owes an ack; information and other message kinds are consumed', () => {
   expect(mailAckRequired({ kind: 'request' })).toBe(true);
-  expect(mailAckRequired({ kind: 'question' })).toBe(true);
-  expect(mailAckRequired({ kind: 'coord', intent: 'info', needsAck: false })).toBe(true);
+  expect(mailAckRequired({ kind: 'question' })).toBe(false);
+  expect(mailAckRequired({ kind: 'coord', intent: 'info', needsAck: true })).toBe(false);
   expect(mailAckRequired({ kind: 'report', intent: 'info' })).toBe(false);
   expect(mailAckRequired({ kind: 'bulletin' })).toBe(false);
   expect(mailAckRequired({ kind: 'reminder', intent: 'request', needsAck: true })).toBe(false);
   expect(mailAckRequired({ kind: 'evidence', intent: 'info', needsAck: false })).toBe(false);
-  expect(mailAckRequired({ kind: 'evidence', intent: 'info', needsAck: true })).toBe(true);
-  expect(mailAckRequired({ kind: 'reply', intent: 'request' })).toBe(true);
+  expect(mailAckRequired({ kind: 'evidence', intent: 'info', needsAck: true })).toBe(false);
+  expect(mailAckRequired({ kind: 'reply', intent: 'request' })).toBe(false);
 });
 
 test('policy YAML: the consume block replaces the lists · a missing block keeps the defaults', () => {
@@ -68,11 +68,11 @@ test('policy YAML: the consume block replaces the lists · a missing block keeps
   expect(p).toEqual({ ackRequiredKinds: ['request'], consumeOnDeliveryKinds: ['info', 'coord'], consumeStates: ['seen'] });
   expect(mailAckRequired({ kind: 'coord' }, p)).toBe(false);
   const d = parseMailConsume('version: 1\n');
-  expect(d.ackRequiredKinds).toEqual(['request', 'question', 'ask', 'coord']);
+  expect(d.ackRequiredKinds).toEqual(['request']);
   expect(d.consumeStates).toEqual(['delivered', 'seen']);
 });
 
-test('seat counter: info backlog 0 · request · coord counted', () => {
+test('seat counter: info backlog 0 · only request counted', () => {
   const store = open();
   store.post({ from: 'ORCHESTRATOR', to: 'HAND-AGY-1', body: 'tick', kind: 'info' });
   store.post({ from: 'DSP', to: 'HAND-AGY-1', body: '[손 완료] PR #1', kind: 'report' });
@@ -81,9 +81,9 @@ test('seat counter: info backlog 0 · request · coord counted', () => {
   store.post({ from: 'TC', to: 'HAND-AGY-1', body: '[⏳ reminder] #3', kind: 'reminder', intent: 'request', needsAck: true });
   store.post({ from: 'TC', to: 'HAND-AGY-1', body: 'plain words, no kind' });
   expect(store.unreadCount('HAND-AGY-1')).toBe(6);
-  expect(store.actionableUnreadCount('HAND-AGY-1')).toBe(2);
+  expect(store.actionableUnreadCount('HAND-AGY-1')).toBe(1);
   // boards (els ls badge · world lens): named information is not «미확인»; the kindless conversation still is
-  expect(store.unconsumedUnreadCount('HAND-AGY-1')).toBe(3);
+  expect(store.unconsumedUnreadCount('HAND-AGY-1')).toBe(2);
 });
 
 // ── ② eln msg list default = what the seat owes · --all shows consumed ──────────────────────────────────────────────
@@ -172,10 +172,10 @@ test('consume-backlog without --to walks every inbox with unread mail', async ()
   } finally { seed.close(); }
   const applied = await runConsume(path, '--yes', '--json');
   const out = JSON.parse(applied.stdout[0]!) as { consumed: number; seats: Array<{ seat: string; count: number }> };
-  expect(out.consumed).toBe(2);
-  expect(out.seats).toEqual([{ seat: 'HAND-AGY-1', count: 1 }, { seat: 'HAND-CC-2', count: 1 }]);
+  expect(out.consumed).toBe(3);
+  expect(out.seats).toEqual([{ seat: 'HAND-AGY-1', count: 1 }, { seat: 'HAND-CC-2', count: 2 }]);
   const check = open(path);
-  expect(check.unreadCount('HAND-CC-2')).toBe(1);
+  expect(check.unreadCount('HAND-CC-2')).toBe(0);
 });
 
 // ── ④ reminder: none once the original is taken ───────────────────────────────────────────────────────────────────
@@ -195,7 +195,7 @@ test('wait reminder: written while the original is open · suppressed once the c
 });
 
 // ── ⑤ sim: 30 mixed mails → after delivery, the hand owes only the requests ─────────────────────────────────────────
-test('sim: 30 mixed mails delivered to a hand → unacked = the 6 request/question/coord rows', () => {
+test('sim: 30 mixed mails delivered to a hand → unacked = the 3 request rows', () => {
   const store = open();
   const kinds = ['info', 'report', 'bulletin', 'announce', 'event', 'request', 'reminder', 'info', 'report', 'question',
     'info', 'report', 'bulletin', 'event', 'coord', 'info', 'report', 'request', 'announce', 'info',
@@ -205,8 +205,8 @@ test('sim: 30 mixed mails delivered to a hand → unacked = the 6 request/questi
     const m = store.post({ from: 'DSP', to: 'HAND-AGY-1', body: `mail ${i + 1}`, kind });
     store.recordReceipt({ messageId: m.id, recipient: 'HAND-AGY-1', state: 'delivered', source: 'tui-queue' });
   }
-  expect(store.unreadCount('HAND-AGY-1')).toBe(6);
-  expect(store.actionableUnreadCount('HAND-AGY-1')).toBe(6);
-  expect(store.list('HAND-AGY-1', 0, 100).map(m => m.id)).toEqual([6, 10, 15, 18, 24, 28]);
-  expect(store.unconsumedUnreadCount('HAND-AGY-1')).toBe(6);
+  expect(store.unreadCount('HAND-AGY-1')).toBe(3);
+  expect(store.actionableUnreadCount('HAND-AGY-1')).toBe(3);
+  expect(store.list('HAND-AGY-1', 0, 100).map(m => m.id)).toEqual([6, 18, 24]);
+  expect(store.unconsumedUnreadCount('HAND-AGY-1')).toBe(3);
 });

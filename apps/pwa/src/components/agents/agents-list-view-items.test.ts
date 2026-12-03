@@ -36,3 +36,97 @@ test('a stopped pane is greyed with no buttons; a down host\'s last rows stay gr
   ]);
   expect(items.summary).toBe('live 2 · ✉2 · stale 1 · down 1');
 });
+
+test('subagents share canonical Worker Registry state with parent wipCount, badge, collapsed done, red failed, and spectatorPaneId', () => {
+  const items = agentsViewItems({
+    hosts: [{ name: 'host-a', reach: 'local', badge: '' }],
+    agents: [
+      {
+        pane: 'pa1',
+        host: 'host-a',
+        reach: 'local',
+        seat: 'OP',
+        title: 'coordinator',
+        activity: '⚪',
+        attention: '',
+        asking: false,
+        unread: 0,
+        exited: false,
+        stale: false,
+        wipCount: 1,
+        subagentBadge: '1 subagent running',
+        subagents: [
+          {
+            workerId: 'w-1',
+            goal: 'Index auth module',
+            state: 'working',
+            color: 'green',
+            currentTool: 'grep',
+            elapsedText: '12s',
+            tier: 'sonnet',
+            collapsed: false,
+            line: '⠹ Index auth module · grep · 12s · sonnet',
+            spectatorPaneId: 'spectate:w-1',
+          },
+          {
+            workerId: 'w-2',
+            goal: 'Verify schema',
+            state: 'done',
+            color: 'dim',
+            currentTool: null,
+            elapsedText: '8s',
+            tier: 'haiku',
+            collapsed: true,
+            line: '✓ Verify schema · 8s · haiku · passed 4 checks',
+            resultSummary: 'passed 4 checks',
+            spectatorPaneId: 'spectate:w-2',
+          },
+          {
+            workerId: 'w-3',
+            goal: 'Run deploy check',
+            state: 'failed',
+            color: 'red',
+            currentTool: 'bash',
+            elapsedText: '30s',
+            tier: 'opus',
+            collapsed: false,
+            line: '✗ Run deploy check · 30s · opus · failed: exit 1',
+            failureReason: 'exit 1',
+            spectatorPaneId: 'child-p3',
+          },
+        ],
+        actions: [],
+      },
+    ],
+    counts: { live: 1, asking: 0, unread: 0, stale: 0, down: 0 },
+  });
+  expect(items.rows[0]?.wipCount).toBe(1);
+  expect(items.rows[0]?.subagentBadge).toBe('1 subagent running');
+  expect(items.rows[0]?.subagents).toEqual([
+    {
+      workerId: 'w-1',
+      line: '⠹ Index auth module · grep · 12s · sonnet',
+      color: 'green',
+      collapsed: false,
+      state: 'working',
+      spectatorPaneId: 'spectate:w-1',
+    },
+    {
+      workerId: 'w-2',
+      line: '✓ Verify schema · 8s · haiku · passed 4 checks',
+      color: 'dim',
+      collapsed: true,
+      state: 'done',
+      spectatorPaneId: 'spectate:w-2',
+    },
+    {
+      workerId: 'w-3',
+      line: '✗ Run deploy check · 30s · opus · failed: exit 1',
+      color: 'red',
+      collapsed: false,
+      state: 'failed',
+      failureReason: 'exit 1',
+      spectatorPaneId: 'child-p3',
+    },
+  ]);
+});

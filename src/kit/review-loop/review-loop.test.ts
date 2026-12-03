@@ -1,6 +1,6 @@
 // kit/review-loop — literal expectations (OPS-RULES 11 · independent of the product's own constants).
 import { describe, expect, test } from 'bun:test';
-import { overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
+import { failureReasonFromLog, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
 import type { ReviewDecision } from '../review-mix/index.js';
 
 const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0 };
@@ -77,5 +77,21 @@ describe('review-loop kit', () => {
       decide: (pr: number) => pickReviewer(dec(pr, 'terra'), new Set()), policy });
     expect(p.steps.map(s => `${s.action}:${s.target}:${'adopted' in s ? 'adopted' : ''}`)).toEqual([`settle:21@${H.slice(0, 12)}:adopted`, `review:23@${NEW.slice(0, 12)}:`]);
     expect(p.waiting).toBe(0);
+  });
+});
+
+describe('failureReasonFromLog (REVIEW-FAILURE-REASON)', () => {
+  test('the self review --json failureReason of a failed run · last one wins · one line ≤ 200', () => {
+    expect(failureReasonFromLog('{"pr":"42003","reviewed":false,"failureReason":"ACP handshake timeout (60000ms)","reviewErrorBackend":"agy"}'))
+      .toBe('ACP handshake timeout (60000ms)');
+    expect(failureReasonFromLog('{"failureReason":"first"}\n{"pr":"1","failureReason":"Authentication required"}')).toBe('Authentication required');
+    expect(failureReasonFromLog('{"failureReason":"line one\\nline \\"two\\""}')).toBe('line one line "two"');
+    expect(failureReasonFromLog(`{"failureReason":"${'x'.repeat(300)}"}`)).toHaveLength(200);
+  });
+  test('no reason in the output → null (the caller keeps the bare state)', () => {
+    expect(failureReasonFromLog('')).toBeNull();
+    expect(failureReasonFromLog('Killed: 9')).toBeNull();
+    expect(failureReasonFromLog('{"failureReason":""}')).toBeNull();
+    expect(failureReasonFromLog('{"failureReason":"cut off mid')).toBeNull();
   });
 });

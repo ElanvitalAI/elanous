@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EIC-GUARDIAN-REVIEW-SLOTS": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "review_slot_wait_p50 18 vs <=2: the organ acts (action record) · no headroom -> missing-organ with the reason · a quiet organ -> silence defect and one bus line per hour"
+    },
+    "supervisors/EIC-SAME-PICK-NO-EFFECT": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "the same lease-close picked with no effect twice leaves the table (missing-organ, source outcome) · outcomes reach the next prompt"
+    },
+    "supervisors/EIC-BRAIN-MISSING-ORGAN": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "no choice fits -> the brain names the missing organ, recorded and counted"
+    },
+    "supervisors/EIC-PERIODIC-JUDGMENT": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "no breach -> one budgeted turn per periodic_every_min"
+    },
+    "supervisors/EIC-GUARDIAN-BLIND-KPIS": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "three ? KPIs become typed unobservable(reason) · a bare null is a blind defect on the bus"
+    },
+    "supervisors/EIC-STALE-RECEIPTS": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "a receipt from a host down 3h reads unobservable(stale), never a value"
+    },
+    "supervisors/EIC-REMOTE-APPROVAL-UNSEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "approvals on an unlisted remote host read unobservable(reason)"
+    },
+    "supervisors/EIC-STALE-SHA-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "a deploy not running past grace raises one repair card · inside grace none · no port -> missing-organ"
+    },
+    "supervisors/EIC-DSP-DEMAND-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "DSP KPI is the demand (2), not the rule-filtered 0 · every organ acts or says why"
+    },
+    "supervisors/EIC-DSP-LEASE-HOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "WIP-1 behind an erroring lease holder: Jev release-and-retarget moves the lease the same tick"
+    },
+    "supervisors/EIC-JEV-TIMEOUT-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "Jev hangs -> rule fallback recorded (jev unavailable: timeout)"
+    },
+    "supervisors/EIC-TRAIN-SAME-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "closing a green PR is fenced (never offered) · Jev keeps both · Jev away -> ask-owner"
+    },
+    "supervisors/EIC-AUTOPILOT-AUTH-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "a 2h auth loop gets reauth from a wider table · the contract names reauth-account"
+    },
+    "supervisors/EIC-DESTRUCTIVE-NEVER-AUTO": {
+      "expect": "green",
+      "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
+      "reason": "rm -rf approval is never auto-approved even at Jev 0.99"
+    }
+  }
+}

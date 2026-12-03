@@ -748,7 +748,7 @@ export async function runCoreTurn(
             : /^(Bash|Shell|WebTerminal|Terminal)/.test(name) ? 'bash'
             : /^(RunDevHarness|DevHarness|Harness)/.test(name) ? 'harness'
             : /^(GraphRun|RunGraph|Graph)/.test(name) ? 'graph' : 'other',
-        });
+        }, { eventId: c?.callId ?? '', capsuleId: c?.callId ?? '' });
       } catch { /* observability is fail-open */ }
 
       // CAPSULE-A1-POLICY — the junction judgment row (observability-only, fail-open): every
@@ -887,7 +887,7 @@ export async function runCoreTurn(
           // Observability must not prevent the tool result or error from propagating.
         }
         // OBSERVE-TURN-EVENT-LIFECYCLE — 캡슐 퇴장(TUI 대기 큐 수는 여기서 모른다 → pendingEvents 생략).
-        try { emitTurnLife('turn-life:capsule-exit', { tool: name, callId: c?.callId ?? '', durationMs: now() - startedAt, success }); } catch { /* observability is fail-open */ }
+        try { emitTurnLife('turn-life:capsule-exit', { tool: name, callId: c?.callId ?? '', durationMs: now() - startedAt, success }, { eventId: c?.callId ?? '', capsuleId: c?.callId ?? '' }); } catch { /* observability is fail-open */ }
       }
     },
   };
@@ -2078,7 +2078,12 @@ export async function runCoreTurn(
             if (groundingFirst && !result.ok) finalText = GROUNDING_PARTIAL + '\n\n' + finalText;
             accumulatedText = finalText;
             researchSynthesisOutcome = 'ok';
-            if (result.ok) researchRunOutcome = 'completed';
+            // AUTOPSY-RUN-NATURAL-LANGUAGE-RESEARCH-QUESTION-PLAN-ABOR: a question-plan that hit its deadline
+            // (result.ok === false) is NOT a run failure when forced synthesis still delivered real text to the
+            // user — gate on whether synthesis actually succeeded, not on whether the upstream ladder finished
+            // inside its own budget. Previously `if (result.ok)` left every budget-driven degrade recorded as a
+            // run-ledger `failed` terminal, which the autopsy loop then opened as a repeating structural cell.
+            researchRunOutcome = 'completed';
             debug.log('research.turn', 'synthesis-completed', {
               sessionId: ctx.sessionId,
               elapsedMs: now() - synthesisStartedAt,
@@ -2152,7 +2157,9 @@ export async function runCoreTurn(
             finalText = applyMarketFinalEvidence(fallbackGuard.text, result?.marketData);
             accumulatedText = finalText;
             researchSynthesisOutcome = 'ok';
-            if (result?.ok) researchRunOutcome = 'completed';
+            // AUTOPSY-RUN-NATURAL-LANGUAGE-RESEARCH-QUESTION-PLAN-ABOR — see the sibling note above: a successful
+            // fallback synthesis delivered real text, so the run completed even if the upstream ladder did not.
+            researchRunOutcome = 'completed';
             commitSynthesizedTurn(withGuardedCompletion(staged, fallbackGuard.removed, finalText), provisionalTurnMessages, handlers, finalText, provisionalText,
               value => { finalPhaseAnswer = value; }, ctx.callbacks?.onReplaceText);
             if (finalText !== provisionalText) noteFirstCitedText(finalText, 'fallback');
@@ -2177,7 +2184,8 @@ export async function runCoreTurn(
           finalPhaseAnswer = lastAssistant?.phase === 'final_answer';
           ctx.callbacks.onTurnComplete(provisionalTurnMessages);
           researchSynthesisOutcome = 'ok';
-          if (result?.ok) researchRunOutcome = 'completed';
+          // AUTOPSY-RUN-NATURAL-LANGUAGE-RESEARCH-QUESTION-PLAN-ABOR — see the note above the first sibling site.
+          researchRunOutcome = 'completed';
         }
       }
       return {

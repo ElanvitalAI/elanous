@@ -3,7 +3,9 @@ apiVersion: elanous.dev/supervisor/v1
 kind: supervisor
 ref: 'loop:heal-loop@1'
 role: primary
-supervises: [self-implement, heal-loop]
+# HARNESS-TO-GRAPH-COMPLETE 2b: the harness graph (ta-journey) has ONE primary = loop:run-doctor@1 — heal keeps its own loop
+# and stays the final actor for run.failed signals; it no longer claims the harness graph.
+supervises: [heal-loop]
 signals:
   - { signal: run.failed, actor: final }
   - { signal: run.looping, actor: final }

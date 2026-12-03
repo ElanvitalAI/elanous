@@ -1021,7 +1021,7 @@ export function createAutopilot(deps: AutopilotDeps) {
         // AUTOPILOT-TASK-GOAL-PIN — a task goal's done unpins it (matching text, else the newest pin).
         const pinText = req.goal?.trim() ? (sanitizeGoalText(req.goal) || req.goal.trim()) : undefined;
         const pins = state.pins ?? [];
-        const pinTarget = (pinText ? pins.find((p) => p.text === pinText) : undefined)
+        const pinTarget = req.kind === 'autopilot' ? undefined : (pinText ? pins.find((p) => p.text === pinText) : undefined)
           ?? (pins.length && (req.kind === 'task' || (req.kind === undefined && !state.firstClass?.length)) ? pinToClose(pins, undefined) : undefined);
         const outcome = req.outcome ?? 'done';
         const reason = req.reason?.trim() || undefined;
@@ -1034,6 +1034,8 @@ export function createAutopilot(deps: AutopilotDeps) {
           log('goal-cleared', { by: source, goal: pinTarget.text, id: pinTarget.id, outcome, ...(reason ? { reason } : {}) });
           return { ok: true, text: `📌 핀 닫힘: ${pinTarget.text}` };
         }
+        // An explicit task completion must never fall through to the autopilot goal.
+        if (req.kind === 'task') return { ok: false, text: '📌 닫을 작업 골(핀)이 없다' };
         const top = state.firstClass?.at(-1);
         if (top && top.source !== 'war') {
           const life = lifeOf(top.id);

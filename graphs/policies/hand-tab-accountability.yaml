@@ -67,3 +67,7 @@ deadlines_bind:                            # 결속되는 기한 정책 이름(�
   - tab_llm_fail_max
   - tab_kpi_breach_ticks_incident
   - tab_escalated_retry_min
+  - tab_quota_reset_grace_min          # ACP-PARITY-RESUME-RESET — 구독 창 소진 손: 재개 시각 뒤 이어가기
+  - tab_quota_unknown_wait_min
+  - tab_quota_probe_max_min
+  - tab_quota_handoff_min

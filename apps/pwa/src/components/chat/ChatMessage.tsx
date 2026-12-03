@@ -298,7 +298,7 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
  * Display only — the blocks, the transcript and the TUI renderer are untouched.
  */
 function StepsSummary({ steps, running, streaming }: { steps: number; running?: string; streaming: boolean }) {
-  if (steps === 0) return <>자세히</>;
+  if (steps === 0) return <>Details</>;
   return <>
     <span aria-hidden="true" className={cn('mr-1 inline-block', !streaming && 'transition-transform group-open:rotate-90')}>{streaming ? '⋯' : '▸'}</span>
     {`${steps} ${steps === 1 ? 'step' : 'steps'}`}
@@ -395,7 +395,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
       {message.blocks?.some((block) => block.kind === 'harness_ask') &&
         <BlocksBody blocks={message.blocks.filter((block) => block.kind === 'harness_ask')} showCards={false} mobileSimple={mobileSimple} />}
       <details className="text-xs text-muted-foreground" data-elanous-minimal-details>
-        <summary className="cursor-pointer select-none">자세히</summary>
+        <summary className="cursor-pointer select-none">Details</summary>
         <pre className="mt-1 whitespace-pre-wrap font-mono">{message.text}</pre>
       </details>
     </div>;
@@ -416,7 +416,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
   if (isSystem) {
     if (minimal && message.meta?.systemLevel !== 'error') return <div className="px-4 py-1">
       <details className="text-xs text-muted-foreground" data-elanous-minimal-details>
-        <summary className="cursor-pointer select-none">자세히</summary>
+        <summary className="cursor-pointer select-none">Details</summary>
         <pre className="mt-1 whitespace-pre-wrap font-mono">{message.text}</pre>
       </details>
     </div>;
@@ -456,7 +456,8 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
     if (!hasContent) return null;
     // `data-elanous-message` / `-streaming`: stable hooks for the one-session web chat E2E (WEB-CHAT-ONE-SESSION-STABLE).
     return <div className="flex justify-start px-4 py-3" data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
-      <div className="max-w-[85%] rounded-lg border border-border bg-card px-3 py-2 text-sm text-card-foreground shadow-sm">
+      {/* Assistant text sits on the page, unboxed (DESKTOP-THEME-BRAND-POLISH). */}
+      <div className="w-full max-w-3xl text-sm text-foreground">
         <MinimalAssistantBody message={message} mobileSimple={mobileSimple} />
         {message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
       </div>
@@ -467,17 +468,17 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
     <div className={cn('flex gap-3 px-4 py-3', isUser ? 'justify-end' : 'justify-start')} data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
       <div
         className={cn(
-          'max-w-[85%] rounded-lg px-3 py-2 text-sm shadow-sm',
+          'text-sm',
           isUser
-            ? 'bg-primary text-primary-foreground'
-            : 'bg-card text-card-foreground border border-border',
+            ? 'max-w-[75%] rounded-2xl rounded-br-md bg-bubble-user px-3.5 py-2 text-foreground'
+            : 'w-full max-w-3xl text-foreground',
         )}
       >
         {useBlocks
           ? <BlocksBody blocks={message.blocks!} showCards={!isUser} mobileSimple={mobileSimple} />
           : <CardTextBody text={message.text} showCards={!isUser} />}
         {!isUser && message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
-        <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground">
+        <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground/80">
           <span>{time}</span>
           {/* ⭐ 어느 터미널과의 대화인가 — 웹터미널 Dock 만 채운다. 없으면 안 그린다.
               탭을 바꿔도 이 배지는 «그 메시지가 나눈 상대»를 계속 말한다. */}

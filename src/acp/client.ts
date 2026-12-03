@@ -5,17 +5,18 @@
 // Architecture (matches zed/crates/agent_servers/src/acp.rs:193-280):
 //   1. spawn the backend binary with stdio piped
 //   2. wrap stdin/stdout in an ndJsonStream from @agentclientprotocol/sdk
-//   3. construct a ClientSideConnection — that handles JSON-RPC framing,
-//      message routing, and the request/notification split
-//   4. our Client implementation receives sessionUpdate notifications
-//      and routes them by sessionId to the in-flight prompt's callback
+//   3. open an AcpLink (acp-client-link.ts) — one initialize negotiates the
+//      version, then the SDK 2.x ClientApp of that version (v2 native · v1
+//      fallback) handles JSON-RPC framing, routing and validation
+//   4. the link calls back here with v1-shaped session updates, which are
+//      routed by sessionId to the in-flight prompt's callback
 //
 // One AcpAgent owns ONE subprocess but can host MANY sessions. The
 // session-store layer maps chatId → sessionId so a Telegram or
 // Discord chat keeps its conversation across messages.
 
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir as osHomedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -24,17 +25,12 @@ import { NESTED_AGENT_ENV_BLOCKLIST } from '../agent/nested-agent-env.js';
 import { agyBackend, claudeBackend, grokBackend } from '../agent-mission/driver.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import {
-  ClientSideConnection,
   ndJsonStream,
-  PROTOCOL_VERSION,
   RequestError,
-  type Agent,
-  type Client,
   type ContentBlock,
   type PermissionOption,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
-  type SessionNotification,
   type SessionUpdate,
   type SessionId,
   type SessionConfigOption,
@@ -46,19 +42,18 @@ import { grokAuthHint, isGrokAuthError } from './grok-auth.js';
 import { providerEnvKey } from '../llm/provider-credentials.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { createAcpStderrSummarizer } from './stderr-summary.js';
+import { type AcpAuthState } from './acp-v2-shapes.js';
+import { openAcpLink, type AcpLink, type AcpLinkHost, type ForkSessionResponse } from './acp-client-link.js';
 import {
   AcpForkSessionUnsupportedError,
   AcpListSessionsUnsupportedError,
   AcpLoadSessionUnsupportedError,
-  AcpProtocolVersionError,
   AcpResumeSessionUnsupportedError,
   buildClientDeclaration,
-  checkProtocolVersion,
   parsePeerCapabilities,
   type ElanousCapabilities,
 } from './capabilities.js';
 import type {
-  ForkSessionResponse,
   ListSessionsResponse,
   LoadSessionResponse,
   McpServer,
@@ -254,6 +249,8 @@ export interface AcpPermissionApprovalRequest {
   kind?: string;
   rawInput?: unknown;
   options: PermissionOption[];
+  /** ACP-LLM-PR2 — the tool call's own `_meta` (claude: `claudeCode.toolName` · `mcpServer`), so a host can tell its own MCP tools apart. */
+  toolCallMeta?: Record<string, unknown>;
 }
 
 export type AcpPermissionApprover = (req: AcpPermissionApprovalRequest) => Promise<boolean>;
@@ -424,10 +421,26 @@ export interface AcpAgentOpts {
   questionApprover?: AcpQuestionApprover;
   /** Protocol versions this caller can speak (HAND-ADAPTER-ACP). The highest
    *  is offered at initialize; the peer's answer must be one of them. Omitted
-   *  = the SDK version only, with the strict mismatch check. */
+   *  = the backend spec's `protocolVersions`, else the SDK version only, with
+   *  the strict mismatch check. */
   protocolVersions?: readonly number[];
   /** Read-only raw-frame tap (see AcpFrameTap). */
   onFrame?: AcpFrameTap;
+}
+
+/** ACP-V2-NATIVE — a backend shipped as a JS package bin (claude-agent-acp) runs on the runtime
+ *  elanous itself runs on (bun or node), not on whatever `node` the shebang finds. The adapter's
+ *  `engines.node >=22` then never depends on the machine's Node (12-03: a VM with Node 18 crashed
+ *  the bundled adapter at start). Anything else — a native binary, a configured path — spawns as is. */
+export function hostRuntimeLaunch(
+  spec: Pick<AcpBackendSpec, 'runOnHostRuntime' | 'args'>,
+  binPath: string,
+  runtime: string = process.execPath,
+): { command: string; args: string[] } {
+  if (!spec.runOnHostRuntime || !binPath.includes(`node_modules`)) return { command: binPath, args: [...spec.args] };
+  let entry: string;
+  try { entry = realpathSync(binPath); } catch { return { command: binPath, args: [...spec.args] }; }
+  return /\.(c|m)?js$/.test(entry) ? { command: runtime, args: [entry, ...spec.args] } : { command: binPath, args: [...spec.args] };
 }
 
 function isUnsupportedSteerMethodError(error: unknown): boolean {
@@ -447,6 +460,12 @@ function isUnsupportedSteerMethodError(error: unknown): boolean {
   return /method[ _-]?not[ _-]?found|unknown method|-32601/i.test(diagnostic);
 }
 
+/** A JSON-RPC error answer from the peer (it got the call and said no) — not a local failure such as a missing method. */
+function isPeerRefusal(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'number' && Number.isInteger(code) && code < 0;
+}
+
 export class AcpAgent {
   private readonly spec: AcpBackendSpec;
   private readonly cwd: string;
@@ -457,7 +476,8 @@ export class AcpAgent {
   private readonly log: (msg: string) => void;
   private readonly onCapabilities: ((capabilities: ElanousCapabilities) => void) | undefined;
   private proc: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
-  private connection: ClientSideConnection | null = null;
+  /** ACP-SDK-2X — the live connection (SDK 2.x ClientApp of the negotiated version). */
+  private connection: AcpLink | null = null;
   private readonly pendingBySession = new Map<SessionId, PendingSession>();
   /** Per-session model catalog captured from `session/new` (Claude configOptions
    *  or the legacy model extension). Lets callers pick a model tier via
@@ -504,13 +524,19 @@ export class AcpAgent {
     this.onCapabilities = opts.onCapabilities;
     this.permissionApprover = opts.permissionApprover ?? null;
     this.questionApprover = opts.questionApprover ?? null;
-    this.protocolVersions = opts.protocolVersions && opts.protocolVersions.length > 0 ? [...opts.protocolVersions] : undefined;
+    const versions = opts.protocolVersions && opts.protocolVersions.length > 0 ? opts.protocolVersions : this.spec.protocolVersions;
+    this.protocolVersions = versions && versions.length > 0 ? [...versions] : undefined;
     this.onFrame = opts.onFrame;
   }
 
   /** Protocol version agreed at initialize (null before start()). */
   get negotiatedProtocolVersion(): number | null {
     return this.negotiated;
+  }
+
+  /** ACP-V2-NATIVE — signed-in state the peer last reported (v2 `auth/status_update`; null = not reported). */
+  get authState(): AcpAuthState | null {
+    return this.connection?.authState ?? null;
   }
 
   setPermissionApprover(approver?: AcpPermissionApprover): void {
@@ -562,7 +588,9 @@ export class AcpAgent {
       }
     }
 
-    const child = this.spawnChild(resolvedBin.path, this.spec.args, {
+    const launch = hostRuntimeLaunch(this.spec, resolvedBin.path);
+    if (launch.command !== resolvedBin.path) this.log(`running ${launch.args[0]} on the host runtime ${launch.command} (no separate Node needed)`);
+    const child = this.spawnChild(launch.command, launch.args, {
       cwd: this.cwd,
       env: this.env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -586,6 +614,8 @@ export class AcpAgent {
     });
     child.on('error', (err: Error) => {
       this.log(`subprocess error: ${err.message}`);
+      // A replaced child (v1 reconnect after a refused v2 offer) must not tear down its successor.
+      if (this.proc !== child) return;
       this.proc = null;
       this.connection = null;
       this.initialized = false;
@@ -628,9 +658,11 @@ export class AcpAgent {
     child.on('exit', (code, signal) => {
       stderrSummary.flush();
       this.log(`subprocess exited (code=${code}, signal=${signal})`);
+      if (this.proc !== child && this.proc !== null) return;
       this.proc = null;
       this.connection = null;
       this.initialized = false;
+      for (const wake of this.exitWaiters.splice(0)) wake();
     });
 
     // Convert Node streams to Web Streams the SDK expects. Bun has
@@ -641,13 +673,9 @@ export class AcpAgent {
     // through `unknown` is the correct TS escape hatch.
     const nodeWritable = Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>;
     const nodeReadable = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
-    const { writable, readable } = createObservedAcpStreams(nodeWritable, nodeReadable, this.onFrame);
-    const stream = ndJsonStream(writable, readable);
-
-    this.connection = new ClientSideConnection(
-      (_agent: Agent): Client => this.buildClient(),
-      stream,
-    );
+    // The tap sees the wire bytes; the SDK app sees the same frames.
+    const observed = createObservedAcpStreams(nodeWritable, nodeReadable, this.onFrame);
+    const stream = ndJsonStream(observed.writable, observed.readable);
 
     // Initialize handshake. We advertise no fs or terminal RPC capability.
     // Claude receives terminal auth support so it can advertise login methods;
@@ -661,31 +689,28 @@ export class AcpAgent {
     const clientCapabilities = this.spec.id === 'claude'
       ? { ...buildClientDeclaration(), auth: { terminal: true } }
       : buildClientDeclaration();
-    const offered = this.protocolVersions ? Math.max(...this.protocolVersions) : PROTOCOL_VERSION;
-    // ACP v2 (draft · SDK `experimental/v2`) renames clientInfo/clientCapabilities
-    // to info/capabilities. Offering v2 sends both spellings: a v1 peer ignores
-    // the unknown keys and answers 1 (negotiation falls back), a v2 peer reads its own.
-    const response = await this.connection.initialize({
-      protocolVersion: offered,
+    // ACP-SDK-2X — negotiation is data (spec.protocolVersions): the link offers the highest
+    // and speaks the answered version through that version's SDK app.
+    const link = await openAcpLink(stream, {
+      versions: this.protocolVersions,
       clientInfo,
       clientCapabilities,
-      ...(offered >= 2 ? { info: clientInfo, capabilities: clientCapabilities } : {}),
-    } as Parameters<ClientSideConnection['initialize']>[0]);
-    // H2 #4 — fail loudly on protocol-version mismatch instead of
-    // silently proceeding. Message points at the upgrade path.
-    const versionErr = this.protocolVersions
-      ? (this.protocolVersions.includes(response.protocolVersion) ? null : new AcpProtocolVersionError(offered, response.protocolVersion))
-      : checkProtocolVersion(PROTOCOL_VERSION, response.protocolVersion);
-    if (versionErr) throw versionErr;
-    this.negotiated = response.protocolVersion;
+      host: this.linkHost(),
+      backendId: this.spec.id,
+    });
+    if (this.proc !== child) { link.close(); throw new Error('acp: subprocess exited during initialize'); }
+    this.connection = link;
+    const response = link.initialize as {
+      protocolVersion: number;
+      authMethods?: Array<{ id: string }>;
+      agentCapabilities?: Parameters<typeof parsePeerCapabilities>[0];
+    };
+    this.negotiated = link.version;
     this.authMethods = this.spec.id === 'claude'
       ? (response.authMethods?.map(({ id }) => id) ?? [])
         .filter((id) => id === 'claude-login' || id === 'claude-ai-login')
       : [];
-    this.recordCapabilities(
-      response.agentCapabilities ?? (response as typeof response & { capabilities?: typeof response.agentCapabilities }).capabilities,
-      response.protocolVersion,
-    );
+    this.recordCapabilities(response.agentCapabilities, link.version);
     this.initialized = true;
   }
 
@@ -794,6 +819,7 @@ export class AcpAgent {
     sessionId: SessionId;
     cwd?: string;
     mcpServers?: McpServer[];
+    _meta?: Record<string, unknown>;
   }): Promise<ResumeSessionResponse> {
     if (!this.connection) throw new Error('AcpAgent not started');
     if (!this.peerCapabilities?.session.resume) {
@@ -804,6 +830,7 @@ export class AcpAgent {
       sessionId: req.sessionId,
       cwd: req.cwd ?? this.cwd,
       mcpServers: req.mcpServers ?? [],
+      ...(req._meta ? { _meta: req._meta } : {}),
     });
   }
 
@@ -814,16 +841,18 @@ export class AcpAgent {
     sessionId: SessionId;
     cwd?: string;
     mcpServers?: McpServer[];
+    _meta?: Record<string, unknown>;
   }): Promise<ForkSessionResponse> {
     if (!this.connection) throw new Error('AcpAgent not started');
     if (!this.peerCapabilities?.session.fork) {
       throw new AcpForkSessionUnsupportedError(this.spec.id);
     }
     debug.log('acp.client', 'session-fork', { sessionId: req.sessionId });
-    return this.connection.unstable_forkSession({
+    return this.connection.forkSession({
       sessionId: req.sessionId,
       cwd: req.cwd ?? this.cwd,
       mcpServers: req.mcpServers ?? [],
+      ...(req._meta ? { _meta: req._meta } : {}),
     });
   }
 
@@ -847,13 +876,13 @@ export class AcpAgent {
 
   /** Begin a new session in the configured cwd. Returns the agent-
    *  assigned sessionId — caller stores this for follow-up turns. */
-  async newSession(meta?: Record<string, unknown>): Promise<SessionId> {
+  async newSession(meta?: Record<string, unknown>, mcpServers: McpServer[] = []): Promise<SessionId> {
     if (!this.connection) throw new Error('AcpAgent not started');
     let response;
     try {
       response = await this.connection.newSession({
         cwd: this.cwd,
-        mcpServers: [],
+        mcpServers,
         ...(meta ? { _meta: meta } : {}),
       });
     } catch (error) {
@@ -889,13 +918,31 @@ export class AcpAgent {
   async setSessionModel(sessionId: SessionId, modelId: string): Promise<void> {
     if (!this.connection) throw new Error('AcpAgent not started');
     if (this.spec.id === 'claude') {
-      const response = await this.connection.setSessionConfigOption({ sessionId, configId: 'model', value: modelId });
+      const response = await this.connection.setConfigOption(sessionId, 'model', modelId);
       const models = claudeModelState(response.configOptions);
       if (models) this.sessionModels.set(sessionId, models);
     } else {
-      await this.connection.extMethod('session/set_model', { sessionId, modelId });
+      await this.connection.request('session/set_model', { sessionId, modelId });
       const state = this.sessionModels.get(sessionId);
       if (state) this.sessionModels.set(sessionId, { ...state, currentModelId: modelId });
+    }
+  }
+
+  /** ACP-PARITY-EFFORT — set one session config option (effort, mode …) the peer advertised.
+   *  SDK 2.x: the link's `setConfigOption` (v2 `session/set_config_option`; a v1 peer is shimmed by the link).
+   *  False only when the PEER refuses (a JSON-RPC error answer) — logged and returned so the caller shows it.
+   *  Anything else (link without the method, transport death, a bug) throws: never a silent «effort=none». */
+  async setSessionConfigOption(sessionId: SessionId, configId: string, value: string): Promise<boolean> {
+    if (!this.connection) throw new Error('AcpAgent not started');
+    try {
+      await this.connection.setConfigOption(sessionId, configId, value);
+      return true;
+    } catch (error) {
+      if (!isPeerRefusal(error)) throw error;
+      const why = error instanceof Error ? error.message : String(error);
+      this.log(`config option ${configId}=${value} refused by peer (${why})`);
+      debug.log('acp.client', 'config-option-refused', { backend: this.spec.id, configId, value, why }, { level: 'warn' });
+      return false;
     }
   }
 
@@ -908,12 +955,15 @@ export class AcpAgent {
     const state = this.sessionModels.get(sessionId);
     if (!state || state.availableModels.length === 0) return null;
     const q = alias.trim().toLowerCase();
-    const pick = state.availableModels.find((m) =>
-      m.modelId.toLowerCase() === q ||
-      m.modelId.toLowerCase().includes(q) ||
-      m.name.toLowerCase() === q ||
-      m.name.toLowerCase().includes(q),
-    );
+    // A full model id names a display option too: `claude-sonnet-5-5` ↔ «Sonnet 5.5» (claude-agent-acp lists aliases with display names).
+    const slug = (s: string): string => s.toLowerCase().replace(/^claude-/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const pick = state.availableModels.find((m) => m.modelId.toLowerCase() === q)
+      ?? state.availableModels.find((m) => slug(m.name) === slug(q) || slug(m.modelId) === slug(q))
+      ?? state.availableModels.find((m) =>
+        m.modelId.toLowerCase().includes(q) ||
+        m.name.toLowerCase() === q ||
+        m.name.toLowerCase().includes(q),
+      );
     if (!pick) return null;
     if (pick.modelId === state.currentModelId) return pick; // already active
     try { await this.setSessionModel(sessionId, pick.modelId); }
@@ -957,8 +1007,7 @@ export class AcpAgent {
         agentChars: this.pendingBySession.get(sessionId)?.agentChars ?? 0,
         performer: resolveAcpClientTurnPerformer(this.spec.id),
       });
-      const usage = (response as typeof response & { usage?: unknown }).usage;
-      return { stopReason: response.stopReason, ...(usage !== undefined && usage !== null ? { usage } : {}) };
+      return response;
     } catch (error) {
       // grok 구독 OAuth 만료는 «일반 실패처럼» 올라온다 — 문면만 보면 사용자가
       // 자기 프롬프트를 의심한다. 백엔드가 grok 일 때만 감지해서 실행 가능한
@@ -1004,7 +1053,7 @@ export class AcpAgent {
       .join('\n');
     if (text.trim().length === 0) return false;
     try {
-      const response = await this.connection.extMethod('elanous/session/steer', { sessionId, text }) as {
+      const response = await this.connection.request('elanous/session/steer', { sessionId, text }) as {
         accepted?: unknown;
       };
       return response?.accepted === true;
@@ -1015,11 +1064,42 @@ export class AcpAgent {
     }
   }
 
+  /** ACP-LLM-PR2 — a vendor extension request (`_session/steering`, `_session/goal` …) on the live connection. */
+  async extRequest(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.connection) throw new Error('AcpAgent not started');
+    return await this.connection.request(method, params);
+  }
+
   /** Cancel an in-flight turn. Notifies the agent; the corresponding
    *  prompt() resolves with stopReason='cancelled'. */
   async cancel(sessionId: SessionId): Promise<void> {
     if (!this.connection) return;
-    await this.connection.cancel({ sessionId });
+    await this.connection.cancel(sessionId);
+  }
+
+  private readonly exitWaiters: Array<() => void> = [];
+
+  /** ACP-NATIVE-LLM — resolves when the running subprocess exits (at once when none runs).
+   *  A child that dies mid-turn may leave its prompt request unanswered; callers race this. */
+  whenExited(): Promise<void> {
+    if (!this.proc) return Promise.resolve();
+    return new Promise((resolve) => { this.exitWaiters.push(resolve); });
+  }
+
+  /** ACP-NATIVE-LLM — subprocess pid while it runs (a warm pool reads RSS for its memory cap). */
+  get pid(): number | null { return this.proc?.pid ?? null; }
+
+  /** ACP-NATIVE-LLM — true while the subprocess runs and initialize completed (a pooled agent is reusable). */
+  get alive(): boolean { return this.initialized && this.proc !== null && this.connection !== null; }
+
+  /** ACP-NATIVE-LLM — release a finished session (`session/close`) so a long-lived
+   *  agent does not keep every one-shot call's history. Best effort: a peer that
+   *  does not advertise close, or refuses it, changes nothing. */
+  async closeSession(sessionId: SessionId): Promise<boolean> {
+    this.sessionModels.delete(sessionId);
+    if (!this.connection || !this.peerCapabilities?.session.close) return false;
+    try { await this.connection.closeSession(sessionId); return true; }
+    catch (error) { this.log(`session/close failed (${error instanceof Error ? error.message : String(error)})`); return false; }
   }
 
   /** Kill the subprocess + close the connection. After stop(), the
@@ -1029,6 +1109,8 @@ export class AcpAgent {
       this.proc.kill('SIGTERM');
       this.proc = null;
     }
+    // The link closes when the killed child's stdio ends (as the SDK 1.5 connection did) —
+    // closing it here would reject an abandoned prompt synchronously inside the caller's teardown.
     this.connection = null;
     this.initialized = false;
     this.authMethods = [];
@@ -1036,29 +1118,30 @@ export class AcpAgent {
     this.pendingBySession.clear();
   }
 
-  private buildClient(): Client {
+  /** What the link calls back into: v1-shaped updates, permissions and vendor notifications. */
+  private linkHost(): AcpLinkHost {
     return {
       // Routes session updates to the per-session callback. If the
       // update arrives outside any pending prompt window (rare —
       // usually agent-initiated state updates), drop it with a log.
-      sessionUpdate: async (params: SessionNotification): Promise<void> => {
-        const pending = this.pendingBySession.get(params.sessionId);
+      sessionUpdate: (sessionId: SessionId, update: SessionUpdate): void => {
+        const pending = this.pendingBySession.get(sessionId);
         if (!pending) {
-          this.log(`session update for ${params.sessionId} with no pending turn — dropping`);
+          this.log(`session update for ${sessionId} with no pending turn — dropping`);
           return;
         }
         try {
-          pending.agentChars += agentUpdateChars(params.update);
-          pending.onUpdate(params.update);
+          pending.agentChars += agentUpdateChars(update);
+          pending.onUpdate(update);
         } catch (err: any) {
           this.log(`onUpdate handler threw: ${err?.message ?? err}`);
         }
       },
 
-      extNotification: async (method, params): Promise<void> => {
+      extNotification: (method: string, params: Record<string, unknown>): void => {
         try {
           if (this.spec.id === 'claude' && method === '_auth/status_update') {
-            const status = params.authStatus;
+            const status = params.authStatus as { kind?: unknown } | null | undefined;
             if (status && typeof status === 'object' && 'kind' in status
               && ['account', 'api_key', 'gateway', 'external', 'none'].includes(String(status.kind))) {
               debug.log('acp.client', 'auth-status', { backendId: this.spec.id, kind: status.kind });
@@ -1117,21 +1200,15 @@ export class AcpAgent {
           kind: params.toolCall.kind ?? undefined,
           rawInput: params.toolCall.rawInput,
           options: params.options,
+          ...(params.toolCall._meta ? { toolCallMeta: params.toolCall._meta as Record<string, unknown> } : {}),
         });
         const optionId = chooseAcpPermissionOption(params.options, approved);
         if (!optionId) return { outcome: { outcome: 'cancelled' } };
         return { outcome: { outcome: 'selected', optionId } };
       },
 
-      // Filesystem + terminal capabilities are NOT advertised in
-      // initialize(), so the agent shouldn't call these. Defensive
-      // implementations included to satisfy the interface; both
-      // refuse with a clear error.
-      readTextFile: async () => {
-        throw new Error('fs.readTextFile not supported by this client');
-      },
-      writeTextFile: async () => {
-        throw new Error('fs.writeTextFile not supported by this client');
+      authState: (state: AcpAuthState): void => {
+        debug.log('acp.client', 'auth-state', { backendId: this.spec.id, state });
       },
     };
   }

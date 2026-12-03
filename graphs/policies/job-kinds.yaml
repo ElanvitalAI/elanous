@@ -80,6 +80,8 @@ desk:
   lost_grace_min: 2            # a running job past timeout_min + this, or whose runner process is gone, is «lost»
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
+  launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
+                               # passes in a row = one run-doctor incident (desk-launch-zero card) + one `launch-zero` desk event
 # VM-ROLES 12-02 (대표 «VM 은 평소 잘 안 켬 · 로컬 서버 내에서 소화»): default rooms are local (gate = minim5·msb1 · evidence/sim =
 # minih·mbp — resource-facts policy roles); a cloud VM joins a lane only as overflow through this scale contract.
 # GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6 · src/kit/gate-desk/capacity.ts) — the desk ⇄ guardian scale contract. The desk

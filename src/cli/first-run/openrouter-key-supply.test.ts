@@ -27,7 +27,7 @@ test('OpenRouter first run offers only final four from env and fake .env, then i
     saveCredentialSlotBatch: async (values: Readonly<Record<string, string>>) => { saved.push(values); } };
   const saved: Array<Readonly<Record<string, string>>> = [];
   const output: string[] = [];
-  const answers = ['2', 'n', 'y', '1'];
+  const answers = ['6', 'n', 'y', '1'];
   try {
     const found = scanOpenRouterKeyCandidates(options);
     expect(found.map(row => row.lastFour)).toEqual(['1234', '9876']);
@@ -69,7 +69,7 @@ test('headless OpenRouter PKCE exchanges one-use code with S256 and never prints
 test('OpenRouter first run offers OAuth then phone QR before hidden paste and saves OAuth to canonical slot', async () => {
   const output: string[] = [];
   const saved: Array<Readonly<Record<string, string>>> = [];
-  const answers = ['2', '1', '1'];
+  const answers = ['6', '1', '1'];
   let oauthCalls = 0;
   const result = await runFirstRunProviderSetup({ ask: async () => answers.shift() ?? '', print: line => output.push(line) }, {
     config: buildUserConfig(), env: {}, homeDir: '/nonexistent-home-for-openrouter-test', cwd: '/nonexistent-project-for-openrouter-test',
@@ -88,7 +88,7 @@ test('OpenRouter first run offers OAuth then phone QR before hidden paste and sa
 
 test('choosing the existing Nexus key overrides a stale env key', async () => {
   const env: NodeJS.ProcessEnv = { OPENROUTER_API_KEY: 'rejected-env-key' };
-  const answers = ['2', 'y', '1'];
+  const answers = ['6', 'y', '1'];
   const result = await runFirstRunProviderSetup({ ask: async () => answers.shift() ?? '', print: () => {} }, {
     config: buildUserConfig(), env, homeDir: '/nonexistent-home-for-openrouter-test', cwd: '/nonexistent-project-for-openrouter-test',
     configPath: '/nonexistent-config-for-openrouter-test', loginWithCodex,
@@ -100,7 +100,7 @@ test('choosing the existing Nexus key overrides a stale env key', async () => {
 
 test('rejecting an env key and choosing phone registration activates the registered key', async () => {
   const env: NodeJS.ProcessEnv = { OPENROUTER_API_KEY: 'rejected-env-key' };
-  const answers = ['2', 'n', '2', '1'];
+  const answers = ['6', 'n', '2', '1'];
   let registered = false;
   const result = await runFirstRunProviderSetup({ ask: async () => answers.shift() ?? '', print: () => {} }, {
     config: buildUserConfig(), env, homeDir: '/nonexistent-home-for-openrouter-test', cwd: '/nonexistent-project-for-openrouter-test',
@@ -114,7 +114,7 @@ test('rejecting an env key and choosing phone registration activates the registe
 
 test('declining an env key and skipping supply leaves no rejected key active', async () => {
   const env: NodeJS.ProcessEnv = { OPENROUTER_API_KEY: 'rejected-env-key' };
-  const answers = ['2', 'n', ''];
+  const answers = ['6', 'n', ''];
   const result = await runFirstRunProviderSetup({ ask: async () => answers.shift() ?? '', print: () => {} }, {
     config: buildUserConfig(), env, homeDir: '/nonexistent-home-for-openrouter-test', cwd: '/nonexistent-project-for-openrouter-test',
     configPath: '/nonexistent-config-for-openrouter-test', loginWithCodex,
@@ -125,7 +125,7 @@ test('declining an env key and skipping supply leaves no rejected key active', a
 });
 
 test('phone QR completion uses the registered Nexus slot without a second credential write', async () => {
-  const answers = ['2', '2', '1'];
+  const answers = ['6', '2', '1'];
   let phoneCalls = 0;
   let writes = 0;
   let registered = false;

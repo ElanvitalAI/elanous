@@ -6,7 +6,7 @@ graph_id: rail
 version: 1
 ops:
   owner: RELEASE-ROCKET
-  purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=…`) 레일 — 잠금 → main fetch → 설치 → 레일 원장 rc → update-all → 트리거 재등록 → els 재기동
+  purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
   replaces:
     - '{seatState}/OP/tools/rail-now-1127.sh'
     - '{seatState}/OP/tools/rail-regular-2h.sh'
@@ -28,8 +28,8 @@ loop:
   title: Rail (regular 2h ⊕ on demand)
   root: 발행국
   description: >-
-    One rail = lock → fetch main → install (the multi-host install adapter, one node until it is split per host) → rail ledger rc →
-    update-all → trigger re-register → els restart → done mark → unlock. Any failure raises one incident (owner RELEASE-ROCKET)
+    One rail = lock → fetch main → install (the multi-host install adapter, one node until it is split per host) → trigger re-register →
+    rail ledger rc → update-all → els restart → done mark → unlock. Any failure raises one incident (owner RELEASE-ROCKET)
     and releases the lock. Clock = no successful rail for 120 min · event = `rail.now` on the trigger event door.
   owner: OP
   trigger:
@@ -46,9 +46,12 @@ loop:
   goal:
     kind: file-mtime
     path: '{stateRoot}/ops-graphs/rail.done'
+  # RAIL-REGISTER-FIX: the `when` trigger fires on a rising edge only — a failed rail keeps «no rail.done for 120 min» true, so
+  # one failure used to park the rail until the next release window (12-02 21:32 → nothing). Retry the window twice instead.
   failure:
     goal_deadline_min: 60
-    max_attempts: 1
+    max_attempts: 3
+    backoff_sec: [900, 1800]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/rail'
@@ -178,11 +181,13 @@ edges:
   # lock busy = another rail is running → not a failure of this rail, just stop (no incident · no unlock of someone else's lock).
   - { from: lock, on: outcome, map: { ok: fetch, fail: failed, error: failed } }
   - { from: fetch, on: outcome, map: { ok: install, fail: incident, error: incident, denied: incident } }
-  - { from: install, on: outcome, map: { ok: ledger-rc, fail: incident, error: incident, denied: incident } }
+  # RAIL-REGISTER-FIX (12-03): register right after the install — it needs only the new local install, never update-all. With it
+  # behind update-all a failed update-all (operator-seat-required) or ledger rc left every new trigger unregistered (12-02~03: 15).
+  - { from: install, on: outcome, map: { ok: trigger-register, fail: incident, error: incident, denied: incident } }
+  # the old template went on after a failed re-register (TRIGGER_RC was only logged) — kept: the rail goes on, the ledger row says it.
+  - { from: trigger-register, on: outcome, map: { ok: ledger-rc, fail: ledger-rc, error: ledger-rc, denied: ledger-rc } }
   - { from: ledger-rc, on: outcome, map: { ok: update-all, fail: incident, error: incident, denied: incident } }
-  - { from: update-all, on: outcome, map: { ok: trigger-register, fail: incident, error: incident, denied: incident } }
-  # the old template went on after a failed re-register (TRIGGER_RC was only logged) — kept: els still restarts, the ledger row says it.
-  - { from: trigger-register, on: outcome, map: { ok: els-restart, fail: els-restart, error: els-restart, denied: els-restart } }
+  - { from: update-all, on: outcome, map: { ok: els-restart, fail: incident, error: incident, denied: incident } }
   - { from: els-restart, on: outcome, map: { ok: done-mark, fail: incident, error: incident, denied: incident } }
   - { from: done-mark, on: outcome, map: { ok: unlock-ok, fail: unlock-ok, error: unlock-ok } }
   - { from: unlock-ok, on: outcome, map: { ok: done, fail: done, error: done } }

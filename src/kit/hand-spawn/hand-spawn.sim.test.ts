@@ -2,10 +2,12 @@
 // Expectations are independent literals (seat names, paths, refusal words) — never rebuilt from the product's own helpers.
 import { describe, expect, test } from 'bun:test';
 import {
-  codexAccountCandidates, federationWithHand, federationWithoutHand, handsModelsFrom, hostCap, launchScript, loadHandSpawnPolicy, nextHandName,
+  codexAccountCandidates, federationWithHand, federationWithoutHand, handsModelsFrom, hostCap, launchScript, loadHandSpawnPolicy, loadHandsModels, nextHandName,
   parseHandSpawnPolicy, resolveModel,
 } from './index.js';
 import { spawnHand, stopHand, type PaneRow, type RunResult, type SpawnDeps, type WorkRow } from './live.js';
+import { summarizeReleaseForHandStop } from '../hand-release/live.js';
+import { releaseHand, type HandReleaseDeps, type HandReleasePolicy } from '../hand-release/index.js';
 import { parse } from 'yaml';
 
 const live = loadHandSpawnPolicy();
@@ -105,6 +107,11 @@ describe('HAND-SPAWN-CLI pure parts', () => {
   test('next free name skips registry rows, aliases and federation seats', () => {
     expect(nextHandName('HAND-L', 1, new Set(['HAND-L1', 'HAND-L2']))).toBe('HAND-L3');
     expect(nextHandName('HAND-', 2, new Set(['HAND-01']))).toBe('HAND-02');
+  });
+  test('live hands policy resolves catalog routes for spawn models', () => {
+    const loaded = loadHandsModels();
+    expect(resolveModel('terra', live, loaded)).toMatchObject({ provider: 'openai-codex', modelId: 'gpt-6.1-terra' });
+    expect(resolveModel('luna', live, loaded)).toMatchObject({ provider: 'openai-codex', modelId: 'gpt-6-luna' });
   });
   test('live policy: terra · luna run on eln only — --runtime codex is refused, no codex CLI hand by default', () => {
     expect(live.models.terra!.runtime).toBe('eln');
@@ -329,6 +336,66 @@ describe('HAND-SPAWN-CLI sim — stop', () => {
     const d = parse(w.fed()) as { seats: Record<string, unknown>; spaces: { HND: { seats: string[] } } };
     expect(Object.keys(d.seats)).toEqual(['HAND-L1']);
     expect(d.spaces.HND.seats).toEqual(['HAND-L1']);
+  });
+
+  test('summarizeReleaseForHandStop distinguishes already-released (ledger unchanged) from true partial release and errors', () => {
+    const basePolicy: HandReleasePolicy = {
+      on: ['released'],
+      seats: ['HAND-*'],
+      seatsDir: 'seats',
+      worktreeDepth: 1,
+      archivePrefix: 'archive',
+      reset: {},
+      secretGlobs: [],
+    };
+    const makeDeps = (overrides: Partial<HandReleaseDeps> = {}): HandReleaseDeps => ({
+      now: () => new Date('2026-12-02T00:00:00Z'),
+      claim: () => ({ cell: 'C1', status: 'yellow', owner: 'DSP', writer: null }),
+      clearWriter: () => 'lost',
+      returnOwner: () => 'lost',
+      heldCells: () => [],
+      coordinatorOf: () => 'DSP',
+      seatDir: () => '/tmp/fake-seat',
+      worktrees: () => [],
+      archive: () => 'deadbeef',
+      removeWorktree: () => {},
+      processesUnder: () => [],
+      stop: () => true,
+      unreadMail: () => [],
+      forwardMail: () => 1,
+      runtimeOf: () => 'eln',
+      requestReset: () => false,
+      listDir: () => [],
+      record: () => {},
+      ...overrides,
+    });
+
+    const cleanNotHeld = releaseHand({ seat: 'HAND-1', cell: 'C1', event: 'released' }, basePolicy, makeDeps());
+    expect(cleanNotHeld.status).toBe('done');
+    expect(cleanNotHeld.errors).toEqual([]);
+    expect(summarizeReleaseForHandStop(0, cleanNotHeld)).toBe('released');
+    expect(summarizeReleaseForHandStop(1, { claim: { writer: 'not-held', owner: 'not-held' }, errors: [] })).toBe('already-released (unchanged)');
+
+    const claimError = releaseHand(
+      { seat: 'HAND-1', cell: 'C1', event: 'released' },
+      basePolicy,
+      makeDeps({ claim: () => { throw new Error('ledger offline'); } }),
+    );
+    expect(claimError.status).toBe('partial');
+    expect(claimError.errors.some((e) => e.startsWith('claim:'))).toBe(true);
+    expect(summarizeReleaseForHandStop(1, claimError)).toContain('released (partial');
+
+    const withKeptIgnored = releaseHand(
+      { seat: 'HAND-1', cell: 'C1', event: 'released' },
+      basePolicy,
+      makeDeps({ worktrees: () => [{ path: '/tmp/fake-seat/wt-1', branch: 'feat', head: 'abc', dirty: false, unpushed: 0, ignored: true }] }),
+    );
+    expect(withKeptIgnored.status).toBe('partial');
+    expect(summarizeReleaseForHandStop(1, withKeptIgnored)).toContain('released (partial');
+
+    expect(summarizeReleaseForHandStop(0)).toBe('released');
+    expect(summarizeReleaseForHandStop(1, { claim: { writer: 'swapped', owner: 'not-held' }, errors: [] })).toContain('released (partial');
+    expect(summarizeReleaseForHandStop(2)).toBe('release exit 2');
   });
 });
 

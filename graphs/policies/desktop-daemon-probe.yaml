@@ -1,0 +1,27 @@
+# DESKTOP-DAEMON-PROBE-PATH (0.4.4 P0 UX):
+# How the desktop shell finds the local Nexus daemon. An app opened from Finder/Dock inherits the
+# launchd PATH (/usr/bin:/bin:/usr/sbin:/sbin), so `elanous` is never on PATH there — the 12-03 minih
+# report «엘라누스가 꺼져 있습니다» while the daemon answered /v1/health. The shell therefore:
+#   1) reads the daemon's own runtime sidecar (no subprocess) — the same file `nexus show` falls back to;
+#   2) only then runs `<elanous> nexus show --json`, with the executable resolved from the list below,
+#      asynchronously and with a timeout that survives bun start-up under load.
+# Windows is unchanged: the daemon lives inside WSL and is reached over wsl.exe (daemon-probe.ts).
+# Consumer: apps/desktop/src/daemon-probe.ts (bundled at build time like desktop-browser.yaml).
+version: 1
+desktop_daemon_probe:
+  version: 1
+  # Runtime sidecars written by the daemon at boot ({pid, httpHost, httpPort}). `~` is the user's home.
+  # ELANOUS_NEXUS_DIR, when set, is read first (same override the CLI honours).
+  runtime_files:
+    - ~/.elanous/nexus/runtime.json
+  # Executable lookup when no sidecar answers: the env override first, then these paths in order.
+  # PATH is never consulted — an app launched from the Dock has no user PATH.
+  elanous_bin:
+    env: ELANOUS_BIN
+    candidates:
+      - ~/.local/share/elanous/bin/elanous
+      - ~/.local/bin/elanous
+      - /opt/homebrew/bin/elanous
+      - /usr/local/bin/elanous
+  # `nexus show --json` is a bun start; 2s was too tight on a loaded machine. Runs off the UI thread.
+  nexus_show_timeout_ms: 8000

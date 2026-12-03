@@ -28,6 +28,8 @@ export interface Lease {
   id: string; host: string; ttlMin: number; budgetUsd: number | null; reason: string; requester: string;
   state: LeaseState; requestedAt: string; startedAt?: string; endsAt?: string; stoppedAt?: string;
   requesterDone?: boolean; adopted?: boolean; ratePerHourUsd?: number | null; note?: string;
+  /** GUARDIAN-FULL-ELAN: why a start failed (graphs/policies/vm-organs.yaml start_failure reason word) */
+  failReason?: string;
   /** Local/LAN capacity lease: no cloud start/stop — the graph only registers and drains it. */
   local?: boolean;
 }

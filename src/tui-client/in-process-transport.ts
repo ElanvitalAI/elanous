@@ -4,7 +4,7 @@
 // the same process. The server side gets plumbed as a normal
 // `AcpTransportServer` via `transportFactory`; the client side
 // returns a paired Web-stream pair the caller hands to
-// `ClientSideConnection`.
+// client `ClientApp` connection (SDK 2.x).
 //
 // This is the final missing piece before the dashboard can talk to
 // the core as an ACP client. The previous U3 landing shipped
@@ -34,7 +34,7 @@ export interface InProcessTransportPair {
     onConnection: AcpConnectionHandler,
   ) => Promise<AcpTransportServer>;
   /** The client-side byte streams. Pair with `ndJsonStream(writable,
-   *  readable)` to build an `ClientSideConnection`. */
+   *  readable)` to build a client `ClientApp` connection. */
   clientStreams: {
     readable: ReadableStream<Uint8Array>;
     writable: WritableStream<Uint8Array>;

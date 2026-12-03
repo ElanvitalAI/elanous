@@ -71,6 +71,14 @@ policies:
   retro_every_h: 6
   cost_act: 0
   tick_budget_sec: 600
+  desk_retry_backoff_base_ticks: 1
+  desk_retry_backoff_max_ticks: 4
+  desk_fail_incident_after: 3
+  desk_stale_min: 10
+  receipt_rehome_per_tick_max: 4
+  land_merge_race_retries: 3
+  land_merge_race_gap_sec: 10
+  land_merge_lock_wait_sec: 600
 authority:
   executes:
     - apply-pin

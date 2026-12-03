@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TA-LAND-LAND-ISOLATION-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-02 TA-LAND-LAND-ISOLATION-GATE (sim-world E4)",
+      "reason": "TA-LAND-LAND-ISOLATION-GATE: injects 4 repeated land:isolation-gate incidents (pr:41267, pr:41515, pr:41559, pr:41515), verifies shift-left into always-ratchets/pregate --light and unmeasured rc=2 unstick (0 repeat deaths on re-run), and proves failure-path recurrence refusal + death recording across 5 seeds on legacy+graph engines"
+    }
+  }
+}

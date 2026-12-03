@@ -197,7 +197,7 @@ describe('minimal chat fake stream', () => {
     ] });
     expect(summaryText(live)).toBe('⋯2 steps· Bash');
     const plain = render({ ...base, text: '최종 답', finalTextStart: 0, blocks: [{ kind: 'agent_status', blockId: 's', agentId: 'agent', status: 'done' }] } as ChatMessage);
-    expect(summaryText(plain)).toBe('자세히');
+    expect(summaryText(plain)).toBe('Details');
     expect(plain).not.toContain('data-elanous-steps-capsule');
   });
 

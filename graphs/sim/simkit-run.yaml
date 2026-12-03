@@ -1,0 +1,30 @@
+# SimKit run pipeline — `eln sim run <pack>` (내부 문서 `SIMKIT` §2 · src/ux-sim/simkit/run.ts registers the handlers).
+# setup  (code)   resolve the pack ref · claim the run's isolation (state root · config dir · port block)
+# run    (code)   seeds × scenes through the sim-world kernel (network-zero sandbox) · publish PR-bound summaries for the judge
+# verify (judge)  expectations: every run ok · with --pr every scene ≥ judging.sim_evidence.min_seeds passing seeds
+# release(code)   drop the port slot lock (also after a failed run)
+graph_id: simkit-run
+loop:
+  title: SimKit run
+  owner: TC
+  description: >-
+    Verify a change against synthetic worlds in minutes: one pack ref, N seeds, every engine, one simkit-receipt@1.
+  trigger:
+    events: [manual]
+version: 1
+entry_node: setup
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: setup, kind: gate, recipe: "handler:simkit-setup", max_visits: 1 }
+  - { node_id: run, kind: gate, recipe: "handler:simkit-run-seeds", max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: "handler:simkit-verify", max_visits: 1 }
+  - { node_id: release, kind: gate, recipe: "handler:simkit-release", max_visits: 1 }
+  - { node_id: release-after-fail, kind: gate, recipe: "handler:simkit-release", max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: setup, on: outcome, map: { ok: run, fail: failed } }
+  - { from: run, on: outcome, map: { ok: verify, fail: release-after-fail } }
+  - { from: verify, on: outcome, map: { green: release, red: release-after-fail } }
+  - { from: release, on: outcome, map: { ok: done, fail: failed } }
+  - { from: release-after-fail, on: outcome, map: { ok: failed, fail: failed } }

@@ -1,0 +1,436 @@
+// kit/elan-organ/tick — one organ tick (ELAN-ORGANS · 대표 12-04 00:2x «세포가 뭉쳐서 기관» · 00:4x «TA 7동사 · 스케일아웃 · 신호 체계 ·
+// 캡틴 엘란»). Pure except the injected `decide` port (a closed choice — Jev via kit/elan-resident elanDecide in live use).
+//
+// S: a refused-PR surge, a release, one cell end to end each need several Elans at once — a resident that convenes, task Elans
+//    that split the work, a doctor that reaps a dead member — and today each Elan runs alone.
+// C: nobody holds «this group, for this goal, until done»: no shared board of who owns which unit, no captain who owns the
+//    KPI, no channel the members speak on, no rule for a member that dies, a hand two groups want, or a budget that runs out.
+// Q: one engine every organ.yaml runs, deterministic, that forms on its rule, splits, heals, arbitrates, decides through a
+//    closed choice, dissolves, and keeps what it learned?
+// A: `organTick(spec, prev, facts, board, now, deps)` → next state ⊕ moves ⊕ contract verdict ⊕ memory note on dissolution.
+//    dormant → (units in window ≥ units_at_least ∧ convener up) form: convene · open the organ channel · elect a captain ·
+//    active: units leave when the source stops listing them · a down slot is reaped (doctor) and its units re-split · a slot
+//    walks the verbs (collect → research → make → verify → remember) one stage per reported result · unassigned units are
+//    split by hot-file lanes (worker/fleet-batch hotFileLanes — units sharing a file ride one slot) onto new task Elans while
+//    slots ≤ max ∧ runs < budget · hands come from one shared board (the lower priority number takes a free hand first ·
+//    never two claims on one hand) · budget out with work left = the captain's closed choice (extend is `paid` → fenced) ·
+//    dissolve: all done | budget | wall | idle → release hands · close the channel · memory note.
+//    Shadow level = every move carries `shadow: true` (decided and recorded, nothing launched).
+//
+// 세 얼굴: 관측 = moves (signals on the organ channel) ⊕ `line` ⊕ `eln elan organs` / 판단 근거 = organ.yaml (every number a
+//          $policies ref) ⊕ facts / 수복과 인계 = the inherited Elan intelligence contract (kit/elan-resident evaluateContract):
+//          every breached organ KPI ends in an action or a missing-organ row with the reason · a verb with no unit = a missing
+//          organ row (gap cell ELAN-VERB-<VERB>).
+import { evaluateContract, valueReading, unobservable, type ContractKpi, type ContractRecord, type ContractVerdict } from '../elan-resident/contract.js';
+import type { ElanDecision, ElanDecisionInput } from '../elan-resident/decide.js';
+import { hotFileLanes } from '../../worker/fleet-batch.js';
+import { doctorOf, handRoleOf, taskMemberFor, taskRoleOf, taskRolesOf, verbVia, type OrganSpec } from './spec.js';
+
+export type MemberStatus = 'up' | 'down';
+
+export interface OrganFacts {
+  /** Units the source lists as still open (a refused PR …). null = the source could not be read this tick. */
+  readonly pending: ReadonlyArray<{ readonly id: string; readonly since: string; readonly files?: readonly string[]; readonly role?: string }> | null;
+  /** Why `pending` is null (the source's own words). */
+  readonly unreadable?: string;
+  /** Member status by key: a resident by its role (`convener` · `doctor`), a task Elan by its slot id. Absent resident =
+   *  unobserved (never counted up) · absent slot = up (shadow: planned). */
+  readonly members: Readonly<Record<string, MemberStatus>>;
+  /** Brain headroom 0..1 by the same keys (captain election inside the task role). */
+  readonly headroom?: Readonly<Record<string, number>>;
+  /** The result of each slot's current verb stage this tick. */
+  readonly stages?: Readonly<Record<string, 'done' | 'failed'>>;
+  /** Free hand ids the worker census lists (null = census not read — slots do not wait for a hand). */
+  readonly hands: readonly string[] | null;
+  /** Body liveness by body id (`<kind>:<id>`) — a bound body reported down is replaced through the assignment door. */
+  readonly bodies?: Readonly<Record<string, MemberStatus>>;
+}
+
+export interface HandBoard {
+  /** hand id → who holds it. */
+  claims: Record<string, { organ: string; slot: string; priority: number; at: string }>;
+  /** organ → its open request (hands it still wants). */
+  requests: Record<string, { priority: number; wants: number; at: string }>;
+}
+export const emptyBoard = (): HandBoard => ({ claims: {}, requests: {} });
+
+export interface OrganSlot {
+  readonly id: string;
+  units: string[];
+  readonly lane: string;
+  /** The task member role (department lane) of this slot — absent in a state written before roles = the first task member. */
+  readonly role?: string;
+  /** index into spec.verbs of the stage it runs now. */
+  verb: number;
+  status: 'running' | 'down' | 'done' | 'failed';
+  hand: string | null;
+  readonly launchedAt: string;
+  /** The body the assignment door bound to this slot's lease (`<kind>:<id>` · null = none bound — shadow without a door). The
+   *  lease (= the slot id) outlives a body: a dead body is replaced on the same lease. */
+  body?: string | null;
+  bodies?: string[];
+  /** The work graph run of this slot (graph.ts runOrganWork) — set once it ran. */
+  run?: { runId: string; outcome: string; edits: number; supervisor: string } | null;
+}
+export interface OrganUnit { done: boolean; slot: string | null; files: string[]; everSplit: boolean; role?: string }
+export interface OrganCaptain { readonly role: string; readonly key: string }
+export interface OrganChannel { readonly name: string; readonly topics: readonly string[]; readonly subscribers: readonly string[]; signals: number }
+
+export interface OrganState {
+  schema: 1;
+  organ: string;
+  phase: 'dormant' | 'active';
+  generation: number;
+  formedAt: string | null;
+  lastProgressAt: string | null;
+  lastTickAt: string | null;
+  runsUsed: number;
+  slotSeq: number;
+  slots: OrganSlot[];
+  units: Record<string, OrganUnit>;
+  captain: OrganCaptain | null;
+  channel: OrganChannel | null;
+  stats: { resplits: number; handWaits: number; reelections: number; captains: string[]; membersDown: string[]; verbsRun: Record<string, number> };
+  lastLine: string;
+}
+export const dormantState = (organ: string): OrganState => ({
+  schema: 1, organ, phase: 'dormant', generation: 0, formedAt: null, lastProgressAt: null, lastTickAt: null, runsUsed: 0, slotSeq: 0, slots: [], units: {},
+  captain: null, channel: null, stats: { resplits: 0, handWaits: 0, reelections: 0, captains: [], membersDown: [], verbsRun: {} }, lastLine: 'dormant',
+});
+
+export type OrganMoveKind = 'convene' | 'open-channel' | 'elect' | 'split' | 'resplit' | 'reap' | 'bind' | 'rebind' | 'stage' | 'claim-hand' | 'hand-wait'
+  | 'release-hand' | 'decide' | 'dissolve' | 'close-channel' | 'run' | 'arg-edit' | 'supervisor-fallback'
+  /** aggregate@1 — the captain's package moves (aggregate.ts) */
+  | import('./aggregate-package.js').AggregateMoveKind;
+export interface OrganMove {
+  readonly kind: OrganMoveKind;
+  /** the member that acts (a role ⊕ key). */
+  readonly by: string;
+  readonly slot?: string;
+  readonly units?: readonly string[];
+  readonly hand?: string;
+  readonly body?: string;
+  readonly verb?: string;
+  readonly why: string;
+  readonly shadow: boolean;
+}
+
+export interface OrganMemoryNote {
+  readonly at: string;
+  readonly organ: string;
+  readonly generation: number;
+  readonly formedAt: string;
+  readonly reason: string;
+  readonly unitsDone: readonly string[];
+  readonly unitsLeft: readonly string[];
+  readonly taskElans: number;
+  readonly resplits: number;
+  readonly handWaits: number;
+  readonly reelections: number;
+  readonly captains: readonly string[];
+  readonly membersDown: readonly string[];
+  readonly verbsRun: Readonly<Record<string, number>>;
+  readonly signals: number;
+  readonly lesson: string;
+}
+
+export interface OrganTickDeps {
+  /** Run a slot's whole work as the organ graph (graph.ts runOrganWork — graph runner v2 · verb units · autopsy@1 · supervisor
+   *  ARG). Present = the tick does not walk verbs itself; absent (shadow) = stage reports from facts. */
+  work?(slot: { readonly organ: string; readonly slot: string; readonly units: readonly string[] }): Promise<import('./graph.js').OrganWorkResult>;
+  /** The one assignment door (WORKER-UNIFY-ONE-DOOR): the organ asks for a body by NEED (isolation · verbs · the lease), never by
+   *  body kind — the door picks subagent · child harness · Pod · hand tab · resident. Answers a body id or null (none fits). */
+  assign?(need: OrganNeed): string | null | Promise<string | null>;
+  /** The captain's closed choice (kit/elan-resident elanDecide in live use · scripted in sims). Absent = the rule. */
+  decide?(input: ElanDecisionInput): Promise<ElanDecision>;
+}
+
+/** What the organ asks the assignment door for — a need, never a body kind. */
+export interface OrganNeed {
+  readonly organ: string;
+  readonly lease: string;
+  readonly isolation: string;
+  readonly verbs: readonly string[];
+  readonly exclude: readonly string[];
+  /** The task member (department lane) · its Elan template · its declared brain (grade or route id · null = the template's). */
+  readonly role?: string;
+  readonly template?: string;
+  readonly brain?: string | null;
+  readonly units?: readonly string[];
+}
+
+export interface OrganTickResult {
+  readonly state: OrganState;
+  readonly board: HandBoard;
+  readonly moves: readonly OrganMove[];
+  readonly contract: ContractVerdict | null;
+  /** missing-organ rows beyond the KPI contract (a verb with no unit). */
+  readonly missing: ReadonlyArray<{ readonly kpi: string; readonly organ: string; readonly why: string }>;
+  readonly decisions: readonly ElanDecision[];
+  readonly note: OrganMemoryNote | null;
+  readonly line: string;
+}
+
+const MIN_MS = 60_000; // not-policy: unit conversion
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** The captain: first role in `captain.order` with an up member · the task role = its running slot with the most headroom. */
+export function electCaptain(spec: OrganSpec, slots: readonly OrganSlot[], facts: OrganFacts): OrganCaptain | null {
+  const first = taskRoleOf(spec).role;
+  for (const role of spec.captain.order) {
+    if (taskRolesOf(spec).some(m => m.role === role)) {
+      const up = slots.filter(s => s.status === 'running' && (s.role ?? first) === role && facts.members[s.id] !== 'down')
+        .sort((a, b) => (facts.headroom?.[b.id] ?? 0) - (facts.headroom?.[a.id] ?? 0) || a.id.localeCompare(b.id));
+      if (up[0]) return { role, key: up[0].id };
+      continue;
+    }
+    if (facts.members[role] === 'up') return { role, key: role };
+  }
+  return null;
+}
+const captainUp = (c: OrganCaptain | null, slots: readonly OrganSlot[], facts: OrganFacts): boolean =>
+  !!c && (slots.some(s => s.id === c.key) ? slots.find(s => s.id === c.key)!.status === 'running' && facts.members[c.key] !== 'down' : facts.members[c.key] === 'up');
+const who = (c: OrganCaptain | null): string => (c ? `${c.role}:${c.key}` : 'organ');
+
+export async function organTick(spec: OrganSpec, prev: OrganState | null, facts: OrganFacts, boardIn: HandBoard, now: Date, deps: OrganTickDeps = {}): Promise<OrganTickResult> {
+  const st = clone(prev ?? dormantState(spec.id));
+  const board = clone(boardIn);
+  const nowIso = now.toISOString(); const nowMs = now.getTime();
+  const shadow = spec.level !== 'live';
+  const moves: OrganMove[] = []; const missing: { kpi: string; organ: string; why: string }[] = []; const decisions: ElanDecision[] = [];
+  const declined: Record<string, string> = {};
+  const mv = (m: Omit<OrganMove, 'shadow'>): void => { moves.push({ ...m, shadow }); if (st.channel) st.channel.signals += 1; };
+  const doctor = doctorOf(spec); const handRole = handRoleOf(spec);
+  const backlogKpi = spec.contract.kpis[0]?.name ?? 'organ_backlog';
+  st.lastTickAt = nowIso;
+  const finish = (contract: ContractVerdict | null, note: OrganMemoryNote | null, line: string): OrganTickResult => {
+    st.lastLine = line;
+    return { state: st, board, moves, contract, missing, decisions, note, line };
+  };
+
+  if (spec.level === 'off') return finish(null, null, 'off');
+  if (facts.pending === null) {
+    const why = `source ${spec.form.source} unreadable this tick${facts.unreadable ? `: ${facts.unreadable}` : ''}`;
+    const contract = evaluateContract(spec.contract, { kpis: spec.contract.kpis.map(k => ({ ...k, reading: unobservable(why) })), acts: [], available: new Set(), declined: {}, brainMissing: [], excluded: {} });
+    return finish(st.phase === 'active' ? contract : null, null, `${st.phase} · ${why} — no move`);
+  }
+  const windowFrom = nowMs - spec.form.windowMin * MIN_MS;
+  const inWindow = facts.pending.filter(u => Date.parse(u.since) >= windowFrom);
+
+  // ── formation ──
+  if (st.phase === 'dormant') {
+    if (inWindow.length < spec.form.unitsAtLeast) return finish(null, null, `dormant · ${inWindow.length} unit(s) in ${spec.form.windowMin}m < ${spec.form.unitsAtLeast}`);
+    const conv = facts.members.convener;
+    if (conv !== 'up') {
+      const why = `formation rule fired (${inWindow.length} units) but the convener is ${conv ?? 'unobserved'}`;
+      missing.push({ kpi: backlogKpi, organ: 'convene', why });
+      return finish(null, null, `dormant · ${why}`);
+    }
+    const gen = st.generation + 1;
+    Object.assign(st, dormantState(spec.id), { phase: 'active', generation: gen, formedAt: nowIso, lastProgressAt: nowIso, lastTickAt: nowIso });
+    st.channel = { name: `organ.${spec.id}.g${gen}`, topics: [...spec.signals.topics], subscribers: [...spec.signals.subscribers], signals: 0 };
+    mv({ kind: 'convene', by: 'convener', units: inWindow.map(u => u.id), why: `${inWindow.length} units in ${spec.form.windowMin}m ≥ ${spec.form.unitsAtLeast}` });
+    mv({ kind: 'open-channel', by: 'convener', why: `${st.channel.name} · topics ${st.channel.topics.length} · subscribers ${st.channel.subscribers.join(',')}` });
+    for (const u of inWindow) st.units[u.id] = { done: false, slot: null, files: [...(u.files ?? [])], everSplit: false, ...(u.role ? { role: u.role } : {}) };
+    for (const v of spec.verbs) if (!v.call) missing.push({ kpi: backlogKpi, organ: `verb:${v.verb}`, why: `${verbVia(v)} — the task Elans cannot run this step` });
+  } else {
+    for (const u of inWindow) if (!st.units[u.id]) st.units[u.id] = { done: false, slot: null, files: [...(u.files ?? [])], everSplit: false, ...(u.role ? { role: u.role } : {}) };
+  }
+
+  // ── units the source no longer lists are done ──
+  const open = new Set(facts.pending.map(u => u.id));
+  for (const [id, u] of Object.entries(st.units)) if (!u.done && !open.has(id)) { u.done = true; st.lastProgressAt = nowIso; }
+
+  // ── members: slots down → reaped · units back · residents down noted ──
+  let downNow = 0;
+  for (const role of ['convener', ...(doctor ? [doctor.role] : [])]) if (facts.members[role] === 'down') { downNow += 1; if (!st.stats.membersDown.includes(role)) st.stats.membersDown.push(role); }
+  const releaseHand = (s: OrganSlot, why: string): void => {
+    if (!s.hand) return;
+    if (board.claims[s.hand]?.organ === spec.id) delete board.claims[s.hand];
+    mv({ kind: 'release-hand', by: who(st.captain), slot: s.id, hand: s.hand, why });
+    s.hand = null;
+  };
+  const need = (s: OrganSlot): OrganNeed => {
+    const m = taskMemberFor(spec, s.role);
+    return { organ: spec.id, lease: s.id, isolation: m.isolation ?? 'none', verbs: spec.verbs.map(v => v.verb), exclude: [...(s.bodies ?? [])],
+      role: m.role, template: m.template!, brain: m.brain ?? null, units: [...s.units] };
+  };
+  for (const s of st.slots.filter(x => x.status === 'running' && x.body && facts.bodies?.[x.body] === 'down')) {
+    const dead = s.body!;
+    const next = (await deps.assign?.(need(s))) ?? null;
+    if (next) { downNow += 1; st.stats.membersDown.push(dead); s.body = next; s.bodies = [...(s.bodies ?? []), next]; mv({ kind: 'rebind', by: who(st.captain), slot: s.id, body: next, units: s.units, why: `${dead} down → ${next} on the same lease ${s.id} (verb ${spec.verbs[s.verb]?.verb ?? 'done'} kept · no new run)` }); }
+    else { s.body = null; declined.rebind = `${dead} down and the assignment door has no body for ${taskMemberFor(spec, s.role).isolation} — the Elan on ${s.id} is down`; }
+  }
+  for (const s of st.slots.filter(x => x.status === 'running')) {
+    if (facts.members[s.id] === 'down' || (s.body === null && (s.bodies ?? []).length > 0)) {
+      s.status = 'down'; downNow += 1; st.stats.membersDown.push(s.id);
+      if (!deps.assign) declined.rebind ??= 'no assignment door wired (WORKER-UNIFY-ONE-DOOR) — a dead body cannot be replaced on its lease';
+      const back = s.units.filter(id => !st.units[id]!.done);
+      for (const id of back) st.units[id]!.slot = null;
+      releaseHand(s, `${s.id} down`);
+      if (doctor && facts.members[doctor.role] === 'up') mv({ kind: 'reap', by: doctor.role, slot: s.id, units: back, why: `${s.id} down — ${back.length} unit(s) back to the board` });
+      else declined.reap = `${s.id} down and the doctor is ${doctor ? facts.members[doctor.role] ?? 'unobserved' : 'not a member'} — the captain re-splits without a reap`;
+    }
+  }
+
+  // ── captain: elect at formation · re-elect when down ──
+  if (!captainUp(st.captain, st.slots, facts)) {
+    const was = st.captain;
+    st.captain = electCaptain(spec, st.slots, facts);
+    if (st.captain) {
+      if (was) st.stats.reelections += 1;
+      st.stats.captains.push(who(st.captain));
+      mv({ kind: 'elect', by: who(st.captain), why: was ? `captain ${who(was)} down → ${who(st.captain)} (order ${spec.captain.order.join(' → ')})` : `first up in ${spec.captain.order.join(' → ')}` });
+    }
+  }
+
+  // ── the work graph (graph runner v2) — one run per slot ──
+  if (deps.work) for (const s of st.slots.filter(x => x.status === 'running' && !x.run)) {
+    const r = await deps.work({ organ: spec.id, slot: s.id, units: s.units });
+    s.run = { runId: r.runId, outcome: r.outcome, edits: r.edits.length, supervisor: r.supervisor.acting };
+    if (r.supervisor.fallback) mv({ kind: 'supervisor-fallback', by: 'captain', slot: s.id, why: r.supervisor.fallback });
+    for (const e of r.edits) mv({ kind: 'arg-edit', by: e.by, slot: s.id, verb: e.node, why: `${e.reason} (${e.disposition})` });
+    for (const v of r.verbsDone) st.stats.verbsRun[v] = (st.stats.verbsRun[v] ?? 0) + 1;
+    mv({ kind: 'run', by: s.id, slot: s.id, why: `graph run ${r.runId} → ${r.outcome} · verbs ${r.verbsDone.join('→') || '-'} · edits ${r.edits.length}` });
+    st.lastProgressAt = nowIso;
+    // the work graph ended on its done terminal = the verify step passed for these units (the source may lag a tick)
+    if (r.outcome === 'done') { s.verb = spec.verbs.length; for (const id of s.units) st.units[id]!.done = true; continue; }
+    s.status = 'failed';
+    for (const id of s.units) if (!st.units[id]!.done) st.units[id]!.slot = null;
+    releaseHand(s, `${s.id} ${r.outcome}`);
+    if (r.outcome === 'blocked') missing.push({ kpi: backlogKpi, organ: 'arg-edit', why: r.blockedWhy ?? 'work graph blocked' });
+  }
+
+  // ── slots walk the verbs (shadow: stage reports from facts) ──
+  for (const s of st.slots.filter(x => x.status === 'running')) {
+    const unitsDone = s.units.every(id => st.units[id]!.done);
+    const waitingHand = handRole && facts.hands !== null && !s.hand;
+    const r = facts.stages?.[s.id];
+    if (r && !waitingHand) {
+      const verb = spec.verbs[s.verb]!.verb;
+      if (r === 'failed') {
+        s.status = 'failed'; for (const id of s.units) if (!st.units[id]!.done) st.units[id]!.slot = null;
+        mv({ kind: 'stage', by: s.id, slot: s.id, verb, why: `${verb} failed — units back to the board` });
+        releaseHand(s, `${s.id} failed`);
+        continue;
+      }
+      st.stats.verbsRun[verb] = (st.stats.verbsRun[verb] ?? 0) + 1;
+      s.verb += 1; st.lastProgressAt = nowIso;
+      mv({ kind: 'stage', by: s.id, slot: s.id, verb, why: `${verb} done via ${verbVia(spec.verbs[s.verb - 1]!)}${spec.verbs[s.verb] ? ` → ${spec.verbs[s.verb]!.verb}` : ''}` });
+    }
+    if (s.verb >= spec.verbs.length || unitsDone) {
+      s.status = 'done'; st.lastProgressAt = nowIso;
+      releaseHand(s, `${s.id} done`);
+    }
+  }
+
+  // ── split: unassigned open units → hot-file lanes → new task Elans (fleet batch) ──
+  const running = (): OrganSlot[] => st.slots.filter(x => x.status === 'running');
+  const loose = Object.entries(st.units).filter(([, u]) => !u.done && (u.slot === null || !running().some(s => s.id === u.slot))).map(([id]) => id);
+  const backlog = loose.length;
+  const firstRole = taskRoleOf(spec).role;
+  const roleOf = (id: string): string => taskMemberFor(spec, st.units[id]!.role).role;
+  /** units that wait only because max task Elans of their role are running — a queue, not a missing organ. */
+  let queued: string[] = [];
+  // one task member per department lane: units split by their role first, hot-file lanes inside a role (one role = the old organ)
+  splitting: for (const member of taskRolesOf(spec)) {
+    const mine = loose.filter(id => roleOf(id) === member.role);
+    if (!mine.length) continue;
+    const lanes = hotFileLanes(mine.map(id => ({ id, goal: id, files: st.units[id]!.files })));
+    const max = member.max ?? 0;
+    for (const lane of lanes) {
+      if (running().filter(x => (x.role ?? firstRole) === member.role).length >= max) { queued = [...queued, ...lanes.slice(lanes.indexOf(lane)).flatMap(l => l.goals)]; break; }
+      if (st.runsUsed >= spec.budget.elanRunsMax) { declined.split = `budget exhausted: ${st.runsUsed}/${spec.budget.elanRunsMax} task Elan runs`; declined.resplit = declined.split; break splitting; }
+      st.slotSeq += 1; st.runsUsed += 1;
+      const slot: OrganSlot = { id: `slot-${st.slotSeq}`, units: [...lane.goals], lane: lane.lane, role: member.role, verb: 0, status: 'running', hand: null, launchedAt: nowIso };
+      st.slots.push(slot);
+      const again = lane.goals.some(id => st.units[id]!.everSplit);
+      for (const id of lane.goals) { st.units[id]!.slot = slot.id; st.units[id]!.everSplit = true; }
+      if (again) st.stats.resplits += 1;
+      mv({ kind: again ? 'resplit' : 'split', by: who(st.captain), slot: slot.id, units: lane.goals,
+        why: `fleet batch ${lane.serial ? `serial ${lane.lane}` : lane.lane} → ${member.template}${taskRolesOf(spec).length > 1 ? ` (${member.role})` : ''} (run ${st.runsUsed}/${spec.budget.elanRunsMax})` });
+      if (deps.assign) {
+        const b = await deps.assign(need(slot));
+        slot.body = b; slot.bodies = b ? [b] : [];
+        if (b) mv({ kind: 'bind', by: who(st.captain), slot: slot.id, body: b, why: `assignment door → ${b} for ${member.isolation}` });
+        else {
+          // the door opened no body (no brain fits · the door refused · the Elan refused to start): the slot never ran — its units
+          // go back to the board (a later tick re-splits them on the budget) and the reason is a declined split, never a slot that
+          // «runs» forever with nobody in it (12-04 real run: two such slots kept the organ from dissolving)
+          slot.status = 'failed';
+          for (const id of slot.units) st.units[id]!.slot = null;
+          declined.split = `the assignment door opened no body for ${member.role} (${member.template}) on ${slot.id}`;
+        }
+      }
+    }
+  }
+
+  // ── hands: one shared board · lower priority number first · never two claims ──
+  if (handRole && facts.hands === null) declined['claim-hand'] = 'hand census not read this tick (slots run without a hand claim)';
+  if (handRole && facts.hands !== null) {
+    const fresh = (at: string): boolean => nowMs - Date.parse(at) <= spec.membersFreshMin * MIN_MS;
+    for (const [h, c] of Object.entries(board.claims)) if (c.organ === spec.id && !st.slots.some(s => s.id === c.slot && s.status === 'running')) delete board.claims[h];
+    const free = facts.hands.filter(h => !board.claims[h]);
+    const ahead = Object.entries(board.requests).filter(([o, r]) => o !== spec.id && fresh(r.at) && (r.priority < spec.priority || (r.priority === spec.priority && o < spec.id)));
+    const reserved = ahead.reduce((n, [, r]) => n + r.wants, 0);
+    const mine = free.slice(reserved);
+    const want = running().filter(s => !s.hand);
+    for (const s of want) {
+      const h = mine.shift();
+      if (h) { s.hand = h; board.claims[h] = { organ: spec.id, slot: s.id, priority: spec.priority, at: nowIso }; mv({ kind: 'claim-hand', by: who(st.captain), slot: s.id, hand: h, why: `free hand (priority ${spec.priority})` }); continue; }
+      st.stats.handWaits += 1;
+      const why = free.length ? `free hand(s) ${free.join(',')} left for ${ahead.map(([o, r]) => `${o}(priority ${r.priority})`).join(',')}` : `no free hand (${Object.keys(board.claims).length} claimed)`;
+      declined['claim-hand'] = why;
+      mv({ kind: 'hand-wait', by: who(st.captain), slot: s.id, why });
+    }
+    const unmet = running().filter(s => !s.hand).length;
+    if (unmet) board.requests[spec.id] = { priority: spec.priority, wants: unmet, at: nowIso }; else delete board.requests[spec.id];
+  }
+
+  // ── the contract (the captain owns it) ──
+  const kpis: ContractKpi[] = spec.contract.kpis.map(k => ({ ...k, reading: valueReading(k.name === backlogKpi ? backlog - queued.length : downNow) }));
+  const contractActs = moves.filter(m => ['split', 'resplit', 'claim-hand', 'reap', 'rebind'].includes(m.kind)).map(m => ({ action: m.kind, target: m.slot ?? '-', via: 'acted' as const }));
+  const available = new Set(['split', 'resplit', ...(handRole ? ['claim-hand'] : []), ...(doctor ? ['reap'] : []), 'rebind']);
+  const contract = evaluateContract(spec.contract, { kpis, acts: contractActs, available, declined, brainMissing: [], excluded: {} });
+
+  // ── dissolution ──
+  const left = Object.entries(st.units).filter(([, u]) => !u.done).map(([id]) => id);
+  let reason: string | null = null;
+  if (!left.length && !running().length && spec.dissolve.whenAllDone) reason = 'goal met — every unit done';
+  else if (left.length && !running().length && st.runsUsed >= spec.budget.elanRunsMax && spec.dissolve.onBudgetExhausted) {
+    const choices = { 'dissolve-keep-memory': 'dissolve now, keep the memory, leave the units to the next formation', 'ask-owner': 'stay formed and ask the owner', 'extend-budget': 'launch more task Elans past the budget' };
+    const input: ElanDecisionInput = { site: 'elan.organ.budget-out', choices, classes: { 'extend-budget': ['paid'] }, fenceAnswer: 'ask-owner',
+      rule: () => ({ choice: 'dissolve-keep-memory', why: 'dissolve.on_budget_exhausted' }), state: { organ: spec.id, left, runs: st.runsUsed, max: spec.budget.elanRunsMax } };
+    const d = deps.decide ? await deps.decide(input) : { site: input.site, choice: 'dissolve-keep-memory', path: 'rule-fallback' as const, confidence: null, why: 'no decide port · rule: dissolve.on_budget_exhausted', fenced: ['extend-budget'] };
+    decisions.push(d);
+    mv({ kind: 'decide', by: who(st.captain), why: `${d.site} → ${d.choice} (${d.path}) · ${d.why}` });
+    if (d.choice === 'dissolve-keep-memory') reason = `budget exhausted (${st.runsUsed}/${spec.budget.elanRunsMax}) — ${left.length} unit(s) left`;
+  } else if (st.formedAt && nowMs - Date.parse(st.formedAt) > spec.budget.wallMin * MIN_MS) reason = `wall budget ${spec.budget.wallMin}m`;
+  else if (st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) > spec.dissolve.idleMin * MIN_MS) reason = `idle ${spec.dissolve.idleMin}m`;
+  if (!reason) {
+    const line = `active g${st.generation} · captain ${who(st.captain)} · units ${Object.keys(st.units).length - left.length}/${Object.keys(st.units).length} done · task Elans ${running().length} running (${st.runsUsed}/${spec.budget.elanRunsMax} runs) · ${contract.line}`;
+    return finish(contract, null, line);
+  }
+  for (const s of running()) { s.status = 'done'; releaseHand(s, 'organ dissolved'); }
+  for (const [h, c] of Object.entries(board.claims)) if (c.organ === spec.id) delete board.claims[h];
+  delete board.requests[spec.id];
+  mv({ kind: 'dissolve', by: who(st.captain), why: reason });
+  const channel = st.channel!;
+  mv({ kind: 'close-channel', by: who(st.captain), why: `${channel.name} closed · subscriptions ${channel.subscribers.length} removed` });
+  const done = Object.entries(st.units).filter(([, u]) => u.done).map(([id]) => id);
+  const note: OrganMemoryNote = {
+    at: nowIso, organ: spec.id, generation: st.generation, formedAt: st.formedAt!, reason, unitsDone: done, unitsLeft: left, taskElans: st.runsUsed,
+    resplits: st.stats.resplits, handWaits: st.stats.handWaits, reelections: st.stats.reelections, captains: [...st.stats.captains],
+    membersDown: [...st.stats.membersDown], verbsRun: { ...st.stats.verbsRun }, signals: channel.signals,
+    lesson: `${done.length} done · ${left.length} left over ${st.runsUsed} task Elan run(s) · ${st.stats.resplits} resplit · ${st.stats.reelections} re-election · ${st.stats.handWaits} hand wait — ${reason}`,
+  };
+  const gen = st.generation;
+  Object.assign(st, dormantState(spec.id), { generation: gen, lastTickAt: nowIso });
+  return finish(contract, note, `dissolved g${gen} · ${reason}`);
+}
+
+/** Records the contract leaves for the missing-organ list (verdict rows ⊕ verb gaps), in one shape. */
+export function missingRows(r: Pick<OrganTickResult, 'contract' | 'missing'>): { kpi: string; organ: string; why: string; source: string }[] {
+  const fromContract = (r.contract?.records ?? []).filter((x): x is Extract<ContractRecord, { kind: 'missing-organ' }> => x.kind === 'missing-organ').map(x => ({ kpi: x.kpi, organ: x.organ, why: x.why, source: x.source }));
+  return [...fromContract, ...r.missing.map(m => ({ ...m, source: 'organ' }))];
+}

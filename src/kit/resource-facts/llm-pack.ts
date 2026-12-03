@@ -16,6 +16,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
+import { CatalogError, catalogDeprecatedAliases, catalogRoute, llmCatalogFile, loadLlmCatalog, type LlmCatalog } from './llm-catalog.js';
 import { currentSubscriptionPhase, derivedAuthor, derivedHandTiers, derivedImplementFallback, derivedReview, derivedVoiceAgents, loopAgentRegistry, phasePolicyOf, type SubscriptionPhase } from './llm-roles.js';
 
 export const LLM_PACK_FILES = ['accounts', 'uses', 'hands'] as const;
@@ -63,12 +64,49 @@ export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: Llm
   else if (roles.present && roles.raw?.version !== 1) errors.push(`${join(dir, `${LLM_PACK_ROLES_FILE}.yaml`)}: version must be 1`);
   if (errors.length) return { present: true, raw: null, errors };
   const by = Object.fromEntries(got.map(([f, r]) => [f, r.raw!])) as Record<string, Obj>;
-  return { present: true, raw: { accounts: by.accounts!, uses: by.uses!, hands: by.hands!, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
+  const hands = expandCatalogRoutes(by.hands!, llmPackFile('hands', dir), () => loadLlmCatalog(packCatalogFile(dir)), errors);
+  if (errors.length) return { present: true, raw: null, errors };
+  return { present: true, raw: { accounts: by.accounts!, uses: by.uses!, hands, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
+}
+
+/** The catalog the pack resolves through: env LLM_CATALOG_FILE · else a catalog.yaml beside the pack (a scratch copy) · else the repo's. */
+export const packCatalogFile = (dir = llmPackDir()): string | undefined => {
+  if (process.env.LLM_CATALOG_FILE?.trim()) return undefined;
+  const beside = join(dir, 'catalog.yaml');
+  try { statSync(beside); return beside; } catch { return undefined; }
+};
+
+/** LLM-CATALOG-ONE (CEO 12-03 05:5x): a hands.yaml model row names a catalog route (`{ route: or-glm }`) — the provider and the model
+ *  id come from graphs/policies/llm/catalog.yaml, never from a string in this pack. Rows still written as { provider, model } pass
+ *  as they are. A row or tier keyed by a deprecated route alias (an old overlay) is renamed to the current route. Pure over `hands`. */
+export function expandCatalogRoutes(hands: Obj, file: string, catalog: () => LlmCatalog, errors: string[]): Obj {
+  if (!isObj(hands.models)) return hands;
+  let cat: LlmCatalog;
+  try { cat = catalog(); } catch (e) {
+    const needs = Object.values(hands.models).some(r => isObj(r) && r.route !== undefined);
+    if (needs) errors.push(e instanceof CatalogError ? e.message : `${file}: catalog unreadable (${String(e).slice(0, 160)})`);
+    return hands;
+  }
+  const renamed = catalogDeprecatedAliases(cat);
+  const name = (id: string): string => renamed[id] ?? id;
+  const models: Obj = {};
+  for (const [id, row] of Object.entries(hands.models)) {
+    if (!isObj(row) || row.route === undefined) { models[name(id)] = row; continue; }
+    const { route, ...rest } = row;
+    try {
+      const r = catalogRoute(String(route), cat);
+      models[name(id)] = { provider: r.provider, model: r.modelId, ...rest };
+    } catch (e) { errors.push(`${file} models.${id}.route: ${e instanceof CatalogError ? e.problems.join('; ') : String(e).slice(0, 160)}`); }
+  }
+  const renameList = (v: unknown): unknown => (Array.isArray(v) ? v.map(x => (typeof x === 'string' ? name(x) : x)) : v);
+  const tiers = isObj(hands.tiers) ? Object.fromEntries(Object.entries(hands.tiers).map(([t, v]) => [t, renameList(v)])) : hands.tiers;
+  return { ...hands, models, ...(tiers !== undefined ? { tiers } : {}) };
 }
 
 const statSig = (p: string): string => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
 /** The stat signature of the pack's files (a cache key: an edit is seen on the next read). */
-export const llmPackSig = (dir = llmPackDir()): string => [...LLM_PACK_FILES, LLM_PACK_ROLES_FILE].map(f => statSig(join(dir, `${f}.yaml`))).join('|');
+export const llmPackSig = (dir = llmPackDir()): string => [...[...LLM_PACK_FILES, LLM_PACK_ROLES_FILE].map(f => join(dir, `${f}.yaml`)),
+  packCatalogFile(dir) ?? llmCatalogFile()].map(statSig).join('|');   // the catalog the hands rows resolve through (LLM-CATALOG-ONE)
 /** The views' cache key: the files ⊕ the live phase (LLM-POLICY-PHASE-HAND-ORDER — a phase change is a new view on the next read,
  *  like a file edit). Consumers that cache a view by signature use this, not llmPackSig. */
 export const llmPackViewSig = (dir = llmPackDir()): string => {
@@ -98,7 +136,22 @@ export function composeLlmAccounts(p: LlmPackRaw, phase?: SubscriptionPhase): Ob
   const fallback = derivedImplementFallback(p, ph) ?? useRow(p, 'implement').fallback;
   const hm = h.models === undefined && tiers === undefined ? undefined
     : defined({ models: h.models, tiers, fallback, protect_subscription: h.protect_subscription });
-  return defined({ ...rest, hand_models: hm });
+  return defined({ ...rest, hand_models: hm, acp_windows: acpWindowCaps(p) });
+}
+
+/** ACP-PARITY-FUEL-LEDGER: the caps the guardian fuel ledger levels the ACP-brained subscriptions against — the stop lines the
+ *  pack already states, as a used %: claude = hands.yaml claude_code.fuel.stop_at · agy = the strictest accounts.yaml
+ *  agy.groups.*.windows.*.stop_at. No stop line = no row (the brain is then not levelled). */
+function acpWindowCaps(p: LlmPackRaw): Obj | undefined {
+  const share = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1;
+  const pctOf = (v: number) => Math.round(v * 1000) / 10;
+  const out: Obj = {};
+  const cc = isObj(p.hands.claude_code) && isObj(p.hands.claude_code.fuel) ? p.hands.claude_code.fuel.stop_at : undefined;
+  if (share(cc)) out.claude = { subscription_cap_percent: pctOf(cc) };
+  const groups = isObj(p.accounts.agy) && isObj(p.accounts.agy.groups) ? Object.values(p.accounts.agy.groups) : [];
+  const stops = groups.flatMap(g => (isObj(g) && isObj(g.windows) ? Object.values(g.windows) : [])).map(w => (isObj(w) ? w.stop_at : undefined)).filter(share);
+  if (stops.length) out.agy = { subscription_cap_percent: pctOf(Math.min(...stops)) };
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** The review-mix view (kit/review-mix parseReviewMixPolicy): uses.yaml review (mix → review_mix · fallback → when_blocked) ⊕
@@ -197,6 +250,8 @@ export interface ActivePoolPolicy {
   readonly models: Readonly<Record<string, number>>;
   readonly spread: 'per-host' | 'any';
   readonly others: 'no-new-cell' | 'allow';
+  /** HANDS-POOL-DYNAMIC: may a credits-billed brain hold live seats (`paid: allow`)? default off */
+  readonly paid?: 'off' | 'allow';
   readonly modelSpecs: Readonly<Record<string, { readonly provider: string; readonly model: string }>>;
 }
 
@@ -220,11 +275,13 @@ export function activePoolOf(p: LlmPackRaw): ActivePoolPolicy | null {
     models[alias.trim().toLowerCase()] = count;
     sum += count;
   }
-  if (sum !== size) {
-    throw new Error(`llm pack hands.yaml: active_pool.models sum (${sum}) !== size (${size})`);
+  // HANDS-POOL-DYNAMIC: models are per-brain caps — Σ ≥ size (an exhausted brain's seats shift to the others).
+  if (sum < size) {
+    throw new Error(`llm pack hands.yaml: active_pool.models caps (${sum}) < size (${size})`);
   }
   const spread = ap.spread === 'per-host' ? 'per-host' : 'any';
   const others = ap.others === 'allow' ? 'allow' : 'no-new-cell';
+  const paid = ap.paid === 'allow' ? 'allow' : 'off';
   const modelSpecs: Record<string, { readonly provider: string; readonly model: string }> = {};
   if (isObj(p.hands.models)) {
     for (const [alias, spec] of Object.entries(p.hands.models)) {
@@ -236,7 +293,7 @@ export function activePoolOf(p: LlmPackRaw): ActivePoolPolicy | null {
       }
     }
   }
-  return { size, models, spread, others, modelSpecs };
+  return { size, models, spread, others, paid, modelSpecs };
 }
 
 /** Live `hands.yaml active_pool` reader (returns null if unreadable or absent). */
@@ -259,6 +316,9 @@ export interface ActivePoolHandLike {
   readonly runtime?: string;
   readonly model?: string;
   readonly host?: string;
+  /** WORKER-UNIFY-V2 profile (§19 · graphs/policies/worker-fleet.yaml profile.brains): how the OBSERVED brain is paced —
+   *  own-window = its own subscription window (ACP claude:/agy: hands on any host · any seat name) · active-pool = the eln tab cap. */
+  readonly pacedBy?: 'own-window' | 'active-pool';
 }
 
 /** Resolve a hand's model string to an alias declared in `hands.yaml models:` (or lowercase token). */
@@ -280,9 +340,11 @@ export function resolveHandModelAlias(hand: Pick<ActivePoolHandLike, 'model' | '
   return raw;
 }
 
-const isMainSubscriptionHand = (h: Pick<ActivePoolHandLike, 'seat' | 'runtime'>): boolean => {
+const isMainSubscriptionHand = (h: Pick<ActivePoolHandLike, 'seat' | 'runtime' | 'pacedBy'>): boolean => {
   const rt = (h.runtime ?? '').trim().toLowerCase();
   if (rt === 'claude-code' || rt === 'claude-hand' || rt === 'agy' || rt === 'agy-hand') return true;
+  // the observed brain decides before the seat name (12-03: ACP hands HAND-17/24 on gcp3 read as grok tabs and were capped).
+  if (h.pacedBy) return h.pacedBy === 'own-window';
   if (!rt && /^HAND-(?:CC|AGY)(?:$|-)/u.test(h.seat.trim().toUpperCase())) return true;
   return false;
 };

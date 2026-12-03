@@ -60,3 +60,23 @@ test('coordinator seats: OP always, plus a declared HQ coordinator; an unreadabl
   expect([...coordinatorSeatSet(() => ' hq1 ')]).toEqual(['OP', 'HQ1']);
   expect([...coordinatorSeatSet(() => { throw new Error('bad yaml'); })]).toEqual(['OP']);
 });
+
+// DESKTOP-BROWSER-CHAT-ROUTE (mbp 12-03 21:24): «use desktop_browser_open …» was answered from web search with the tool in the pool.
+test('a line naming a pool tool by its identifier-shaped name reaches the tool loop, not the research ladder', async () => {
+  const line = 'Open https://example.com in my desktop browser pane with desktop_browser_open, take a desktop_browser_screenshot, and tell me the main heading you see.';
+  expect(await ladderCalls(line, null, ['WebSearch', 'WebFetch', 'desktop_browser_open', 'desktop_browser_screenshot'])).toBe(0);
+});
+
+test('the same line without the named tool in the pool keeps the research route', async () => {
+  const line = 'Open https://example.com with desktop_browser_open and tell me the main heading you see.';
+  expect(await ladderCalls(line, null, ['WebSearch', 'WebFetch'])).toBe(1);
+});
+
+test('pool-tool-named counts only exact identifier-shaped names as whole tokens', () => {
+  const coordinators = new Set(['OP']);
+  expect(orchestrationSkipReason('use desktop_browser_open on example.com', null, ['WebSearch', 'desktop_browser_open'], coordinators)).toBe('pool-tool-named');
+  expect(orchestrationSkipReason('run a WebSearch for 2027 rates', null, ['WebSearch', 'WebFetch'], coordinators)).toBe('pool-tool-named');
+  expect(orchestrationSkipReason('use desktop_browser_opener', null, ['desktop_browser_open'], coordinators)).toBeNull();
+  expect(orchestrationSkipReason('Read the latest Fed minutes and Plan a summary', null, ['Read', 'Plan', 'WebSearch'], coordinators)).toBeNull();
+  expect(orchestrationSkipReason('websearch 2027 rates', null, ['WebSearch'], coordinators)).toBeNull();
+});

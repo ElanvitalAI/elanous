@@ -57,8 +57,8 @@ policies:
   auto_closed_share_min: 0.6
   op_wakes_per_hour_max: 6
   block_auto_answer_share_min: 50
-  brief_window_min: 15
-  brief_overdue_min: 30
+  brief_window_min: 30
+  brief_overdue_min: 45
   op_inbound_from_cos_per_hour_max: 6
   bundle_guarantee_min: 30
   fold_guarantee_min: 60

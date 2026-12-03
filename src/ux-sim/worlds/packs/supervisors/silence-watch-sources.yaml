@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-SILENCE-WATCH-SOURCES, module: src/ux-sim/sim-world/supervisors/silence-watch-sources.ts }

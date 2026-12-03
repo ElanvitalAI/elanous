@@ -1,0 +1,203 @@
+// ROOMS-LEDGER-P0 — the Rooms HTTP surface (`/v1/rooms…`). Transport only: every rule lives in the ledger's judges.
+//   GET    /v1/rooms[?space=]                     → { spaces, rooms }           (rooms the caller can see)
+//   POST   /v1/rooms            {space,title}     → room                         (creator joins)
+//   GET    /v1/rooms/agents                       → invite catalog (autocomplete)
+//   GET    /v1/rooms/<id>                         → room ⊕ working agents
+//   POST   /v1/rooms/<id>/join | /leave
+//   POST   /v1/rooms/<id>/agents  {agent}         → invite        DELETE /v1/rooms/<id>/agents/<address> → remove
+//   GET    /v1/rooms/<id>/messages?after&limit&thread[&waitMs]   (waitMs = long-poll for the next line — no polling loop)
+//   POST   /v1/rooms/<id>/messages {body,to?,replyTo?,thread?,as?}
+//   POST   /v1/rooms/<id>/read    {seq}
+//   POST   /v1/rooms/<id>/messages/<messageId>/reactions {emoji} (toggle) · PATCH {body} · DELETE   (ROOMS-SLACK-LIKE · own lines)
+//   POST   /v1/rooms/<id>/topic {topic} · POST /v1/rooms/<id>/pins {message, pinned}
+//   GET    …/messages?after&waitMs&rev — wakes on a new line OR any change after rev; answers `changed` (lines as seen now)
+//   POST   /v1/rooms/<id>/cards/<messageId> {choice}             (ROOMS-CARD-APPROVAL — a person answers; first answer closes)
+// Identity: `authenticate` (the server's session/bearer check) returns the person. `as: <agent address>` is honoured only
+// for an operator credential on this host (the CLI an invited seat/hand uses to answer) — and only while that agent is
+// invited (the ledger refuses otherwise). Rooms another org owns answer 404, the same as rooms that do not exist.
+import type { RoomsPolicy } from './room-policy.js';
+import { isAgentAddress, type RoomLedger, type RoomPrincipal, type RoomResult, type RoomSpace } from './room-ledger.js';
+import type { RoomRouter } from './room-mention-route.js';
+
+export interface RoomsCaller {
+  readonly principal: Extract<RoomPrincipal, { kind: 'human' }>;
+  /** Operator credential on this host (owner bearer) — may post `as` an invited agent. */
+  readonly operator: boolean;
+  /** Display names of the caller's spaces (space picker). */
+  readonly spaceNames?: Readonly<Record<string, string>>;
+}
+
+export interface RoomsApiOptions {
+  readonly ledger: RoomLedger;
+  readonly router?: RoomRouter;
+  readonly policy: RoomsPolicy;
+  readonly authenticate: (request: Request) => RoomsCaller | null | Promise<RoomsCaller | null>;
+}
+
+export interface RoomsApi {
+  readonly matches: (pathname: string) => boolean;
+  readonly handle: (request: Request) => Promise<Response | undefined>;
+}
+
+const ROOMS_PATH = '/v1/rooms';
+const ROOM_PATH_RE = /^\/v1\/rooms\/(rm-[0-9a-f]{12})(?:\/(join|leave|messages|read|agents|cards|topic|pins)(?:\/([^/]{1,80})(?:\/(reactions))?)?)?$/;
+
+const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), {
+  status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+});
+const fromResult = <T>(result: RoomResult<T>, map: (v: T) => unknown = (v) => v): Response =>
+  result.ok ? json(map(result.value)) : json({ error: result.error, message: result.message }, result.status);
+
+async function readJson(request: Request, maxBytes: number): Promise<Record<string, unknown> | null> {
+  const text = await request.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) return null;
+  try {
+    const v = text ? JSON.parse(text) as unknown : {};
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
+  } catch { return null; }
+}
+
+export function roomsInviteCatalog(policy: RoomsPolicy): { readonly agents: readonly { readonly address: string; readonly label: string; readonly runtime: string }[]; readonly families: readonly string[]; readonly reactions: { readonly quick: readonly string[]; readonly picker: readonly string[] } } {
+  return { agents: policy.agents.map((a) => ({ address: a.address, label: a.label, runtime: a.runtime })), families: policy.families.map((f) => f.prefix), reactions: { quick: policy.reactions.quick, picker: policy.reactions.picker } };
+}
+
+export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
+  const { ledger, router, policy } = options;
+  const matches = (pathname: string): boolean => pathname === ROOMS_PATH || pathname.startsWith(`${ROOMS_PATH}/`);
+  return {
+    matches,
+    async handle(request) {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      if (!matches(path)) return undefined;
+      const caller = await options.authenticate(request);
+      if (!caller) return json({ error: 'unauthorized' }, 401);
+      const person = caller.principal;
+      const method = request.method;
+
+      if (path === ROOMS_PATH) {
+        if (method === 'GET') {
+          const space = url.searchParams.get('space') ?? undefined;
+          return json({
+            me: { address: person.address, ...(person.name ? { name: person.name } : {}) },
+            spaces: person.spaces.map((s: RoomSpace) => ({ id: s, name: caller.spaceNames?.[s] ?? (s.startsWith('personal:') ? 'Personal' : s.slice('org:'.length)) })),
+            rooms: ledger.listRooms(person, space ? { space } : undefined),
+            // ROOMS-DM: people you can message, per org space (seen in that space's rooms).
+            people: Object.fromEntries(person.spaces.filter((s) => s.startsWith('org:')).map((s) => [s, ledger.people(person, s)])),
+          });
+        }
+        if (method === 'POST') {
+          const body = await readJson(request, policy.ledger.requestMaxBytes);
+          if (!body) return json({ error: 'invalid-json' }, 400);
+          return fromResult(ledger.createRoom(person, { space: String(body.space ?? ''), title: String(body.title ?? '') }), (room) => ({ room }));
+        }
+        return json({ error: 'method-not-allowed' }, 405);
+      }
+      if (path === `${ROOMS_PATH}/dms`) {
+        if (method !== 'POST') return json({ error: 'method-not-allowed' }, 405);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body) return json({ error: 'invalid-json' }, 400);
+        return fromResult(ledger.openDm(person, { with: String(body.with ?? ''), ...(typeof body.space === 'string' ? { space: body.space } : {}) }), (room) => ({ room }));
+      }
+      if (path === `${ROOMS_PATH}/agents`) {
+        if (method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
+        return json(roomsInviteCatalog(policy));
+      }
+
+      const match = ROOM_PATH_RE.exec(path);
+      if (!match) return json({ error: 'not-found' }, 404);
+      const roomId = match[1]!, sub = match[2], tail = match[3] ? decodeURIComponent(match[3]) : undefined, leaf = match[4];
+      if (leaf && sub !== 'messages') return json({ error: 'not-found' }, 404);
+
+      if (!sub) {
+        if (method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
+        return fromResult(ledger.getRoom(person, roomId), (room) => ({ room, working: router?.working(roomId) ?? [] }));
+      }
+      if (sub === 'join' || sub === 'leave') {
+        if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
+        return fromResult(sub === 'join' ? ledger.join(person, roomId) : ledger.leave(person, roomId), (room) => ({ room }));
+      }
+      if (sub === 'agents') {
+        if (method === 'POST' && !tail) {
+          const body = await readJson(request, policy.ledger.requestMaxBytes);
+          if (!body) return json({ error: 'invalid-json' }, 400);
+          return fromResult(ledger.invite(person, roomId, String(body.agent ?? '')), (room) => ({ room }));
+        }
+        if (method === 'DELETE' && tail) return fromResult(ledger.removeAgent(person, roomId, tail), (room) => ({ room }));
+        return json({ error: 'method-not-allowed' }, 405);
+      }
+      if (sub === 'cards') {
+        if (method !== 'POST' || !tail) return json({ error: 'method-not-allowed' }, 405);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body || typeof body.choice !== 'string') return json({ error: 'choice-required' }, 400);
+        return fromResult(ledger.answerCard(person, roomId, tail, body.choice));
+      }
+      if (sub === 'topic') {
+        if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body || typeof body.topic !== 'string') return json({ error: 'topic-required' }, 400);
+        return fromResult(ledger.setTopic(person, roomId, body.topic), (room) => ({ room }));
+      }
+      if (sub === 'pins') {
+        if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body || typeof body.message !== 'string') return json({ error: 'message-required' }, 400);
+        return fromResult(ledger.pin(person, roomId, body.message, body.pinned !== false), (room) => ({ room }));
+      }
+      if (sub === 'read') {
+        if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body || typeof body.seq !== 'number') return json({ error: 'seq-required' }, 400);
+        return fromResult(ledger.markRead(person, roomId, body.seq));
+      }
+      // messages
+      if (tail) {
+        if (leaf === 'reactions') {
+          if (method !== 'POST') return json({ error: 'method-not-allowed' }, 405);
+          const body = await readJson(request, policy.ledger.requestMaxBytes);
+          if (!body || typeof body.emoji !== 'string') return json({ error: 'emoji-required' }, 400);
+          return fromResult(ledger.react(person, roomId, tail, body.emoji));
+        }
+        if (method === 'PATCH') {
+          const body = await readJson(request, policy.ledger.requestMaxBytes);
+          if (!body || typeof body.body !== 'string') return json({ error: 'body-required' }, 400);
+          return fromResult(ledger.edit(person, roomId, tail, body.body), (message) => ({ message }));
+        }
+        if (method === 'DELETE') return fromResult(ledger.remove(person, roomId, tail), (message) => ({ message }));
+        return json({ error: 'method-not-allowed' }, 405);
+      }
+      if (method === 'GET') {
+        const num = (k: string): number | undefined => { const v = url.searchParams.get(k); const n = v === null ? NaN : Number(v); return Number.isInteger(n) && n >= 0 ? n : undefined; };
+        const after = num('after'), limit = num('limit'), waitMs = num('waitMs'), rev = num('rev');
+        const thread = url.searchParams.get('thread') ?? undefined;
+        if (waitMs !== undefined && after !== undefined) {
+          const waited = await ledger.wait(person, roomId, after, Math.min(waitMs, policy.ledger.waitMaxMs), rev);
+          if (!waited.ok) return fromResult(waited);
+        }
+        const changed = rev !== undefined ? ledger.changedSince(person, roomId, rev) : undefined;
+        return fromResult(ledger.read(person, roomId, { ...(after !== undefined ? { after } : {}), ...(limit !== undefined ? { limit } : {}), ...(thread ? { thread } : {}) }),
+          (page) => ({ ...page, working: router?.working(roomId) ?? [], ...(changed?.ok ? { changed: changed.value.messages } : {}) }));
+      }
+      if (method === 'POST') {
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body) return json({ error: 'invalid-json' }, 400);
+        let principal: RoomPrincipal = person;
+        if (body.as !== undefined) {
+          if (!caller.operator) return json({ error: 'as-requires-operator', message: 'posting as an agent needs the operator credential on this host' }, 403);
+          if (!isAgentAddress(body.as)) return json({ error: 'bad-agent', message: 'as must be an agent address' }, 400);
+          principal = { kind: 'agent', address: body.as };
+        }
+        const to = Array.isArray(body.to) ? body.to.filter((t): t is string => typeof t === 'string') : undefined;
+        return fromResult(ledger.post(principal, roomId, {
+          body: typeof body.body === 'string' ? body.body : '',
+          ...(to ? { to } : {}),
+          ...(typeof body.replyTo === 'string' ? { replyTo: body.replyTo } : {}),
+          ...(typeof body.thread === 'string' ? { thread: body.thread } : {}),
+          ...(body.as !== undefined ? { kind: 'answer' as const } : {}),
+          ...(body.card && typeof body.card === 'object' ? { card: body.card as { options: { key: string; label: string }[]; decisionRef?: string } } : {}),
+        }), (outcome) => ({ message: outcome.message, routed: outcome.route, notInvited: outcome.notInvited }));
+      }
+      return json({ error: 'method-not-allowed' }, 405);
+    },
+  };
+}

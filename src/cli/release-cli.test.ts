@@ -2992,4 +2992,43 @@ describe('LBY-VERSION-OPEN-MISMATCH — --version 의 since 는 --open 과 같�
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('release run forwards --gate-pod-pool and --op-approval-marker without editing config', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-cli-run-flags-'));
+    try {
+      mkdirSync(join(dir, 'release', '0.10.0'), { recursive: true });
+      writeFileSync(join(dir, 'release', '0.10.0', 'release.json'), JSON.stringify({ version: '0.10.0', publishedAt: 'now' }));
+      const cli = new Command();
+      registerReleaseCommands(cli, { ledgerRoot: dir, config: {}, assertCliCurrent: () => {} });
+      const lines: string[] = [];
+      const out = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => {
+        lines.push(String(chunk).trim());
+        const done = typeof encodingOrCallback === 'function' ? encodingOrCallback : callback;
+        if (typeof done === 'function') done();
+        return true;
+      }) as typeof process.stdout.write);
+      const err = spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await cli.parseAsync([
+          'release', 'run',
+          '--version', '0.11.0',
+          '--dry-run',
+          '--json',
+          '--gate-pod-pool', 'pool-cli@synth-host:2',
+          '--op-approval-marker', 'OP: dry-run rehearsal marker',
+        ], { from: 'user' });
+      } finally {
+        out.mockRestore();
+        err.mockRestore();
+      }
+      const parsed = JSON.parse(lines.at(-1) ?? '{}') as { ok?: boolean; dryRun?: boolean; input?: { gatePodPool?: string; opApprovalMarker?: string; gateExecutor?: string } };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.dryRun).toBe(true);
+      expect(parsed.input?.gatePodPool).toBe('pool-cli@synth-host:2');
+      expect(parsed.input?.opApprovalMarker).toBe('OP: dry-run rehearsal marker');
+      expect(parsed.input?.gateExecutor).toBe('pod');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

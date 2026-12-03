@@ -1,0 +1,33 @@
+# LAND-CHECKS-REMOTE-BY-CAPACITY (0.4.5 P0)
+#
+# S: the land command's isolation gate ran on the HQ host itself (load 80–110 on gcp1), and land-time tsc hosts were tried in the
+#    ledger order of hosts.pregate — mbp first, slow, while gcp4 (32 cores) sat at load 2.
+# C: the tsc preflight already shipped a git bundle to a remote host; the isolation gate did not, and nothing ranked hosts by room.
+# Q: how do both checks run where the capacity is, with HQ doing only the git merge?
+# A: this file ⊕ src/land-graph/land-check-hosts.ts (capacity ranking over the guardian's resource facts) ⊕
+#    src/land-graph/land-checks-remote.ts (one bundle → scp → `ssh host bash -s` runner) ⊕ scripts/land/*-remote.sh.
+#    graphs/ops/direct-land.yaml calls the runner; the land graph's LAND_TSC_HOSTS uses the same ranking.
+schema: 1
+
+ssh_connect_timeout_sec: 10
+copy_timeout_sec: 60          # one bundle scp (head ⊕ main since their merge base)
+timeout_sec:
+  tsc: 900                    # same bound as the old enqueue-tsc-preflight.sh (LAND_TSC_TIMEOUT default)
+  isolation: 900
+
+# Per-host heavy-check slots from RAM (src/land-graph/land-checks-remote.ts slotVerdict · one read-only ssh probe before each check).
+# 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
+#   cap   = floor((MemTotal − mem_reserve_gb) / mem_gb[kind]) — running tsc and isolation gates share it by their GB
+#   avail = MemAvailable − mem_reserve_gb must hold one more check (covers a pregate/gate tsc of up to ~25 GB the count cannot see)
+# A host without a free slot is skipped (next host by capacity) · every host full → unmeasured reason=no-free-slot (next tick).
+slots:
+  mem_reserve_gb: 16          # OS ⊕ the host's own seats/hands — never handed to land checks
+  mem_gb:
+    tsc: 9                    # one full `tsc --noEmit` of this repo (7–9 GB measured 12-03 · NODE_OPTIONS 12 GB ceiling)
+    isolation: 3              # one ci-isolation-hardcode-gate run on the merge result
+
+# Which host runs a check (src/land-graph/land-check-hosts.ts rankHostsByCapacity). Facts = `eln world facts get host.<h>`.
+capacity:
+  min_free_cores: 4           # ncpu − load1 below this = busy (skipped)
+  max_load_per_cpu: 0.85      # load1 / ncpu above this = busy (skipped)
+  max_fact_age_min: 15        # an older load fact counts as unmeasured (ranked after the measured hosts, never dropped)

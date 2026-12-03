@@ -1,0 +1,3 @@
+# subagent-body.yaml has no command recipes — every step is an in-process handler (subagent-work · subagent-verify) or a
+# decision node. The runner reads a recipes.yaml beside each graph; this one is intentionally empty.
+{}

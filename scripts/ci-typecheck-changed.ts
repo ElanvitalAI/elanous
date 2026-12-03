@@ -27,6 +27,9 @@ import {
 import { TSC_OOM_RETRY_HEAP_MB, TSC_HEAP_MB, tscEnv } from '../src/typecheck-ratchet.js';
 import { runIncrementalCachedTsc } from './tsc-incremental-cache.js';
 import type { GateRemoteFlags } from '../src/self-implement/gate-remote.js';
+import { hostsFor } from '../src/kit/resource-facts/route.js';
+import type { SlotKind } from '../src/kit/tsc-radius/index.js';
+import { loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../src/kit/tsc-radius/live.js';
 
 /** Inherited GIT_DIR / GIT_WORK_TREE would make `--cwd <other tree>` still read the launcher's repo. */
 function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -981,6 +984,10 @@ export type GateIo = {
   allowMissingCheckoutDependencies?: boolean;
   /** Changed gate sources → themselves plus their direct importers. Defaults to the repository import-graph reader. */
   affectedRoots?: (cwd: string, changed: ReadonlySet<string>) => AffectedRoots;
+  /** TSC-RADIUS: narrow the PWA env pass to the affected roots. Default = on for real runs, off under an injected runTscCmd (those seams pin commands). */
+  narrowPwaEnv?: boolean;
+  /** TSC-RADIUS: the tsgo script to judge with first (seam). Default = the pinned tsgo installed in the tree; none under injected runTscCmd. */
+  tsgoScript?: string;
   log: (message: string) => void;
   warn: (message: string) => void;
   error: (message: string) => void;
@@ -1145,7 +1152,11 @@ export function runGate(io: Partial<GateIo> = {}): void {
     log(`[tsc-gate] PASS — 변경된 .ts 파일 없음 · base=${base} · head=${head} · 전체 diff 파일 ${diffCount}개 · diff .ts ${diffTsCount}개 · 수집 .ts 0개; tsc 실행 없이 통과.`);
     return;
   }
-  const fieldCheck = requiredExportFields(changed, base);
+  // apps/desktop/** is its own Electron package, outside every config this gate runs (root and pwa-env exclude it), so an
+  // export shape change there cannot break anything this gate checks — it must not promote the repository-wide run.
+  // (DESKTOP-BROWSER-SPACES-HANDOFF: a desktop-only policy field promoted to full tsc and timed out at 900 s on gcp3/gcp4.)
+  const promotionCandidates = new Set([...changed].filter((file) => !file.startsWith('apps/desktop/')));
+  const fieldCheck = requiredExportFields(promotionCandidates, base);
   const requiredFields = Array.isArray(fieldCheck) ? fieldCheck : fieldCheck.fields;
   if (!Array.isArray(fieldCheck) && fieldCheck.failure) {
     error(`[tsc-gate] ⛔ 필수 export 필드 판정 실패 — ${fieldCheck.failure}`);
@@ -1262,10 +1273,44 @@ export function runGate(io: Partial<GateIo> = {}): void {
   const pwaEnvCommand = `${tscBin} --noEmit -p tsconfig.pwa-env.json`;
   const cacheDir = (io.env ?? process.env).ELANOUS_TSC_CACHE_DIR;
   const cacheEnabled = !!cacheDir && !io.runTscCmd && base !== 'injected test seam';
+  // TSC-RADIUS slot ledger (graphs/policies/tsc-radius.yaml): every real tsc of this gate holds a per-host slot sized by its kind, so
+  // pregate · land preflight · fleet children on one host never start more typecheck than its RAM holds (12-04 gcp4 OOM · 39 tsc).
+  // An injected runTscCmd (unit seams) runs without the ledger.
+  const slotKind = (config: string): SlotKind => config === TYPECHECK_GATE_CONFIG ? 'gate-full'
+    : config === 'tsconfig.pwa-env.json' || config === 'apps/pwa/tsconfig.json' ? 'pwa-env' : 'affected';
+  const slottedRun = (config: string) => (cmd: string): TscRun => {
+    if (io.runTscCmd) return runTscCmd(cmd);
+    const r = withTscSlot(slotKind(config), `pregate:${(head ?? 'head').slice(0, 12)}`, () => runTscCmd(cmd), log);
+    return 'refused' in r ? { out: '', ran: false, why: `tsc slot 없음 — ${r.refused} (호스트 RAM 상한 · 다른 호스트로 다시)` } : r;
+  };
+  // TSC-RADIUS judge: tsgo (graphs/policies/tsc-radius.yaml `compiler:` · pinned version installed in this tree) runs first; a tsgo
+  // PASS is the verdict (measured 3–5× faster at half the RAM). A tsgo FAIL / no verdict is confirmed by tsc — so a red gate always
+  // reads tsc's diagnostics, and tsgo-only diagnostics never block. tsc-only diagnostics on a tsgo PASS are left to the daily main
+  // full-tsc safety net. Unit seams (injected runTscCmd / resolveTscScript) keep the tsc-only path.
+  const tsgoScript = io.tsgoScript ?? (io.runTscCmd || io.resolveTscScript ? undefined : (() => {
+    try { const judge = resolveCompiler(cwd, loadTscRadiusPolicy()); return judge.compiler.name === 'tsgo' ? judge.script : (log(`[tsc-gate] 판정 컴파일러 = tsc (${judge.compiler.fallback})`), undefined); }
+    catch { return undefined; }
+  })());
+  const tsgoBin = tsgoScript ? `${shellArg(process.execPath)} ${shellArg(tsgoScript)}` : undefined;
   const checkedTsc = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
-    if (!cacheEnabled) return runTscCmd(command);
+    if (tsgoBin && command.startsWith(tscBin)) {
+      const fastCommand = `${tsgoBin}${command.slice(tscBin.length)}`;
+      const fast = io.runTscCmd ? runTscCmd(fastCommand) : (() => {
+        const r = withTscSlot(slotKind(config), `pregate:${(head ?? 'head').slice(0, 12)}`, () => runTscCmd(fastCommand), log, 'tsgo');
+        return 'refused' in r ? { out: '', ran: false, why: `tsgo slot 없음 — ${r.refused}` } as TscRun : r;
+      })();
+      if (fast.ran && inspectTscResult(fast, scope, baseline, () => {}, () => {}, wholeRepository, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure)) {
+        log(`[tsc-gate] 판정 = tsgo PASS (${config})`);
+        return fast;
+      }
+      log(`[tsc-gate] tsgo ${fast.ran ? 'FAIL' : `못 잼(${fast.why ?? '?'})`} (${config}) → tsc 로 확정한다.`);
+    }
+    return checkedTscOnly(command, config, scope, excluded, included, promotionBaseline, excludeTests);
+  };
+  const checkedTscOnly = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
+    if (!cacheEnabled) return slottedRun(config)(command);
     return runIncrementalCachedTsc({
-      cwd, base, head, changed, config, command, cacheDir: cacheDir!, run: runTscCmd, log,
+      cwd, base, head, changed, config, command, cacheDir: cacheDir!, run: slottedRun(config), log,
       decision: (result) => result.ran && inspectTscResult(result, scope, baseline, () => {}, () => {}, wholeRepository, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure),
     });
   };
@@ -1316,7 +1361,22 @@ export function runGate(io: Partial<GateIo> = {}): void {
   }
   if (runsPwaEnv) {
     log(`[tsc-gate] PWA env 패스 — 루트 비시험 ${nonTestRootChanged.size}개 (Next ProcessEnv 선언 포함).`);
-    const pwaEnvTsc = checkedTsc(pwaEnvCommand, 'tsconfig.pwa-env.json', pwaEnvScope, rootExcludedPrefixes, [], pwaEnvPromotionBaseline, true);
+    // TSC-RADIUS: the PWA env pass judges only the changed non-test files (pwaEnvScope), so its program needs only the same affected
+    // roots as the root pass (minus tests) ⊕ the Next ProcessEnv mirror — not every .ts of the repository (measured 12-04 aws1: PR body).
+    // Narrowed only when the root pass is affected AND every changed non-test file is one of its roots (a file outside src/scripts/test
+    // has no import graph here → whole pass).
+    const envRoots = (io.narrowPwaEnv ?? !io.runTscCmd) && rootPlan.mode === 'affected' && !wholeRepository &&[...nonTestRootChanged].every((file) => rootPlan.mode === 'affected' && rootPlan.roots.includes(file))
+      ? rootPlan.roots.filter((file) => !isTestTypeScriptFile(file) && !file.startsWith('test/')) : undefined;
+    let pwaEnvConfig: string | undefined;
+    if (envRoots) {
+      pwaEnvConfig = cacheEnabled ? 'tsconfig.pwa-env-roots.incremental.json' : `tsconfig.pwa-env-roots.${process.pid}.${Date.now()}.json`;
+      try { writeFileSync(join(cwd, pwaEnvConfig), JSON.stringify({ extends: './tsconfig.pwa-env.json', include: ['types/next-process-env-mirror.d.ts', 'src/**/*.d.ts', 'scripts/**/*.d.ts'], files: envRoots }, null, 2), { flag: 'wx' }); }
+      catch { pwaEnvConfig = undefined; }
+    }
+    if (pwaEnvConfig) log(`[tsc-gate] PWA env 범위 = 영향 루트 ${envRoots!.length}개 (저장소 전체 대신).`);
+    let pwaEnvTsc: TscRun;
+    try { pwaEnvTsc = checkedTsc(pwaEnvConfig ? `${tscBin} --noEmit -p ${pwaEnvConfig}` : pwaEnvCommand, pwaEnvConfig ?? 'tsconfig.pwa-env.json', pwaEnvScope, rootExcludedPrefixes, [], pwaEnvPromotionBaseline, true); }
+    finally { if (pwaEnvConfig) rmSync(join(cwd, pwaEnvConfig), { force: true }); }
     unmeasured = unmeasured || !pwaEnvTsc.ran;
     passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], pwaEnvPromotionBaseline, true) && passed;
   }
@@ -1374,10 +1434,15 @@ export function forbidFullTypecheckOnLocal(env: NodeJS.ProcessEnv, host: string,
 
 export const defaultTypecheckRemote = forbidFullTypecheckOnLocal;
 
-export function typecheckDispatchFlags(flags: GateRemoteFlags, env: NodeJS.ProcessEnv, host: string, cwd: string): GateRemoteFlags {
+/** CLOUD-HQ-FORMAL: the tsc host the resource facts route first (role gate · available · never the HQ) — no office default. */
+export const routedTypecheckHost = (): string | undefined => hostsFor('tsc')[0];
+
+export function typecheckDispatchFlags(flags: GateRemoteFlags, env: NodeJS.ProcessEnv, host: string, cwd: string, routed: () => string | undefined = routedTypecheckHost): GateRemoteFlags {
   if (!defaultTypecheckRemote(env, host, cwd)) return flags;
-  if (flags.local) return { ...flags, error: 'HQ heavy typecheck cannot run with --local; omit it to route to ELANOUS_TYPECHECK_REMOTE (default msb1).' };
-  return flags.remote === undefined ? { ...flags, remote: env.ELANOUS_TYPECHECK_REMOTE?.trim() || 'msb1' } : flags;
+  if (flags.local) return { ...flags, error: 'HQ heavy typecheck cannot run with --local; omit it to route to ELANOUS_TYPECHECK_REMOTE (default: the routed tsc host · eln world facts get hosts.tsc).' };
+  if (flags.remote !== undefined) return flags;
+  const remote = env.ELANOUS_TYPECHECK_REMOTE?.trim() || routed();
+  return remote ? { ...flags, remote } : { ...flags, error: 'HQ heavy typecheck: no tsc host is routable (every gate host unavailable in resource facts) — set ELANOUS_TYPECHECK_REMOTE or bring a gate host back.' };
 }
 
 // ── WSL-GATE-ENV (0.2.36) — base 환경 해석 · 원격 push 실패 «원인» 보고 ─────────────────────────

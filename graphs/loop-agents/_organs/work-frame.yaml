@@ -1,0 +1,30 @@
+# Elan organ — the work frame (ELAN-ORGANS slice 2 · 대표 12-03 21:11 «엘란 안에 그래프 노드 · 그래프 러너 내장 · 외부 감독 · 런닥터·부검 ARG»).
+# Every organ's task-Elan work compiles to one graph-runner v2 graph (src/kit/elan-organ/graph.ts compileOrganGraph):
+#   per verb X (organ.yaml verbs · calls from the verb catalog graphs/units/verbs/verbs.yaml):
+#     X (subgraph · catalog call) --success exit--> next verb | --any other exit--> X-note --> X-autopsy
+#     X-autopsy (subgraph · autopsy) --route--> per autopsy_routes below
+#     X-supervise (agent · supervise recipe · emits the repair event) --outcome--> per supervise_routes
+#   X-resume subscribes to the repair event from X-supervise (action wake): the supervisor's dispatch appends a recovery node before X
+#   runs again (runner appendGraph · its reason lands in the run ledger).
+# Route words: `supervise` = X-supervise · `resume` = X-resume · `retry` = X · `next` = the next verb (or the done terminal) · anything else = a terminal.
+# This file is the frame's policy: node names, terminals, routes — no organ code carries them.
+version: 1
+repair_event: organ.repair.requested
+success_exits: [done, launched]
+autopsy_call: autopsy@1
+autopsy_contract: { inputs: [ask, context, prior], outputs: [result, evidence] }
+# inner step budget of one subgraph call (by unit call · default for the rest) — verify loops gate↔review↔rework
+inner_steps: { default: 4, verb-verify@1: 24, autopsy@1: 3 }
+supervise_recipe: 'handler:organ-supervise'
+resume_recipe: 'handler:organ-resume'      # X-supervise --repair--> X-resume (the event subscriber · its appended recovery runs, then X again)
+note_recipe: 'handler:organ-failure-note'   # X --failure--> X-note (keeps the failed step's evidence for the autopsy) --> X-autopsy
+recover_recipe: 'handler:organ-recover'
+done_terminal: done
+blocked_terminal: blocked
+terminals:                              # status = the run status the runner reports when the run ends there
+  - { node_id: done, kind: gate, status: done }
+  - { node_id: needs-human, kind: hitl, status: failed }
+  - { node_id: blocked, kind: gate, status: failed }
+  - { node_id: failed, kind: gate, status: failed }
+autopsy_routes: { recover: supervise, re-author: supervise, split: supervise, land-repair: supervise, no-action: next, needs-human: needs-human }
+supervise_routes: { repair: resume, blocked: blocked, escalate: needs-human }

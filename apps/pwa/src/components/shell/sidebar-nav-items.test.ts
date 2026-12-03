@@ -12,7 +12,7 @@ import {
 } from './sidebar-nav-items';
 
 const app = resolve(dirname(import.meta.path), '../../app');
-const retainedRoutes = ['/', '/404', '/agents', '/apps', '/apps/report', '/board', '/chat', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/ops/release', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/term', '/vault', '/voice-notes'];
+const retainedRoutes = ['/', '/404', '/agents', '/apps', '/apps/report', '/board', '/chat', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/ops/release', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/term', '/vault', '/voice-notes', '/work'];
 
 function builtRoutes(directory = app): string[] {
   const pages: string[] = [];
@@ -33,10 +33,10 @@ function builtRoutes(directory = app): string[] {
 describe('PWA screens-out navigation', () => {
   test('keeps the public screens, member board and App Studio destinations', () => {
     expect(SIDEBAR_NAV_ITEMS.map((item) => item.href)).toEqual([
-      '/chat', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials',
+      '/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials',
     ]);
-    expect(new Set(SIDEBAR_NAV_ITEMS.map((item) => item.href)).size).toBe(11);
-    expect(NAV_GROUPS.map((group) => group.id)).toEqual(['talk', 'work', 'make', 'files', 'settings']);
+    expect(new Set(SIDEBAR_NAV_ITEMS.map((item) => item.href)).size).toBe(12);
+    expect(NAV_GROUPS.map((group) => group.id)).toEqual(['talk', 'rooms', 'work', 'make', 'files', 'settings']);
   });
 
   test('retained pages are fully accounted for by menu and foundations', () => {
@@ -61,9 +61,9 @@ describe('PWA screens-out navigation', () => {
       const groups = visibleNavGroups(SIDEBAR_NAV_ITEMS, prefs, role, { showBeta });
       return [...groups.main, ...groups.labs, ...groups.hidden].map((item) => item.href);
     };
-    expect(hrefs('owner')).toEqual(['/chat', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials']);
-    expect(hrefs('general')).toEqual(['/chat', '/board', '/term', '/editor', '/settings']);
-    expect(hrefs('general', true)).toEqual(['/chat', '/live-run', '/board', '/term', '/editor', '/apps', '/vault', '/voice-notes', '/settings']);
+    expect(hrefs('owner')).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials']);
+    expect(hrefs('general')).toEqual(['/chat', '/rooms', '/board', '/term', '/editor', '/settings']);
+    expect(hrefs('general', true)).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/vault', '/voice-notes', '/settings']);
     expect(hrefs('contributor')).toEqual(hrefs('owner').filter((href) => href !== '/credentials'));
     for (const role of ['owner', 'contributor', 'general'] as const) {
       expect(visibleNavGroups(SIDEBAR_NAV_ITEMS, prefs, role).main.map((item) => item.href))

@@ -40,7 +40,7 @@ test('the resume after the restart re-downloads the kit at sign-in, with no scri
 });
 
 test('the check prints the three tool lines and the line for IT', () => {
-  for (const row of ['$rows.Elanous =', '$rows.Codex =', '$rows.Claude =']) expect(kit).toContain(row);
+  for (const row of ['$rows.Elanous =', '$rows.Tools =', '$rows.SignIn =']) expect(kit).toContain(row);
   expect(kit).toContain("Write-Host 'Send this line to your IT team:'");
 });
 
@@ -50,4 +50,24 @@ test('the desktop onboarding page and the customer guide hand out the same line'
   const guide = readFileSync(join(import.meta.dir, '../docs/conductor/WINDOWS-LAB-SETUP-GUIDE.md'), 'utf8');
   expect(page).toContain(line.replaceAll('"', '&quot;'));
   expect(guide).toContain(line);
+});
+
+test('12-03 clean VM frictions stay fixed: no Ubuntu metrics question, eln on the non-login PATH, progress dots', () => {
+  expect(kit).toContain("$consentKey = 'HKCU:\\Software\\Canonical\\Ubuntu'");
+  expect(kit).toContain("-Name 'UbuntuInsightsConsent' -Value 0 -PropertyType DWord");
+  expect(kit).toContain('sudo -n ln -sf "$HOME/.local/share/elanous/bin/$b" "/usr/local/bin/$b"');
+  expect(kit).toContain("while (-not $process.WaitForExit(15000)) {");
+  expect(kit).toContain("if ($script:ElanousKitProgress) { Write-Host -NoNewline '.'; $dots = $true }");
+});
+
+test('Ubuntu is a work place too: official Codex CLI and agy installers, Windows browser for sign-in links', () => {
+  expect(kit).toContain("command -v codex >/dev/null 2>&1 || npm install -g @openai/codex");
+  expect(kit).toContain('curl -fsSL https://antigravity.google/cli/install.sh -o "$t"');
+  expect(kit).toContain('if ! bash "$t" </dev/null; then');
+  expect(kit).not.toContain('install.sh | bash </dev/null');
+  expect(kit).toContain('sudo -n ln -sf "$HOME/.local/bin/agy" /usr/local/bin/agy');
+  expect(kit).toContain('[ -n "$BROWSER" ] || export BROWSER=/usr/local/bin/elanous-open-url');
+  expect(kit).toContain("signed in: $signed (one subscription is enough)");
+  expect(kit).toContain("printf '%s' \"$e\" | grep -q 'openai-codex'");
+  expect(kit).toContain('echo "agy skipped on $(uname -m) (Windows on ARM)"');
 });

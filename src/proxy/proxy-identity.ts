@@ -22,7 +22,7 @@
  *          수복과 인계 = a refusal names the fix (`eln proxy grant CLAUDE-OP --runtime <pid>` from your own terminal).
  */
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const PROXY_PRINCIPAL = 'CLAUDE-OP';
@@ -63,13 +63,79 @@ export function proxyDir(stateRoot: string): string { return join(stateRoot, 'pr
 export function proxyGrantsFile(stateRoot: string): string { return join(proxyDir(stateRoot), 'grants.json'); }
 export function proxyAuditFile(stateRoot: string): string { return join(proxyDir(stateRoot), 'audit.jsonl'); }
 
-/** The live process lookup (Darwin proc_pidinfo — kernel-observed, never a request field). Undefined off Darwin. */
+/**
+ * The live process lookup — kernel-observed, never a request field. Darwin: proc_pidinfo. Linux: procfs
+ * (`linuxProcLookup`). Any other platform: undefined for every pid (every walk then fails closed).
+ */
 export function defaultProcLookup(): ProcLookup {
+  if (process.platform === 'linux') return linuxProcLookup();
   return (pid) => {
     try {
       const { runtimeProcessIdentity } = require('../els/seat-runtime.js') as typeof import('../els/seat-runtime.js');
       return runtimeProcessIdentity(pid);
     } catch { return undefined; }
+  };
+}
+
+/** Reads one procfs file (undefined when it cannot be read — the caller fails closed). Injectable: tests pass a fake /proc. */
+export type ProcFsRead = (path: string) => string | undefined;
+const realProcRead: ProcFsRead = (path) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
+
+/** `Key:\tvalue` lines of /proc/<pid>/status. */
+function procStatusFields(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of text.split('\n')) { const i = line.indexOf(':'); if (i > 0) out.set(line.slice(0, i), line.slice(i + 1).trim()); }
+  return out;
+}
+
+/** starttime (field 22, clock ticks since boot) of /proc/<pid>/stat — read after the last `)`: comm may hold spaces or parens. */
+function procStartTicks(stat: string | undefined): string | undefined {
+  if (!stat) return undefined;
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return undefined;
+  const ticks = stat.slice(close + 1).trim().split(/\s+/)[19];
+  return ticks && /^\d+$/.test(ticks) ? ticks : undefined;
+}
+
+/**
+ * Linux ProcLookup over procfs (CLAUDE-OP proxy on a Linux HQ host · 12-03): Uid (effective, like Darwin pbi_uid) · PPid ·
+ * Name from /proc/<pid>/status, start = `<boot>:<starttime ticks>` — boot = the first 48 bits of
+ * /proc/sys/kernel/random/boot_id (a reused pid after a reboot is a different start). The stat file is read twice around
+ * the status read: a pid recycled mid-read is a start mismatch → undefined. Zombies, a missing file or any unparsable
+ * field → undefined (the existing fail-closed paths). Unlike proc_pidinfo, procfs shows another account's processes
+ * (root tailscaled · sshd) unless /proc is mounted hidepid — then they are unreadable and the walk fails closed as before.
+ */
+export function linuxProcLookup(read: ProcFsRead = realProcRead): ProcLookup {
+  return (pid) => {
+    if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
+    const bootHex = (read('/proc/sys/kernel/random/boot_id') ?? '').replace(/[^0-9a-f]/gi, '').slice(0, 12);
+    if (bootHex.length !== 12) return undefined;
+    const before = procStartTicks(read(`/proc/${pid}/stat`));
+    const statusText = read(`/proc/${pid}/status`);
+    const after = procStartTicks(read(`/proc/${pid}/stat`));
+    if (!before || before !== after || !statusText) return undefined;
+    const f = procStatusFields(statusText);
+    const name = f.get('Name') ?? '';
+    const ppid = Number(f.get('PPid'));
+    const uid = Number((f.get('Uid') ?? '').split(/\s+/)[1]);
+    if (Number(f.get('Pid')) !== pid || (f.get('State') ?? '').startsWith('Z') || !name || !Number.isSafeInteger(ppid) || ppid < 0 || !Number.isSafeInteger(uid) || uid < 0) return undefined;
+    return { pid, ppid, uid, start: `${Number.parseInt(bootHex, 16)}:${before}`, name };
+  };
+}
+
+/** Linux ProcMetaLookup: owner uid ⊕ parent from /proc/<pid>/status, argv[0] = the first NUL field of /proc/<pid>/cmdline. */
+export function linuxProcMeta(read: ProcFsRead = realProcRead): ProcMetaLookup {
+  return (pid) => {
+    if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
+    const statusText = read(`/proc/${pid}/status`);
+    if (!statusText) return undefined;
+    const f = procStatusFields(statusText);
+    const uid = Number((f.get('Uid') ?? '').split(/\s+/)[1]);
+    const ppid = Number(f.get('PPid'));
+    if (Number(f.get('Pid')) !== pid || !Number.isSafeInteger(uid) || uid < 0 || !Number.isSafeInteger(ppid) || ppid < 0) return undefined;
+    // An unreadable or empty cmdline is an empty argv0 — humanTerminalPreflight refuses on it (never name-only).
+    const argv0 = (read(`/proc/${pid}/cmdline`) ?? '').split('\0')[0] ?? '';
+    return { uid, ppid, argv0 };
   };
 }
 
@@ -161,6 +227,10 @@ export function defaultSessionProbe(): SessionProbe {
   return {
     names: (pid) => { const a = meta(pid)?.argv0; return a ? [baseName(a)] : []; },
     cwd: (pid) => {
+      if (process.platform === 'linux') {
+        if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
+        try { return readlinkSync(`/proc/${pid}/cwd`); } catch { return undefined; }
+      }
       try {
         const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
         const r = spawnSync('/usr/sbin/lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 5_000 });
@@ -225,7 +295,7 @@ function verifyGrantedCaller(input: VerifyInput): ProxyVerdict {
   if (!(Date.parse(grant.expiresAt) > now)) return { ok: false, reason: 'expired', line: `proxy: the ${principal} grant expired at ${grant.expiresAt} · ${fix}` };
   const lookup = input.lookup ?? defaultProcLookup();
   const live = lookup(grant.runtime.pid);
-  if (live === undefined && lookup(input.pid ?? process.pid) === undefined) return { ok: false, reason: 'no-lookup', line: 'proxy: this host cannot observe process identity — proxy authority is local to the granting Mac' };
+  if (live === undefined && lookup(input.pid ?? process.pid) === undefined) return { ok: false, reason: 'no-lookup', line: 'proxy: this host cannot observe process identity — proxy authority is local to the granting host' };
   if (!live || live.start !== grant.runtime.start || live.uid !== grant.runtime.uid) return { ok: false, reason: 'runtime-gone', line: `proxy: the granted ${principal} process (pid ${grant.runtime.pid}) is gone or was replaced · ${fix}` };
   const chain = ancestorChain(input.pid ?? process.pid, lookup);
   if (input.expectStart !== undefined && chain[0]?.start !== input.expectStart) return { ok: false, reason: 'not-descendant', line: 'proxy: the calling process changed while it was being identified' };
@@ -251,6 +321,7 @@ export interface ProcMeta { readonly uid: number; readonly ppid: number; readonl
 export type ProcMetaLookup = (pid: number) => ProcMeta | undefined;
 
 export function defaultProcMeta(): ProcMetaLookup {
+  if (process.platform === 'linux') return linuxProcMeta();
   return (pid) => {
     if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
     try {
@@ -265,7 +336,11 @@ export function defaultProcMeta(): ProcMetaLookup {
   };
 }
 
-/** Account-boundary processes: an unreadable parent above one of these is the system side of a login (complete). */
+/**
+ * Account-boundary processes: an unreadable parent above one of these is the system side of a login (complete).
+ * tailscale ssh (Linux HQ) is not listed: procfs reads its root `tailscaled be-child ssh-monitor`, so the walk completes on
+ * the uid change (another account) — the same-uid `tailscaled be-child ssh` below it is only walked through (not an agent name).
+ */
 const LOGIN_BOUNDARY_NAMES: readonly string[] = ['sshd-session', 'sshd', 'login'];
 
 /** The names a process answers to: its kernel name and its argv[0] (both base names). */

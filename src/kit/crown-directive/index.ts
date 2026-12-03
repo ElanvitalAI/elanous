@@ -15,7 +15,7 @@
 //    ③ expiry — past `expiresAt` the card stops refusing; `forgetExpired` removes its memory card.
 //
 // 세 얼굴: 관측 = debug.log('crown-directive', …) ⊕ cards.jsonl · 인지 = active card × seat × cell pattern (pure) ·
-//          수복과 인계 = an unreadable ledger/policy never blocks an action (logged) · a memory write failure keeps the ledger card
+//          수복과 인계 = an unreadable ledger/policy blocks a guarded action (logged) · a memory write failure keeps the ledger card
 //          (the check still holds) · the refusal names how it ends (expiry · a new directive).
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -102,7 +102,7 @@ export function directiveCardOf(input: { source: string; quote: string; scope: s
   const recorded = Date.parse(input.recordedAt);
   const until = input.shape?.until && Number.isFinite(Date.parse(input.shape.until)) ? new Date(Date.parse(input.shape.until)).toISOString() : new Date(recorded + policy.defaultExpiryH * 3_600_000).toISOString();
   return {
-    id: `dc-${createHash('sha256').update(input.source).digest('hex').slice(0, 12)}`, source: input.source, quote: clip(input.quote, 600), scope: clip(input.scope, 200),
+    id: `dc-${createHash('sha256').update(input.source).digest('hex').slice(0, 12)}`, source: input.source, quote: input.quote, scope: clip(input.scope, 200),
     seats: input.shape?.seats ?? [], only: input.shape?.only ?? [], never: input.shape?.never ?? [],
     actions: input.shape?.actions?.length ? input.shape.actions : policy.guardedActions, expiresAt: until, recordedAt: new Date(recorded).toISOString(),
   };
@@ -353,19 +353,45 @@ export function noteDirective(stateRoot: string, input: { source: string; quote:
   } catch (error) { log('note-failed', { source: input.source, error: String(error).slice(0, 160) }); return null; }
 }
 
-/** Live check for an action door (seat assign · checklist owner): latest-wins evaluation + conflict notice. Fail-open. */
+/** Read every ledger row strictly at the action boundary: unknown state is not an empty set. */
+function readGuardCards(stateRoot: string): DirectiveCard[] {
+  const seen = new Map<string, DirectiveCard>();
+  let contents: string;
+  try {
+    contents = readFileSync(directiveCardsPath(stateRoot), 'utf8');
+  } catch (error) {
+    // The existing writer creates the directory and ledger lazily on the first card.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const lines = contents.split('\n');
+  for (const [i, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    const c = JSON.parse(line) as DirectiveCard;
+    const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.trim().length > 0);
+    if (!c || typeof c !== 'object' || !['id', 'source', 'quote', 'scope'].every((k) => typeof (c as unknown as Record<string, unknown>)[k] === 'string' && ((c as unknown as Record<string, string>)[k] ?? '').trim()) ||
+      !strings(c.seats) || !strings(c.only) || !strings(c.never) || !strings(c.actions) || !c.actions.length ||
+      typeof c.expiresAt !== 'string' || !Number.isFinite(Date.parse(c.expiresAt)) || typeof c.recordedAt !== 'string' || !Number.isFinite(Date.parse(c.recordedAt))) {
+      throw new Error(`invalid directive ledger row ${i + 1}`);
+    }
+    if (!seen.has(c.id)) seen.set(c.id, c);
+  }
+  return [...seen.values()];
+}
+
+/** Live check for an action door (seat assign · checklist owner): latest-wins evaluation + conflict notice. Fail-closed. */
 export function liveDirectiveCheck(q: DirectiveQuery, deps: { stateRoot: string; seatState: string; now?: Date }): DirectiveEvaluation {
   try {
     const p = loadCrownDirectivePolicy();
     if (!p.guardedActions.includes(q.action)) return { refusal: null, winner: null, conflicts: [], conflictLine: null };
-    return evaluateDirective(readDirectiveCards(deps.stateRoot), q, (deps.now ?? new Date()).getTime(), (seat) => roleSummary(deps.seatState, seat, p));
+    return evaluateDirective(readGuardCards(deps.stateRoot), q, (deps.now ?? new Date()).getTime(), (seat) => roleSummary(deps.seatState, seat, p));
   } catch (error) {
     log('check-failed', { seat: q.seat, cell: q.cellId, error: String(error).slice(0, 160) });
-    return { refusal: null, winner: null, conflicts: [], conflictLine: null };
+    return { refusal: `${CROWN} 지시 대조 불가 — ${q.action} 거절 · 원장/정책을 확인한 뒤 다시 시도 (${String(error).slice(0, 160)})`, winner: null, conflicts: [], conflictLine: null };
   }
 }
 
-/** Live check for an action door (seat assign · checklist owner): cards at the state root ⊕ the seat's ROLE.md line. Fail-open. */
+/** Live check for an action door (seat assign · checklist owner): cards at the state root ⊕ the seat's ROLE.md line. Fail-closed. */
 export function liveDirectiveRefusal(q: DirectiveQuery, deps: { stateRoot: string; seatState: string; now?: Date }): string | null {
   return liveDirectiveCheck(q, deps).refusal;
 }

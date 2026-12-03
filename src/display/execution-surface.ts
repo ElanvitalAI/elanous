@@ -10,47 +10,14 @@ import type {
   SurfaceId,
   SurfaceOwner,
 } from './types.js';
+import type { ExecutionSurfaceHandle, ExecutionSurfaceSpec, ExecutionTerminal } from './execution-surface-types.js';
 import type { DisplayEventBus } from './events.js';
 import type { FocusManager } from '../primitives/focus-manager/index.js';
 
-export type ExecutionMode = 'pty' | 'batch';
-export type ExecutionPlacement = 'preview' | 'scratch' | 'modal' | 'split';
-
-export interface ExecutionSurfaceSpec {
-  id?: SurfaceId;
-  mode?: ExecutionMode;
-  command?: string;
-  cwd: string;
-  title?: string;
-  focus?: boolean;
-  placement?: ExecutionPlacement;
-  cols?: number;
-  rows?: number;
-  shell?: string;
-  env?: Record<string, string>;
-  termName?: string;
-}
-
-export interface ExecutionTerminal {
-  start(): void;
-  stop(): void;
-  resize(cols: number, rows: number): void;
-  write(bytes: string): void;
-  render(focused?: boolean): string;
-  readonly isAlive: boolean;
-}
-
-export interface ExecutionSurfaceHandle {
-  id: SurfaceId;
-  surface: DisplaySurface;
-  terminal: ExecutionTerminal;
-  start(): void;
-  stop(): void;
-  resize(cols: number, rows: number): void;
-  write(bytes: string): void;
-  render(ctx: RenderCtx): string[];
-  dispose(): void;
-}
+// The spec/handle/terminal contract lives in the type-only leaf (CHAIN-CUT-2); re-exported here unchanged.
+export type {
+  ExecutionMode, ExecutionPlacement, ExecutionSurfaceHandle, ExecutionSurfaceSpec, ExecutionTerminal,
+} from './execution-surface-types.js';
 
 export interface ExecutionSurfaceFactoryOptions {
   display: DisplayHandle;

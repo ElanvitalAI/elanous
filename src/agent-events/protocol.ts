@@ -62,8 +62,8 @@ export type AgentEvent =
   | { readonly kind: 'meta'; readonly model?: string; readonly queue?: number; readonly plan?: string; readonly elapsed?: string; readonly title?: string }
   | { readonly kind: 'notice'; readonly level: 'info' | 'warn' | 'alert'; readonly text: string }
   | { readonly kind: 'child'; readonly action: 'start' | 'progress' | 'status' | 'end'; readonly id: string; readonly source?: ChildSourceName;
-      readonly label?: string; readonly parent?: string; readonly cwd?: string; readonly state?: 'working' | 'blocked' | 'idle';
-      readonly line?: string; readonly ok?: boolean; readonly summary?: string }
+      readonly label?: string; readonly parent?: string; readonly cwd?: string; readonly immediateTab?: boolean;
+      readonly state?: 'working' | 'blocked' | 'idle'; readonly line?: string; readonly ok?: boolean; readonly summary?: string }
   | { readonly kind: 'release' };
 
 export interface AgentEventFrame {
@@ -151,7 +151,8 @@ function readFrame(raw: unknown): ParsedFrame {
       const source = CHILD_SOURCES.find((candidate) => candidate === e.source);
       const state = e.state === 'working' || e.state === 'blocked' || e.state === 'idle' ? e.state : undefined;
       return { ok: true, frame: { ...base, event: { kind: 'child', action, id, ...(source ? { source } : {}), ...optional('label', text(e.label, 80)),
-        ...optional('parent', text(e.parent, 160)), ...optional('cwd', text(e.cwd, 300)), ...(state ? { state } : {}), ...optional('line', text(e.line, 200)),
+        ...optional('parent', text(e.parent, 160)), ...optional('cwd', text(e.cwd, 300)), ...(e.immediateTab === true ? { immediateTab: true } : {}),
+        ...(state ? { state } : {}), ...optional('line', text(e.line, 200)),
         ...(typeof e.ok === 'boolean' ? { ok: e.ok } : {}), ...optional('summary', text(e.summary, 200)) } } };
     }
     case 'release': return { ok: true, frame: { ...base, event: { kind: 'release' } } };

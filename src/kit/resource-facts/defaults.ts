@@ -5,14 +5,16 @@ import type { Caps, HostFact, LlmRouting, ReviewPolicy } from './types.js';
 
 type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu'> & { ncpu?: number | null };
 
-/** Host census 11-27 — mbp = review/hand/pregate host, not in the RES test pre-approval pool; paid set = res-policy cloudHosts
- *  (guardian-agent/hosts.ts LOCAL_HOSTS ⊕ PAID_HOSTS ⊕ pregate.py FALLBACK_HOSTS ⊕ res-policy cloudHosts). */
+/** Host census 11-27 — the last-resort seed only (every use is logged «default used»). Office and cloud hosts alike are
+ *  capacity hosts; whether one answers is the guardian's probe (host-availability.yaml), not this list (CLOUD-HQ-FORMAL). */
 export const DEFAULT_HOSTS: readonly DefaultHost[] = [
   { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 1 },
   { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 2 },
   { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 3 },
   { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 4 },
-  { host: 'mshq', roles: ['hand'], paid: false, paidApproved: false, hq: true, health: 'unknown', priority: 9 },
+  // CLOUD-HQ-FORMAL (대표 12-03): no host is the HQ by default — the HQ is the lease holder ⊕ federation.yaml hq.authorityLocation
+  // (src/hq/declaration.ts → resolveFacts hqHost). The old office HQ is a capacity host like the rest.
+  { host: 'mshq', roles: ['hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 9 },
   { host: 'aws1', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 10 },
   { host: 'aws2', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 11 },
   { host: 'aws3', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 11.5 },
@@ -42,6 +44,8 @@ export const DEFAULT_LLM: LlmRouting = {
     'terra-third': { provider: 'codex', accounts: ['third'], engine: 'terra', model: 'gpt-6.1-terra', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'third' }, owner: 'GUARDIAN' },
     'terra-team': { provider: 'codex', accounts: ['team'], engine: 'terra', model: 'gpt-6.1-terra', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'team' }, owner: 'GUARDIAN' },
     'terra-default': { provider: 'codex', accounts: ['default'], engine: 'terra', model: 'gpt-6.1-terra', cost: 'subscription', owner: 'GUARDIAN' },
+    // BRAIN-GRADES (대표 12-03 «sol 이 더 높은 지능»): the apex judge grade's first step (uses.yaml loop-voice.grades.apex) — codex sol (tier best)
+    'sol-default': { provider: 'codex', accounts: ['default'], engine: 'sol', model: 'gpt-6.1-sol', cost: 'subscription', owner: 'GUARDIAN' },
     'luna-default': { provider: 'codex', accounts: ['default'], engine: 'luna', model: 'gpt-6-luna', cost: 'subscription', owner: 'GUARDIAN' },
     'luna-team': { provider: 'codex', accounts: ['team'], engine: 'luna', model: 'gpt-6-luna', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'team' }, owner: 'GUARDIAN' },
     'luna-third': { provider: 'codex', accounts: ['third'], engine: 'luna', model: 'gpt-6-luna', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'third' }, owner: 'GUARDIAN' },

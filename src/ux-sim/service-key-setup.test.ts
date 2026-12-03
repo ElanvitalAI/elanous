@@ -176,7 +176,7 @@ test('first-run API-key choice never calls the actual OAuth module entrypoint', 
       'oauthSpy.mockClear();',
       "const { runFirstRunProviderSetup } = await import('./src/cli/setup-keys.ts');",
       "const env: Record<string, string | undefined> = {};",
-      "const result = await runFirstRunProviderSetup({ ask: async prompt => prompt === 'Choice: ' ? '3' : '1', askSecret: async prompt => prompt.includes('EXA_API_KEY') ? 'synthetic-exa-key' : '', print: () => {} }, {",
+      "const result = await runFirstRunProviderSetup({ ask: async prompt => prompt === 'Choice: ' ? '7' : '1', askSecret: async prompt => prompt.includes('EXA_API_KEY') ? 'synthetic-exa-key' : '', print: () => {} }, {",
       "  config: { llm: { provider: 'openai' } }, env, cacheDir: process.env.HOME + '/cache',",
       '  loginWithCodex: oauth.loginWithCodex, verifier: async input => { verifierCalls += 1; if (input.provider !== \'exa\' || input.apiKey !== \'synthetic-exa-key\') throw new Error(\'unexpected verifier input\'); return { success: true, verification: \'verified\' }; },',
       '});',
@@ -305,7 +305,7 @@ test('synthetic canary inputs never reach the key verifier or emitted output', a
     const firstRunCacheDir = mkdtempSync(join(tmpdir(), 'ux-service-key-first-run-'));
     isolatedRoots.push(firstRunCacheDir);
     await runFirstRunProviderSetup({
-      ask: async prompt => prompt === 'Choice: ' ? '3' : '',
+      ask: async prompt => prompt === 'Choice: ' ? '7' : '',
       askSecret: async prompt => prompt.includes('EXA_API_KEY') ? firstRunSecret : '',
       print: message => printed.push(message),
     }, {

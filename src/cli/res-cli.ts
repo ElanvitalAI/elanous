@@ -347,6 +347,29 @@ export function registerResCommands(program: Command): void {
       const rv = loadReservation(r);
       console.log(`reservation: ${rv?.active ? `msb1 release-only (${rv.phase} ${rv.version} until ${rv.until})` : 'none'}`);
     });
+  // GUARDIAN-HOST-ONBOARD-DOOR: enroll a NEW machine that already runs — detect → sanitize → real-work PASS → ledger
+  // (the resource door's `onboard` intent calls this; tests use --root + ELANOUS_RES_ACTUATOR).
+  res.command('onboard <host>').description('새 머신 편입 — 탐지 → 새너타이즈 → 실작업 PASS(catchup·auth·light pregate) → 원장 등록 (이미 켜진 머신 · 기동 없음 · 요금 0)')
+    .requiredOption('--reason <text>', 'why (shown on the board and receipts)')
+    .option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP')
+    .option('--root <dir>', 'state root (tests)')
+    .option('--json', 'JSON 출력')
+    .action(async (host: string, opts: { reason: string; requester: string; root?: string; json?: boolean }) => {
+      const { onboardHost, elsHostsHumanLine } = await import('../res-graphs/onboard-door.js');
+      const r = await leaseRoot(opts);
+      const result = onboardHost(r, host, { requester: opts.requester, reason: opts.reason });
+      if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
+      else if (result.outcome === 'registered') {
+        console.log(`onboard ${result.host} registered · ${result.detection.os}/${result.detection.cpus}c/${result.detection.ramGiB}G · ready.json ⊕ BOARD.md ⊕ pregate pool ⊕ onboard-ledger`);
+        for (const s of result.steps) console.log(`  ■ ${s.step}: ${s.tail}`);
+        console.log(`  els/hosts.json (사람이 추가): ${elsHostsHumanLine(result.host, result.detection)}`);
+      } else {
+        console.error(`onboard ${result.host} FAILED at ${result.step} (exit ${result.rc}): ${result.reason}${result.tail ? `\n  마지막 줄: ${result.tail}` : ''}`);
+        console.error('  fail-closed — ready.json 에 failed 로 남았다 · 원장 등록 없음');
+      }
+      if (result.outcome !== 'registered') process.exitCode = 1;
+    });
+
   // 수호자 (guardian v2) — TEST-UNIVERSE-REAPER · PREGATE-HOST-BALANCE doors.
   (require('../guardian-agent/guardian-cli.js') as typeof import('../guardian-agent/guardian-cli.js')).registerReapCommands(res);
 }

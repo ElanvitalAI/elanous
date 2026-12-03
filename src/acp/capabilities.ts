@@ -81,6 +81,8 @@ export interface ElanousSessionCapabilities {
   fork: boolean;
   list: boolean;
   resume: boolean;
+  /** ACP-NATIVE-LLM — `session/close` advertised (absent on older snapshots = false). */
+  close?: boolean;
 }
 
 /** MCP transports the peer advertised during initialize. */
@@ -242,9 +244,22 @@ const CONSERVATIVE_BASELINE: Omit<ElanousCapabilities, 'protocolVersion'> = {
  *  alerts. The real runtime value comes from `parsePeerCapabilities`
  *  applied to the live initialize response. */
 const BRAND_DEFAULTS: Record<string, Partial<Omit<ElanousCapabilities, 'protocolVersion'>>> = {
-  // claude-code-acp 0.16.2: text + resource_link, no image/audio,
-  // no session/load.
-  claude: {},
+  // claude-agent-acp 0.81.2 (initialize captured 2026-12-03 · ACP-NATIVE-LLM):
+  // image + embeddedContext, session/load, fork/list/resume/close, mcp http+sse.
+  // (The old «no image» line described claude-code-acp 0.16.2.)
+  claude: {
+    prompt: { text: true, resourceLink: true, image: true, audio: false, embeddedContext: true, video: false },
+    loadSession: true,
+    session: { fork: true, list: true, resume: true, close: true },
+    mcp: { http: true, sse: true },
+  },
+  // agy 1.5.20 (`agy acp` · initialize captured 2026-12-03): image + embeddedContext,
+  // session/load, list/resume/close (no fork), no MCP transports advertised.
+  agy: {
+    prompt: { text: true, resourceLink: true, image: true, audio: false, embeddedContext: true, video: false },
+    loadSession: true,
+    session: { fork: false, list: true, resume: true, close: true },
+  },
   // codex-acp 0.11.1: same as claude for now.
   codex: {},
   // gemini --experimental-acp (@google/gemini-cli 0.38.0): accepts
@@ -307,9 +322,12 @@ export function parsePeerCapabilities(
     },
     loadSession: peer?.loadSession === true,
     session: {
-      fork: peer?.sessionCapabilities?.fork != null,
+      // `fork` is an unstable v1 capability (SDK 2.x keeps it out of the stable type).
+      fork: (peer?.sessionCapabilities as { fork?: unknown } | undefined)?.fork != null,
       list: peer?.sessionCapabilities?.list != null,
       resume: peer?.sessionCapabilities?.resume != null,
+      // Only when advertised — existing snapshots keep their exact shape.
+      ...((peer?.sessionCapabilities as { close?: unknown } | undefined)?.close != null ? { close: true } : {}),
     },
     mcp: {
       http: peer?.mcpCapabilities?.http === true,

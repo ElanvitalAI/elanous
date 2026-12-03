@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getUserConfig, resetUserConfig } from '../user-config.js';
 import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
-import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk';
 import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
 import type { AcpTransportServer } from './transport/index.js';
 import { acpApprovalGatedDispatch } from './core-turn-bridge.js';
@@ -48,15 +48,15 @@ async function withAcpClient(
       },
       runTurn,
     });
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      requestPermission: requestPermission as never,
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+    const client = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, () => {})
+      .onRequest(acp.methods.client.session.requestPermission, ({ params }) => requestPermission(params as never) as never)
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
     try {
-      await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-      const { sessionId } = await client.newSession({ cwd: '/tmp', mcpServers: [] });
+      await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+      const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
       for (let i = 0; i < prompts; i++) {
-        await client.prompt({ sessionId, prompt: [{ type: 'text', text: `turn ${i}` }] });
+        await client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: `turn ${i}` }] });
       }
     } finally {
       abort.abort();
@@ -299,17 +299,17 @@ describe('ACP session tool approval policy', () => {
         return { text: '', stopReason: 'end_turn' };
       },
     });
-    const client = new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission(req) {
+    const client = acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async ({ params: req }) => {
         received.push(req.toolCall.title ?? '');
         return { outcome: { outcome: 'cancelled' as const } };
-      },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable));
+      })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
     try {
-      await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-      const { sessionId } = await client.newSession({ cwd: '/tmp', mcpServers: [] });
-      await client.prompt({ sessionId, prompt: [{ type: 'text', text: 'try shell' }] });
+      await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+      const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
+      await client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'try shell' }] });
       expect(received).toEqual(['codex exec', 'checked']);
     } finally {
       abort.abort();
@@ -389,23 +389,26 @@ describe('ACP session tool approval policy', () => {
         }
       },
     });
-    const clients = bridges.map((bridge) => new ClientSideConnection(() => ({
-      async sessionUpdate() {},
-      async requestPermission(req) {
+    const clients = bridges.map((bridge) => acp.client({ name: 'test' })
+      .onNotification(acp.methods.client.session.update, () => {})
+      .onRequest(acp.methods.client.session.requestPermission, async ({ params: req }) => {
         permissionRequests++;
         const kind = req.toolCall.title === 'Write' ? 'allow-always' : 'reject-once';
         return { outcome: { outcome: 'selected' as const, optionId: req.options.find((opt) => opt.optionId.endsWith(kind))!.optionId } };
-      },
-    }), ndJsonStream(bridge.b.writable, bridge.b.readable)));
+      })
+      .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable)));
     try {
-      for (const client of clients) await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-      const { sessionId } = await clients[0]!.newSession({ cwd: '/tmp', mcpServers: [] });
-      await clients[0]!.prompt({ sessionId, prompt: [{ type: 'text', text: 'run' }] });
+      for (const client of clients) await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+      const { sessionId } = await clients[0]!.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
+      await clients[0]!.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'run' }] });
       expect(executed).toEqual(['Write', 'Write', 'Read']);
       expect(permissionRequests).toBe(2);
       await bridges[0]!.b.writable.close();
-      await clients[1]!.loadSession({ sessionId, cwd: '/tmp', mcpServers: [] });
-      await clients[1]!.prompt({ sessionId, prompt: [{ type: 'text', text: 'again' }] });
+      // The server clears allow-always when it observes the disconnect; SDK 2.x reads the closed stream
+      // in a later event-loop task, so let that task run before the next peer connects.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await clients[1]!.agent.request(acp.methods.agent.session.load, { sessionId, cwd: '/tmp', mcpServers: [] });
+      await clients[1]!.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'again' }] });
       expect(executed).toEqual(['Write', 'Write', 'Read', 'Write', 'Write', 'Read']);
       expect(permissionRequests).toBe(4);
     } finally {

@@ -25,7 +25,7 @@ test('SOLAR-ONBOARDING-OPENROUTER sim: empty config to key, Solar chat, implemen
   const key = 'sim-openrouter-key-must-stay-private';
   const lines: string[] = [];
   const presetIndex = OPENROUTER_ONBOARDING_CHOICES.findIndex((choice) => choice.id === SOLAR_DEMO_PRESET_ID) + 1;
-  const answers = ['2', '1', String(presetIndex)];
+  const answers = ['6', '1', String(presetIndex)];
   const previousRoot = getTestStateRoot();
   const previousSandbox = process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED;
   let world: Awaited<ReturnType<typeof createWorld>> | undefined;

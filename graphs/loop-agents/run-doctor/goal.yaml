@@ -21,6 +21,8 @@ kpi:
 done_when:
   - 24h 창의 RED PR 중 절반 이상이 뒤에 PREGATE-GREEN
   - 창 안 모든 실패에 진단 카드가 있다
+  - 어느 호스트든 stall_demand_min 넘게 멈춘 손 0 — 아니면 그 틱에 사다리 행동 또는 «기관 없음» 기록(침묵 0)
+  - 멈춤 → 해소 p50 ≤ stall_to_resolve_p50_max 분 · 일감 있는 유휴 손 0
 rights:
   actions:
     - diagnose
@@ -32,6 +34,9 @@ rights:
     - retarget-hand
     - deadline-card
     - escalate-stall
+    - restart-hand
+    - provider-repair
+    - release-lease
   never_auto:
     - 작성자 코드·PR 수정
     - 같은 head 두 번째 재실행
@@ -39,6 +44,9 @@ rights:
     - 게이트 기준 완화
     - 파괴·비밀·노출 명령 승인(hand-stall.yaml safe_approval 밖)
     - 승인 창에 키 입력
+    - 우편 답으로 승인 창이 풀렸다고 보기(승인은 OP 영수 문 하나)
+    - 오류·호스트 다운·무출력이 아닌 손의 임대 반납
+    - 유료 두뇌 전환 실행(제안까지 · 결정은 대표)
   max_per_tick: 4
   cooldown_min: 30
 wake:
@@ -80,3 +88,16 @@ policies:
   plan_llm_per_hour: 0
   retro_every_h: 6
   cost_act: 0
+  desk_why_repeat_min: 3
+  hands_stalled_min_max: 15
+  stall_to_resolve_p50_max: 15
+  hands_idle_with_work_max: 0
+  stall_resolve_window_h: 24
+  stall_demand_min: 10
+  stall_release_after_min: 30
+  provider_error_repeat: 2
+  self_check_after_min: 15
+  brain_per_hour_max: 4
+  brain_timeout_sec: 90
+  brain_picks_max: 3
+  brain_choice_hands_max: 6

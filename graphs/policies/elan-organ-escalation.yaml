@@ -1,0 +1,44 @@
+# ELAN-ORGAN-ESCALATION-RULE — when does one Elan become an organ? (대표 12-03 23:39 «엘란 하나만 있어도 그래프 러너를 통해서 전체 미션이
+# 해결될 수 있는 것 아닌지» · 23:41 «기관 = 독립 부분마다 엘란 하나 + 지휘·취합하는 캡틴»)
+#
+# S: an Elan carries a whole dev mission with the harness graph as its body (ELAN-MISSION-VIA-HARNESS-GRAPH); organs exist
+#    (ELAN-ORGANS) but nothing said when to form one.
+# C: self-organizing agent teams often do worse than their best single member (arXiv 2602.01011) — coordination and
+#    aggregation cost real calls and wall, and conflicting parts need a merge.
+# Q: when is an organ worth it — and who says so?
+# A: single by default. The captain (the single Elan) weighs three triggers; a trigger counts only when the measurement justified
+#    it (`justified:` below = the A/B verdict of ELAN-SINGLE-VS-ORGAN-KPI · src/ux-sim/sim-world/worker/elan-single-vs-organ.ts —
+#    its test fails when the measurement and this table disagree). Fired ∧ justified → a closed choice via Jev
+#    (jev-sites.yaml `elan.organ.escalate` · stay-single | form-organ) · Jev away = the rule's answer.
+#
+# ⛔ every number lives here (kit/elan-organ/escalate.ts reads it) — a new trigger = a new row with its measurement.
+version: 1
+default: stay-single
+jev_site: elan.organ.escalate
+# the body graph's declared supervisor and how fresh its contract file must be to count as up (kit/elan-organ/sources residentStatus)
+supervisor: { agent: run-doctor, fresh_min: 30 }
+triggers:
+  # the mission splits into independent parts: hot-file lanes (worker/fleet-batch hotFileLanes) ≥ this
+  parallel: { independent_parts_at_least: 3 }
+  # the parts need different bodies/skills (e.g. code + a doc site + a VM) — distinct bodies ≥ this
+  skills: { distinct_bodies_at_least: 2 }
+  # the single Elan stalls: failed body runs ≥ this, or its wall budget used ≥ this ratio with units left
+  stall: { failed_bodies_at_least: 2, wall_used_ratio_at_least: 0.75 }
+# the shape an organ takes (대표 23:41): one Elan per independent part, at most this many at once (the world's RAM slots cap it lower)
+organ: { max_parts: 3 }
+# A/B verdict per trigger (ELAN-SINGLE-VS-ORGAN-KPI · the sim recomputes and its test compares) — false = the trigger never forms an
+# organ even when it fires (the measurement did not show the organ winning for that reason).
+justified:
+  parallel: true
+  skills: false
+  stall: false
+# «organ better than single» for one mission (the KPI · the A/B uses these numbers): the organ must finish at least as often, stay
+# as hint-free, cut wall by at least wall_gain_at_least, and not cost more than cost_increase_at_most more calls.
+organ_better:
+  completion_drop_at_most: 0
+  hint_free_drop_at_most: 0
+  wall_gain_at_least: 0.3
+  cost_increase_at_most: 0.6
+# the rule's precision on the A/B (organs it formed that measured better / organs it formed) must stay at least this — a hidden
+# overlap the captain cannot see before the split (it shows up only in aggregate@1) is why this is not 1.
+rule_precision_at_least: 0.8

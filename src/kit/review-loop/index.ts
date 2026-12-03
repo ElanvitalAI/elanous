@@ -129,6 +129,17 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
 }
 
+/** Why a run ended with no result, from its own output (the `self review --json` line's `failureReason`) — the ledger keeps the
+ *  real cause (agy «Authentication required» · «ACP handshake timeout (60000ms)») instead of the bare state (REVIEW-FAILURE-REASON ·
+ *  12-02 «failed=failed» hid two different gemini-acp faults). Last occurrence wins · one line · ≤ 200 chars · null = none found. */
+export function failureReasonFromLog(logTail: string): string | null {
+  let last: string | null = null;
+  for (const m of logTail.matchAll(/"failureReason"\s*:\s*("(?:[^"\\]|\\.)*")/gu)) {
+    try { const v = JSON.parse(m[1]!) as unknown; if (typeof v === 'string' && v.trim()) last = v; } catch { /* a cut string: skip */ }
+  }
+  return last === null ? null : last.replace(/\s+/gu, ' ').trim().slice(0, 200);
+}
+
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
 const KNOWN: readonly Reviewer[] = REVIEWERS;
 

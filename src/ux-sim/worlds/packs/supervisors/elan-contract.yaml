@@ -1,0 +1,18 @@
+# ELAN-INTELLIGENCE-CONTRACT (CEO 12-03 16:3x) — the shared resident organs' contract scenes (src/ux-sim/sim-world/supervisors/elan-contract.ts).
+schema: 1
+world: supervisors
+scenarios:
+  - { id: EIC-GUARDIAN-REVIEW-SLOTS, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-SAME-PICK-NO-EFFECT, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-BRAIN-MISSING-ORGAN, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-PERIODIC-JUDGMENT, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-GUARDIAN-BLIND-KPIS, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-STALE-RECEIPTS, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-REMOTE-APPROVAL-UNSEEN, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-STALE-SHA-REPAIR, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-DSP-DEMAND-KPI, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-DSP-LEASE-HOLDER, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-JEV-TIMEOUT-FALLBACK, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-TRAIN-SAME-CELL, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-AUTOPILOT-AUTH-LOOP, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-DESTRUCTIVE-NEVER-AUTO, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }

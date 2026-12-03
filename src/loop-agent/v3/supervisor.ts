@@ -59,6 +59,8 @@ export interface SupervisorDef {
   readonly smart?: ShellSmart | null; readonly soul?: AgentSoul;
   /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract declared under agent.yaml memory:. */
   readonly memory?: AgentMemoryConfig | null;
+  /** DSP-TO-ELAN: agent.yaml `elan:` (resident Elan organs) · absent = a plain v3 supervisor. */
+  readonly elan?: import('../../kit/elan-resident/index.js').ElanResidentSpec | null;
   /** OP-PHASE: the policy name the card's KPI target reads ($policies.<name>) — a phase knob on it moves the target too. */
   readonly kpiRef?: string | null;
 }
@@ -89,6 +91,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
     smart: cfg ? { cfg } : null,
     soul: r.compiled.soul,
     memory: r.compiled.memory ?? null,
+    elan: r.compiled.elan ?? null,
     kpiRef: (r.compiled.kpis.find(k => k.name === card.kpi.name) ?? r.compiled.kpis[0])?.ref ?? null,
   };
 }
@@ -105,7 +108,13 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
     ? (require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js')).phaseTickBegin(def.card.address || card.id, def.policies, { now }) : null;
   const policies = phase?.sub ? phase.policies : def.policies;
   const tickCard = phase?.sub ? phaseCard(def.card, phase.policies, def.kpiRef) : def.card;
-  const report = await tickAgent(tickCard, body, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
+  // DSP-TO-ELAN: a resident Elan (agent.yaml `elan:`) ticks with its organs — self-check ⊕ brain wrap the body (kit/elan-resident);
+  // the existence lines (soul purpose · serves · goal) open the judge prompt. No organ port (sims) = the body alone.
+  const elanBody = def.elan && ports.elanOrgans
+    ? (require('../../kit/elan-resident/index.js') as typeof import('../../kit/elan-resident/index.js')).withElanOrgans(body, def.elan,
+      ports.elanOrgans([def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${tickCard.goal}`].filter(Boolean).join('\n')))
+    : body;
+  const report = await tickAgent(tickCard, elanBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
   phase?.finish();
   return { def, report };
 }

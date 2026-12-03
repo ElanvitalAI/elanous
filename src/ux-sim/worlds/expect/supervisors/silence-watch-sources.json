@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SILENCE-WATCH-SOURCES": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SILENCE-WATCH-SOURCES (PR #41327)",
+      "reason": "Silence-watch 4 canonical observation source adapters (mail, seats, release-phase, main-red) via src/kit/silence-sources/index.ts + graphs/policies/silence-watch-sources.yaml: surfaces all 4 sources in silence-watch-agent, clears on explicit hold/repair claim, preserves mail SLA KPI, and audits absorbed HQ silence scripts (5 seeds · legacy+graph)"
+    }
+  }
+}

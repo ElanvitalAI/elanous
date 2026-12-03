@@ -1,0 +1,22 @@
+# KPI-WHY «왜?» 카드 루프 (대표 12-02 22:0x «하락 원인의 왜를 단계 주인에게 묻는다 · 답은 한 줄 · 무답은 OP · 같은 원인 반복은 상류 칸»).
+#
+# S: 12-02 저녁 — 착지 5~8/h 가 두 시간 이어진 동안 KPI 하락 사건(kpi-drop · kit/kpi-drop)은 열렸지만 «왜 하락했나» 를 묻는
+#    카드는 어디에도 없었다. 사건 본문의 «원인 후보» 는 숫자 나열일 뿐 주인의 답을 강제하지 않았고, 같은 병목(hot-file-churn)이
+#    반복돼도 위로 올라가는 구조 칸은 만들어지지 않았다.
+# C: 사건은 «열림» 으로 끝나고 원인 질문은 LLM 턴의 재량에 남아 있었다 — 빼먹어도 아무도 못 잡는다.
+# Q: KPI 하락마다 왜를 묻고, 답을 강제하고, 무답을 승격하고, 반복 원인을 상류로 올리려면?
+# A: 이 정책 ⊕ src/kit/kpi-drop/why.ts(순수) ⊕ why-live.ts(원장·우편 포트) — syncKpiDrop 바로 뒤 같은 틱에서:
+#    ① 하락 사건마다 «왜?» 카드 1장을 가장 모자란 단계의 주인(liaison-map kpi_tree → R&R A · 한 장이 정본)에게 request 로 보낸다
+#    ② 답 형식 = 원인·행동·근거 세 줄(반쪽 답은 답이 아니다) — 답은 사건 스레드에 replyTo 로 붙는다
+#    ③ 무답 op_escalate_after_min → OP 일급 카드로 승격(주인 교체 · 기한 연장 · 상류 칸 중 하나로 닫게)
+#    ④ 같은 원인 repeat_cause_cells 회 반복 → 상류 구조 칸 초안(확정은 단계 주인·조율자 — 코드가 칸을 만들지는 않는다)
+#    ⑤ 루프 KPI 3개 — 하락 → 첫 카드 ≤ first_why_within_min · 카드 답률 · 답 뒤 회복률(why-cards 원장이 쟌다)
+# 읽는 곳 = src/kit/kpi-drop/why-live.ts (syncKpiWhy · throughput run 의 틱 · fail-open) · 원장 = {stateRoot}/snapshots/why-cards.jsonl.
+schema: kpi-why/1
+
+why:
+  reply_deadline_min: 15       # 왜? 카드의 답 기한(분) — request deadlineAt
+  op_escalate_after_min: 15    # 무답 이 분이 지나면 OP 일급 카드로 승격
+  repeat_cause_cells: 3        # 같은 원인 이 횟수면 상류 구조 칸 초안
+  first_why_within_min: 30     # 루프 KPI — 하락 감지 → 첫 왜? 카드 이 분 안(넘으면 지연 집계)
+  snapshot_ledger: snapshots/why-cards.jsonl   # 상태 원장({stateRoot} 기준 상대경로 · .. 금지)

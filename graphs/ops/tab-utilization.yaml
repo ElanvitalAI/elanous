@@ -1,0 +1,23 @@
+graph_id: tab-utilization
+policy:
+  min_idle_ms: 900000
+  nudge_cooldown_ms: 900000
+  max_context_percent: 80
+  max_buffer_bytes: 2097152
+loop:
+  title: Tab Utilization
+  root: 자원·운영국
+  description: Observe tab activity and unread mail, assign one eligible P0 yellow cell, and escalate failed or unacknowledged starts.
+  owner: MVP-B
+  trigger:
+    cron: '*/5 * * * *'
+    events: [manual]
+version: 1
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: tick, kind: agent, recipe: 'cmd:tab-utilization-tick', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, none: done, failed: failed, error: failed } }

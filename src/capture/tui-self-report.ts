@@ -47,6 +47,7 @@ import { writeHarnessScreen } from '../harness/harness-screen.js';
 import { runningBuild, seatCompareDepsFromEnv, startTuiRunStateRecorder } from '../pty-shell/tui-run-state.js';
 import type { TuiSelfRestartDeps } from '../pty-shell/tui-run-state.js';
 import { lastHumanKeyAt } from '../tui.js';
+import { backgroundPending } from '../turn-capsule/background-pending.js';
 import { debug } from '../debug/log.js';
 import { setTuiLogName, setTuiLogSession } from '../debug/tui-log-tag.js';
 import { getActiveSessionId } from '../session/index.js';
@@ -66,6 +67,8 @@ export function productionTuiSelfRestart(readSessionId: () => string | null): Tu
       const last = lastHumanKeyAt();
       return last > 0 && Date.now() - last < SELF_RESTART_HUMAN_QUIET_MS;
     },
+    // CAPSULE-DONE-WAKES-HAND — the Next TUI registers its running-capsule probe; a re-exec waits for the completion turn.
+    backgroundPending,
     readSessionId,
   };
 }

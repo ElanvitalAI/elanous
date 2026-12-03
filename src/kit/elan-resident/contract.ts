@@ -1,0 +1,247 @@
+// kit/elan-resident/contract — the Elan intelligence contract (ELAN-INTELLIGENCE-CONTRACT · 대표 12-03 16:3x «엘란이 기획만큼 똑똑하지
+// 않다»). Pure: readings · the per-tick contract verdict · brain outcomes · activation proof · the missing-organ list.
+//
+// S: 12-03 the resident Elans (DSP #42181 · GUARDIAN #42191) had brains and still looked dull: GUARDIAN read review_slot_wait_p50
+//    18 against ≤ 2 and did nothing (its only organs were mail and cards) · 5 brain turns in 10 min picked the same lease-close
+//    (the only choice on the table) · DSP reported idle_hands_with_ready_cells 0 «met» while 2–5 workers idled (the KPI was
+//    filtered by the rule gates) · three GUARDIAN KPIs printed `?` · GUARDIAN full-Elan code did not run because the nexus
+//    predated the install.
+// C: not model intelligence — the wiring between a KPI and an act was missing, and nothing counted the silence.
+// Q: what makes «a KPI is breached and the agent does nothing, says nothing» impossible to miss?
+// A: every tick, every declared KPI ends in exactly one typed record — `action` (an organ that serves the KPI acts this tick) ·
+//    `missing-organ` (organ name + why: not built · declined with a reason · excluded after no effect · named by the brain) ·
+//    `unobservable` (a typed reason, never `?`). A breach with an organ that neither acted nor said why = `silence`; a reading
+//    with no value and no reason = `blind`. silence + blind = the contract KPI `elan_contract_defects` (target 0). Brain picks
+//    get an outcome (done · blocked · no-effect · not-run) the next tick; the same pick with no effect N× leaves the table.
+//    A deploy whose sha the running process does not carry past the grace = one repair card.
+//
+// 세 얼굴: 관측 = <stateRoot>/loop-agents/<id>/elan-contract.json (KPI file) ⊕ <stateRoot>/elan/missing-organs.jsonl ⊕ facts
+//   «엘란 계약 …» / 판단 근거 = agent.yaml `elan.contract` (KPI → organs · every number a $policies ref) / 수복과 인계 =
+//   missing-organ rows → `eln elan missing-organs` (OP turns them into cells) · silence → one bus line per Elan per window.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+// ── readings (c) ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A KPI observer's answer: a value, or a typed reason it cannot be observed. `null` (no value, no reason) is the `?` defect. */
+export type KpiReading =
+  | { readonly kind: 'value'; readonly value: number }
+  | { readonly kind: 'unobservable'; readonly reason: string };
+
+export const valueReading = (value: number): KpiReading => ({ kind: 'value', value });
+export const unobservable = (reason: string): KpiReading => ({ kind: 'unobservable', reason: reason.trim() || 'no reason given' });
+
+/** Any raw reading → a typed one. A finite number = value · a `{unobservable: reason}` = typed · everything else (null · NaN ·
+ *  '?') = null — the caller passes `whyMissing` when it knows why, otherwise the contract counts it blind. */
+export function readingOf(raw: unknown, whyMissing?: string): KpiReading | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return valueReading(raw);
+  if (raw && typeof raw === 'object' && typeof (raw as { unobservable?: unknown }).unobservable === 'string') return unobservable((raw as { unobservable: string }).unobservable);
+  return whyMissing ? unobservable(whyMissing) : null;
+}
+
+/** A reading that carries its observation time: older than `maxAgeMin` = unobservable(stale …) — a receipt from a host that went
+ *  down is not today's value (12-03: the land graph read old receipts of down hosts as live). */
+export function freshReading(value: number | null, observedAtMs: number | null, nowMs: number, maxAgeMin: number, source: string): KpiReading {
+  if (observedAtMs === null || !Number.isFinite(observedAtMs)) return unobservable(`${source}: no observation time`);
+  const ageMin = (nowMs - observedAtMs) / 60_000;
+  if (ageMin > maxAgeMin) return unobservable(`stale: ${source} ${Math.round(ageMin)}m old > ${maxAgeMin}m`);
+  return value === null || !Number.isFinite(value) ? unobservable(`${source}: no value`) : valueReading(value);
+}
+
+export const readingLine = (r: KpiReading | null): string => (r === null ? '?(blind)' : r.kind === 'value' ? String(r.value) : `unobservable(${r.reason})`);
+
+// ── the contract spec (agent.yaml `elan.contract`) ───────────────────────────────────────────────────────────────
+
+export interface ElanContractSpec {
+  /** KPI name → the organs (this body's action ids) that serve it — the agent's organ registry. */
+  readonly organs: Readonly<Record<string, readonly string[]>>;
+  /** silence / blind defects reach the bus at most once per this many minutes per Elan. */
+  readonly silenceBusEveryMin: number;
+  /** a deploy whose sha this process does not run past this many minutes = a repair card. */
+  readonly activationGraceMin: number;
+  /** who gets the activation repair card (an address). */
+  readonly repairTo: string;
+}
+
+// ── the per-tick verdict (a) ─────────────────────────────────────────────────────────────────────────────────────
+
+export interface ContractKpi {
+  readonly name: string;
+  readonly dir: 'at_most' | 'at_least';
+  readonly target: number;
+  readonly reading: KpiReading | null;
+}
+export type ContractRecord =
+  | { readonly kind: 'action'; readonly kpi: string; readonly organ: string; readonly target: string; readonly via: 'rules' | 'brain' | 'acted' }
+  | { readonly kind: 'missing-organ'; readonly kpi: string; readonly organ: string; readonly why: string; readonly source: 'contract' | 'brain' | 'outcome' }
+  | { readonly kind: 'unobservable'; readonly kpi: string; readonly reason: string }
+  | { readonly kind: 'blind'; readonly kpi: string }
+  | { readonly kind: 'silence'; readonly kpi: string; readonly organs: readonly string[] };
+
+export interface ContractInput {
+  readonly kpis: readonly ContractKpi[];
+  /** what runs this tick: planned (rules ⊕ brain) and already acted (a pulse body) — `${action}:${target}` keys with origin. */
+  readonly acts: ReadonlyArray<{ readonly action: string; readonly target: string; readonly via: 'rules' | 'brain' | 'acted' }>;
+  /** the body's action ids (an organ named in the contract but absent here is not built). */
+  readonly available: ReadonlySet<string>;
+  /** organ → why it could not act this tick (the body says so · no reason = silence). */
+  readonly declined: Readonly<Record<string, string>>;
+  /** missing organs the brain named this tick (`missing: [{organ, why}]`). */
+  readonly brainMissing: ReadonlyArray<{ readonly organ: string; readonly why: string }>;
+  /** organs taken off the table after no effect (organ → why). */
+  readonly excluded: Readonly<Record<string, string>>;
+}
+export interface ContractVerdict {
+  readonly records: readonly ContractRecord[];
+  readonly breached: readonly string[];
+  readonly defects: number;
+  readonly counts: { readonly action: number; readonly missingOrgan: number; readonly unobservable: number; readonly blind: number; readonly silence: number };
+  readonly line: string;
+}
+
+export const kpiBreached = (k: ContractKpi): boolean | null =>
+  k.reading?.kind !== 'value' ? null : k.dir === 'at_most' ? k.reading.value > k.target : k.reading.value < k.target;
+
+/** Pure: one record per KPI (a breach may carry several action / missing-organ rows) — never zero for a breach. */
+export function evaluateContract(spec: Pick<ElanContractSpec, 'organs'>, input: ContractInput): ContractVerdict {
+  const records: ContractRecord[] = []; const breached: string[] = [];
+  // the brain's «missing organ» answers are not per KPI: each lands once — on the breached KPI that declares it, else the first one
+  const isBreached = (k: ContractKpi): boolean => kpiBreached(k) === true;
+  const brainHome = new Map(input.brainMissing.map(m => [m.organ, (input.kpis.find(k => isBreached(k) && (spec.organs[k.name] ?? []).includes(m.organ)) ?? input.kpis.find(isBreached))?.name]));
+  for (const k of input.kpis) {
+    if (k.reading === null) { records.push({ kind: 'blind', kpi: k.name }); continue; }
+    if (k.reading.kind === 'unobservable') { records.push({ kind: 'unobservable', kpi: k.name, reason: k.reading.reason }); continue; }
+    if (!kpiBreached(k)) continue;
+    breached.push(k.name);
+    const organs = spec.organs[k.name] ?? [];
+    const acts = input.acts.filter(a => organs.includes(a.action));
+    if (acts.length) { for (const a of acts) records.push({ kind: 'action', kpi: k.name, organ: a.action, target: a.target, via: a.via }); continue; }
+    const named: ContractRecord[] = [];
+    if (!organs.length) named.push({ kind: 'missing-organ', kpi: k.name, organ: `${k.name}:unassigned`, why: 'no organ declared for this KPI (elan.contract.organs)', source: 'contract' });
+    const silent: string[] = [];
+    for (const o of organs) {
+      if (input.excluded[o]) named.push({ kind: 'missing-organ', kpi: k.name, organ: o, why: input.excluded[o]!, source: 'outcome' });
+      else if (!input.available.has(o)) named.push({ kind: 'missing-organ', kpi: k.name, organ: o, why: 'declared in elan.contract but the body has no such action (not built)', source: 'contract' });
+      else if (input.declined[o]) named.push({ kind: 'missing-organ', kpi: k.name, organ: o, why: `organ could not act: ${input.declined[o]}`, source: 'contract' });
+      else silent.push(o);
+    }
+    for (const m of input.brainMissing) if (brainHome.get(m.organ) === k.name && !named.some(r => r.kind === 'missing-organ' && r.organ === m.organ)) named.push({ kind: 'missing-organ', kpi: k.name, organ: m.organ, why: m.why, source: 'brain' });
+    // an organ that neither acted nor said why is silence even when another row names something (the contract asks every organ)
+    if (silent.length) records.push({ kind: 'silence', kpi: k.name, organs: silent });
+    records.push(...named);
+  }
+  const c = (kind: ContractRecord['kind']): number => records.filter(r => r.kind === kind).length;
+  const counts = { action: c('action'), missingOrgan: c('missing-organ'), unobservable: c('unobservable'), blind: c('blind'), silence: c('silence') };
+  const defects = counts.blind + counts.silence;
+  const line = `엘란 계약 — 위반 ${breached.length}${breached.length ? `(${breached.join('·')})` : ''} · 행동 ${counts.action} · 없는 기관 ${counts.missingOrgan} · 관측 불가 ${counts.unobservable} · 결함 ${defects}(침묵 ${counts.silence} · 눈 감음 ${counts.blind})`;
+  return { records, breached, defects, counts, line };
+}
+
+// ── brain outcomes (coordinator 12-03 «picks logged with empty result») ───────────────────────────────────────────
+
+export type PickResult = 'done' | 'blocked' | 'no-effect' | 'not-run';
+export interface PickOutcome { readonly at: string; readonly key: string; readonly result: PickResult; readonly reason: string }
+export interface LastPicks { readonly at: string; readonly demand: number | null; readonly kpi: number | null; readonly picks: readonly string[] }
+
+/** Pure: what became of the last turn's picks. `acted` / `failStreak` = the runtime state · `results` = a body's own result per
+ *  key (a pulse body that ran them) · an act that ran OK but left demand and KPI no better = no-effect. */
+export function pickOutcomes(last: LastPicks, now: { demand: number | null; kpi: number | null; at: string }, acted: Readonly<Record<string, string>>,
+  failStreak: Readonly<Record<string, number | { readonly n: number }>>, results: Readonly<Record<string, { ok: boolean; line: string }>> = {}): PickOutcome[] {
+  const since = Date.parse(last.at);
+  const better = (a: number | null, b: number | null): boolean => a !== null && b !== null && b < a;
+  const improved = better(last.demand, now.demand) || better(last.kpi, now.kpi);
+  return last.picks.map(key => {
+    const r = results[key];
+    if (r && !r.ok) return { at: now.at, key, result: 'blocked' as const, reason: r.line.slice(0, 160) || 'blocked' };
+    const fs = failStreak[key];
+    const fails = typeof fs === 'number' ? fs : fs?.n ?? 0;
+    if (!r && fails > 0) return { at: now.at, key, result: 'blocked' as const, reason: `action failed ×${fails}` };
+    const ran = r?.ok || (acted[key] !== undefined && Date.parse(acted[key]!) >= since);
+    if (!ran) return { at: now.at, key, result: 'not-run' as const, reason: 'not executed since the pick' };
+    return improved ? { at: now.at, key, result: 'done' as const, reason: `demand ${last.demand}→${now.demand} · kpi ${last.kpi}→${now.kpi}` }
+      : { at: now.at, key, result: 'no-effect' as const, reason: `ran, demand ${last.demand}→${now.demand} · kpi ${last.kpi}→${now.kpi}` };
+  });
+}
+
+/** Pure: (action, target) pairs to take off the table — no effect (or blocked) `after` times within the kept outcomes. */
+export function excludedPicks(outcomes: readonly PickOutcome[], after: number): Map<string, string> {
+  const n = new Map<string, number>();
+  for (const o of outcomes) if (o.result === 'no-effect' || o.result === 'blocked') n.set(o.key, (n.get(o.key) ?? 0) + 1);
+  return new Map([...n].filter(([, c]) => after > 0 && c >= after).map(([k, c]) => [k, `pick ${k} had no effect ×${c} — off the brain's table (an organ that moves this KPI is missing)`]));
+}
+
+export const outcomesPromptLines = (outcomes: readonly PickOutcome[], n: number): string[] =>
+  outcomes.slice(-n).map(o => `- ${o.at.slice(11, 16)}Z ${o.key} → ${o.result} (${o.reason})`);
+
+// ── activation proof (c) ─────────────────────────────────────────────────────────────────────────────────────────
+
+export interface BuildFacts {
+  /** the sha the running process loaded (null = unknown). */
+  readonly runningSha: string | null;
+  /** when the running process started (ms). */
+  readonly startedAtMs: number;
+  /** the sha installed now and when it was installed (null = unknown). */
+  readonly deployedSha: string | null;
+  readonly deployedAtMs: number | null;
+}
+export type ActivationVerdict =
+  | { readonly state: 'current'; readonly line: string }
+  | { readonly state: 'unknown'; readonly line: string }
+  | { readonly state: 'pending'; readonly line: string }
+  | { readonly state: 'stale'; readonly line: string; readonly deployedSha: string; readonly ageMin: number };
+
+/** Pure: is the deployed build running? A process that started before the deploy (or loaded another sha) past `graceMin` = stale. */
+export function activationVerdict(b: BuildFacts | null, nowMs: number, graceMin: number): ActivationVerdict {
+  if (!b) return { state: 'unknown', line: '빌드 모름(activation 포트 없음)' };
+  const run = b.runningSha ? b.runningSha.slice(0, 10) : '?';
+  if (!b.deployedSha || b.deployedAtMs === null) return { state: 'unknown', line: `빌드 ${run} · 배포 모름` };
+  // the sha decides when both are known (a reinstall of the same sha changes nothing) · otherwise the start time does
+  const olderProcess = b.startedAtMs < b.deployedAtMs;
+  const behind = b.runningSha !== null ? b.runningSha !== b.deployedSha : olderProcess;
+  if (!behind) return { state: 'current', line: `빌드 ${run} (배포와 같음)` };
+  const ageMin = (nowMs - b.deployedAtMs) / 60_000;
+  const line = `빌드 ${run} · 배포 ${b.deployedSha.slice(0, 10)} ${Math.round(ageMin)}분 전${olderProcess ? ' · 이 프로세스는 배포 전에 떴다' : ''}`;
+  return ageMin > graceMin ? { state: 'stale', line, deployedSha: b.deployedSha, ageMin } : { state: 'pending', line };
+}
+
+// ── files ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const elanContractPath = (stateRoot: string, agent: string): string => join(stateRoot, 'loop-agents', agent, 'elan-contract.json');
+export const missingOrgansPath = (stateRoot: string): string => join(stateRoot, 'elan', 'missing-organs.jsonl');
+export const pickOutcomesPath = (stateRoot: string, agent: string): string => join(stateRoot, 'loop-agents', agent, 'elan-outcomes.jsonl');
+
+export interface ElanContractFile {
+  readonly at: string; readonly agent: string; readonly build: string;
+  /** the contract KPI file (agent.yaml kpis `from: { file: elan-contract.json, path: kpi.defects }`). */
+  readonly kpi: { readonly defects: number; readonly silence: number; readonly blind: number; readonly missing_organs: number; readonly actions: number; readonly unobservable: number };
+  readonly records: readonly ContractRecord[];
+}
+export function writeContractFile(stateRoot: string, f: ElanContractFile): void {
+  const p = elanContractPath(stateRoot, f.agent); mkdirSync(dirname(p), { recursive: true });
+  const t = `${p}.${process.pid}.tmp`; writeFileSync(t, JSON.stringify(f)); renameSync(t, p);
+}
+export function appendJsonl(path: string, row: unknown): void { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, `${JSON.stringify(row)}\n`); }
+
+export interface MissingOrganRow { readonly at: string; readonly agent: string; readonly kpi: string; readonly organ: string; readonly why: string; readonly source: string }
+export interface MissingOrganItem { readonly agent: string; readonly organ: string; readonly kpis: readonly string[]; readonly count: number; readonly firstAt: string; readonly lastAt: string; readonly why: string; readonly sources: readonly string[] }
+
+/** Pure: the list OP turns into cells — one item per (agent, organ) · newest why · most frequent first. */
+export function aggregateMissingOrgans(rows: readonly MissingOrganRow[], sinceMs = 0): MissingOrganItem[] {
+  const m = new Map<string, { agent: string; organ: string; kpis: Set<string>; count: number; firstAt: string; lastAt: string; why: string; sources: Set<string> }>();
+  for (const r of rows) {
+    if (Date.parse(r.at) < sinceMs) continue;
+    const k = `${r.agent}\u0000${r.organ}`;
+    const e = m.get(k) ?? { agent: r.agent, organ: r.organ, kpis: new Set<string>(), count: 0, firstAt: r.at, lastAt: r.at, why: r.why, sources: new Set<string>() };
+    e.kpis.add(r.kpi); e.sources.add(r.source); e.count += 1;
+    if (r.at < e.firstAt) e.firstAt = r.at;
+    if (r.at >= e.lastAt) { e.lastAt = r.at; e.why = r.why; }
+    m.set(k, e);
+  }
+  return [...m.values()].map(e => ({ agent: e.agent, organ: e.organ, kpis: [...e.kpis].sort(), count: e.count, firstAt: e.firstAt, lastAt: e.lastAt, why: e.why, sources: [...e.sources].sort() }))
+    .sort((a, b) => b.count - a.count || a.agent.localeCompare(b.agent) || a.organ.localeCompare(b.organ));
+}
+export function readMissingOrgans(stateRoot: string): MissingOrganRow[] {
+  const p = missingOrgansPath(stateRoot);
+  if (!existsSync(p)) return [];
+  return readFileSync(p, 'utf8').split('\n').flatMap(l => { try { const j = JSON.parse(l) as MissingOrganRow; return j && typeof j.organ === 'string' ? [j] : []; } catch { return []; } });
+}

@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Terminal } from '@xterm/headless';
+import { type HandExecutionEvent } from '../../src/kit/hand-ledger/events.js';
+import { type Hand1dEventKind } from '../../src/acp/codex-hand-event-adapter.js';
 
 export const SIM_LOCAL_HOST = 'host-a';
 export const SIM_UP_HOST = 'host-b';
@@ -47,6 +49,25 @@ export class SimDesktopFixture {
     if (!SIM_LOCAL_PANES.some(p => p.pane === pane) || this.events.some(e => e.type === 'pane.stopped' && e.id === pane)) throw new Error('invalid stop');
     this.events.push({ type: 'pane.stopped', id: pane, mode });
     this.persist();
+  }
+  /** DESKTOP-HAND-TAB: the hand ledger's §1d event column of this world (src/kit/hand-ledger events, in memory, append-only). */
+  handEvents: HandExecutionEvent[] = [];
+  private handClock = 0;
+  /** One §1d turn line: turn.started → deltas → terminal receipt (the ledger is the tab's source under test). */
+  handTurn(input: { hand: string; sessionId: string; turnId: string; deltas?: number; status?: 'completed' | 'interrupted' | 'cancelled' | 'failed'; disposition?: 'reusable' | 'broken' }): void {
+    const at = () => new Date(2026, 11, 2, 12, 0, 0, this.handClock += 10).toISOString();
+    const kind = (k: Hand1dEventKind, payload: Record<string, unknown>, seq: number) => this.handEvents.push({ event: 'hand-event', at: at(), seq, hand: input.hand, sessionId: input.sessionId, turnId: input.turnId, kind: k, payload });
+    kind('turn.started', {}, 1);
+    for (let i = 0; i < (input.deltas ?? 0); i++) kind('message.delta', {}, 2 + i);
+    const seq = 2 + (input.deltas ?? 0);
+    if (input.status) kind('turn.terminal', { status: input.status, disposition: input.disposition ?? 'reusable' }, seq);
+  }
+  /** DESKTOP-HAND-TAB: one open request (asking) on the session's active turn — request.opened without its resolved. */
+  handRequest(input: { hand: string; sessionId: string; turnId: string; requestId: string; resolved?: boolean }): void {
+    const at = () => new Date(2026, 11, 2, 12, 0, 0, this.handClock += 10).toISOString();
+    const kind = (k: Hand1dEventKind, payload: Record<string, unknown>, seq: number) => this.handEvents.push({ event: 'hand-event', at: at(), seq, hand: input.hand, sessionId: input.sessionId, turnId: input.turnId, kind: k, payload });
+    kind('request.opened', { id: input.requestId }, this.handEvents.length + 1);
+    if (input.resolved) kind('request.resolved', { id: input.requestId }, this.handEvents.length + 1);
   }
   private decided(id: string): boolean { return this.events.some(e => (e.type === 'approval.approved' || e.type === 'approval.rejected') && e.id === id); }
   /**

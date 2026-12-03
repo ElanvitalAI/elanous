@@ -1,0 +1,19 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: promo-video
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "기획의 핵심을 짧은 영상으로 전달하고 실제 영상 길이를 기록한다."
+  - "산출물의 실제 수치만 봉투 facts에 기록하고 모르면 누락을 보고한다."
+recipes:
+  - id: make-artifact
+    when: ["홍보 영상"]
+    steps: ["입력 자료 확인", "promo.teaser (video, facts: seconds) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: hand
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1" }
+examples: []

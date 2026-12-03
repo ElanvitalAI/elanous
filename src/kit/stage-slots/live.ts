@@ -353,8 +353,20 @@ export function liveTestSlots(opts: { now?: number; stateRoot?: string } = {}): 
   try {
     const policy = liveStageSlotsPolicy();
     if (!policy.stages.test) return null;
-    return testSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+    return withGuardianClamp('test', testSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin), opts);
   } catch { return null; }
+}
+
+/** GUARDIAN-FULL-ELAN ladder ② (input cut): the guardian's live clamp on a stage (kit/res-organs stage-clamp.json · its expiry is
+ *  the undo) lowers what the consumer reads — GATE-DESK pregate concurrency (test) · DSP hand assignment (impl). No snapshot =
+ *  no slots read (the clamp never invents a cap). Fail-open: an unreadable clamp file = the allocator's cap. */
+export function withGuardianClamp<T extends { cap: number; why: string } | null>(stage: string, slots: T, opts: { now?: number; stateRoot?: string } = {}): T {
+  if (!slots) return slots;
+  try {
+    const ro = require('../res-organs/index.js') as typeof import('../res-organs/index.js');
+    const c = ro.activeClamps(opts.stateRoot ?? elanousStateRoot(), opts.now ?? Date.now())[stage];
+    return typeof c === 'number' && c < slots.cap ? ({ ...slots, cap: c, why: `${slots.why} · 수호자 입력 줄이기 ${slots.cap}→${c}` } as T) : slots;
+  } catch { return slots; }
 }
 
 /** Impl stage (hand pool) consumer read: cap & host order when fresh · null when stale/absent. */
@@ -362,7 +374,7 @@ export function liveImplSlots(opts: { now?: number; stateRoot?: string } = {}): 
   try {
     const policy = liveStageSlotsPolicy();
     if (!policy.stages.impl) return null;
-    return implSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+    return withGuardianClamp('impl', implSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin), opts);
   } catch { return null; }
 }
 

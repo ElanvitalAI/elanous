@@ -1,7 +1,7 @@
 // BACKLOG #2 — DashboardSession.swapTo unit tests.
 //
 // Verifies that the mid-flight `/resume <id>` path can swap the
-// active sessionId on a live ClientSideConnection without tearing
+// active sessionId on a live ACP client connection without tearing
 // down the underlying transport. Two concerns:
 //
 //   1. On success, `dashboardSession.id` flips to the new id and
@@ -168,9 +168,11 @@ describe('DashboardSession.swapTo (BACKLOG #2 — /resume mid-flight)', () => {
     // error" with the original message under `data.details`. We
     // match either surface so future SDK changes don't churn the
     // test — the contract that matters here is "swapTo rejects".
-    await expect(
-      harness.session.swapTo('does-not-exist', process.cwd()),
-    ).rejects.toThrow(/unknown session|Internal error/);
+    // ⚠️ Settle the promise with a plain await, not `expect(p).rejects`: SDK 2.x dispatches one
+    // inbound message per event-loop task, and bun's `rejects` waits without turning the loop, so
+    // the in-process server never answers (the test would hang, not fail).
+    const failure = await harness.session.swapTo('does-not-exist', process.cwd()).then(() => null, (error: unknown) => error);
+    expect(() => { throw failure; }).toThrow(/unknown session|Internal error/);
 
     // Critical invariant — failed swap must NOT mutate state.
     expect(harness.session.id).toBe(originalId);

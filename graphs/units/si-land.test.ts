@@ -27,7 +27,7 @@ describe('SI-LAND-UNIT (W3 3f · LAND-AS-EXECUTE)', () => {
       exits: ['done', 'rework', 'needs-human', 'failed'],
     });
 
-    const resolved = resolveUnit('si-land@1', resolve(import.meta.dir, '..', 'self-implement', 'si-pipeline.yaml'));
+    const resolved = resolveUnit('si-land@1', resolve(import.meta.dir, 'si-pipeline', 'si-pipeline.yaml'));
     expect(resolved.path).toBe(SI_LAND_PATH);
   });
 

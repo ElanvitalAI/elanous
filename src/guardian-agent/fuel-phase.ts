@@ -14,10 +14,11 @@
 //    heal = levels return on their own as usage resets; guardian overrides clear themselves when the balance recovers;
 //    user/OP/CEO overrides are never touched before they expire.
 import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
-import { levelRank, LEVELS, type Condition, type Level, type LlmAccountPack, type PhaseRule } from '../kit/resource-facts/llm-accounts.js';
+import { levelRank, LEVELS, subscriptionWindowOrder, type Condition, type Level, type LlmAccountPack, type PhaseRule } from '../kit/resource-facts/llm-accounts.js';
 import type { UsageAccount } from './fuel.js';
 import { gp } from './def.js';
 import { paceLevel, type PaceSample } from '../kit/resource-facts/credit-pace.js';
+import { acpWindowRows } from '../statusline/sources/llm-usage.js';
 
 /** Prepaid balances the usage snapshot already carries (`leftUsd` — OpenRouter) as `<provider>:<account>` → balance. */
 export function prepaidBalances(usage: readonly UsageAccount[] | null): Record<string, number> {
@@ -145,6 +146,9 @@ export interface FuelPhasePlan {
   readonly floorBreached: ReadonlyArray<{ readonly resource: string; readonly why: string }>;
   /** Subscription accounts with no usage fact this pass — their level holds the last known value (warned, never invented). */
   readonly noFact: readonly string[];
+  /** ACP-PARITY-FUEL-LEDGER: the subscription brains (codex · grok · zai · claude · agy) by remaining window, most left first —
+   *  the order pacing/rotation walks (`windowOrder`). */
+  readonly windowOrder?: ReadonlyArray<{ readonly brain: string; readonly remainingPercent: number | null }>;
 }
 
 /** The state is rewritten at least this often even when nothing moved (consumers see a fresh `stateAt`). */
@@ -216,6 +220,21 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
       }
     }
   }
+  // ACP-PARITY-FUEL-LEDGER: the ACP-brained subscriptions (claude · agy) are levelled like any window — one level per vendor pool
+  // the usage snapshot carries (#42189 rows · `acpWindowRows` is the one reader), against the cap the pack states for the brain.
+  // A pool the snapshot no longer carries (CLI gone · logged out · read failed) holds its last level and is warned, never invented.
+  for (const [brain, aw] of Object.entries(pack.acpWindows ?? {})) {
+    const seen = new Set<string>();
+    for (const r of acpWindowRows(input.usage ?? [], [brain])) {
+      const id = `${brain}:${r.key}`;
+      seen.add(id);
+      if (r.usedPercent === null) noFact.push(id);
+      levels[id] = nextLevel(prev?.levels[id], r.usedPercent === null ? null : aw.capPercent - r.usedPercent, input.reached?.has(id) ?? false, pack.levels.watermarks, dwellMs, now);
+    }
+    for (const [id, row] of Object.entries(prev?.levels ?? {})) {
+      if (id.startsWith(`${brain}:`) && !id.includes(':credits') && !seen.has(id)) { levels[id] = row; noFact.push(id); }
+    }
+  }
   const ph = pickPhase(pack, levels, input.maintenance, prev ? { phase: prev.phase, since: prev.phaseSince } : null, input.ceoApproved, now);
   const transitions: Transition[] = [];
   for (const [id, row] of Object.entries(levels)) {
@@ -234,5 +253,5 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
   // Every balance change is kept (the next sample's drop is measured against it — no spend may slip between samples).
   const dayMoved = Object.entries(credits).some(([k, c]) => prev?.credits?.[k]?.day !== c.day || prev.credits[k]!.balance !== c.balance);
   const stale = !prev || now.getTime() - Date.parse(prev.at) >= STATE_REFRESH_MS || prev.revision !== input.revision || dayMoved;
-  return { state, changed: transitions.length > 0 || stale, transitions, floorBreached, noFact };
+  return { state, changed: transitions.length > 0 || stale, transitions, floorBreached, noFact, windowOrder: subscriptionWindowOrder(pack, levels) };
 }

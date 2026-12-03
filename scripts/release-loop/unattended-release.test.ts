@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { dlopen, FFIType } from 'bun:ffi';
-import { APPROVED_RELEASE_EXEC_PATCH_MANIFEST_SHA256, assertReleaseCliCurrent, buildReleaseRunInput, latestPublishedPreviousVersion, runUnattendedRelease } from './unattended-release.js';
+import { APPROVED_RELEASE_EXEC_PATCH_MANIFEST_SHA256, assertReleaseCliCurrent, buildReleaseRunInput, latestPublishedPreviousVersion, releaseLoopConfig, runUnattendedRelease } from './unattended-release.js';
 import { parseOptions } from './gate-node.js';
 import { enableLandingFreeze, disableLandingFreeze } from '../../src/release-loop/landing-freeze.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../src/elanous-config-dir.js';
@@ -615,3 +615,36 @@ test('release run input requires a publish decision even without a configured ma
     expect(buildReleaseRunInput(version, { ledgerRoot: root, config: { gatePodPool: 'pool', opApprovalMarker: 'operator hold' } }).opApprovalMarker).toBe('operator hold');
   }
 }));
+
+test('OPS-CONFIG-MINIMIZE-STANDING: CLI --gate-pod-pool and --op-approval-marker override config and empty values fail closed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'unattended-release-cli-flags-'));
+  try {
+    record(root, '0.10.0', { version: '0.10.0', publishedAt: 'now' });
+    const configPath = join(root, 'config.json');
+    // Config omits gatePodPool and carries legacy gateExecutor=host residue.
+    writeFileSync(configPath, JSON.stringify({
+      release: { loop: { gateExecutor: 'host', opApprovalMarker: 'config-marker' } },
+    }));
+
+    // Legacy release.loop.gateExecutor residue is stripped by releaseLoopConfig().
+    expect(releaseLoopConfig(configPath)).toEqual({ opApprovalMarker: 'config-marker' });
+
+    // CLI flags supply gatePodPool and override opApprovalMarker without editing config.json.
+    const dry = await runUnattendedRelease({
+      version: '0.11.0',
+      dryRun: true,
+      gatePodPool: 'pool-cli@synth-host:4',
+      opApprovalMarker: 'OP: rc rehearsal hold',
+    }, { ledgerRoot: root, configPath });
+    expect(dry.dryRun).toBe(true);
+    expect(dry.input.gatePodPool).toBe('pool-cli@synth-host:4');
+    expect(dry.input.opApprovalMarker).toBe('OP: rc rehearsal hold');
+    expect(dry.input.gateExecutor).toBe('pod');
+
+    // Empty / whitespace CLI flags fail closed.
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, configPath }, undefined, { podPool: '  ' })).toThrow('--gate-pod-pool must not be empty');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { opApprovalMarker: '  ' })).toThrow('--op-approval-marker must not be empty');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

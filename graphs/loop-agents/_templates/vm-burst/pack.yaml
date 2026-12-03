@@ -1,0 +1,33 @@
+# Elan pack — VM burst life (the res-burst-lease graph does start/sanitize/catch-up/auth/smoke/drain; this pack only walks one lease
+# through it and onboards hands). Places come from the goal line («burst <host> lease <id> ttl <m>m») — nothing here names a host.
+# Each step line = «unit: what · check · undo»; the organ of one unit does only that unit and answers «receipt: <check> · undo: <undo>».
+version: 1
+domain: vm-burst
+workflow: workflow.yaml
+needs: [host, lease, ttl]
+knowledge:
+  - "임대는 수호자가 이미 예산 안에서 요청했다 — 새 임대·다른 호스트는 열지 않는다"
+  - "시작 실패 이유는 임대 줄 failReason(graphs/policies/vm-organs.yaml) — 자격·권한이면 멈추고 영수에 이유만 남긴다(수호자가 OP 일급 카드)"
+  - "TTL 이 되면 eln res lease done <임대> — 그다음 클라우드 목록이 stopped 일 때만 끝"
+  - "손 편입은 eln hand spawn(HAND-SPAWN-CLI) — 첫 칸 claim 까지가 편입"
+recipes:
+  - id: burst
+    when: [burst, 버스트, vm burst]
+    rung: hand
+    steps:
+      - "lease-active: eln res lease status 로 <lease> 가 active 인지 확인(requested 면 res-burst-lease 다음 틱까지 기다림 · failed 면 failReason 영수 후 끝) · check state=active · undo eln res lease done <lease>"
+      - "host-ready: res-burst-lease 준비 경로(start → sanitize → catch-up → auth → smoke)의 영수 receipts.jsonl 에서 <host> ready 확인 · check ready 행 fresh · undo 없음(읽기)"
+      - "hand-onboard: eln hand spawn --host <host>(정책 수만큼) · check 첫 칸 claim · undo eln hand close <seat>"
+      - "ttl-stop: TTL 시각에 eln res lease done <lease> · check 임대 stopped ⊕ 클라우드 목록 stopped · undo 없음(꺼짐이 목표)"
+      - "receipt: 단계 영수 묶음을 수호자에게 — burst-receipt 판정 줄 · check 줄 검증 · undo 없음"
+verbs:
+  verify: burst-receipt
+  execute: burst-step
+capabilities: []
+tools: [eln]
+judges:
+  burst-receipt:
+    describe: "the step's organ answered «receipt: <check line> · undo: <undo line>» and the lease ended stopped"
+    result_contains: "receipt:"
+examples:
+  - { goal: "burst host-a lease L-host-a-20261203T0300 ttl 120m for host:host-b", done_when: ["probe:burst-receipt"] }

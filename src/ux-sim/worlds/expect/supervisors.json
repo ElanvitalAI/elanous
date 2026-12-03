@@ -68,12 +68,6 @@
     "supervisors/RAIL-LEDGER-THREE-PATHS": {"expect": "green", "greenSince": "2026-11-30 RAIL-ACTOR-LEDGER (this PR)", "reason": "install(--dev) · rollback · self-update each leave one request + one result row with the actor (REL · RAIL-CANARY · human:<user>) · rollback row names the build current moved to (5 seeds · legacy+graph)"},
     "supervisors/RAIL-LEDGER-NO-ACTOR": {"expect": "green", "greenSince": "2026-11-30 RAIL-ACTOR-LEDGER (this PR)", "reason": "actor-less --rollback refused (exit 2) · install.json/current untouched · one refused row · one incident rail-actor-missing:<host>:rollback to RELEASE-ROCKET fanned out to RAIL-CANARY · OP · second refusal merges (5 seeds · legacy+graph)"},
     "supervisors/RAIL-LEDGER-RC": {"expect": "green", "greenSince": "2026-11-30 RAIL-ACTOR-LEDGER (this PR)", "reason": "eln rail run 78 then 0 → eln rail ledger --json lastByKind.rail.rc 78 then 0 · no actor → command never runs (78) · situation board carries the last install line (5 seeds · legacy+graph)"},
-    "supervisors/OPS-GRAPH-NORMAL": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "rail · direct-land (OP) · codex-mirror run to done on the real runner + generic node · each step one ledger row with its output · no incident (5 seeds · legacy+graph)"},
-    "supervisors/OPS-GRAPH-ARG": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "rail step fails → RELEASE-ROCKET retry edge → same run done · codex-mirror push fails → GUARDIAN retry → done · arg ledger decided/applied/effect helped · out-of-ceiling changes refused (5 seeds · legacy+graph)"},
-    "supervisors/OPS-GRAPH-RESUME": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "runner aborted at update-all → not done · resumed by run id from update-all → done · install once · lock released (5 seeds · legacy+graph)"},
-    "supervisors/OPS-GRAPH-HOST-DOWN": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "codex-mirror one host down → push partial → one incident to GUARDIAN · profile and grok still run · done · probe-skipped hosts no alarm (5 seeds · legacy+graph)"},
-    "supervisors/OPS-GRAPH-LAND-RIGHTS": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "direct-land by TRAIN-MANAGER/TC/GUARDIAN → merge never executed · incident to TRAIN-MANAGER · stopped · OP/CLAUDE-OP/CROWN → merge once → done (5 seeds · legacy+graph)"},
-    "supervisors/OPS-CENSUS": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "registered scripts only → 0 incidents · one unregistered → one incident GUARDIAN (mail) ⊕ OP (fan-out) with the proposed owner · next tick merges · registered → resolved (5 seeds · legacy+graph)"},
     "supervisors/JB-STD-SIGN-RETURN": {"expect": "green", "greenSince": "2026-11-30 JUD-LOOP-STANDARDS (this PR)", "reason": "criterion met → signed · cited must unmet on a money path → not signed, ONE «필수 반송» mail to the cell owner · same cited gap on an ordinary path → signed «리젝된 지적» · judge tab mail 0 (5 seeds · legacy+graph)"},
     "supervisors/JB-STD-SEC-VETO": {"expect": "green", "greenSince": "2026-11-30 JUD-LOOP-STANDARDS (this PR)", "reason": "Terra security finding → policy HOLD by the butler + ONE OP card · sign 0 while held · finding closed (Terra pass) → the butler lifts its own HOLD → signed next tick · unreviewed security-4 path → ONE review request to the author · judge tab mail 0 (5 seeds · legacy+graph)"},
     "supervisors/JB-STD-L0-CARD": {"expect": "green", "greenSince": "2026-11-30 JUD-LOOP-STANDARDS (this PR)", "reason": "unverifiable sign → ONE OP card across two wakes · criteria change ×2 = ONE YAML PR answer · security-4 dispute = the only CEO card (via OP) · style dispute = OP card · real data-loss finding = veto · style finding = reject · judge tab mail 0 (5 seeds · legacy+graph)"},
@@ -1155,7 +1149,7 @@
     "supervisors/SUP-CHIEF-CROWN": {
       "expect": "green",
       "greenSince": "2026-11-30 OP-CHIEF-OF-STAFF (this PR)",
-      "reason": "ceo-request on OP bus → one 소화 초안 card with the approve commands · no second · the proxy-ack door refuses a CEO mail (5 seeds · legacy+graph)"
+      "reason": "ceo-request on OP bus → one 소화 초안 approval card on the decision ledger (CROWN-DIGEST-TO-BUS) · no second · the proxy-ack door refuses a CEO mail (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-CHIEF-OWNERS": {
       "expect": "green",
@@ -1210,12 +1204,12 @@
     "supervisors/SUP-CHIEF-BATCH": {
       "expect": "green",
       "greenSince": "2026-11-30 COS-BATCH-OP-INBOUND (this PR)",
-      "reason": "CEO originals 30 on OP's bus (25 cited by a decision/commitment · 1 from claude-code) → ONE info digest card listing the 5 undecided · 10 decisions → ONE «결정 대기 10건» card · COS→OP 2 this hour (KPI op_inbound_from_cos_per_hour) · with 6 already sent the cap holds (decision stays · no failed act) (5 seeds · legacy+graph)"
+      "reason": "CEO originals 30 on OP's bus (25 cited by a decision/commitment · 1 from claude-code) → ONE digest approval card (decision ledger) listing the 5 undecided · 10 decisions → ONE «결정 대기 10건» card · COS→OP mail 1 this hour (KPI op_inbound_from_cos_per_hour) · with 6 already sent the cap holds (decision stays · no failed act) (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-COS-DOOR": {
       "expect": "green",
       "greenSince": "2026-11-30 COS-DOOR (this PR)",
-      "reason": "COS 문 3단: 100 mails to OP → ① urgent 3 (CEO · P0 · incident) reach OP at once (COS follows with one card) · ② important 7 land in COS's box (door-tier:important): 2 ✋ answered (runner-status) · the other 5 → ONE «결정 대기 5건 · 15분 묶음» card at 16 min (none at 8 min · Jev once per row) · ③ routine 90 → COS (door-tier:routine) → one fold card · each row once · COS's voice answers none · CLAUDE-OP 0 · steward stale 16 min → door open (5 seeds · legacy+graph)"
+      "reason": "COS 문 3단: 100 mails to OP → ① urgent 3 (CEO · P0 · incident) reach OP at once (COS follows with one card) · ② important 7 (✋ 2 · decision 5) land in COS's box (door-tier:important): 2 ✋ answered (runner-status) · the other 5 → ONE «결정 대기 5건 · 30분 묶음» card at 31 min (none at 16 min · Jev once per row) · ③ routine 90 → COS (door-tier:routine) → one fold card · each row once · COS's voice answers none · CLAUDE-OP 0 · steward stale 16 min → held in COS's box (door-tier:held) · 121 min → door open (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-LOOP-SCALE-OUT": {
       "expect": "green",
@@ -1322,6 +1316,11 @@
       "reason": "250-PR incremental decide cache reuses 247 unchanged PRs and evaluates only 3 dirty PRs (head-changed, main-touched-files, receipt-changed) with decideMs <= 60000ms, and smart-merge push triggers immediate single-PR re-decide flipping graph status from stale merge-conflict to newHead (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-HAND-USAGE-WINDOW": {"expect": "green", "greenSince": "2026-12-01 HAND-USAGE-WINDOW (this PR)", "reason": "graphs/policies/hand-usage-window.yaml + src/kit/hand-usage-window: synthetic usage_limit(resetAt=+2h) -> allocation 0 before reset, earliest-reset ordering & overage=0, resume candidate 1 at resetAt (0 duplicates), claimed by another instance -> resume 0, >24h horizon -> reassign (5 seeds · legacy+graph)"},
+    "supervisors/LAND-STACK-BASE-WAIT": {
+      "expect": "green",
+      "greenSince": "LAND-STACK-BASE-WAIT (this PR)",
+      "reason": "Stacked PRs classify as wait waits-on-base #N (0 base-not-main refuse in land graph status, 0 refusal incidents, auto-resolves legacy base-not-main cases), stale base-not-main clears when base=main, base landing triggers auto-retarget to main <=10m + smart-merge rebuild, closed unmerged base emits close-candidate card & triage candidate (5 seeds · legacy+graph)"
+    },
     "supervisors/SUP-REVIEW-ADOPT-STALE": {"expect": "green", "greenSince": "2026-12-02 REVIEW-LOOP-CLEAR-STALE (this PR)", "reason": "a same-head FAIL result no run of the review loop owns (another host's capsule) → settled on the first tick (triage file → land graph reads warn) · no review spawned for it · once only · a PR whose only result is for its OLD head → reviewed on the new head (old result never applied) (5 seeds · legacy+graph)"},
     "supervisors/SUP-SUPPLY-READY-ONE-DEF": {
       "expect": "green",
@@ -1342,6 +1341,28 @@
       "expect": "green",
       "greenSince": "2026-12-01 JUD-LOOP-E4 (this PR)",
       "reason": "Judge E4 capsule loop fails closed on unknown buildSha, skips blank commands, catches runner exceptions to emit cell owner card with 0 false signs, and fails closed on corrupt state JSON (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-SHELL-WORKER-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-02 SHELL-WORKER-SESSION (this PR)",
+      "reason": "S-A session shell = 1 els tab = 1 Nexus shell worker: long build (>10s) auto-backgrounds in same els tab, tab badge stays [▶ working], completion emits 1 working->done watch event and 1 completion notice, refusal boundaries fail closed (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-BUS-V1-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 BUS-PUBLIC-CONTRACT (this PR)",
+      "reason": "bus/v1 public contract: schemas/bus-v1.json + merged RFC §8 / eln BUS_TYPES vocabulary + x-<ns>.<kind> + manifest bus: lint + installed 3rd-party synthetic agent status/request/x-ext accept & decision/commitment refusal + A2A round-trip pointer preservation (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-BUS-V1-SECURITY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 BUS-PUBLIC-CONTRACT (this PR)",
+      "reason": "bus/v1 host-owned security gates: forged HMAC grant, role-binding spoofing, host grant revocation, unowned x-<ns> namespace, raw inline body blob, and stale generation are all refused fail-closed while authorized coordinator decision/commitment succeeds (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-HOST-MAINT-WEEK": {"expect": "green", "greenSince": "2026-12-02 HOST-MAINT-WINDOW-CADENCE (replay #41294)", "reason": "1-week sim of dynamic TSV rows: each eligible online host one 120-min window/day, disk alerts 0, stage debug.log and reclaim observed"},
+    "supervisors/SUP-HOST-MAINT-FAULTS": {"expect": "green", "greenSince": "2026-12-02 HOST-MAINT-WINDOW-CADENCE (replay #41294)", "reason": "stage failure to OP mail and undrain; demand migrates plus one golden-AMI VM then stop; reboot-needed then check and undrain; conditional/offline rows drain 0"},
+    "supervisors/SUP-OP-PROXY-LESSON-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-01 OP-PROXY-LESSON-LOOP (this PR)",
+      "reason": "synthetic test-universe lesson-loop receipt: incident -> 1 bound card -> next retro readback + required items + op-eval first line + KPI 0->1->0, actionless retro incomplete, duplicate/concurrent -> 1 card, card-write failure visible, readback failure visible + retro incomplete, restart keeps card & retro, large input edge (5 seeds · legacy+graph)"
     }
   }
 }

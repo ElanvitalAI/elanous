@@ -10,9 +10,11 @@ import {
   normalizeBulletinAckState,
   postBulletin,
   readBulletinAckLedger,
+  remindBulletin,
 } from '../msg/bulletin-ack.js';
 import { openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { registeredSeats, type SeatEntry } from '../seat-address/seat-address.js';
+import { wakeRecipient } from '../loops/msg-wake.js';
 import { seatRole } from '../seat/seat-role.js';
 
 export interface AnnounceCliDeps {
@@ -109,6 +111,22 @@ export function registerAnnounceCommands(program: Command, deps: AnnounceCliDeps
         else out.log(`bulletin ack ${result.announceId} · ${result.seat} -> ${result.state}${result.applyLine ? ` · 적용: ${result.applyLine}` : ''}`);
       } catch (error) {
         out.error(`announce ack: ${error instanceof Error ? error.message : String(error)}`);
+        setExitCode(1);
+      } finally { try { store?.close(); } catch { /* close best-effort */ } }
+    });
+
+  announce.command('remind <announceId>').description('Wake each unacknowledged target once')
+    .action(async (ref: string) => {
+      let store: MsgStore | null = null;
+      try {
+        store = (deps.openStore ?? (() => openMsgStore()))();
+        const id = resolveAnnounceId(store.db, ref.trim());
+        if (id === null) throw new Error(`bulletin ${ref}: not found`);
+        const seats = await remindBulletin(store, id, (seat, messageId, from) =>
+          wakeRecipient(seat, messageId, { from, kind: 'announce' }, {}));
+        out.log(`bulletin ${id} · reminders: ${seats.join(', ') || 'none'}`);
+      } catch (error) {
+        out.error(`announce remind: ${error instanceof Error ? error.message : String(error)}`);
         setExitCode(1);
       } finally { try { store?.close(); } catch { /* close best-effort */ } }
     });

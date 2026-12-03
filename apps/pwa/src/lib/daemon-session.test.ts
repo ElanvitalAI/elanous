@@ -8,11 +8,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import {
+  chatProjectId,
   clearSession,
   ensureSessionId,
   forkSession,
   generateSessionId,
   loadSessionId,
+  rememberSessionId,
 } from './daemon-session';
 
 const STORAGE_KEY = 'elanous.daemon.sessionId';
@@ -127,5 +129,33 @@ describe('daemon-session helpers', () => {
     env = withFakeWindow('/?session=url-injected-id');
     expect(loadSessionId()).toBe('url-injected-id');
     expect(env.store[STORAGE_KEY]).toBe('url-injected-id');
+  });
+  // DESKTOP-PROJECT-CHAT-BIND — /chat?project=<id> talks in that project's own conversation.
+  test('a project chat gets its own conversation and leaves the general one alone', () => {
+    env.restore();
+    env = withFakeWindow('/chat?project=proj-1');
+    env.store[STORAGE_KEY] = 'general-id';
+    expect(chatProjectId()).toBe('proj-1');
+    const first = ensureSessionId();
+    expect(first).not.toBe('general-id');
+    expect(env.store['elanous.daemon.projectSession.proj-1']).toBe(first);
+    expect(ensureSessionId()).toBe(first);
+    const forked = forkSession();
+    expect(env.store['elanous.daemon.projectSession.proj-1']).toBe(forked);
+    rememberSessionId('picked-id');
+    expect(env.store['elanous.daemon.projectSession.proj-1']).toBe('picked-id');
+    expect(env.store[STORAGE_KEY]).toBe('general-id');
+  });
+
+  test('an explicit ?session= wins over ?project=, and a plain chat has no project', () => {
+    env.restore();
+    env = withFakeWindow('/chat?project=proj-1&session=named-id');
+    expect(chatProjectId()).toBeUndefined();
+    expect(ensureSessionId()).toBe('named-id');
+    env.restore();
+    env = withFakeWindow('/chat');
+    expect(chatProjectId()).toBeUndefined();
+    rememberSessionId('plain-id');
+    expect(env.store[STORAGE_KEY]).toBe('plain-id');
   });
 });

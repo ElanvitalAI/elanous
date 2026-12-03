@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createAgentEventEmitter, getAgentEventEmitter } from './emit.js';
+import { createAgentEventEmitter, getAgentEventEmitter, wireAgentChildEvents } from './emit.js';
 
 test('frames reach the transport one at a time, in emission order, even when the first is the slowest; seq only goes up', async () => {
   const seen: { kind: string; seq: number }[] = [];
@@ -95,4 +95,30 @@ test('distinct environments whose | -joined key would collide get distinct emitt
 
 test('existing els pane environments can start a turn emitter', () => {
   expect(getAgentEventEmitter({ ELANOUS_ELS_SOCKET: '/tmp/els.sock', ELANOUS_ELS_WS: 'HQ', ELANOUS_ELS_PANE: 'p', ELANOUS_ELS_PANE_TOKEN: 'token' })).toBeDefined();
+});
+
+test('wireAgentChildEvents forwards background immediateTab and parent without importing els', async () => {
+  const frames: Array<Record<string, unknown>> = [];
+  const emitter = createAgentEventEmitter({
+    ws: 'HQ', socketPath: '/tmp/unused', pane: 'p1',
+    send: async (_sock, frame) => { frames.push(frame.event as Record<string, unknown>); return { exitCode: 0, message: '' }; },
+  });
+  let startCb: ((t: { id: string; parentTaskId?: string; background?: boolean; label?: string; definition: { name: string } }) => void) | undefined;
+  let doneCb: ((t: { id: string; state: string; result?: string; error?: string }) => void) | undefined;
+  const wired = wireAgentChildEvents({
+    cwd: '/work',
+    emitter,
+    registry: {
+      onTaskStart: (cb) => { startCb = cb; return { dispose: () => {} }; },
+      onTaskDone: (cb) => { doneCb = cb; return { dispose: () => {} }; },
+    },
+  });
+  startCb?.({ id: 'bg-1', parentTaskId: 'turn-9', background: true, label: 'worker', definition: { name: 'explore' } });
+  doneCb?.({ id: 'bg-1', state: 'done', result: 'all clear' });
+  await emitter.flush();
+  wired.dispose();
+  expect(frames).toEqual([
+    { kind: 'child', action: 'start', id: 'bg-1', source: 'subagent', label: 'worker', cwd: '/work', immediateTab: true, parent: 'turn-9' },
+    { kind: 'child', action: 'end', id: 'bg-1', ok: true, summary: 'all clear' },
+  ]);
 });

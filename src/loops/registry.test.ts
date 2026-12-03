@@ -404,12 +404,13 @@ test('registry still projects TC from a graph header after accepting RES', () =>
   expect(listAllLoops(f.opts).find(loop => loop.id === 'tc-child')).toMatchObject(metadata);
 });
 
-test('registry rejects invalid root and stage rather than silently assigning a tree position', () => {
+test('registry isolates invalid root and stage while retaining valid loop entries', () => {
   const f = fixture();
   writeFileSync(join(f.root, 'graphs', 'bad.yaml'), "graph_id: bad\nloop:\n  root: 기타\n  trigger:\n    events: [manual]\n");
-  expect(() => listLoops(f.opts)).toThrow('invalid loop root for bad');
+  expect(listLoops(f.opts).map(loop => loop.id)).toEqual(['daily', 'event']);
   writeFileSync(join(f.root, 'graphs', 'bad.yaml'), "graph_id: bad\nloop:\n  root: 조율자\n  stage: obsolete\n  trigger:\n    events: [manual]\n");
-  expect(() => listLoops(f.opts)).toThrow('invalid loop stage for bad');
+  expect(listLoops(f.opts).map(loop => loop.id)).toEqual(['daily', 'event']);
+  expect(JSON.stringify(listAllLoops(f.opts))).not.toBe('[]');
 });
 
 test('new graph cron uses the state root and rejects cron metacharacters', () => {

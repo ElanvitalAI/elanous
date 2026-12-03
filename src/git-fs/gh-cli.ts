@@ -3,7 +3,7 @@ import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { GH_DOOR_ENV, governGhRun, governGhRunAsync, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
 import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
-import { closeSupersededOlderPrs, parseCreatedPrNumber, planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
+import { planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
 import { writeCliStderr } from './cli-stderr.js';
 
 const LF = 0x0a;
@@ -207,17 +207,9 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
     prSupersede.cleanup();
     prAttribution.cleanup();
   }
-  const result = ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
-  if (isPrCreate && result.ok && prSupersede.fingerprint && prSupersede.supersedes.length > 0) {
-    const newPr = parseCreatedPrNumber(result.stdout.toString('utf8'));
-    if (newPr !== null) {
-      closeSupersededOlderPrs(newPr, prSupersede.fingerprint, prSupersede.supersedes, (oldPr, comment) => {
-        const closed = runGhCliWithResult(['pr', 'close', String(oldPr), '--comment', comment], opts);
-        return { ok: closed.ok, ...(closed.ok ? {} : { why: closed.stderr.toString('utf8').trim().slice(0, 160) }) };
-      });
-    }
-  }
-  return result;
+  // TRIAGE-DUP-EVIDENCE (12-03): PR creation never closes an older same-cell PR — same cell is not duplicate work and the new
+  // PR's files are not known here. The body note above names it; the PR triage closes only on duplicate evidence.
+  return ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
 }
 
 function spawnGh(args: string[]): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {

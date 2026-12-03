@@ -18,6 +18,22 @@ export interface AgentsWireView {
     readonly unread: number;
     readonly exited: boolean;
     readonly stale: boolean;
+    readonly wipCount?: number;
+    readonly subagentBadge?: string;
+    readonly subagents?: readonly {
+      readonly workerId: string;
+      readonly goal: string;
+      readonly state: string;
+      readonly color: 'green' | 'red' | 'yellow' | 'dim';
+      readonly currentTool: string | null;
+      readonly elapsedText: string;
+      readonly tier: string;
+      readonly collapsed: boolean;
+      readonly line: string;
+      readonly spectatorPaneId: string;
+      readonly resultSummary?: string;
+      readonly failureReason?: string;
+    }[];
     readonly actions: readonly (
       | { readonly kind: 'stop'; readonly request: { readonly mode?: string } }
       | { readonly kind: 'approve' | 'reject'; readonly via: 'owner-key' }
@@ -48,6 +64,16 @@ export function answerNotice(outcome: { ok: boolean; code?: string; answeredOn?:
   return ANSWER_FAILED;
 }
 
+export interface AgentsSubagentItem {
+  readonly workerId: string;
+  readonly line: string;
+  readonly color: 'green' | 'red' | 'yellow' | 'dim';
+  readonly collapsed: boolean;
+  readonly state: string;
+  readonly failureReason?: string;
+  readonly spectatorPaneId: string;
+}
+
 export interface AgentsHostItem { readonly key: string; readonly label: string; readonly down: boolean }
 export interface AgentsRowItem {
   readonly key: string;
@@ -57,6 +83,9 @@ export interface AgentsRowItem {
   readonly host: string;
   /** Stale history of a down host, or an exited pane: drawn greyed. */
   readonly muted: boolean;
+  readonly wipCount?: number;
+  readonly subagentBadge?: string;
+  readonly subagents?: readonly AgentsSubagentItem[];
   /** The stop the model offers (mode required by the door) — local rows only: the Nexus stop door drives this host's els;
    *  a remote row's stop is refused there (409 remote-stop), so no button is drawn for it. */
   readonly stop?: { readonly pane: string; readonly mode: string };
@@ -88,6 +117,21 @@ export function agentsViewItems(view: AgentsWireView): AgentsViewItems {
       label: row.seat ? `${row.seat} · ${row.title}` : row.title,
       host: row.host,
       muted: row.stale || row.exited,
+      ...(row.wipCount !== undefined ? { wipCount: row.wipCount } : {}),
+      ...(row.subagentBadge ? { subagentBadge: row.subagentBadge } : {}),
+      ...(row.subagents && row.subagents.length > 0
+        ? {
+            subagents: row.subagents.map((s) => ({
+              workerId: s.workerId,
+              line: s.line,
+              color: s.color,
+              collapsed: s.collapsed,
+              state: s.state,
+              ...(s.failureReason ? { failureReason: s.failureReason } : {}),
+              spectatorPaneId: s.spectatorPaneId,
+            })),
+          }
+        : {}),
       ...(mode ? { stop: { pane: row.pane, mode } } : {}),
       ...(card ? { answer: { pane: row.pane, approvalId: card.approvalId, title: card.title } } : answers ? { answerNote: ANSWER_NOTE } : {}),
     };

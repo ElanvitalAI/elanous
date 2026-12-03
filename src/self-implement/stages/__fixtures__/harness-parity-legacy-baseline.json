@@ -1,0 +1,1148 @@
+{
+  "plain-merge#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "plain-merge#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "plain-merge#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "plain-merge#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "plain-merge#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "flaky-gate#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "flaky-gate#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "flaky-gate#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "flaky-gate#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "rework@2",
+      "implement@2",
+      "gate@2",
+      "review@2",
+      "open-pr@2",
+      "merge@2"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "flaky-gate#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "strict-review#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "strict-review#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "strict-review#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "strict-review#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "strict-review#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "gate-and-review#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "rework@2",
+      "implement@2",
+      "gate@2",
+      "review@2",
+      "open-pr@2",
+      "merge@2"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "gate-and-review#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "gate-and-review#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "rework@2",
+      "implement@2",
+      "gate@2",
+      "review@2",
+      "open-pr@2",
+      "merge@2"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "gate-and-review#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "gate-and-review#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "main-sync#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0"
+    ],
+    "stage": "merge-conflict",
+    "node": "main-sync",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain"
+    ]
+  },
+  "main-sync#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0"
+    ],
+    "stage": "merge-conflict",
+    "node": "main-sync",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain"
+    ]
+  },
+  "main-sync#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "main-sync@1"
+    ],
+    "stage": "merge-conflict",
+    "node": "main-sync",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain"
+    ]
+  },
+  "main-sync#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0"
+    ],
+    "stage": "merge-conflict",
+    "node": "main-sync",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain"
+    ]
+  },
+  "main-sync#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "main-sync@1"
+    ],
+    "stage": "merge-conflict",
+    "node": "main-sync",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain"
+    ]
+  },
+  "regate#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0",
+      "regate@0",
+      "open-pr@0",
+      "merge@0"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain",
+      "gate:postsync",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "regate#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0",
+      "regate@0"
+    ],
+    "stage": "gate-failed",
+    "node": "regate",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain",
+      "gate:postsync",
+      "openPr"
+    ]
+  },
+  "regate#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0",
+      "regate@0"
+    ],
+    "stage": "gate-failed",
+    "node": "regate",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain",
+      "gate:postsync",
+      "openPr"
+    ]
+  },
+  "regate#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0",
+      "regate@0"
+    ],
+    "stage": "gate-failed",
+    "node": "regate",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain",
+      "gate:postsync",
+      "openPr"
+    ]
+  },
+  "regate#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "main-sync@0",
+      "regate@0"
+    ],
+    "stage": "gate-failed",
+    "node": "regate",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "commitWork",
+      "mergeMain",
+      "gate:postsync",
+      "openPr"
+    ]
+  },
+  "pr-declined#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0"
+    ],
+    "stage": "pr-declined",
+    "node": "open-pr",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "approvePr"
+    ]
+  },
+  "pr-declined#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1"
+    ],
+    "stage": "pr-declined",
+    "node": "open-pr",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "approvePr"
+    ]
+  },
+  "pr-declined#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0"
+    ],
+    "stage": "pr-declined",
+    "node": "open-pr",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "approvePr"
+    ]
+  },
+  "pr-declined#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0"
+    ],
+    "stage": "pr-declined",
+    "node": "open-pr",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "approvePr"
+    ]
+  },
+  "pr-declined#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0"
+    ],
+    "stage": "pr-declined",
+    "node": "open-pr",
+    "ok": false,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "approvePr"
+    ]
+  },
+  "host-merge#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0"
+    ],
+    "stage": "merge-ready",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "host-merge#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "open-pr@0"
+    ],
+    "stage": "merge-ready",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "host-merge#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1"
+    ],
+    "stage": "merge-ready",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "host-merge#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1"
+    ],
+    "stage": "merge-ready",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "host-merge#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1"
+    ],
+    "stage": "merge-ready",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "worktree-only#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1"
+    ],
+    "stage": "worktree-completed",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review"
+    ]
+  },
+  "worktree-only#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1"
+    ],
+    "stage": "worktree-completed",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review"
+    ]
+  },
+  "worktree-only#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1"
+    ],
+    "stage": "worktree-completed",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review"
+    ]
+  },
+  "worktree-only#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0"
+    ],
+    "stage": "worktree-completed",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review"
+    ]
+  },
+  "worktree-only#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1"
+    ],
+    "stage": "worktree-completed",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review"
+    ]
+  },
+  "rework-cap#1": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "rework-cap#2": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "rework@2"
+    ],
+    "stage": "pr-opened",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "rework-cap#3": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  },
+  "rework-cap#4": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "rework@2"
+    ],
+    "stage": "pr-opened",
+    "node": "open-pr",
+    "ok": true,
+    "merged": false,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr"
+    ]
+  },
+  "rework-cap#5": {
+    "walk": [
+      "implement@0",
+      "gate@0",
+      "review@0",
+      "rework@1",
+      "implement@1",
+      "gate@1",
+      "review@1",
+      "open-pr@1",
+      "merge@1"
+    ],
+    "stage": "merged",
+    "node": "merge",
+    "ok": true,
+    "merged": true,
+    "seamCalls": [
+      "implement",
+      "gate",
+      "review",
+      "implement",
+      "gate",
+      "review",
+      "openPr",
+      "mergePr"
+    ]
+  }
+}

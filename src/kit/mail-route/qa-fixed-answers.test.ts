@@ -15,7 +15,7 @@ import { createMailQueueBody, liveMailQueueDeps, type MailQueueDeps } from '../.
 import { buildFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { MsgStore } from '../../msg/msg-store.js';
 import { BUILTIN_HAND_ROUTES_FILE, readHandRoutes, routeAtEntrance } from './index.js';
-import { decideBlockAnswer, parseBlockAnswerPolicy, type BlockFacts } from './block-answer.js';
+import { blockFacts, decideBlockAnswer, parseBlockAnswerPolicy, type BlockFacts } from './block-answer.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -87,7 +87,7 @@ describe('block table G — a receipt park on the hand\'s own open PR is release
   const block = { version: '0.4.2', cell: 'DISPATCH-REGISTRY-ONE', by: 'HAND-CC-3', on: 'TRAIN-MANAGER', at: '2026-12-01T00:00:00.000Z', kind: 'receipt', about: 'receipt' };
   test('the shipped table parses · G is open', () => {
     expect(problems).toEqual([]);
-    expect([...p.openPatterns].sort()).toEqual(['E', 'F', 'G']);
+    expect([...p.openPatterns].sort()).toEqual(['E', 'F', 'G', 'H']);
   });
   test('receipt ⊕ own open PR → G release with the «hand part done» answer · on TRAIN-MANAGER · JUD · TC alike', () => {
     for (const on of ['TRAIN-MANAGER', 'JUD', 'TC']) {
@@ -100,4 +100,22 @@ describe('block table G — a receipt park on the hand\'s own open PR is release
     expect(decideBlockAnswer(block, facts({ ownPr: false }), p)).toEqual({ verdict: 'wait', why: 'not-for-steward' });
     expect(decideBlockAnswer({ ...block, kind: 'question' }, facts({ kind: 'question', about: 'other' }), p)).toEqual({ verdict: 'wait', why: 'not-for-steward' });
   });
+});
+
+
+test('QA ledger: exact pregate status only, owned PR and cell required', () => {
+  const problems: string[] = [];
+  const policy = parseBlockAnswerPolicy(parse(readFileSync(join(import.meta.dir, 'steward-mail.yaml'), 'utf8')).blockAnswer, problems);
+  expect(problems).toEqual([]);
+  const block = { version: '0.4.2', cell: 'OP-SIGNAL-OWNER-BATCH', by: 'HAND-AGY-3', on: 'PREGATE', at: '2026-12-01T02:34:01.689Z', kind: 'question', about: 'other', reason: 'PR #41271 test-worker pregate 실행 중' };
+  const pr = { number: 41271, title: 'OP-SIGNAL-OWNER-BATCH', branch: 'hand-agy-3/x', updatedAt: block.at, author: block.by };
+  const facts = (b = block, prs = [pr]) => blockFacts({ block: b, cells: [], prs, nowMs: Date.parse(block.at), pull: { doorPrHoldMin: 240, writerLeaseMin: 60 } as any, pregateHosts: ['test-worker'] });
+  expect(blockFacts({ block, cells: [], prs: [pr], nowMs: Date.parse(block.at), pull: { doorPrHoldMin: 240, writerLeaseMin: 60 } as any }).pregatePark).toBe(false);
+  expect(facts({ ...block, reason: 'PR #41271 other-worker pregate 실행 중' }).pregatePark).toBe(false);
+  expect(decideBlockAnswer(block, facts(), policy)).toMatchObject({ verdict: 'answer', pattern: 'H', action: 'release' });
+  for (const b of [{...block, reason: block.reason + ' 보안 승인?'}, {...block, reason: 'PR #41272 test-worker pregate 실행 중'}, {...block, on: 'OP'}, {...block, about: 'security'}]) {
+    expect(facts(b).pregatePark).toBe(false);
+  }
+  expect(facts(block, [{...pr, author: 'OTHER'}]).pregatePark).toBe(false);
+  expect(facts(block, [{...pr, title: 'OTHER-CELL'}]).pregatePark).toBe(false);
 });

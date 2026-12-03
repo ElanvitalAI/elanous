@@ -74,6 +74,29 @@ test('provisional research text is replaced by an explicitly marked final answer
   }]);
 });
 
+test('final synthesis replaces the provisional answer rather than appending it twice', async () => {
+  const f = fixture('Open the Apple site');
+  await f.runTurn();
+  const callbacks = f.calls[0]!.callbacks!;
+  callbacks.onText?.('Open the Apple site. ', 'Open the Apple site. ');
+  await callbacks.onTurnComplete?.([{ role: 'assistant', content: 'Open the Apple site. The result is unverified.' }]);
+  expect(f.pushes).toEqual(['Open the Apple site. ']);
+  expect(f.metaPushes).toEqual([{ text: 'Open the Apple site. The result is unverified.', meta: { elanous: { textOperation: 'replace' } } }]);
+  expect(f.persisted).toEqual(['Open the Apple site. The result is unverified.']);
+});
+
+test('supplemented synthesis replaces provisional text without exposing the supplement', async () => {
+  const f = fixture('Open the Apple site');
+  await f.runTurn();
+  const callbacks = f.calls[0]!.callbacks!;
+  callbacks.onText?.('Open the Apple site. ', 'Open the Apple site. ');
+  callbacks.onFinalAnswerSupplement?.({ answer: 'Open the Apple site. Unverified.', supplement: 'Internal verification.', finalText: 'Open the Apple site. Unverified.\n\nInternal verification.' });
+  await callbacks.onTurnComplete?.([{ role: 'assistant', content: 'Open the Apple site. Unverified.\n\nInternal verification.' }]);
+  expect(f.pushes).toEqual(['Open the Apple site. ']);
+  expect(f.metaPushes).toEqual([{ text: 'Open the Apple site. Unverified.', meta: { elanous: { textOperation: 'replace' } } }]);
+  expect(f.persisted).toEqual(['Open the Apple site. Unverified.\n\nInternal verification.']);
+});
+
 test('user config parses a positive fact budget and falls back to six for malformed values', () => {
   const root = mkdtempSync(join(tmpdir(), 'fact-question-config-'));
   const path = join(root, 'config.json');

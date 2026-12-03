@@ -223,6 +223,10 @@ type RepoProbeResult = {
 
 export interface IntakeCheckDeps {
   readonly root: string;
+  /** 보고 `tree` 이름. 작업 트리 없는 저장소의 스냅샷이면 `<저장소>@<ref>` — 없으면 root. */
+  readonly tree?: string;
+  /** 대상 해석 원인(예: 작업 트리 없음·bare · 스냅샷 실패). 원천 읽기 실패 근거에 붙는다. */
+  readonly treeNote?: string;
   readonly readFile: (absPath: string) => string;
   readonly listFiles?: (root: string) => readonly string[];
   readonly recall?: (query: string) => readonly string[] | { error: string };
@@ -398,6 +402,10 @@ export const INTAKE_PROMISE_SOURCES: readonly string[] = [
   'docs/PRFAQ-elanous-docs-working-backwards-2026-09-22.md',
 ];
 
+function withTreeNote(deps: IntakeCheckDeps, message: string): string {
+  return deps.treeNote ? `${message} — ${deps.treeNote}` : message;
+}
+
 export function deriveRuler(deps: IntakeCheckDeps): IntakeCheckRuler {
   const failures: IntakeCheckEvidence[] = [];
   const capabilities: RulerCapability[] = [];
@@ -408,7 +416,7 @@ export function deriveRuler(deps: IntakeCheckDeps): IntakeCheckRuler {
     try {
       return { body: deps.readFile(resolve(deps.root, rel)) };
     } catch (error) {
-      return { failure: error instanceof Error ? error.message : String(error) };
+      return { failure: withTreeNote(deps, error instanceof Error ? error.message : String(error)) };
     }
   };
 
@@ -492,7 +500,7 @@ export function deriveRuler(deps: IntakeCheckDeps): IntakeCheckRuler {
     failures.push({
       axis: 'surface',
       summary: `${cliDir} 를 읽지 못했다`,
-      failure: error instanceof Error ? error.message : String(error),
+      failure: withTreeNote(deps, error instanceof Error ? error.message : String(error)),
       pattern: cliDir,
     });
   }
@@ -1342,7 +1350,7 @@ export function runIntakeCheck(
   options: IntakeCheckRunOptions = {},
 ): IntakeCheckReport {
   const log = deps.log ?? ((event, data) => { debug.log('intake.check', event, data); });
-  const tree = deps.root;
+  const tree = deps.tree ?? deps.root;
   const commit = commitOf(deps);
   log('start', {
     tree,
@@ -1553,7 +1561,7 @@ export async function runIntakeCheckDocument(
   if (!deps.preprocess) {
     return {
       mode: INTAKE_CHECK_MODE,
-      tree: deps.root,
+      tree: deps.tree ?? deps.root,
       commit: commit.sha,
       items: [{
         fact: options.document,
@@ -1582,7 +1590,7 @@ export async function runIntakeCheckDocument(
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     log('end', {
-      tree: deps.root,
+      tree: deps.tree ?? deps.root,
       commit: commit.sha,
       verdict: '못 쟀다(선가공 실패)',
       reason,
@@ -1593,7 +1601,7 @@ export async function runIntakeCheckDocument(
     });
     return {
       mode: INTAKE_CHECK_MODE,
-      tree: deps.root,
+      tree: deps.tree ?? deps.root,
       commit: commit.sha,
       items: [{
         fact: options.document,

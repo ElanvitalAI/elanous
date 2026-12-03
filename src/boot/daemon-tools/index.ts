@@ -23,7 +23,10 @@ import { askUserQuestionRuntime } from '../../tool-runtime/ask-user-question-run
 import { buildElanousHoldTool, buildPtyControlTool, dispatchElanousHold, dispatchPtyControl } from '../../tool-runtime/elanous-control-runtimes.js';
 import { ptyAvailable } from '../../pty-shell/registry.js';
 import { buildElsControlTool, dispatchElsControl, elsControlSocketPath } from '../../els/els-control-tool.js';
-import { dispatchToolByName, listToolRuntimes } from '../../tool-runtime/registry.js';
+import { dispatchToolByName, getToolRuntime, listToolRuntimes, registerToolRuntime } from '../../tool-runtime/registry.js';
+import { DESKTOP_BROWSER_RUNTIMES } from '../../tool-runtime/desktop-browser-runtimes.js';
+import { findNativeTool } from '../../native-tool-catalog.js';
+import { probeOkInline } from '../../tool-hints/probe.js';
 import { ACP_SESSION_RUNTIMES } from '../../tool-runtime/acp-session-runtime.js';
 import { ClaudeSubscriptionNotAllowedError } from '../../policy/claude-subscription-guard.js';
 import { toWireToolName } from '../../tool-runtime/mcp-wire-name.js';
@@ -169,10 +172,19 @@ export function mcpJoinReason(
   return 'all-static';
 }
 
-function daemonMcpRuntimes(staticNames: ReadonlySet<string>): ToolRuntime[] {
+/** DESKTOP-BROWSER-CHAT-TOOLS — a joined runtime whose catalog row declares a `probe` (e.g. desktop_browser_* = «the
+ *  desktop app's bridge file exists») is listed only while that probe holds, checked in-line at list time. Dispatch does
+ *  not re-check (`forDispatch`): a tool listed a moment ago still runs and answers in its own words (e.g. «open the app»). */
+function probeAllowsListing(runtime: ToolRuntime): boolean {
+  const probe = findNativeTool(runtime.id)?.probe;
+  return !probe || probeOkInline(probe);
+}
+
+function daemonMcpRuntimes(staticNames: ReadonlySet<string>, forDispatch = false): ToolRuntime[] {
   const tuiRuntimes = listToolRuntimes('tui');
   const mcpRuntimes = tuiRuntimes.filter((runtime) => runtime.surfaces?.includes('mcp'));
-  const runtimes = mcpRuntimes.filter((runtime) => !staticNames.has(runtime.spec.name));
+  const unshadowed = mcpRuntimes.filter((runtime) => !staticNames.has(runtime.spec.name));
+  const runtimes = forDispatch ? unshadowed : unshadowed.filter(probeAllowsListing);
   const reason = mcpJoinReason({
     tuiCount: tuiRuntimes.length, mcpCount: mcpRuntimes.length, joinedCount: runtimes.length,
   });
@@ -181,6 +193,7 @@ function daemonMcpRuntimes(staticNames: ReadonlySet<string>): ToolRuntime[] {
     reason,
     tuiRuntimeCount: tuiRuntimes.length,
     mcpRuntimeCount: mcpRuntimes.length,
+    probeHiddenCount: unshadowed.length - runtimes.length,
     runtimeNames: runtimes.map((runtime) => runtime.spec.name),
   });
   return runtimes;
@@ -207,7 +220,7 @@ function liveMcpSpecs(staticSpecs: readonly LLMToolSpec[]): {
     /** 전선 이름을 받아 레지스트리 이름으로 되돌린다. 못 찾으면 null — 이 표면의 툴이 아니다. */
     registryNameOf: (wireName) => {
       if (staticNames.has(wireName)) return null;
-      const hit = daemonMcpRuntimes(staticNames)
+      const hit = daemonMcpRuntimes(staticNames, true)
         .find((runtime) => toWireToolName(runtime.spec.name) === wireName);
       return hit ? hit.spec.name : null;
     },
@@ -268,6 +281,13 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
         );
       },
     };
+  }
+
+  // DESKTOP-BROWSER-CHAT-TOOLS — the daemon never runs registerAllDefaultToolRuntimes (only the MCP server does, on its
+  // first request), so the desktop_browser_* runtimes were absent from this process's registry and the chat join below
+  // could not see them. Register just these (same objects → idempotent); the join lists them only while the bridge exists.
+  for (const runtime of DESKTOP_BROWSER_RUNTIMES) {
+    if (!getToolRuntime(runtime.id)) registerToolRuntime(runtime);
   }
 
   // Readonly base shared by 'readonly' and 'webterm'.

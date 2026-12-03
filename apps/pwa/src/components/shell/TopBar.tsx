@@ -22,7 +22,7 @@ import Link from 'next/link';
 import { Copy, Menu, Mic, Settings as SettingsIcon, Sun, X } from 'lucide-react';
 import { COMPACT_MAX_WIDTH } from '@/lib/compact-mode';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { useTheme, THEMES, type ThemeName } from '@/components/providers/ThemeProvider';
+import { useTheme, PWA_THEMES, type ThemeName } from '@/components/providers/ThemeProvider';
 import { toast } from 'sonner';
 import { debugLog } from '@/lib/debug';
 import { useWakeLock } from '@/lib/use-wake-lock';
@@ -33,6 +33,8 @@ import { cn } from '@/lib/utils';
 import { TopBarActivityIndicator } from './TopBarActivityIndicator';
 import { ShareCaptureButton } from './ShareCaptureButton';
 import type { ShellActivitySnapshot } from './activity-snapshot';
+import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
+import { desktopChromeShown } from '../../../../../src/maturity/desktop-menu-tree';
 
 const WAKE_LOCK_KEY = 'elanous.pwa.wakeLockOn';
 
@@ -72,6 +74,10 @@ interface Props {
 export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, sheetMode = false, wakeControl }: Props) {
   const { sessionId, config } = useDaemon();
   const { theme, setTheme } = useTheme();
+  // DESKTOP-MENU-TREE-V1 — in the desktop window the live-session strip, camera and microphone follow the policy
+  // (hidden until verified · Settings → Advanced brings them back). A browser tab keeps them.
+  const shell = useDesktopShell();
+  const chromeShown = (id: string): boolean => !shell.desktop || desktopChromeShown(DESKTOP_MENU_TREE, id, { advanced: shell.advanced });
   const [settingsOpen, setSettingsOpen] = useState(sheetMode);
   const [narrowViewport, setNarrowViewport] = useState(false);
   const localWakeControl = useTopBarWakeLock(!wakeControl);
@@ -122,7 +128,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
       >
         {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
         <span className="hidden text-[11px] font-medium leading-none sm:inline">
-          {sidebarOpen ? '닫기' : '메뉴'}
+          {sidebarOpen ? 'Close' : 'Menu'}
         </span>
       </button>}
 
@@ -130,7 +136,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
           안 inline 으로 mount. provider 가 AppShell 위에 있어 모든 route
           에서 동일 state. 빈 워크스페이스 (탭 0개) 일 때는 자체 hidden
           → 첫 진입 사용자가 메뉴 + 아이콘만 보게 정리. */}
-      {activity && <TopBarActivityIndicator snapshot={activity} />}
+      {activity && chromeShown('topbar.activity') && <TopBarActivityIndicator snapshot={activity} />}
 
       <div className={sheetMode ? 'flex flex-wrap items-center gap-2' : 'ml-auto flex items-center gap-1'}>
         {onCompactView && narrowViewport && (
@@ -139,9 +145,9 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
           </button>
         )}
         {/* 📷 SC1 공유용 캡처(beta) — 가린 화면을 데몬에 저장 */}
-        <ShareCaptureButton />
+        {chromeShown('topbar.share-capture') && <ShareCaptureButton />}
         {/* 🎙 voice — icon-only link to root voice page (essential) */}
-        <Link
+        {chromeShown('topbar.voice') && <Link
           href="/"
           aria-label="voice"
           title="voice (HTTPS Tailscale Serve 필요)"
@@ -149,7 +155,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
           onClick={() => debugLog('pwa.topbar.voice-link')}
         >
           <Mic className="h-4 w-4" />
-        </Link>
+        </Link>}
 
         {/* ⚙️ settings popover — absorbs theme + session + provider */}
         <div ref={popoverRef} className={sheetMode ? 'w-full' : 'relative'}>
@@ -229,7 +235,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
                   theme
                 </div>
                 <ul className="max-h-56 overflow-auto">
-                  {THEMES.map((t: ThemeName) => (
+                  {PWA_THEMES.map((t: ThemeName) => (
                     <li key={t}>
                       <button
                         type="button"

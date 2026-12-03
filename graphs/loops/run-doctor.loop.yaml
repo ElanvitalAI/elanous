@@ -2,7 +2,7 @@ apiVersion: elanous.dev/loop/v1
 id: 'loop:run-doctor@1'
 card:
   title: Run Doctor Loop
-  supervises: [run-doctor-agent, autopsy-agent, run-supervisor-agent, ta-land-rate]
+  supervises: [run-doctor-agent, autopsy-agent, run-supervisor-agent, ta-land-rate, ta-journey]   # ta-journey = the one harness graph (HARNESS-TO-GRAPH-COMPLETE 2b)
   role: primary
   extensions: [elanous.dev/arg]
 trigger:
@@ -26,7 +26,7 @@ supervisor:
   kind: supervisor
   ref: 'loop:run-doctor@1'
   role: primary
-  supervises: [run-doctor-agent, autopsy-agent, run-supervisor-agent, ta-land-rate]
+  supervises: [run-doctor-agent, autopsy-agent, run-supervisor-agent, ta-land-rate, ta-journey]   # ta-journey = the one harness graph (HARNESS-TO-GRAPH-COMPLETE 2b)
   signals:
     - { signal: run.zombie, actor: final }
     - { signal: run.stalled, actor: final }

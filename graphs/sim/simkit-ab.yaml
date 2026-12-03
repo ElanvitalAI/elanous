@@ -1,0 +1,35 @@
+# SimKit A/B pipeline — `eln sim ab <pack> --a <ref> --b <ref>` (내부 문서 `SIMKIT` §3 · src/ux-sim/simkit/ab.ts).
+# checkout (code)      a git worktree per side at its ref (or the given checkout dir) · node_modules linked
+# run-a / run-b (code) `sim run <pack> --json` inside that side · same seeds · same engine · own isolation each
+# compare (code)       per-axis deltas: completion · hint-free · time · cost · failures B has that A has not
+# decide (decision)    rule decision node over the deltas (graphs/policies/simkit.yaml ab.decision) → b-better|a-better|tie|b-regressed
+# cleanup (code)       remove the worktrees this run made (also after a failure)
+graph_id: simkit-ab
+loop:
+  title: SimKit A/B
+  owner: TC
+  description: >-
+    Compare two branches or configs on the same scenes and seeds; one simkit-ab@1 receipt with a rule verdict.
+  trigger:
+    events: [manual]
+version: 1
+entry_node: checkout
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: checkout, kind: gate, recipe: "handler:simkit-ab-checkout", max_visits: 1 }
+  - { node_id: run-a, kind: gate, recipe: "handler:simkit-ab-run-a", max_visits: 1 }
+  - { node_id: run-b, kind: gate, recipe: "handler:simkit-ab-run-b", max_visits: 1 }
+  - { node_id: compare, kind: gate, recipe: "handler:simkit-ab-compare", max_visits: 1 }
+  - { node_id: decide, kind: gate, recipe: "handler:simkit-ab-decide", max_visits: 1 }
+  - { node_id: cleanup, kind: gate, recipe: "handler:simkit-ab-cleanup", max_visits: 1 }
+  - { node_id: cleanup-after-fail, kind: gate, recipe: "handler:simkit-ab-cleanup", max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: checkout, on: outcome, map: { ok: run-a, fail: cleanup-after-fail } }
+  - { from: run-a, on: outcome, map: { ok: run-b, fail: cleanup-after-fail } }
+  - { from: run-b, on: outcome, map: { ok: compare, fail: cleanup-after-fail } }
+  - { from: compare, on: outcome, map: { ok: decide, fail: cleanup-after-fail } }
+  - { from: decide, on: outcome, map: { b-better: cleanup, a-better: cleanup, tie: cleanup, b-regressed: cleanup, failed: cleanup-after-fail } }
+  - { from: cleanup, on: outcome, map: { ok: done, fail: failed } }
+  - { from: cleanup-after-fail, on: outcome, map: { ok: failed, fail: failed } }

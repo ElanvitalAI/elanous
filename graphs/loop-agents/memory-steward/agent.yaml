@@ -64,6 +64,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   max_card_bytes: 32768              # guard against oversized cards (preserved untouched with warning)
   max_seats_per_tick: 8              # bounded seats consolidated per tick
   dedup_similarity_floor: 0.85       # token Jaccard floor for merging near-identical duplicate cards of the same type
+  series_keep_latest: 12             # newest cards kept per time-stamped series family (pack series_name_pattern) · older → _steward_archive/series-* (12-03: TC 180 mail-digest cards drowned 2 real lessons)
   max_per_tick: 10                   # max actions per tick (up to max_seats_per_tick consolidations + alert)
   cooldown_min: 5                    # minimum interval between consolidation runs on the same seat target
   escalate_after_min: 60             # KPI breach lasting this long → one L0 card
@@ -118,6 +119,7 @@ voice:
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 2
+  timeout_s: 40 # VOICE-TURN-BUDGET: 능동 voice 턴 전체의 role-llm 총 예산(초 · 0=후보당 120s 기본) — 매시간 트리거 레시피 180s 예산 안에 틱이 끝나야 한다(MEMORY-STEWARD-NEVER-RAN: 엔드포인트가 응답하지 않을 때 후보×120s가 예산을 넘겨 매 발사가 실패했다).
 memory:
   knowhow: knowhow.md
 budget:

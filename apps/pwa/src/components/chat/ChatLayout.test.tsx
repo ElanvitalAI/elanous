@@ -647,7 +647,7 @@ test('mounted minimal chat folds interrupted and abnormal SSE prose', async () =
     const html = renderToStaticMarkup(<ChatMessageView message={message} minimal />);
     const partial = message.blocks?.find((block: { kind: string }) => block.kind === 'text')?.text ?? message.text;
     expect(html.split('<details')[0]).not.toContain(partial);
-    expect(html).toContain('자세히');
+    expect(html).toContain('Details');
   }
 });
 

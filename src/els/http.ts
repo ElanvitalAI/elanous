@@ -83,6 +83,9 @@ export interface ElsHttpRequestInfo {
 // 출처: a `do` request is an address plus a line of text (core caps the text at 8000 chars).
 const MAX_BODY_BYTES = 64 * 1024;
 
+/** A model id as a read window may show it (provider/model, acp `claude:…`, `[1m]` suffix) — never free text. */
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$/;
+
 /** The answer for one request (pure routing over the core, tested without a socket). */
 export async function routeElsHttp(core: ElsCore, hostName: string, method: string, rawUrl: string, info: ElsHttpRequestInfo = {}): Promise<{ status: number; body: string }> {
   const url = new URL(rawUrl, 'http://els.local');
@@ -93,7 +96,7 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
   if (method !== 'GET') return json(405, { error: 'read-only: GET only' });
   if (url.pathname === '/els/ls') {
     const listed = JSON.parse(core.list().message) as { workspaces?: { id: string; role?: string }[]; panes: { tab: string; pane: string; title: string; cwd: string; state: string; address: string; build?: unknown; workspace?: string;
-      seat?: string | null; size?: { cols: number; rows: number }; spaceCoordinator?: boolean; activityState?: string; kind?: string; badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number; status?: unknown; git?: { branch: string; ahead: number; behind: number; dirty: boolean; root: string | null } }[] };
+      seat?: string | null; size?: { cols: number; rows: number }; spaceCoordinator?: boolean; activityState?: string; kind?: string; model?: string; badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number; status?: unknown; git?: { branch: string; ahead: number; behind: number; dirty: boolean; root: string | null } }[] };
     const coordinators = new Set((listed.workspaces ?? []).filter((ws) => ws.role === 'coordinator').map((ws) => ws.id));
     // ELS-TAB-STATE-BADGE: stalled is decided HERE, once, by the origin server's clock; a federated reader only carries it.
     return json(200, { host: hostName, workspaces: (listed.workspaces ?? []).filter((ws) => ws.role === 'coordinator'), panes: listed.panes.map((row) => ({ ws: row.address.split('/')[0], tab: row.tab, pane: row.pane,
@@ -104,6 +107,9 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
       // REMOTE-HAND-HND-POOL: the pane's space NAME rides along (HQ draws a remote HND hand under its own HND, not under an id).
       ...(typeof row.workspace === 'string' && row.workspace ? { workspace: row.workspace } : {}),
       ...(['eln', 'codex', 'claude', 'grok', 'shell', 'other'].includes(row.kind ?? '') ? { kind: row.kind } : {}),
+      // WORKER-UNIFY-V2 profile: the pane's observed model rides along (the federation reader already takes `model`) — without it
+      // every remote ACP hand (gcp3/aws2 `eln --model claude:…`) read as a brainless eln tab at HQ (12-03).
+      ...(typeof row.model === 'string' && MODEL_ID.test(row.model) ? { model: row.model } : {}),
       ...(row.seat === null || (typeof row.seat === 'string' && /^[A-Z][A-Z0-9_-]{0,63}$/.test(row.seat)) ? { seat: row.seat } : {}),
       badge: row.badge, badgeLabel: row.badgeLabel, stalled: row.stalled, lastEventAtMs: row.lastEventAtMs,
       // SEAT-STATE-ENUM: the status codes, decided here like the stall (origin clock).

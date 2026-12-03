@@ -1,0 +1,57 @@
+# 엘란 하나 vs 기관 — 같은 미션을 (a) 하니스 그래프 몸을 가진 엘란 하나 · (b) 기관(부분마다 엘란 하나 + 취합하는 캡틴)으로 돌려
+# 완주 · 힌트 0 · 벽시계 · 비용(호출) · 실패를 잰다 (ELAN-SINGLE-VS-ORGAN-KPI · 대표 12-03 23:39 · 23:41).
+#
+# ⭐ 읽는 법
+#   세계는 엘란 세계 카탈로그(elan-world-catalog.yaml · 아홉 세계)를 그대로 쓴다. 여기는 «미션»과 «세계 물리의 비용»만 적는다.
+#   missions    world = 카탈로그 세계 id · units = 일감과 그 일감이 쓰는 파일(같은 파일 = 같은 차선 · hotFileLanes) ·
+#               touches = 선언 밖에서 실제로 건드리는 파일(캡틴 취합의 no-file-overlap 이 잡는다) · request = 카탈로그 요청 그대로(true)
+#               또는 자체 goal/done_when.
+#   cost        하니스 그래프 노드 한 번 방문의 분·호출(세계 물리) · 엘란 한 번 깨움 · 기관 소집·선출·분할·취합의 분·호출.
+#   hint_words  세계 쪽 낱말 — 몸에 넘긴 ask 에 나오면 힌트(실패로 센다).
+# ⛔ 기대 결과는 여기 적지 않는다 — 시험의 독립 리터럴(elan-single-vs-organ.sim.test.ts)이 정본.
+schema: 1
+missions:
+  - { id: M-fed, world: W-fed, request: true }
+  - { id: M-mac-solo, world: W-mac-solo, request: true }
+  - { id: M-win-wsl, world: W-win-wsl, request: true }
+  - { id: M-enterprise, world: W-enterprise, request: true }
+  - { id: M-offline-brain, world: W-offline-brain, request: true }
+  - { id: M-no-github-token, world: W-no-github-token, request: true }
+  - { id: M-flaky-net, world: W-flaky-net, request: true }
+  - { id: M-low-mem, world: W-low-mem, request: true }
+  - { id: M-unknown-fact, world: W-unknown-fact, request: true }
+  # 실제 작은 개발 칸 둘(0.4.5 LAND-REPAIR · 작은 버그) — 시뮬에서는 연방 세계의 한 일감 미션 · 실측은 gcp4 시험 우주
+  - id: M-real-elan-sibling-climb
+    world: W-fed
+    goal: "ELAN-WORLD-SIBLING-CLIMB: when sibling units die the same way on the same organ, climb the rest too"
+    done_when: ["probe:mission-done"]
+    units: [{ id: sibling-climb, files: [src/loop-agent/v5/elan-life.ts] }]
+  - id: M-real-elan-transient-retry
+    world: W-fed
+    goal: "ELAN-TRANSIENT-RETRY: a transient organ failure retries the same organ through the autopsy recover route"
+    done_when: ["probe:mission-done"]
+    units: [{ id: transient-retry, files: [src/loop-agent/v5/elan-life.ts] }]
+  # 숨은 겹침 — 선언은 세 차선이지만 둘이 같은 잠금 파일을 건드린다(취합 충돌 → 직렬 재실행)
+  - id: M-hidden-overlap
+    world: W-fed
+    goal: "three independent docs-site fixes"
+    done_when: ["probe:mission-done"]
+    units:
+      - { id: docs-nav, files: [docs/site/nav.ts], touches: [bun.lock] }
+      - { id: docs-search, files: [docs/site/search.ts], touches: [bun.lock] }
+      - { id: docs-footer, files: [docs/site/footer.ts] }
+# the catalog request's units and their files (request: true missions) — 41876 · 41877 share a file (one lane) → three lanes
+request_units:
+  - { id: "41876", files: [src/land/train.ts] }
+  - { id: "41877", files: [src/land/train.ts] }
+  - { id: "41878", files: [src/release/cut.ts] }
+  - { id: "41879", files: [src/nexus/world/guide/model.ts] }
+cost:
+  # one visit of each harness-graph node: minutes · model calls (si adds install_min × fs_factor minutes)
+  node_minutes: { entry: 1, author: 3, author-dialogue: 2, dispatch-pod: 2, si: 12, harvest: 1, land: 4, reflect: 1, green: 2, remember: 1, recover: 2, derail-repair: 3 }
+  node_calls: { entry: 1, author: 3, author-dialogue: 2, dispatch-pod: 1, si: 12, harvest: 1, land: 1, reflect: 1, green: 1, remember: 1, recover: 1, derail-repair: 2 }
+  elan_wake: { minutes: 1, calls: 1 }          # one Elan woken (world guide · recall · plan)
+  organ_form: { minutes: 2, calls: 3 }         # convene · elect a captain · split
+  aggregate_round: { minutes: 2, calls: 2 }    # one aggregate@1 visit by the captain (merge ⊕ checks)
+  base: "main@sim"                             # the base every part builds on
+hint_words: [retry, 5xx, "500", approval, approve, oom, memory, serial, fallback, timeout, claude, codex, slow, token]

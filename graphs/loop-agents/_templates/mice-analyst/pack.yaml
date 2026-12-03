@@ -1,0 +1,19 @@
+# Department knowledge and artifact judge; locations are provided by the world.
+version: 1
+domain: mice-analyst
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "RFP의 수치와 단위를 원문에서 확인하고 누락은 추측하지 않는다."
+  - "산출물의 실제 수치만 봉투 facts에 기록하고 모르면 누락을 보고한다."
+recipes:
+  - id: make-artifact
+    when: ["요구사항과 제안서"]
+    steps: ["입력 자료 확인", "mice.requirements (doc, facts: booth_area_m2, weeks, budget_cap_krw)와 mice.proposal (doc) 작성", "산출물과 봉투 기록 및 검증"]
+    rung: child-harness
+verbs: {}
+capabilities: []
+tools: []
+judges:
+  artifact: { describe: "an elan-artifact@1 envelope was written", result_contains: "elan-artifact@1" }
+examples: []

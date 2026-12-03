@@ -3,9 +3,11 @@
 // continues the SAME session (goal-continue) up to the policy cap. The end state is explicit:
 // done · blocked · budget. The cap is a policy number, never a code constant.
 //
-// This module is the continue loop only. The fleet driver that owns the worktree
-// (src/worker/fleet-child-harness.ts, PR #42100) calls `continueChildHarness` after the first
-// process exits. Until that driver lands, the loop is the done-when of this cell.
+// The fleet driver that owns the worktree (src/worker/fleet-child-harness.ts) runs every turn through
+// `continueChildHarness`; the cap comes from graphs/policies/worker-fleet.yaml drivers.child-harness.continue,
+// sized down by the spawn's budget (`childHarnessContinueCap`). Anything but `done` is reported as incomplete.
+import { existsSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
 
 export const CHILD_HARNESS_END_STATES = ['done', 'blocked', 'budget'] as const;
 export type ChildHarnessEndState = (typeof CHILD_HARNESS_END_STATES)[number];
@@ -33,11 +35,14 @@ export interface ChildHarnessContinueResult {
   readonly reason: string;
 }
 
+// Match an exhausted per-turn tool allowance, not general blockers or ordinary mentions of tools.
+const TOOL_CAP = /도구\s*(?:사용\s*)?(?:호출\s*)?(?:예산|한도|상한|크레딧)[^\n]{0,40}(?:소진|고갈|초과|끊김|중단|닿)|도구\s*호출\s*(?:상한|중단)|tool[- ]call cap|(?:tool|credit)[^\n]{0,40}(?:limit|budget|cap|credit)[^\n]{0,40}(?:exhaust|exceed|reached|deplet)|(?:tool|credit)[^\n]{0,40}(?:exhausted|depleted)/i;
+
 /** A reply that stopped early: tool-cap exhaustion or an interim report that is not the end. */
 export function childHarnessReplyIsInterim(reply: string): boolean {
   const text = reply.trim();
   if (!text) return true;
-  if (/도구 호출 상한|tool[- ]call cap|turn budget|budget exhausted/i.test(text)) return true;
+  if (TOOL_CAP.test(text) || /도구 호출 상한|turn budget|budget exhausted/i.test(text)) return true;
   if (/중간 보고|이어서|다음 턴|still working|not done yet/i.test(text)) return true;
   return false;
 }
@@ -48,9 +53,22 @@ export function childHarnessReplyIsInterim(reply: string): boolean {
  * Absent → the turn is interim (continue) unless the cap is spent.
  */
 export function childHarnessEndState(reply: string): ChildHarnessEndState | null {
-  const match = reply.match(/CHILD_HARNESS_END\s+(done|blocked|budget)\b/);
-  return match ? (match[1] as ChildHarnessEndState) : null;
+  return childHarnessEndLine(reply)?.state ?? null;
 }
+
+/** The end line itself — it must START a line (markdown quote/code marks allowed), so a prompt echo mid-line is not an end. */
+export function childHarnessEndLine(reply: string): { readonly state: ChildHarnessEndState; readonly text: string } | null {
+  const match = reply.match(/^[\s>`*]*CHILD_HARNESS_END\s+(done|blocked|budget)\b[`*]*[ \t]*([^\n`]*)/m);
+  return match ? { state: match[1] as ChildHarnessEndState, text: (match[2] ?? '').trim() } : null;
+}
+
+/** What every turn's child is told (the driver hands it in as the child's harness policy — the goal argv stays the goal). */
+export const CHILD_HARNESS_END_INSTRUCTION = [
+  'You are a child harness working one cell in your own worktree.',
+  'Do not stop at an interim report: keep working until done-when is met.',
+  'When the work is done, end your reply with one line that starts with CHILD_HARNESS_END done and a short summary.',
+  'If you are blocked, end with one line that starts with CHILD_HARNESS_END blocked and the reason.',
+].join(' ');
 
 /** Last JSON line `{reply, sessionId}` from `eln agent --json`, else the raw tail. */
 export function parseChildHarnessTurn(out: string, exitCode: number | null): ChildHarnessTurn {
@@ -102,34 +120,117 @@ export async function continueChildHarness(opts: {
   readonly goal: string;
   readonly policy: ChildHarnessContinuePolicy;
   readonly run: (argv: readonly string[]) => Promise<{ readonly out: string; readonly exitCode: number | null }>;
+  /** A stop reason once the supervisor stopped the capsule — no further turn starts. */
+  readonly stopped?: () => string | null;
+  /** Observation hook after each turn (the driver emits it as an output event). */
+  readonly onTurn?: (turn: number, limit: number, reply: string) => void;
 }): Promise<ChildHarnessContinueResult> {
   const cap = opts.policy.continueCap;
   let sessionId: string | null = null;
   let reply = '';
   let turns = 0;
+  let lastExit: number | null = null;
   const limit = 1 + (Number.isInteger(cap) && cap > 0 ? cap : 0);
   for (let i = 0; i < limit; i++) {
+    // a continuation without the session would start a fresh one — never pretend that is the same work
+    if (i > 0 && !sessionId) {
+      return { state: 'budget', turns, sessionId, reply, reason: 'session lost — no session id to continue' };
+    }
     const goal = i === 0 ? opts.goal : `${opts.goal}\n\n${CONTINUE_LINE}`;
     const argv = childHarnessArgv(opts.policy.argv, goal, sessionId);
     const ran = await opts.run(argv);
     const turn = parseChildHarnessTurn(ran.out, ran.exitCode);
     turns += 1;
     reply = turn.reply;
+    lastExit = ran.exitCode;
     if (turn.sessionId) sessionId = turn.sessionId;
-    const end = childHarnessEndState(reply);
-    if (end === 'done' || end === 'blocked') {
-      return { state: end, turns, sessionId, reply, reason: end };
+    opts.onTurn?.(turns, limit, reply);
+    const end = childHarnessEndLine(reply);
+    // Only override a blocked line whose own reason is a per-turn tool cap. A historical
+    // mention elsewhere in the reply must not turn a genuine blocker into a retry.
+    const toolCapBlocked = end?.state === 'blocked' && TOOL_CAP.test(end.text);
+    if (end && end.state !== 'budget' && !toolCapBlocked) {
+      return { state: end.state, turns, sessionId, reply, reason: end.text || end.state };
     }
-    if (end === 'budget') {
-      return { state: 'budget', turns, sessionId, reply, reason: 'child reported budget' };
+    if (end?.state === 'budget') {
+      return { state: 'budget', turns, sessionId, reply, reason: `child reported budget${end.text ? `: ${end.text}` : ''}` };
     }
-    const interim = childHarnessReplyIsInterim(reply) || ran.exitCode !== 0;
-    if (!interim) {
+    const stop = opts.stopped?.() ?? null;
+    if (stop !== null) {
+      return { state: 'blocked', turns, sessionId, reply, reason: `stopped: ${stop}` };
+    }
+    // done without the end line only when the process exited 0 and the reply is not an interim one
+    if (ran.exitCode === 0 && !childHarnessReplyIsInterim(reply)) {
       return { state: 'done', turns, sessionId, reply, reason: 'reply is not interim' };
     }
-    if (i > 0 && !sessionId) {
-      return { state: 'budget', turns, sessionId, reply, reason: 'no session to continue' };
-    }
   }
-  return { state: 'budget', turns, sessionId, reply, reason: `continue cap ${cap} spent` };
+  return { state: 'budget', turns, sessionId, reply, reason: `continue cap ${cap} spent · last exit ${lastExit ?? 'signal'} · still interim` };
+}
+
+// ---------- cap from policy, sized by the parent's budget ----------
+
+/** graphs/policies/worker-fleet.yaml drivers.child-harness.continue — every number lives there. */
+export interface ChildHarnessContinueSettings {
+  /** Most same-session continues after the first turn. */
+  readonly maxContinues: number;
+  /** Wall time one turn is expected to take — a budget wall clock buys floor(wall / this) continues. */
+  readonly perTurnWallMs: number;
+}
+
+const MINUTE_MS = 60_000;
+
+export function parseChildHarnessContinueSettings(raw: unknown): { settings: ChildHarnessContinueSettings | null; errors: string[] } {
+  const c = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const errors: string[] = [];
+  const max = c.max_continues;
+  const perMin = c.per_turn_wall_min;
+  if (typeof max !== 'number' || !Number.isInteger(max) || max < 0) errors.push('drivers.child-harness.continue.max_continues: an integer ≥ 0 is required');
+  if (typeof perMin !== 'number' || !Number.isFinite(perMin) || perMin <= 0) errors.push('drivers.child-harness.continue.per_turn_wall_min: a number > 0 is required');
+  return errors.length > 0
+    ? { settings: null, errors }
+    : { settings: { maxContinues: max as number, perTurnWallMs: (perMin as number) * MINUTE_MS }, errors };
+}
+
+/** Read the continue block from the worker-fleet policy file. A missing or invalid block is an error — never a guessed cap. */
+export function loadChildHarnessContinueSettings(path: string): ChildHarnessContinueSettings {
+  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
+  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, { continue?: unknown } | undefined> } | null;
+  const parsed = parseChildHarnessContinueSettings(doc?.drivers?.['child-harness']?.continue);
+  if (!parsed.settings) throw new Error(parsed.errors.join('; '));
+  return parsed.settings;
+}
+
+/** The spawn's budget (FleetSpawnInput.budget is the WorkerBudget as a JSON string). Unreadable → no budget. */
+export function parseChildHarnessBudget(budget: string | undefined): { readonly wallClockMs?: number; readonly turns?: number } | null {
+  if (!budget || !budget.trim()) return null;
+  try {
+    const v = JSON.parse(budget) as Record<string, unknown>;
+    if (!v || typeof v !== 'object') return null;
+    const wall = v.wallClockMs ?? v.wallMs;
+    const out: { wallClockMs?: number; turns?: number } = {};
+    if (typeof wall === 'number' && Number.isFinite(wall) && wall >= 0) out.wallClockMs = wall;
+    if (typeof v.turns === 'number' && Number.isInteger(v.turns) && v.turns > 0) out.turns = v.turns;
+    return out;
+  } catch { return null; }
+}
+
+/**
+ * cap = min(policy max_continues, floor(budget wall / per-turn wall), budget turns − 1).
+ * No budget → the policy cap. The reason says which bound won (it lands in the incomplete reason).
+ */
+export function childHarnessContinueCap(
+  settings: ChildHarnessContinueSettings,
+  budget: { readonly wallClockMs?: number; readonly turns?: number } | null,
+): { readonly cap: number; readonly bound: string } {
+  let cap = settings.maxContinues;
+  let bound = `policy max_continues ${settings.maxContinues}`;
+  if (budget?.wallClockMs !== undefined) {
+    const byWall = Math.floor(budget.wallClockMs / settings.perTurnWallMs);
+    if (byWall < cap) { cap = byWall; bound = `budget wall ${budget.wallClockMs}ms / per-turn ${settings.perTurnWallMs}ms`; }
+  }
+  if (budget?.turns !== undefined) {
+    const byTurns = budget.turns - 1;
+    if (byTurns < cap) { cap = byTurns; bound = `budget turns ${budget.turns}`; }
+  }
+  return { cap: Math.max(0, cap), bound };
 }

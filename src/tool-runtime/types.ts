@@ -30,6 +30,17 @@ export type ToolSurface = ToolHost;
 
 type ToolRuntimeSurface = ToolSurface | 'dashboard';
 
+export interface AppDeployPublishHook {
+  publish(input: { appId: string; ownerUserId: string; simulationReceipt: string; owner: NonNullable<ToolRuntimeContext['appDeploymentOwner']> }): Promise<{ publicUrl: string }>;
+  verifyPublicUrl(publicUrl: string): Promise<boolean>;
+}
+
+/** Request-bound generated app publisher, bound by the server. */
+export interface DynamicAppDeployHook {
+  inspect(input: { appId: string; runId: string }): Promise<{ artifactDigest: string }>;
+  publish(input: { appId: string; runId: string }): Promise<{ publicUrl: string }>;
+}
+
 export interface ToolRuntimeContext {
   /** Where this dispatch originated. Runtimes can branch on surface
    *  to attach approval prompts (e.g. dashboard) or skip them
@@ -109,9 +120,9 @@ export interface ToolRuntimeContext {
   /** Verified app-scoped member receipt resolved by Nexus at the request boundary. */
   appDeploymentOwner?: { appSlug: string; memberId: string; userSlug: string; plan: string; entitlements: Readonly<Record<string, unknown>> };
   /** Nexus-owned publisher bound to this verified request; never accepted from tool arguments. */
-  appDeployPublishHook?: import('../agent/app-deploy-plugin.js').AppDeployPublishHook;
+  appDeployPublishHook?: AppDeployPublishHook;
   /** Request-bound generated app publisher, installed only by the authenticated Nexus boundary. */
-  dynamicAppDeployHook?: import('../agent/app-deploy-plugin.js').DynamicAppDeployHook;
+  dynamicAppDeployHook?: DynamicAppDeployHook;
   /** Server-assigned provenance; omitted on existing owner tool paths. */
   requestOrigin?: RequestOrigin;
   /** Confirm through the originating chat's channels, not another user's global channel. */

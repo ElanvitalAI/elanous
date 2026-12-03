@@ -13,7 +13,7 @@ import { setUserConfigOverlay } from '../../../user-config.js';
 import { hqFenceDecision } from '../../../hq/hq.js';
 import { serializeLease } from '../../../hq/lease.js';
 import { simCli } from '../../../ux-sim/in-process-cli.js';
-import { credentialOwnerLedgerPath, readCredentialOwner, recordCredentialMirror, resolveCodexCredentialOwnerHost, transferCodexCredentialOwner } from './cred-owner.js';
+import { credentialOwnerLedgerPath, delegateCredentialOwnerToGuardian, readCredentialOwner, recordCredentialMirror, registerCredentialOwner, registerGuardianCredentialOwner, RELEASE_APPROVAL_SIGNER_SLOT, resolveCodexCredentialOwnerHost, transferCodexCredentialOwner } from './cred-owner.js';
 
 function fakeRemoteShell(home: string, observedHosts: string[] = []): SshRunner {
   return (host, script, timeoutMs, stdin) => {
@@ -547,4 +547,33 @@ test('two fake owners relocate under HQ lease fence across 4h mbp-offline window
     })) restoreEnv(key, value);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('GUARDIAN-DELEGATED-SIGNER: delegate once (CAS by current owner host) then move non-interactively; a host slot still needs the TTY-gated owner CAS', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cred-owner-guardian-'));
+  try {
+    const path = credentialOwnerLedgerPath(root);
+    expect(() => delegateCredentialOwnerToGuardian({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq' }, path))
+      .toThrow('CREDENTIAL_OWNER_SLOT_UNREGISTERED');
+    registerCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq' }, path);
+    expect(() => registerGuardianCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'aws2' }, path))
+      .toThrow('CREDENTIAL_OWNER_NOT_GUARDIAN_DELEGATED');
+    expect(() => delegateCredentialOwnerToGuardian({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'wrong-host' }, path))
+      .toThrow('credential slot already has another owner host');
+    expect(delegateCredentialOwnerToGuardian({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq' }, path))
+      .toEqual({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq', mirrors: [], ownerKind: 'guardian' });
+    expect(delegateCredentialOwnerToGuardian({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq' }, path))
+      .toEqual({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq', mirrors: [], ownerKind: 'guardian' });
+    expect(readCredentialOwner(RELEASE_APPROVAL_SIGNER_SLOT, path))
+      .toEqual({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'mshq', mirrors: [], ownerKind: 'guardian' });
+
+    expect(registerGuardianCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'aws2' }, path))
+      .toEqual({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'aws2', mirrors: [], ownerKind: 'guardian' });
+    expect(readCredentialOwner(RELEASE_APPROVAL_SIGNER_SLOT, path)?.ownerHost).toBe('aws2');
+    expect(registerGuardianCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'aws2' }, path))
+      .toEqual({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'aws2', mirrors: [], ownerKind: 'guardian' });
+
+    expect(() => registerCredentialOwner({ slot: RELEASE_APPROVAL_SIGNER_SLOT, ownerHost: 'gcp1' }, path))
+      .toThrow('credential slot already has another owner host');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

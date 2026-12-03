@@ -79,11 +79,11 @@ describe('pace arithmetic — literals', () => {
 
 describe('effective mix — declared factors', () => {
   test('a hot payer gives its lost share to the free subscriptions · all slowed → the prepaid spill · cold raises', () => {
-    const base = { luna: 40, glm: 30, grok: 20, 'or-neon': 10 };
-    expect(effectiveMix(base, shipped, { 'openai-codex': 0.5 })).toEqual({ luna: 20, glm: 42, grok: 28, 'or-neon': 10 });
-    expect(effectiveMix(base, shipped, { 'openai-codex': 0.5, zai: 0.5, grok: 0.5 })).toEqual({ luna: 20, glm: 15, grok: 10, 'or-neon': 55 });
-    expect(effectiveMix(base, shipped, { grok: 1.5 })).toEqual({ luna: 36.4, glm: 27.3, grok: 27.3, 'or-neon': 9.1 });
-    expect(effectiveMix(base, shipped, { 'openai-codex': 0 })).toEqual({ luna: 0, glm: 54, grok: 36, 'or-neon': 10 });
+    const base = { luna: 40, glm: 30, grok: 20, 'or-hydrogen': 10 };
+    expect(effectiveMix(base, shipped, { 'openai-codex': 0.5 })).toEqual({ luna: 20, glm: 42, grok: 28, 'or-hydrogen': 10 });
+    expect(effectiveMix(base, shipped, { 'openai-codex': 0.5, zai: 0.5, grok: 0.5 })).toEqual({ luna: 20, glm: 15, grok: 10, 'or-hydrogen': 55 });
+    expect(effectiveMix(base, shipped, { grok: 1.5 })).toEqual({ luna: 36.4, glm: 27.3, grok: 27.3, 'or-hydrogen': 9.1 });
+    expect(effectiveMix(base, shipped, { 'openai-codex': 0 })).toEqual({ luna: 0, glm: 54, grok: 36, 'or-hydrogen': 10 });
   });
   test('the eln phase multiplies on top (BUDGET-TIGHT → OpenRouter 0)', () => {
     expect(payerFactors([], shipped, 'BUDGET-TIGHT').openrouter).toBe(0);
@@ -91,15 +91,15 @@ describe('effective mix — declared factors', () => {
     expect(payerFactors([], shipped, 'NORMAL').grok).toBe(1);
   });
   test('the draw follows the weights (10 000 seeds, ±2 points) and puts a zero-weight member last', () => {
-    const chain = ['luna', 'glm', 'grok', 'or-neon'];
-    const w = { luna: 40, glm: 30, grok: 20, 'or-neon': 10 };
+    const chain = ['luna', 'glm', 'grok', 'or-hydrogen'];
+    const w = { luna: 40, glm: 30, grok: 20, 'or-hydrogen': 10 };
     const n: Record<string, number> = {};
     for (let i = 0; i < 10_000; i++) { const p = mixedOrder(chain, x => x, w, `CELL-${i}`).picked!; n[p] = (n[p] ?? 0) + 1; }
     expect(Math.abs(n.luna! / 100 - 40)).toBeLessThan(2);
     expect(Math.abs(n.glm! / 100 - 30)).toBeLessThan(2);
     expect(Math.abs(n.grok! / 100 - 20)).toBeLessThan(2);
-    expect(Math.abs(n['or-neon']! / 100 - 10)).toBeLessThan(2);
-    expect(mixedOrder(chain, x => x, { luna: 0, grok: 100 }, 'X').order).toEqual(['grok', 'glm', 'or-neon', 'luna']);
+    expect(Math.abs(n['or-hydrogen']! / 100 - 10)).toBeLessThan(2);
+    expect(mixedOrder(chain, x => x, { luna: 0, grok: 100 }, 'X').order).toEqual(['grok', 'glm', 'or-hydrogen', 'luna']);
   });
 });
 
@@ -218,7 +218,8 @@ describe('dated rows · protect vs pace · terra scope (12-02 17:1x · 17:2x)', 
     const o = { plan, paysBySubscription: () => true, creditsAllowed: () => false };
     expect(pickHandModel('medium', () => 0.1, { ...o, paceOf: () => 1.2 })).toMatchObject({ model: 'glm-5.3' });
     expect(pickHandModel('medium', () => 0.1, { ...o, paceOf: () => 0.4 })).toMatchObject({ model: 'gpt-6-luna' });
-    expect(pickHandModel('medium', () => 0.1, { ...o, paceOf: () => null })).toMatchObject({ model: 'glm-5.3' });
+    // HAND-BRAIN-KEEP-SUB (대표 12-03): an unknown pace is not «burning fast» — unknown → subscription first, codex not protected
+    expect(pickHandModel('medium', () => 0.1, { ...o, paceOf: () => null })).toMatchObject({ model: 'gpt-6-luna' });
   });
 });
 
@@ -236,13 +237,13 @@ describe('llm-accounts route — accounts of one provider even out', () => {
 });
 
 describe('lint', () => {
-  const ctx = { handModels: ['luna', 'glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-neon', 'terra', 'or-luna', 'sol'], kinds: ['claude-hand', 'hand-tab', 'remote-hand', 'agy-hand', 'codex-hand'],
+  const ctx = { handModels: ['luna', 'glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-hydrogen', 'terra', 'or-luna', 'sol'], kinds: ['claude-hand', 'hand-tab', 'remote-hand', 'agy-hand', 'codex-hand'],
     voiceGrades: { super: ['grok', 'glm-plan', 'luna-openrouter'], high: ['glm-plan', 'grok', 'luna-openrouter'], base: ['luna-openrouter', 'glm-plan'] },
     payers: ['openai-codex', 'grok', 'zai', 'openrouter', 'claude', 'agy'], opPhases: ['NORMAL', 'ACCEL', 'SURGE', 'MAINT', 'BUDGET-TIGHT', 'RECOVERY'] };
   test('the shipped file is clean', () => { expect(lintMix(shipped, ctx)).toEqual([]); });
   test('a sum off 100 · terra in a mix · an unknown member · an unknown payer · an unknown phase', () => {
     const bad = policyOf(shippedText
-      .replace('    no-subscription: { glm: 55, grok: 30, or-glm: 10, or-neon: 5 }', '    no-subscription: { glm: 55, grok: 30, or-glm: 10, terra: 10 }')
+      .replace('    no-subscription: { glm: 55, grok: 30, or-glm: 10, or-hydrogen: 5 }', '    no-subscription: { glm: 55, grok: 30, or-glm: 10, terra: 10 }')
       .replace('    subscription:    { luna: 40, glm-flash: 40, grok: 20 }', '    subscription:    { luna: 40, glm-flash: 40, sol: 20 }')
       .replace('  grok: grok\n', '  grok: grokk\n')
       .replace('    no-subscription: { luna-openrouter: 60, glm-plan: 40 }', '    no-subscription: { luna-openrouter: 60, glm-plan: 30, nope: 10 }')

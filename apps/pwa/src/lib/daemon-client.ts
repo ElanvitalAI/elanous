@@ -140,6 +140,8 @@ export interface PromptRequest {
   userContent?: PromptUserContentBlock[];
   provider?: string;
   personaId?: string;
+  /** DESKTOP-PROJECT-CHAT-BIND — the project this chat belongs to (`/chat?project=<id>`); the daemon validates it. */
+  projectId?: string;
 }
 
 export interface PromptResponse {
@@ -823,6 +825,7 @@ export class DaemonClient {
         ...(req.userContent !== undefined ? { userContent: req.userContent } : {}),
         ...(req.provider !== undefined ? { provider: req.provider } : {}),
         ...(req.personaId !== undefined ? { personaId: req.personaId } : {}),
+        ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
       }),
     };
     if (handlers.signal) init.signal = handlers.signal;

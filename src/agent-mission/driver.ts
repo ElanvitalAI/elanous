@@ -70,6 +70,14 @@ import {
 import { assessTypecheckExecution, tscEnv, type TypecheckError } from '../typecheck-ratchet.js';
 import { classifyAgainstBaseline } from '../self-implement/gate-baseline.js';
 import type { IngestionEntry } from '../agent-substrate/execution/ingestion-policy.js';
+import { loadWorkerCapabilityPolicy } from '../worker/capability-policy.js';
+
+/** CAPSULE-RUN-TO-COMPLETION — the prompt a headless claude mission resumes with after its turn cap (error_max_turns). */
+export const HEADLESS_CONTINUE_PROMPT = [
+  'Your turn limit stopped you before the mission was finished. Continue the SAME mission from where you stopped.',
+  'Do not restart and do not summarize what you already did — do the remaining work with tools until the evidence is in place.',
+  'If you are truly blocked (permission · a human decision · the same failure again), end with one line: BLOCKED: <reason> · <what you tried>.',
+].join('\n');
 
 const sleep = (ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -1749,7 +1757,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   const recordWorktreeProvenance = deps.recordWorktreeProvenance ?? recordHarnessWorktreeProvenance;
   const repoRoot = spec.repo ?? resolveMainRepoRoot(process.cwd()) ?? process.cwd();
   if (!spec.workdir && !spec.branch) throw new Error('branch is required without workdir');
-  const maxRounds = spec.maxRounds ?? 16;
+  const maxRounds = spec.maxRounds ?? loadWorkerCapabilityPolicy().mission.defaultMaxRounds;
   const omniPath = spec.omniCrawlPath ?? DEFAULT_OMNI;
   const screensDir = spec.screensDir ?? join(process.env.TMPDIR || '/tmp', `agent-mission-${backend.name}-${spec.branch}`);
   mkdirSync(screensDir, { recursive: true });
@@ -1855,12 +1863,32 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     if (deps.isMissionAborted?.()) throw new Error('MISSION_ABORTED');
     type SessionRunResult = {
       ok: boolean; reason: string; exitCode: number | null; sessionId: string | null; numTurns: number | null;
-      toolEvents?: number; malformedLines?: number; durationMs?: number | null;
+      toolEvents?: number; malformedLines?: number; durationMs?: number | null; subtype?: string | null;
     };
+    // CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x) — the claude CLI's own turn cap is the policy's headless_max_turns, not the
+    // controller's round count (16 cut a ~40-tool-call cell). A run that still ends on the cap (subtype error_max_turns)
+    // resumes the SAME session up to headless_continue_cap; only then does it end, as «incomplete · turn cap».
+    const capability = loadWorkerCapabilityPolicy().mission;
+    // an explicit caller maxRounds still reaches the CLI as its turn cap (the caller chose it); otherwise the policy value.
+    const headlessMaxTurns = spec.maxRounds ?? capability.headlessMaxTurns;
     const firstRun: Promise<SessionRunResult> = backend.name === 'claude'
-      ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt, env: envLiteral(env), maxTurns: maxRounds, onSpawn: deps.onHeadlessStarted })
+      ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted })
       : (deps.runCodexExec ?? runCodexExec)({ cwd: wt.path, prompt, env: envLiteral(env), onSpawn: deps.onHeadlessStarted });
     let result: SessionRunResult = await (deps.awaitMission ? deps.awaitMission(firstRun) : firstRun);
+    let headlessContinues = 0;
+    while (backend.name === 'claude' && !result.ok && result.subtype === 'error_max_turns' && result.sessionId
+      && headlessContinues < capability.headlessContinueCap && !deps.isMissionAborted?.()) {
+      headlessContinues += 1;
+      const priorTurns = result.numTurns ?? 0;
+      const resumeId = result.sessionId;
+      debug.log('agent-mission', 'headless-continue', { backend: backend.name, attempt: headlessContinues, cap: capability.headlessContinueCap, sessionId: resumeId, numTurns: priorTurns });
+      const again: Promise<SessionRunResult> = (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt: HEADLESS_CONTINUE_PROMPT, resumeSessionId: resumeId, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted });
+      const next = await (deps.awaitMission ? deps.awaitMission(again) : again);
+      result = { ...next, sessionId: next.sessionId ?? resumeId, numTurns: priorTurns + (next.numTurns ?? 0) };
+    }
+    if (!result.ok && result.subtype === 'error_max_turns') {
+      result = { ...result, reason: `incomplete · turn cap ${headlessMaxTurns} spent after ${headlessContinues} same-session continues` };
+    }
     const sessionId = result.sessionId;
     if (spec.followUp !== undefined) debug.log('agent-mission', 'session-turn', {
       backend: backend.name, turn: 'initial', ok: result.ok, reason: result.reason, sessionId: result.sessionId, numTurns: result.numTurns,
@@ -1874,7 +1902,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       } else {
         debug.log('agent-mission', 'session-resume-start', { backend: backend.name, resumeSessionId: sessionId });
         const followRun: Promise<SessionRunResult> = backend.name === 'claude'
-          ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt: spec.followUp, resumeSessionId: sessionId, env: envLiteral(env), maxTurns: maxRounds, onSpawn: deps.onHeadlessStarted })
+          ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt: spec.followUp, resumeSessionId: sessionId, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted })
           : (deps.runCodexExec ?? runCodexExec)({ cwd: wt.path, prompt: spec.followUp, resumeSessionId: sessionId, env: envLiteral(env), onSpawn: deps.onHeadlessStarted });
         const resumed: SessionRunResult = await (deps.awaitMission ? deps.awaitMission(followRun) : followRun);
         debug.log('agent-mission', 'session-resume-result', {
@@ -2651,7 +2679,7 @@ export function createResearchGraphHandNodeHandler(
   deps: ResearchGraphHandNodeDeps = {},
 ): InProcessHandler {
   if (options.agent !== 'codex' && options.agent !== 'claude') throw new Error('research hand agent must be codex or claude');
-  const maxRounds = options.maxRounds ?? 16;
+  const maxRounds = options.maxRounds ?? loadWorkerCapabilityPolicy().mission.defaultMaxRounds;
   if (!Number.isSafeInteger(maxRounds) || maxRounds <= 0) throw new Error('research hand maxRounds must be a positive integer');
   const focus = options.focus?.trim() || (options.agent === 'codex'
     ? '데이터를 수집하고 필요한 계산 코드를 작성·실행해 핵심 근거를 정리하라.'

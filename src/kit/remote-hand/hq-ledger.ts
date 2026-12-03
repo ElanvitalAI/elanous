@@ -23,6 +23,11 @@ export const HQ_TOOL_DOOR: readonly string[] = ['work', 'hq-tool'];
 /** Pseudo runtime the door also answers: the HQ working board's cells (tui/seat-work-pull checklistCells on HQ). */
 export const HQ_WORK_CELLS = 'work-cells';
 
+/** REMOTE-SEAT-MAIL-HQ — pseudo runtimes for a remote seat TUI's mail: its inbox read (the local TUI's own read, on HQ) and
+ *  one batch of receipt/ack writes. The door fixes the recipient to the wrapper's seat. */
+export const HQ_SEAT_MAIL_READ = 'seat-mail-read';
+export const HQ_SEAT_MAIL_RECEIPTS = 'seat-mail-receipts';
+
 export interface RemoteHandEnv { readonly [key: string]: string | undefined }
 
 /**
@@ -75,7 +80,7 @@ export function formatHqDoorAnswer(answer: HqDoorAnswer): string {
 }
 
 /** Ledger reads — every other ledger runtime writes (a lost answer is «indeterminate», and it carries a request id). */
-const HQ_READ_RUNTIMES: ReadonlySet<string> = new Set(['msg_list', 'checklist_list', 'msg_inbox', HQ_WORK_CELLS]);
+const HQ_READ_RUNTIMES: ReadonlySet<string> = new Set(['msg_list', 'checklist_list', 'msg_inbox', HQ_WORK_CELLS, HQ_SEAT_MAIL_READ]);
 export const isHqWrite = (runtimeId: string): boolean => !HQ_READ_RUNTIMES.has(runtimeId);
 
 /** The argv one forwarded call runs (pure). Args travel base64 so no shell layer (local · ssh · HQ login shell) re-reads them. */

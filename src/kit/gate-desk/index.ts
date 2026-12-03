@@ -48,7 +48,12 @@ export interface JobKind {
    *  folder for this run (<hands>/_jobs/<key>-XXXXXX · TMPDIR) removed when it ends. The requester's name never makes a folder. */
   readonly workspace: 'none' | 'scratch';
 }
-export interface DeskPolicy { readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number }
+export interface DeskPolicy {
+  readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number;
+  /** GATE-DESK-LAUNCH-ZERO: a lane with room > 0 and launchable jobs queued that launches 0 for this many desk passes in a
+   *  row is one incident (run doctor card) · null (absent in the yaml) = no incident. */
+  readonly launchZeroTicksMax: number | null;
+}
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
 export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string }
@@ -93,7 +98,8 @@ export function parseJobKinds(text: string): JobKinds {
       workspace: raw.workspace === undefined || raw.workspace === 'none' ? 'none' : raw.workspace === 'scratch' ? 'scratch' : (() => { throw new Error(`job-kinds.yaml: ${id}.workspace must be none | scratch`); })() });
   }
   const d = (doc.desk ?? {}) as Record<string, unknown>;
-  return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max') } };
+  return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
+    launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')) } };
 }
 
 const stable = (v: unknown): string => {
@@ -277,7 +283,11 @@ export interface DispatchReport {
   readonly removed: number;
   /** OP-PHASE RECOVERY: queued jobs left waiting this pass by kind (absent = none held). */
   readonly held?: Record<string, number>;
+  /** GATE-DESK-LAUNCH-ZERO: lanes that had room > 0 and launchable (not held) jobs queued yet launched 0 this pass — with the
+   *  reason read from the plan (12-03: an empty host registry on the new HQ narrowed every host away · room 9 · launched []). */
+  readonly stalled?: Record<string, LaneStall>;
 }
+export interface LaneStall { readonly queued: number; readonly room: number; readonly why: string }
 
 /** One desk pass: reap lost runs → plan launches inside the room (priority · min_share · age) → launch detached → gc. */
 export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps): DispatchReport {
@@ -386,6 +396,14 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     store.event({ ev: 'launched', key: j.key, kind: j.kind, host, pid, attempt: j.attempt });
     launched.push({ key: j.key, kind: j.kind, host });
   }
+  // ②b GATE-DESK-LAUNCH-ZERO: room > 0 ⊕ launchable jobs queued ⊕ launched 0 = a stall with its reason (never silent)
+  const stalled: Record<string, LaneStall> = {};
+  for (const lane of lanes) {
+    const room = roomTotal[lane] ?? 0;
+    const waiting = queued.filter((j) => { const k = kinds.kinds.get(j.kind); return !!k && k.room === 'lane' && k.lane === lane && !deps.held?.(j); });
+    if (room <= 0 || !waiting.length || launched.some((l) => kinds.kinds.get(l.kind)?.lane === lane)) continue;
+    stalled[lane] = { queued: waiting.length, room, why: laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
+  }
   // ③ gc — collected terminal jobs older than keep_done_min (their receipts with them)
   let removed = 0;
   const collectedBy = new Map<string, Record<string, number>>();
@@ -403,7 +421,36 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
     q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
   }
-  return { at: iso(now), reaped, launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}) };
+  return { at: iso(now), reaped, launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
+}
+
+/** Why a lane with room launched nothing — stable words (no counts) so the same cause is the same incident. Pure. */
+export function laneStallWhy(lane: string, waiting: readonly JobKind[], roomHosts: readonly string[], registry: ReadonlySet<string> | null, budget: number | undefined): string {
+  const needsRegistry = waiting.some((k) => k.hostRegistry);
+  if (needsRegistry && registry !== null && registry.size === 0) return `registry-empty: lane ${lane} — the nexus host registry lists no host, host_registry kinds can launch nowhere (eln hosts list · heartbeat)`;
+  if (needsRegistry && registry !== null && !roomHosts.some((h) => registry.has(h))) return `registry-miss: lane ${lane} — room hosts ${[...roomHosts].sort().join(',')} are not in the nexus host registry`;
+  if (budget !== undefined && budget < Math.min(...waiting.map((k) => k.slots))) return `lane-cap: lane ${lane} — the stage slot cap leaves no budget`;
+  return `slots: lane ${lane} — no room host has the slots the queued kinds need`;
+}
+
+/** GATE-DESK-LAUNCH-ZERO streak per lane (consecutive stalled desk passes). A lane that launches or is not stalled drops out. Pure. */
+export interface LaunchZeroRow { readonly since: string; readonly lastAt: string; readonly ticks: number; readonly why: string; readonly queued: number; readonly room: number }
+export type LaunchZeroState = Readonly<Record<string, LaunchZeroRow>>;
+export function nextLaunchZero(prev: LaunchZeroState, report: Pick<DispatchReport, 'at' | 'stalled'>): LaunchZeroState {
+  const out: Record<string, LaunchZeroRow> = {};
+  for (const [lane, s] of Object.entries(report.stalled ?? {})) {
+    const p = prev[lane];
+    const same = p && p.why === s.why;
+    out[lane] = { since: same ? p.since : report.at, lastAt: report.at, ticks: same ? p.ticks + 1 : 1, why: s.why, queued: s.queued, room: s.room };
+  }
+  return out;
+}
+/** Lanes stalled for ≥ ticksMax passes, as run-doctor incidents (RepeatedWhy shape · why stable → one card per cause). Pure. */
+export function launchZeroIncidents(state: LaunchZeroState, ticksMax: number | null): RepeatedWhy[] {
+  if (ticksMax === null) return [];
+  return Object.entries(state).filter(([, r]) => r.ticks >= ticksMax)
+    .map(([lane, r]) => ({ why: `launch-zero ${r.why}`, count: r.ticks, kinds: [lane], lastAt: r.lastAt }))
+    .sort((a, b) => b.count - a.count || a.why.localeCompare(b.why));
 }
 
 // ── WORKSPACE-BY-NEED ④: the same failure reason, repeated (the run doctor's incident) ─────────────────────────────────
@@ -430,6 +477,7 @@ export function repeatedFailureWhys(jobs: readonly Job[], sinceMs: number, minRe
 /** The run doctor's diagnosis card for one repeating reason (shape = run-doctor Diagnosis): a missing folder / spawn error is
  *  infra (fix who makes the path — the workspace declaration), anything else is read from the reason itself. */
 export function deskRepeatDiagnosis(r: Pick<RepeatedWhy, 'why' | 'count'>): { cls: string; kind: 'infra' | 'unknown'; rx: string } {
+  if (r.why.startsWith('launch-zero ')) return { cls: 'desk-launch-zero', kind: 'infra', rx: `방이 있는데 ${r.count}틱 연속 발사 0 — ${r.why.slice(12, 200)} · 원인(호스트 원장·상한·슬롯)을 고친다` };
   if (/ENOENT|no such file|gave no pid|missing/iu.test(r.why)) return { cls: 'desk-launch-enoent', kind: 'infra', rx: `발사 경로(cwd·TMPDIR·작업 폴더)가 없다 ×${r.count} — 그 폴더를 누가 만드는지(작업 공간 선언) 고친다` };
   return { cls: 'desk-repeat', kind: 'unknown', rx: `같은 이유 ×${r.count} — 원문 확인 뒤 뿌리 수리` };
 }

@@ -13,15 +13,19 @@
 import { inferProviderFromModel } from '../llm.js';
 import { readCachedGrokQuota } from '../oauth/codex-account-store.js';
 import { debug } from '../debug/log.js';
+import { catalogModelId, catalogRoute } from '../kit/resource-facts/llm-catalog.js';
 
 export type ProviderChainRole = 'review' | 'judgement' | 'recovery';
 /** Raw `llm.roleProviderChains` (user-config keeps only string arrays; unknown roles are never read). */
 type RoleProviderChainsConfig = Readonly<Record<string, readonly string[]>>;
 
+// LLM-CATALOG-ONE (CEO 12-03 05:5x «LLM 하드코딩 제거»): the chain ids come from catalog.yaml defaults chain.* (a route → its model id ·
+// an OpenRouter route keeps the `openrouter/` prefix the harness model ids carry) — no model string here.
+const chainId = (slot: string): string => { const r = catalogRoute(slot); return r.provider === 'openrouter' ? `openrouter/${r.modelId}` : r.modelId; };
 const DEFAULT_ROLE_PROVIDER_CHAINS: Readonly<Record<ProviderChainRole, readonly string[]>> = {
-  review: ['gpt-6.1-terra', 'grok-4.7', 'openrouter/openai/gpt-6-luna'],
-  judgement: ['gpt-6.1-terra', 'grok-4.7', 'openrouter/openai/gpt-6-luna'],
-  recovery: ['openrouter/z-ai/glm-5.3', 'gpt-6.1-terra'],
+  review: [chainId('chain.terra'), chainId('chain.grok'), chainId('chain.or-luna')],
+  judgement: [chainId('chain.terra'), chainId('chain.grok'), chainId('chain.or-luna')],
+  recovery: [chainId('chain.or-glm'), chainId('chain.terra')],
 };
 
 /**
@@ -29,7 +33,7 @@ const DEFAULT_ROLE_PROVIDER_CHAINS: Readonly<Record<ProviderChainRole, readonly 
  * (모든 GLM 표기 — `glm-5.3`, `z-ai-glm-5.3`, `openrouter/z-ai/glm-5.3:free` — 와 그 밖의 비허용 모델)는 거부된다.
  * 정규식 차단은 우회 표기를 놓치므로 폐기했다.
  */
-const REVIEW_ALLOWED_BASENAMES: ReadonlySet<string> = new Set(['gpt-6.1-terra', 'grok-4.7', 'gpt-6-luna']);
+const REVIEW_ALLOWED_BASENAMES: ReadonlySet<string> = new Set(['chain.terra', 'chain.grok', 'chain.or-luna'].map(s => catalogModelId(s)));
 function reviewModelAllowed(model: string): boolean {
   const base = model.trim().toLowerCase().split('/').pop()!.split(':')[0];
   return REVIEW_ALLOWED_BASENAMES.has(base);
@@ -70,7 +74,7 @@ interface RoleProviderChainDeps {
 }
 
 /** Resolve one role's chain. Never falls back silently: every refusal is in `skipped` and an event. */
-const POD_ROLE_MODELS = ['gpt-6.1-terra', 'openrouter/openai/gpt-6-luna'] as const;
+const POD_ROLE_MODELS = [chainId('chain.terra'), chainId('chain.or-luna')] as const;
 
 export function resolveRoleProviderChain(role: ProviderChainRole, deps: RoleProviderChainDeps): RoleProviderChainResolution {
   const chains = deps.config?.llm?.roleProviderChains;

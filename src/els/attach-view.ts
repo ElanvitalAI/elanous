@@ -224,6 +224,10 @@ export interface PaneRow {
   readonly capsuleTier?: string;
   readonly capsuleElapsed?: string;
   readonly capsuleKind?: string;
+  /** ELS-SIDE-WORKER-GROUPS: the parent group of a headless worker row whose parent is not a pane here ('' = no parent) —
+   *  the side list draws such rows folded under one line per group, below the tabs. */
+  readonly capsuleGroup?: string;
+  readonly capsuleFanout?: string;
 }
 
 /** Mark of a host the federated list reports down (design DESIGN-ELS-SIDETAB-SERVER §원격 «⇄aws1 ✕»; same «✕ ⇄host · 연결 끊김» as the sidetab rows). */
@@ -339,7 +343,8 @@ export function parsePaneRows(listJson: string): PaneRow[] {
       const spectatorPane = typeof cap.spectatorPane === 'string' && cap.spectatorPane ? cap.spectatorPane : undefined;
       const tier = typeof cap.tier === 'string' && cap.tier ? cap.tier : undefined;
       const elapsed = typeof cap.elapsedLabel === 'string' && cap.elapsedLabel ? cap.elapsedLabel : undefined;
-      const kind = typeof cap.kind === 'string' && cap.kind ? cap.kind : undefined;
+      // ELS-SIDE-WORKER-GROUPS: the real body word from the server (kindLabel); an older server sends only the wire kind.
+      const kind = typeof cap.kindLabel === 'string' && cap.kindLabel ? cap.kindLabel : typeof cap.kind === 'string' && cap.kind ? cap.kind : undefined;
       if (spectatorPane) {
         const idx = rows.findIndex((r) => r.pane === spectatorPane || r.capsuleWorkerId === cap.workerId);
         if (idx >= 0) {
@@ -364,6 +369,8 @@ export function parsePaneRows(listJson: string): PaneRow[] {
         ...(kind ? { capsuleKind: kind } : {}),
         ...(typeof cap.parentPane === 'string' && cap.parentPane ? { parentPane: cap.parentPane } : {}),
         ...(typeof cap.cwd === 'string' && cap.cwd ? { cwd: cap.cwd } : {}),
+        ...(typeof cap.group === 'string' ? { capsuleGroup: cap.group } : {}),
+        ...(typeof cap.fanout === 'string' && cap.fanout ? { capsuleFanout: cap.fanout } : {}),
       });
     }
   }
@@ -493,6 +500,14 @@ export interface ComposeInput {
   readonly cursorAt?: { readonly x: number; readonly y: number };
   /** ELS-RIGHT-SIDETAB: the right slot (its own border column + `width` cells), rows 0 … rows-2 beside the tab row and pane. */
   readonly right?: { readonly width: number; readonly lines: readonly string[]; readonly focused?: boolean };
+  /** SUBAGENT-WORKING-UX ①: optional parent tab header rows showing running/completed/failed subagents under tabRow. */
+  readonly subagentHeader?: readonly string[];
+}
+
+/** Shared viewport cap so subagent headers never starve the parent terminal body; both composeView and hit-testing use this. */
+export function maxSubagentHeaderRows(rows: number, hasTabRow: boolean): number {
+  const availableRows = Math.max(0, rows - 1 - (hasTabRow ? 1 : 0));
+  return Math.floor(availableRows / 2);
 }
 
 /** One full repaint: sidebar (when it fits) | pane, the status line last, and the terminal cursor put where the pane's is. */
@@ -504,10 +519,16 @@ export function composeView(view: ComposeInput): string {
   const rightEdge = right ? `${right.focused ? `${ESC}[36m` : ''}│${ESC}[0m` : '';
   const header = CURSOR_HEADER.exec(view.frame);
   const body = view.frame.replace(CURSOR_HEADER, '').replace(/^\[screen [^\]]*\]\n/, '').replace(/\n+$/, '').split('\n');
-  const top = view.tabRow !== undefined ? 1 : 0;
+  const tabRows = view.tabRow !== undefined ? 1 : 0;
+  const subHeader = (view.subagentHeader ?? []).slice(0, maxSubagentHeaderRows(view.rows, tabRows > 0));
+  const top = tabRows + subHeader.length;
   const lines: string[] = [];
   for (let row = 0; row < view.rows - 1; row++) {
-    const centreText = row < top ? fitAnsi(view.tabRow!, centre) : fitAnsi(body[row - top] ?? '', centre);
+    const centreText = row < tabRows
+      ? fitAnsi(view.tabRow!, centre)
+      : row < top
+        ? fitAnsi(subHeader[row - tabRows]!, centre)
+        : fitAnsi(body[row - top] ?? '', centre);
     lines.push(`${sidebar ? `${fitAnsi(sidebar[row] ?? '', SIDEBAR_COLS)}│` : ''}${centreText}${right ? `${rightEdge}${fitAnsi(right.lines[row] ?? '', right.width)}${ESC}[0m` : ''}`);
   }
   (view.overlay ?? []).forEach((text, at) => { if (at + 1 < lines.length) lines[at + 1] = fitAnsi(text, view.cols); });

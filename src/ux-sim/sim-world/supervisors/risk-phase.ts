@@ -2,7 +2,7 @@
 // The real kit (riskTick ⊕ liveRiskPorts on a universe-local state root: ledger · phase folder · msg store · incident ledger) with the
 // SHIPPED policy (graphs/policies/risk-phase.yaml), a scenario clock (no real waiting), seeds 1–5. Expected values are independent literals.
 // Faked only what is outside the universe: the source commands (their JSON, in the shapes the policy paths read) and the throughput
-// verdicts. The KPI-drop detector is another cell's (the incident kit · owner OP): here a stand-in raises the same incident key with that
+// verdicts. The KPI-drop detector is another cell's (the incident kit · owner OP): here a stand-in raises its exported key (KPI_DROP_KEY) with that
 // cell's declared rule (lands or greens under 50 % of target, two hourly samples in a row) — the protocol only listens.
 //   R1 today replayed: green 1/10 · land 5/20 · a ratchet refusal flood → opens after the 2nd low sample, not the 1st · snapshot shows
 //      refusal #1 = ratchet-preflight and judge «증거 명령 없음» 60/69 · diagnosis binding bottleneck = judge-evidence-missing · owner JUDGE-BUTLER
@@ -19,6 +19,7 @@ import { foldPhases, parseRiskPolicy, riskTick, type DryrunResult, type RiskPoli
 import { appendRiskRow, liveRiskPorts, readRiskRows, runDryrunStages } from '../../../kit/risk-phase/live.js';
 import { liveIncidentIo } from '../../../kit/incident/live.js';
 import { raise } from '../../../kit/incident/index.js';
+import { KPI_DROP_KEY } from '../../../kit/kpi-drop/index.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -30,7 +31,7 @@ const POLICY: RiskPolicy = parseRiskPolicy(parseYaml(readFileSync(join(REPO, 'gr
 const TARGETS = { landsPerHour: 20, greensPerHour: 10 }; // literal: graphs/policies/throughput-targets.yaml today
 
 /** Stand-in for the KPI-drop detector cell (incident kit · owner OP): two hourly samples in a row under half the target → one incident. */
-function kpiDropStandIn(stateRoot: string, verdicts: readonly Verdict[], now: Date, key = 'kpi-drop:throughput'): void {
+function kpiDropStandIn(stateRoot: string, verdicts: readonly Verdict[], now: Date, key = KPI_DROP_KEY): void { // the detector's REAL key (RISK-PHASE-KEY 12-03: a made-up 'kpi-drop:throughput' hid the mismatch)
   const last = verdicts.slice(-2);
   const low = (v: Verdict) => (v.lands ?? 0) < TARGETS.landsPerHour * 0.5 || (v.greens ?? 0) < TARGETS.greensPerHour * 0.5;
   if (last.length < 2 || !last.every(low)) return;

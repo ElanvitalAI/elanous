@@ -220,7 +220,32 @@ describe('new tab launch & update-seat start on supply-plan model', () => {
     }
   });
 
-  test('update-seat restart switches hand tab onto supply-plan model while keeping OP session provider intact', async () => {
+  test('update-seat restart: a hand on a paid brain switches onto the supply plan · an ACP claude brain is kept', async () => {
+    const paid = 'hme-restart-hand-paid';
+    const acp = 'hme-restart-hand-acp';
+    setSessionProvider(paid, parseSessionProvider('openrouter', 'z-ai/glm-5.3'));
+    setSessionProvider(acp, parseSessionProvider('auto', 'claude:claude-sonnet-5-5'));
+    const spawned: (readonly string[])[] = [];
+    const run = (sessionId: string, args: string[]) => runTuiSelfRestartOnStaleBuild({
+      scriptPath: '/opt/elanous.mjs', args, migrateSessionId: sessionId, seat: 'HAND-L3',
+      supplyPlanProvider: () => ({ provider: 'openai-codex', model: 'gpt-6-luna' }),
+      stale: () => ({ stale: false, reason: 'current' }), owned: () => ({ sessionId, at: Date.now() }),
+      liveActiveSessionId: () => sessionId, sessionExists: () => true, globalLatestSessionId: () => null,
+      retireCurrentTui: () => {}, spawnChild: async (_cmd, argv) => { spawned.push(argv); return 0; }, log: () => {},
+    });
+    try {
+      expect((await run(paid, ['--provider', 'openrouter', '--model', 'z-ai/glm-5.3'])).outcome).toBe('relaunch');
+      expect(spawned[0]).toEqual(['/opt/elanous.mjs', '--provider', 'openai-codex', '--model', 'gpt-6-luna', '--resume', paid]);
+      expect((await run(acp, ['--model', 'claude:claude-sonnet-5-5'])).outcome).toBe('relaunch');
+      expect(spawned[1]).toContain('claude:claude-sonnet-5-5');
+      expect(spawned[1]).not.toContain('gpt-6-luna');
+    } finally {
+      clearSessionProvider(paid);
+      clearSessionProvider(acp);
+    }
+  });
+
+  test('update-seat restart keeps a hand codex brain and the OP session provider intact', async () => {
     const sessionHand = 'hme-restart-hand-s1';
     const sessionOp = 'hme-restart-op-s1';
     setSessionProvider(sessionHand, parseSessionProvider('openai-codex', 'terra-xl'));
@@ -246,7 +271,9 @@ describe('new tab launch & update-seat start on supply-plan model', () => {
         log: () => {},
       });
       expect(handRes.outcome).toBe('relaunch');
-      expect(spawned[0]).toEqual(['/opt/elanous.mjs', '--provider', 'openrouter', '--model', 'or-glm', '--resume', sessionHand]);
+      // HAND-BRAIN-KEEP-SUB (a · 대표 12-03): a hand already on a codex subscription brain keeps it — the supply plan never
+      // overwrites a usable subscription brain with paid OpenRouter.
+      expect(spawned[0]).toEqual(['/opt/elanous.mjs', '--provider', 'openai-codex', '--model', 'terra-xl', '--resume', sessionHand]);
 
       const opRes = await runTuiSelfRestartOnStaleBuild({
         scriptPath: '/opt/elanous.mjs',

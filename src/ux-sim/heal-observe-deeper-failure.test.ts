@@ -9,7 +9,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-test.each(['fail', 'error'] as const)('heal-loop sends observe-deeper %s to explicit human approval', async (outcome) => {
+test.each(['fail', 'error'] as const)('heal-loop closes an unclassified observe-deeper %s without asking for permission', async (outcome) => {
   const root = mkdtempSync(join(tmpdir(), 'ux-sim-heal-observe-failure-'));
   roots.push(root);
   const graphPath = join(import.meta.dir, '../../graphs/heal/heal-loop.yaml');
@@ -18,6 +18,8 @@ test.each(['fail', 'error'] as const)('heal-loop sends observe-deeper %s to expl
 
   const result = await runGraph(graphPath, {
     runId: `observe-deeper-${outcome}`,
+    // Original failure evidence must not be mistaken for the observer's failure.
+    input: { context: { death: { kind: 'run-died', cls: 'pod-died', text: '' } } },
     graphSource,
     deps: {
       root,
@@ -30,7 +32,10 @@ test.each(['fail', 'error'] as const)('heal-loop sends observe-deeper %s to expl
   });
 
   expect(dispatched).toBe(1);
-  expect(result.status).toBe('awaiting-approval');
-  expect(result.path).toEqual(['observe-deeper', 'observe-deeper-human']);
-  expect(result.pending?.nodeId).toBe('observe-deeper-human');
+  expect(result.status).toBe('failed');
+  expect(result.path).toEqual(['observe-deeper', 'observe-deeper-doctor', 'failed']);
+  expect(result.pending).toBeUndefined();
+  const output = result.nodes.find(node => node.nodeId === 'observe-deeper-doctor')!.output;
+  expect(typeof output).toBe('string');
+  expect(JSON.parse(output as string)).toMatchObject({ outcome: 'needs-human', result: { reason: 'no-failure-evidence' } });
 });

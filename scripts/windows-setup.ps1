@@ -77,11 +77,19 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
       Log "  cannot start: $($_.Exception.Message)"
       return [pscustomobject]@{ Code = $null; Out = ''; Err = $_.Exception.Message }
     }
-    if (-not $process.WaitForExit($TimeoutSec * 1000)) {
-      try { $process.Kill() } catch { }
-      Log "  timeout after $TimeoutSec s"
-      return [pscustomobject]@{ Code = -1; Out = (Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue); Err = "timed out after $TimeoutSec seconds" }
+    # A dot every 15 seconds while a setup step runs, so a long download never looks like a frozen window (12-03 clean VM).
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $dots = $false
+    while (-not $process.WaitForExit(15000)) {
+      if ((Get-Date) -gt $deadline) {
+        if ($dots) { Write-Host '' }
+        try { $process.Kill() } catch { }
+        Log "  timeout after $TimeoutSec s"
+        return [pscustomobject]@{ Code = -1; Out = (Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue); Err = "timed out after $TimeoutSec seconds" }
+      }
+      if ($script:ElanousKitProgress) { Write-Host -NoNewline '.'; $dots = $true }
     }
+    if ($dots) { Write-Host '' }
     $process.WaitForExit()
     $o = [string](Get-Content -LiteralPath $out -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
     $e = [string](Get-Content -LiteralPath $err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
@@ -204,6 +212,7 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
 
   # ---- check ----------------------------------------------------------------------------------------------------
   function Invoke-Check {
+    $script:ElanousKitProgress = $false
     Step 'Check'
     $rows = [ordered]@{}
     $base = @()
@@ -224,6 +233,20 @@ echo "node=$(node --version 2>/dev/null)"
 echo "npm=$(npm --version 2>/dev/null)"
 echo "venv=$(python3 -c 'import venv, ensurepip; print("ok")' 2>/dev/null)"
 echo "codex=$(su - "${u:-root}" -c 'codex --version' 2>/dev/null | head -n 1)"
+echo "agy=$(su - "${u:-root}" -c 'agy --version' 2>/dev/null | head -n 1)"
+echo "arch=$(uname -m)"
+# Sign-in evidence per subscription (files only, never their contents): ChatGPT/Codex, Claude, Google (Gemini/agy).
+h=$(getent passwd "${u:-root}" | cut -d: -f6)
+s=""
+# eln keeps its own sign-ins (12-03 VM: eln signed in to ChatGPT while `codex login status` said Not logged in) - read both.
+e=$(su - "${u:-root}" -c 'eln login status' 2>/dev/null)
+{ su - "${u:-root}" -c 'codex login status' >/dev/null 2>&1 || printf '%s' "$e" | grep -q 'openai-codex'; } && s="$s ChatGPT(Codex)"
+printf '%s' "$e" | grep -qi -E 'anthropic|claude' && s="$s Claude"
+printf '%s' "$e" | grep -qi -E 'google|gemini|antigravity' && s="$s Google(Gemini)"
+s=$(printf '%s\n' $s | awk '!seen[$0]++' | tr '\n' ' ')
+{ [ -s "$h/.claude/.credentials.json" ] || grep -q '"oauthAccount"' "$h/.claude.json" 2>/dev/null; } && s="$s Claude"
+ls "$h"/.gemini/*oauth* "$h"/.gemini/google_accounts.json "$h"/.antigravity/*cred* 2>/dev/null | grep -q . && s="$s Google(Gemini)"
+echo "signedin=${s# }"
 echo "systemd=$(systemctl is-system-running 2>/dev/null)"
 '@ 180
       $linux = @{}
@@ -262,10 +285,20 @@ echo "version=$ver"
       else { $rows.Elanous = @('FAIL', ('Elanous is installed but its service does not answer ({0}) - see {1}' -f $(if ($h.state) { $h.state } else { 'no health' }), $logPath)) }
     }
 
+    # Two work places: the Windows desktop apps (Codex/ChatGPT, Claude) and the Ubuntu window (eln, codex, agy).
+    # Everything is installed whatever the person subscribes to; only the sign-in line asks for one subscription.
+    $missing = @()
     $codexApp = Find-CodexApp
-    $rows.Codex = if ($codexApp) { @('OK', "Codex app installed ($codexApp) - sign in with the company account") } else { @('FAIL', 'Codex app not installed - install it from https://developers.openai.com/codex/app/windows (Microsoft Store)') }
     $claudeApp = Find-ClaudeApp
-    $rows.Claude = if ($claudeApp) { @('OK', "Claude app installed ($claudeApp) - sign in with the company account") } else { @('FAIL', 'Claude app not installed - install it from https://claude.ai/download') }
+    if (-not $codexApp) { $missing += 'Codex app (https://developers.openai.com/codex/app/windows)' }
+    if (-not $claudeApp) { $missing += 'Claude app (https://claude.ai/download)' }
+    if (-not ($linux -and $linux.codex)) { $missing += 'Codex CLI in Ubuntu (run the setup line again)' }
+    $agyArm = $linux -and $linux.arch -and $linux.arch -ne 'x86_64'
+    if (-not $agyArm -and -not ($linux -and $linux.agy)) { $missing += 'agy in Ubuntu (run the setup line again)' }
+    $rows.Tools = if ($missing.Count -eq 0) { @('OK', 'Codex app + Claude app on Windows; codex + agy + eln in Ubuntu') } else { @('FAIL', ('missing: ' + ($missing -join '; '))) }
+    $signed = if ($linux) { [string]$linux.signedin } else { '' }
+    $rows.SignIn = if ($signed) { @('OK', "signed in: $signed (one subscription is enough)") } else { @('FAIL', 'no subscription signed in yet - open Ubuntu, type eln, and sign in with the one you have (ChatGPT, Claude or Google)') }
+    $base += ('Codex CLI in Ubuntu: {0} - agy: {1}' -f $(if ($linux -and $linux.codex) { $linux.codex } else { 'MISSING' }), $(if ($agyArm) { 'skipped on ARM' } elseif ($linux -and $linux.agy) { $linux.agy } else { 'MISSING' }))
 
     if ($script:ElanousKitBlocked) { $itLines += $script:ElanousKitBlocked }
 
@@ -351,7 +384,9 @@ echo "version=$ver"
 
   # ---- setup ----------------------------------------------------------------------------------------------------
   $script:ElanousKitBlocked = @()
+  $script:ElanousKitProgress = $false
   if ($mode -eq 'check') { Invoke-Check; return }
+  $script:ElanousKitProgress = $true
 
   Say "Elanous lab setup - log: $logPath"
   Step '1/7 Windows and WSL'
@@ -399,6 +434,14 @@ echo "version=$ver"
   if ($isSystem) { Say 'Running as SYSTEM: the Ubuntu and Elanous steps run at the next user sign-in.'; try { Register-ResumeTask } catch { }; return }
 
   Step "2/7 $distro"
+  # Ubuntu 26.04 asks a metrics opt-in question (Y/n/e) at its first interactive start; its ubuntu-insights.sh reads
+  # this per-user Windows value first and then asks nothing (12-03 clean VM). Preset "no" unless the person chose already.
+  $consentKey = 'HKCU:\Software\Canonical\Ubuntu'
+  if ($null -eq (Get-ItemProperty -Path $consentKey -Name 'UbuntuInsightsConsent' -ErrorAction SilentlyContinue)) {
+    New-Item -Path $consentKey -Force -ErrorAction SilentlyContinue | Out-Null
+    New-ItemProperty -Path $consentKey -Name 'UbuntuInsightsConsent' -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+    Log 'ubuntu insights consent preset to 0'
+  }
   $found = Find-Distro
   if (-not $found) {
     Say "Installing $distro... this downloads about 1 GB."
@@ -460,6 +503,21 @@ awk -v u="$u" '
   END { flush(); if (!b) { print "[boot]"; print "systemd=true" } if (!d) { print "[user]"; print "default=" u } }
 ' /etc/wsl.conf > /etc/wsl.conf.elanous && mv /etc/wsl.conf.elanous /etc/wsl.conf
 loginctl enable-linger "$u" 2>/dev/null || mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$u"
+# Sign-in links opened inside Ubuntu (codex, eln, agy) go to the Windows default browser.
+cat > /usr/local/bin/elanous-open-url <<'EOS'
+#!/bin/sh
+# Open a URL in the Windows default browser from WSL (Elanous lab kit).
+[ -n "$1" ] || exit 1
+q=$(printf '%s' "$1" | sed "s/'/''/g")
+exec powershell.exe -NoProfile -NonInteractive -Command "Start-Process '$q'" >/dev/null 2>&1
+EOS
+chmod 0755 /usr/local/bin/elanous-open-url
+cat > /etc/profile.d/elanous-lab.sh <<'EOS'
+# Elanous lab kit: Windows browser for sign-in links, and one hint line when the Ubuntu window opens.
+[ -n "$BROWSER" ] || export BROWSER=/usr/local/bin/elanous-open-url
+case "$-" in *i*) [ -n "$ELANOUS_LAB_HINT" ] || { export ELANOUS_LAB_HINT=1; echo "Elanous lab ready - type: eln    (codex and agy work here too)"; } ;; esac
+EOS
+grep -q elanous-lab.sh /etc/bash.bashrc 2>/dev/null || printf '[ -r /etc/profile.d/elanous-lab.sh ] && . /etc/profile.d/elanous-lab.sh\n' >> /etc/bash.bashrc
 echo "user-ready $u"
 '@
   $made = Bash 'root' ($userScript -replace '__USER__', $linuxUser) 300
@@ -490,9 +548,29 @@ echo "git $(git --version | awk '{print $3}') - node $(node --version) - npm $(n
   }
   Say ($baseResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1)
 
-  Step '5/7 Codex CLI in Ubuntu'
+  Step '5/7 Codex CLI and Antigravity CLI (agy) in Ubuntu'
+  # Official installers only: npm @openai/codex (developers.openai.com/codex/cli) and antigravity.google/cli/install.sh (~/.local/bin/agy).
   $codexResult = Bash 'root' 'command -v codex >/dev/null 2>&1 || npm install -g @openai/codex; codex --version' 1800
   if ($codexResult.Code -eq 0) { Say ('Codex CLI ' + ($codexResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1)) } else { Say "Codex CLI install failed: $(Short $codexResult)" }
+  $agyScript = @'
+set -e
+cd ~
+# The installer is saved first and run from the file: `curl ... | bash </dev/null` gave bash an empty script (12-03 VM).
+if [ ! -x "$HOME/.local/bin/agy" ]; then
+  t=$(mktemp)
+  curl -fsSL https://antigravity.google/cli/install.sh -o "$t"
+  if ! bash "$t" </dev/null; then
+    # Windows on ARM (Snapdragon): a failed agy install is one line, never a stop.
+    if [ "$(uname -m)" != "x86_64" ]; then rm -f "$t"; echo "agy skipped on $(uname -m) (Windows on ARM)"; exit 0; fi
+    rm -f "$t"; exit 1
+  fi
+  rm -f "$t"
+fi
+if [ -x "$HOME/.local/bin/agy" ]; then sudo -n ln -sf "$HOME/.local/bin/agy" /usr/local/bin/agy || true; fi
+echo "agy $("$HOME/.local/bin/agy" --version </dev/null 2>/dev/null | head -n 1)"
+'@
+  $agyResult = Bash $linuxUser $agyScript 1800
+  if ($agyResult.Code -eq 0) { Say ($agyResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1) } else { Say "Antigravity CLI (agy) install failed: $(Short $agyResult)" }
 
   Step '6/7 Elanous in Ubuntu'
   if ($env:ELANOUS_KIT_SKIP_ELANOUS -eq '1') {
@@ -509,6 +587,10 @@ elanous setup --yes </dev/null || echo "setup-incomplete"
 # This user has passwordless sudo (step 3), so doctor may run its own sudo install lines too.
 elanous doctor --fix --yes --sudo </dev/null >/dev/null 2>&1 || echo "doctor-left-items"
 eln nexus install --systemd-user </dev/null
+# `wsl -d Ubuntu -- eln ...` runs a non-login shell that never reads ~/.profile: put the two commands on the system PATH.
+for b in eln elanous; do
+  if [ -x "$HOME/.local/share/elanous/bin/$b" ]; then sudo -n ln -sf "$HOME/.local/share/elanous/bin/$b" "/usr/local/bin/$b" || true; fi
+done
 echo "elanous-ready $(elanous --version 2>/dev/null | head -n 1)"
 '@
     $elanousResult = Bash $linuxUser ($elanousScript -replace '__INSTALL_SH__', $installShUrl) 3600
@@ -525,7 +607,8 @@ echo "elanous-ready $(elanous --version 2>/dev/null | head -n 1)"
       else { for ($i = 0; $i -lt 30 -and -not (Find-ClaudeApp); $i++) { Start-Sleep -Seconds 2 } }
     }
   } else {
-    Say 'Codex and Claude desktop apps: install them from the official pages in your class guide (checked below).'
+    Say 'Next: install the Codex (ChatGPT) and Claude desktop apps from the official pages in your class guide (checked below).'
+    Say 'In the Ubuntu window: eln, codex and agy are ready.'
   }
 
   Remove-ResumeTask

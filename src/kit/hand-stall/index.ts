@@ -269,6 +269,13 @@ export interface StallStep { readonly action: StallAction; readonly to?: string;
 
 /** Marks already set for this hand's current wait (key = stallMarkKey(stall, action)). */
 export const stallMarkKey = (s: Pick<HandStall, 'seat' | 'kind' | 'sinceMs'>, action: StallAction): string => `stall:${s.seat}:${s.kind}:${s.sinceMs}:${action}`;
+/** Sequential successful nudges for an unchanged held-work idle incident. */
+export const idleNudgeKey = (s: Pick<HandStall, 'seat' | 'kind' | 'sinceMs'>, attempt: number): string =>
+  `${stallMarkKey(s, 'retarget-hand')}${attempt === 0 ? '' : `:reminder:${attempt}`}`;
+export function nextIdleNudge(s: HandStall, marks: Readonly<Record<string, string>>): number {
+  for (let i = 0; i <= 3; i++) if (!marks[idleNudgeKey(s, i)]) return i;
+  return 4;
+}
 export const stallCardKey = (s: Pick<HandStall, 'seat' | 'kind' | 'sinceMs'>, owner: string): string => `hand-stall:${s.seat}:${s.kind}:${s.sinceMs}:${owner}`;
 
 /** The next step for one hand (null = nothing to do now). Each step runs once per wait (marks). */
@@ -289,7 +296,19 @@ export function stallStep(s: HandStall, nowMs: number, policy: HandStallPolicy, 
   }
   if (s.kind === 'idle') {
     const minWait = s.heldCells?.length ? policy.ledgerBound.remoteIdleRetargetMin : (step.retarget_min ?? 0);
-    if (s.hasWork === true && s.minutes >= minWait && !done('retarget-hand')) return { action: 'retarget-hand', why: s.heldCells?.length ? `${s.seat} 원격 유휴/NO_WORK 이지만 본부 WIP 보유(${s.heldCells.join(', ')})` : `${s.seat} 유휴인데 일감 있음` };
+    if (s.hasWork === true && s.heldCells?.length && !s.resolvedWait) {
+      const attempt = nextIdleNudge(s, marks);
+      if (attempt === 0) {
+        if (s.minutes < minWait) return null;
+        return { action: 'retarget-hand', why: `${s.seat} 원격 유휴/NO_WORK 이지만 본부 WIP 보유(${s.heldCells.join(', ')})` };
+      }
+      const previous = Date.parse(marks[idleNudgeKey(s, attempt - 1)] ?? '');
+      if (!Number.isFinite(previous) || nowMs - previous < policy.ledgerBound.idleReminderMin * 60_000) return null;
+      if (attempt <= 3) return { action: 'retarget-hand', why: `${s.seat} 보유 WIP 유휴 재알림 ${attempt}/3 — ${s.heldCells.join(', ')}` };
+      if (!done('deadline-card')) return { action: 'deadline-card', to: 'DSP', why: `${s.seat} 3회 깨워도 유휴 — DSP 재배정` };
+      return null;
+    }
+    if (s.hasWork === true && s.minutes >= minWait && !done('retarget-hand')) return { action: 'retarget-hand', why: `${s.seat} 유휴인데 일감 있음` };
     return null;
   }
   if (step.retarget_min !== undefined && s.minutes >= step.retarget_min && !done('retarget-hand')) return { action: 'retarget-hand', why: `${s.seat} ${s.kind} 대기 ${s.minutes}분 — 같은 손에 다른 일` };

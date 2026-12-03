@@ -14,7 +14,7 @@ export const NEXT_TUI_AUTH_FAILURE_TEXT: Readonly<Record<NextTuiAuthFailureKind,
   // import graph does not load the Z.ai provider module; the focused test pins the two equal.
   'glm-auth-missing': 'GLM 자격 없음: ZAI Coding Plan 키(~/.cache/zai_api_key 또는 ZAI_API_KEY)를 찾지 못했습니다',
   // DEMO-ONBOARD-EN-COPY — a new machine with no provider must name the next step, not end in a bare failure.
-  'llm-unset': 'No LLM is set up yet. Run `elanous login openai-codex` (ChatGPT plan) or add an API key with `elanous setup keys`, then resend.',
+  'llm-unset': 'No LLM is set up yet. Run `elanous onboarding sign-in` to use your ChatGPT, Claude or Google subscription (no API key), or add an API key with `elanous setup keys`, then resend.',
 };
 /** Only these preflights may create a public auth failure. */
 export class NextTuiAuthError extends Error {

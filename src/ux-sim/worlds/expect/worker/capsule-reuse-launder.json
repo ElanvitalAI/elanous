@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/W-CAPSULE-REUSE-LAUNDER": {
+      "expect": "green",
+      "greenSince": "2026-12-02",
+      "reason": "CAPSULE-REUSE-LAUNDER: 3-reuse cycle on the same real git/process/socket/env/registry capsule clears all 7 residue classes with zero visibility across jobs while salvaging patches/diffs and promoting lessons, shares dormancy 0-residue contract, enforces 1-machine 16GB budget, and downgrades scan failures to destroy (seeds 1-5, legacy + graph)."
+    }
+  }
+}

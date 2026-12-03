@@ -523,7 +523,9 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
     throw new Error(`미션이 ${terminal} 상태가 되지 않았습니다: ${JSON.stringify(latest)}`);
   };
   const waitForProgress = async (missionId: string): Promise<Record<string, unknown>> => {
-    const deadline = Date.now() + 8_000;
+    // ELAN-WORKDIR-CONTRACT: the fake codex's `eln mission reply` now reaches THIS tree's eln (the contract shim first on PATH) —
+    // on main it reached the installed eln first on PATH (12-03 universe leak) · a cold tree eln start is slower under load
+    const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
       const value = await readStatus(missionId);
       if ((value.replies as Array<{ text: string }>).some((event) => event.text === 'working')) return value;

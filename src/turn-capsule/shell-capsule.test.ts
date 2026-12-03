@@ -172,8 +172,8 @@ describe('CAPSULE-A2 shell capsule', () => {
     });
     expect(JSON.stringify(frames)).not.toContain('sk-abcdefghijklmnopqrstuvwx');
     expect(logs).toEqual([
-      ['turn-life:capsule-detached', { turnId: 't7', capsuleId: id, tool: 'Bash', kind: 'shell', syncCapMs: 10000, reason: 'capsule-sync-cap' }],
-      ['turn-life:capsule-done', { turnId: 't7', capsuleId: id, tool: 'Bash', kind: 'shell', status: 'ok', durationMs: 612000 }],
+      ['turn-life:capsule-detached', { turnId: 't7', capsuleId: id, eventId: id, tool: 'Bash', kind: 'shell', syncCapMs: 10000, reason: 'capsule-sync-cap' }],
+      ['turn-life:capsule-done', { turnId: 't7', capsuleId: id, eventId: id, tool: 'Bash', kind: 'shell', status: 'ok', durationMs: 612000 }],
     ]);
     const [note] = q.drain();
     expect([note!.taskId, note!.agentName, note!.state, note!.output, note!.durationMs]).toEqual([id, 'Bash', 'done', 'all done', 612_000]);

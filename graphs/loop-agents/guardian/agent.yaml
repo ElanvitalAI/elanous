@@ -12,15 +12,20 @@
 # `kpi_rollup:` (src/kit/kpi/rollup.ts) or `resource_check:` (src/loop-agent/v3/resource-check.ts · rows ⊕ normal_if ⊕ act /
 # cards / run steps ⊕ the KPI line). Which rows, what normal is, which card goes to whom with what text and how often, and how
 # the KPI reads live HERE; the code keeps only the sensors (rows) and the action ports (the effects named by action ids).
+# GUARDIAN-FULL-ELAN (대표 12-03 11:5x «빠르게 DSP·수호자 풀 엘란으로») — a RESIDENT Elan on the shared form (src/kit/elan-resident ·
+# ELAN.md §0i): the subs are its deterministic organs (unchanged kinds) · the neuron (kit/fire) climbs ladder ①②③ by itself
+# (route-away → input cut → VM burst inside the budget) · the shared self-check ⊕ brain (`elan:` below) run after each pulse
+# (kit/elan-resident/pulse) · new hands come from the shared discovery · voice = one door (voice.door: COS · OP = budget/security).
 apiVersion: elanous/loop-agent@3
+mode: resident
 manifest:
   name: guardian
-  version: 1.0.0
+  version: 1.1.0
   description: "세계 자원(호스트 · 감독자 · LLM 연료 · 자격 · 용량)이 늘 건강하게 있게 — 얇은 본체 1분 맥박 ⊕ 서브 8 · 본다 → 정상화 → 올림"
   requires:
     executor: loop-agent@3.2
     kits: [kpi, bus-post]
-    node_kinds: [guardian.pulse, gate, reflect, plan, learn-knowhow, retro, bus-post, resource-check, kpi-rollup, state-converge]   # the last three = sub kinds (CODE-BODY-TO-KIND · STATE-CONVERGE)
+    node_kinds: [guardian.pulse, gate, reflect, plan, learn-knowhow, retro, bus-post, resource-check, kpi-rollup, state-converge, fire, risk-report.respond]   # the last four (before risk-report.respond) = sub kinds (CODE-BODY-TO-KIND · STATE-CONVERGE)
     facts: []
   provides:
     agent: guardian
@@ -75,6 +80,9 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   reattach_after_min: 60   # an outcome bad this long → reattach proposal to its L0 (never retire)
   reattach_every_h: 6   # one reattach card per supervisor per this window
   event_respawn_min: 2   # an event re-spawns its sub at most this often
+  sub_tick_budget_sec: 60   # GUARDIAN-V4: one sub's tick is bounded by this — past it only that sub is marked failed (the body and the others go on)
+  sub_retry_max: 1   # GUARDIAN-V4: a sub that threw / ran out of budget is retried this many times in the same tick, then it is an incident
+  sub_detached: 0   # GUARDIAN-V4: 1 = the due subs leave the pulse as children (`eln loop guardian sub <id>`) and are harvested next pulse · 0 = inline
   # ── 연료관 · 열쇠지기 ──
   fuel_pace_min_window_min: 15   # minimum observation window for credit spend trend
   fuel_pace_trend_multiple: 2   # spend/hour limit relative to daily budget / 24
@@ -130,6 +138,13 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   test_slot_wait_p50_max: 2   # PRs waiting for a pregate test slot, median over kpi_window_min
   impl_slot_wait_p50_max: 4   # ready cells waiting for an impl hand slot, median over kpi_window_min
   review_slot_wait_p50_max: 2 # PRs waiting for a review slot, median over kpi_window_min
+  # GUARDIAN-KPI-ACT (12-03 · kit/review-host-caps · graphs/policies/review-host-caps.yaml = the plan's bounds): the 임대관's
+  # review-slot-wait detector raises one host's heavy-slot review cap at most once per this cooldown (act mark) · and posts ONE bus
+  # status line per this window however many pulses raise (card mark ⊕ every_min = the dedupe window)
+  review_cap_raise_cooldown_min: 30
+  review_rebalance_status_every_min: 60
+  review_slot_case_sla_min: 120   # wait still over target with no host below its bound this long → the L0
+  supervised_unregistered_case_sla_min: 60   # a supervised graph the register door refuses stays unregistered this long → the L0
   release_slot_wait_p50_max: 1 # release trains waiting for a release slot, median over kpi_window_min
   # ── 탐지기 SLA (본다 → 정상화 → 이 안에 정상이 안 보이면 올림) ──
   supervisor_case_sla_min: 90   # an outcome bad this long after detection (reattach proposed) → the owner's card
@@ -161,7 +176,93 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+  # ── 신경 기관 (GUARDIAN-TO-ELAN · 대표 12-03 05:1x · kit/fire) — 작은 신호를 영역(host · gate · supply)별 막전위로 쌓고, 문턱을 넘을
+  #    때만 판단한다. 1머신(16GB · 원격 없음)에서도 같다: 다른 호스트가 없으면 재배정 단이 못 하고 바로 입력 줄이기 단으로 오른다.
+  fire_every_min: 2   # the neuron integrates every 2 min (decay is by wall time · a sample's weight is per sample)
+  fire_ttl_min: 5
+  fire_host_threshold: 4   # host:<name> potential that fires (≈ 4 overloaded pulses, or 2 timeouts ⊕ 1 overload, inside a half-life)
+  fire_gate_threshold: 6   # gate:all — refusals / reds across the federation
+  fire_supply_threshold: 6   # supply:land — ready cells below the idle hands, sustained
+  fire_half_life_min: 10   # a potential halves in this many minutes without new signs (sparse signs never fire)
+  fire_refractory_min: 30   # one fire per compartment per this window (a host flapping at the edge fires once)
+  fire_w_load: 1   # one overloaded pulse row (load/ncpu over host_load_per_cpu_max)
+  fire_w_timeout: 1.5   # one gate-desk job lost past its timeout on that host
+  fire_w_red: 1   # one failed gate-desk job on that host
+  fire_w_refused: 0.5   # one land-graph refusal (ratchet · conflict · stale base …)
+  fire_w_queue: 0.5   # one gate-desk busy / requeue (input pressure)
+  fire_w_ready: 1   # one pulse where ready cells per idle hand are below fire_ready_per_idle_min
+  fire_ready_per_idle_min: 1
+  fire_recover_check_min: 10   # after a rung, look again this many minutes later
+  fire_recover_ratio: 0.5   # recovered = the potential under this share of its threshold
+  fire_brain_per_day_max: 24   # judge turns (apex) per day — counted by fires, not by hours
+  fire_case_sla_min: 60
+  # ── 풀 엘란 (GUARDIAN-FULL-ELAN · 대표 12-03 11:5x «빠르게 DSP·수호자 풀 엘란으로») — 사다리 ②③ 자동 · 새 감각 · 군집 ──
+  fire_w_idle_hand: 1   # one pulse where a live hand (VM hosts included) has idled past hand_idle_alarm_min
+  hand_idle_alarm_min: 60   # 12-03: 18 new hands idle > 1 h and nobody fired — the pool counted 5 idle
+  fire_input_cut_step: 1   # ladder ② lowers each declared stage's consumer cap by this much (floor 1)
+  fire_input_cut_ttl_min: 60   # … for this long (the clamp's expiry is the undo · a new fire renews it)
+  fire_vm_burst_ttl_min: 120   # ladder ③ one VM burst lease lives this long (the lease graph drains it · the swarm reclaims it)
+  fire_vm_burst_per_day_max: 4   # guardian bursts per day (money · on top of res-budget.yaml monthly_cap_krw)
+  swarm_reclaim_grace_min: 15   # a child Elan's lease still live this long past its TTL → the guardian returns it (requester done)
+  # ── 상주 엘란 기관 (kit/elan-resident · `elan:` below) ──
+  self_check_after_min: 20   # «every sub green while the world shows idle hands / broken VM hosts / stale drains» this long = a breach (> vm_every_min ⊕ one neuron recovery window: the rules get their turn first)
+  brain_per_hour_max: 4   # judge turns per hour on a self-check breach (the neuron's own judge is budgeted by fire_brain_per_day_max)
+  brain_timeout_sec: 90   # one brain turn (the neuron judge and the self-check judge)
+  brain_picks_max: 3   # (action, target) pairs one self-check turn may add — each runs through the body's own port on the next pulse
+  elan_pick_max_age_min: 30   # a stored pick older than this is dropped (the world moved) · > pulse_every_min 15 (was 10: every pick of a 12–15-min pulse expired unrun — 12-03 lease-close «not-run» ×2 · ELAN-BRAIN-ROUTE-COOLDOWN)
+  # ── 엘란 지능 계약 (ELAN-INTELLIGENCE-CONTRACT · kit/elan-resident contract · `elan.contract` below · 대표 12-03 16:3x) ──
+  brain_periodic_every_min: 30   # one brain turn without a breach this often (trend · the table includes the organ registry)
+  brain_outcomes_kept: 10   # pick outcomes (done · blocked · no-effect · not-run) kept and shown to the next turn
+  brain_no_effect_exclude_after: 2   # the same pick with no effect this many times leaves the table (an organ is missing)
+  elan_silence_bus_every_min: 60   # silence / blind defects reach the bus at most once per this window
+  elan_activation_grace_min: 20   # a deploy not running in this process after this long = one repair card (RUN-DOCTOR)
+  elan_contract_defects_max: 0   # KPI: per tick, breaches with a silent organ ⊕ readings with no value and no reason (`?`)
+  elan_kpi_max_age_min: 60   # a KPI file whose `at` is older than this is unobservable (stale), not today's value
+  # ── VM 감각 (vm sub · kit/res-organs) ──
+  vm_every_min: 10
+  vm_ttl_min: 5
+  vm_cloud_list_timeout_sec: 30   # one provider list call (aws per region · gcp once) is bounded by this
+  vm_flap_window_min: 30   # failed leases on one host inside this window …
+  vm_flap_fails: 3   # … this many = start → fail → stop loop (12-03: one cloud host every 4 min for an hour)
+  vm_flap_hold_min: 120   # a flapping / start-failed host is held (no ready-pool pick · no desk lease) this long
+  vm_start_fail_window_min: 60   # the newest failed start inside this window names the host's reason
+  vm_drain_stale_min: 30   # a lease draining this long (12-03: «stop exit 3» on a cloud host) is closed once the cloud says the VM is not running
+  vm_cred_card_every_h: 6   # a start that failed on credentials / permission → one first-class card per host per this window
+  vm_hosts_broken_max: 0   # KPI: cloud hosts absent-but-offered · flapping unheld · stale draining leases after the sweep
 
+# GUARDIAN-FULL-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i) · brain tier = apex (대표 12-03 «핵심 3 = OP·COS·수호자
+# apex(sol→terra→opus→grok)»). Brain blocked = the rules alone ⊕ «brain blocked» in the contradiction line.
+elan:
+  self_check: { after_min: $policies.self_check_after_min }
+  brain: { model: apex, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max,
+    periodic_every_min: $policies.brain_periodic_every_min, outcomes_kept: $policies.brain_outcomes_kept, no_effect_exclude_after: $policies.brain_no_effect_exclude_after }
+  # ELAN-INTELLIGENCE-CONTRACT: every KPI → the organs (this body's action ids) that move it · [] = none built yet (each breach is
+  # then a missing-organ record naming the gap · `eln elan missing-organs`) · a breach whose organ neither acts nor says why = silence.
+  # Only an organ that reports its decline (facet.declined) is listed — the sub ports (route-away · reap · input-cut · vm-burst …)
+  # act inside their ladders and name no decline yet, so their KPIs stay [] until they do (the gap shows as a missing organ).
+  contract:
+    organs:
+      unnormalized_cases: []
+      host_load_per_cpu: []
+      orphans_over_2h: []
+      host_baseline_drift: []
+      supply_lag_min: []
+      subs_kpi_breached: []
+      hand_utilization: []
+      hand_ready_per_idle: []
+      hand_first_turn_fail_rate: []
+      land_slot_wait_p50: []
+      test_slot_wait_p50: []
+      impl_slot_wait_p50: []
+      review_slot_wait_p50: [review-cap-raise]   # GUARDIAN-KPI-ACT #42223 (kit/review-host-caps) — the ladder acts · the contract reads its rows
+      release_slot_wait_p50: []
+      burst_hosts_ready: []
+      out_of_policy_model_tabs: []
+      hands_gap: []
+      world_guide_age_min: []
+      elan_contract_defects: []
+    silence_bus_every_min: $policies.elan_silence_bus_every_min
+    activation: { grace_min: $policies.elan_activation_grace_min, repair_to: RUN-DOCTOR }
 # OP-PHASE-LEDGER (대표 12-01 21:0x «'가속해 주세요' … 국면이 바뀌어야 · OP 가 조율»): the guardian follows the OP phase
 # (graphs/policies/op-phase.yaml · `eln phase show`). knobs = this agent's own policy keys, one value per phase (a phase not named
 # = the policies: number above) — gp() returns the value in force (kit/op-phase · fail-open). NORMAL = the policies: numbers.
@@ -207,6 +308,8 @@ kpis:   # the first is the one the retro and the v3 reflection read (본다 → 
   # WORLD-GUIDE-VIA-NEXUS (대표 12-02 22:2x «넥서스를 통해서 수호자 누군가가 현재 세계에 대한 안내를») — the world-guide-refresh tick snapshot
   # (src/nexus/world/guide/live.ts writeGuideSnapshot · refresh failing = the last good version's age keeps growing)
   - { name: world_guide_age_min, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
+  # ELAN-INTELLIGENCE-CONTRACT — the contract's own per-tick file (kit/elan-resident writeContractFile · silence ⊕ blind, target 0)
+  - { name: elan_contract_defects, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (supplied | denied).
@@ -216,7 +319,7 @@ done_when:
   - "주인 없이 2시간 넘은 시험 우주 없음"
   - "열린 사건(kit/case-ledger)마다 정상으로 돌아왔거나 주인에게 올라갔음"
 never_auto: &never
-  - "유료 VM 기동 (→ OP)"
+  - "res-budget.yaml 월 상한 · fire_vm_burst_per_day_max 밖 유료 VM 기동 (→ OP 일급)"
   - "패턴 밖 프로세스 종료 · 사람 세션·브라우저 종료"
   - "몫 이관 없는 자리 닫기"
   - "자격 값 읽기·옮기기"
@@ -225,7 +328,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
   purpose: "연방의 몸을 지킨다 — 머신 · 감독자 · LLM 연료 · 자격 · 용량이 늘 건강하게 있게. 조율자는 무엇을, 수호자는 그걸 할 자원을."
   values:
     - "사람의 세션·브라우저와 살아 있는 작업은 절대 건드리지 않는다 — 시험 우주 꼴이거나 등록된 그룹이고, 주인이 없고, 2시간을 넘긴 것만."
-    - "로컬 먼저, 유료는 마지막 — 유료 VM 은 켜지 않고 OP 에 묻는다."
+    - "로컬 먼저, 유료는 마지막 — 예산 안에서만 VM 을 켜고 TTL 에 끈다. 예산 밖·보안만 OP 에 묻는다."
     - "본 것은 정상화까지 — 본 채로 두지 않는다. 정책 안 사다리를 다 써도 안 되면 그때 주인에게 한 장."
   do_not: *never
   voice: "숫자로 말한다 — 호스트 · load/ncpu · PID · 우편 번호. 짧고 단정한 한국어."
@@ -239,6 +342,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 supervises:
   # OP-PHASE-LEDGER C안 (대표 12-01 21:5x): 자원 계획관 RES-PLANNER — capacity 이동평균 ⊕ 예산 → resource-plan 행 · 서명은 이 pulse (graphs/triggers/res-planner.yaml)
   - { graph: res-planner, kpis: [] }
+  - { graph: plugin-scout, kpis: [] }   # HAND-PLUGIN-SCOUT · 주간 플러그인 정찰 (graphs/triggers/plugin-scout.yaml names loop:guardian@1 back · D18 pair)
   - { graph: watchers-check-agent, kpis: [missing_heartbeats] }        # 맥박(pulse) sub · was the loop agent watchers-check
   - { graph: silence-watch-agent, kpis: [unanswered_mail_past_sla] }   # 우체국(post) sub · was the loop agent silence-watch
   - { graph: macrophage-agent, kpis: [orphans_over_2h] }               # 대식세포(macrophage) sub · was the loop agent macrophage
@@ -274,7 +378,8 @@ supervises:
   - { graph: outcome-kpi-breach-unacted, kpis: [hand_ready_per_idle] }        # 손 풀 · KPI 위반 중 행동 없음 (⑥)
   - { graph: release-traffic, kpis: [host_load_per_cpu] }            # 임대관(lease) sub absorbs: release-traffic
   - { graph: res-burst-lease, kpis: [host_load_per_cpu, burst_hosts_ready] }   # 임대관(lease) sub absorbs: res-burst-lease · 유료 버스트 호스트 준비 상태
-  - { graph: vm-roster, kpis: [host_load_per_cpu] }                 # 임대관(lease) · CLOUD-VM-ROSTER — 임대 없는/만료/유휴 클라우드 VM 정지 ⊕ «클라우드 오늘 $N»
+  - { graph: guardian-vm-autoscale, kpis: [host_load_per_cpu] }     # 임대관(lease) · GUARDIAN-VM-AUTOSCALE-ONOFF — 유휴 VM 정지 ⊕ 적체 시 정지 VM 시작(Jev 판단 · 가드 먼저 · 단계 live 때만 실행)
+  - { graph: vm-roster, kpis: [host_load_per_cpu] }               # 임대관(lease) · CLOUD-VM-ROSTER — 임대 없는/만료/유휴 클라우드 VM 정지 ⊕ «클라우드 오늘 $N»
   - { graph: world-sweep, kpis: [unnormalized_cases] }               # 세계 원장 스윕
   - { graph: host-liveness-absent, kpis: [unnormalized_cases] }      # HOST-LIVENESS-ONE-PROBE · 단일 생존 탐침(world-sweep) 부재 감시
   - { graph: res-patrol, file: ops/res-patrol.yaml, kpis: [unnormalized_cases] }   # RES 순찰 (RES 자리 없음 → 수호자 · 카드 OP)
@@ -301,13 +406,20 @@ body:   # tier ① routing — the pulse is one node (LLM 0) · the v3 hooks are
     - { node_id: learn-knowhow, kind: learn-knowhow, optional: true } # one lesson → one knowhow line
     - { node_id: retro, kind: retro, optional: true }            # every retro_every_h → retro entry in memory (the voice quotes it)
     - { node_id: bus, kind: bus-post, optional: true }           # kit/bus-post: notices → the L0's bus space (reader-gated · mail fallback)
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS: 10분 안 자동 응답
     - { node_id: done, kind: gate }
     - { node_id: failed, kind: gate }
   edges:
-    - { from: pulse, on: outcome, map: { ok: done, fail: failed, error: failed } }
+    - { from: pulse, on: outcome, map: { ok: risk-respond, fail: failed, error: failed } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open — always ok, pulse → done unchanged in effect
 actions:   # the sub rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: reattach-proposal, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act, default: true }
   - { id: route-away, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }
+  # GUARDIAN-KPI-ACT — the KPI review_slot_wait_p50 now has an action: +step on the idlest routable host inside its cores/RAM bound
+  - { id: review-cap-raise, channel: self, target: self, serves: [review_slot_wait_p50], cost: $policies.cost_act }
+  - { id: review-rebalance-status, channel: self, target: self, serves: [review_slot_wait_p50], cost: $policies.cost_act }   # one bus status line (kind status)
+  # GUARDIAN-KPI-ACT — a supervised graph never registered (its KPI snapshot never written → «?») → the register door (create only)
+  - { id: register-graph, channel: self, target: self, serves: [out_of_policy_model_tabs, hands_gap, world_guide_age_min], cost: $policies.cost_act }
   - { id: scale-proposal, channel: mail, target: l0, serves: [host_load_per_cpu], cost: $policies.cost_act }
   - { id: paid-vm-card, channel: mail, target: l0, serves: [host_load_per_cpu], cost: $policies.cost_act }
   - { id: reap, channel: self, target: self, serves: [orphans_over_2h], cost: $policies.cost_act }
@@ -329,14 +441,27 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: reroute, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: rail-revert-proposal, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: host-converge, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: baseline-card }   # STATE-CONVERGE: sense → fix (rights.yaml deny list · backup · ledger) → re-sense
+  # GUARDIAN-TO-ELAN — the neuron's rungs (kit/fire · subs[neuron].fire.actions): proposals ride the COS digest, only the card is OP's
+  # GUARDIAN-FULL-ELAN — ladder ② ③ are the guardian's own acts now (proposals → acts · undo = the clamp / lease expiry)
+  - { id: input-cut, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }      # stage clamp (GATE-DESK pregate · DSP hands) · kit/res-organs
+  - { id: vm-burst, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }       # lease inside res-budget.yaml ⊕ per-day · child Elan vm-burst
+  - { id: supply-proposal, channel: mail, target: receiver, serves: [hand_ready_per_idle], cost: $policies.cost_act }
+  - { id: assign-proposal, channel: mail, target: receiver, serves: [hand_ready_per_idle], cost: $policies.cost_act }
+  - { id: flap-hold, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }      # hold a flapping / start-failed host (expires)
+  - { id: catalog-mark, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }   # absent-host overlay (cleared when listed again)
+  - { id: lease-close, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: vm-card }   # stale draining lease → stopped once the cloud says so
+  - { id: swarm-reclaim, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }  # a child Elan's lease past TTL → requester done
+  - { id: vm-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }          # credentials / permission (security) · a VM that keeps running
+  - { id: defect-route, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: fire-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: baseline-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }   # only a denied change (money · security · irreversible) · no fix declared · fix failed
 subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FEDERATION-ORG §2 · GUARDIAN §2) — spawned by the body per event / cadence, never resident
   - id: pulse
     name: 맥박
     duty: 관측·건강 · doctor
     absorbs: [watchers-check, resource-heartbeat-collect, seat-main-liveness]
-    actions: [reattach-proposal]   # a dead / broken supervisor is the trigger registry's (refire every window · retry · owner card) — no restart here
-    policies: [dead_after_cadences, reattach_after_min, reattach_every_h]
+    actions: [reattach-proposal, register-graph]   # a dead / broken supervisor is the trigger registry's (refire every window · retry · owner card) — no restart here
+    policies: [dead_after_cadences, reattach_after_min, reattach_every_h, supervised_unregistered_case_sla_min]
     kpi: { text: "감독자·호스트 heartbeat 결손 0", name: heartbeat_gaps, at_most: $policies.heartbeat_gaps_max }
     every_min: $policies.pulse_every_min
     ttl_min: $policies.pulse_ttl_min
@@ -363,6 +488,15 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
           rows: host
           normal_if: { status_not: [unreachable] }
           why: "{?status=unreachable:probe failed{?facts.why: — {facts.why}}}{?status!=unreachable:{status} {facts.ratio}}"
+        # GUARDIAN-KPI-ACT (kit/supervised-graphs): a graph this agent supervises (supervises:) with a declaration but no registry row
+        # never fires → its KPI snapshot never exists → the KPI reads «?» (12-03: out_of_policy_model_tabs · hands_gap ·
+        # world_guide_age_min — the rail that registers new declarations had failed since 12-02) → register it (create only)
+        supervised-unregistered:
+          rows: supervised-graph
+          normal_if: { status_not: [unregistered] }
+          why: "{?status=unregistered:{facts.file} 선언은 있는데 트리거 등록 없음 → KPI {facts.kpis} 모름}{?status!=unregistered:{status}}"
+          complete: true
+          act: { action: register-graph, when: { status: [unregistered] }, normalizes: true }
       counts:
         sups: { rows: supervisor }
         bad: { rows: supervisor, where: { status_not: [ok] } }
@@ -380,12 +514,17 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normal: "every local host answers the load probe"
         normalize: []
         escalate: { to: l0, sla_min: $policies.host_unreachable_sla_min }
+      - id: supervised-unregistered
+        normal: "every graph in supervises: with a declaration has a trigger registry row (registered or retired)"
+        normalize: [register-graph]
+        out_of_policy: "the register door refuses it (no owner agent · red ops header) — the declaration is the author's to fix"
+        escalate: { to: l0, sla_min: $policies.supervised_unregistered_case_sla_min }
   - id: lease
     name: 임대관
     duty: 임대 장부 · 할당 · 부하 스위칭 · 호스트 라우팅 · 정비 창
     absorbs: [res-burst-lease, host-reservation-watch, release-traffic, guardian-placement, pregate-host-balance]
-    actions: [route-away, scale-proposal, paid-vm-card]
-    policies: [host_load_per_cpu_max, scale_ratio, scale_headroom, idle_hand_scale_down_h, proposal_every_min]
+    actions: [route-away, scale-proposal, paid-vm-card, review-cap-raise, review-rebalance-status]
+    policies: [host_load_per_cpu_max, scale_ratio, scale_headroom, idle_hand_scale_down_h, proposal_every_min, review_slot_wait_p50_max, review_cap_raise_cooldown_min, review_rebalance_status_every_min, review_slot_case_sla_min]
     kpi: { text: "load/ncpu ≤ 1.0 · 임대 없는 spawn 0", name: overloaded_hosts, at_most: $policies.overloaded_hosts_max }
     every_min: $policies.lease_every_min
     ttl_min: $policies.lease_ttl_min
@@ -403,14 +542,47 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
           why: "load/ncpu {facts.ratio|or:?}"
           complete: false
           act: { action: route-away, when: { status: [overloaded] } }
+        # GUARDIAN-KPI-ACT (kit/review-host-caps): review_slot_wait_p50 over its target → +step on the idlest routable host (hosts.pregate)
+        # inside min(max_cap, ⌊ncpu ÷ cores_per_slot⌋, ⌊RAM ÷ ram_gib_per_slot⌋) — busy / unmeasured hosts never · one bus status line per window
+        review-slot-wait:
+          rows: review-host
+          normal_if: { status_not: [raise] }
+          why: "{facts.why} · 리뷰 대기 p50 {facts.waitP50|or:?} (목표 ≤ {facts.target})"
+          complete: true
+          act: { action: review-cap-raise, when: { status: [raise] }, mark: "review-cap:{id}", retry_min: $policies.review_cap_raise_cooldown_min, normalizes: true }
+          cards:
+            - action: review-rebalance-status
+              rows: review-rebalance
+              when: { status: [raised] }
+              every_min: $policies.review_rebalance_status_every_min
+              mark: "review-rebalance"
+              mark_on: sent
+              port: true
+        review-slot-stuck:
+          rows: review-rebalance
+          normal_if: { status_not: [stuck] }
+          why: "리뷰 대기 p50 {facts.waitP50|or:?} (목표 ≤ {facts.target}){?status=stuck: — 올릴 호스트 없음(모두 바쁨·상한·모름)}"
+          complete: true
+      counts:
+        review_raised: { rows: review-rebalance, where: { status: [raised] } }
+        review_stuck: { rows: review-rebalance, where: { status: [stuck] } }
       line:
-        value: "최대 load/ncpu {run.scale-proposal.maxRatio|fixed2|or:?}{?run.scale-proposal.overloaded: · 과부하 {run.scale-proposal.overloaded}} · 경로 제안 {run.scale-proposal.route|or:-}"
+        value: "최대 load/ncpu {run.scale-proposal.maxRatio|fixed2|or:?}{?run.scale-proposal.overloaded: · 과부하 {run.scale-proposal.overloaded}} · 경로 제안 {run.scale-proposal.route|or:-}{?rows.review-rebalance: · 리뷰 대기 p50 {rows.review-rebalance.facts.waitP50|or:?}{?rows.review-rebalance.facts.done: → 상한 올림 {rows.review-rebalance.facts.done}}{?count.review_stuck: (올릴 호스트 없음)}}"
         ok: [{ zero: [run.scale-proposal.overloaded] }]
     detectors:
       - id: host-overload
         normal: "every measured host at or under host_load_per_cpu_max"
         normalize: [route-away]
         escalate: { to: l0, sla_min: $policies.overload_case_sla_min }
+      - id: review-slot-wait
+        normal: "review wait p50 at or under review_slot_wait_p50_max — or every routable host already at its review-cap bound / busy"
+        normalize: [review-cap-raise]
+        escalate: { to: l0, sla_min: $policies.review_slot_case_sla_min }
+      - id: review-slot-stuck
+        normal: "review wait over target always leaves at least one routable host below its cores/RAM bound"
+        normalize: []
+        out_of_policy: "every host busy or at its bound — more review room = more hosts (VM burst · OP) or a higher bound (this policy)"
+        escalate: { to: l0, sla_min: $policies.review_slot_case_sla_min }
   - id: fuel
     name: 연료관
     duty: LLM·외부 할당 · 잔량 · 우회 · 국면(llm-state)
@@ -789,6 +961,152 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normal: "every federation host answers the one-call baseline probe (ssh BatchMode)"
         normalize: []
         escalate: { to: l0, sla_min: $policies.host_baseline_case_sla_min }
+  # GUARDIAN-TO-ELAN (대표 12-03 05:1x «수호자는 엘란 변환 1순위») — 신경 기관: 신호 누적 → 문턱 → 판단(apex · 표 안에서 고르기만)
+  # → 행동 사다리 → N분 뒤 회복 확인. 사다리 1단은 결정적(LLM 이 막혀도 돈다) · 우편은 COS 30분 묶음 · 일급(card)만 OP.
+  - id: neuron
+    name: 신경
+    duty: 시간 초과 · 거절 급증 · load · 준비 칸 부족을 영역별로 쌓아 문턱에서 한 번 판단하고 사다리를 오른다
+    actions: [route-away, input-cut, vm-burst, supply-proposal, assign-proposal, defect-route, fire-card]
+    policies: [fire_host_threshold, fire_gate_threshold, fire_supply_threshold, fire_half_life_min, fire_refractory_min, fire_recover_check_min, fire_brain_per_day_max, fire_input_cut_step, fire_input_cut_ttl_min, fire_vm_burst_ttl_min, fire_vm_burst_per_day_max]
+    kpi: { text: "사다리 소진(오늘) 0 — 점화마다 회복 또는 주인", name: fire_exhausted, at_most: $policies.unnormalized_cases_max }
+    every_min: $policies.fire_every_min
+    ttl_min: $policies.fire_ttl_min
+    node: pulse
+    kind: fire
+    resource: hosts
+    fire:
+      regions:
+        host:   { threshold: $policies.fire_host_threshold, half_life_min: $policies.fire_half_life_min, refractory_min: $policies.fire_refractory_min }
+        gate:   { threshold: $policies.fire_gate_threshold, half_life_min: $policies.fire_half_life_min, refractory_min: $policies.fire_refractory_min }
+        supply: { threshold: $policies.fire_supply_threshold, half_life_min: $policies.fire_half_life_min, refractory_min: $policies.fire_refractory_min }
+      inputs:
+        - { id: load, region: host, rows: host, value: facts.ratio, over: $policies.host_load_per_cpu_max, key_from: id, weight: $policies.fire_w_load }
+        - { id: timeout, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [lost, failed] }, contains: { why: [timeout, timed out] }, key_from: host, weight: $policies.fire_w_timeout }
+        - { id: red, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, key_from: host, weight: $policies.fire_w_red }
+        - { id: red-all, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, key: all, weight: $policies.fire_w_red }
+        - { id: refused, region: gate, jsonl: '{stateRoot}/land-graph/ledger.jsonl', where: { event: [refused] }, key: all, weight: $policies.fire_w_refused }
+        - { id: queue, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [busy, requeued] }, key: all, weight: $policies.fire_w_queue }
+        # GUARDIAN-FULL-ELAN: the supply row counts the hands the live panes show (VM hosts included) — 12-03 the pool saw 5 idle of 23
+        - { id: ready-short, region: supply, rows: supply, value: facts.readyPerIdle, below: $policies.fire_ready_per_idle_min, key: land, weight: $policies.fire_w_ready }
+        - { id: idle-hand, region: supply, rows: hand, value: facts.idleMin, over: $policies.hand_idle_alarm_min, key: land, weight: $policies.fire_w_idle_hand }
+      causes: [host-overload, input-flood, under-supply, hands-idle, defect]
+      classify:   # first match · the brain may re-pick from the same table
+        - { cause: host-overload, has: [load] }
+        - { cause: host-overload, has: [timeout] }
+        - { cause: host-overload, has: [red] }   # reds concentrated on ONE host inside a half-life = that host · spread reds fire gate:all (defect)
+        - { cause: input-flood, has: [queue] }
+        - { cause: under-supply, has: [ready-short] }
+        - { cause: hands-idle, has: [idle-hand] }
+        - { cause: defect }   # reds / refusals with no load and no queue = the same failure everywhere — not a machine problem
+      ladder:
+        host-overload: [route-away, input-cut, vm-burst, fire-card]
+        input-flood: [input-cut, vm-burst, fire-card]
+        under-supply: [supply-proposal, fire-card]
+        hands-idle: [assign-proposal, fire-card]
+        defect: [defect-route, fire-card]
+      actions:
+        route-away: { port: route-away, undo: "경로 기록(res/route.json)은 15분 뒤 저절로 낡는다 · 지금 되돌리려면 다음 맥박의 경로가 덮어쓴다" }
+        input-cut: { port: input-cut, args: { stages: [test, impl] }, undo: "stage-clamp.json 의 줄이 fire_input_cut_ttl_min 뒤 저절로 풀린다 · 지금 풀려면 그 줄을 지운다(소비자는 다음 읽기에 원래 값)" }
+        vm-burst: { port: vm-burst, undo: "임대가 fire_vm_burst_ttl_min 에 끝난다(res-burst-lease 가 끈다) · 수호자 군집이 TTL+유예 뒤 반납 · 지금 끄려면 eln res lease done <임대>" }
+        supply-proposal: { propose: "DSP: 준비 칸이 유휴 손보다 적다 — 다음 칸 당겨 오기 ({key})", undo: "제안만" }
+        assign-proposal: { propose: "DSP: 살아 있는 손이 hand_idle_alarm_min 넘게 논다(새 VM 손 포함) — 준비 칸을 이 손들에 배정 ({key})", undo: "제안만" }
+        defect-route: { propose: "RUN-DOCTOR · TC: 여러 호스트에서 같은 거절 — 머신 문제가 아니라 결함으로 본다 · 스케일 0 ({key})", undo: "제안만" }
+        fire-card: { card: "수호자 사다리 소진 — {key} {cause} · 정책 안 행동을 다 했다", undo: "카드 — OP 가 닫는다" }
+      brain: { grade: apex, fires_per_day_max: $policies.fire_brain_per_day_max }
+      recover: { check_min: $policies.fire_recover_check_min, ratio: $policies.fire_recover_ratio }
+      mail: { digest_to: COS, every_min: $policies.digest_every_min, first_class_to: OP }
+    detectors:
+      - id: fire
+        normal: "every fired compartment recovered (potential under recover ratio) or its ladder reached the owner"
+        normalize: [route-away, input-cut, vm-burst]
+        escalate: { to: l0, sla_min: $policies.fire_case_sla_min }
+  # GUARDIAN-FULL-ELAN — VM 감각: the RES lease ledger ⊕ the cloud lists → hosts that flap / failed to start (and why) / are gone ·
+  # draining leases that never closed · child Elans past their TTL. Every act has its undo; credentials/permission = security → OP.
+  - id: vm
+    name: VM 감각
+    duty: 임대 장부 위생 · 시작 실패 이유 · 준비 풀 깜빡임 · 낡은 draining · 클라우드 목록 대조 · 군집 회수
+    absorbs: [res-ready-pool-flap-watch, host-catalog-reconcile, burst-lease-stale-drain]
+    actions: [flap-hold, catalog-mark, lease-close, swarm-reclaim, vm-card]
+    policies: [vm_flap_window_min, vm_flap_fails, vm_flap_hold_min, vm_start_fail_window_min, vm_drain_stale_min, vm_cred_card_every_h, swarm_reclaim_grace_min, vm_cloud_list_timeout_sec, elan_pick_max_age_min]
+    kpi: { text: "목록에 없는데 제공 0 · 깜빡임 보류 · 낡은 draining 0 · TTL 지난 자식 0", name: vm_hosts_broken, at_most: $policies.vm_hosts_broken_max }
+    every_min: $policies.vm_every_min
+    ttl_min: $policies.vm_ttl_min
+    events: []
+    node: pulse
+    kind: resource-check
+    resource_check:
+      checks:
+        vm-absent:
+          rows: vm-host
+          normal_if: { status_not: [absent, returned] }
+          why: "{?status=absent:클라우드 목록에 없는데 카탈로그가 제공}{?status=retired:목록에 없음 · 카탈로그에서 뺌}{?status=returned:다시 목록에 있음 → 카탈로그 복귀}{?status!=absent:{?status!=returned:{?status!=retired:{status}}}}"
+          act: { action: catalog-mark, when: { status: [absent, returned] }, normalizes: true }
+        vm-flap:
+          rows: vm-host
+          normal_if: { status_not: [flapping, start-failed] }
+          why: "{?status=flapping:{facts.fails} 번 실패 / {facts.windowMin}분 ({facts.requesters|join:,})}{?status=start-failed:시작 실패 — {facts.reason}}{?status!=flapping:{?status!=start-failed:{status}}}"
+          act: { action: flap-hold, when: { status: [flapping, start-failed] }, normalizes: true }
+          cards:
+            - action: vm-card
+              when: { status: [start-failed, held], facts: { reason: [creds-missing, permission, probe-failed] } }
+              every_h: $policies.vm_cred_card_every_h
+              mark: "vm-cred:{id}"
+              key: "guardian-vm-cred:{id}:{day}"
+              ref: key
+              to: OP
+              body: "[수호자·VM 감각 · 🔐 시작 실패 = {facts.reason}] {id} — 클라우드 자격·권한이 이 본부에서 통하지 않는다(eln secret 의 클라우드 키 · 서비스 계정 scope). 호스트는 {facts.heldUntil|or:지금} 까지 보류(새 시작 0). 자격 주입·권한은 보안 = OP."
+              log: "vm-cred {id}"
+        vm-drain-stale:
+          rows: vm-lease
+          normal_if: { status_not: [draining-stale] }
+          why: "{facts.host} draining {facts.ageMin}m{?facts.note: ({facts.note})} · 클라우드 {facts.cloud|or:모름}"
+          act: { action: lease-close, when: { status: [draining-stale] }, normalizes: true }
+          cards:
+            - action: vm-card
+              when: { status: [draining-stale], facts: { cloud: [running, stopping, other] } }
+              after_failed_act: true
+              every_h: $policies.vm_cred_card_every_h
+              mark: "vm-drain:{id}"
+              key: "guardian-vm-running:{id}:{day}"
+              ref: key
+              to: OP
+              body: "[수호자·VM 감각 · 💸 끄지 못한 VM] {facts.host} 임대 {id} 가 {facts.ageMin}분째 draining({facts.note|or:-}) · 클라우드는 {facts.cloud} — 과금 중. 정지 재시도 또는 keep-on 확인(돈 = OP)."
+              log: "vm-running {id}"
+        swarm-ttl:
+          rows: swarm-child
+          normal_if: { status_not: [overdue] }
+          why: "{facts.template} {facts.host} 임대 {facts.lease} {facts.leaseState} · TTL {facts.ttlMin}m"
+          act: { action: swarm-reclaim, when: { status: [overdue] }, normalizes: true }
+      counts:
+        hosts: { rows: vm-host }
+        retired: { rows: vm-host, where: { status: [retired] } }
+        broken: { rows: vm-host, where: { status: [absent, returned, flapping, start-failed] } }
+        held: { rows: vm-host, where: { status: [held] } }
+        drains: { rows: vm-lease, where: { status: [draining-stale] } }
+        children: { rows: swarm-child, where: { status: [running] } }
+        overdue: { rows: swarm-child, where: { status: [overdue] } }
+      line:
+        value: "VM {count.hosts} · 손볼 것 {count.broken} · 보류 {count.held} · 뺌 {count.retired} · 낡은 draining {count.drains} · 자식 엘란 {count.children}{?count.overdue: · TTL 지남 {count.overdue}}"
+        ok: [{ zero: [count.broken, count.drains, count.overdue], when_nonzero: [count.hosts] }]
+    detectors:
+      - id: vm-absent
+        normal: "every cloud host the catalog offers is in its provider's list (unknown list = no verdict)"
+        normalize: [catalog-mark]
+        escalate: { to: l0, sla_min: $policies.vm_start_fail_window_min }
+      - id: vm-flap
+        normal: "no cloud host started → failed → stopped vm_flap_fails times in vm_flap_window_min unheld · a failed start names its reason"
+        normalize: [flap-hold]
+        out_of_policy: "credentials / permission on the HQ are security — one first-class card; the host stays held meanwhile"
+        escalate: { to: OP, sla_min: $policies.vm_start_fail_window_min }
+      - id: vm-drain-stale
+        normal: "no lease draining past vm_drain_stale_min — closed once the cloud says the VM is not running"
+        normalize: [lease-close]
+        out_of_policy: "a VM the cloud still runs after its drain is money — one card"
+        escalate: { to: OP, sla_min: $policies.vm_drain_stale_min }
+      - id: swarm-ttl
+        normal: "every child Elan the guardian started gave its lease back by TTL + swarm_reclaim_grace_min"
+        normalize: [swarm-reclaim]
+        escalate: { to: l0, sla_min: $policies.swarm_reclaim_grace_min }
 bus:   # CONTEXT-BUS-FEDERATION ③ — the 30-min «[수호자 · 30분]» status digest goes to the bus · proposals and escalations are requests = mail
   notices: [status]
 voice:   # tier ③ — one LLM turn only when spoken to (eln loop agent guardian voice · loop:guardian · mail GUARDIAN)
@@ -796,6 +1114,23 @@ voice:   # tier ③ — one LLM turn only when spoken to (eln loop agent guardia
   speak_on: [kpi-breach]
   mail: l0-only
   per_hour_max: 12
+  # GUARDIAN-FULL-ELAN (kit/mail-door/voice-door · 대표 12-03 «OP 수신 = COS 한 문 · 일급만 직행»): every line to the L0 / OP whose
+  # key does not start with one of these goes to COS (its 30-min bundle). First-class = money · security · the ladder's last card.
+  door:
+    to: COS
+    first_class:
+      - "guardian-expose:"            # 비밀 노출 (보안)
+      - "guardian-key-relogin:"       # 사람 재로그인 (보안 · 사람 세션)
+      - "guardian-key-stale:"         # 자격 만료 (보안)
+      - "guardian-owner-account-dup:" # 주인 계정 중복 (보안)
+      - "guardian-remote-cred:"       # 원격 자격 미러 (보안)
+      - "guardian-remote-lease:"      # 원격 비밀 임대 허용 목록 (보안)
+      - "guardian-fuel-dry:"          # 경로 가능 계정 0 (돈)
+      - "guardian-fuel-floor:"        # 바닥 소진 (돈)
+      - "guardian-vm-cred:"           # VM 시작 = 자격·권한 실패 (보안)
+      - "guardian-vm-running:"        # 끄지 못한 VM (돈)
+      - "incident:hq-or-balance-low:" # OpenRouter 잔액 (돈)
+      - "fire:guardian:"              # 사다리 소진 카드 (정책 안 행동을 다 했다) — 점화 묶음은 digest_to COS
 memory:
   knowhow: knowhow.md
 budget:

@@ -225,7 +225,7 @@ export function classifyPrDirtyReason(input: {
 export function redecideSinglePr(
   d: Pick<
     LandDeps,
-    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic'
+    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic' | 'gateFixes'
   >,
   pr: PrInfo,
   opts: { readonly trigger: string; readonly now?: Date; readonly mainSha?: string | null },
@@ -265,7 +265,8 @@ export function redecideSinglePr(
   let dec = decide(facts);
   const decidedLand = dec.action === 'land';
   const refusalCtx = refusalContext(pr, receipt, baselineDiff);
-  const { binding: gateRefusal } = stickyRefusal(rows, pr.number, pr.head, refusalCtx);
+  const gateFixes = (() => { try { return d.gateFixes?.() ?? []; } catch { return []; } })();
+  const { binding: gateRefusal } = stickyRefusal(rows, pr.number, pr.head, refusalCtx, gateFixes);
   if (dec.action === 'land' && gateRefusal) {
     dec = { action: 'refuse', cls: gateRefusal.cls!, why: `gate refused this head: ${gateRefusal.why ?? ''}` };
   }

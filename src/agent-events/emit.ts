@@ -16,7 +16,7 @@ export interface AgentEventEmitter {
   notice(level: 'info' | 'warn' | 'alert', text: string): void;
   release(): void;
   readonly child: {
-    start(input: { id: string; source: ChildSourceName; label: string; parent?: string; cwd?: string }): void;
+    start(input: { id: string; source: ChildSourceName; label: string; parent?: string; cwd?: string; immediateTab?: boolean }): void;
     progress(id: string, line: string): void;
     status(id: string, state: 'working' | 'blocked' | 'idle', line?: string): void;
     end(id: string, ok: boolean, summary: string): void;
@@ -86,12 +86,57 @@ export function createAgentEventEmitter(opts: AgentEventEmitterOpts): AgentEvent
     release: () => guarded('release', () => post({ kind: 'release' })),
     child: {
       start: (i) => guarded('child.start', () => post({ kind: 'child', action: 'start', id: i.id, source: i.source, label: oneLine(i.label, 80),
-        ...(i.cwd ? { cwd: i.cwd } : {}), ...(i.parent ? { parent: i.parent } : {}) })),
+        ...(i.cwd ? { cwd: i.cwd } : {}), ...(i.parent ? { parent: i.parent } : {}),
+        ...(i.immediateTab ? { immediateTab: true } : {}) })),
       progress: (id, line) => guarded('child.progress', () => post({ kind: 'child', action: 'progress', id, line: oneLine(line, 200) })),
       status: (id, state, line) => guarded('child.status', () => post({ kind: 'child', action: 'status', id, state, ...(line ? { line: oneLine(line, 200) } : {}) })),
       end: (id, ok, summary) => guarded('child.end', () => post({ kind: 'child', action: 'end', id, ok, summary: oneLine(summary, 200) })),
     },
   };
+}
+
+export interface AgentChildEventRegistry {
+  onTaskStart(cb: (task: {
+    readonly id: string;
+    readonly parentTaskId?: string;
+    readonly background?: boolean;
+    readonly label?: string;
+    readonly definition: { readonly name: string };
+  }) => void): { dispose(): void };
+  onTaskDone(cb: (task: {
+    readonly id: string;
+    readonly state: string;
+    readonly result?: string;
+    readonly error?: string;
+  }) => void): { dispose(): void };
+}
+
+/**
+ * AGENT-AS-WORKER: boundary-clean sub-agent lifecycle -> agent-events `child` frames (never imports src/els/).
+ * When running inside an els pane, server `dispatchChildEvent` turns background sub-agents into immediate virtual child tabs.
+ */
+export function wireAgentChildEvents(opts: {
+  readonly registry: AgentChildEventRegistry;
+  readonly emitter?: AgentEventEmitter;
+  readonly cwd?: string;
+}): { dispose(): void } {
+  const emitter = opts.emitter ?? getAgentEventEmitter();
+  if (!emitter) return { dispose: () => {} };
+  const started = opts.registry.onTaskStart((task) => {
+    const label = task.label?.trim() || task.definition.name || task.id.slice(0, 8);
+    emitter.child.start({
+      id: task.id, source: 'subagent', label,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(task.background ? { immediateTab: true } : {}),
+      ...(task.parentTaskId ? { parent: task.parentTaskId } : {}),
+    });
+  });
+  const done = opts.registry.onTaskDone((task) => {
+    const ok = task.state === 'done';
+    const summary = (ok ? task.result : task.error ?? task.result ?? task.state) ?? task.state;
+    emitter.child.end(task.id, ok, summary);
+  });
+  return { dispose: () => { started.dispose(); done.dispose(); } };
 }
 
 /** The emitter for this process, or undefined when no frame launched it. Created once per environment. */

@@ -1,0 +1,12 @@
+# CLOUD-HQ-FORMAL ② (대표 12-03 14:1x «본부가 이사 왔으니 이것도 정식으로») — host availability by probe, not by hand.
+# Reader: src/kit/resource-facts/availability.ts (one reader). Writer of the result: the guardian pulse (world rows · health).
+# A host unanswered (tailnet offline, or the ssh probe fails) keeps its last health for unreachable_after_min, then it is
+# unhealthy and drops out of every host chooser (hosts.pregate · pickHost · filterRoutable). The first answer brings it back.
+# Manual `health: reserved` in the policy file stays for real reservations (maintenance · release) — not for «offline».
+schema: 1
+
+availability:
+  # Silence this long before a host is out — one network blip never drops a host; a dark office is out within this window.
+  unreachable_after_min: 10
+  # One `tailscale status --json` read reused across the pulse's probes (an offline peer answers without an ssh timeout).
+  tailnet_status_ttl_sec: 60

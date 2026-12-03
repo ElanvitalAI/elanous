@@ -1,0 +1,107 @@
+# DESKTOP-WORK-CANVAS · ARTIFACTS-LEDGER · DESKTOP-ORGAN-WATCH-VIEW (대표 12-04 00:27 «엘란 군집 시연 영상처럼 오른쪽 캔버스나 프리 타입에서
+# 결과물을 실제로 등록하고, 칸반 보드처럼 일의 진척을 보여 주고, 하단에 결과물들이 아티팩트처럼 등록되게, 그리고 조회하게»).
+# Every number and every word table of the Work view lives here. Read by src/work-canvas/work-policy.ts (daemon: organ event
+# store · artifacts ledger · board projection) and mirrored by apps/pwa/src/lib/work-canvas.ts (the page) — a malformed file
+# throws at load (no fallback numbers in code).
+version: 1
+
+store:
+  # One organ's events file: <instance root>/organs/<organ>/events.jsonl (append-only · organ-event@1 lines).
+  # One POST body: at most this many events, at most this many bytes.
+  appendMaxEvents: 500
+  requestMaxBytes: 2097152
+  # One read page (GET /v1/organs/<organ>/events?after=…).
+  pageMax: 1000
+  # Long-poll bound of GET …/events?waitMs= (the same bound as the Rooms ledger · graphs/policies/rooms.yaml ledger.waitMaxMs).
+  waitMaxMs: 25000
+  # Organs listed by GET /v1/organs (most recent first).
+  listMax: 100
+
+artifacts:
+  # The ledger: <instance root>/artifacts/ledger.jsonl (artifact.registered lines · folded on read).
+  listMax: 500
+  # GET /v1/artifacts/<id>/file: files over this many bytes are refused (open them in Finder instead).
+  serveMaxBytes: 268435456
+  # kind → the shelf icon word (the page maps the word to an icon). A kind not listed shows `file`.
+  icons:
+    doc: doc
+    page: page
+    sheet: sheet
+    image: image
+    video: video
+    audio: audio
+    3d: cube
+    package: package
+    pdf: pdf
+  # extension → the preview the panel can show inline. Anything else: open / reveal only.
+  preview:
+    image: [png, jpg, jpeg, gif, webp, svg, avif]
+    video: [mp4, webm, mov]
+    audio: [mp3, wav, m4a, ogg]
+    pdf: [pdf]
+    html: [html, htm]
+    text: [md, txt, json, csv, tsv, yaml, yml, log]
+  # extension → the served content type (GET /v1/artifacts/<id>/file).
+  mime:
+    png: image/png
+    jpg: image/jpeg
+    jpeg: image/jpeg
+    gif: image/gif
+    webp: image/webp
+    svg: image/svg+xml
+    avif: image/avif
+    mp4: video/mp4
+    webm: video/webm
+    mov: video/quicktime
+    mp3: audio/mpeg
+    wav: audio/wav
+    m4a: audio/mp4
+    ogg: audio/ogg
+    pdf: application/pdf
+    html: text/html; charset=utf-8
+    htm: text/html; charset=utf-8
+    md: text/markdown; charset=utf-8
+    txt: text/plain; charset=utf-8
+    json: application/json; charset=utf-8
+    csv: text/csv; charset=utf-8
+    tsv: text/tab-separated-values; charset=utf-8
+    yaml: text/yaml; charset=utf-8
+    yml: text/yaml; charset=utf-8
+    log: text/plain; charset=utf-8
+    xlsx: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+    docx: application/vnd.openxmlformats-officedocument.wordprocessingml.document
+    pptx: application/vnd.openxmlformats-officedocument.presentationml.presentation
+    zip: application/zip
+
+board:
+  # The four columns, left to right. A card's column comes from its status (the first row whose status matches).
+  columns:
+    - { id: todo, label: To do, status: [waiting] }
+    - { id: doing, label: Doing, status: [running] }
+    - { id: review, label: Review · Needs you, status: [needs-you, failed, verifying] }
+    - { id: done, label: Done, status: [done] }
+  # Node kind badge (organ-event@1 nodeKind: llm · code · decision · verify · human · unit · autopsy). When the event has
+  # no nodeKind, the node's `tool` from organ.formed decides: a tool that is itself a kind word is the kind (the KD run
+  # declares tool: llm · code · human), else this table (marked derived on the card, as the swarm demo does); a tool not
+  # listed → `unit` (derived).
+  kinds: [llm, code, decision, verify, human, unit, autopsy]
+  toolKind:
+    research: llm
+    make: llm
+    collect: code
+    verify: verify
+    remember: unit
+    decide: decision
+    ask: human
+    autopsy: autopsy
+    llm+tool: llm
+    llm-decision: decision
+    judge: verify
+  # A running node whose kind is one of these sits in Review (it is checking, not making).
+  reviewKinds: [verify, decision]
+  # The owner color when organ.formed gives none for the department.
+  fallbackColor: "#3f4a6b"
+  # Cards kept per column on one board (the rest are counted).
+  cardsPerColumnMax: 200
+  # One card log line is cut to this many characters.
+  logTextMax: 400

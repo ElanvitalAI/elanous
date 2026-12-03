@@ -7,7 +7,7 @@ import {
   type DaemonConfig,
 } from '@/lib/daemon-config';
 import { DaemonHealthController } from '@/lib/daemon-health';
-import { ensureSessionId } from '@/lib/daemon-session';
+import { chatProjectId, ensureSessionId, rememberSessionId } from '@/lib/daemon-session';
 import { DaemonClient } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
 
@@ -120,6 +120,8 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (e.key !== 'elanous.daemon.sessionId') return;
+      // DESKTOP-PROJECT-CHAT-BIND — a project chat keeps its own conversation; another tab's general one never moves in.
+      if (chatProjectId()) return;
       // newValue is null on removeItem; don't clobber active state
       // when another tab clears their session.
       if (!e.newValue) return;
@@ -157,9 +159,7 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
 
   const setSessionId = (id: string): void => {
     setSessionIdState(id);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('elanous.daemon.sessionId', id);
-    }
+    rememberSessionId(id);
     debugLog('webterm.provider.daemon.session-set', { sessionId: id });
   };
 

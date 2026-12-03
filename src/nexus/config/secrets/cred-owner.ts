@@ -21,6 +21,10 @@ export interface CredentialOwnerRecord {
   readonly slot: string;
   readonly ownerHost: string;
   readonly mirrors: readonly CredentialOwnerMirror[];
+  /** GUARDIAN-DELEGATED-SIGNER (0.4.4 대표 12-02): absent/'host' = the 대표 TTY-gated host owns it (unchanged default).
+   * 'guardian' = a person delegated trust to GUARDIAN once; ownership (ownerHost) may then move non-interactively
+   * (`registerGuardianCredentialOwner`) so hq-move can re-key the signer on the new host with no human in the loop. */
+  readonly ownerKind?: 'host' | 'guardian';
 }
 interface OwnerLedger { readonly version: 1; readonly slots: CredentialOwnerRecord[] }
 
@@ -68,14 +72,17 @@ function readLedger(path: string): OwnerLedger {
     if (new Set(mirrors.map((mirror) => mirror.host)).size !== mirrors.length || mirrors.some((mirror) => mirror.host === ownerHost)
       || (NO_MIRROR_SLOTS.has(row.slot) && mirrors.length))
       throw new Error('CREDENTIAL_OWNER_LEDGER_CORRUPT');
-    return { slot: row.slot, ownerHost, mirrors };
+    if (row.ownerKind !== undefined && row.ownerKind !== 'host' && row.ownerKind !== 'guardian')
+      throw new Error('CREDENTIAL_OWNER_LEDGER_CORRUPT');
+    return { slot: row.slot, ownerHost, mirrors, ...(row.ownerKind === 'guardian' ? { ownerKind: 'guardian' as const } : {}) };
   });
   if (new Set(slots.map((row) => row.slot)).size !== slots.length) throw new Error('CREDENTIAL_OWNER_LEDGER_CORRUPT');
   return { version: 1, slots };
 }
 
 function copyRecord(row: CredentialOwnerRecord): CredentialOwnerRecord {
-  return { slot: row.slot, ownerHost: row.ownerHost, mirrors: row.mirrors.map((mirror) => ({ ...mirror })) };
+  return { slot: row.slot, ownerHost: row.ownerHost, mirrors: row.mirrors.map((mirror) => ({ ...mirror })),
+    ...(row.ownerKind === 'guardian' ? { ownerKind: 'guardian' as const } : {}) };
 }
 
 /** Value-free slot ownership inventory. This never reads a credential backend or serializes a token. */
@@ -205,6 +212,62 @@ export function registerCredentialOwner(input: { readonly slot: string; readonly
       try { fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temporary, path);
     } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+    return copyRecord(next);
+  } finally { release(); }
+}
+
+function writeRows(path: string, rows: readonly CredentialOwnerRecord[]): void {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ version: 1, slots: rows }), { flag: 'wx', mode: 0o600 });
+    chmodSync(temporary, 0o600);
+    const fd = openSync(temporary, 'r');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temporary, path);
+  } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+}
+
+/** GUARDIAN-DELEGATED-SIGNER (0.4.4 대표 12-02) one-time 대표 step: the current TTY-gated host owner hands non-interactive
+ * rotate rights to GUARDIAN. Refuses unless the caller already holds the slot as that exact ownerHost (same CAS as
+ * `registerCredentialOwner`) — a person at that host's terminal is the only one who can start this. Idempotent once done. */
+export function delegateCredentialOwnerToGuardian(input: { readonly slot: string; readonly ownerHost: string }, path = credentialOwnerLedgerPath()): CredentialOwnerRecord {
+  assertSlot(input.slot);
+  if (!NO_MIRROR_SLOTS.has(input.slot)) throw new Error('CREDENTIAL_OWNER_SLOT_NOT_REGISTRABLE');
+  const ownerHost = normalizeCredentialHost(input.ownerHost);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const release = acquireLockSync(`${path}.lock`);
+  try {
+    const rows = readLedger(path).slots.map(copyRecord);
+    const index = rows.findIndex((row) => row.slot === input.slot);
+    const previous = rows[index];
+    if (!previous) throw new Error('CREDENTIAL_OWNER_SLOT_UNREGISTERED');
+    if (previous.ownerHost !== ownerHost) throw new Error('credential slot already has another owner host');
+    if (previous.ownerKind === 'guardian') return copyRecord(previous);
+    const next: CredentialOwnerRecord = { slot: input.slot, ownerHost, mirrors: [], ownerKind: 'guardian' };
+    rows[index] = next;
+    writeRows(path, rows);
+    return copyRecord(next);
+  } finally { release(); }
+}
+
+/** GUARDIAN-DELEGATED-SIGNER: move a guardian-delegated slot's owner host with no person in the loop — hq-move calls
+ * this to re-key the signer on the new HQ host. Refuses unless `delegateCredentialOwnerToGuardian` already ran once
+ * (a host-owned slot still needs `registerCredentialOwner`'s same-owner CAS, i.e. a person via `rotateApprovalSigner`). */
+export function registerGuardianCredentialOwner(input: { readonly slot: string; readonly ownerHost: string }, path = credentialOwnerLedgerPath()): CredentialOwnerRecord {
+  assertSlot(input.slot);
+  if (!NO_MIRROR_SLOTS.has(input.slot)) throw new Error('CREDENTIAL_OWNER_SLOT_NOT_REGISTRABLE');
+  const ownerHost = normalizeCredentialHost(input.ownerHost);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const release = acquireLockSync(`${path}.lock`);
+  try {
+    const rows = readLedger(path).slots.map(copyRecord);
+    const index = rows.findIndex((row) => row.slot === input.slot);
+    const previous = rows[index];
+    if (!previous || previous.ownerKind !== 'guardian') throw new Error('CREDENTIAL_OWNER_NOT_GUARDIAN_DELEGATED');
+    if (previous.ownerHost === ownerHost) return copyRecord(previous);
+    const next: CredentialOwnerRecord = { slot: input.slot, ownerHost, mirrors: [], ownerKind: 'guardian' };
+    rows[index] = next;
+    writeRows(path, rows);
     return copyRecord(next);
   } finally { release(); }
 }
