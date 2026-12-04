@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1150" height="456" viewBox="0 0 1150 456" role="img" aria-label="ELS remote hosts and seats view showing els ls reachability, remote pane addresses, and status-board output">
+  <rect width="100%" height="100%" rx="8" fill="#151923"/>
+  <rect x="0" y="0" width="1150" height="32" rx="8" fill="#1e2433"/>
+  <circle cx="20" cy="16" r="5" fill="#f87171"/>
+  <circle cx="38" cy="16" r="5" fill="#fbbf24"/>
+  <circle cx="56" cy="16" r="5" fill="#34d399"/>
+  <text x="575" y="21" text-anchor="middle" font-family="monospace" font-size="12" fill="#94a3b8">els — Remote hosts &amp; seats (els ls · els status-board)</text>
+  <g font-family="monospace" font-size="13" fill="#e2e8f0">
+    <text x="16" y="58" xml:space="preserve" fill="#34d399">$ els status-board</text>
+    <text x="16" y="80" xml:space="preserve" fill="#93c5fd">HOST          ADDRESS                     SEAT       STATE     DETAIL</text>
+    <text x="16" y="98" xml:space="preserve" fill="#64748b">────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+    <text x="16" y="118" xml:space="preserve" fill="#34d399">local         my-app/sh/p1                shell      idle      ~/projects/my-app</text>
+    <text x="16" y="136" xml:space="preserve" fill="#34d399">local         my-app/review/p2            reviewer   working   checking pull request diff</text>
+    <text x="16" y="154" xml:space="preserve" fill="#38bdf8">build-box     build-box:ci/runner/p4      builder    working   running integration suite (tailnet)</text>
+    <text x="16" y="172" xml:space="preserve" fill="#f87171">staging-box   staging-box (down)          —          offline   read listener unreachable (2s timeout)</text>
+    <text x="16" y="204" xml:space="preserve" fill="#34d399">$ els read build-box:ci/runner/p4</text>
+    <text x="16" y="224" xml:space="preserve" fill="#cbd5e1">[build-box:ci/runner/p4] 42 tests passed, 0 failed (1.8s)</text>
+    <text x="16" y="254" xml:space="preserve" fill="#34d399">$ els attach build-box:ci/runner/p4</text>
+    <text x="16" y="274" xml:space="preserve" fill="#fbbf24">attached over registered host transport — press ctrl+b q to detach without stopping the remote pane</text>
+    <text x="16" y="308" xml:space="preserve" fill="#64748b">────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+    <text x="16" y="332" xml:space="preserve" fill="#f8fafc">Security boundaries:</text>
+    <text x="16" y="354" xml:space="preserve" fill="#94a3b8">  • Registry: els/hosts.json — read listener binds loopback or tailnet only (never public interfaces)</text>
+    <text x="16" y="376" xml:space="preserve" fill="#94a3b8">  • Read vs control: els read is read-only; els do is default-deny with allow-list + confirmation gates</text>
+    <text x="16" y="398" xml:space="preserve" fill="#94a3b8">  • Seat tabs: open with els seat &lt;name&gt;; inspect pane metadata with els status &lt;pane&gt; --json</text>
+    <text x="16" y="432" xml:space="preserve" fill="#93c5fd"> els · address syntax: &lt;pane-id&gt; | workspace/tab/pane | host:workspace/tab/pane</text>
+  </g>
+</svg>

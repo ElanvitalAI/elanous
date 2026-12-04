@@ -30,6 +30,7 @@ Full text of every page: https://docs.elanous.ai/llms-full.txt
 - [Five essential skills](https://docs.elanous.ai/using-elanous/essential-skills/): What each skill does, key-free and own-key paths, tools and agent usage; the pack is listed but not published yet.
 - [Build a plugin](https://docs.elanous.ai/using-elanous/build-a-plugin/): Package and publish your own plugin.
 - [Sessions](https://docs.elanous.ai/using-elanous/sessions/): Conversation history, resume, and one-shot chat.
+- [YAML definitions](https://docs.elanous.ai/using-elanous/yaml-definitions/): Inspect, lint, and check YAML definitions with eln def before a simulation run.
 - [Design systems](https://docs.elanous.ai/using-elanous/design/): Choose one of 52 bundled design systems for a web project, check pages against it with design-lint and design-gate, and optionally draw full previews with OpenDesign.
 - [The TUI](https://docs.elanous.ai/using-elanous/tui/): The 3-pane dashboard: attachments, slash commands, clipboard, terminals.
 - [Put an HTML page on the web with Vercel](https://docs.elanous.ai/using-elanous/deploy-html-with-vercel/): Publish a report, note or diagram page at a public address with Vercel — setup, deploy, update, preview, own domain, noindex.
@@ -57,6 +58,27 @@ Full text of every page: https://docs.elanous.ai/llms-full.txt
 - [Live (harness runs as they happen)](https://docs.elanous.ai/surfaces/pwa-live/): Watch harness runs stage by stage, read each decision with its reason and destination, and turn on Full show for demos and debugging.
 - [Trace (follow a run to the log line)](https://docs.elanous.ai/surfaces/pwa-trace/): Narrow from every run on every machine to one decision and the exact log line behind it, with a command to find it again.
 
+## Elanous Side
+
+- [Overview](https://docs.elanous.ai/els/overview/): Workspaces, tabs, panes, and detach-vs-close model in Elanous Side (els).
+- [Install & first run](https://docs.elanous.ai/els/install/): Verify a fresh Elanous installation and launch your first ELS workspace.
+- [Layout tour](https://docs.elanous.ai/els/layout/): Side list, tabs, tile grid, popup terminal, file browser, Obsidian notes, and voice command bar.
+- [Keyboard shortcuts](https://docs.elanous.ai/els/shortcuts/): Complete ELS keyboard shortcuts generated directly from the live key-binding table.
+- [Remote hosts & seats](https://docs.elanous.ai/els/remote/): Inspect and attach across registered hosts, open seat tabs, and review control boundaries.
+- [Widgets & boards](https://docs.elanous.ai/els/widgets/): Open read-only status boards and viewers as workspace tabs.
+- [Troubleshooting](https://docs.elanous.ai/els/troubleshooting/): Diagnose missing PATH entries, unreachable remote hosts, unavailable widgets, and key contexts.
+
+## Elanous Sim
+
+- [Five-minute start](https://docs.elanous.ai/sim/quickstart/): Validate, create, run, and destroy an isolated Elanous Sim world with real CLI output.
+- [Core concepts](https://docs.elanous.ai/sim/concepts/): Understand worlds, scenes, evidence receipts, and device fidelity.
+- [Simulation worlds](https://docs.elanous.ai/sim/worlds/): Run built-in scene suites, manage declarative YAML worlds, and snapshot, restore, or fork state.
+- [Cookbook (10 recipes)](https://docs.elanous.ai/sim/cookbook/): Ten runnable simulation recipes covering clocks, multi-seed sweeps, engine parity, snapshots, faults, and LLM replay.
+- [CI integration](https://docs.elanous.ai/sim/ci/): Run deterministic simulation suites in CI, publish PR scene tables, and block merges on regressions.
+- [Chaos & fault library](https://docs.elanous.ai/sim/chaos-library/): Inject the six core operational faults (host-down, quota-exhausted, credential-expired, merge-conflict, mail-flood, slow-llm) via declarative YAML packs.
+- [Fidelity & determinism](https://docs.elanous.ai/sim/fidelity/): Interpret measured, unmeasured, and drifted device fidelity verdicts alongside multi-seed and engine-parity checks.
+- [SimKit: verify a change in minutes](https://docs.elanous.ai/sim/simkit/): Create scenes, run them across seeds, and compare changes with SimKit evidence.
+
 ## Operations
 
 - [Doctor](https://docs.elanous.ai/operations/doctor/): Find out what this machine still needs.
@@ -77,6 +99,11 @@ Full text of every page: https://docs.elanous.ai/llms-full.txt
 ## Releases
 
 - [0.2.4](https://docs.elanous.ai/releases/0-2-4/): PTY intelligence stage two: elanous works inside Codex and Claude Code, installs a plugin from an agent's own menu, and passes one mission along several agents.
+- [0.3.39](https://docs.elanous.ai/releases/0-3-39/): Changes in 0.3.39.
+- [0.3.38](https://docs.elanous.ai/releases/0-3-38/): Changes in 0.3.38.
+- [0.3.37](https://docs.elanous.ai/releases/0-3-37/): Changes in 0.3.37.
+- [0.3.36](https://docs.elanous.ai/releases/0-3-36/): Changes in 0.3.36.
+- [0.3.35](https://docs.elanous.ai/releases/0-3-35/): Changes in 0.3.35.
 - [0.3.34](https://docs.elanous.ai/releases/0-3-34/): Changes in 0.3.34.
 - [0.3.33](https://docs.elanous.ai/releases/0-3-33/): Changes in 0.3.33.
 - [0.3.32](https://docs.elanous.ai/releases/0-3-32/): Changes in 0.3.32.

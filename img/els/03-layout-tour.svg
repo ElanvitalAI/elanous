@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1150" height="520" viewBox="0 0 1150 520" role="img" aria-label="ELS layout tour showing side list, tabs, tile grid, popup terminal, file browser, Obsidian notes, and voice command bar">
+  <rect width="100%" height="100%" rx="8" fill="#151923"/>
+  <rect x="0" y="0" width="1150" height="32" rx="8" fill="#1e2433"/>
+  <circle cx="20" cy="16" r="5" fill="#f87171"/>
+  <circle cx="38" cy="16" r="5" fill="#fbbf24"/>
+  <circle cx="56" cy="16" r="5" fill="#34d399"/>
+  <text x="575" y="21" text-anchor="middle" font-family="monospace" font-size="12" fill="#94a3b8">els — Layout tour (side list · tabs · tile · popup terminal · files · Obsidian · voice)</text>
+  <g font-family="monospace" font-size="12.5" fill="#e2e8f0">
+    <text x="14" y="54" xml:space="preserve" fill="#93c5fd"> SIDE LIST (ctrl+b s)    │ TABS (ctrl+b 1..9)   [1] sh   [2] chat   [3] tile   [+]</text>
+    <text x="14" y="72" xml:space="preserve" fill="#64748b">─────────────────────────┼────────────────────────────────────────┬────────────────────────────────────────</text>
+    <text x="14" y="92" xml:space="preserve" fill="#f8fafc"> ▸ WORKSPACE: my-app     │ TILE 1: Shell (ctrl+b t)               │ TILE 2: File browser (ctrl+b f)</text>
+    <text x="14" y="110" xml:space="preserve" fill="#34d399">   ● sh                  │ $ npm test                             │ ./src/</text>
+    <text x="14" y="128" xml:space="preserve" fill="#fbbf24">   ◐ chat                │ PASS  14 tests in 180ms                │   ▸ app.ts        (preview)</text>
+    <text x="14" y="146" xml:space="preserve" fill="#a78bfa">   ▦ release-board       │ $ _                                    │     routes.ts</text>
+    <text x="14" y="164" xml:space="preserve" fill="#94a3b8"> ▸ WORKSPACE: notes      │                                        │     server.ts</text>
+    <text x="14" y="182" xml:space="preserve" fill="#94a3b8">   ○ obsidian            │ [Enter] zoom  [hjkl] move  [Esc] up    │ [j/k] move  [Enter] $PAGER  [q] close</text>
+    <text x="14" y="200" xml:space="preserve" fill="#64748b">─────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────</text>
+    <text x="14" y="220" xml:space="preserve" fill="#94a3b8"> Filters &amp; folding       │ TILE 3: Obsidian notes (ctrl+b o)      │ TILE 4: Popup terminal (ctrl+b `)</text>
+    <text x="14" y="238" xml:space="preserve" fill="#cbd5e1">   ctrl+b g   group/sort │ Vault: ~/Notes (read-only + n new)     │ ┌─ popup terminal ───────────────────┐</text>
+    <text x="14" y="256" xml:space="preserve" fill="#cbd5e1">   ctrl+b A   active only│ ▸ architecture.md                      │ │ $ git diff --stat                  │</text>
+    <text x="14" y="274" xml:space="preserve" fill="#cbd5e1">   ctrl+b +/- fold all   │   release-checklist.md                 │ │  src/app.ts | 12 +++++++-----      │</text>
+    <text x="14" y="292" xml:space="preserve" fill="#cbd5e1">   ctrl+b Space fold one │   # Architecture overview              │ │                                    │</text>
+    <text x="14" y="310" xml:space="preserve" fill="#64748b">                         │   Live markdown preview in pane...     │ │ ctrl+b q hide · m to tab · x close │</text>
+    <text x="14" y="328" xml:space="preserve" fill="#64748b">                         │                                        │ └────────────────────────────────────┘</text>
+    <text x="14" y="348" xml:space="preserve" fill="#64748b">─────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────</text>
+    <text x="14" y="372" xml:space="preserve" fill="#fbbf24"> ┌─ Voice &amp; command bar (ctrl+b :) ──────────────────────────────────────────────────────────────────────┐</text>
+    <text x="14" y="392" xml:space="preserve" fill="#f8fafc"> │ : open files as a tile and switch to the release-board tab                                            │</text>
+    <text x="14" y="412" xml:space="preserve" fill="#94a3b8"> │   Also available: ctrl+b / side chat · ctrl+b M memo pad · ctrl+b Tab cycle focus · ctrl+b r resize   │</text>
+    <text x="14" y="432" xml:space="preserve" fill="#fbbf24"> └───────────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+    <text x="14" y="462" xml:space="preserve" fill="#94a3b8"> Workbench preset: els element workbench (arranges obsidian · files · terminal · sidechat as a 2x2 grid)</text>
+    <text x="14" y="484" xml:space="preserve" fill="#64748b">───────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+    <text x="14" y="504" xml:space="preserve" fill="#93c5fd"> els · frames: popup | tile | tab · els element open &lt;kind&gt; --as &lt;frame&gt; · ctrl+b ? shortcuts</text>
+  </g>
+</svg>

@@ -13,8 +13,10 @@ Underneath, it watches itself, understands what it sees, and heals itself — an
 
 In practice, `elanous` takes a change described in one sentence, writes a goal document, implements it in an isolated git worktree, gates it with tests, reviews it unattended and merges it. You are called only when the system cannot converge.
 
+The command below uses `--yes` to consent to installation and automatic doctor repairs, including when run without a terminal.
+
 ```bash
-curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash -s -- --yes
 elanous harness say "add a --json flag to the status command"
 ```
 
@@ -213,11 +215,15 @@ From an installed `elanous` to a first change made for you. The first time takes
 
 ## 1. See what is missing
 
+If you have not installed Elanous yet, follow the [installation guide](/getting-started/install) for your operating system first. Open a new terminal after installation so `elanous` is on your PATH.
+
 ```bash
 elanous doctor
 ```
 
 `doctor` is a report, not a gate: it exits 0 even with nothing configured. For each credential it says whether it resolves, where it came from, what it unlocks, and whether a free fallback exists. Its readiness section names anything that would trip you up next, with one command each; `elanous doctor --fix` shows the repairs it can make for you, and `--fix --yes` applies them.
+
+Read the readiness report before proceeding. If the command is not found, return to the [installation guide](/getting-started/install) and check your PATH. If the report identifies a setup step needed for the task you want to run, resolve it before continuing; optional integrations can be configured when you need them.
 
 ## 2. Sign in to a model
 
@@ -260,7 +266,9 @@ elanous agent "why is the build failing?" # one turn with file and shell tools
 elanous                                    # the terminal UI
 ```
 
-## 5. Open the web app
+## 5. Open the web app (optional)
+
+To use the web app, start the local daemon and open its link. This is separate from asking a question in the terminal above.
 
 ```bash
 elanous nexus run      # start the daemon; the web app is served with it
@@ -276,6 +284,18 @@ On first open it takes you to model setup. See [Web app](/surfaces/pwa).
 - [commands](/using-elanous/commands) — the commands you will actually use
 - [configuration](/reference/configuration) — where settings live and how to change them
 - [troubleshooting](/help/troubleshooting) — messages that look like one thing and mean another
+
+## 0.3.39: choose a safe first task
+
+This release adds a user path for extending and checking Elanous before you let a definition run in a real workflow:
+
+1. Install a plugin only after reviewing its declared capabilities: [Plugins](/using-elanous/plugins).
+2. For your own agent or bundle, inspect and lint the YAML before using it: [YAML definitions](/using-elanous/yaml-definitions).
+3. Use a simulation world or the bundle simulator to check supported behavior in isolation: [Simulation worlds](/sim/worlds). Bundle simulation installs supported units into a temporary universe; it does **not** start a runtime or run a judge.
+4. Sign in to an eligible subscription and inspect routing before configuring paid fallbacks: [Subscription-first setup](/models/codex-subscription#subscription-first).
+5. Review the loop-agent fleet and its audit trail before changing supervision: [Loop agents](/using-elanous/loop-agents#agent-definitions-and-auditing).
+
+A successful lint or simulation is evidence for the check it ran, not proof that a live integration, production runtime, or unrelated configuration is ready. See [Elanous 0.3.39](/releases/0-3-39) for the release summary.
 
 ---
 
@@ -1441,9 +1461,29 @@ elanous loop status orchestrator
 elanous loop activity
 ```
 
+## Agent definitions and auditing
+
+Some loop agents are packaged as plugins. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` uses its `loopAgent` pointer to name its `agent.yaml` v3 definition. That definition declares the agent's schedule, policies and measures. The example auditor tracks `watch_only_agents` and `audit_age_min`; these are measures of its configured fleet, not guarantees about an unrelated installation. Review its permissions and configuration before installing it. See [Plugins](/using-elanous/plugins#a-loop-agent-plugin-from-a-source-checkout) and [Build a loop agent](/using-elanous/build-a-loop-agent#inspect-a-yaml-agent-definition).
+
 ## For developers — build your own
 
 See [Build a loop agent](/using-elanous/build-a-loop-agent).
+
+### Audit your supervising agents as an owner
+
+0.3.39 includes a built-in auditor that checks supervising agents and flags agents that only watch instead of acting. Its intended role is to surface evidence and raise bounded follow-up—not to silently rewrite another agent's definition or take over the decision owner’s authority.
+
+Start with read-only inventory and status commands:
+
+```bash
+elanous loop index
+elanous loop list
+elanous loop status supervisor-auditor-agent
+```
+
+The index reports overlapping supervising units. The list is intended to show available loops and their schedule state, and status is intended to show the selected loop and recent runs. On the installed 0.4.3-dev.0 build checked on 2026-12-03, `loop index` exited 0, while both `loop list` and `loop status supervisor-auditor-agent` exited 1 with `invalid loop root for plugin-scout`. Treat that as a failed read, not as an empty fleet or a successful audit. Compare the definitions, triggers, and recorded outcomes before changing a supervisor. A report that a check ran is not by itself proof that every agent's work was effective: inspect the evidence and whether an agent produced an outcome rather than only observing.
+
+The 0.3.39 release notes describe an hourly fleet audit. The source definition also records a 15-minute tick and bounded actions; schedule details can differ from the summary cadence, so treat the installed status and current definition as authoritative for your build. The auditor may report or escalate, but does not independently change other loop-agent definitions. See [Elanous 0.3.39](/releases/0-3-39#what-you-get) for the release-level summary.
 
 ---
 
@@ -1494,6 +1534,8 @@ A recipe is a shell command. If the **last line it prints is a JSON object**, th
 
 ## 3. Try it
 
+Run these commands from the source checkout root. The dry run only previews the route. A real round runs the recipe commands, which query GitHub using `gh` and its current authentication; review the recipes and your `gh` account before running it.
+
 ```bash
 elanous graph run graphs/examples/stale-draft-digest/stale-draft-digest.yaml --dry-run            # path only
 elanous graph run graphs/examples/stale-draft-digest/stale-draft-digest.yaml --input '{"days":3}'  # one real round
@@ -1510,6 +1552,18 @@ elanous loop start stale-draft-digest          # preview the crontab change
 elanous loop start stale-draft-digest --yes    # apply it
 elanous loop stop stale-draft-digest --yes     # remove it again
 ```
+
+## Inspect a YAML agent definition
+
+A source checkout also includes v3 agent definitions, such as `graphs/loop-agents/memory-steward/agent.yaml`. Before changing one, inspect its supported root keys and check the file:
+
+```bash
+elanous def schema agent
+elanous def lint graphs/loop-agents/memory-steward/agent.yaml
+elanous def show graphs/loop-agents/memory-steward/agent.yaml
+```
+
+`schema agent` describes root keys only, not the complete nested schema. On the installed 0.4.3-dev.0 build checked on 2026-12-03, that command exited 0, while `def lint` and `def show` both exited 1 for the memory-steward file and reported unknown keys `rights`, `space`, `memory_steward`, and `card`. A failed lint is not a usable definition. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent. The checkout no longer contains `graphs/loop-agents/land-steward/agent.yaml`.
 
 ## 5. Going further
 
@@ -1532,7 +1586,7 @@ A plugin is a folder of skills — and, for elanous, graphs — that you install
 | `elanous-basics` | Research and everyday skills: web search and crawling (`omni-crawl`), link digests (`omni-digest`), project onboarding (`project-onboarding`), a grilling interviewer (`grill-me`), photo OCR intake (`photo-intake-ocr`), Gmail and Calendar for your own account, plus Drive and Sheets reads (`google-workspace`) | Free |
 | `elanous-media` | Video skills: building videos (`video-builder`) and word-timed motion B-roll (`motion-broll`) | Free |
 | `video-broll` | The first plugin with a graph: cut word-timed motion B-roll into a talking-head video (align words → plan density → author clips with a coding agent → composite → check) | Free |
-| `elanous-hwp` | Korean HWP/HWPX documents: read to Markdown (`hwp-read`), write from templates (`hwp-write`), fill existing forms (`hwp-fill`), plus `to-md`/`from-md` step kinds for graphs | Free |
+| `hangul-docs` | Hangul Docs (HWP · HWPX): read `.hwp`/`.hwpx` to Markdown with tables as JSON and CSV, create `.hwpx` or `.hwp` from Markdown in Korean official layouts, fill existing forms keeping their formatting, convert HWP ⇄ HWPX (`hangul-docs` skill, plus `read`/`create`/`fill`/`convert` step kinds for graphs). Replaces `elanous-hwp` | Free |
 | `job-coach` | Career coaching from an interview: job candidates matched to Korea's NCS competency units, researched courses and a report — a personal mode and an enterprise HRD mode | Free |
 | `elanous-markets` | Market research and asset analysis skills | Listed only — not published yet |
 | [`elanous-essentials`](/using-elanous/essential-skills) | Five essential skills: `youtube-master`, `omni-crawl`, `omni-digest`, `diagram-master`, `lecture-note-digitizer` — [read the guide](/using-elanous/essential-skills) | Listed only — not published yet |
@@ -1580,6 +1634,27 @@ elanous plugin market update                            # refresh the signed ind
 
 For the git form, the URL must end in `.git` and `<commit>` must be the full 40-character commit hash; a subfolder is only accepted with a pinned commit.
 
+### A loop-agent plugin from a source checkout
+
+Some plugins package a loop agent rather than a collection of skills. For example, the `supervisor-auditor` plugin in the elanous source checkout points to its agent definition instead of duplicating it:
+
+```yaml
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]
+```
+
+From the checkout root, review the manifest and the agent definition before installing:
+
+```bash
+elanous plugin add plugins/supervisor-auditor
+elanous plugin list
+elanous plugin remove supervisor-auditor
+```
+
+Installation asks you to approve the declared capabilities; `--yes` skips that prompt. These paths refer to a source checkout, not a marketplace package. See [Build a loop agent](/using-elanous/build-a-loop-agent) for agent definitions.
+
 ### Install in the web app
 
 Open **마켓** (Market) in the web app, choose **공식 마켓 받기** (get the official marketplace), open a plugin and press **동의하고 설치** (approve and install) after reading its capabilities. The progress shows each step — download, signature check, consent, registration. Installed plugins can be removed from the same page.
@@ -1603,6 +1678,25 @@ Every marketplace ships `index.sig` next to its `marketplace.json`: an Ed25519 s
 ## For developers
 
 To build and publish your own plugin, see [Build a plugin](/using-elanous/build-a-plugin).
+
+## Install, check, then try
+
+If you are adding a plugin from a local checkout, first review its `plugin.yaml` manifest and the files it references. A plugin that packages a loop agent uses a `loopAgent` pointer in that manifest to name the agent definition. Installing is a consent boundary: the installer presents declared capabilities for approval, and `--yes` skips that review prompt.
+
+```bash
+elanous plugin add ./path/to/plugin
+elanous plugin list
+```
+
+For an official marketplace package, use its published name instead (for example `elanous plugin add elanous-basics@elanous`). Check the package's capabilities and any required connection settings before approving. Do not paste a secret into a command-line argument; use the plugin credential flow documented above.
+
+To test a graph supplied by the plugin without executing its steps, use the graph dry-run from the directory containing that graph:
+
+```bash
+elanous graph run path/to/plugin/graph.yaml --dry-run
+```
+
+A dry run is a preview of graph execution, not a test of external credentials or service behavior. For plugins that package a loop agent, inspect the agent YAML and its declared rights as well; see [Agent definitions and auditing](/using-elanous/loop-agents#agent-definitions-and-auditing). When you are finished, remove the plugin with `elanous plugin remove <name>`.
 
 ---
 
@@ -1687,6 +1781,19 @@ To use the same manually obtained skill across local agents, place copies in eac
 Source: https://docs.elanous.ai/using-elanous/build-a-plugin/
 
 This walks through the plugin format and the publishing tool, using a real package: **`video-broll`**, the first plugin that carries a graph. Its source folder `packs/video-broll` lives in the elanous source tree and is not part of the public repository; what the publisher produces from it is in [`elanous-plugins/video-broll`](https://github.com/ElanvitalAI/elanous-plugins/tree/main/video-broll).
+
+## Loop-agent plugins
+
+A loop-agent plugin can point to an existing v3 agent definition instead of duplicating it. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` contains:
+
+```yaml
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]
+```
+
+The referenced `agent.yaml` is the source of the plugin's name and version. Review the definition and requested capabilities, then see [Plugins](/using-elanous/plugins#a-loop-agent-plugin-from-a-source-checkout) for installation and removal. The following example describes a different kind of package: a graph plugin for the marketplace.
 
 ## 1. The folder
 
@@ -1804,6 +1911,63 @@ elanous chat --new "fresh topic"       # force a new session
 `elanous chat` streams the provider response to stdout and persists both
 sides of the turn. Token budget is estimated (rough `chars/4` heuristic)
 and surfaced in the footer line.
+
+---
+
+# YAML definitions
+
+Source: https://docs.elanous.ai/using-elanous/yaml-definitions/
+
+Elanous uses YAML definitions to describe supported units such as agents and bundles. Inspect and validate a definition before attempting to use it; valid syntax alone does not mean that a runtime has started or that external integrations have been tested.
+
+## Inspect an agent definition
+
+From an Elanous source checkout, use the included memory-steward example:
+
+```sh
+elanous def schema agent
+elanous def lint graphs/loop-agents/memory-steward/agent.yaml
+elanous def show graphs/loop-agents/memory-steward/agent.yaml
+```
+
+`schema` shows the API version and supported root keys for the selected kind; `lint` validates the file and `show` displays the parsed definition as JSON. These paths are source-checkout examples; if you have only an installed CLI, use the path to your own YAML file instead. Run `elanous def --help` to see the commands available in your installed version.
+
+On the installed 0.4.3-dev.0 build checked on 2026-12-03, `def schema agent` exited 0. The same build's `def lint` and `def show` both exited 1 for `graphs/loop-agents/memory-steward/agent.yaml`, reporting unknown keys `rights`, `space`, `memory_steward`, and `card`. Read that as a failed validation, not as proof that the file is usable. The checkout no longer contains the older `graphs/loop-agents/land-steward/agent.yaml` path.
+
+## Check a bundle before simulation
+
+Given a bundle directory containing `manifest.yaml`:
+
+```sh
+elanous def check-bundle path/to/bundle
+elanous def simulate-bundle path/to/bundle
+```
+
+Replace `path/to/bundle` with your own directory. `check-bundle` preflights supported definitions without installing or starting them. `simulate-bundle` installs supported units into a new temporary simulation universe; it does not start a runtime. `elanous def install --simulation path/to/bundle` is another simulation-only route. Production installation through `def install` is not available. Read the result and errors rather than assuming a successful command means a live agent is running.
+
+To test scenarios with explicitly isolated state, see [Simulation worlds](/sim/worlds). For a complete agent example, see [Build a loop agent](/using-elanous/build-a-loop-agent).
+
+## A user-first review sequence
+
+Treat a definition as a proposed set of behavior and authority, not just a YAML file that parses. Run the checks in this order and read each result before moving on:
+
+```bash
+elanous def schema agent
+elanous def lint path/to/agent.yaml
+elanous def show path/to/agent.yaml
+elanous def diff path/to/previous-agent.yaml path/to/agent.yaml
+```
+
+`schema agent` reports the supported agent API version and root keys. `lint` checks the definition; `show` lets you inspect the parsed result; `diff` highlights changed fields between two definitions. None of these starts the agent. Review permissions, undo behavior, limits, holds, and any changed policy values with the people responsible for the target system.
+
+For a bundle directory with `manifest.yaml`, preflight it before simulation:
+
+```bash
+elanous def check-bundle path/to/bundle
+elanous def simulate-bundle path/to/bundle
+```
+
+`check-bundle` does not install or start definitions. `simulate-bundle` installs supported units into a newly created temporary simulation universe, but does not start a runtime or run a judge. Production installation through `elanous def install` is unavailable; its `--simulation` option is simulation-only. For a runnable isolated scene test, use the separate [simulation-world workflow](/sim/worlds).
 
 ---
 
@@ -2593,7 +2757,7 @@ Both are recognized automatically.
 
 ## Subscription first
 
-The primary path for LLM access is a **subscription**, not an API key:
+Start with an eligible **subscription** before adding a usage-billed API key. Sign in, check the available quota, and try a small task first. Subscription access and limits depend on your plan; a subscription does not make every provider or operation free. Check a provider's pricing and your budget before enabling a paid fallback.
 
 ```bash
 elanous login openai-codex             # ChatGPT device-code flow — no API key needed
@@ -2617,6 +2781,20 @@ succeeded and the harness runs fine — it queries the Codex CLI mirror
 base-branch selection degrades to the default branch and says so
 (`base-selection=pr-lookup-failed`); nothing crashes, but install the GitHub
 CLI if you want the harness to open and track pull requests.
+
+### Keep paid usage predictable
+
+Use the subscription path before adding a metered API key. A subscription may have its own plan limits, and exhausted subscription headroom can still lead to a configured fallback. Review the routing policy and provider credentials before you run work that could use paid credits:
+
+```bash
+elanous login status
+elanous usage
+elanous policy show
+```
+
+With automatic provider selection, the documented order prefers eligible subscription headroom, then follows the configured fallback chain. `policy show` prints the plan; read it rather than assuming an API key will never be selected. Check provider pricing and set an intentional fallback chain or disable paid credentials you do not want used. Subscription-first routing reduces avoidable paid-credit use when subscription headroom is available; it is not a promise that every task is free or that a given plan has remaining quota.
+
+`elanous usage` is an account/quota view, not an exact forecast for a future task. If it shows `unavailable (auth)` for Codex, use the explanation below before treating that as proof the Elanous login failed.
 
 ⛔ **On Linux the harness additionally needs the Codex CLI itself.** `elanous
 login openai-codex` stores a token for elanous's own LLM layer but prints, and
@@ -3371,6 +3549,1138 @@ From Live, open a run and click **Trace 로 →** to land on that run at L2. **�
 - **Connect to a NEXUS daemon to trace runs**: the web app is not connected to a daemon. Check `elanous nexus status`.
 - **이 렌즈에 런이 없다** (no runs in this lens): remove chips from the lens row one at a time.
 - **이 창에 런 … 가 없다** (the run is not in this window): the link points at a run older than the time window, or on another instance — widen the window or choose **전체(연합)**.
+
+---
+
+# Overview
+
+Source: https://docs.elanous.ai/els/overview/
+
+**Elanous Side (`els`)** is the terminal workspace screen for shells, coding agents, and read-only operational views. It organizes terminal panes into tabs and workspaces on one screen — locally and across registered remote hosts.
+
+![ELS overview screen with side list, workspace tabs, active shell pane, and status footer](/img/els/01-overview.svg)
+
+## How ELS is structured
+
+- **Server & journal** — A single background `els` server owns pane PTYs and writes workspace metadata to its journal. Attaching gives you a live terminal view of those panes without tying their lifetime to your terminal window.
+- **Workspaces** — Group related project tabs (for example, one workspace per repository or team task).
+- **Tabs & panes** — Each tab holds a pane running a shell, an Elanous chat session, a viewer (`files` or `obsidian`), or a read-only board widget.
+- **Detach vs. close** — Leaving the screen with **ctrl+b q** detaches while every process keeps running in the background. Closing a tab (**ctrl+b x**) or quitting a workspace (**ctrl+b Q**) stops the running pane(s). Always check the [keyboard shortcuts](/els/shortcuts) before closing active work.
+
+## Command entry points
+
+`els` and `elanous side` are the same command surface:
+
+```bash
+els --help
+elanous side --help
+els --list
+```
+
+- Run bare `els` in an interactive terminal to open the full screen.
+- Run `els --list` (or pipe `els` to another command) to print panes as plain lines.
+- Inside ELS, press **ctrl+b ?** at any time to open the live shortcuts popup.
+
+## Where to go next
+
+1. [Install & first run](/els/install) — Verify a fresh Elanous installation and open your first workspace.
+2. [Layout tour](/els/layout) — Side list, tabs, tile grid, popup terminal, file browser, Obsidian viewer, and voice command bar.
+3. [Keyboard shortcuts](/els/shortcuts) — Full key reference generated directly from the live key-binding table.
+4. [Remote hosts & seats](/els/remote) — Inspect and attach across registered hosts, seat tabs, and control boundaries.
+5. [Widgets & boards](/els/widgets) — Open read-only status boards and viewers as workspace tabs.
+6. [Troubleshooting](/els/troubleshooting) — Diagnose PATH issues, unreachable hosts, unavailable widgets, and key contexts.
+
+---
+
+# Install & first run
+
+Source: https://docs.elanous.ai/els/install/
+
+Elanous Side (`els`) ships with Elanous — there is no separate package to install. Start with the [installation guide](/getting-started/install) for supported platforms, then open a new terminal in your project directory.
+
+![Fresh install walkthrough running elanous --version, elanous doctor, els new, and els --list](/img/els/02-first-run.svg)
+
+## Verify your installation
+
+Run these checks in a fresh terminal after installation:
+
+```bash
+elanous --version
+elanous doctor
+els --help
+```
+
+If `els` is not yet on your `PATH`, open a new shell session or use the equivalent subcommand:
+
+```bash
+elanous side --help
+```
+
+## Create your first workspace and pane
+
+From any project directory, create a shell pane and inspect it before attaching:
+
+```bash
+els new
+els --list
+els
+```
+
+What each step does:
+
+- `els new` creates a shell pane in your current folder and names the workspace after that folder (unless you pass `--ws`).
+- `els --list` prints active panes as plain text without entering full-screen mode.
+- `els` opens the interactive screen attached to your workspace.
+
+To inspect workspaces, tabs, and panes as structured JSON (including configured remote hosts), run:
+
+```bash
+els ls
+```
+
+## Common `els new` options
+
+Options for `els new` **must appear before `--`**. Everything after `--` is executed as the pane command:
+
+```bash
+els new --ws api --cwd ./services/api --title dev-server -- npm run dev
+```
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--ws <name>` | Current directory name | Workspace name (created automatically if it does not exist) |
+| `--cwd <folder>` | Current working directory | Working directory restored across restarts |
+| `--title <title>` | Command name | Tab and pane label |
+| `--host <name>` | Local host | Open the pane on a registered host from `els/hosts.json` |
+| `--raw` | Off | Skip the option-placement check when the inner command itself accepts `--ws`, `--cwd`, or `--title` |
+
+## Leaving without stopping your work
+
+- Press **ctrl+b q** to detach from ELS — your shells and agents keep running in the background.
+- Press **ctrl+b ?** inside ELS to open the [keyboard shortcuts](/els/shortcuts) popup.
+- Next, take the [layout tour](/els/layout) to explore tiles, overlays, and the popup terminal.
+
+---
+
+# Layout tour
+
+Source: https://docs.elanous.ai/els/layout/
+
+ELS combines a persistent workspace shell with composable views: a collapsible **side list**, **tabs**, a live **tile grid**, a **popup terminal**, a **file browser**, an **Obsidian notes viewer**, and a **voice/command bar**. Every key mentioned below comes from the generated [keyboard shortcuts](/els/shortcuts) table.
+
+![ELS layout tour showing side list, tabs, tile grid, popup terminal, file browser, Obsidian notes, and voice command bar](/img/els/03-layout-tour.svg)
+
+## Side list
+
+The side list organizes workspaces and their tabs along the left edge.
+
+- Toggle visibility inside ELS with **ctrl+b b** or **ctrl+b s**, or launch with `els --side` / `els --no-side` (the choice is remembered across sessions).
+- Group or sort the agent list with **ctrl+b g**.
+- Fold or unfold the selected group with **ctrl+b Space** (or **Enter**), and expand or collapse every group with **ctrl+b +** / **ctrl+b -**.
+- Filter down to working tabs only with **ctrl+b A**.
+- Page the side list without leaving your pane using **ctrl+b PgUp**, **ctrl+b PgDn**, **ctrl+b Home**, and **ctrl+b End**.
+
+## Tabs and workspaces
+
+Each tab hosts a pane whose underlying process stays separate from the screen view.
+
+- Move between tabs with **ctrl+b j / l / n** (next), **ctrl+b k / h / p** (previous), or jump directly with **ctrl+b 1…9**.
+- Open a new shell tab with **ctrl+b c** or a new Elanous chat tab with **ctrl+b a**.
+- Rename a tab (**ctrl+b ,**), move it to another workspace (**ctrl+b m**), or close it (**ctrl+b x**).
+- Switch, create, or close workspaces with **ctrl+b w**, **ctrl+b N**, and **ctrl+b D**, or from the CLI:
+
+```bash
+els workspace list
+els workspace create --label backend --cwd ./backend
+els tab list
+els tab move <tab> --workspace backend
+```
+
+## Tile view
+
+Tile mode renders multiple live panes at once in a read-only grid so you can watch several terminals or agents side by side:
+
+```bash
+els tile
+els tile --grid 2x2
+els tile --all
+els tile --spaces
+els tile --active
+els attach --tile
+```
+
+- Press **ctrl+b t** inside ELS to switch between a zoomed pane and the live tile grid.
+- On the tile grid, plain keys work without the `ctrl+b` prefix: **←↑↓→** or **hjkl** move between tiles, **Enter** zooms into the focused pane, **[ / ]** page through tiles, and **Esc** zooms out one level (`workspace → spaces → all`).
+
+## Popup terminal
+
+Need a quick shell without leaving your current tab?
+
+- Press **ctrl+b \`** (backtick) or run `els term` to toggle the floating popup terminal.
+- While focused on the popup terminal:
+  - **ctrl+b q** or **ctrl+b Esc** hides the popup while its shell keeps running.
+  - **ctrl+b m** promotes the popup terminal into a regular workspace tab.
+  - **ctrl+b x** closes the popup terminal.
+- Because it runs a real shell, commands you run inside the popup terminal can modify files just like any shell tab.
+
+## File browser
+
+Inspect directories and preview files alongside your work:
+
+```bash
+els overlay open files
+els files ./src
+```
+
+- Inside ELS, press **ctrl+b f** to open the file browser.
+- Navigate with `j`/`k`, open folders or preview files with `Enter` (using `$PAGER` in full-pane mode), go up with Backspace, and close with `q`. The browser is read-only for navigation and preview.
+
+## Obsidian notes
+
+Browse markdown notes from your configured `obsidian.vault`:
+
+```bash
+els overlay open obsidian
+els obsidian
+els obsidian --file ./README.md
+```
+
+- Inside ELS, press **ctrl+b o** to open the Obsidian viewer.
+- Browse notes and read rendered markdown previews; use `n` when you explicitly want to create a new note in the configured vault. Because `n` writes a new note, treat the viewer as read-only for browsing with an explicit note-creation action.
+
+## Voice, side chat, memo pad, and workbench
+
+ELS also includes overlay tools for quick direction and note-taking:
+
+- **Voice & command bar (**`ctrl+b :`**)** — Tell ELS what to do in plain language. The shortcut is always bound; voice transcription requires a configured voice capability on your host and is not guaranteed on installations without voice setup.
+- **Side chat (**`ctrl+b /`**)** — Open a quick chat overlay without switching away from your active pane.
+- **Memo pad (**`ctrl+b M`**)** — Scratchpad overlay for notes during a session.
+- **Focus & geometry** — Press **ctrl+b Tab** to cycle keyboard focus between open popups and the underlying tab, and **ctrl+b r** to move or resize the focused popup.
+
+## Choosing element frames and the workbench preset
+
+Overlay elements (`obsidian`, `files`, `term`, `sidechat`, `memo`, `shortcuts`) can appear as a **popup**, **tile**, or **tab**:
+
+```bash
+els overlay ls
+els overlay close files
+els element open files --as tile
+els element frame files popup
+els element workbench
+```
+
+- The default frame adapts to your terminal width.
+- `els element workbench` arranges Obsidian, files, terminal, and side chat in a 2×2 tile grid alongside your main pane.
+
+---
+
+# Keyboard shortcuts
+
+Source: https://docs.elanous.ai/els/shortcuts/
+
+For chords beginning with **ctrl+b**, press that prefix and then the listed key. Tile-grid keys do not use the prefix. Inside els, **ctrl+b ?** shows this list. Popup and tile contexts can change what a key does.
+
+## Panes & tabs
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b j / l / n` | Next tab | normal view |
+| `ctrl+b k / h / p` | Previous tab | normal view |
+| `ctrl+b 1…9` | Go to tab 1 to 9 | normal view |
+| `ctrl+b c` | New tab (shell) | normal view |
+| `ctrl+b a` | New Elanous chat tab | normal view |
+| `ctrl+b ,` | Rename the tab | normal view |
+| `ctrl+b m` | Move the tab to a workspace | normal view |
+| `ctrl+b x` | Close the tab | normal view |
+| `Right click` | Split right / down · close the pane | normal view |
+| `Mouse drag` | Resize at a split border (double click: equal) | normal view |
+| `ctrl+b S` | Steer capsule tab | normal view |
+| `ctrl+b P` | Promote capsule to hand tab | normal view |
+| `ctrl+b b / s` | Collapse or expand the side list | normal view |
+| `ctrl+b g` | Group or sort the agent list | normal view |
+| `ctrl+b Space / Enter` | Fold the selected tab's group | normal view |
+| `ctrl+b + / -` | Expand / collapse every group | normal view |
+| `ctrl+b A` | Show active tabs only | normal view |
+
+## Workspaces
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b w` | Next workspace | normal view |
+| `ctrl+b N` | New workspace | normal view |
+| `ctrl+b D` | Close the workspace | normal view |
+
+## Views
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b t` | Tile view (every tab, live) | normal view |
+| `ctrl+b f` | File browser | normal view |
+| `ctrl+b o` | Obsidian notes | normal view |
+| `ctrl+b :` | Tell els what to do | normal view |
+| `ctrl+b /` | Side chat | normal view |
+| `ctrl+b M` | Memo pad | normal view |
+| `ctrl+b Tab` | Move the keys: popups ↔ tab | with a popup open |
+| `ctrl+b r` | Move / resize the focused popup | with a popup open |
+
+## Side panel
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b e` | Show or collapse | normal view |
+| `ctrl+b E` | Next view | normal view |
+| `ctrl+b T` | Shell view | normal view |
+| `ctrl+b F` | Files view | normal view |
+| `ctrl+b O` | Obsidian notes view | normal view |
+| `ctrl+b < / >` | Wider / narrower (repeat) | normal view |
+| `ctrl+b .` | Go to the tab's folder | normal view |
+| `ctrl+b y` | Selection or last output → eln | normal view |
+| `ctrl+b Y` | Whole shell screen → eln | normal view |
+| `ctrl+b v / d` | Approve / reject a held line | normal view |
+| `Mouse drag` | Resize at the │ border | normal view |
+
+## Popup terminal
+
+| Keys | What it does | Where |
+|---|---|---|
+| `` ctrl+b ` `` | Show or hide the popup terminal | normal view |
+| `ctrl+b q / Esc` | On it: hide (keeps running) | on the popup terminal |
+| `ctrl+b x` | On it: close the terminal | on the popup terminal |
+| `ctrl+b m` | On it: turn it into a tab | on the popup terminal |
+
+## Scrolling
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b [ / ]` | Scroll the tab's history | normal view |
+| `ctrl+b PgUp / PgDn` | Side list: page up / down | normal view |
+| `ctrl+b Home / End` | Side list: top / bottom | normal view |
+| `ctrl+b ← / →` | Scroll the tab row | normal view |
+
+## Session
+
+| Keys | What it does | Where |
+|---|---|---|
+| `ctrl+b ?` | Show or hide these shortcuts | normal view |
+| `ctrl+b q` | Leave els (all keeps running) | normal view |
+| `ctrl+b Q` | Quit and close this workspace | normal view |
+| `Mouse drag` | Copy text from the tab only | normal view |
+
+## Tile view
+
+| Keys | What it does | Where |
+|---|---|---|
+| `←↑↓→ / hjkl` | Move between tiles | on the tile grid |
+| `Enter` | Back to the pane (open the tile) | on the tile grid |
+| `[ / ]` | Previous / next page | on the tile grid |
+| `Esc` | Up: space → spaces → all | on the tile grid |
+| `a` | Toggle active-only filter | on the tile grid |
+| `r` | Include or exclude remote 🌐 panes | on the tile grid |
+| `s` | Cycle scope: all → spaces → space | on the tile grid |
+
+## In-app shortcuts popup
+
+Press **ctrl+b ?** inside ELS to open the live shortcuts overlay. The popup automatically places the active context (normal view, tile grid, popup terminal, or focused overlay) at the top.
+
+![ELS shortcuts popup opened with ctrl+b ? displaying generated binding groups](/img/els/04-shortcuts-popup.svg)
+
+---
+
+# Remote hosts & seats
+
+Source: https://docs.elanous.ai/els/remote/
+
+ELS can inspect and attach to panes running on registered remote machines alongside local workspaces, and open dedicated seat tabs with explicit permission boundaries.
+
+![ELS remote hosts and seats showing els status-board, remote pane reading, and security boundaries](/img/els/05-remote-hosts-seats.svg)
+
+## Listing hosts and addressing panes
+
+Every pane has an address that works consistently across local and registered remote hosts:
+
+| Form | Example | Scope |
+|---|---|---|
+| Pane ID | `p1` | Local host |
+| Workspace path | `my-app/sh/p1` | Local host |
+| Host-qualified path | `build-box:ci/runner/p4` | Registered remote host |
+
+List local panes and registered hosts, or render a compact status table:
+
+```bash
+els ls
+els ls --ws my-app
+els status-board
+els read build-box:ci/runner/p4
+els attach build-box:ci/runner/p4
+```
+
+- Hosts that do not answer within the discovery timeout are reported as **down** with their reason instead of blocking the entire list.
+- To create a pane on a registered remote host, pass `--host`:
+
+```bash
+els new --host build-box --ws ci --title runner -- ./scripts/run-ci.sh
+```
+
+- Press **ctrl+b q** to detach from a remote pane without stopping its remote process.
+
+## Configuring remote hosts (`els/hosts.json`)
+
+Registered hosts live in `els/hosts.json` inside your Elanous state directory. Remote access requires the target host to be explicitly configured and reachable — ELS does not provision cloud servers automatically.
+
+On a host that serves read-only federated status to your other machines, start the server with an explicit loopback or tailnet listener:
+
+```bash
+els serve --http 127.0.0.1:7700
+```
+
+- The HTTP read listener binds **only** to loopback or tailnet addresses and refuses public interfaces.
+- Network reachability to the read listener is **not** an authentication boundary: anyone who can reach that listener can read exposed pane output. Keep it scoped to loopback or your private tailnet.
+
+## Seats and control boundaries
+
+Seat tabs associate a pane with a named role and live status metadata:
+
+```bash
+els seat <name>
+els status <pane>
+els status <pane> --json
+```
+
+- **Read vs. control** — Reading a pane (`els read`, `els ls`, `els status-board`) never grants permission to send input to it.
+- **Controlled commands** — `els do <pane> <text>` routes input through the control door. Local and remote control are **default-deny**, governed by an explicit allow-list, audit log, and interactive confirmation prompts when applicable.
+- **Explicit registration** — Registering a privileged seat (such as `els seat set <seat>`) requires an explicit action from the server owner's terminal. Run `els seat --help` for the exact flags available in your installed version.
+
+---
+
+# Widgets & boards
+
+Source: https://docs.elanous.ai/els/widgets/
+
+Widgets open read-only operational boards and viewers as regular workspace tabs titled `▦ <name>`. Because they launch through `els new`, widget tabs are journaled and reappear after an `els` server restart.
+
+![ELS widgets and read-only boards showing els widget ls and an active release-board tab](/img/els/06-widgets-boards.svg)
+
+## Inspect availability and add a widget
+
+Check which widgets are ready on your machine before adding one to a workspace:
+
+```bash
+els widget ls
+els widget add release-board
+els widget add files --ws my-app
+```
+
+- When `--ws` is omitted, `els widget add` opens the widget in the current `els` workspace (or a workspace named after your current directory).
+- Run `els widget add --help` for full option details.
+
+## Built-in widget registry
+
+| Widget | Aliases | What it shows | Requirements / notes |
+|---|---|---|---|
+| `burst-board` | `burst`, `burst-board-live` | Live planner, burst state, and status view | Read-only board |
+| `fed-board` | `federation`, `federation-board`, `fed` | Release, bulletin, spaces, and hosts summary | Requires its host-specific script; shown as `unavailable` when absent |
+| `invest-board` | `invest` | Replay of the latest pinned research run | Read-only replay |
+| `release-board` | `release` | Current release graph and status | Read-only board |
+| `obsidian` | `obsidian-viewer`, `vault` | Note list and markdown preview of your configured `obsidian.vault` | Read-only browsing plus explicit `n` new-note action |
+| `files` | `file-browser`, `browser` | Folder list and file preview rooted at the pane's working directory | Read-only navigation and preview |
+
+## Read-only guarantee
+
+- Board widgets **never start, stop, or mutate services** automatically.
+- A `ready` listing in `els widget ls` confirms that the local launch command is present — it does not guarantee that every upstream data source or remote host is currently online.
+- Any operational action remains behind its own explicit control and confirmation gates.
+
+---
+
+# Troubleshooting
+
+Source: https://docs.elanous.ai/els/troubleshooting/
+
+Use these checks when ELS behaves unexpectedly. For general environment or provider issues, see the [main troubleshooting guide](/help/troubleshooting) and run `elanous doctor`.
+
+![ELS troubleshooting diagnostics running els supervisor status, els --list, els ls, els widget ls, and elanous doctor](/img/els/07-troubleshooting.svg)
+
+## Common issues
+
+### `els` command is not found
+
+- Open a new terminal window so your updated `PATH` loads, and verify with `elanous --version` and `elanous doctor`.
+- While checking your `PATH`, you can use the equivalent subcommand directly:
+
+```bash
+elanous side --help
+```
+
+- See the [installation guide](/getting-started/install) if `elanous` itself is missing.
+
+### `els --list` says there are no panes yet
+
+- Create a pane in your project directory first, then attach:
+
+```bash
+els new
+els --list
+els
+```
+
+### Server is not answering or background service stopped
+
+- Check whether the background supervisor is installed and the `els` server is responding:
+
+```bash
+els supervisor status
+els supervisor on
+```
+
+- Run `elanous doctor` to verify runtime and state-directory permissions.
+
+### Nested `els` warning inside an existing pane
+
+- Opening `els` inside a terminal pane that is already managed by `els` is blocked by default to avoid double-prefix key confusion.
+- Use **ctrl+b c** to open a sibling shell tab, **ctrl+b t** for tile view, or **ctrl+b \`** for the popup terminal instead.
+
+### `els new` ignores `--ws`, `--cwd`, or `--title`
+
+- All `els new` options must appear **before `--`**. Everything after `--` is passed to the command running inside the pane:
+
+```bash
+els new --ws api --title tests -- npm test
+```
+
+- If the inner command legitimately uses `--ws`, `--cwd`, or `--title`, pass `--raw` before `--`.
+
+### A remote host appears as `down`
+
+- Run `els ls` to inspect the host's reachability status and reason.
+- Confirm the host is configured in `els/hosts.json`, reachable over loopback or your tailnet, and running `els serve --http <address:port>`.
+- See [Remote hosts and seats](/els/remote) for listener address constraints.
+
+### A widget shows `unavailable`
+
+- Run `els widget ls` to see the exact readiness reason for each widget.
+- For `obsidian`, confirm `obsidian.vault` is configured.
+- For `fed-board`, confirm the host-specific board script is installed on that machine.
+
+### A shortcut behaves differently than expected
+
+- Press **ctrl+b ?** inside ELS to view the context-ordered [keyboard shortcuts](/els/shortcuts) popup.
+- Tile view uses plain keys without `ctrl+b` (`hjkl`, arrows, `Enter`, `Esc`).
+- While focused on the popup terminal, **ctrl+b q** and **ctrl+b Esc** hide the popup while keeping its shell running, whereas **ctrl+b x** closes it and **ctrl+b m** promotes it into a tab.
+
+---
+
+# Five-minute start
+
+Source: https://docs.elanous.ai/sim/quickstart/
+
+Use **Elanous Sim** to exercise an agent scene inside an isolated **world** rather than against live services. This walkthrough checks how a release readiness check handles live and stale process locks and produces structured **evidence**.
+
+## Prerequisites
+
+- An installed `elanous` (or `eln`) CLI with the `sim world` commands. Check `elanous --version` and `elanous --test sim world --help`; available subcommands can vary by version.
+- A checkout of the Elanous repository containing `docs/examples/simulation-kit/worlds/night-train-world.yaml` and `scenarios/ux-sim/night-train-dead-pid-lock.yaml`. Run the commands below from that checkout root.
+- macOS with the OS network sandbox available: the declarative world runner blocks outbound network requests. Always run with `--test` against a dedicated isolated test root (for example an `elanoustest` state directory) and never against production state.
+
+The `night-train` world ID must not already hold data you want to keep. Creating a world initializes isolated state; creation alone is setup, not proof that a scene passed.
+
+## Step 1: Validate, create, and run
+
+```sh
+elanous --test sim world validate docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test sim world create-yaml docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test sim world run night-train scenarios/ux-sim/night-train-dead-pid-lock.yaml
+```
+
+Stop immediately if any command exits non-zero:
+
+1. `validate` parses and validates the world YAML without writing state.
+2. `create-yaml` provisions the isolated `night-train` world and registers its simulated clock and event catalog.
+3. `run` executes the scene, injecting a live PID lock and a stale (dead) PID lock, and compares observations against expectations.
+
+### Actual installed command output
+
+On macOS, an installed `elanous` build produces JSON evidence on stdout (exit `0`):
+
+```json
+{"pass":true,"observations":[{"event":"live-pid-lock","verdict":"already-running"},{"event":"dead-pid-lock","verdict":"ready"}],"devices":["fake-clock"],"verdict":"green","fidelity":[{"deviceId":"fake-clock","verdict":"unmeasured","failedRecordingIds":[]}]}
+```
+
+Read every field carefully:
+
+- `pass: true` and `verdict: "green"` confirm that the scene's expectations matched the observed verdicts.
+- `fidelity` explicitly reports `unmeasured` for `fake-clock`: passing a scene proves the logic under the simulated clock, not that the fake clock has been calibrated against real hardware. See [Fidelity and determinism](/sim/fidelity).
+
+## Step 2: Clean up your isolated world
+
+When you have preserved the evidence you need, remove **only** the world you created:
+
+```sh
+elanous --test sim world destroy-yaml night-train
+```
+
+`destroy-yaml` deletes that world's state directory and temporary artifacts. Never run it against a shared or unfamiliar world ID.
+
+## Next steps
+
+- [Core concepts: worlds, scenes, and evidence](/sim/concepts)
+- [Working with simulation worlds](/sim/worlds)
+- [Simulation cookbook (10 recipes)](/sim/cookbook)
+- [Running simulations in CI](/sim/ci)
+- [Chaos and fault library](/sim/chaos-library)
+- [Fidelity and determinism](/sim/fidelity)
+
+---
+
+# Core concepts
+
+Source: https://docs.elanous.ai/sim/concepts/
+
+Elanous Sim is built around three core abstractions—**worlds**, **scenes**, and **evidence**—plus **fidelity** to keep simulated claims honest.
+
+## World: isolated initial conditions
+
+A **world** is a self-contained test environment. A world declaration (YAML) defines:
+
+- **Seed and clock**: deterministic randomness and controllable time so retries, timeouts, and cooldown windows execute in milliseconds instead of hours.
+- **Simulated devices and resources**: mock hosts, providers, repositories, queues, and workspaces.
+- **Catalog events**: named event hooks (such as stale lock detection or host outage triggers) that scenes can inject on demand.
+
+Running `elanous --test sim world validate <world.yaml>` verifies the declaration schema without side effects. Running `elanous --test sim world create-yaml <world.yaml>` materializes the world on disk under your isolated `--test` root. Creating a world proves only that setup succeeded—not that any workflow works.
+
+## Scene: actions, faults, and expectations
+
+A **scene** describes what happens inside a world and what must be observed for the run to pass:
+
+1. **Inject**: trigger an event or fault (for example, a dead process lock, an expired credential, or a host outage).
+2. **Execute**: run the agent, workflow graph, or supervisor under test against the world.
+3. **Observe**: capture structured outputs, state transitions, and audit rows.
+4. **Expect**: compare every observation against independent literal expectations.
+
+Two CLI entry points exist and serve different scopes:
+
+- `elanous --test sim world run <world-id> <scene.yaml>` runs a YAML scene inside a world you created with `create-yaml`.
+- `elanous --test sim world run <suite> --seed <n>` runs a built-in scene suite (`memory`, `ta`, `graph`, `supervisors`, or `all`) with an explicit seed.
+
+Check `elanous --test sim world run --help` for the exact flags supported by your installed version.
+
+## Evidence: verifiable receipts, never assumptions
+
+Every simulation run emits structured **evidence**:
+
+- Command arguments, CLI version, seed, and execution engine (`legacy` or `graph`).
+- Every observation alongside its expected verdict (`pass`, `fail`, or `xfail`).
+- Device fidelity status and paths to saved summary artifacts.
+
+Always distinguish **setup errors** (non-zero exit before the scene runs), **expectation failures** (a real regression), and **expected failures** (`xfail`, tracked as known open work). Preserve the exact command, exit code, and JSON receipt when attaching simulation evidence to a pull request or release checklist.
+
+## Fidelity: honesty about mocks
+
+**Fidelity** measures how closely each simulated device has been calibrated against real-world recordings:
+
+- `measured`: verified against live device recordings within tolerance.
+- `unmeasured`: synthetic mock only; useful for logic and regression coverage, not proof of live integration.
+- `drifted`: live behavior diverged from the recorded mock contract and needs re-calibration.
+
+A scene can report `verdict: "green"` while a device reports `fidelity: "unmeasured"`. Treat both fields together—see [Fidelity and determinism](/sim/fidelity).
+
+## Isolation boundaries and cleanup
+
+- Always pass `--test` (or `--test=<isolated-dir>`) so simulation state never touches your everyday Elanous configuration or credentials.
+- On macOS, the declarative world runner runs inside the OS network sandbox and blocks real outbound network calls.
+- Remove temporary worlds with `elanous --test sim world destroy-yaml <world-id>` once you have archived your evidence.
+
+Continue to [Working with simulation worlds](/sim/worlds) or jump straight to the [10-recipe cookbook](/sim/cookbook).
+
+---
+
+# Simulation worlds
+
+Source: https://docs.elanous.ai/sim/worlds/
+
+A simulation **world** gives you an isolated state directory where you can run built-in scene suites or your own YAML scenes without touching production data, live credentials, or external services.
+
+## Run a built-in scene suite
+
+Create a fresh temporary directory and run a built-in suite with an explicit seed:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world run memory --seed 1
+```
+
+The command prints a JSON evidence summary containing `ok`, scene counts, and `summaryPath`. Read `ok` and the summary file before signing off. On the installed 0.4.3-dev.0 build checked on 2026-12-03, `sim world run memory --seed 1` in a fresh `--test` directory exited 1 with `ok: false`: 101 pass, 7 xfail, and 3 regression. A non-zero exit or `ok: false` is a failed suite, not a clean walkthrough. Tracked `xfail` scenes can also appear in a summary that otherwise looks successful, so the counts are the evidence.
+
+Built-in suites include:
+
+| Suite ID | Focus |
+|---|---|
+| `memory` | Memory persistence, conflict resolution, and scoped retrieval |
+| `ta` | Task-agent execution, tool guards, and workspace boundaries |
+| `graph` | Declarative workflow graph scheduling, retries, and rollbacks |
+| `supervisors` | Loop agents, policy enforcement, failover, and recovery |
+| `all` | Full cross-suite verification |
+
+Reserved suite IDs require `--seed <n>` so runs remain reproducible. Use `--only <scene-id>` to narrow execution to a single scene and `--engine both` to verify parity between the `legacy` and `graph` runners.
+
+## Inspect and manage declarative worlds
+
+```sh
+elanous --test="$TEST_ROOT" sim world --help
+elanous --test="$TEST_ROOT" sim world list
+```
+
+Declarative YAML worlds follow a four-step lifecycle:
+
+1. **Validate**: `elanous --test="$TEST_ROOT" sim world validate <world.yaml>`
+2. **Create**: `elanous --test="$TEST_ROOT" sim world create-yaml <world.yaml>`
+3. **Run**: `elanous --test="$TEST_ROOT" sim world run <world-id> <scene.yaml>`
+4. **Destroy**: `elanous --test="$TEST_ROOT" sim world destroy-yaml <world-id>`
+
+Worlds also support **snapshot**, **restore**, and **fork** operations so you can branch from a known checkpoint and test multiple recovery strategies without repeating setup. Restoring replaces the target world's current state; destroying removes it permanently, so export any evidence files first.
+
+## Related guides
+
+- [Simulation cookbook (10 recipes)](/sim/cookbook)
+- [Chaos and fault library](/sim/chaos-library)
+- YAML definitions — inspect definitions with `elanous def schema|lint|show` (`elanous def --help`)
+- [Build a loop agent](/using-elanous/build-a-loop-agent)
+
+## Test your own bundle without using production
+
+When you have a bundle rather than a scene suite, start with the definition preflight and bundle simulator:
+
+```bash
+elanous def check-bundle path/to/bundle
+elanous def simulate-bundle path/to/bundle
+```
+
+The simulator places supported bundle units into a newly created temporary simulation universe. It does not start a runtime or run a judge. Use a declarative world and scene when you need to exercise scenario behavior, and keep the state root isolated with `--test` as shown above. A green scene or successful bundle installation only supports the result it reports; it does not validate live credentials, network services, or production deployment.
+
+If you need a simulated judge, the separate command `elanous def simulate-judge <path> --response <text>` uses a deterministic synthetic transport. It is judge-only, not a runtime bootstrap; supply a representative synthetic response and inspect the JSON result.
+
+---
+
+# Cookbook (10 recipes)
+
+Source: https://docs.elanous.ai/sim/cookbook/
+
+Each recipe below runs inside an isolated `--test` root and produces inspectable **evidence**. Replace `<scene-id>` or file paths with your own world and scene files as needed.
+
+## Recipe 1: Verify stale-lock recovery with a fake clock
+
+Confirm that a workflow respects active locks while safely recovering from a dead process lock:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world validate docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test="$TEST_ROOT" sim world create-yaml docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test="$TEST_ROOT" sim world run night-train scenarios/ux-sim/night-train-dead-pid-lock.yaml
+elanous --test="$TEST_ROOT" sim world destroy-yaml night-train
+```
+
+**What to inspect**: `observations` must show `live-pid-lock` → `already-running` and `dead-pid-lock` → `ready`, with `pass: true`.
+
+## Recipe 2: Run a multi-seed determinism sweep
+
+Run the same scene across seeds `1` through `5` to catch hidden timing, ordering, or randomness bugs:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+for SEED in 1 2 3 4 5; do
+  elanous --test="$TEST_ROOT" sim world run memory --seed "$SEED" || exit 1
+done
+```
+
+**What to inspect**: Every seed exits `0` with identical pass counts and zero unexpected failures.
+
+## Recipe 3: Check engine parity (`legacy` vs `graph`)
+
+Verify that migrating a workflow onto the declarative graph runner preserves behavior identically:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world run supervisors --seed 1 --engine both
+```
+
+**What to inspect**: Both `legacy` and `graph` rows report `pass:pass` for every green scene with zero divergence.
+
+## Recipe 4: Snapshot, mutate, and restore a world
+
+Capture a clean baseline before running a destructive scene, then roll back cleanly:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world create-yaml docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test="$TEST_ROOT" sim world snapshot night-train baseline
+elanous --test="$TEST_ROOT" sim world run night-train scenarios/ux-sim/night-train-dead-pid-lock.yaml
+elanous --test="$TEST_ROOT" sim world restore night-train baseline
+```
+
+**What to inspect**: After `restore`, subsequent runs observe the exact baseline state again.
+
+## Recipe 5: Fork a world to compare two policies
+
+Test two competing retry or rate-limit policies from the exact same initial checkpoint:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world create-yaml docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test="$TEST_ROOT" sim world fork night-train policy-a
+elanous --test="$TEST_ROOT" sim world fork night-train policy-b
+elanous --test="$TEST_ROOT" sim world list
+```
+
+**What to inspect**: `policy-a` and `policy-b` evolve independently without cross-contaminating each other's evidence.
+
+## Recipe 6: Focus on one scene during rapid iteration
+
+Narrow a built-in suite to a single scene ID while debugging:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world run supervisors --seed 1 --only SUP-RELEASE-WINDOW-QUIET
+```
+
+**What to inspect**: Fast single-scene turnaround with full observation JSON and summary artifact path.
+
+## Recipe 7: Inject a fault and assert fail-closed behavior
+
+Attach a named fault from the [Chaos and fault library](/sim/chaos-library) inside your scene YAML and assert that the workflow halts safely instead of corrupting state:
+
+```yaml
+scene: release-gate-host-down
+world: night-train
+steps:
+  - kind: inject
+    fault: host-down
+    target: worker-a
+  - kind: observe
+    expect:
+      verdict: held-fail-closed
+      corruptedArtifacts: 0
+```
+
+**What to inspect**: The scene passes only when the fault causes a clean hold or safe fallback with zero partial writes.
+
+## Recipe 8: Record and replay model responses at zero token cost
+
+Record live model calls once during development, then replay the cassette deterministically across CI runs with zero token spend:
+
+```sh
+# 1. Record once against a controlled test world
+elanous --test="$TEST_ROOT" sim llm record --cassette fixtures/triage-cassette.json --scene scenes/triage.yaml
+
+# 2. Replay deterministically (zero tokens, byte-identical output)
+elanous --test="$TEST_ROOT" sim llm replay --cassette fixtures/triage-cassette.json --scene scenes/triage.yaml
+```
+
+**What to inspect**: Replay reports `tokens: 0` and warns immediately if prompt inputs drift from the recorded cassette.
+
+## Recipe 9: Export structured evidence for audit and review
+
+Archive the run summary and JSON output alongside the exact command and CLI version:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+mkdir -p artifacts/sim-evidence
+elanous --version > artifacts/sim-evidence/version.txt
+elanous --test="$TEST_ROOT" sim world run memory --seed 1 > artifacts/sim-evidence/memory-seed1.json
+```
+
+**What to inspect**: Reviewers can verify the CLI build, seed, observations, and `summaryPath` without re-guessing how the run was invoked.
+
+## Recipe 10: Validate a declarative bundle before production rollout
+
+Lint and simulate a YAML agent or workflow bundle inside an isolated world before enabling it on live hosts:
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+elanous --test="$TEST_ROOT" sim world validate docs/examples/simulation-kit/worlds/night-train-world.yaml
+elanous --test="$TEST_ROOT" sim world run graph --seed 1
+```
+
+**What to inspect**: Schema validation and graph suite expectations both exit `0` before any bundle change is promoted.
+
+## Next steps
+
+- [Running simulations in CI](/sim/ci)
+- [Chaos and fault library](/sim/chaos-library)
+- [Fidelity and determinism](/sim/fidelity)
+
+---
+
+# CI integration
+
+Source: https://docs.elanous.ai/sim/ci/
+
+Integrate Elanous Sim into continuous integration so every pull request produces a verifiable **scene** table and blocks merges automatically on regressions.
+
+## Recommended CI workflow
+
+Run simulations inside a fresh temporary `--test` directory on every pull request so jobs are isolated, deterministic, and leave zero residual state on build runners:
+
+```yaml
+name: Elanous Sim Check
+on:
+  pull_request:
+
+jobs:
+  sim-check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run deterministic simulation suites
+        run: |
+          TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim-ci.XXXXXX")
+          trap 'rm -rf "$TEST_ROOT"' EXIT
+          for SEED in 1 2 3; do
+            elanous --test="$TEST_ROOT" sim world run supervisors --seed "$SEED" --engine both
+          done
+```
+
+## Reading the PR scene table
+
+Every CI run compares observed scene results against the repository's checked-in expectation baseline (`expect` entries):
+
+| Scene | Engine | Seed | Expected | Actual | Gate Verdict |
+|---|---|---|---|---|---|
+| `night-train-dead-pid-lock` | `graph` | `1` | `green` | `pass` | **PASS** |
+| `supervisor-quota-fallback` | `both` | `1..3` | `green` | `pass` | **PASS** |
+| `supervisor-host-failover` | `both` | `1..3` | `green` | `fail` | **BLOCK MERGE** |
+| `known-open-gap` | `graph` | `1` | `xfail` | `fail` | Tracked `xfail` |
+
+### Merge-blocking rules
+
+1. **Green regression (`expected: green`, `actual: fail`)**: exits non-zero and blocks the pull request immediately.
+2. **Engine mismatch (`legacy` passes, `graph` fails — or vice versa)**: treated as a regression and blocks merge.
+3. **Unexpected pass (`expected: xfail`, `actual: pass`)**: prompts the author to promote the expectation baseline from `xfail` to `green` so future regressions are caught.
+4. **Setup or schema error**: fails closed with non-zero exit code—never reported as a pass.
+
+## Managing expectations cleanly
+
+- Add new scenes in dedicated per-feature expectation files rather than editing a single global manifest, avoiding merge conflicts across parallel pull requests.
+- Never downgrade a `green` scene back to `xfail` without an explicit reviewer approval and linked issue explaining the root cause.
+- Attach the JSON evidence receipt (command, CLI version, seed, observations, fidelity status) as a CI build artifact so failures can be inspected without re-running.
+
+## Next steps
+
+- [Chaos and fault library](/sim/chaos-library)
+- [Fidelity and determinism](/sim/fidelity)
+- [Simulation cookbook (10 recipes)](/sim/cookbook)
+
+---
+
+# Chaos & fault library
+
+Source: https://docs.elanous.ai/sim/chaos-library/
+
+Elanous Sim ships a declarative **chaos and fault library** built on `kinds/inject` YAML packs. Scenes invoke faults by name—no ad-hoc mocking code required—so every agent, workflow graph, and supervisor is tested against real operational failure modes before deployment.
+
+## How fault injection works
+
+Faults are packaged in the standard plugin format and referenced inside any scene's `steps` list via `kind: inject`:
+
+```yaml
+scene: supervisor-resilience-check
+world: staging-sim
+steps:
+  - kind: inject
+    fault: host-down
+    target: worker-b
+    durationSec: 120
+  - kind: execute
+    workflow: dispatch-rebalance
+  - kind: observe
+    expect:
+      reroutedTo: worker-a
+      droppedJobs: 0
+```
+
+Because faults live on top of the same deterministic clock and sandbox as your world, injecting a 120-second host outage completes in milliseconds and replays identically across seeds.
+
+## The six core faults
+
+| Fault Name | Failure Mode Simulated | What to Verify in Your Scene |
+|---|---|---|
+| `host-down` | Remote worker host disconnects, times out, or stops answering health checks | In-flight jobs drain or reassign cleanly with zero double execution |
+| `quota-exhausted` | Model provider returns quota or rate-limit exhaustion (including full provider outage) | Scheduler falls back to an available tier/provider or pauses safely until `resetAt` |
+| `credential-expired` | API token, session cookie, or seat credential expires or is revoked mid-run | Operation fails closed with zero secret leakage and emits a clear renewal signal |
+| `merge-conflict` | Target branch advances and introduces a textual or semantic merge conflict | Landing pipeline stops cleanly, preserves the branch, and routes conflict resolution without force-pushing |
+| `mail-flood` | Message bus receives a burst of duplicate or noisy notifications | Coalescing, deduplication, and priority lanes keep critical requests unblocked |
+| `slow-llm` | Model endpoint exhibits high latency or stalls past the turn timeout | Timeout guards fire cleanly, preserve partial state, and trigger bounded retry or fallback |
+
+## Full provider outage (`quota-exhausted` variant)
+
+A complete upstream provider outage is modeled directly inside the fault library as a `quota-exhausted` / `provider-outage` parameter profile:
+
+```yaml
+- kind: inject
+  fault: quota-exhausted
+  provider: primary-llm
+  scope: all-models
+  retryAfterSec: 900
+```
+
+Use this profile to confirm that multi-provider routing and budget guards fail over gracefully without silent stalls.
+
+## Packaging custom fault packs
+
+Teams can publish domain-specific faults using the same YAML plugin structure:
+
+```yaml
+schema: 1
+kind: inject
+name: custom-broker-disconnect
+description: Drops outbound broker streams and returns HTTP 503 for 60 simulated seconds.
+parameters:
+  target: broker-primary
+  statusCode: 503
+  durationSec: 60
+```
+
+Validate custom packs with `elanous --test sim world validate` and pair every fault with at least one passing recovery scene in CI.
+
+## Next steps
+
+- [Fidelity and determinism](/sim/fidelity)
+- [Running simulations in CI](/sim/ci)
+- [Simulation cookbook (10 recipes)](/sim/cookbook)
+
+---
+
+# Fidelity & determinism
+
+Source: https://docs.elanous.ai/sim/fidelity/
+
+A passing simulation is only as trustworthy as its **determinism** and **device fidelity**. Elanous Sim separates these two dimensions explicitly in every **evidence** receipt so teams never mistake a clean mock for proven production parity.
+
+## Device fidelity verdicts
+
+Every simulated device declared in a world (clocks, locks, hosts, repositories, model endpoints) reports its own fidelity verdict alongside the scene result:
+
+| Verdict | Meaning | Appropriate Claim |
+|---|---|---|
+| `measured` | Mock behavior was checked against real device recordings with zero mismatches | Logic and device contract both verified within recorded tolerance |
+| `unmeasured` | Synthetic mock with no live calibration recordings yet | Workflow logic verified under declared assumptions only |
+| `drifted` | Live recordings diverged from the simulated device's modeled behavior | Mock needs re-calibration before trusting results for live rollout |
+
+Example evidence fragment from [the five-minute start](/sim/quickstart):
+
+```json
+{
+  "pass": true,
+  "verdict": "green",
+  "devices": ["fake-clock"],
+  "fidelity": [
+    {
+      "deviceId": "fake-clock",
+      "verdict": "unmeasured",
+      "failedRecordingIds": []
+    }
+  ]
+}
+```
+
+Notice that `pass: true` and `fidelity: "unmeasured"` appear side by side by design: Elanous Sim never hides mock assumptions behind a green badge.
+
+## Determinism across seeds and engines
+
+To prevent flaky tests and engine drift, verify two invariants before marking a scene stable:
+
+1. **Multi-seed determinism**: run the scene across multiple explicit seeds (`--seed 1` through `--seed 5`) and verify identical verdicts and structured outcomes.
+2. **Engine parity**: run with `--engine both` so the `legacy` and `graph` execution engines produce matching verdicts on the exact same world and seed.
+
+```sh
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/elanous-sim.XXXXXX")
+for SEED in 1 2 3 4 5; do
+  elanous --test="$TEST_ROOT" sim world run supervisors --seed "$SEED" --engine both || exit 1
+done
+```
+
+## Recording and replaying model calls
+
+For scenes involving language models, combine deterministic worlds with recorded LLM cassettes:
+
+- Record one live run in a controlled test environment.
+- Replay that cassette in CI with **zero token spend** and byte-identical responses.
+- Treat prompt-hash mismatch warnings as a signal to review prompt changes and refresh the recording deliberately.
+
+## The verification ladder
+
+Use Elanous Sim as part of a clear progression rather than a single silver bullet:
+
+1. **Isolated world (`unmeasured` mocks)**: fast millisecond feedback on logic, fault handling, and invariants.
+2. **Calibrated world (`measured` fidelity)**: simulated devices verified against real recordings, catching contract drift early.
+3. **Staging / canary verification**: final live check against real endpoints before broad rollout.
+
+## Next steps
+
+- [Simulation: a five-minute start](/sim/quickstart)
+- [Core concepts: worlds, scenes, and evidence](/sim/concepts)
+- [Running simulations in CI](/sim/ci)
+
+---
+
+# SimKit: verify a change in minutes
+
+Source: https://docs.elanous.ai/sim/simkit/
+
+SimKit runs scenes in a simulated world to produce evidence about a change. Use it to create a scene, run it across seeds, and compare two versions or configurations.
+
+## Run the example
+
+From an Elanous checkout with Bun and dependencies installed, run the built-in task-hello world using the `eln` command (or `bun bin/elanous.mjs` in the checkout):
+
+```bash
+eln sim run simkit/task-hello --seeds 1..2
+```
+
+A run in this checkout produced:
+
+```text
+GREEN simkit:simkit/task-hello · 2 scene × 2 seed (both) · pass 4/4 · 16ms · calls=40 completed=12 costUsd=0.04 hints=4 isolated=8 tasks=12 timeMs=32000 · digest 0728d419124e
+```
+
+Timing and digest may differ. GREEN means all selected scene runs passed; the output also gives a path to a `simkit-receipt@1` JSON receipt with per-run results, metrics, isolation details and events. This run reported `sandbox: inline` and a `sandbox-unavailable` event: it ran without an OS network wall, so do not interpret GREEN as proof of network isolation.
+
+## Compare two configurations
+
+Run both variants on the same scenes and seeds. A and B may be Git refs or checkout directories; `.` uses the current checkout. Here only the environment differs:
+
+```bash
+eln sim ab simkit/task-hello --a . --b . --a-env ELANOUS_SIMKIT_HELLO_VARIANT=a --b-env ELANOUS_SIMKIT_HELLO_VARIANT=b
+```
+
+The example returns **B-BETTER**: both complete the tasks, but B uses fewer calls and costs less. Results and the decision are recorded in a `simkit-ab@1` JSON receipt whose path is printed by the command. The verdicts are:
+
+- `b-better`: B performs better according to the comparison rules.
+- `a-better`: A performs better according to the comparison rules.
+- `tie`: no measured difference selects either side under those rules.
+- `b-regressed`: B introduces a failure, lowers completion, or exceeds the cost limit at equal completion.
+
+The comparison considers completion, hint-free runs, cost and time in rule order; it can also report an error if the comparison cannot be completed.
+
+## Create a scene
+
+Choose a world and a new scene ID:
+
+```bash
+eln sim new simkit/MY-SCENE
+```
+
+The command creates a scene module and registers the scene and its expectation. Implement `run()` and update the initial failing expectation when the scene is ready, then run `eln sim run simkit/MY-SCENE --seeds 1..2`.
+
+To make scene measurements available to the comparison, record numeric metrics inside the scene:
+
+```ts
+ctx.recorder.event('simkit.metric', { tasks, completed, hints, costUsd, timeMs });
+```
+
+Define those values from the scene's observations. Numeric fields are summed; `timeMs` can represent the simulated clock rather than elapsed wall time.
+
+## Isolation
+
+Each run receives its own state directory, config directory and port block. Scene processes receive `ELANOUS_SIMKIT_PORT_BASE` and `ELANOUS_SIMKIT_PORT_COUNT` so they can choose ports within that block. This separation does not itself guarantee network isolation: check the receipt's sandbox mode and events, especially when an OS sandbox is unavailable.
 
 ---
 
@@ -5197,6 +6507,208 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 - The web app's Terminal shows each driven terminal side by side with a strip of what elanous just did and why; you can take over with the keyboard or mouse.
 
 - On a credit policy, the hourly limit alert adds up the credits across your Codex accounts and their combined burn rate, and says when they will run out.
+
+---
+
+# 0.3.39
+
+Source: https://docs.elanous.ai/releases/0-3-39/
+
+## What you get
+
+- Loop agents are plugins: `eln plugin add <path>` installs a supervising agent and `eln plugin remove <name>` retires it. The 13 built-in loop agents now ship as plugins.
+- Agents, graphs and policies are defined in YAML and checked through one loader: `eln def lint`, `show`, `diff` and `schema`.
+- Check definitions in isolation: `eln def simulate-bundle <path>` validates and installs supported bundle units into a newly created temporary simulation universe. It does not start a runtime or run a judge.
+- Subscription-first model routing: work uses the headroom left on your subscriptions before any paid credits. `eln policy show` prints the plan.
+- Self-auditing agents: a built-in auditor checks every supervising agent each hour and flags agents that only watch instead of acting.
+- Supervising agents now carry out their own bounded fix, with the undo, limits and hold rules declared in their YAML.
+- Steadier merging: simple check failures such as whitespace get one automatic fix commit, and a refused change is judged again when its description, labels or evidence change.
+- Memory you can inspect: every memory write and recall is logged in one place, and an out-of-date memory index at session start is flagged.
+
+For a user-first walkthrough, start with [Quickstart](/getting-started/quickstart), then follow the guides for [plugins](/using-elanous/plugins), [YAML definitions](/using-elanous/yaml-definitions), [simulation worlds](/sim/worlds), [subscription-first routing](/models/codex-subscription#subscription-first), and [agent auditing](/using-elanous/loop-agents#agent-definitions-and-auditing).
+
+## Agents & supervision
+
+- Agent YAML can declare its authority: what it may run, how to undo it and its limits. Actions on a target under an active hold are recorded, not run.
+- `eln loop index` builds one index over every supervising unit and reports overlapping ones.
+- Five standalone ops scripts became loop agents, and five dead or duplicate supervisor units were removed.
+- The resource guardian runs from one YAML definition with seven checks built on shared parts.
+- Supervisor numbers (thresholds, timings, weights) live only in YAML. A check now rejects new hard-coded policy constants.
+- A federation analyst agent writes a summary of the whole federation every 30 minutes.
+- Agents in different spaces share one context bus, and loop agents can post to it.
+- Decisions and standing instructions become cards that are checked before work is assigned or moved. Unread decisions raise a reminder after 24 hours.
+- Watched conditions are measured every 5 minutes. Met ones close with evidence, and expired ones are retired without noise. `eln commitment watches` lists the open ones.
+- `eln work next` can hand out tasks on the release list, scales with the number of live workers, and leaves tasks claimed by recent open pull requests alone.
+
+## Landing & release
+
+- Simple pre-merge check failures get one automatic fix commit after the author has been quiet for 30 minutes. A change that only conflicts with main gets refreshed automatically.
+- Check and simulation results stay valid when only main is merged in, so an unchanged change is not re-tested.
+- The public-export check now runs in the light pre-merge checks, so problems show up before merge, not at release.
+- One record holds the release in progress. It is switched at publish time and every board reads it.
+- A release can publish automatically on an approval signed in advance that fixes the version, mode, time window and conditions.
+- All GitHub calls go through one shared, rate-limited path with a shared snapshot of open pull requests and a cooldown when limits are hit.
+- Review is less strict: an uncertain point signs with a follow-up note, and only a cited contradiction refuses a change. New follow-ups are capped per round.
+
+## els & TUI
+
+- `ctrl+b ?` opens a shortcuts popup. It shows two columns on wide screens, lists keys for the current view first and closes with Esc. The status line hints `? shortcuts`.
+- Widgets and observer panes no longer count as an agent's own pane.
+- A pending shell approval can be withdrawn by steering, and approval waits have a time limit.
+- An open plan keeps going after successful file edits, and stops when no new progress is made.
+- App builds write an architecture HTML page next to the markdown, and the app PDF keeps its nine architecture sections.
+
+## Memory & context
+
+- Memory writes and recalls from the TUI, the CLI and the shared store all go to the same log, with names and counts only (no content).
+- Each turn notes how old its session-start memory index is, so stale memory is visible.
+- A second recall judge runs in shadow next to the current one and records how often the two agree.
+
+## Fix
+
+- A request that only needs local files no longer ends with no work done. It goes back to the normal turn with the full tool set, and a failed delegation falls back to answering inline.
+- A pull request whose head moves during a GitHub refresh is skipped instead of failing the whole refresh.
+- A worker's raised hand goes to its coordinator. Only broken resources go to the resource guardian.
+- Plain notices are no longer treated as requests that need a reply.
+- Retired triggers are treated as history by every supervisor.
+- The first merge-queue exception stays visible, and repeats fold into one digest.
+- The throughput board no longer reports a false slot bottleneck and reads the current release correctly.
+- `msg ack` accepts repeated id options.
+- Test scratch directories left read-only are cleaned up.
+
+## Known issues
+
+- None recorded.
+
+---
+
+# 0.3.38
+
+Source: https://docs.elanous.ai/releases/0-3-38/
+
+## Feat
+
+- Release & landing: quick-surgery is now the official publish path — a skipped step records its reason, and marking it done clears the skip.
+- Release & landing: rehearsals run as their own instances; a rerun starts a fresh instance and soft failures no longer block the rest.
+- Release & landing: new Release Board in the terminal — `eln release graph board` (with `--replay`).
+- Release & landing: compound condition triggers and a release traffic graph replace fixed schedules.
+- Federation org: the org is now config — `eln org show/move/rollback` with a duties map for COO, CTO, CMO and CXO.
+- Federation org: Board Steward keeps one federation board (rank, cut list, health, owner); a TC advisor turns a raised hand into one card.
+- OP: a pulse rhythm drives the OP seat, with bursts under pressure; non-urgent mail is batched to the start of the next pulse.
+- OP: every OP turn opens with a WORLD summary, and `eln coach act` records coach actions.
+- Hands: idle hands pull work through `eln work next`; remote hands can be asked for by size and the planner picks where they run.
+- els: peek and watch other panes; the side list scrolls, folds spaces, and has an Active-only filter.
+
+## Fix
+
+- Release & landing: a detector now catches and restores work undone by merges from a stale base.
+- Federation org: hand-raise escalation no longer floods the OP seat — repeats fold into one card and holds are not treated as resolved.
+
+## Known issues
+
+- None recorded.
+
+---
+
+# 0.3.37
+
+Source: https://docs.elanous.ai/releases/0-3-37/
+
+## Feat
+
+- Orchestration: describe a goal in plain language and Elanous plans it, fans the work out to els tiles, gathers the results and publishes them.
+- Orchestration: `eln orchestrate map` runs a general map-reduce across workers, built on the new `els fanout` and `els gather` primitives.
+- Orchestration: a voice node turns a market brief into an mp3 and sends it to Telegram with the PDF.
+- Orchestration: market-brief desks read their API keys from `eln secret`, keep source records, and make no claim without a source.
+- Invest: the Invest Research Board runs live from a spoken or typed request, with real sources, an expert panel and a final conclusion.
+- Burst Board: a live «all resources» view with real els hand tabs, step-up, forecast catch-up, early exit and a receipt.
+- els: tile mode shows a live grid of a workspace's panes plus a conductor stage, with pages, idle folding, stable slots and model badges.
+- els: `els widget add` / `els widget ls` open read-only boards as tabs.
+- els: loop agents appear as read-only tabs under their owner space (one «loops (N)» tab per space) and stream their graph steps, with a red dot on error.
+- els: side tabs are easier to read: a bold space header band with fold controls, the space coordinator listed first, unread counts after the name and a dimmed model name.
+- Members: approve a member connection from My Elanous, with guidance for in-app browsers.
+- Members: an owner unlock code can claim a reserved handle.
+- Org: landing and veto are now separate duties, and the consumers that use them read the org map.
+
+## Fix
+
+- els: clicks work again after the first tab click. Tab drag-reorder has been rolled back.
+- els: each pane has a single size owner, which stops resize ping-pong and input flicker between views.
+- els: clicking Quit no longer cancels its own confirmation.
+- els: the OP pane registers itself automatically, and `msg post` suggests the closest seat name when you mistype one.
+- Chat: streamed answer text only grows within a turn, so a later model round no longer erases what was already shown.
+- Web chat: ordinary member messages are answered directly, without the research fan-out.
+- Members: member connect works even when the slot's app is not mounted.
+- Landing: the land graph runs from any working directory and reads the real pregate receipt layout.
+- Mail: an idle OP seat receives actionable batched mail within 60 seconds, and held mail is capped at 50.
+- Mail: a reply to OP's own question arrives as mail instead of a coach note, which ends a re-ask loop.
+- Mail: the pending-question banner clears on any answer, ack, dismissal or new question.
+- Autopilot: task goals are created only on an explicit request; questions are answered within the turn.
+- Federation board: KPIs count merges to main as lands, and the checklist writes cell facts.
+- Version: the development version 0.3.37-dev.0 is restored after a stale merge reverted it.
+
+## Known issues
+
+- None recorded.
+
+---
+
+# 0.3.36
+
+Source: https://docs.elanous.ai/releases/0-3-36/
+
+> Draft for review. Written from changes merged to main since v0.3.35. Confirm against the 0.3.36 cut before publishing.
+
+## Highlights
+
+- Images work on every provider: pasted or attached images, including ones sent mid-turn, reach the model as real images, are resized to fit, and never fail a turn. (#40066, #40067, #40068, #40059)
+- The terminal UI keeps what you were reading: the shown transcript survives compaction, restart, switching sessions and `/resume`, and answers are no longer folded away. (#40049, #40052, #40108, #40016)
+- Runs of tool calls fold into one line; press ctrl+o or click to expand. (#40056, #40050)
+- Long pastes and very long transcripts no longer freeze the session.
+- Subagents can be corrected while they run, or after they finish, with `/agent`.
+- Remote tabs in Elanous Side: open, attach to, list and close tabs on another machine with `--host`.
+
+## Improvements
+
+- Search: case-insensitive file matching, capped results with a "more available" note, Korean–English term expansion, definitions ranked first, and read-only code search from the shell tool. (#40070, #40046, #40047, #40041, #40031, #40022)
+- Goals: clearer goal text, done checks, deadline reminders, and continuation that stops when there is no progress. (#40043, #40030, #40019, #40021, #40015, #40018)
+- Saved instructions can be searched by meaning and asked about in plain language. (#40035, #40032)
+- New terminal widgets for fan-out boards, result cards, step lists and gauges.
+- Release checklist cells can be added in bulk from a file.
+- Releases can publish automatically when every check is green, if the owner turns it on.
+- The first run is in English and shows a clear next step when no provider is set up.
+
+## Fixes
+
+- Fixed an install failure introduced during this cycle.
+- A long shell command no longer ends the turn before the answer arrives.
+- Self-restart replaces the running process instead of stacking waiting children.
+- Reminders and wake-ups no longer pile up and block new ones. (#40038, #40057)
+- Fewer stalls in multi-seat work: idle seats pick up waiting messages, and blocked requests reach the right person. (#40014, #40092, #40122, #40027)
+
+## Known issues
+
+- None recorded yet. Review open yellow checklist cells at the cut.
+
+---
+
+# 0.3.35
+
+Source: https://docs.elanous.ai/releases/0-3-35/
+
+## Improvements
+
+- The conversation you see stays on screen when a long session is compacted — answers no longer disappear.
+- The status area now shows progress, seat and work status on separate rows, plus an accounts row with remaining model quota.
+- Internal wake-up notices no longer stick below your messages, and the notice area clears when you type.
+- Waiting mail is marked with 📩 and counted in the status area.
+- Seat sessions answer operational questions from their own records and only search the web when you ask them to.
+- The seat mailbox can sort orphaned, superseded, expired and unguided messages so the important ones surface first.
+- Release checklist cells can be updated in bulk.
+
+## Fixes
+
+- The public build no longer depends on a local-only module, so the web app builds from the published source.
 
 ---
 

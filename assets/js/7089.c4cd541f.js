@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunkelanous_docs=self.webpackChunkelanous_docs||[]).push([[7089],{37089(e,s,c){c.d(s,{createArchitectureServices:()=>u.S});var u=c(45796);c(4954)}}]);
